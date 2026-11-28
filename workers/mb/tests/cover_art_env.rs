@@ -180,10 +180,7 @@ fn no_bare_art_bucket_reference_remains() {
     );
 }
 
-/// The real deploy config must bind the env-specific buckets, not the bare
-/// name. Production still binds the staging bucket on purpose: the prod
-/// override is owned by the MB art-cache activation (docs/ops.md R2
-/// reconciliation table; `[[known_drift]]` in binding_manifest.toml).
+/// The real deploy config must bind the bucket for each environment.
 /// Parses per-env sections and per-block bindings so a swapped `bucket_name`
 /// (M2), a deleted `ART_CACHE` block, a swapped `MB_DB`/`MB_CACHE` binding,
 /// or a deleted per-env `MB_DB` block fails instead of passing silently.
@@ -221,24 +218,24 @@ fn wrangler_config_uses_env_specific_buckets() {
     );
     let staging_section = &text[staging_start..production_start];
     let production_section = &text[production_start..];
+    let default_art = block_for(&text[..staging_start], "[[r2_buckets]]");
+    assert!(default_art.contains("binding = \"ART_CACHE\""));
+    assert!(default_art.contains(&format!("bucket_name = \"{ART_BUCKET_PROD}\"")));
 
     for (env, section, short, bucket, other_bucket) in [
         (
             "staging",
             staging_section,
             "staging",
-            "nntunev2-art-staging",
-            "nntunev2-art-prod",
+            ART_BUCKET_STAGING,
+            ART_BUCKET_PROD,
         ),
         (
-            // Prod override pending: the prod section must keep binding
-            // exactly the staging bucket until the owning MB art-cache
-            // activation lands and removes the known-drift entry.
             "production",
             production_section,
             "production",
-            "nntunev2-art-staging",
-            "nntunev2-art-prod",
+            ART_BUCKET_PROD,
+            ART_BUCKET_STAGING,
         ),
     ] {
         let hyperdrive_header = format!("[[env.{short}.hyperdrive]]");

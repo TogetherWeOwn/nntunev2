@@ -25,11 +25,6 @@
 # (ingest:checkpoint:/ingest:verify:, nzb:sha256:, mb:lookup:/
 # mb:release-recordings:); see docs/ops.md Worker bindings KV row.
 #
-# [[known_drift]] entries record pre-existing resource-name drift whose
-# value fix is owned by the reconciliation work in docs/ops.md. Each
-# entry suppresses exactly one mismatch and must be deleted once the
-# wrangler value is aligned; the check fails on a stale entry.
-
 [[worker]]
 name = "api"
 config = "workers/api/wrangler.toml.example"
@@ -133,8 +128,9 @@ type = "service"
 name = "mb"
 config = "workers/mb/wrangler.toml"
 
-# The repeated id below records the retired mirror. The verified replacement
-# staging id goes here and in the API binding above (docs/ops.md).
+# The repeated id records the retired mirror. Window 2 pins the verified
+# replacement in both staging entries and Wrangler configs before wiring
+# HYPERDRIVE_ID_MB. Production is gated separately (docs/ops.md).
 [[worker.binding]]
 binding = "MB_DB"
 type = "hyperdrive"
@@ -239,14 +235,3 @@ config = "workers/observability/wrangler.toml.example"
 [[worker.binding]]
 binding = "ALERT_WINDOWS"
 type = "durable_object"
-
-# --- Pre-existing value drift (fix owned by the docs/ops.md ---
-# --- reconciliation work; delete each entry when its value lands) ---
-
-[[known_drift]]
-worker = "mb"
-env = "prod"
-binding = "ART_CACHE"
-actual = "nntunev2-art-staging"
-expected = "nntunev2-art-prod"
-reason = "prod template override is pending; tracked in the MB art cache row of the docs/ops.md R2 reconciliation table"
