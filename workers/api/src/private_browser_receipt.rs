@@ -339,6 +339,7 @@ impl PrivatePlayback<'_> {
             PlaybackCaller::Browser(claims.clone()),
             &claims.user_id,
             input,
+            false,
             scope,
             now,
         )
@@ -351,6 +352,7 @@ impl PrivatePlayback<'_> {
         db: &mut impl PgConnect,
         principal: &crate::subsonic_auth::Principal,
         track_id: &str,
+        resume_range: bool,
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
@@ -362,15 +364,18 @@ impl PrivatePlayback<'_> {
             play_id: None,
             request_id: None,
         };
-        self.open(db, caller, user, &input, scope, now).await
+        self.open(db, caller, user, &input, resume_range, scope, now)
+            .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         &self,
         db: &mut impl PgConnect,
         caller: PlaybackCaller,
         user: &str,
         input: &BrowserStart,
+        resume_range: bool,
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
@@ -416,7 +421,8 @@ impl PrivatePlayback<'_> {
                 {
                     return Ok(None);
                 }
-                let retry = input.play_id.as_ref() == Some(&lease.play_id);
+                let retry = input.play_id.as_ref() == Some(&lease.play_id)
+                    || (resume_range && lease.is_continuation(tab, &lease.play_id, track, start));
                 let replay = input.request_id.is_some() && input.request_id == pins.request_id;
                 if retry || replay {
                     if lease.session_id != *tab

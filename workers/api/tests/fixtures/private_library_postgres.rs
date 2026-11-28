@@ -156,20 +156,127 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     assert_eq!(ids(handle(&ctx, &request).await), [track.clone()]);
     assert_ne!(track, MBID);
     assert!(ids(handle(&ctx, &unrelated).await).is_empty());
-    let credential: String = writer.query_one(
-        "INSERT INTO public.subsonic_credentials
+    let credential: String = writer
+        .query_one(
+            "INSERT INTO public.subsonic_credentials
           (user_id, subsonic_username, api_key_hmac, pepper_version)
           VALUES ($1, 'fixture-apikey', repeat('a', 64), 1) RETURNING id::text",
-        &[&RECIPIENT],
+            &[&RECIPIENT],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        subsonic_access(&writer, RECIPIENT, &credential, &track, policy)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !subsonic_access(&writer, RECIPIENT, &credential, MBID, policy)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !subsonic_access(&writer, OTHER_MEMBER, &credential, &track, policy)
+            .await
+            .unwrap()
+    );
+    use crate::private_catalogue_read::PublicationScope;
+    use crate::private_playback::{browser::BrowserScope, PrivatePlayback};
+    use crate::subsonic_auth::Principal;
+    use std::time::SystemTime;
+
+    writer
+        .execute(
+            "UPDATE public.tracks SET duration_ms = 60000 WHERE id = $1::text::uuid",
+            &[&track],
+        )
+        .await
+        .unwrap();
+    let scope = BrowserScope {
+        publication: PublicationScope {
+            environment: source.intent.identities[0],
+            library: source.intent.identities[1],
+            provider_configuration: source.intent.identities[4],
+            bucket: source.locator.bucket(),
+        },
+        root_version: source.root_version_id,
+    };
+    let service = PrivatePlayback {
+        policy: Some(policy),
+        grant_secret: &[42; 32],
+    };
+    let principal = Principal::postgres_test_fixture(RECIPIENT, &credential, "fixture-apikey");
+    let receipt = service
+        .open_subsonic(
+            &mut writer,
+            &principal,
+            &track,
+            false,
+            scope,
+            SystemTime::now,
+        )
+        .await
+        .unwrap()
+        .expect("admitted credential issues a private receipt");
+    let grant = receipt.relay().grant.token.as_str();
+    let lease = &receipt.relay().lease;
+    let resumed = service
+        .open_subsonic(
+            &mut writer,
+            &principal,
+            &track,
+            true,
+            scope,
+            SystemTime::now,
+        )
+        .await
+        .unwrap()
+        .expect("ranged retry shares the admitted play");
+    assert_eq!(&resumed.relay().lease, lease);
+    let route = format!("{track}/{}/{}", lease.session_id, lease.play_id);
+    let (browser, _) = ctx.authenticate(&request, false).await.unwrap();
+    assert!(service
+        .load_browser(&writer, &browser, &route, scope, SystemTime::now)
+        .await
+        .unwrap()
+        .is_none());
+    let load = async |enabled| {
+        service
+            .load_for_stream(&writer, grant, scope, SystemTime::now, enabled)
+            .await
+            .unwrap()
+    };
+    assert!(load(false).await.is_none());
+    assert_eq!(&load(true).await.unwrap().relay().lease, lease);
+
+    let other: String = writer.query_one(
+        "INSERT INTO public.subsonic_credentials (user_id, subsonic_username, api_key_hmac, pepper_version)
+         VALUES ($1, 'fixture-other-key', repeat('b', 64), 1) RETURNING id::text", &[&RECIPIENT],
     ).await.unwrap().get(0);
-    assert!(subsonic_access(&writer, RECIPIENT, &credential, &track, policy).await.unwrap());
-    assert!(!subsonic_access(&writer, RECIPIENT, &credential, MBID, policy).await.unwrap());
-    assert!(!subsonic_access(&writer, OTHER_MEMBER, &credential, &track, policy).await.unwrap());
-    writer.execute(
-        "UPDATE public.subsonic_credentials SET revoked_at = now() WHERE id = $1::text::uuid",
-        &[&credential],
-    ).await.unwrap();
-    assert!(!subsonic_access(&writer, RECIPIENT, &credential, &track, policy).await.unwrap());
+    let change_credential = async |id: &str| {
+        writer.execute(
+        "UPDATE public.playback_leases SET browser_receipt = jsonb_set(browser_receipt, '{subsonic_credential}', to_jsonb($2::text)) WHERE user_id = $1",
+        &[&RECIPIENT, &id],
+    ).await.unwrap()
+    };
+    assert_eq!(change_credential(&other).await, 1);
+    assert!(load(true).await.is_none());
+    assert_eq!(change_credential(&credential).await, 1);
+    assert!(load(true).await.is_some());
+    writer
+        .execute(
+            "UPDATE public.subsonic_credentials SET revoked_at = now() WHERE id = $1::text::uuid",
+            &[&credential],
+        )
+        .await
+        .unwrap();
+    assert!(
+        !subsonic_access(&writer, RECIPIENT, &credential, &track, policy)
+            .await
+            .unwrap()
+    );
+    assert!(load(true).await.is_none());
     let playlist =
         playlist_membership::exercise(&mut writer, &ctx, &request, &unrelated, &track, libraries)
             .await;

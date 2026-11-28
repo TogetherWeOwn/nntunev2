@@ -110,7 +110,7 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
     assert_eq!(relay.duration_ms.get(), 14_000);
     let bearer = &relay.grant.token;
     let loaded = service
-        .load_for_stream(&db, bearer, scope, now)
+        .load_for_stream(&db, bearer, scope, now, false)
         .await
         .unwrap()
         .expect("committed browser receipt");

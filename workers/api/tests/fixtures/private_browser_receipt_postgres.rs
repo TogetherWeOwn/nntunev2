@@ -104,7 +104,7 @@ pub(super) async fn receipt_retries(
     assert_eq!(mark_count().await, before + 1);
     let grant = original.grant.token.as_str();
     let receipt = service
-        .load_for_stream(reader, grant, scope, SystemTime::now)
+        .load_for_stream(reader, grant, scope, SystemTime::now, false)
         .await
         .unwrap()
         .unwrap();
@@ -113,7 +113,7 @@ pub(super) async fn receipt_retries(
     let after_native_ttl = started + Duration::from_secs(crate::playback::LEASE_TTL_SECS + 1);
     assert!(UNIX_EPOCH + Duration::from_secs(cutoff) > after_native_ttl);
     let retained = service
-        .load_for_stream(reader, grant, scope, || after_native_ttl)
+        .load_for_stream(reader, grant, scope, || after_native_ttl, false)
         .await
         .unwrap()
         .unwrap();
@@ -137,7 +137,7 @@ pub(super) async fn receipt_retries(
     assert!(snapshot.usable_until_unix <= cutoff);
     let wrong_grant = format!("{grant}x");
     assert!(service
-        .load_for_stream(reader, &wrong_grant, scope, SystemTime::now)
+        .load_for_stream(reader, &wrong_grant, scope, SystemTime::now, false)
         .await
         .unwrap()
         .is_none());
@@ -249,7 +249,7 @@ pub(super) async fn receipt_retries(
         );
         assert!(
             service
-                .load_for_stream(reader, grant, scope, || started)
+                .load_for_stream(reader, grant, scope, || started, false)
                 .await
                 .unwrap()
                 .is_none(),
@@ -272,7 +272,7 @@ pub(super) async fn receipt_retries(
     assert!(renewed.grant.exp_unix > cutoff);
     assert!(renewed.grant.exp_unix <= claims.expires_at);
     assert!(service
-        .load_for_stream(reader, grant, scope, || started)
+        .load_for_stream(reader, grant, scope, || started, false)
         .await
         .unwrap()
         .is_none());
@@ -289,7 +289,7 @@ pub(super) async fn receipt_retries(
         .unwrap();
     assert_eq!(loaded.relay().lease, renewed.lease);
     let streamed = service
-        .load_for_stream(reader, &renewed.grant.token, scope, || expiry)
+        .load_for_stream(reader, &renewed.grant.token, scope, || expiry, false)
         .await
         .unwrap()
         .unwrap();
