@@ -326,7 +326,6 @@ impl Selection {
             .await
     }
     fn mirror(&self, env: &Env) -> Result<MirrorEvidence, TrialError> {
-        env.hyperdrive("MB_DB").map_err(|_| Unconfirmed)?;
         let verified = secret(env, "PRIVATE_TRIAL_MIRROR_EVIDENCE")?;
         if verified.len() > 16_384 {
             return Err(Unconfirmed);

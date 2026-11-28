@@ -58,8 +58,12 @@ If dedicated PostgreSQL provisioning stops partway through, use the
    Check the mounted upload caller and actual identities for all four dedicated,
    uncached Hyperdrive bindings (`UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`). Use the
    scoped role assigned to each binding by the reviewed caller. Verify the
-   staging MusicBrainz binding, API–Stream service bindings, dedicated fixture
-   bucket and matching storage configuration and root versions. Confirm a
+   API–Stream service bindings, dedicated fixture bucket and matching storage
+   configuration and root versions. For the selected synthetic upload, verify
+   that `PRIVATE_TRIAL_MIRROR_EVIDENCE` in staging API secret custody contains
+   the reviewed release MBID, title, exact-title candidates and recordings.
+   Match the release MBID and title to `PRIVATE_TRIAL_UPLOAD_TARGET`. The
+   synthetic upload uses this evidence for catalogue matching. Confirm a
    protected, reviewed runner can retire the selected fixture and confirm exact
    version absence using separate, scoped cleanup access. Record the assigned
    cleanup owner and authority evidence in the
