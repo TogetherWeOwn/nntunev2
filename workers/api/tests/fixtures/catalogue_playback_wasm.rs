@@ -33,6 +33,14 @@ fn now() -> SystemTime {
 }
 
 #[wasm_bindgen]
+pub async fn catalogue_playback_timer_cancellation() {
+    crate::worker_entry::with_deadline(async { Ok(()) }, 5, ())
+        .await
+        .unwrap();
+    worker::Delay::from(Duration::from_millis(20)).await;
+}
+
+#[wasm_bindgen]
 pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> String {
     let db = postgres::connect().await;
     let scope = BrowserScope {

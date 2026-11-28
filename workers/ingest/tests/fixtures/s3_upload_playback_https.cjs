@@ -10,7 +10,8 @@ const { test } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const loadWorker = require('./worker_fixture_wasm.cjs');
 const { upload_for_playback } = loadWorker(process.env.INGEST_WASM_JS, true);
-const { resolve_uploaded_playback, seed_subsonic_playback, subsonic_playback_fetch } =
+const { catalogue_playback_timer_cancellation, resolve_uploaded_playback,
+  seed_subsonic_playback, subsonic_playback_fetch } =
   loadWorker(process.env.CATALOGUE_PLAYBACK_WASM_JS, true, { workerTimers: true });
 const exerciseSubsonic = require('./subsonic_playback_fetch.cjs');
 const { fetch: streamFetch, delivered_meter_window } = require('../../../stream/tests/fixtures/s3_stream_wasm.cjs');
@@ -532,6 +533,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
     assert.deepEqual(reports, [], fault);
   }
   await t.test('the authenticated Subsonic mount gates and relays private FLAC requests', async () => {
+    await catalogue_playback_timer_cancellation();
     await exerciseSubsonic({ track, tone, grantKey, custodyKey,
       seed: seed_subsonic_playback, dispatch: subsonic_playback_fetch });
   });

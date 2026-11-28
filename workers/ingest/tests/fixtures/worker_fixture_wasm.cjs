@@ -25,12 +25,12 @@ module.exports = function loadWorker(path, postgres = false, { workerTimers = fa
     },
     load(url, context, nextLoad) {
       if (url === workerUrl) {
-        // wasm-bindgen prefers its module's self binding when resolving
-        // WorkerGlobalScope. The Node host retains its own timer objects.
+        // worker::Delay imports free timer functions. Bind those imports
+        // locally and leave the Node global available to WebCrypto and fetch.
         const scope = JSON.stringify(require.resolve('./worker_timer_scope.cjs'));
         return {
           format: 'commonjs',
-          source: `'use strict';\nconst self = require(${scope})();\n${readFileSync(new URL(url), 'utf8')}`,
+          source: `'use strict';\nconst { setTimeout, clearTimeout } = require(${scope})();\n${readFileSync(new URL(url), 'utf8')}`,
           shortCircuit: true,
         };
       }

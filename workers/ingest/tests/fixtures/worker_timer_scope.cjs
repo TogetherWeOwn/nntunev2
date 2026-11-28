@@ -5,9 +5,7 @@ const { setTimeout, clearTimeout } = require('node:timers');
 module.exports = function workerTimerScope() {
   let next = 1;
   const pending = new Map();
-  // Node's lazy crypto getter requires the host global as its receiver.
-  const scope = Object.create(globalThis, { crypto: { value: globalThis.crypto } });
-  return Object.assign(scope, {
+  return {
     setTimeout(callback, delay, ...args) {
       const id = next++;
       pending.set(id, setTimeout(() => {
@@ -20,5 +18,5 @@ module.exports = function workerTimerScope() {
       pending.delete(id);
       clearTimeout(timer);
     },
-  });
+  };
 };
