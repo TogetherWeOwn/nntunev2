@@ -137,6 +137,12 @@ zero-based position `i`. All inputs are synthetic.
 ## Staging custody
 Pin the staging database with the `PROGRAMMATIC_INGEST_DATABASE_OID` Worker secret.
 
+The staging API Worker uses a separate authorization reader and ingest writer.
+The Worker policy binds one environment and library, one provider configuration,
+one root version and the allowed native credential HMACs. The media root and S3
+signing credentials come from Worker secrets. The staging Worker variable
+`INGEST_STAGING_ENABLED` controls this route family and defaults to absent.
+
 Use the existing [session migration](../migrations/0062_ingest_sessions.sql),
 least-privilege upload writer, separate current authorization reader and
 [protected staging apply procedure](ops.md#staging-migrations) for any

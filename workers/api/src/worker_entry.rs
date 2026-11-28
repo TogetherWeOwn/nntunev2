@@ -8600,6 +8600,10 @@ pub(crate) async fn collect_worker_body(req: &mut Request, body_cap: usize) -> C
 }
 
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if crate::ingest_session_http::Route::claims(&req.path()) {
+        return crate::ingest_session_worker::dispatch(req, &env).await;
+    }
     // Trace ID first: every record below carries it, including the
     // fail-closed paths. An invalid inbound value is dropped, never logged.
     let incoming_trace = req
