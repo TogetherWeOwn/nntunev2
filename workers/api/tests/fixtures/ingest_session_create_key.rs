@@ -122,14 +122,7 @@ pub(super) async fn prove(
     assert_eq!(upload.lease, recovered.lease);
     assert_eq!(upload.record.as_slice(), bytes);
     assert_eq!(upload.plaintext_sha256, request.content_sha256);
-    super::part_checksum::prove(
-        observer,
-        writer,
-        auth,
-        [environment, library, session],
-        &reload,
-    )
-    .await;
+    super::part_checksum::prove(observer, writer, auth, &upload, request, &reload).await;
     assert!(matches!(
         load_upload(writer, auth, &scope, session, reload).await,
         Err(Refused)

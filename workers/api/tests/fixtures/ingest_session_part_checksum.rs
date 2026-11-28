@@ -1,14 +1,17 @@
 use super::*;
 use crate::ingest_session_lifecycle::{abort, status, LifecycleError, State};
 use crate::ingest_session_part::{register, PartCommitment, PartError, PartScope};
+use crate::ingest_session_upload::UploadIntent;
 
 pub(super) async fn prove(
     observer: &Client,
     writer: &mut Client,
     auth: Authorization<'_>,
-    [environment, library, session]: [[u8; 16]; 3],
+    intent: &UploadIntent,
+    request: &Request<'_>,
     reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
 ) {
+    let [_, environment, library, session, _, _] = intent.context.identities;
     observer
         .batch_execute(include_str!("../../src/ingest_session_part_schema.sql"))
         .await
@@ -48,6 +51,7 @@ pub(super) async fn prove(
         Ok(expiry)
     );
     assert_eq!(idle().await, progressed);
+    super::completion_claim::prove(observer, writer, auth, intent, request, &reload).await;
     part.checksum = [8; 32];
     assert_eq!(
         register(writer, auth, &scope, &part, &reload).await,
