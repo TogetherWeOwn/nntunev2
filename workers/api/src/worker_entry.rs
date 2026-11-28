@@ -8419,6 +8419,40 @@ pub async fn subsonic_mount(
     }
 }
 
+async fn stream_service_get(
+    env: &Env,
+    req: &Request,
+    trace_id: &str,
+    get: handlers::browser_playback_relay::StreamGet<'_>,
+) -> WorkerResult<Response> {
+    let headers = Headers::new();
+    for (name, value) in get.headers() {
+        headers.set(name, value)?;
+    }
+    headers.set(crate::logging::TRACE_HEADER, trace_id)?;
+    let mut init = RequestInit::new();
+    init.with_headers(headers)
+        .with_redirect(worker::RequestRedirect::Error);
+    let init = worker::web_sys::RequestInit::from(&init);
+    init.set_signal(Some(&req.signal()));
+    let upstream = worker::web_sys::Request::new_with_str_and_init(
+        &format!("https://nntune-stream{}", get.path),
+        &init,
+    )
+    .map_err(worker::Error::from)?;
+    let upstream = env
+        .service("STREAM")?
+        .fetch_request(Request::from(upstream))
+        .await?;
+    let mut response = Response::try_from(upstream)?;
+    let headers = response.headers_mut();
+    headers.set("cache-control", "private, no-store")?;
+    headers.set("x-content-type-options", "nosniff")?;
+    headers.delete("set-cookie")?;
+    headers.set(crate::logging::TRACE_HEADER, trace_id)?;
+    Ok(response)
+}
+
 // The runtime path has no query; restore it only for list routes that use it.
 pub(crate) fn route_path(
     method: Method,
@@ -8649,32 +8683,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let served_method = request.method.clone();
     let served_path = served_display_path(&request.path);
     let stream_get = async |get: handlers::browser_playback_relay::StreamGet<'_>| {
-        let headers = Headers::new();
-        for (name, value) in get.headers() {
-            headers.set(name, value)?;
-        }
-        headers.set(crate::logging::TRACE_HEADER, &trace_id)?;
-        let mut init = RequestInit::new();
-        init.with_headers(headers)
-            .with_redirect(worker::RequestRedirect::Error);
-        let init = worker::web_sys::RequestInit::from(&init);
-        init.set_signal(Some(&req.signal()));
-        let upstream = worker::web_sys::Request::new_with_str_and_init(
-            &format!("https://nntune-stream{}", get.path),
-            &init,
-        )
-        .map_err(worker::Error::from)?;
-        let upstream = env
-            .service("STREAM")?
-            .fetch_request(Request::from(upstream))
-            .await?;
-        let mut response = Response::try_from(upstream)?;
-        let headers = response.headers_mut();
-        headers.set("cache-control", "private, no-store")?;
-        headers.set("x-content-type-options", "nosniff")?;
-        headers.delete("set-cookie")?;
-        headers.set(crate::logging::TRACE_HEADER, &trace_id)?;
-        Ok::<_, worker::Error>(response)
+        stream_service_get(&env, &req, &trace_id, get).await
     };
     let playback_response =
         match private_browser_custody::dispatch(&env, ctx.store, &config, &request, &collected)
