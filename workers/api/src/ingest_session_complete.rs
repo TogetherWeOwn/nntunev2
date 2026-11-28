@@ -177,6 +177,18 @@ pub async fn start_validation(
     }
     let tx = begin(writer).await.map_err(|_| Unconfirmed)?;
     let expiry = lock_authorized(&tx, auth, intent, reload).await?;
+    mark_validation(&tx, intent, claim, request).await?;
+    commit(tx, &intent.session, expiry).await
+}
+
+/// Use the caller's locked transaction so digest contention leaves this
+/// sidecar-write fence available for a later, read-only recovery attempt.
+pub(crate) async fn mark_validation(
+    tx: &Transaction<'_>,
+    intent: &UploadIntent,
+    claim: &CompletionClaim,
+    request: &CompleteRequest<'_>,
+) -> Result<(), UploadError> {
     if tx
         .execute_typed(
             "UPDATE public.ingest_session_completion_claims SET validation_started = true
@@ -194,7 +206,7 @@ pub async fn start_validation(
     {
         return Err(Unconfirmed);
     }
-    commit(tx, &intent.session, expiry).await
+    Ok(())
 }
 
 pub(crate) async fn lock_authorized(

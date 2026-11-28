@@ -27,7 +27,7 @@ use crate::{
     ingest_session_caller::{
         Authorization, CurrentAuthorization, OpenedUpload, PreparedUpload, UploadError,
     },
-    ingest_session_complete::{self, claim, prior_claim, start_validation, CompleteRequest},
+    ingest_session_complete::{self, claim, prior_claim, CompleteRequest, CompletionClaim},
     ingest_session_request::Request,
     ingest_session_upload::UploadIntent,
     storage_digest_read::uuid_text,
@@ -126,7 +126,6 @@ pub async fn complete_active(
         .confirm_head(&completed, &intent.context, until)
         .await
         .map_err(|_| Unconfirmed)?;
-    start_validation(writer, auth, intent, &claim, receipts, &reload).await?;
     let envelope = || EnrolledEnvelope {
         authorized_root: storage.root,
         context: &intent.context,
@@ -156,10 +155,12 @@ pub async fn complete_active(
         auth,
         intent,
         &origin.manifest,
-        claim.map_id,
+        &claim,
+        receipts,
         &reload,
     )
-    .await?;
+    .await
+    .map_err(|_| Unconfirmed)?;
     let mut sidecars = Vec::with_capacity(origin.pages.len());
     for (index, page) in origin.pages.iter().enumerate() {
         let put = SidecarPut::new(
@@ -214,7 +215,8 @@ pub async fn complete_active(
             storage.retain_until,
             async |id: &str, _: &CompletionScope<'_>| reload(id).await,
         )
-        .await?;
+        .await
+        .map_err(|_| Unconfirmed)?;
     Ok(())
 }
 
@@ -223,9 +225,11 @@ async fn store_candidate(
     auth: Authorization<'_>,
     intent: &UploadIntent,
     manifest: &OriginManifest,
-    map_id: [u8; 16],
+    claim: &CompletionClaim,
+    request: &CompleteRequest<'_>,
     reload: impl AsyncFnOnce(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
 ) -> Result<CandidateIntent, UploadError> {
+    let map_id = claim.map_id;
     let [_, identities @ ..] = intent.context.identities;
     let [environment, library, object, _, _] = identities.map(uuid_text);
     let hashes: Vec<Vec<u8>> = manifest
@@ -241,6 +245,7 @@ async fn store_candidate(
         .collect();
     let tx = begin(writer).await.map_err(|_| Unconfirmed)?;
     let expiry = ingest_session_complete::lock_authorized(&tx, auth, intent, reload).await?;
+    ingest_session_complete::mark_validation(&tx, intent, claim, request).await?;
     let generation = tx
         .query_typed_one(
             "SELECT public.reserve_storage_digest($1::text::uuid, 3600)",
