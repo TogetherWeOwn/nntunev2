@@ -1109,9 +1109,13 @@ failure reason.
 The protected production workflow checks redaction in a Wrangler `deploy`
 dry run and reads the production web Worker's effective settings before
 promotion. Observability is a Worker-level setting. Wrangler `versions
-upload` omits it, so configure it during an authorized production window
-before promotion. A future production API lane must verify its own effective
+upload` omits it. During an authorized production window, the Operator can
+apply the reviewed observability settings with Cloudflare's [script settings
+API][worker-settings] and record the pinned Worker's settings readback in the
+release evidence. A future production API lane must verify its own effective
 redaction before issuing production Subsonic credentials.
+
+[worker-settings]: https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/settings/methods/edit/
 
 Before any real Subsonic credentials are provisioned, the authorized
 operator must read back query-string redaction in the deployed staging API
