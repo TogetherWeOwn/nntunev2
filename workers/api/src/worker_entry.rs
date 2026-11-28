@@ -1822,8 +1822,8 @@ impl PgStore {
                         reached.set("api.db.connect_failed.trial_identity");
                         handlers::private_trial::registration::connect_stage_role(
                             env,
-                            "PRIVATE_TRIAL_APP_DB",
-                            "nntune_trial_app",
+                            handlers::private_trial::worker::APP_BINDING,
+                            handlers::private_trial::worker::APP_ROLE,
                         )
                         .await
                         .map(PgClient::new)

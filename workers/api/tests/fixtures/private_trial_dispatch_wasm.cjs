@@ -158,6 +158,7 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
   const pins = process.env.TRIAL_IDENTITY_OIDS ?? '';
   assert.match(pins, /^[1-9][0-9]*\|[1-9][0-9]*$/);
   const [databaseOid, roleOid] = pins.split('|').map(Number);
+  assert.match(process.env.TRIAL_APP_ROLE_OID ?? '', /^[1-9][0-9]*$/);
   assert.notEqual(databaseOid, roleOid);
   const sha = '1'.repeat(40);
   const version = 'test-version';
@@ -256,5 +257,25 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     const billing = { ...env, get HYPERDRIVE() { sharedReads++; return undefined; } };
     assert.equal(await storeConnected(billing, true), false, 'armed billing connection');
     assert.equal(sharedReads, 0, 'armed billing must refuse before looking up the shared binding');
+  });
+
+  await t.test('disarmed app probe reads its migration ledger', async (subtest) => {
+    const appBinding = 'PRIVATE_TRIAL_APP_DB';
+    const appRole = 'nntune_trial_app';
+    const appOid = Number(process.env.TRIAL_APP_ROLE_OID);
+    const response = await dispatch(identityRequest(), {
+      ...identityEnv('app'),
+      BUILD_SHA: sha,
+      PRIVATE_TRIAL_IDENTITY_VERSION: { id: version },
+      [appBinding]: new Hyperdrive(database, appRole, subtest),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      build_sha: sha, version_id: version,
+      rows: [[appBinding, {
+        identity: [database, databaseOid, appRole, appOid, appRole, appOid],
+        ledger: [['0001_app_fixture.sql', 'a'.repeat(64)]],
+      }]],
+    });
   });
 });

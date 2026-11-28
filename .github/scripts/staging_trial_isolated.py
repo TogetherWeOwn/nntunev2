@@ -70,8 +70,9 @@ def selfhost_target_config(raw, *, fixture=False):
             or any(not isinstance(routes[key], list) or len(routes[key]) != 2 or routes[key][0] != host
                    or type(routes[key][1]) is not int or not 1 <= routes[key][1] <= 65535
                    for key, host in hosts.items())
-            or not isinstance(roles, dict) or roles.keys() != ROLES.keys()
+            or not isinstance(roles, dict) or not ROLES.keys() <= roles.keys() <= ROLES.keys() | {"app"}
             or not all(oid(roles[key]) for key in ("owner", "executor"))
+            or ("app" in roles and not oid(roles["app"]))
             or any(roles[key] is not None and not oid(roles[key]) for key in SERVING)
             or len({value for value in roles.values() if value is not None}) != sum(
                 value is not None for value in roles.values())):

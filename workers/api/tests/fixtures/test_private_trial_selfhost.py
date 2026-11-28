@@ -20,6 +20,7 @@ sys.path[:0] = [str(ROOT / ".github/scripts"), str(OPS)]
 from create_tls import create_tls
 from private_trial_catalog import apply_catalog, create_catalog
 from staging_api_identity import Unavailable
+from staging_api_schema_gate import load_expected
 from staging_apply import StagingApplyError
 from staging_trial_ambient_acl import SELFHOST_CATALOG, compose_selfhost
 from staging_trial_identity import verify
@@ -437,6 +438,34 @@ class Qualification(unittest.TestCase):
             with self.assertRaises(ValueError):
                 api_vars(env | {arm: "true"})
 
+    def test_disarmed_app_requires_the_pinned_role_and_complete_ledger(self):
+        pins = {"database_oid": 20000, "role_oids": {"app": 20001}}
+        deploy = {"identity": "matched", "build_sha": "a" * 40, "version_id": "version", "deployment_id": "deployment"}
+        binding = "PRIVATE_TRIAL_APP_DB"
+        identity = [DATABASE, 20000, "nntune_trial_app", 20001, "nntune_trial_app", 20001]
+        ledger = [[file, digest] for file, digest, _ in load_expected()]
+
+        def reply(proof):
+            return {**deploy, "rows": [[binding, proof]]}
+
+        proof = {"identity": identity, "ledger": ledger}
+        self.assertEqual(verify("app", pins, deploy, reply(proof))["app_schema"], "matched")
+        with self.assertRaises(Unavailable):
+            verify("app", pins | {"role_oids": {}}, deploy, reply(proof))
+        for changed in ({"identity": [*identity[:-1], 20002]}, {"ledger": ledger[:-1]},
+                        {"ledger": [*ledger, ledger[0]]}, {"ledger": [["wrong", "a" * 64]]}):
+            with self.subTest(changed=list(changed)), self.assertRaises(Unavailable):
+                verify("app", pins, deploy, reply(proof | changed))
+
+        env = {"PRIVATE_TRIAL_IDENTITY_MODE": "app", binding + "_STAGING_ID": "a" * 32}
+        rendered = "\n".join(trial_db_bindings(env))
+        self.assertIn(f'binding = "{binding}"', rendered)
+        self.assertEqual(rendered.count("[[env.staging.hyperdrive]]"), 1)
+        for arm in ("PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED", "PRIVATE_MUSIC_STAGING_JOURNEY",
+                    "PRIVATE_PLAYBACK_STAGING_ENABLED"):
+            with self.assertRaises(ValueError):
+                trial_db_bindings(env | {arm: "true"})
+
     def test_target_kind_pins_are_disjoint(self):
         cfg = {"database_oid": 16494, "executor_oid": 20001, "direct": "direct.fixture.psdb.cloud",
                "direct_port": 5432, "routed": "routed.fixture.psdb.cloud", "routed_port": 6432,
@@ -447,6 +476,11 @@ class Qualification(unittest.TestCase):
                  "server_sha256": "b" * 64, "routes": {key: [host, 5432] for key, host in HOSTS.items()},
                  "role_oids": {key: 20001 + n for n, key in enumerate(ROLES)}}
         self.assertEqual(selfhost_target_config(json.dumps(stock)), stock)
+        app_stock = stock | {"role_oids": stock["role_oids"] | {"app": 20100}}
+        self.assertEqual(selfhost_target_config(json.dumps(app_stock)), app_stock)
+        for bad in (None, stock["role_oids"]["owner"]):
+            with self.assertRaises(ValueError):
+                selfhost_target_config(json.dumps(stock | {"role_oids": stock["role_oids"] | {"app": bad}}))
         with self.assertRaises(ValueError):
             selfhost_target_config(json.dumps(cfg))
         with self.assertRaises(ValueError):
