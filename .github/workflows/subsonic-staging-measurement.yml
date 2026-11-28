@@ -1,0 +1,75 @@
+name: subsonic-staging-measurement
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify_preflight:
+        description: Verify placement and off-state readiness in the authorized staging window
+        type: boolean
+        default: false
+      expected_deployment_id:
+        description: Off deployment ID from the trusted staging API receipt
+        type: string
+      expected_version_id:
+        description: Version ID from the same receipt
+        type: string
+      expected_build_sha:
+        description: Staging build SHA from the same receipt
+        type: string
+      placement_sha256:
+        description: SHA-256 of the independently reviewed placement receipt
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: Rehearse the pinned measurement matrix offline
+    if: >-
+      ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: python3 -I scripts/subsonic-staging-runner.py --simulate
+
+  preflight:
+    name: Verify Subsonic measurement preflight (read only)
+    needs: rehearsal
+    if: inputs.verify_preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: deploy-staging-main
+      cancel-in-progress: false
+      queue: max
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate dedicated credentials and the off deployment pin
+        env:
+          EXPECTED_STAGING_DEPLOYMENT_ID: ${{ inputs.expected_deployment_id }}
+          EXPECTED_STAGING_VERSION_ID: ${{ inputs.expected_version_id }}
+          EXPECTED_STAGING_BUILD_SHA: ${{ inputs.expected_build_sha }}
+          PLACEMENT_SHA256: ${{ inputs.placement_sha256 }}
+          APPROVED_PLACEMENT_SHA256: ${{ vars.SUBSONIC_MEASUREMENT_PLACEMENT_SHA256 }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUBSONIC_STAGING_WORKERS_READ_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
+          PLANETSCALE_OBSERVER_URL_STAGING: ${{ secrets.PLANETSCALE_OBSERVER_URL_STAGING }}
+          SUBSONIC_MEASUREMENT_ACCESS_CLIENT_ID: ${{ secrets.SUBSONIC_MEASUREMENT_ACCESS_CLIENT_ID }}
+          SUBSONIC_MEASUREMENT_ACCESS_CLIENT_SECRET: ${{ secrets.SUBSONIC_MEASUREMENT_ACCESS_CLIENT_SECRET }}
+          SUBSONIC_MEASUREMENT_RUNNER: ${{ secrets.SUBSONIC_MEASUREMENT_RUNNER }}
+          SUBSONIC_MEASUREMENT_FIXTURE_KEY: ${{ secrets.SUBSONIC_MEASUREMENT_FIXTURE_KEY }}
+          SUBSONIC_HEALTH_ACCESS_CLIENT_ID: ${{ secrets.SUBSONIC_HEALTH_ACCESS_CLIENT_ID }}
+          SUBSONIC_HEALTH_ACCESS_CLIENT_SECRET: ${{ secrets.SUBSONIC_HEALTH_ACCESS_CLIENT_SECRET }}
+        run: exec timeout -k 2s 75s python3 -I .github/scripts/subsonic_staging_measurement_preflight.py
