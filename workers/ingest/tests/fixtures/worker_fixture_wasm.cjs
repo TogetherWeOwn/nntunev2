@@ -1,10 +1,12 @@
 'use strict';
 
 const { registerHooks } = require('node:module');
+const { readFileSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 
-module.exports = function loadWorker(path, postgres = false) {
+module.exports = function loadWorker(path, postgres = false, { workerTimers = false } = {}) {
   // Load the Worker with runtime modules that refuse calls outside the fixture.
+  const workerUrl = workerTimers ? pathToFileURL(path).href : null;
   const workerStubs = new Map([
     ['cloudflare:workers', 'export const tracing = new Proxy({}, { get: refuse });'],
   ]);
@@ -22,6 +24,16 @@ module.exports = function loadWorker(path, postgres = false) {
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
+      if (url === workerUrl) {
+        // wasm-bindgen prefers its module's self binding when resolving
+        // WorkerGlobalScope. The Node host retains its own timer objects.
+        const scope = JSON.stringify(require.resolve('./worker_timer_scope.cjs'));
+        return {
+          format: 'commonjs',
+          source: `'use strict';\nconst self = require(${scope})();\n${readFileSync(new URL(url), 'utf8')}`,
+          shortCircuit: true,
+        };
+      }
       const stub = workerStubs.get(url);
       if (stub !== undefined) {
         return {

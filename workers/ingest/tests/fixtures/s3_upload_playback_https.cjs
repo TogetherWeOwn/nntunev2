@@ -11,7 +11,7 @@ const { setImmediate } = require('node:timers/promises');
 const loadWorker = require('./worker_fixture_wasm.cjs');
 const { upload_for_playback } = loadWorker(process.env.INGEST_WASM_JS, true);
 const { resolve_uploaded_playback, seed_subsonic_playback, subsonic_playback_fetch } =
-  loadWorker(process.env.CATALOGUE_PLAYBACK_WASM_JS, true);
+  loadWorker(process.env.CATALOGUE_PLAYBACK_WASM_JS, true, { workerTimers: true });
 const exerciseSubsonic = require('./subsonic_playback_fetch.cjs');
 const { fetch: streamFetch, delivered_meter_window } = require('../../../stream/tests/fixtures/s3_stream_wasm.cjs');
 const {
