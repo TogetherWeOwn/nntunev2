@@ -11,7 +11,7 @@ use nntune_core::{
     media_envelope::EnvelopeContext,
     origin_sealer::MAX_NEW_PLAINTEXT,
     s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
-    s3_signing::{encode_query_value, S3SigningKey},
+    s3_signing::{encode_query_value, S3PresignedPart, S3SigningKey},
 };
 use sha2::{Digest, Sha256};
 use worker::{
@@ -35,7 +35,7 @@ use super::{
     session_outcome::CompletionScope,
     session_upload::{self, DurableUpload, HandoffError},
     sidecar::{CompletedSidecar, SidecarError, SidecarPut, SidecarPutReply},
-    CompletedVersionedMedia, MultipartError, UploadPart, UploadedPart, MAX_COMPLETION_BODY,
+    CompletedVersionedMedia, MultipartError, Plan, UploadPart, UploadedPart, MAX_COMPLETION_BODY,
 };
 use crate::pool_deadline::race_against_deadline;
 
@@ -75,9 +75,70 @@ pub struct S3CompletionSender {
     signing: S3SigningKey,
 }
 
+/// A bearer capability for one immutable ciphertext part. Do not log the URL.
+pub struct PresignedUploadPart {
+    pub url: String,
+    pub ciphertext_bytes: usize,
+    pub expires_at: u64,
+}
+
 impl S3CompletionSender {
     pub fn matches_storage(&self, configuration: [u8; 16], bucket: &str) -> bool {
         self.configuration == configuration && self.bucket == bucket
+    }
+
+    /// Issue only after the scoped part checksum and durable target are committed.
+    pub fn presign_part(
+        &self,
+        upload: &DurableUpload<'_>,
+        number: u32,
+        checksum: &str,
+        authorization_cutoff: SystemTime,
+    ) -> Option<PresignedUploadPart> {
+        let target = upload.target();
+        let context = upload.context();
+        if !self.matches_storage(context.identities[5], target.bucket) {
+            return None;
+        }
+        let header = nntune_core::media::Header::from_bytes(&context.header);
+        let plan = Plan::new(target, header, context.plaintext_len).ok()?;
+        let length = plan.ciphertext_part_len(number)?;
+        let now = Date::now().as_millis() / 1000;
+        let cutoff = upload
+            .usable_until()
+            .min(authorization_cutoff)
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        let ttl_seconds = cutoff.checked_sub(now)?.min(300) as u32;
+        // Round the signing time down, so expiry never exceeds either cutoff.
+        let date = js_sys::Date::new(&JsValue::from_f64(now as f64 * 1000.0));
+        let iso = date.to_iso_string().as_string()?;
+        let date = format!("{}Z", iso.get(..19)?.replace(['-', ':'], ""));
+        let path = format!("/{}/{}", target.bucket, target.key);
+        let host =
+            &self.endpoint[worker::url::Position::BeforeHost..worker::url::Position::AfterPort];
+        let query = self.signing.presign_upload_part(
+            &date,
+            &S3PresignedPart {
+                host,
+                path: &path,
+                upload_id: target.upload_id,
+                number,
+                length: length as u64,
+                checksum,
+                ttl_seconds,
+            },
+        )?;
+        Some(PresignedUploadPart {
+            url: format!(
+                "{}{path}?{}",
+                self.endpoint.origin().ascii_serialization(),
+                query.as_str(),
+            ),
+            ciphertext_bytes: length,
+            expires_at: now + u64::from(ttl_seconds),
+        })
     }
 
     /// Load a canonical HTTPS origin and credentials from trusted configuration.

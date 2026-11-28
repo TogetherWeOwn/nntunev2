@@ -78,6 +78,10 @@ impl<'a> DurableUpload<'a> {
         self.usable_until
     }
 
+    pub(super) fn context(&self) -> &EnvelopeContext {
+        self.context
+    }
+
     pub(super) fn completion_marker(&self) -> &str {
         &self.completion_marker
     }
