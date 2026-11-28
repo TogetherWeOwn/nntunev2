@@ -1206,44 +1206,41 @@ def main() -> int:
                         updated_at, release_label_output,
                     )
 
-                exact_counts = [
+                else:
+                    # The shared count checks treat omitted sidecars as empty.
+                    work_count = label_count = recording_recording_count = 0
+                    artist_alias_count = release_alias_count = release_group_alias_count = 0
+                    work_alias_count = label_alias_count = recording_alias_count = 0
+
+                for table, input_count, output_count in (
                     ("artist", counts["artist"], artist_count),
+                    ("work", counts.get("work", 0), work_count),
+                    ("label", counts.get("label", 0), label_count),
                     ("release_group", counts["release_group"], release_group_count),
                     ("release", counts["release"], release_count),
                     ("recording", counts["recording"], recording_count),
                     ("track", counts["track"], track_count),
                     ("url", counts["url"], url_count),
-                ]
-                dedup_counts = [
-                    ("artist_url", counts["l_artist_url"], artist_url_count),
-                    ("recording_url", counts["l_recording_url"], recording_url_count),
-                    ("recording_music_video", music_video_input, music_video_count),
-                    ("recording_isrc", counts["isrc"], isrc_count),
-                ]
-                if not IMPORT_ONLY:
-                    exact_counts[1:1] = [
-                        ("work", counts["work"], work_count),
-                        ("label", counts["label"], label_count),
-                    ]
-                    dedup_counts[:0] = [
-                        ("artist_alias", counts["artist_alias"], artist_alias_count),
-                        ("release_alias", counts["release_alias"], release_alias_count),
-                        ("release_group_alias", counts["release_group_alias"], release_group_alias_count),
-                        ("work_alias", counts["work_alias"], work_alias_count),
-                        ("label_alias", counts["label_alias"], label_alias_count),
-                        ("recording_alias", counts["recording_alias"], recording_alias_count),
-                    ]
-                    dedup_counts.insert(-1, (
-                        "recording_recording",
-                        counts["l_recording_recording"] - music_video_input,
-                        recording_recording_count,
-                    ))
-                for table, input_count, output_count in exact_counts:
+                ):
                     if input_count and output_count == 0:
                         raise ValueError(f"{table} input is non-empty but curated output is empty")
                     if input_count != output_count:
                         raise ValueError(f"{table} input/output row count mismatch: {input_count} != {output_count}")
-                for table, input_count, output_count in dedup_counts:
+                # Deduplicated projections: only the empty-output guard
+                # applies (dedup legitimately shrinks the row count).
+                for table, input_count, output_count in (
+                    ("artist_alias", counts.get("artist_alias", 0), artist_alias_count),
+                    ("release_alias", counts.get("release_alias", 0), release_alias_count),
+                    ("release_group_alias", counts.get("release_group_alias", 0), release_group_alias_count),
+                    ("work_alias", counts.get("work_alias", 0), work_alias_count),
+                    ("label_alias", counts.get("label_alias", 0), label_alias_count),
+                    ("recording_alias", counts.get("recording_alias", 0), recording_alias_count),
+                    ("artist_url", counts["l_artist_url"], artist_url_count),
+                    ("recording_url", counts["l_recording_url"], recording_url_count),
+                    ("recording_music_video", music_video_input, music_video_count),
+                    ("recording_recording", 0 if IMPORT_ONLY else counts["l_recording_recording"] - music_video_input, recording_recording_count),
+                    ("recording_isrc", counts["isrc"], isrc_count),
+                ):
                     if input_count and output_count == 0:
                         raise ValueError(f"{table} input is non-empty but curated output is empty")
             finally:

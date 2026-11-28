@@ -25,6 +25,11 @@
 # (ingest:checkpoint:/ingest:verify:, nzb:sha256:, mb:lookup:/
 # mb:release-recordings:); see docs/ops.md Worker bindings KV row.
 #
+# [[known_drift]] entries record pre-existing resource-name drift whose
+# value fix is owned by the reconciliation work in docs/ops.md. Each
+# entry suppresses exactly one mismatch and must be deleted once the
+# wrangler value is aligned; the check fails on a stale entry.
+
 [[worker]]
 name = "api"
 config = "workers/api/wrangler.toml.example"

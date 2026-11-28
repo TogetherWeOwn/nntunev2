@@ -41,7 +41,7 @@ integration prerequisites on sibling branches are:
 | [#2](https://github.com/TogetherWeOwn/nntunev2/pull/2), cache ADR | Physical audio/art buckets are separate per environment; prefixes live inside them. |
 | [#14](https://github.com/TogetherWeOwn/nntunev2/pull/14), scaffold | Replace placeholders only when activating the correct consumer bindings. |
 | [#10](https://github.com/TogetherWeOwn/nntunev2/pull/10), ingest | The real `workers/ingest/wrangler.toml` now uses the per-environment queue names with a live `[[queues.consumers]]` stanza in every environment. Do not enable the staging lane until the runbook gate clears (TWO-1660 search intake); see "Operator runbook: enabling staging-mb / staging-ingest" below. |
-| `workers/mb/wrangler.toml`, MB art cache | Staging binds `nntunev2-art-staging`. The default and named production configs bind `nntunev2-art-prod`. Production deployment requires separate release acceptance. |
+| `workers/mb/wrangler.toml`, MB art cache | Staging binds `nntunev2-art-staging`. Both production configs bind `nntunev2-art-prod`. |
 | [#11](https://github.com/TogetherWeOwn/nntunev2/pull/11), E2E | Supply the two pending Access client secrets before enabling the staging URL; see the Access section. |
 
 Their owners must coordinate these fixes at the next permitted review round and
@@ -266,7 +266,7 @@ Existing TWO databases were not touched.
   The host reports it was empty (zero tables) and required no data migration;
   this update did not independently inventory schema objects. The latest receipt records
   that removed PS-DEV branch as $5/month, correcting the earlier $0 statement.
-- **MusicBrainz lifecycle, updated 2026-11-28:** the former `nntunev2-mb`
+- **MusicBrainz lifecycle, updated 2026-11-07:** the former `nntunev2-mb`
   cluster was deleted on 2026-11-06. Its small test seed was not a completed
   MusicBrainz import. App databases and production were untouched. Its MB
   Hyperdrive config was deleted and `HYPERDRIVE_ID_MB` removed; the cleanup
@@ -274,10 +274,10 @@ Existing TWO databases were not touched.
 - After the snapshot alternative failed its interactive latency criterion,
   the owner permitted a conditional replacement: **PS-5 only, ≤$10/month all-in,
   curated CC0 10-table subset, one branch, no development branch or extra
-  replicas**. The Rank 157 handoff on 2026-11-28 reports no live
-  `nntunev2-mb` database in `togetherweown`. Verify current provider inventory
-  and the replacement's 50 GiB storage auto-grow cap at provisioning. Record
-  provisioning, import readiness and staging activation separately.
+  replicas**. The 2026-11-07 setup receipt reports one main branch, zero replicas
+  and a 50 GiB storage auto-grow cap. It reports no import, new Hyperdrive
+  binding, variable restoration or consumer enablement. Provisioning is not
+  import completion, serving readiness or runtime activation.
 - The earlier **$10 combined monthly compute** statement is historical, not a
   current bill. The separate app database has a reported $5/month compute line;
   it is not the replacement mirror's invoice. Mirror estimates of $6.9–8.8/month
@@ -826,7 +826,7 @@ edge. The read never consults the invite ledger or writes audit events.
 | `nntunev2-staging` | `61c87403f119430bbc3a7f571df47002` / `HYPERDRIVE_ID_STAGING` | `nntunev2_staging` on app `main` | staging app, new runtime role (host-reported) |
 | `nntunev2-prod` | `d38a229748f6452bb417c6d33d277a8d` / `HYPERDRIVE_ID_PROD` | `postgres` on app `main` | reserved prod app; clean launch DB deferred |
 | `nntunev2-mb` | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** / `HYPERDRIVE_ID_MB` **unset** | retired origin; replacement unbound | unavailable; no activated replacement |
-| `nntunev2-mb-staging` | `11219d11ea234a0c9cb58c48ce360d9d` reported stale, retirement pending Operator readback | stale origin to verify before retirement | excluded from replacement and variable wiring |
+| `nntunev2-mb-staging` | `11219d11ea234a0c9cb58c48ce360d9d` | stale origin | retire by exact ID after checking live references |
 
 The three-config GET inventory from 2026-10-13 is historical. The 2026-11-06
 cleanup supersedes its MB entry: deletion was followed by GET 404, and the
@@ -839,8 +839,8 @@ A metadata GET is not an ongoing SQL connectivity or privilege test.
 A future shared MB read config would couple staging/prod load, cache behavior
 and outages. Import must use a separately verified least-privilege importer,
 not the read binding, and still competes for the same connection/compute budget.
-The replacement has no activated read binding. A fresh verified config,
-tracked binding/manifest alignment and separate
+The recreated cluster has no activated read binding. Do not restore the deleted
+ID: a new verified config, tracked binding/manifest alignment and separate
 activation acceptance are required before setting `HYPERDRIVE_ID_MB` again.
 
 The two app pools share one PS-5 single-node cluster, alongside direct
@@ -947,9 +947,13 @@ Required bindings per Worker are mapped
 in `.github/scripts/binding_manifest.toml`, and
 `python3 .github/scripts/binding_parity.py` fails on a missing binding,
 staging/prod skew, or a resource name absent from the matrix or tables
-above, naming the Worker, environment and binding. The checker supports
-exact-match `[[known_drift]]` exceptions and fails if an exception is
-stale. KV key parity is outside the binding parity check.
+above, naming the Worker, environment and binding. Resource-name drift
+that predates the value-alignment work (see the reconciliation table
+near the top of this document) is recorded as exact-match
+`[[known_drift]]` manifest entries; delete each entry when its
+wrangler value is aligned — the check fails on a stale entry. Changing
+the binding values themselves, and KV key parity, are separate lanes
+and out of scope for this check.
 
 ## Worker bindings
 
@@ -974,7 +978,8 @@ config sources in the Non-storage bindings inventory below.
 | `ingest` | `INGEST_QUEUE` (producer) | Queue | `nntunev2-ingest-staging` | `nntunev2-ingest-prod` | staging `c9e6afdea0ca487c8d20f799a052b045`; prod `2bf7e1a0edd347c9aada2afbc0c24ae5` |
 | `mb` / `ingest` (shared reserved namespace) | `MB_CACHE` / `INGEST_STATE` / `INGEST_PAYLOADS` | KV | reserved `nntunev2-config-staging` | reserved `nntunev2-config-prod` | staging `1d4f21508a214ebfa8ff7b594989d6f6`; prod `9664ceed71464521bb6baae2d9374006`; all three bindings share the single reserved namespace per env (dedicated namespaces not provisioned). Keys disjoint by prefix: `ingest:checkpoint:`/`ingest:verify:` (`workers/ingest/src/checkpoint.rs`), `nzb:sha256:` (`workers/ingest/src/dispatch.rs:31`), `mb:lookup:`/`mb:release-recordings:` (`workers/mb/src/lib.rs`). Sharing couples quota/blast radius; accepted for staging; split later without code change |
 
-The ingest queue names are aligned. The real
+Known config drift (tracked in the R2 reconciliation table, fixed by the
+owning lanes, not here): the ingest queue names are aligned — the real
 `workers/ingest/wrangler.toml` declares the per-environment producer, consumer
 and DLQ names above. Committed declarations do not prove live consumers: the
 2026-11-06 staging receipt reported none on either staging queue, and this
@@ -1795,122 +1800,131 @@ database URLs, environment values, or personal login identities in them.
 
 ## Operator runbook: enabling staging-mb / staging-ingest
 
-### Rank 157 Phase A: provision and verify the isolated mirror
+**Rank 157 Phase A.** The 2026-11-28 handoff reports the old mirror absent.
+The Operator provisions PostgreSQL `nntunev2-mb` in `togetherweown` /
+`us-east` on PS-5 single-node with only `main`, no dev branches or extra
+replicas, a 50 GiB auto-grow cap and at most $10/month all-in. Apply the
+ordered mirror migrations and use separate least-privilege loader, observer
+and Hyperdrive roles. Keep `DUMP_SEQ` unset and the Live Data Feed retired.
+Verify the official CC0 archive digest and run `etl.sh` with the archive
+timestamp and `MB_ETL_IMPORT_ONLY=1`. Use guarded Boat offload or keep
+`/home` strictly above 60 GB free throughout. Delete temporary tarballs
+immediately. For COPY, match the direct endpoint and SQL database to the
+receipt over `verify-full`; retain archive and TSV digests, native validator
+source, SHA-256, architecture and ABI, plus security and release acceptance.
+Require ten-table readiness and one to five lookup/search probes.
 
-The Operator owns provider provisioning and credential custody. Keep
-`HYPERDRIVE_ID_MB` unset and `INGEST_STAGING_ENABLED` disabled throughout
-Phase A. Rank 155 owns Staging Window 1 through Step 5 of the
-[private music qualification](#private-listening-qualification) and C3
-[trial disposal](staging-trial-disposal.md). Hold the Phase A PR merge
-until that window closes because pushes to `main` redeploy staging.
+Hold the Phase A merge and `HYPERDRIVE_ID_MB` through Rank 155 Step 5 and
+[C3 disposal](staging-trial-disposal.md). Pushes to `main` redeploy staging.
+The Operator verifies a fresh Hyperdrive ID and retires the stale ID in
+the inventory. In Window 2, align both staging Wrangler and manifest
+`MB_DB` pins before wiring the fresh ID and promoting MB and API through
+the [staging checklist](#staging-promotion-checklist). Record cached and
+uncached p95 and cache-hit ratio. Keep ingest disabled until Rank 158.
 
-1. **Provision the target.** In PlanetScale org `togetherweown`, verify
-   absence of the former database and provision `nntunev2-mb` in `us-east`
-   as PS-5 Postgres single-node, with only `main`, no dev branches or extra
-   replicas, a 50 GiB storage auto-grow cap, and at most $10/month all-in.
-   Confirm compute, storage, backup and transfer costs and record the first
-   actual invoice. Record the provider resource and branch identity and
-   verify the direct SQL target over TLS before any migration or load.
-2. **Prepare schema and roles.** Apply only the ordered `target = "mirror"`
-   migrations in [the migration manifest](../migrations/manifest.toml) with
-   the authorized migrator. Verify the empty ten-table catalogue and the
-   migration ledger. Give the dedicated loader role database CONNECT and
-   TEMP, schema USAGE, and SELECT, INSERT and UPDATE on the ten catalogue
-   tables and `mb_import_cursor`. Grant DELETE on `mb_track`,
-   `mb_artist_url`, `mb_recording_url`, `mb_recording_music_video` and
-   `mb_recording_isrc` for the final prunes. Grant SELECT and INSERT on
-   `mb_import_dlq` and USAGE on its ID sequence. Leave `DUMP_SEQ` unset.
-   Give the readiness observer SELECT on the ten tables, cursor and DLQ.
-   Give Hyperdrive its own read-only identity for the catalogue.
-   Verify grants and record identity and TLS outcomes. Keep credentials
-   in the Operator's secret store.
-3. **Prepare the CC0 snapshot.** Pin a dated official
-   [MusicBrainz full export](https://data.metabrainz.org/pub/musicbrainz/data/fullexport/),
-   download only `mbdump.tar.bz2`, and verify it against the publisher's
-   `SHA256SUMS` before ETL. Use
-   [`stream_extract.py`](../containers/mb-import/stream_extract.py) for
-   compressed inputs and record the URL, archive SHA-256, schema sequence
-   and UTC dump timestamp from the archive. Run
-   [the ETL](../containers/mb-import/README.md#initial-dump-etl) with that
-   timestamp, `MB_ETL_CONSUME_INPUTS=1` in dedicated scratch,
-   `MB_ETL_IMPORT_ONLY=1`, and plain TSV output for COPY. Use guarded Boat
-   offload or monitor `/home` for strictly
-   more than 60 GB free throughout, including SQLite and import scratch
-   space. Delete any downloaded tarball immediately after extraction and
-   clean up scratch on exit. The import mode emits ten CC0 projections:
-   `artist`, `release_group`, `release`, `recording`, `track`, `url`,
-   `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`.
-   Hourly Live Data Feed replication remains retired.
-4. **Load and verify.** Before COPY, record security review and release
-   acceptance for the exact source revision, plus the native `mb-validate`
-   binary SHA-256, Rust target architecture and executor ABI (including
-   libc). Supply the validator via `MB_VALIDATE_BIN` and credentials
-   through the secret store. Connect with `verify-full` and match the
-   direct endpoint and `current_database()` to the provisioned identity
-   from step 1. Run `containers/mb-import/import.sh` against the immutable
-   curated TSVs using that connection. Record
-   elapsed time, per-file SHA-256, input lines, loaded rows, and DLQ
-   disposition. With the observer, run
-   [`check-readiness.py`](../containers/mb-import/README.md#initial-mirror-readiness)
-   against independently prepared evidence for all ten tables and one
-   to five lookup/search probes, including a multi-medium release. Retain
-   the readiness input, output and exit status with the import receipt.
-5. **Verify the replacement Hyperdrive.** Create a fresh config for the
-   verified mirror and its read-only role. Read back the origin and
-   verify TLS, SQL reads and the connection budget. Before retiring stale
-   `nntunev2-mb-staging` (`11219d11ea234a0c9cb58c48ce360d9d`), verify
-   the exact config and that active deployments and variable scopes have
-   no reference to it. Retain the retirement readback. The deleted
-   `1c6460d5112448888031973c87f671bc` is permanently ineligible for reuse.
+**Rank 158 ingest activation.** Begin the sequence below after Window 2
+lookup/search acceptance and the Rank 158 intake gate. After the initial load, the Operator can
+use the [read-only mirror readiness check](../containers/mb-import/README.md#initial-mirror-readiness)
+to attach cursor, row-count and release lookup evidence to the existing import
+handoff. Keep that evidence with the approved source and target, elapsed time
+and validator provenance described in the [replacement inventory](#planetscale-postgres).
+A reviewed, coordinated replacement-ID
+change must align `workers/mb/wrangler.toml`, API MB metadata in
+`workers/api/wrangler.toml.example`, `.github/scripts/binding_manifest.toml`,
+relevant binding/deploy contracts and the Hyperdrive inventory **before any
+variable wiring**. Both API and MB deploy assertions pin the manifest ID;
+a new variable alone fails parity, while the retired ID targets no config.
+Do not invent an ID, restore the retired one or provision a resource from this
+runbook. This documentation change neither updates bindings nor accepts
+activation. All existing intake, security and release gates still apply.
 
-### Staging Window 2: activate MusicBrainz lookup and matching
+Operator-owned actions only. No secrets in the repo or the workflow: Worker
+secrets are operator-set in Cloudflare, and the lanes below only ever read
+secret *names* (the `CLOUDFLARE_*` credentials stay in repo secrets). The
+`staging-mb` and `staging-ingest` lanes exist in
+`.github/workflows/deploy.yml` but must stay operator-disabled — no push
+deploys either Worker — until every step below clears, in order:
 
-After Rank 155 Step 5 and C3 close, require the verified import and
-Hyperdrive receipts and the [staging promotion checklist](#staging-promotion-checklist).
-In a reviewed change, pin the new ID in the staging sections of
-`workers/mb/wrangler.toml` and `workers/api/wrangler.toml.example`, both
-staging `MB_DB` entries in `.github/scripts/binding_manifest.toml`, and the
-Hyperdrive inventory above. The API and MB deploy generators require
-matching staging pins. Once the change and activation are admitted, the
-Operator sets the GitHub variable `HYPERDRIVE_ID_MB` to the verified ID.
-Keep `INGEST_STAGING_ENABLED` off until Rank 158 clears the ingest gate.
-
-Use the protected push-to-main deploy lane. Record the `staging-mb` and
-`staging-api` executed deploy steps, `deployed=true`, `outcome=deployed`,
-and `source_sha` matching the admitted commit, the deploy's `BUILD_SHA`
-and available Worker build logs. Confirm `nntune-mb-staging` has no public
-route or `workers.dev` access. Repeat the known-hit lookup and search
-probes through the protected staging API. Record uncached and cached p95,
-cache-hit ratio, deployed versions and rollback disposition.
-
-### Rank 158: staging ingest prerequisites
-
-Enable `INGEST_STAGING_ENABLED` only after Rank 158 and TWO-1660 close
-the intake gate and staging lookup is accepted. The queue consumer
-activates on the first deploy, which requires `staging-mb` to deploy in
-the same run. Use provider readback to verify the app and MB Hyperdrive
-pins, `nntunev2-ingest-staging` and `nntunev2-ingest-dlq-staging`, the
-staging ingest scratch, audio and art buckets, and the shared KV binding
-against the inventory. Through Operator custody, verify that the staging
-API and ingest Workers have matching `INGEST_CALLER_SECRET` values and
-record presence by name only. After deploy, verify the attached
-consumer, private `MB_API` service binding and structured tail records.
-Use the Worker evidence table above for the ingest build and deploy
-outcome.
-
-1. **Configure the one staging read account in the pool registry.** Write
+1. **TWO-1660 gate (ingest only).** Do not enable `staging-ingest` until
+   TWO-1660 closes search intake. The lane reads the public repo variable
+   `INGEST_STAGING_ENABLED`, disabled by default — unset, or any value but
+   `true`, skips every downstream step with a notice, so the live consumer
+   can never deploy before the Operator acts. Leave it unset until intake
+   closes, then set it to `true`. The `[[queues.consumers]]` stanza in
+   `workers/ingest/wrangler.toml` is live, so the consumer goes live the
+   moment the lane first deploys; a search job admitted before the search
+   boundary is wired would burn its retry budget against the unwired
+   boundary and quarantine. Once the replacement prerequisites above clear,
+   `staging-mb` may deploy first — ingest needs it (`needs: [gate, staging-mb]`,
+   since `MB_API` targets `nntune-mb-staging`).
+2. **After replacement alignment and activation acceptance only, wire the
+   staging variables, mb first.** Set the public repo variables (names only,
+   never values) `HYPERDRIVE_ID_MB` then `HYPERDRIVE_ID_STAGING`, matching
+   the newly verified active inventory. The deleted MB ID is historical,
+   never a value to wire; until the coordinated change lands, stop here. Each lane pins its variable against
+   `.github/scripts/binding_manifest.toml` before generating its staging
+   config and fails the job on mismatch, so a mistyped variable blocks the
+   deploy instead of deploying the wrong binding. Set
+   `INGEST_STAGING_ENABLED` to `true` only after step 1 clears — wiring the
+   two Hyperdrive variables alone never enables `staging-ingest` (the api
+   lane already needs `HYPERDRIVE_ID_STAGING` wired).
+3. **Confirm Worker secrets are operator-set in Cloudflare (names only,
+   never values).** The lanes deploy with `--var BUILD_SHA` (public) only.
+   `wrangler secret put` each of the following before enabling the lanes:
+   - ingest staging (`nntune-ingest-staging`): `INGEST_CALLER_SECRET`
+     (required; every route fails closed without it — code
+     `workers/ingest/src/caller_auth.rs`, `workers/ingest/src/lib.rs`).
+   - ingest production shape (`nntune-ingest`, parity only, not deployed by
+     this card): same `INGEST_CALLER_SECRET`, operator-set when production
+     activates.
+   - api worker (staging and prod, `workers/api`): the same value
+     `INGEST_CALLER_SECRET` (grant minting fails closed without it — code
+     `workers/api/src/ingest_grant.rs`); it must match the ingest value.
+   - mb staging (`nntune-mb-staging`) and production shape: no Worker
+     secrets required (only public vars `BUILD_SHA`, `ENVIRONMENT`).
+   Public vars are not secrets: `BUILD_SHA` (lane-supplied `--var`) and
+   ingest `AUDIO_BUCKET_NAME` (`[vars]`). Record secret *presence* by name
+   only, never values.
+4. **Read-only live-inventory verification (no writes).** Before enabling
+   the lanes, confirm the live staging inventory still matches
+   `.github/scripts/binding_manifest.toml` and the tables above: queues
+   `nntunev2-ingest-staging` and `nntunev2-ingest-dlq-staging`, R2 buckets
+   `nntunev2-ingest-scratch-staging` / `nntunev2-audio-staging` /
+   `nntunev2-art-staging`, Hyperdrive ids behind `HYPERDRIVE_ID_MB` and
+   `HYPERDRIVE_ID_STAGING`, and KV namespace ids
+   `1d4f21508a214ebfa8ff7b594989d6f6`. Read-only GETs/listings only; if any
+   live id differs, stop and reconcile the manifest/inventory first — do not
+   enable the lanes.
+5. **Deploy and verify.** Push to `main` and require, on that run, the
+   `staging-mb` job then the `staging-ingest` job to conclude `success`
+   with outputs `deployed=true`, `outcome=deployed`, and `source_sha`
+   equal to the push SHA (which must also equal the deploy's `BUILD_SHA`
+   argument and the Workers' `build_sha` log field — `"unknown"` is never
+   evidence). An ingest run reporting `outcome=disabled` (enable gate unset)
+   or `outcome=mb-not-deployed` (mb skipped unconfigured) is a skip, not a
+   deploy — do not treat it as evidence; wire the missing piece and push
+   again. Then verify, read-only: the Cloudflare dashboard lists
+   deployments for `nntune-mb-staging` and `nntune-ingest-staging`; the
+   queue consumer is attached to `nntunev2-ingest-staging`; no
+   `*.workers.dev` URL serves either Worker (`workers_dev = false`, no
+   routes); mb answers over the `MB_API` service binding (ingest staging
+   `MB_API` targets `nntune-mb-staging`, never public HTTP). Confirm the
+   `nntune-alerts-staging` tail consumer receives both Workers' structured
+   records; the deployment summary alone proves neither health nor staging
+   acceptance.
+6. **Configure the one staging read account in the pool registry.** Write
    against the merged pool-registry admin surface if it has landed;
    otherwise mark this step explicitly blocked on TWO-1643 and do not
    proceed with a manual workaround. Credentials are operator-entered only,
    never in repo, logs, or cards.
-2. **Re-add the omitted bindings later.** Once `nntune-stream-staging`,
+7. **Re-add the omitted bindings later.** Once `nntune-stream-staging`,
    `nntune-repair-staging` and `nntune-transcode-staging` deploy, re-add
    `NNTP_POOL`, `REPAIR_CONTAINER` and `TRANSCODE_CONTAINER` to the ingest
    staging section with the per-environment targets, remove the
    corresponding `absent_in` entries from
    `.github/scripts/binding_manifest.toml`, and re-run binding-parity
    before the next staging deploy.
-3. **Redeploy the prior known-good Worker for rollback.** To roll back a Worker,
+8. **Rollback is a redeploy, never a data restore.** To roll back a Worker,
    follow the [staging deploy lock cutover and rollback
    procedure](#staging-deploy-lock-cutover-and-rollback), then re-run the
    known-good push's `deploy.yml` run (**Re-run all jobs**; never

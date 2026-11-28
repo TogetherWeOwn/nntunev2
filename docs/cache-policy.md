@@ -81,11 +81,11 @@ non-media metadata caching are unchanged.
   subsection) reports no lifecycle rule for the audio buckets — verified
   absence of any reported rule, not an assertion of live Cloudflare-side
   state — see TTL section.
-- `nntunev2-art-staging` / `nntunev2-art-prod`: `ART_CACHE` in
-  `workers/mb/wrangler.toml` uses the staging bucket in `env.staging` and
-  the production bucket in the default and `env.production` configs.
-  The `docs/ops.md` Worker bindings inventory records both names.
-  Lookup/search JSON edge headers are wired
+- `nntunev2-art-staging` / `nntunev2-art-prod`: env and `ART_CACHE`
+  consumer per `workers/mb/wrangler.toml` (default and `env.production`
+  use the production bucket, `env.staging` the staging bucket) and the
+  `docs/ops.md` environments matrix plus
+  worker-bindings row for `mb`. Lookup/search JSON edge headers are wired
   per `workers/mb/src/lib.rs` (`LOOKUP_CACHE_TTL_S = 86400`,
   `SEARCH_CACHE_TTL_S = 300`, `cache_control`, `json_headers`,
   `cache_ttl == None` renders `no-store`, KV keys

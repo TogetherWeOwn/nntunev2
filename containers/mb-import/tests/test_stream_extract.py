@@ -906,13 +906,22 @@ class RecordingRecordingProjectionTest(ProjectionTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({path.name: path.read_bytes() for path in self.curated.iterdir()}, expected)
 
-        types = self.raw / "link_type"
-        types.write_bytes(types.read_bytes().replace(b"recording\trecording\tmusic video",
-                                                     b"recording\turl\tmusic video", 1))
-        refused = self.run_etl(self.raw, MB_ETL_IMPORT_ONLY="1", DUMP_TS="2025-02-04T04:05:06Z")
-        self.assertEqual(refused.returncode, 1, refused.stdout)
-        self.assertIn("is not recording-to-recording", refused.stderr)
-        self.assertEqual({path.name: path.read_bytes() for path in self.curated.iterdir()}, expected)
+        cases = (
+            (self.source, b"323\t214", b"323\t999", "references missing link 999"),
+            ("link", b"214\t504", b"214\t999", "references missing link_type 999"),
+            ("link_type", b"recording\trecording\tmusic video", b"recording\turl\tmusic video", "is not recording-to-recording"),
+        )
+        for name, old, new, error in cases:
+            with self.subTest(name=name):
+                path = self.raw / name
+                contents = path.read_bytes()
+                self.assertIn(old, contents)
+                path.write_bytes(contents.replace(old, new, 1))
+                result = self.run_etl(self.raw, MB_ETL_IMPORT_ONLY="1", DUMP_TS="2025-02-04T04:05:06Z")
+                path.write_bytes(contents)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(error, result.stderr)
+                self.assertEqual({p.name: p.read_bytes() for p in self.curated.iterdir()}, expected)
 
     def test_invalid_references_refuse_without_changing_published_snapshot(self):
         # Recording 52 is referenced only by a video edge, never by an alias
