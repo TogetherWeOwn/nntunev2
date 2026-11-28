@@ -54,7 +54,8 @@ or cookies to S3.
   quotes must be nonempty visible ASCII other than a double quote. Matching completed
   replay returns the GET response. Only return `200` after authenticated
   readback and durable completion. Resolve uncertain outcomes by reading
-  scoped status and retrying the same body while active. The API alone sends
+  scoped status and retrying the same body while active. If the retry stays
+  unresolved, abort and start a new session. The API alone sends
   CompleteMultipartUpload, verifying the provider part sizes, checksums and
   ETags and the exact completed version and ciphertext length. A success
   status carrying an S3 error or an unconfirmed write is insufficient.
@@ -136,9 +137,6 @@ zero-based position `i`. All inputs are synthetic.
 
 ## Staging custody
 Pin the staging database with the `PROGRAMMATIC_INGEST_DATABASE_OID` Worker secret.
-
-The staging API Worker reads the KEK and S3 credentials from Worker secrets.
-`INGEST_STAGING_ENABLED` defaults to absent.
 
 Use the existing [session migration](../migrations/0062_ingest_sessions.sql),
 least-privilege upload writer, separate current authorization reader and

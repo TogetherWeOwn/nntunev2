@@ -10,6 +10,7 @@ const {
   programmatic_completion_worker_test: completeProgrammatic,
 } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
 require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
+require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
 
 const origin = 'https://staging.nntune.com';
 const byteLimit = 177175;
