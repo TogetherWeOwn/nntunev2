@@ -52,6 +52,8 @@ pub mod ingest_session_auth;
 pub mod ingest_session_caller;
 #[cfg(feature = "encrypted-upload-caller")]
 pub mod ingest_session_complete;
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub mod ingest_session_complete_worker;
 pub mod ingest_session_http;
 #[cfg(feature = "encrypted-upload-caller")]
 pub mod ingest_session_key;

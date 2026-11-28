@@ -197,7 +197,7 @@ pub async fn start_validation(
     commit(tx, &intent.session, expiry).await
 }
 
-async fn lock_authorized(
+pub(crate) async fn lock_authorized(
     tx: &Transaction<'_>,
     auth: Authorization<'_>,
     intent: &UploadIntent,
@@ -245,7 +245,11 @@ async fn lock_authorized(
     )
 }
 
-async fn commit(tx: Transaction<'_>, session: &str, expiry: i64) -> Result<(), UploadError> {
+pub(crate) async fn commit(
+    tx: Transaction<'_>,
+    session: &str,
+    expiry: i64,
+) -> Result<(), UploadError> {
     tx.query_typed_opt(
         "SELECT 1 FROM public.ingest_session_reservations WHERE id = $1::text::uuid
          AND clock_timestamp() < LEAST(idle_deadline, absolute_deadline, to_timestamp($2::bigint::double precision))",

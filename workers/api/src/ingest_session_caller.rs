@@ -114,6 +114,19 @@ impl<'a> OpenedUpload<'a> {
         &self.target
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn from_programmatic(
+        prepared: PreparedUpload<'a>,
+        lease: String,
+        target: DurableUpload<'a>,
+    ) -> Self {
+        Self {
+            prepared,
+            lease,
+            target,
+        }
+    }
+
     /// Commit verified readback and the exact final checkpoint together. Pass
     /// freshly loaded authorization and the retention limit from trusted policy.
     /// The post-commit result uses the same trusted reader as replay.
@@ -127,6 +140,57 @@ impl<'a> OpenedUpload<'a> {
             &str,
             &CompletionScope<'_>,
         ) -> Result<Option<CurrentAuthorization>, StoreError>,
+    ) -> Result<CommittedOutcome, UploadError> {
+        self.commit_inner(
+            writer,
+            auth,
+            verified,
+            retain_until,
+            reader,
+            async |_: &CompletionScope<'_>| Ok(i64::MAX),
+        )
+        .await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn commit_programmatic(
+        self,
+        writer: &mut Client,
+        auth: Authorization<'_>,
+        verified: &VerifiedCompletedReadback<'_, '_>,
+        retain_until: i64,
+        reader: impl AsyncFn(
+            &str,
+            &CompletionScope<'_>,
+        ) -> Result<Option<CurrentAuthorization>, StoreError>,
+    ) -> Result<CommittedOutcome, UploadError> {
+        let job = self.prepared.job;
+        self.commit_inner(
+            writer,
+            auth,
+            verified,
+            retain_until,
+            &reader,
+            async |scope: &CompletionScope<'_>| {
+                reauthorize(auth, scope, job, Action::Upload, &reader)
+                    .await
+                    .map_err(outcome_error)
+            },
+        )
+        .await
+    }
+
+    async fn commit_inner(
+        self,
+        writer: &mut Client,
+        auth: Authorization<'_>,
+        verified: &VerifiedCompletedReadback<'_, '_>,
+        retain_until: i64,
+        reader: impl AsyncFnOnce(
+            &str,
+            &CompletionScope<'_>,
+        ) -> Result<Option<CurrentAuthorization>, StoreError>,
+        before_commit: impl AsyncFnOnce(&CompletionScope<'_>) -> Result<i64, UploadError>,
     ) -> Result<CommittedOutcome, UploadError> {
         let auth_until = self.prepared.authorize(auth)?;
         let target = self.target.target();
@@ -173,6 +237,7 @@ impl<'a> OpenedUpload<'a> {
         )
         .await
         .map_err(outcome_error)?;
+        let auth_until = auth_until.min(before_commit(&scope).await?);
         tx.query_typed_opt(
             "SELECT 1 WHERE clock_timestamp() < to_timestamp($1::bigint::double precision)",
             &[(&auth_until, Type::INT8)],

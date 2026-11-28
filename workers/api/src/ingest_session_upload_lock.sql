@@ -3,7 +3,7 @@
 WITH locked AS MATERIALIZED (
     SELECT s.fingerprint, s.write_lease_id, s.idle_deadline, s.absolute_deadline,
            i.generation_id, i.plaintext_bytes, i.header_tag, e.wrapped_record,
-           c.plaintext_sha256, s.terminal_reason
+           c.plaintext_sha256, s.terminal_reason, s.multipart_upload_id IS NOT NULL AS provider_open
     FROM public.ingest_session_reservations s
     JOIN public.storage_object_intents i ON i.object_id = s.id AND i.library_id = s.library_id
     JOIN public.storage_object_envelope_intents e ON e.object_id = i.object_id
@@ -16,5 +16,6 @@ WITH locked AS MATERIALIZED (
     FOR UPDATE OF s
 )
 SELECT fingerprint, write_lease_id, generation_id, plaintext_bytes, header_tag, wrapped_record,
-       plaintext_sha256, floor(extract(epoch FROM LEAST(idle_deadline, absolute_deadline)))::bigint
+       plaintext_sha256, floor(extract(epoch FROM LEAST(idle_deadline, absolute_deadline)))::bigint,
+       provider_open
 FROM locked WHERE terminal_reason IS NULL AND clock_timestamp() < LEAST(idle_deadline, absolute_deadline);

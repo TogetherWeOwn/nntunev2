@@ -4,7 +4,8 @@ use crate::{
         claim, prior_claim, start_validation, CompleteRequest, CompletionClaim,
     },
     ingest_session_http::{Complete, Operation, Route},
-    ingest_session_upload::UploadIntent,
+    ingest_session_key::CreateScope,
+    ingest_session_upload::{load_upload, UploadIntent},
 };
 
 pub(super) async fn prove(
@@ -34,7 +35,19 @@ pub(super) async fn prove(
         )
         .await
         .unwrap();
-    let [_, _, library, session, _, _] = intent.context.identities;
+    let [root_version, environment, library, session, _, configuration] = intent.context.identities;
+    assert!(!intent.provider_open);
+    let scope = CreateScope {
+        environment,
+        library,
+        configuration,
+        root_version,
+    };
+    let reopened = load_upload(writer, auth, &scope, session, &reload)
+        .await
+        .unwrap();
+    assert!(reopened.provider_open);
+    assert_eq!(reopened.lease, intent.lease);
     let mut library = uuid_text(library);
     for boundary in [20, 16, 12, 8] {
         library.insert(boundary, '-')
