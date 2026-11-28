@@ -2155,7 +2155,7 @@ fn credential_from_row(row: &tokio_postgres::Row) -> Result<PasskeyCredential, S
 
 const CREDENTIAL_COLUMNS: &str = "cred_id, user_id, public_key, sign_count, registered_at";
 
-const NATIVE_REST_COLUMNS: &str = "id, user_id, label, key_prefix, key_hmac, pepper_version, \
+pub(crate) const NATIVE_REST_COLUMNS: &str = "id, user_id, label, key_prefix, key_hmac, pepper_version, \
      scopes, created_at, expires_at, last_used_at, revoked_at, created_from_ip";
 
 /// Map a `native_rest_credentials` row (migration 0019). Stored scopes
