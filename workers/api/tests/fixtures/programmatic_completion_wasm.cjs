@@ -76,10 +76,10 @@ class Hyperdrive {
 }
 
 module.exports = (complete) => {
-  test('programmatic completion performs scoped provider recovery and guarded digest admission', async (t) => {
+  test('programmatic completion performs scoped provider recovery and guarded digest admission', { timeout: 120_000 }, async (t) => {
     seed();
     for (const [index, mode] of modes.entries()) {
-      await t.test(mode, async (subtest) => {
+      await t.test(mode, { timeout: 30_000 }, async (subtest) => {
         let mediaKey, wire, sidecar, marker;
         let revocationVisible = false;
         const calls = [];

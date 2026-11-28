@@ -261,7 +261,8 @@ pub async fn programmatic_completion_worker_test(
     let state = writer.query_typed_one(
         "SELECT s.terminal_reason, c.validation_started,
                 EXISTS (SELECT FROM public.storage_digest_map_intents WHERE object_id = s.id),
-                EXISTS (SELECT FROM public.storage_digest_inventory_intents WHERE object_id = s.id),
+                EXISTS (SELECT FROM public.storage_digest_inventory_intents v
+                        JOIN public.storage_digest_map_intents m ON m.map_id = v.map_id WHERE m.object_id = s.id),
                 EXISTS (SELECT FROM public.storage_validated_digest_winners WHERE object_id = s.id)
          FROM public.ingest_session_reservations s JOIN public.ingest_session_completion_claims c ON c.session_id = s.id
          WHERE s.id = $1::text::uuid", &[(&identity, Type::TEXT)],
@@ -294,7 +295,7 @@ pub async fn programmatic_completion_worker_test(
         .unwrap();
         let row = writer.query_typed_one(
             "SELECT s.terminal_reason = 'completed',
-                    EXISTS (SELECT FROM public.storage_digest_inventory_intents WHERE object_id = s.id)
+                    EXISTS (SELECT FROM public.storage_digest_inventory_intents WHERE map_id = s.completed_map_id)
              FROM public.ingest_session_reservations s WHERE s.id = $1::text::uuid", &[(&identity, Type::TEXT)],
         ).await.unwrap();
         assert!(row.get::<_, bool>(0) && row.get::<_, bool>(1));
