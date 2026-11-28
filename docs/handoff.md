@@ -13,7 +13,7 @@ Start with the [roadmap](../ROADMAP.md) for agreed scope and the
   authenticated reads. Keep the existing readers and inventory during the
   transition. The replacement must retire the obsolete NZB fetch, verify and
   repair path.
-- Main contains the [proposed ingest session contract](programmatic-ingest-contract.md),
+- Main contains the [v1 ingest session contract](programmatic-ingest-contract.md),
   inactive request and replay helpers, and code for sealing, exact upload receipts and full
   readback. [#1659](https://github.com/TogetherWeOwn/nntunev2/pull/1659) pins the
   returned media version, [#1661](https://github.com/TogetherWeOwn/nntunev2/pull/1661)

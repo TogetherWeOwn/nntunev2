@@ -34,6 +34,7 @@ fn context(root: u8, plaintext_len: u64) -> EnvelopeContext {
 fn vectors() -> Vec<Vec<u8>> {
     include_str!("media_envelope_vectors.txt")
         .lines()
+        .take_while(|line| !line.starts_with("payload "))
         .map(decode)
         .collect()
 }
@@ -51,6 +52,7 @@ fn approved_envelope_vectors_match_independent_context() {
 fn synthetic_vectors_authenticate_and_wrap() {
     let records = vectors();
     let lengths = [0, 1, 65535, 65536, 65537, 65537, 65537, 65537, 65537, 65537];
+    assert_eq!(records.len(), lengths.len());
     let versions = [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x77, 0x88];
     let key: [u8; 32] = std::array::from_fn(|i| i as u8);
     for (i, record) in records.iter().enumerate() {
