@@ -1,14 +1,18 @@
 use super::*;
+use crate::ingest_session_complete::CompleteRequest;
 use crate::ingest_session_lifecycle::{abort, status, LifecycleError, State};
 use crate::ingest_session_part::{register, PartCommitment, PartError, PartScope};
+use crate::ingest_session_upload::UploadIntent;
 
 pub(super) async fn prove(
     observer: &Client,
     writer: &mut Client,
     auth: Authorization<'_>,
-    [environment, library, session]: [[u8; 16]; 3],
+    intent: &UploadIntent,
+    request: &Request<'_>,
     reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
 ) {
+    let [_, environment, library, session, _, _] = intent.context.identities;
     observer
         .batch_execute(include_str!("../../src/ingest_session_part_schema.sql"))
         .await
@@ -48,6 +52,9 @@ pub(super) async fn prove(
         Ok(expiry)
     );
     assert_eq!(idle().await, progressed);
+    let (completion, claim) =
+        super::completion_claim::prove(observer, writer, auth, intent, request, &reload).await;
+    let completion = CompleteRequest::new(&completion).unwrap();
     part.checksum = [8; 32];
     assert_eq!(
         register(writer, auth, &scope, &part, &reload).await,
@@ -65,6 +72,8 @@ pub(super) async fn prove(
     ).await.unwrap();
     part.number = 1;
     part.checksum = [7; 32];
+    super::completion_claim::refuse_closed(writer, auth, intent, &completion, &claim, &reload)
+        .await;
     assert_eq!(
         register(writer, auth, &scope, &part, &reload).await,
         Err(PartError::Conflict)
@@ -141,6 +150,8 @@ pub(super) async fn prove(
     assert_eq!(aborted.state, State::Aborted);
     let terminal = (None, None, Some("aborted".to_owned()), 1);
     assert_eq!(durable().await, terminal);
+    super::completion_claim::refuse_closed(writer, auth, intent, &completion, &claim, &reload)
+        .await;
     assert_eq!(abort(writer, auth, &scope, reload).await, Ok(aborted));
     assert_eq!(durable().await, terminal);
 }

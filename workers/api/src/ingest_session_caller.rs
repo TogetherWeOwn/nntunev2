@@ -368,7 +368,7 @@ async fn reuse_if(
     .map_err(outcome_error)
 }
 
-fn authorize_scope(
+pub(crate) fn authorize_scope(
     auth: Authorization<'_>,
     scope: &CompletionScope<'_>,
     job: &Job<'_>,
