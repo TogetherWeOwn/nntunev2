@@ -57,6 +57,72 @@ impl<'a> CompleteRequest<'a> {
         let scope = intent.completion_scope();
         scope.library == self.library && scope.fingerprint == &self.fingerprint
     }
+
+    /// A terminal replay checks the complete request identity without
+    /// recovering a provider lease or returning inventory pins.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn verify_completed(
+        &self,
+        reader: &Client,
+        auth: Authorization<'_>,
+        target: &crate::ingest_session_part::PartScope,
+    ) -> Result<(), UploadError> {
+        use nntune_ingest::multipart::session_outcome::CompletionScope;
+        if self.library != target.library {
+            return Err(Refused);
+        }
+        let (env, library, session) = (
+            uuid_text(target.environment),
+            uuid_text(target.library),
+            uuid_text(target.session),
+        );
+        let scope = CompletionScope {
+            environment: target.environment,
+            library: target.library,
+            principal: &auth.record.user_id,
+            session: &session,
+            fingerprint: &self.fingerprint,
+            seal: [0; 16],
+            revision: 0,
+            offset: 0,
+        };
+        let job = Job {
+            id: &session,
+            owner_id: scope.principal,
+            environment: &env,
+            library_id: &library,
+        };
+        authorize_scope(auth, &scope, &job, Action::Upload)?;
+        with_deadline(
+            async {
+                reader
+                    .query_typed_opt(
+                        "SELECT 1 FROM public.ingest_session_reservations s
+                 JOIN public.storage_library_namespaces n ON n.id = s.library_id
+                 JOIN public.ingest_session_completion_claims c ON c.session_id = s.id
+                 WHERE n.environment_id = $1::text::uuid AND s.library_id = $2::text::uuid
+                   AND s.id = $3::text::uuid AND s.principal_id = $4 AND s.fingerprint = $5
+                   AND c.request_sha256 = $6 AND c.map_id = s.completed_map_id
+                   AND s.terminal_reason = 'completed'",
+                        &[
+                            (&env, Type::TEXT),
+                            (&library, Type::TEXT),
+                            (&session, Type::TEXT),
+                            (&scope.principal, Type::TEXT),
+                            (&self.fingerprint.as_slice(), Type::BYTEA),
+                            (&self.hash.as_slice(), Type::BYTEA),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| Unconfirmed)?
+                    .ok_or(Refused)
+            },
+            AUTHORITY_TIMEOUT_MS,
+            Unconfirmed,
+        )
+        .await?;
+        authorize_scope(auth, &scope, &job, Action::Upload).map(|_| ())
+    }
 }
 
 pub struct CompletionClaim {
