@@ -782,9 +782,10 @@ as `role_oids.app` in `SELFHOST_TRIAL_PINS`, and supply the verified
 `SELECT (file, sha256)` on `public.schema_migrations` for this readback.
 Require `PRIVATE_TRIAL_APP_DB` and `app_schema` to report `matched`. The probe
 compares the exact application manifest to the isolated ledger read through
-that binding. It refuses a login with write access to the ledger. Verify the
+that binding. It refuses active write privileges on the ledger. Verify the
 provider origin, TLS and cache settings as above, verify the application
-grants separately, and restore the disarmed API after the probe.
+grants and role memberships separately, and restore the disarmed API after
+the probe.
 
 Record one independently verified result per binding in the protected C2
 handoff. Include evidence references and match or pass outcomes. Keep
