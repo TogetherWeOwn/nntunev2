@@ -80,21 +80,30 @@ impl<'a> Plan<'a> {
         }
     }
 
+    pub fn part_count(self) -> u32 {
+        self.ciphertext_len.div_ceil(PART_BYTES as u64) as u32
+    }
+
+    /// Exact byte length of the one-based part in the ciphertext object.
+    pub fn ciphertext_part_len(self, number: u32) -> Option<usize> {
+        let start = u64::from(number.checked_sub(1)?) * PART_BYTES as u64;
+        (start < self.ciphertext_len).then(|| Self::part_len(self.ciphertext_len - start))
+    }
+
     fn part_len(remaining: u64) -> usize {
         remaining.min(PART_BYTES as u64) as usize
     }
 
     pub fn complete(self, parts: Vec<UploadedPart<'a>>) -> Result<Completion<'a>> {
-        let count = self.ciphertext_len.div_ceil(PART_BYTES as u64) as usize;
+        let count = self.part_count() as usize;
         if parts.len() != count {
             return Err(MultipartError::Geometry);
         }
         let mut composite = Sha256::new();
         for (index, part) in parts.iter().enumerate() {
-            let remaining = self.ciphertext_len - index as u64 * PART_BYTES as u64;
             if part.plan != self
                 || part.number != index as u32 + 1
-                || part.len != Self::part_len(remaining)
+                || Some(part.len) != self.ciphertext_part_len(part.number)
             {
                 return Err(MultipartError::PartReceipt);
             }

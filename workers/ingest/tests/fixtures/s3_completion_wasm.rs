@@ -41,6 +41,42 @@ fn id(value: u8) -> [u8; 16] {
 }
 
 #[wasm_bindgen]
+pub fn s3_presign_part_test(credential_ms: u32, session_ms: u32, foreign: bool) -> String {
+    let millis = 1_795_867_200_900;
+    let deadline = |offset| super::UNIX_EPOCH + Duration::from_millis(millis + u64::from(offset));
+    let provider = id(6);
+    let sender = S3CompletionSender::new(
+        if foreign { id(7) } else { provider },
+        "fixture-bucket".into(),
+        "https://fixture.test:8443",
+        "fixture-region".into(),
+        "FIXTUREACCESS".into(),
+        "fixture-secret".into(),
+    )
+    .unwrap();
+    let context = EnvelopeContext {
+        identities: [id(1), id(2), id(3), id(4), id(5), provider],
+        plaintext_len: 1,
+        header: [0; 48],
+    };
+    let target = UploadTarget {
+        bucket: "fixture-bucket",
+        key: "media/fixture",
+        upload_id: "upload+/=",
+    };
+    let upload = DurableUpload::new(target, &context, "fixture-session", deadline(session_ms));
+    let result = sender.presign_part_at(
+        &upload,
+        1,
+        &STANDARD.encode([7; 32]),
+        deadline(credential_ms),
+        millis,
+    );
+    serde_json::to_string(&result.map(|part| (part.url, part.ciphertext_bytes, part.expires_at)))
+        .unwrap()
+}
+
+#[wasm_bindgen]
 pub async fn s3_completion_test(
     mode: String,
     read_page: Option<Function>,

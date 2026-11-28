@@ -6,6 +6,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const {
   s3_completion_test: complete, s3_completion_file_selection_test: resumeAfterSelection,
+  s3_presign_part_test: presign,
   s3_fixture_retirement_test: retire,
   s3_multipart_delayed_status_test: completeWithDelayedStatus,
   s3_multipart_conflicting_status_test: completeWithConflictingStatus,
@@ -22,6 +23,25 @@ const ciphertextLength = wireHeaderLength + 1 + 16;
 const headHeaders = { 'x-amz-version-id': version, 'content-length': String(ciphertextLength) };
 const transportFailure = 'Unconfirmed(None)';
 const rejectedWith = (expected) => (error) => error === expected;
+
+test('part URL signs the exact target and earliest bounded expiry', () => {
+  for (const [credential, session, ttl] of [[47_000, 120_000, 47], [120_000, 21_000, 21], [450_000, 600_000, 300]]) {
+    const [url, bytes, expires] = JSON.parse(presign(credential, session, false));
+    const { origin, pathname, searchParams } = new URL(url);
+    assert.equal(origin, 'https://fixture.test:8443');
+    assert.equal(pathname, '/fixture-bucket/media/fixture');
+    assert.equal(searchParams.get('uploadId'), 'upload+/=');
+    assert.equal(searchParams.get('partNumber'), '1');
+    const start = new Date(1_795_867_200_900).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+    assert.equal(searchParams.get('X-Amz-Date'), start);
+    assert.equal(searchParams.get('X-Amz-Expires'), String(ttl));
+    assert.equal(expires, 1_795_867_200 + ttl);
+    assert.equal(bytes, 65);
+  }
+  for (const args of [[0, 120_000, false], [120_000, 0, false], [120_000, 120_000, true]]) {
+    assert.equal(JSON.parse(presign(...args)), null);
+  }
+});
 
 async function verifySignedRequest(request, method, query, operationHeaders, objectKey = mediaKey, targetBucket = bucket) {
   const path = `/${targetBucket}/${objectKey}`;

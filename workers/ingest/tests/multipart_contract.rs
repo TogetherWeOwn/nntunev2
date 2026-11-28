@@ -68,9 +68,16 @@ fn exact_wire_partition_and_retry() {
     for (len, count) in [(boundary - 1, 1), (boundary, 1), (boundary + 1, 2)] {
         let (fake, plan, parts) = FakeS3::fixture(len);
         assert_eq!(parts.len(), count);
+        assert_eq!(plan.part_count(), count as u32);
+        assert_eq!(plan.ciphertext_part_len(0), None);
+        assert_eq!(plan.ciphertext_part_len(count as u32 + 1), None);
         let mut receipts = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let number = i as u32 + 1;
+            assert_eq!(
+                plan.ciphertext_part_len(number),
+                Some(part.request().2.len())
+            );
             fake.upload(part, number);
             receipts.push(fake.upload(part, number));
         }

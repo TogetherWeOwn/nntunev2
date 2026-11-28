@@ -12,6 +12,17 @@ pub struct S3SigningKey {
     secret_key: Zeroizing<String>,
 }
 
+/// Trusted target and exact signed fields for a single multipart PUT.
+pub struct S3PresignedPart<'a> {
+    pub host: &'a str,
+    pub path: &'a str,
+    pub upload_id: &'a str,
+    pub number: u32,
+    pub length: u64,
+    pub checksum: &'a str,
+    pub ttl_seconds: u32,
+}
+
 impl S3SigningKey {
     pub fn new(region: String, access_key: String, secret_key: String) -> Option<Self> {
         let secret_key = Zeroizing::new(secret_key);
@@ -41,22 +52,92 @@ impl S3SigningKey {
     ) -> Option<Zeroizing<String>> {
         validate_timestamp(date)?;
         validate_request(canonical_request, signed_headers, date)?;
-        let day = &date[..8];
-        let scope = format!("{day}/{}/s3/aws4_request", self.region);
-        let digest = hex(&Sha256::digest(canonical_request.as_bytes()));
-        let message = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{digest}");
-        let secret = Zeroizing::new(format!("AWS4{}", self.secret_key.as_str()));
-        let key = mac(secret.as_bytes(), day.as_bytes())?;
-        let key = mac(key.as_ref(), self.region.as_bytes())?;
-        let key = mac(key.as_ref(), b"s3")?;
-        let key = mac(key.as_ref(), b"aws4_request")?;
-        let signature = Zeroizing::new(hex(mac(key.as_ref(), message.as_bytes())?.as_ref()));
+        let scope = self.scope(date);
+        let signature = self.signature(date, &scope, canonical_request)?;
         Some(Zeroizing::new(format!(
             "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={}",
             self.access_key,
             signature.as_str(),
         )))
     }
+
+    /// Sign only UploadPart, for a trusted HTTPS endpoint. Return the query
+    /// separately so the caller must attach it to the exact origin and path.
+    /// Send with the signed length and SHA-256 checksum. Keep URLs out of logs.
+    pub fn presign_upload_part(
+        &self,
+        date: &str,
+        part: &S3PresignedPart<'_>,
+    ) -> Option<Zeroizing<String>> {
+        validate_timestamp(date)?;
+        if !part.path.starts_with('/')
+            || part
+                .path
+                .split('/')
+                .any(|segment| matches!(segment, "." | ".."))
+            || !canonical_encoding(part.path, true)
+            || part.host.is_empty()
+            || !part
+                .host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b))
+            || !(1..=4096).contains(&part.upload_id.len())
+            || !part.upload_id.bytes().all(|b| b.is_ascii_graphic())
+            || !(1..=10_000).contains(&part.number)
+            || !(1..=5 * 1024 * 1024 * 1024).contains(&part.length)
+            || !valid_sha256_base64(part.checksum)
+            || !(1..=300).contains(&part.ttl_seconds)
+        {
+            return None;
+        }
+        let scope = self.scope(date);
+        let credential = encode_query_value(&format!("{}/{scope}", self.access_key));
+        let names = "content-length;host;x-amz-checksum-sha256";
+        let mut query = Zeroizing::new(format!(
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={credential}&X-Amz-Date={date}&X-Amz-Expires={}&X-Amz-SignedHeaders={}&partNumber={}&uploadId={}",
+            part.ttl_seconds, encode_query_value(names), part.number, encode_query_value(part.upload_id),
+        ));
+        let canonical = Zeroizing::new(format!(
+            "PUT\n{}\n{}\ncontent-length:{}\nhost:{}\nx-amz-checksum-sha256:{}\n\n{names}\nUNSIGNED-PAYLOAD",
+            part.path, query.as_str(), part.length, part.host, part.checksum,
+        ));
+        let signature = self.signature(date, &scope, &canonical)?;
+        query.push_str("&X-Amz-Signature=");
+        query.push_str(&signature);
+        Some(query)
+    }
+
+    fn scope(&self, date: &str) -> String {
+        format!("{}/{}/s3/aws4_request", &date[..8], self.region)
+    }
+
+    fn signature(
+        &self,
+        date: &str,
+        scope: &str,
+        canonical_request: &str,
+    ) -> Option<Zeroizing<String>> {
+        let digest = hex(&Sha256::digest(canonical_request.as_bytes()));
+        let message = format!("AWS4-HMAC-SHA256\n{date}\n{scope}\n{digest}");
+        let secret = Zeroizing::new(format!("AWS4{}", self.secret_key.as_str()));
+        let key = mac(secret.as_bytes(), &date.as_bytes()[..8])?;
+        let key = mac(key.as_ref(), self.region.as_bytes())?;
+        let key = mac(key.as_ref(), b"s3")?;
+        let key = mac(key.as_ref(), b"aws4_request")?;
+        Some(Zeroizing::new(hex(
+            mac(key.as_ref(), message.as_bytes())?.as_ref()
+        )))
+    }
+}
+
+fn valid_sha256_base64(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 44
+        && bytes[43] == b'='
+        && b"AEIMQUYcgkosw048".contains(&bytes[42])
+        && bytes[..42]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(b))
 }
 
 fn validate_timestamp(date: &str) -> Option<()> {
@@ -252,5 +333,47 @@ mod tests {
         ] {
             assert!(authorize(invalid).is_none());
         }
+    }
+
+    #[test]
+    fn presigns_the_exact_ciphertext_part() {
+        let key = S3SigningKey::new(
+            "fixture-region".into(),
+            "FIXTUREACCESS".into(),
+            "fixture-secret".into(),
+        )
+        .unwrap();
+        let mut part = S3PresignedPart {
+            host: "fixtures.invalid:8443",
+            path: "/fixture-bucket/media/test",
+            upload_id: "a&b=+/",
+            number: 1,
+            length: 65,
+            checksum: "7lbv8AAaA9+1uG+Fpf5Diq4WX4Yd4JwG7RAGsur6FVs=",
+            ttl_seconds: 47,
+        };
+        let date = "20261124T074000Z";
+        let query = key.presign_upload_part(date, &part).unwrap();
+        assert_eq!(
+            query.as_str(),
+            concat!(
+                "X-Amz-Algorithm=AWS4-HMAC-SHA256",
+                "&X-Amz-Credential=FIXTUREACCESS%2F20261124%2Ffixture-region%2Fs3%2Faws4_request",
+                "&X-Amz-Date=20261124T074000Z&X-Amz-Expires=47",
+                "&X-Amz-SignedHeaders=content-length%3Bhost%3Bx-amz-checksum-sha256",
+                "&partNumber=1&uploadId=a%26b%3D%2B%2F",
+                "&X-Amz-Signature=4a47a08e72f8d5493dc0ce74b0ff81fd6713da3d752690f594ec4988f69d4baf",
+            )
+        );
+        part.length = 66;
+        assert_ne!(
+            query.as_str(),
+            key.presign_upload_part(date, &part).unwrap().as_str()
+        );
+        part.ttl_seconds = 301;
+        assert!(key.presign_upload_part(date, &part).is_none());
+        part.ttl_seconds = 47;
+        part.checksum = "7lbv8AAaA9+1uG+Fpf5Diq4WX4Yd4JwG7RAGsur6FVt=";
+        assert!(key.presign_upload_part(date, &part).is_none());
     }
 }
