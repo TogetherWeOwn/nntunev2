@@ -89,6 +89,19 @@ fn aad(prefix: &[u8; 170]) -> [u8; 194] {
     aad
 }
 
+/// Wrap a freshly issued FileKey only for its committing media header.
+/// The caller must enforce the durable single-writer rules of wrap_scheme2.
+pub fn wrap_session_file_key(
+    root: &[u8; 32],
+    context: &EnvelopeContext,
+    key: &FileKey,
+) -> Result<[u8; 230], EnvelopeError> {
+    let header = Header::from_bytes(&context.header);
+    VerifiedHeader::verify(&Profile::nntune(), KeyMode::Random, key, &header)
+        .map_err(|_| EnvelopeError::InvalidContext)?;
+    wrap_scheme2(root, context, key.expose_secret())
+}
+
 /// Wrap a new immutable lifecycle's key using a caller-selected trusted media root.
 ///
 /// The caller MUST durably serialize the winning lifecycle and key before any

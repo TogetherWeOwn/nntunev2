@@ -44,6 +44,9 @@ mod pending_part;
 #[path = "ingest_session_inventory_pages.rs"]
 mod inventory_pages;
 
+#[path = "ingest_session_create_key.rs"]
+mod create_key;
+
 const DB: &str = "postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_upload_caller_ci";
 const WRITER: &str =
     "postgresql://upload_fixture_writer:ci-throwaway@127.0.0.1:5432/nntune_upload_caller_ci";
@@ -393,6 +396,17 @@ async fn prove_attempt(
         artist: "fixture",
         album: None,
     };
+    if seed == 0 {
+        create_key::prove(
+            observer,
+            authority,
+            writer,
+            auth,
+            &request,
+            [environment, library, configuration, root_id],
+        )
+        .await;
+    }
     let sid = fresh_id().unwrap();
     let fingerprint = request.fingerprint().unwrap();
     let idempotency_key = if publish_fixture {
