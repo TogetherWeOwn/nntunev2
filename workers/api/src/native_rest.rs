@@ -141,7 +141,7 @@ fn base62_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn lowercase_hex(bytes: &[u8]) -> String {
+pub(crate) fn lowercase_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     const HEX: &[u8; 16] = b"0123456789abcdef";
     for &b in bytes {

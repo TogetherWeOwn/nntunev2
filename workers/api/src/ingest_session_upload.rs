@@ -11,10 +11,21 @@ use crate::{
         acquire, fresh_uuid, Authorization, CurrentAuthorization, UploadError, AUTHORITY_TIMEOUT_MS,
     },
     ingest_session_key::CreateScope,
+    ingest_session_part::PartError,
+    native_rest::CredentialError,
     storage_digest_read::{uuid_text, ReadUuid},
     worker_entry::{now_millis, with_deadline},
 };
-use UploadError::{Refused, Unconfirmed};
+use UploadError::Unconfirmed;
+
+impl From<UploadError> for PartError {
+    fn from(error: UploadError) -> Self {
+        match error {
+            UploadError::Refused => Self::Conflict,
+            UploadError::Unconfirmed => Self::Unconfirmed,
+        }
+    }
+}
 
 /// Exact durable inputs. The provider ID is recovered separately through the
 /// handoff and only the holder of the current scoped authority may use these.
@@ -52,7 +63,7 @@ pub async fn load_upload(
     scope: &CreateScope,
     session: [u8; 16],
     reload: impl AsyncFnOnce(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
-) -> Result<UploadIntent, UploadError> {
+) -> Result<UploadIntent, PartError> {
     let environment = uuid_text(scope.environment);
     let library = uuid_text(scope.library);
     let session_id = uuid_text(session);
@@ -73,7 +84,7 @@ pub async fn load_upload(
             Action::Upload,
             Some((&session_id, &job)),
         )
-        .map_err(|_| Refused)
+        .map_err(PartError::Authority)
     };
     check(auth)?;
     let tx = begin(writer).await.map_err(|_| Unconfirmed)?;
@@ -91,12 +102,12 @@ pub async fn load_upload(
         )
         .await
         .map_err(|_| Unconfirmed)?
-        .ok_or(Refused)?;
+        .ok_or(PartError::Conflict)?;
     let current = with_deadline(reload(&auth.record.id), AUTHORITY_TIMEOUT_MS, StoreError)
         .await
         .map_err(|_| Unconfirmed)?
         .filter(|state| state.record.id == auth.record.id)
-        .ok_or(Refused)?;
+        .ok_or(PartError::Authority(CredentialError::Unauthenticated))?;
     let current = Authorization {
         record: &current.record,
         grant: &current.grant,
@@ -119,7 +130,7 @@ pub async fn load_upload(
     };
     let record = bytes(&row, 5)?;
     if !matches_scheme2(&record, &context) {
-        return Err(Unconfirmed);
+        return Err(PartError::Unconfirmed);
     }
     let persisted: Option<ReadUuid> = row.try_get(1).map_err(|_| Unconfirmed)?;
     let lease = match &persisted {
@@ -145,7 +156,7 @@ pub async fn load_upload(
     }
     check(current)?;
     if now_millis() / 1000 >= expires_at {
-        return Err(Refused);
+        return Err(PartError::Conflict);
     }
     tx.commit().await.map_err(|_| Unconfirmed)?;
     Ok(intent)

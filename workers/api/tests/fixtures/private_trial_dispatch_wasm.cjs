@@ -57,6 +57,12 @@ test('programmatic ingest routes are dormant until staging and the explicit flag
     assert.deepEqual(await response.json(), { error: 'unauthenticated' });
   }
   assert.equal((await call('POST', base + '?unexpected=1', armed)).status, 400);
+  const missingPolicy = await dispatch(new Request(base, {
+    method: 'POST', headers: { authorization: `Bearer ntk_${'A'.repeat(43)}` },
+  }), armed);
+  assert.equal(missingPolicy.status, 503);
+  assert.equal(missingPolicy.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await missingPolicy.json(), { error: 'unavailable' });
 });
 
 test('private trial requires every staging arm before reading its bounded body', async () => {

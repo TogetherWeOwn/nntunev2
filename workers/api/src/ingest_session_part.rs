@@ -7,12 +7,14 @@ use crate::{
     handlers::StoreError,
     ingest_session_auth::{authorize, Action, Job},
     ingest_session_caller::{Authorization, CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
+    native_rest::CredentialError,
     storage_digest_read::uuid_text,
     worker_entry::{now_millis, with_deadline},
 };
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PartError {
+    Authority(CredentialError),
     NotFound,
     Refused,
     Conflict,
@@ -63,7 +65,7 @@ pub async fn register(
             Action::Upload,
             Some((&session, &job)),
         )
-        .map_err(|_| Refused)
+        .map_err(PartError::Authority)
     };
     check(auth)?;
     let tx = begin(writer).await.map_err(|_| Unconfirmed)?;
@@ -84,7 +86,7 @@ pub async fn register(
         .await
         .map_err(|_| Unconfirmed)?
         .filter(|state| state.record.id == auth.record.id)
-        .ok_or(Refused)?;
+        .ok_or(PartError::Authority(CredentialError::Unauthenticated))?;
     let current = Authorization {
         record: &current.record,
         grant: &current.grant,
@@ -143,4 +145,19 @@ pub async fn register(
     check(current)?;
     tx.commit().await.map_err(|_| Unconfirmed)?;
     Ok(expiry)
+}
+
+pub async fn confirm_delivery(
+    writer: &mut Client,
+    auth: Authorization<'_>,
+    scope: &PartScope,
+    part: &PartCommitment,
+    expires_at: u64,
+    reload: impl AsyncFnOnce(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
+) -> Result<(), PartError> {
+    let cutoff = register(writer, auth, scope, part, reload).await?;
+    if expires_at > cutoff || expires_at <= now_millis() / 1000 {
+        return Err(PartError::Conflict);
+    }
+    Ok(())
 }

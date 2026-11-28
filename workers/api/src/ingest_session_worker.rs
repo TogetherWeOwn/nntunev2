@@ -16,7 +16,7 @@ use crate::{
     ingest_session_http::{staging_enabled, Operation, Route, WireError},
     ingest_session_key::{create, CreateResult},
     ingest_session_lifecycle::{abort, status, LifecycleError, State, Status},
-    ingest_session_part::{register, PartCommitment, PartError, PartScope},
+    ingest_session_part::{confirm_delivery, register, PartCommitment, PartError, PartScope},
     ingest_session_stage_policy::worker::StageRuntime,
     ingest_session_upload::load_upload,
     native_rest::{self, CredentialError, Scope},
@@ -93,13 +93,7 @@ async fn handle(req: &mut Request, env: &Env) -> Result<(u16, Value), Problem> {
         &current.record.user_id,
         &peers,
     )
-    .map_err(|error| {
-        if error == CredentialError::Forbidden {
-            FORBIDDEN
-        } else {
-            UNAUTHENTICATED
-        }
-    })?;
+    .map_err(credential_error)?;
     let body = with_deadline(
         async { Ok(collect_worker_body(req, route.body_cap()).await) },
         10_000,
@@ -192,7 +186,7 @@ async fn operate(
                 }
                 CreateResult::New(created) => {
                     let id = created.context.identities[3];
-                    let header = encode_hex(&created.context.header);
+                    let header = native_rest::lowercase_hex(&created.context.header);
                     let geometry =
                         DigestGeometry::new(created.context.plaintext_len).ok_or(UNAVAILABLE)?;
                     let status = status_of(writer, id).await?;
@@ -200,7 +194,7 @@ async fn operate(
                         return Err(CONFLICT);
                     }
                     let key = created.into_file_key();
-                    let file_key = Zeroizing::new(encode_hex(key.expose_secret()));
+                    let file_key = Zeroizing::new(native_rest::lowercase_hex(key.expose_secret()));
                     let mut body = status_json(id, status);
                     body["ciphertext_bytes"] = geometry.sealed_len().into();
                     body["part_count"] =
@@ -226,7 +220,7 @@ async fn operate(
                 .map_err(part_error)?;
             let intent = load_upload(writer, auth, &scoped, id, &reload)
                 .await
-                .map_err(upload)?;
+                .map_err(part_error)?;
             let [_, _, _, object, generation, _] = intent.context.identities;
             let key = format!("media/{}/{}", uuid_text(object), uuid_text(generation));
             let cutoff = UNIX_EPOCH
@@ -247,14 +241,16 @@ async fn operate(
             let part = sender
                 .presign_part(&target, number, &checksum, cutoff)
                 .ok_or(UNAVAILABLE)?;
-            // Reacquire the session fence after provider I/O, before handing
-            // out the capability. Replaying the checksum leaves idle alone.
-            let delivery_cutoff = register(writer, auth, &scope(id), &commitment, reload)
-                .await
-                .map_err(part_error)?;
-            if part.expires_at > delivery_cutoff || part.expires_at <= now_millis() / 1000 {
-                return Err(CONFLICT);
-            }
+            confirm_delivery(
+                writer,
+                auth,
+                &scope(id),
+                &commitment,
+                part.expires_at,
+                reload,
+            )
+            .await
+            .map_err(part_error)?;
             Ok((
                 200,
                 json!({ "url": part.url, "expires_at": part.expires_at, "headers": {
@@ -281,7 +277,7 @@ async fn operate(
             }
             let intent = load_upload(writer, auth, &scoped, id, &reload)
                 .await
-                .map_err(upload)?;
+                .map_err(part_error)?;
             let (sender, bucket) = runtime.sender(env).ok_or(UNAVAILABLE)?;
             let root = StageRuntime::root(env).ok_or(UNAVAILABLE)?;
             let retain_until =
@@ -311,19 +307,6 @@ fn status_json(id: [u8; 16], status: Status) -> Value {
     json!({ "session_id": session, "state": status.state, "expires_at": status.expires_at })
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|&x| {
-            [
-                char::from(HEX[usize::from(x >> 4)]),
-                char::from(HEX[usize::from(x & 15)]),
-            ]
-        })
-        .collect()
-}
-
 fn upload(error: UploadError) -> Problem {
     match error {
         UploadError::Refused => CONFLICT,
@@ -342,9 +325,18 @@ fn lifecycle(error: LifecycleError) -> Problem {
 
 fn part_error(error: PartError) -> Problem {
     match error {
+        PartError::Authority(error) => credential_error(error),
         PartError::NotFound => NOT_FOUND,
         PartError::Refused => INVALID,
         PartError::Conflict => CONFLICT,
         PartError::Unconfirmed => UNAVAILABLE,
+    }
+}
+
+fn credential_error(error: CredentialError) -> Problem {
+    match error {
+        CredentialError::Unauthenticated => UNAUTHENTICATED,
+        CredentialError::Forbidden => FORBIDDEN,
+        CredentialError::RandomnessUnavailable => UNAVAILABLE,
     }
 }
