@@ -29,6 +29,9 @@ mod catalogue;
 #[path = "programmatic_list_parts_wasm.rs"]
 mod programmatic_list_parts;
 
+#[path = "programmatic_recovery_wasm.rs"]
+mod programmatic_recovery;
+
 // Mono, 8-bit, 19 constant samples at 44.1 kHz.
 const FLAC: &[u8] = b"fLaC\x80\0\0\x22\0\x10\0\x10\0\0\0\0\0\0\x0a\xc4\x40\x70\0\0\0\x13\
     \x46\xd2\xbe\x27\x5e\xd2\xdd\x86\xab\x2b\x53\x88\xf7\x34\x6d\x15\
