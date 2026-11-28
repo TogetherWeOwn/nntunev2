@@ -275,7 +275,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
     if worker == "stream":
         label += " private-enabled" if mirror else " private-disabled"
     if api_private:
-        label += " private-enabled"
+        label += " private-upload-enabled"
     tag = label.replace(" ", "_")
     gen_script, argv = workflow_commands(wf_text, worker, sha)
     workers = {w["name"]: {b["binding"]: b for b in w["binding"]} for w in manifest["worker"]}
@@ -321,12 +321,17 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
     tree, wdir = fixture(base, worker, f"tree-{tag}")
     if api_private:
         trial = {key: value for key, value in summary_env.items() if key != "GITHUB_STEP_SUMMARY"}
-        trial.pop("HYPERDRIVE_ID_MB", None)
+        storage = {
+            "PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT": "https://objects.example.test",
+            "PRIVATE_PLAYBACK_STAGING_S3_REGION": "test-region",
+        }
+        trial_bindings = {f"PRIVATE_TRIAL_{role}_DB": str(i) * 32
+                          for i, role in enumerate(("UPLOAD", "AUTH", "PUBLISH", "ENROLL"), 1)}
+        trial_ids = {f"{binding}_STAGING_ID": config_id for binding, config_id in trial_bindings.items()}
+        upload_settings = {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **trial_ids}
         generator = step_text(job_text(wf_text, "staging-api"), "Generate staging wrangler.toml")
-        check_variable_mappings(generator, trial)
-        trial.update(PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT="https://objects.example.test",
-                     PRIVATE_PLAYBACK_STAGING_S3_REGION="test-region",
-                     PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION)
+        check_variable_mappings(generator, trial | storage | trial_ids)
+        trial.update(storage, PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION)
         gate = job_text(wf_text, "gate")
         preflight = step_text(gate, "Validate private staging trial settings")
         condition = "        if: ${{ github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '') }}"
@@ -359,7 +364,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                            ("API_SOURCE_SHA", other_sha), ("STREAM_SOURCE_SHA", other_sha)):
             bad = run(ready_args, cwd=tree, env={**ready_env, key: value}, label=f"armed web refuses wrong {key}")
             check(bad.returncode != 0, f"armed web accepted wrong {key}")
-        check_variable_mappings(preflight, trial)
+        check_variable_mappings(preflight, trial | upload_settings)
         stream_dir = tree / "workers/stream"
         stream_dir.mkdir()
         shutil.copy(ROOT / "workers/stream/wrangler.toml", stream_dir / "wrangler.toml")
@@ -374,11 +379,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                                       "PRIVATE_MUSIC_STAGING_JOURNEY": "false"}, label="private staging preflight disarmed")
         check(off.returncode == 0 and output.read_text() == "browser_playback=0\nprivate_trial_upload=0\n",
               "disarmed settings enabled the browser build")
-        upload_env = {
-            **trial_env, "PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true",
-            **{f"PRIVATE_TRIAL_{name}_DB_STAGING_ID": str(i) * 32
-               for i, name in enumerate(("UPLOAD", "AUTH", "PUBLISH", "ENROLL"), 1)},
-        }
+        upload_env = trial_env | upload_settings
         output.write_text("")
         upload = run(args, cwd=tree, env=upload_env, label="armed private trial upload preflight without MB_DB")
         check(upload.returncode == 0 and output.read_text() == "browser_playback=1\nprivate_trial_upload=1\n",
@@ -401,6 +402,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             output.write_text("")
             bad = run(args, cwd=tree, env={**trial_env, key: value}, label=f"private staging preflight refuses {key}")
             check(bad.returncode != 0 and not output.read_text(), f"trial preflight accepted invalid {key}")
+        summary_env.update(storage, **upload_settings)
     config = generate(worker, gen_script, wdir, env, summary_env, label)
     assert_no_build(config, label)
     if worker in ("api", "stream"):
@@ -423,20 +425,27 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         check(staging.get("name") == STAGING_API_WORKER, f"{label}: unexpected staging API Worker")
         private_vars = {key: value for key, value in staging["vars"].items() if key.startswith("PRIVATE_PLAYBACK_")}
         expected = {key.replace("PRIVATE_PLAYBACK_STAGING_", "PRIVATE_PLAYBACK_"): value
-                    for key, value in summary_env.items() if key.startswith("PRIVATE_PLAYBACK_STAGING_")}
+                    for key, value in summary_env.items() if key.startswith("PRIVATE_PLAYBACK_STAGING_")
+                    and key not in ("PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT", "PRIVATE_PLAYBACK_STAGING_S3_REGION")}
         check(private_vars == expected, f"{label}: API private playback settings drifted")
+        expected_bindings = {"HYPERDRIVE": hd}
         if api_private:
             check(staging["services"] == [{"binding": "STREAM", "service": "nntune-stream-staging"}],
                   f"{label}: private API lacks its staging Stream binding")
+            upload_vars = {key: value for key, value in staging["vars"].items() if key.startswith("PRIVATE_TRIAL_")}
+            check(upload_vars == {
+                "PRIVATE_TRIAL_UPLOAD_ENABLED": "true",
+                **{key.replace("PRIVATE_PLAYBACK_STAGING_", "PRIVATE_TRIAL_"): value for key, value in storage.items()},
+            }, f"{label}: private upload variables drifted")
+            expected_bindings.update(trial_bindings)
         check(staging.get("observability", {}).get("redact_query_string") is True,
               f"{label}: staging API invocation query strings must be redacted")
-        bound = [h["binding"] for h in staging["hyperdrive"]]
         if mirror:
-            check(bound == ["HYPERDRIVE", "MB_DB"] and "mirror: configured" in summary,
-                  f"{label}: expected MB_DB bound, got {bound}")
-        else:
-            check(bound == ["HYPERDRIVE"] and "mirror: absent" in summary,
-                  f"{label}: expected no MB_DB, got {bound}")
+            expected_bindings["MB_DB"] = summary_env["HYPERDRIVE_ID_MB"]
+        check(staging["hyperdrive"] == [{"binding": name, "id": value} for name, value in expected_bindings.items()],
+              f"{label}: staging API Hyperdrive bindings drifted")
+        mirror_verdict = "configured" if mirror else "absent"
+        check(f"mirror: {mirror_verdict}" in summary, f"{label}: expected mirror summary to say {mirror_verdict}")
 
     # Keep the serialized body separate from the bundle output, and only in
     # the temporary credential-free API fixture.
