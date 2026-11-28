@@ -168,7 +168,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertLess(generate, cache)
         self.assertLess(cache, deploy)
         self.assertIn("needs.gate.outputs.private_trial_upload == '1'", items[cache])
-        self.assertIn('expected = 1 if os.environ.get("PRIVATE_TRIAL_IDENTITY_MODE") == "upload" else 4', items[cache])
+        self.assertIn('expected = {"upload": 1, "all": 4}.get(os.environ.get("PRIVATE_TRIAL_IDENTITY_MODE"), 5)', items[cache])
         self.assertIn('while IFS= read -r id; do\n            ./check_hyperdrive_cache.sh --config-id "$id"', items[cache])
 
     def test_private_upload_requires_explicitly_disabled_cache_on_each_connection(self):
@@ -177,12 +177,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         script = UPLOAD.run_script(step)
         config_ids = {
             role.lower(): f"{index:032x}"
-            for index, role in enumerate(("UPLOAD", "AUTH", "PUBLISH", "ENROLL"), 1)
+            for index, role in enumerate(STREAM_CONFIG.ARMED_TRIAL_DATABASES, 1)
         }
         bindings = {f"PRIVATE_TRIAL_{role.upper()}_DB_STAGING_ID": value for role, value in config_ids.items()}
-        ordinary_id = "c" * 32
-        config = ['[[env.staging.hyperdrive]]', 'binding = "HYPERDRIVE"', f'id = "{ordinary_id}"']
-        config.extend(STREAM_CONFIG.trial_db_bindings({"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **bindings}))
+        config = STREAM_CONFIG.trial_db_bindings({"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **bindings})
         provider = "https://api.cloudflare.com/client/v4/accounts/" + "a" * 32 + "/hyperdrive/configs/"
         # Cloudflare's GET wraps the config and its caching object in result.
         responses = {
@@ -206,7 +204,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             (work / "wrangler.toml").write_text("\n".join(config))
             (work / "check_hyperdrive_cache.sh").symlink_to(ROOT / "workers/api/check_hyperdrive_cache.sh")
             # Give the workflow shell only the tools this fixture needs. Curl
-            # serves local fixtures and refuses URLs outside the four expected GETs.
+            # serves local fixtures and refuses URLs outside the expected GETs.
             for command in ("bash", "python3", "mktemp", "rm"):
                 path = shutil.which(command)
                 self.assertIsNotNone(path, command)
@@ -276,14 +274,20 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         }
         bindings = {
             f"PRIVATE_TRIAL_{role}_DB_STAGING_ID": str(index) * 32
-            for index, role in enumerate(STREAM_CONFIG.TRIAL_DATABASES, 1)
+            for index, role in enumerate(STREAM_CONFIG.ARMED_TRIAL_DATABASES, 1)
         }
         variables = tomllib.loads("\n".join(STREAM_CONFIG.api_vars(env)))
         self.assertEqual(variables["PRIVATE_TRIAL_UPLOAD_ENABLED"], "true")
         self.assertEqual(variables["PRIVATE_TRIAL_S3_ENDPOINT"], "https://objects.example.test")
         config = tomllib.loads("\n".join(STREAM_CONFIG.trial_db_bindings(env | bindings)))
         self.assertEqual(set(config["env"]), {"staging"})
-        self.assertEqual(len(config["env"]["staging"]["hyperdrive"]), 4)
+        trial_bindings = config["env"]["staging"]["hyperdrive"]
+        self.assertIn({"binding": "PRIVATE_TRIAL_APP_DB", "id": bindings["PRIVATE_TRIAL_APP_DB_STAGING_ID"]}, trial_bindings)
+        self.assertEqual(len(trial_bindings), 5)
+        with self.assertRaisesRegex(ValueError, "distinct scoped binding"):
+            STREAM_CONFIG.trial_db_bindings(env | bindings | {"PRIVATE_TRIAL_APP_DB_STAGING_ID": ""})
+        with self.assertRaisesRegex(ValueError, "Arm private trial upload and staged playback together"):
+            STREAM_CONFIG.api_vars(env | {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "false"})
         manifest = tomllib.loads((ROOT / ".github/scripts/binding_manifest.toml").read_text())
         ordinary = next(w for w in manifest["worker"] if w["name"] == "api")["binding"][0]
         for invalid in ("", "1" * 32, ordinary["prod"], ordinary["staging"]):
@@ -353,7 +357,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         already_verified = {"UPLOAD": "1" * 32, "AUTH": "2" * 32, "PUBLISH": "3" * 32}
         inputs = {f"PRIVATE_TRIAL_{role}_DB_STAGING_ID": value for role, value in already_verified.items()}
         inputs[f"{connection['binding']}_STAGING_ID"] = connection["id"]
-        rendered = STREAM_CONFIG.trial_db_bindings(inputs | {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true"})
+        rendered = STREAM_CONFIG.trial_db_bindings(inputs | {"PRIVATE_TRIAL_IDENTITY_MODE": "all"})
         bindings = tomllib.loads("\n".join(rendered))["env"]["staging"]["hyperdrive"]
         self.assertEqual(bindings, [
             {"binding": f"PRIVATE_TRIAL_{role}_DB", "id": value}

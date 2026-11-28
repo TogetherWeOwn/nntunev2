@@ -83,6 +83,28 @@ fn env_string_raw(env: &Env, name: &str) -> Option<String> {
         .or_else(|| env.var(name).ok().map(|s| s.to_string()))
 }
 
+fn trial_database_armed(env: &Env) -> Option<bool> {
+    let arm = env
+        .var("PRIVATE_TRIAL_UPLOAD_ENABLED")
+        .ok()
+        .map(|v| v.to_string());
+    match arm.as_deref() {
+        None | Some("false") => Some(false),
+        Some("true") => {
+            let staging = env_string(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref()
+                == Some("staging")
+                && env_string(env, "RP_ORIGIN").as_deref() == Some("https://staging.nntune.com");
+            (staging
+                && cfg!(all(
+                    target_arch = "wasm32",
+                    feature = "encrypted-upload-caller"
+                )))
+            .then_some(true)
+        }
+        _ => None,
+    }
+}
+
 /// Half-width of the versioned-KEK discovery window around
 /// `VAULT_KEK_CURRENT` (see [`kek_set_from_lookup`]). The Worker's `Env`
 /// offers no key listing, so provisioned `VAULT_KEK_V<N>` secrets are
@@ -199,6 +221,7 @@ fn kek_set_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<KekSet> {
 }
 
 pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
+    trial_database_armed(env)?;
     // Runtime fail-closed gate for the Hyperdrive caching finding: auth
     // reads are plain SELECTs through the HYPERDRIVE binding, so a
     // caching-enabled config would serve stale sessions/credentials for
@@ -1262,6 +1285,9 @@ impl PgStore {
                 #[cfg(not(feature = "billing-owned-wasm-test"))]
                 let target = {
                     let env = self.env.as_ref().ok_or(StoreError)?;
+                    if trial_database_armed(env).ok_or(StoreError)? {
+                        return Err(StoreError);
+                    }
                     let hyperdrive = env.hyperdrive(HYPERDRIVE_BINDING).map_err(|_| StoreError)?;
                     (
                         hyperdrive.host().to_owned(),
@@ -1769,6 +1795,32 @@ impl PgStore {
         // after dial rather than resetting the clock.
         let connected = with_deadline(
             async {
+                let armed = trial_database_armed(env).ok_or(StoreError)?;
+                if armed {
+                    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                    {
+                        reached.set("api.db.connect_failed.trial_identity");
+                        let client = handlers::private_trial::registration::connect_stage_role(
+                            env,
+                            "PRIVATE_TRIAL_APP_DB",
+                            "nntune_trial_app",
+                        )
+                        .await
+                        .map(PgClient::new)
+                        .map_err(|_| StoreError)?;
+                        reached.set("api.db.connect_failed.set_timeout");
+                        client
+                            .set_statement_timeout(TOTAL_TIMEOUT_MS)
+                            .await
+                            .map_err(|_| StoreError)?;
+                        return Ok(client);
+                    }
+                    #[cfg(not(all(
+                        target_arch = "wasm32",
+                        feature = "encrypted-upload-caller"
+                    )))]
+                    return Err(StoreError);
+                }
                 let hyperdrive = env.hyperdrive(HYPERDRIVE_BINDING).map_err(|_| StoreError)?;
                 reached.set("api.db.connect_failed.socket");
                 let socket = worker::Socket::builder()

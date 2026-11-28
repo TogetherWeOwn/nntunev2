@@ -298,12 +298,24 @@ pub(crate) async fn connect_stage_role(
     binding: &str,
     role: &str,
 ) -> Result<Client, TrialError> {
-    connect_stage_role_with_phase(env, binding, role, &std::cell::Cell::new(""))
-        .await
-        .map_err(|err| match err.class {
-            "database_mismatch" | "user_mismatch" => TrialError::Refused,
-            _ => TrialError::Unconfirmed,
-        })
+    let database_oid = env
+        .secret("PRIVATE_TRIAL_DATABASE_OID")
+        .ok()
+        .and_then(|value| value.to_string().parse::<u32>().ok())
+        .filter(|oid| *oid != 0)
+        .ok_or(TrialError::Unconfirmed)?;
+    connect_stage_role_with_phase(
+        env,
+        binding,
+        role,
+        Some(database_oid),
+        &std::cell::Cell::new(""),
+    )
+    .await
+    .map_err(|err| match err.class {
+        "database_mismatch" | "user_mismatch" => TrialError::Refused,
+        _ => TrialError::Unconfirmed,
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -324,6 +336,7 @@ pub(crate) async fn connect_stage_role_with_phase(
     env: &worker::Env,
     binding: &str,
     role: &str,
+    database_oid: Option<u32>,
     phase: &std::cell::Cell<&'static str>,
 ) -> Result<Client, IdentityProbeError> {
     use crate::worker_entry::with_deadline;
@@ -362,9 +375,10 @@ pub(crate) async fn connect_stage_role_with_phase(
             phase.set("role_query");
             let identity = client
                 .query_typed_one(
-                    "SELECT pg_catalog.current_database()::text = 'nntunev2_staging',
-                            session_user::text = $1 AND current_user::text = $1",
-                    &[(&role, Type::TEXT)],
+                    "SELECT datname::text = 'nntunev2_staging' AND ($2 IS NULL OR oid = $2),
+                            session_user::text = $1 AND current_user::text = $1
+                       FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()",
+                    &[(&role, Type::TEXT), (&database_oid, Type::OID)],
                 )
                 .await?;
             if !identity.try_get::<_, bool>(0)? {

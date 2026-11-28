@@ -21,6 +21,7 @@ API_SETTINGS = {"ENVIRONMENT": UUID_V4, "LIBRARY": UUID_V4, **{
     name: PRIVATE_SETTINGS[name] for name in ("S3_CONFIGURATION", "S3_BUCKET", "ROOT_VERSION")
 }}
 TRIAL_DATABASES = ("UPLOAD", "AUTH", "PUBLISH", "ENROLL")
+ARMED_TRIAL_DATABASES = (*TRIAL_DATABASES, "APP")
 
 
 def private_vars(env, settings):
@@ -54,12 +55,12 @@ def api_vars(env):
     if mode := identity_mode(env):
         return [f'PRIVATE_TRIAL_IDENTITY_MODE = "{mode}"']
     lines = private_vars(env, API_SETTINGS)
+    if bool(lines) != trial_upload(env):
+        raise ValueError("Arm private trial upload and staged playback together")
     if lines and (env.get("STREAM_SERVICE_STAGING") != "nntune-stream-staging"
                   or env.get("STREAM_STAGING_DEPLOY_ENABLED") != "true"):
         raise ValueError("Private API playback requires the staging Stream service and deploy lane")
-    if trial_upload(env):
-        if not lines:
-            raise ValueError("Private trial upload requires staged playback")
+    if lines:
         lines.append('PRIVATE_TRIAL_UPLOAD_ENABLED = "true"')
         for name in ("ENDPOINT", "REGION"):
             value = env.get(f"PRIVATE_PLAYBACK_STAGING_S3_{name}", "")
@@ -86,7 +87,8 @@ def trial_db_bindings(env):
         if binding.get("type") == "hyperdrive" for stage in ("prod", "staging")
     }
     bindings = []
-    for role in (TRIAL_DATABASES[:1] if mode == "upload" else TRIAL_DATABASES):
+    roles = {"upload": TRIAL_DATABASES[:1], "all": TRIAL_DATABASES}.get(mode, ARMED_TRIAL_DATABASES)
+    for role in roles:
         name = f"PRIVATE_TRIAL_{role}_DB"
         value = env.get(f"{name}_STAGING_ID", "")
         if not re.fullmatch(r"[0-9a-f]{32}", value) or value in existing:
