@@ -79,6 +79,26 @@ pub enum DispatchError {
 }
 
 impl<'a> SessionCompletion<'a> {
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn from_confirmed_parts(
+        binding: ResumeBinding<'a>,
+        context: &'a EnvelopeContext,
+        receipts: Vec<UploadedPart<'a>>,
+    ) -> Result<Self, DispatchError> {
+        if !binding.matches_context(context) {
+            return Err(DispatchError::InvalidRequest);
+        }
+        let completion = binding
+            .plan
+            .complete(receipts)
+            .map_err(|_| DispatchError::InvalidRequest)?;
+        Ok(Self {
+            binding,
+            completion,
+            context,
+        })
+    }
+
     /// Use the binding from the authorized session, its trusted checkpoint and
     /// locally verified parts. The caller enforces reservation ownership,
     /// request fingerprint, lease and expiry before any provider operation.

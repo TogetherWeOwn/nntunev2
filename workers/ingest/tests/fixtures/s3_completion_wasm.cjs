@@ -7,6 +7,7 @@ const { test } = require('node:test');
 const {
   s3_completion_test: complete, s3_completion_file_selection_test: resumeAfterSelection,
   s3_presign_part_test: presign,
+  s3_programmatic_list_parts_test: confirmProgrammaticParts,
   s3_fixture_retirement_test: retire,
   s3_multipart_delayed_status_test: completeWithDelayedStatus,
   s3_multipart_conflicting_status_test: completeWithConflictingStatus,
@@ -71,6 +72,67 @@ async function verifySignedRequest(request, method, query, operationHeaders, obj
 }
 
 const retirementBucket = 'nntunev2-private-fixtures-staging';
+
+function listedParts(marker, numbers, next) {
+  const parts = numbers.map((number) => `<Part><PartNumber>${number}</PartNumber>`
+    + `<Size>${number === 13 ? 65 : 5_244_160}</Size><ETag>&quot;part-${number}&quot;</ETag>`
+    + `<ChecksumSHA256>${Buffer.alloc(32, number).toString('base64')}</ChecksumSHA256></Part>`).join('');
+  const cursor = next === undefined ? '' : `<NextPartNumberMarker>${next}</NextPartNumberMarker>`;
+  return `<ListPartsResult><Bucket>${bucket}</Bucket><Key>${mediaKey}</Key><UploadId>fixture+/=?</UploadId>`
+    + `<PartNumberMarker>${marker}</PartNumberMarker><IsTruncated>${next !== undefined}</IsTruncated>`
+    + `${cursor}${parts}</ListPartsResult>`;
+}
+
+test('programmatic completion signs each ListParts page and accepts the exact final receipt', async (t) => {
+  const first = Array.from({ length: 12 }, (_, index) => index + 1);
+  const pages = [[0, first, 12], [12, [13]]];
+  let index = 0;
+  const fetch = t.mock.method(globalThis, 'fetch', async (request) => {
+    assert.ok(index < pages.length);
+    const args = pages[index++];
+    const encoded = await verifySignedRequest(request, 'GET', `max-parts=12&part-number-marker=${args[0]}&${uploadQuery}`, {});
+    assert.equal(encoded.length, 0);
+    return new Response(listedParts(...args));
+  });
+  assert.equal(await confirmProgrammaticParts(false), 13);
+  assert.equal(fetch.mock.callCount(), 2);
+  await assert.rejects(confirmProgrammaticParts(true), rejectedWith('InvalidRequest'));
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+for (const [name, status, page, error] of [
+  ['missing parts on the final page', 200, listedParts(0, [1]), 'Unconfirmed(Some(PartReceipt))'],
+  ['a divergent cursor', 200, listedParts(0, [1], 2), 'Unconfirmed(Some(PartReceipt))'],
+  ['provider failure', 503, '', 'Unconfirmed(None)'],
+]) {
+  test(`programmatic completion stops after ${name}`, async (t) => {
+    const fetch = t.mock.method(globalThis, 'fetch', async (request) => {
+      await verifySignedRequest(request, 'GET', `max-parts=12&part-number-marker=0&${uploadQuery}`, {});
+      return new Response(page, { status });
+    });
+    await assert.rejects(confirmProgrammaticParts(false), rejectedWith(error));
+    assert.equal(fetch.mock.callCount(), 1);
+  });
+}
+
+for (const [name, second] of [
+  ['extra parts', listedParts(12, [13, 14])],
+  ['truncation past the declared final part', listedParts(12, [13], 13)],
+]) {
+  test(`programmatic completion rejects ${name}`, async (t) => {
+    const first = Array.from({ length: 12 }, (_, index) => index + 1);
+    const pages = [[0, listedParts(0, first, 12)], [12, second]];
+    let index = 0;
+    const fetch = t.mock.method(globalThis, 'fetch', async (request) => {
+      assert.ok(index < pages.length);
+      const [marker, page] = pages[index++];
+      await verifySignedRequest(request, 'GET', `max-parts=12&part-number-marker=${marker}&${uploadQuery}`, {});
+      return new Response(page);
+    });
+    await assert.rejects(confirmProgrammaticParts(false), rejectedWith('Unconfirmed(Some(PartReceipt))'));
+    assert.equal(fetch.mock.callCount(), 2);
+  });
+}
 
 for (const key of [mediaKey, sidecarKey]) {
   test(`retirement signs DELETE and HEAD against the same exact version of ${key.split('/')[0]}`, async (t) => {

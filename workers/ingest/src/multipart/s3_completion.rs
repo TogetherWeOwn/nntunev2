@@ -27,6 +27,7 @@ use worker::{
 
 use super::{
     head_receipt::{HeadReceipt, HeadReceiptError},
+    list_parts::{PartPage, PAGE_SIZE},
     resume_checkpoint::ResumeBinding,
     session_completion::{
         CompletionReadRequest, CompletionReadResponse, CompletionRequest, CompletionResponse,
@@ -80,6 +81,12 @@ pub struct PresignedUploadPart {
     pub url: String,
     pub ciphertext_bytes: usize,
     pub expires_at: u64,
+}
+
+/// The API has compared the receipt checksum to the persisted part commitment.
+pub struct ProgrammaticPartReceipt<'a> {
+    pub etag: &'a str,
+    pub checksum: [u8; 32],
 }
 
 impl S3CompletionSender {
@@ -285,6 +292,72 @@ impl S3CompletionSender {
                 async |request, until| self.read_completion_head(request, until).await,
             )
             .await
+    }
+
+    /// Require a fresh provider observation of every part with its exact
+    /// length, ETag and committed SHA-256 before constructing completion.
+    pub async fn confirm_programmatic_parts<'a>(
+        &self,
+        upload: &DurableUpload<'_>,
+        context: &'a EnvelopeContext,
+        binding: ResumeBinding<'a>,
+        receipts: &[ProgrammaticPartReceipt<'_>],
+    ) -> Result<SessionCompletion<'a>, DispatchError> {
+        use DispatchError::{InvalidRequest, Unconfirmed};
+        let target = upload.target();
+        let until = upload.usable_until();
+        if !self.matches_storage(context.identities[5], target.bucket)
+            || !upload.matches(binding, context)
+            || receipts.len() != binding.plan.part_count() as usize
+        {
+            return Err(InvalidRequest);
+        }
+        let inconsistent = || Unconfirmed(Some(MultipartError::PartReceipt));
+        let mut parts = Vec::with_capacity(receipts.len());
+        let mut marker = 0;
+        loop {
+            let reply = self
+                .signed_request(
+                    SignedRequest {
+                        configuration: binding.configuration,
+                        bucket: target.bucket,
+                        key: target.key,
+                        method: "GET",
+                        query: format!(
+                            "max-parts={PAGE_SIZE}&part-number-marker={marker}&uploadId={}",
+                            encode_query_value(target.upload_id),
+                        ),
+                        body: &[],
+                        payload_hash: hex::encode(Sha256::digest([])),
+                        operation_headers: &[],
+                    },
+                    until,
+                )
+                .await
+                .map_err(|()| Unconfirmed(None))?;
+            if reply.status != 200 {
+                return Err(Unconfirmed(None));
+            }
+            let page = PartPage::parse(&reply.body, target, marker)
+                .map_err(|error| Unconfirmed(Some(error)))?;
+            for observed in page.parts {
+                let receipt = receipts.get(parts.len()).ok_or_else(inconsistent)?;
+                parts.push(
+                    observed
+                        .confirm(binding.plan, receipt.etag, receipt.checksum)
+                        .map_err(|error| Unconfirmed(Some(error)))?,
+                );
+            }
+            match page.next {
+                Some(next) if parts.len() < receipts.len() => marker = next,
+                Some(_) => return Err(inconsistent()),
+                None => break,
+            }
+        }
+        if parts.len() != receipts.len() {
+            return Err(inconsistent());
+        }
+        SessionCompletion::from_confirmed_parts(binding, context, parts)
     }
 
     async fn read_completion_head(

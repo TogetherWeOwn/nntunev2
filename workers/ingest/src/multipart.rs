@@ -11,10 +11,14 @@ use xml::{reader::XmlEvent::*, Encoding, ParserConfig};
 pub mod head_receipt;
 #[cfg(any(target_arch = "wasm32", feature = "upload-caller", test))]
 pub mod initiation;
+#[cfg(any(target_arch = "wasm32", test))]
+mod list_parts;
 pub mod readback_inventory;
 pub mod resume_checkpoint;
 #[cfg(target_arch = "wasm32")]
 pub mod s3_completion;
+#[cfg(any(target_arch = "wasm32", test))]
+mod s3_xml;
 pub mod session_completion;
 pub mod session_outcome;
 #[cfg(any(target_arch = "wasm32", feature = "upload-caller", test))]
