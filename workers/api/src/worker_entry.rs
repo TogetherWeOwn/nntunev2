@@ -8356,13 +8356,33 @@ fn parse_subsonic_mount_credentials(
 ) -> Result<nntune_subsonic::auth::Credentials, crate::subsonic_http::CredentialParseError> {
     let form_body =
         (method.eq_ignore_ascii_case("POST") && !body.is_empty()).then_some(body.as_bytes());
+    crate::subsonic_http::validate_staging_sources(Some(query), form_body)?;
     crate::subsonic_http::parse_credentials(Some(query), form_body)
+}
+
+fn subsonic_mount_credentials(
+    method: &str,
+    query: &str,
+    body: &str,
+    format: &str,
+) -> Result<nntune_subsonic::auth::Credentials, nntune_subsonic::HttpResponse> {
+    use crate::subsonic_dispatch as core;
+
+    let credentials = parse_subsonic_mount_credentials(method, query, body)
+        .map_err(|err| core::parse_error_response(format, err))?;
+    if credentials.password.is_some() {
+        return Err(core::auth_error_response(
+            format,
+            crate::subsonic_auth::AuthError::Unsupported,
+        ));
+    }
+    Ok(credentials)
 }
 
 /// Authenticate before constructing the member-scoped dispatch store.
 /// Playback remains unavailable until an occurrence has a trusted binding
 /// to an application track; the dispatcher never receives audio bytes.
-#[allow(dead_code)] // The adapter remains unmounted until the activation slice.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub async fn subsonic_mount(
     method: &str,
     path: &str,
@@ -8379,6 +8399,10 @@ pub async fn subsonic_mount(
         return respond_document(&response);
     }
     let merged = core::merged_query_params(method, query, body);
+    let credentials = match subsonic_mount_credentials(method, query, body, &merged) {
+        Ok(credentials) => credentials,
+        Err(response) => return respond_document(&response),
+    };
     let config = match config_from_env(&env) {
         Some(config) => config,
         None => {
@@ -8401,10 +8425,6 @@ pub async fn subsonic_mount(
                 crate::subsonic_auth::AuthError::Unavailable,
             ))
         }
-    };
-    let credentials = match parse_subsonic_mount_credentials(method, query, body) {
-        Ok(credentials) => credentials,
-        Err(err) => return respond_document(&core::parse_error_response(&merged, err)),
     };
     let store = PgStore {
         env: Some(env.clone()),
@@ -8436,7 +8456,17 @@ pub async fn subsonic_mount(
     let response = after_auth(auth, |principal| {
         let store = &store;
         let merged = &merged;
+        let policy = config.private_listening.as_ref();
         with_production_snapshot(merged, async move {
+            // The legacy mirror snapshot can include shared ingest rows. In
+            // private mode catalogue access must use explicit admissions.
+            if policy.is_some() {
+                return respond_document(&core::render_error(
+                    merged,
+                    code::NOT_AUTHORIZED,
+                    "Private catalogue access is unavailable through this route.",
+                ));
+            }
             let catalogue = catalogue_for_route(path, || {
                 store.subsonic_member_catalogue(principal.user_id())
             })
@@ -9276,7 +9306,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dormant_auth_refusals_block_catalogue_load_and_adapter_stays_unmounted() {
+    async fn dormant_auth_refusals_block_catalogue_load() {
         use crate::subsonic_auth::AuthError;
         use crate::subsonic_dispatch::{auth_error_response, parse_error_response};
         use crate::subsonic_http::CredentialParseError;
@@ -9319,11 +9349,15 @@ mod tests {
             parse_subsonic_mount_credentials("POST", query, body).unwrap_err(),
             CredentialParseError::DuplicateCredential,
         );
-        // The existing compatibility route serves an empty store. It must
-        // never dispatch to the authenticated adapter.
-        let lib_src = include_str!("lib.rs");
-        assert!(lib_src.contains("SubsonicApp::production(MemStore::empty())"));
-        assert!(!lib_src.contains("subsonic_mount"));
+        for (method, query, body) in [
+            ("GET", "p=", ""),
+            ("GET", "apiKey=synthetic&p=enc%3A74657374", ""),
+            ("POST", "apiKey=synthetic", "%70=enc%3A74657374"),
+        ] {
+            let response = subsonic_mount_credentials(method, query, body, "f=json").unwrap_err();
+            let document: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+            assert_eq!(document["subsonic-response"]["error"]["code"], 42);
+        }
     }
 
     const REQUEST_TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";

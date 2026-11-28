@@ -49,12 +49,19 @@ native routes down. Token modes reuse the exact-version vault KEK set and
 the row/field-bound v2 envelope. No provisioning, credential generation or
 migration application is authorized by this procedure.
 
-The draft still mounts the empty compatibility store on `/rest/*`;
-credentials created through these native endpoints do not yet enable
-browsing or playback. The duplicate-rejecting query/form parser is written
-but is not yet mounted. Its eventual transport must reject duplicate auth
-parameters, including encoded names and copies split across query/form,
-before constructing credentials.
+The normal deployment serves the empty compatibility store on `/rest/*`.
+The Worker can select the authenticated catalogue adapter with
+`SUBSONIC_REST_ENABLED=1`; neither deployment workflow sets it. Keep it off
+until Rank 92 and the launch catalogue and playback admission checks pass.
+The gated parser rejects duplicate credentials across query and form sources.
+On authenticated routes it returns error 42 for `p=` and `p=enc:` before
+loading the keyring or calling the credential store.
+
+The legacy mirror adapter can include shared ingest ledger rows, so it
+refuses authenticated requests under private-listening policy. Personal
+launch needs the recipient's current private admission and a trusted
+publication receipt for playback. The same policy applies to Amperfy,
+Feishin and Symfonium.
 
 Native `/v1/plays` now calls the shared, identity-based issuance core in
 `workers/api/src/handlers.rs` (`issue_play_for_user`). It returns a typed
