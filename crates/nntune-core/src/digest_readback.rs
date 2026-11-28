@@ -13,6 +13,9 @@ use crate::media_envelope::{enrolled_scheme2_key, EnvelopeContext};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, future::Future, ops::AsyncFnMut};
 
+mod staged;
+pub use staged::{enroll_programmatic, ProgrammaticOrigin, ProgrammaticReadback};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ReadbackError {
     Frame(RangeError),

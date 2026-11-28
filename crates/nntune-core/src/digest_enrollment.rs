@@ -41,7 +41,7 @@ fn valid_snapshot_shape(pins: &DigestReadSnapshot<'_>, geometry: DigestGeometry)
         && pins.page_versions.len() == geometry.pages() as usize
 }
 
-/// Complete sealer-origin evidence, produced only by the enrollment sealer.
+/// Complete origin evidence from the owned sealer or authenticated staged readback.
 ///
 /// Provider rows cannot be substituted into an existing manifest:
 /// ```compile_fail
@@ -54,7 +54,7 @@ fn valid_snapshot_shape(pins: &DigestReadSnapshot<'_>, geometry: DigestGeometry)
 /// ```compile_fail
 /// use nntune_core::digest_enrollment::DigestEnrollment;
 /// fn enroll(builder: &mut DigestEnrollment, provider_hash: [u8; 32]) {
-///     builder.rows.push(provider_hash);
+///     builder.map.rows.push(provider_hash);
 /// }
 /// ```
 pub struct OriginManifest {
@@ -233,14 +233,19 @@ impl OriginManifest {
 /// Owns the sequential sealer and buffers at most one page of chunk digests.
 pub struct DigestEnrollment {
     sealer: OriginSealer,
+    map: DigestMap,
+    failed: bool,
+}
+
+pub(crate) struct DigestMap {
     geometry: DigestGeometry,
+    header: [u8; 48],
     map_id: [u8; 16],
     context: [u8; 32],
     plaintext_sha256: Sha256,
     entries: Vec<[u8; 32]>,
     rows: Vec<[u8; 32]>,
     next_chunk: u32,
-    failed: bool,
 }
 
 /// The exact sealed bytes and, at a page boundary, its canonical sidecar.
@@ -264,17 +269,10 @@ impl DigestEnrollment {
         // Reject bad identities before drawing secret key material.
         context_hash(&identities, geometry, &[0; 48]).ok_or_else(invalid)?;
         let sealer = OriginSealer::new(plaintext_len)?;
-        let context =
-            context_hash(&identities, geometry, &sealer.header().to_bytes()).ok_or_else(invalid)?;
+        let map = DigestMap::new(geometry, &identities, map_id, sealer.header().to_bytes())?;
         Ok(Self {
             sealer,
-            geometry,
-            map_id,
-            context,
-            plaintext_sha256: Sha256::new(),
-            entries: Vec::with_capacity(256),
-            rows: Vec::with_capacity(geometry.pages() as usize),
-            next_chunk: 0,
+            map,
             failed: false,
         })
     }
@@ -301,17 +299,70 @@ impl DigestEnrollment {
     }
 
     fn seal_next(&mut self, plaintext: &[u8]) -> crate::Result<EnrollmentOutput> {
-        let (length, final_chunk) = self.geometry.chunk(self.next_chunk).ok_or_else(invalid)?;
+        let (length, final_chunk) = self
+            .map
+            .geometry
+            .chunk(self.map.next_chunk)
+            .ok_or_else(invalid)?;
         let sealed = self.sealer.seal_chunk(plaintext)?;
         if sealed.bytes.len() != length as usize || sealed.final_chunk != final_chunk {
             return Err(invalid());
         }
+        let page = self.map.add(plaintext, sealed.digest)?;
+        Ok(EnrollmentOutput {
+            bytes: sealed.bytes,
+            page,
+        })
+    }
+
+    /// Consume the builder; incomplete or fenced state cannot mint a manifest.
+    pub fn finish(self) -> crate::Result<OriginManifest> {
+        if self.failed {
+            return Err(invalid());
+        }
+        self.map.finish()
+    }
+}
+
+impl DigestMap {
+    pub(crate) fn new(
+        geometry: DigestGeometry,
+        identities: &[[u8; 16]; 5],
+        map_id: [u8; 16],
+        header: [u8; 48],
+    ) -> crate::Result<Self> {
+        if geometry.plaintext_len() == 0 || !is_uuid_v4(&map_id) {
+            return Err(invalid());
+        }
+        let context = context_hash(identities, geometry, &header).ok_or_else(invalid)?;
+        Ok(Self {
+            geometry,
+            header,
+            map_id,
+            context,
+            plaintext_sha256: Sha256::new(),
+            entries: Vec::with_capacity(256),
+            rows: Vec::with_capacity(geometry.pages() as usize),
+            next_chunk: 0,
+        })
+    }
+
+    /// Accept only sealer output or a successfully authenticated readback chunk.
+    pub(crate) fn add(
+        &mut self,
+        plaintext: &[u8],
+        digest: [u8; 32],
+    ) -> crate::Result<Option<Vec<u8>>> {
+        let (length, _) = self.geometry.chunk(self.next_chunk).ok_or_else(invalid)?;
+        if plaintext.len() != length as usize - 16 {
+            return Err(invalid());
+        }
         self.plaintext_sha256.update(plaintext);
-        self.entries.push(sealed.digest);
+        self.entries.push(digest);
         self.next_chunk += 1;
         let index = self.rows.len() as u32;
         let partition = self.geometry.page(index).ok_or_else(invalid)?;
-        let page = if self.entries.len() == partition.count as usize {
+        if self.entries.len() == partition.count as usize {
             let bytes = encode_page(
                 self.geometry,
                 &self.map_id,
@@ -322,20 +373,14 @@ impl DigestEnrollment {
             .ok_or_else(invalid)?;
             self.rows.push(page_hash(&bytes).ok_or_else(invalid)?);
             self.entries.clear();
-            Some(bytes)
+            Ok(Some(bytes))
         } else {
-            None
-        };
-        Ok(EnrollmentOutput {
-            bytes: sealed.bytes,
-            page,
-        })
+            Ok(None)
+        }
     }
 
-    /// Consume the builder; incomplete or fenced state cannot mint a manifest.
-    pub fn finish(self) -> crate::Result<OriginManifest> {
-        if self.failed
-            || self.next_chunk != self.geometry.chunks()
+    pub(crate) fn finish(self) -> crate::Result<OriginManifest> {
+        if self.next_chunk != self.geometry.chunks()
             || !self.entries.is_empty()
             || self.rows.len() != self.geometry.pages() as usize
             || self.rows.len() > 512
@@ -346,7 +391,7 @@ impl DigestEnrollment {
             geometry: self.geometry,
             map_id: self.map_id,
             context: self.context,
-            header: self.sealer.header().to_bytes(),
+            header: self.header,
             plaintext_sha256: self.plaintext_sha256.finalize().into(),
             rows: self.rows,
         })
@@ -504,9 +549,9 @@ mod tests {
             let mut builder = DigestEnrollment::new(1, [id(1); 5], id(2)).unwrap();
             builder.seal_chunk(&[1]).unwrap();
             if extra {
-                builder.rows.push(builder.rows[0]);
+                builder.map.rows.push(builder.map.rows[0]);
             } else {
-                builder.rows.clear();
+                builder.map.rows.clear();
             }
             assert!(builder.finish().is_err());
         }
