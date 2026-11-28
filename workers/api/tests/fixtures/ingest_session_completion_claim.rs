@@ -14,7 +14,7 @@ pub(super) async fn prove(
     intent: &UploadIntent,
     request: &Request<'_>,
     reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
-) -> Complete {
+) -> (Complete, CompletionClaim) {
     observer
         .batch_execute(include_str!(
             "../../src/ingest_session_completion_schema.sql"
@@ -71,6 +71,18 @@ pub(super) async fn prove(
         .await
         .unwrap()
         .is_none());
+    for (namespace, title) in [
+        ("01234567-89ab-4cde-8102-0123456789ab", request.title),
+        (library.as_str(), "different source"),
+    ] {
+        let wrong_source = make(7, "\"fixture\"", namespace, title);
+        let wrong_source = CompleteRequest::new(&wrong_source).unwrap();
+        assert!(matches!(
+            claim(writer, auth, intent, &wrong_source, &reload).await,
+            Err(Refused)
+        ));
+    }
+    refuses_expiry_during_insert(observer, writer, auth, intent, &valid, &reload).await;
     let first = claim(writer, auth, intent, &valid, &reload).await.unwrap();
     assert!(first.first);
     let replay = claim(writer, auth, intent, &valid, &reload).await.unwrap();
@@ -111,18 +123,6 @@ pub(super) async fn prove(
         start_validation(writer, auth, intent, &wrong_map, &valid, &reload).await,
         Err(Unconfirmed)
     );
-    for (namespace, title) in [
-        ("01234567-89ab-4cde-8102-0123456789ab", request.title),
-        (library.as_str(), "different source"),
-    ] {
-        let wrong_source = make(7, "\"fixture\"", namespace, title);
-        let wrong_source = CompleteRequest::new(&wrong_source).unwrap();
-        assert!(!wrong_source.matches(intent));
-        assert!(matches!(
-            prior_claim(writer, auth, intent, &wrong_source, &reload).await,
-            Err(Refused)
-        ));
-    }
     let revoked = async |id: &str| {
         Ok(reload(id).await?.map(|mut state| {
             state.record.revoked_at = Some(state.record.created_at);
@@ -145,15 +145,27 @@ pub(super) async fn prove(
         prior_claim(writer, auth, intent, &valid, &reload).await,
         Err(Refused)
     ));
+    observer
+        .execute(
+            "UPDATE public.ingest_session_reservations SET write_lease_id = $2::text::uuid,
+         write_lease_generation = gen_random_uuid() WHERE id = $1::text::uuid",
+            &[&intent.session, &intent.lease],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        prior_claim(writer, auth, intent, &valid, &reload).await,
+        Err(Refused)
+    ));
     let deadline: SystemTime = observer.query_one(
         "SELECT idle_deadline FROM public.ingest_session_reservations WHERE id = $1::text::uuid",
         &[&intent.session],
     ).await.unwrap().get(0);
     observer
         .execute(
-            "UPDATE public.ingest_session_reservations SET write_lease_id = $2::text::uuid,
-         idle_deadline = clock_timestamp() + interval '1 second' WHERE id = $1::text::uuid",
-            &[&intent.session, &intent.lease],
+            "UPDATE public.ingest_session_reservations SET write_lease_generation = $2::text::uuid,
+         idle_deadline = clock_timestamp() + interval '1.5 seconds' WHERE id = $1::text::uuid",
+            &[&intent.session, &uuid_text(intent.completion_scope().seal)],
         )
         .await
         .unwrap();
@@ -162,7 +174,7 @@ pub(super) async fn prove(
     let reloaded = std::cell::Cell::new(false);
     let crossed_idle = async |id: &str| {
         reloaded.set(true);
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        tokio::time::sleep(Duration::from_millis(1_650)).await;
         reload(id).await
     };
     assert!(matches!(
@@ -182,5 +194,83 @@ pub(super) async fn prove(
         start_validation(writer, auth, intent, &replay, &valid, &reload).await,
         Err(Unconfirmed)
     );
-    body
+    (body, first)
+}
+
+pub(super) async fn refuse_closed(
+    writer: &mut Client,
+    auth: Authorization<'_>,
+    intent: &UploadIntent,
+    body: &CompleteRequest<'_>,
+    existing: &CompletionClaim,
+    reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
+) {
+    assert!(matches!(
+        claim(writer, auth, intent, body, &reload).await,
+        Err(Refused)
+    ));
+    assert!(matches!(
+        prior_claim(writer, auth, intent, body, &reload).await,
+        Err(Refused)
+    ));
+    assert_eq!(
+        start_validation(writer, auth, intent, existing, body, reload).await,
+        Err(Refused)
+    );
+}
+
+async fn refuses_expiry_during_insert(
+    observer: &Client,
+    writer: &mut Client,
+    auth: Authorization<'_>,
+    intent: &UploadIntent,
+    body: &CompleteRequest<'_>,
+    reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
+) {
+    // Advance a sequence inside the INSERT so the test can prove the write
+    // was reached and rolled back after the reloaded authority expired.
+    observer
+        .batch_execute(
+            "CREATE SEQUENCE public.fixture_completion_insert_seen;
+         GRANT USAGE ON SEQUENCE public.fixture_completion_insert_seen TO upload_fixture_writer;
+         CREATE FUNCTION public.fixture_completion_insert_pause() RETURNS trigger
+         LANGUAGE plpgsql AS $fixture$
+         BEGIN
+           PERFORM nextval('public.fixture_completion_insert_seen');
+           PERFORM pg_sleep(2.15);
+           RETURN NEW;
+         END $fixture$;
+         CREATE TRIGGER fixture_completion_insert_pause BEFORE INSERT
+         ON public.ingest_session_completion_claims FOR EACH ROW
+         EXECUTE FUNCTION public.fixture_completion_insert_pause();",
+        )
+        .await
+        .unwrap();
+    let expiring = async |id: &str| {
+        Ok(reload(id).await?.map(|mut state| {
+            state.record.expires_at = now_millis() / 1000 + 2;
+            state
+        }))
+    };
+    assert!(matches!(
+        claim(writer, auth, intent, body, expiring).await,
+        Err(Refused)
+    ));
+    let inserted: bool = observer
+        .query_one(
+            "SELECT is_called FROM public.fixture_completion_insert_seen",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        inserted,
+        "credential must still be live when the insert begins"
+    );
+    observer.batch_execute(
+        "DROP TRIGGER fixture_completion_insert_pause ON public.ingest_session_completion_claims;
+         DROP FUNCTION public.fixture_completion_insert_pause();
+         DROP SEQUENCE public.fixture_completion_insert_seen;",
+    ).await.unwrap();
 }

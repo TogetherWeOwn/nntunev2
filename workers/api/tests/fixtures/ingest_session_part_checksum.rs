@@ -1,5 +1,5 @@
 use super::*;
-use crate::ingest_session_complete::{prior_claim, CompleteRequest};
+use crate::ingest_session_complete::CompleteRequest;
 use crate::ingest_session_lifecycle::{abort, status, LifecycleError, State};
 use crate::ingest_session_part::{register, PartCommitment, PartError, PartScope};
 use crate::ingest_session_upload::UploadIntent;
@@ -52,7 +52,7 @@ pub(super) async fn prove(
         Ok(expiry)
     );
     assert_eq!(idle().await, progressed);
-    let completion =
+    let (completion, claim) =
         super::completion_claim::prove(observer, writer, auth, intent, request, &reload).await;
     let completion = CompleteRequest::new(&completion).unwrap();
     part.checksum = [8; 32];
@@ -72,10 +72,8 @@ pub(super) async fn prove(
     ).await.unwrap();
     part.number = 1;
     part.checksum = [7; 32];
-    assert!(matches!(
-        prior_claim(writer, auth, intent, &completion, &reload).await,
-        Err(Refused)
-    ));
+    super::completion_claim::refuse_closed(writer, auth, intent, &completion, &claim, &reload)
+        .await;
     assert_eq!(
         register(writer, auth, &scope, &part, &reload).await,
         Err(PartError::Conflict)
@@ -152,10 +150,8 @@ pub(super) async fn prove(
     assert_eq!(aborted.state, State::Aborted);
     let terminal = (None, None, Some("aborted".to_owned()), 1);
     assert_eq!(durable().await, terminal);
-    assert!(matches!(
-        prior_claim(writer, auth, intent, &completion, &reload).await,
-        Err(Refused)
-    ));
+    super::completion_claim::refuse_closed(writer, auth, intent, &completion, &claim, &reload)
+        .await;
     assert_eq!(abort(writer, auth, &scope, reload).await, Ok(aborted));
     assert_eq!(durable().await, terminal);
 }
