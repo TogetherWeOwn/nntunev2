@@ -5,9 +5,9 @@
 WITH now AS MATERIALIZED (SELECT clock_timestamp() AS ts), reserved AS (
     INSERT INTO public.ingest_session_reservations AS session
         (id, library_id, principal_id, idempotency_key, fingerprint, absolute_deadline, idle_deadline)
-    SELECT $6, library.id, $3, $4, $5, now.ts + interval '24 hours', now.ts + interval '60 minutes'
+    SELECT $6::text::uuid, library.id, $3, $4, $5, now.ts + interval '24 hours', now.ts + interval '60 minutes'
     FROM public.storage_library_namespaces AS library CROSS JOIN now
-    WHERE library.environment_id = $1 AND library.id = $2
+    WHERE library.environment_id = $1::text::uuid AND library.id = $2::text::uuid
     ON CONFLICT (library_id, principal_id, idempotency_key) DO UPDATE
         SET idempotency_key = session.idempotency_key
         WHERE session.fingerprint = EXCLUDED.fingerprint

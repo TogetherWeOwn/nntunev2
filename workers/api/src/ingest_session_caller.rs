@@ -28,7 +28,7 @@ use crate::{
 
 const LEASE: &str = include_str!("ingest_session_acquire_write_lease.sql");
 const ADVANCE: &str = include_str!("ingest_session_advance_checkpoint.sql");
-const AUTHORITY_TIMEOUT_MS: u64 = 3_000;
+pub(crate) const AUTHORITY_TIMEOUT_MS: u64 = 3_000;
 
 mod flac;
 pub use flac::CommittedFlacUpload;
@@ -450,10 +450,14 @@ async fn acquire(
 }
 
 fn fresh_id() -> Result<String, UploadError> {
+    Ok(uuid_text(fresh_uuid()?))
+}
+
+pub(crate) fn fresh_uuid() -> Result<[u8; 16], UploadError> {
     let mut bytes = secure_random_bytes::<16>().map_err(|_| Unconfirmed)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    Ok(uuid_text(bytes))
+    Ok(bytes)
 }
 
 fn outcome_error(error: OutcomeError) -> UploadError {

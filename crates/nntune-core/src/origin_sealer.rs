@@ -64,6 +64,11 @@ impl OriginSealer {
         &self.key
     }
 
+    /// Consume the sealer to deliver its key to the client that will seal.
+    pub fn into_file_key(self) -> FileKey {
+        self.key
+    }
+
     pub fn header(&self) -> Header {
         self.sealer.header()
     }

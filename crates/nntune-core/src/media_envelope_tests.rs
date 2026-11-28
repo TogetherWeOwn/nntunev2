@@ -72,6 +72,19 @@ fn synthetic_vectors_authenticate_and_wrap() {
 }
 
 #[test]
+fn session_wrap_requires_the_key_that_commits_to_the_header() {
+    let expected = context(0x11, 1);
+    let root = std::array::from_fn(|i| 0x40 + i as u8);
+    let file = FileKey::from_bytes(std::array::from_fn(|i| i as u8));
+    let record = wrap_session_file_key(&root, &expected, &file).unwrap();
+    assert_eq!(record.as_slice(), &vectors()[1][..]);
+    assert_eq!(
+        wrap_session_file_key(&root, &expected, &FileKey::from_bytes([0; 32])),
+        Err(EnvelopeError::InvalidContext)
+    );
+}
+
+#[test]
 fn authentication_rejects_tampering_and_wrong_trusted_inputs() {
     let record = &vectors()[0];
     let root: [u8; 32] = std::array::from_fn(|i| 0x40 + i as u8);
