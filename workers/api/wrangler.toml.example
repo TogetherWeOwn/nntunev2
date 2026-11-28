@@ -5,7 +5,7 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
 
 # The production deployment workflow serves the web Worker today. A future
-# API deploy lane must also verify this setting in its serialized upload.
+# API deploy lane must also verify this effective Worker setting.
 # [env.production.observability]
 # enabled = false
 # redact_query_string = true

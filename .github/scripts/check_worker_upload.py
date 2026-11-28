@@ -248,6 +248,34 @@ def unique_json_object(pairs, *, label="synthetic invocation record"):
     return obj
 
 
+def assert_production_redaction(wrangler, base, path):
+    fixture = base / "production" / "web"
+    fixture.mkdir(parents=True)
+    home = fixture / "home"
+    home.mkdir()
+    # Reuse the reviewed production settings with one trivial module so the
+    # hosted upload check needs no web build or environment credentials.
+    config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
+    settings = config["env"]["production"]["observability"]
+    check(settings.get("enabled") is False and settings.get("redact_query_string") is True,
+          "production web: unexpected observability configuration")
+    (fixture / "wrangler.toml").write_text(
+        'name = "nntune-web"\nmain = "worker.mjs"\ncompatibility_date = "2026-10-01"\n'
+        '[env.production]\nname = "nntune-web"\n'
+        '[env.production.observability]\n' + "".join(
+            f"{key} = {json.dumps(settings[key])}\n" for key in ("enabled", "redact_query_string")
+        )
+    )
+    (fixture / "worker.mjs").write_text('export default {fetch: () => new Response("ok")};\n')
+    label = "production web dry run"
+    upload = fixture / "upload.multipart"
+    env = base_env(home, path, fixture / "unused-marker")
+    _, proc = dry_run(wrangler, ["deploy", "--env", "production"], fixture, env, label,
+                      upload_body=upload)
+    check(proc.returncode == 0, f"{label}: Wrangler dry run failed")
+    assert_upload_redaction(upload, label)
+
+
 def assert_invocation_redaction(source, probe_id):
     """Validate one synthetic invocation correlated outside the request URL."""
     check(re.fullmatch(r"[0-9a-f]{32}", probe_id), "invalid synthetic invocation probe ID")
@@ -513,6 +541,7 @@ def main():
         home.mkdir()
         wrangler = args.wrangler.resolve()
         check_wrangler(wrangler, m.group(1), base_env(home, path, base / "marker-version"))
+        assert_production_redaction(wrangler, base, path)
         for worker, mirror in (("api", True), ("api", False), ("mb", False), ("ingest", False),
                                ("stream", False), ("stream", True)):
             scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror)

@@ -323,13 +323,14 @@ jobs:
         # out the dispatch tip, while this job checked out the validated
         # promotion SHA above.
         run: node ci/check-production-secrets-shape.mjs
-      - name: Verify production query redaction without deploying
+      - name: Verify configured production query redaction without deploying
         working-directory: apps/web
         run: |
           set -euo pipefail
           upload_body=$(mktemp)
           trap 'rm -- "$upload_body"' EXIT
-          npx wrangler versions upload --dry-run --env production --outdir dist-production --outfile "$upload_body"
+          # Observability is Worker-level metadata and versions upload omits it.
+          npx wrangler deploy --dry-run --env production --outdir dist-production --outfile "$upload_body"
           python3 -I ../../.github/scripts/check_worker_upload.py --redacted-upload "$upload_body"
       - name: Require verified private rollback target before upload
         env: &rollback-env
@@ -341,6 +342,10 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DOMAIN: ${{ needs.preflight.outputs.domain }}
         run: node ci/production-maintenance/final-smoke-rollback.mjs check-seed
+      - name: Require effective production query redaction before upload
+        if: inputs.mode == 'promote'
+        env: *rollback-env
+        run: exec timeout -k 2s 15s python3 -I .github/scripts/production_web_redaction.py
       # Check the same name-based Wrangler read used by the shared action,
       # after the authenticated immutable Worker and maintenance checks.
       - name: Require one-time production seed deployment
