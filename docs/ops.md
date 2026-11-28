@@ -266,7 +266,7 @@ Existing TWO databases were not touched.
   The host reports it was empty (zero tables) and required no data migration;
   this update did not independently inventory schema objects. The latest receipt records
   that removed PS-DEV branch as $5/month, correcting the earlier $0 statement.
-- **MusicBrainz lifecycle, updated 2026-11-07:** the former `nntunev2-mb`
+- **MusicBrainz lifecycle, updated 2026-11-28:** the former `nntunev2-mb`
   cluster was deleted on 2026-11-06. Its small test seed was not a completed
   MusicBrainz import. App databases and production were untouched. Its MB
   Hyperdrive config was deleted and `HYPERDRIVE_ID_MB` removed; the cleanup
@@ -947,13 +947,9 @@ Required bindings per Worker are mapped
 in `.github/scripts/binding_manifest.toml`, and
 `python3 .github/scripts/binding_parity.py` fails on a missing binding,
 staging/prod skew, or a resource name absent from the matrix or tables
-above, naming the Worker, environment and binding. Resource-name drift
-that predates the value-alignment work (see the reconciliation table
-near the top of this document) is recorded as exact-match
-`[[known_drift]]` manifest entries; delete each entry when its
-wrangler value is aligned — the check fails on a stale entry. Changing
-the binding values themselves, and KV key parity, are separate lanes
-and out of scope for this check.
+above, naming the Worker, environment and binding. The checker supports
+exact-match `[[known_drift]]` exceptions and fails if an exception is
+stale. KV key parity is outside the binding parity check.
 
 ## Worker bindings
 
@@ -1803,7 +1799,10 @@ database URLs, environment values, or personal login identities in them.
 
 The Operator owns provider provisioning and credential custody. Keep
 `HYPERDRIVE_ID_MB` unset and `INGEST_STAGING_ENABLED` disabled throughout
-Phase A. Rank 155 owns Staging Window 1, including Step 5 and C3 disposal.
+Phase A. Rank 155 owns Staging Window 1 through Step 5 of the
+[private music qualification](#private-listening-qualification) and C3
+[trial disposal](staging-trial-disposal.md). Hold the Phase A PR merge
+until that window closes because pushes to `main` redeploy staging.
 
 1. **Provision the target.** In PlanetScale org `togetherweown`, verify
    absence of the former database and provision `nntunev2-mb` in `us-east`
@@ -1815,11 +1814,14 @@ Phase A. Rank 155 owns Staging Window 1, including Step 5 and C3 disposal.
 2. **Prepare schema and roles.** Apply only the ordered `target = "mirror"`
    migrations in [the migration manifest](../migrations/manifest.toml) with
    the authorized migrator. Verify the empty ten-table catalogue and the
-   migration ledger. Use a dedicated loader role with database CONNECT
-   and TEMP, schema USAGE, and scoped table grants for the loader's
-   upserts, cursor updates, DLQ inserts and final prunes. Leave `DUMP_SEQ`
-   unset. Give the readiness observer SELECT on the ten tables, cursor and
-   DLQ. Give Hyperdrive its own read-only identity for the catalogue.
+   migration ledger. Give the dedicated loader role database CONNECT and
+   TEMP, schema USAGE, and SELECT, INSERT and UPDATE on the ten catalogue
+   tables and `mb_import_cursor`. Grant DELETE on `mb_track`,
+   `mb_artist_url`, `mb_recording_url`, `mb_recording_music_video` and
+   `mb_recording_isrc` for the final prunes. Grant SELECT and INSERT on
+   `mb_import_dlq` and USAGE on its ID sequence. Leave `DUMP_SEQ` unset.
+   Give the readiness observer SELECT on the ten tables, cursor and DLQ.
+   Give Hyperdrive its own read-only identity for the catalogue.
    Verify grants and record identity and TLS outcomes. Keep credentials
    in the Operator's secret store.
 3. **Prepare the CC0 snapshot.** Pin a dated official
@@ -1831,7 +1833,7 @@ Phase A. Rank 155 owns Staging Window 1, including Step 5 and C3 disposal.
    and UTC dump timestamp from the archive. Run
    [the ETL](../containers/mb-import/README.md#initial-dump-etl) with that
    timestamp, `MB_ETL_CONSUME_INPUTS=1` in dedicated scratch, and plain TSV
-   output for COPY. Use `t3-boat-offload` or monitor `/home` for strictly
+   output for COPY. Use guarded Boat offload or monitor `/home` for strictly
    more than 60 GB free throughout, including SQLite and import scratch
    space. Delete any downloaded tarball immediately after extraction and
    clean up scratch on exit. The ETL uses CC0 source tables and emits ancillary
@@ -1839,12 +1841,14 @@ Phase A. Rank 155 owns Staging Window 1, including Step 5 and C3 disposal.
    `artist`, `release_group`, `release`, `recording`, `track`, `url`,
    `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`.
    Hourly Live Data Feed replication remains retired.
-4. **Load and verify.** Before COPY, record acceptance of the exact source
-   revision, native `mb-validate` binary SHA-256, Rust target architecture
-   and executor ABI (including libc). Supply the validator via
-   `MB_VALIDATE_BIN` and credentials through the secret store. Run
-   `containers/mb-import/import.sh` against the immutable curated TSVs
-   using the direct endpoint and verified TLS (`verify-full`). Record
+4. **Load and verify.** Before COPY, record security review and release
+   acceptance for the exact source revision, plus the native `mb-validate`
+   binary SHA-256, Rust target architecture and executor ABI (including
+   libc). Supply the validator via `MB_VALIDATE_BIN` and credentials
+   through the secret store. Connect with `verify-full` and match the
+   direct endpoint and `current_database()` to the provisioned identity
+   from step 1. Run `containers/mb-import/import.sh` against the immutable
+   curated TSVs using that connection. Record
    elapsed time, per-file SHA-256, input lines, loaded rows, and DLQ
    disposition. With the observer, run
    [`check-readiness.py`](../containers/mb-import/README.md#initial-mirror-readiness)
