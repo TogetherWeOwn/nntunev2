@@ -21,7 +21,7 @@ pub mod session_outcome;
 pub mod session_upload;
 pub mod sidecar;
 
-pub const PART_BYTES: usize = 5_244_160;
+pub const PART_BYTES: usize = nntune_core::digest_geometry::CIPHERTEXT_PART_BYTES as usize;
 pub const MAX_COMPLETION_BODY: usize = 16 * 1024;
 const S3_XML_NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 

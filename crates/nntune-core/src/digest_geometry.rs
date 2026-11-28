@@ -7,7 +7,7 @@
 use crate::media::{chunk_offset, PLAIN_CHUNK_SIZE as CHUNK};
 use std::ops::{Range, RangeInclusive};
 
-const R2_PART_BYTES: u64 = 5_244_160;
+pub const CIPHERTEXT_PART_BYTES: u64 = 5_244_160;
 const MAX_PLAINTEXT: u64 = 1 << 33;
 const PAGE_ENTRIES: u32 = 256;
 const PAGE_HEADER: u32 = 92;
@@ -77,7 +77,10 @@ impl RangeGeometry {
     /// split a chunk or tag. They are not authentication or GET boundaries.
     pub fn r2_parts(self) -> Option<RangeInclusive<u64>> {
         let span = self.ciphertext_span()?;
-        Some((1 + span.start / R2_PART_BYTES)..=(1 + span.end.checked_sub(1)? / R2_PART_BYTES))
+        Some(
+            (1 + span.start / CIPHERTEXT_PART_BYTES)
+                ..=(1 + span.end.checked_sub(1)? / CIPHERTEXT_PART_BYTES),
+        )
     }
 
     /// Plan one complete chunk; authenticate before using `selection` to trim it.
