@@ -213,7 +213,7 @@ fn lower_hex<const N: usize>(raw: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut bytes = [0; N];
-    for (out, pair) in bytes.iter_mut().zip(raw.as_bytes().chunks_exact(2)) {
+    for (out, pair) in bytes.iter_mut().zip(pairs.as_chunks::<2>().0) {
         *out = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
     Some(bytes)
