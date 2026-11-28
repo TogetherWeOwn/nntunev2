@@ -1,7 +1,7 @@
 # Programmatic ingest session contract v1
 
 This is the Day-1 contract for CLI clients and the Drop-Box Companion.
-Activation requires `INGEST_STAGING_ENABLED` on the staging Worker, Window 3
+Activation requires `INGEST_STAGING_ENABLED=true` on the staging API Worker, Window 3
 qualification and Security, Applied Cryptography and QA acceptance under
 [ADR 0015](adr/0015-standard-s3-storage-boundary.md).
 
@@ -14,8 +14,9 @@ for sessions and libraries are lowercase hyphenated UUIDv4 strings.
 Every response includes `Cache-Control: no-store`. Nonempty bodies use UTF-8
 JSON with `Content-Type: application/json`. Reject unknown and duplicate
 fields, query parameters, and trailing JSON. Cap create and complete bodies at
-32 KiB and 512 KiB respectively, the part request at 256 bytes, and status and
-abort at zero bytes. Clients send no API bearer or cookies to S3.
+128 KiB and 768 KiB respectively, the part request at 256 bytes, and status and
+abort at zero bytes. Caps apply to encoded bodies. Clients send no API bearer
+or cookies to S3.
 
 - `POST /v1/ingest/sessions` requires `Idempotency-Key` and a body with
   `library_id`, `plaintext_bytes` (integer), `plaintext_sha256` (64 lowercase hex
@@ -39,7 +40,7 @@ abort at zero bytes. Clients send no API bearer or cookies to S3.
   replay and URL reissue leave expiry unchanged. Terminal states are immutable.
 - `POST /v1/ingest/sessions/{session_id}/parts/{part_number}` requests one
   presigned URL with `ciphertext_sha256` (padded standard Base64 of 32 bytes).
-  The one-based part number is decimal without leading zeroes. `200` returns
+  The part number is decimal in `1..=part_count` without leading zeroes. `200` returns
   `url`, `expires_at` (Unix seconds), and `headers` with `content-length` and
   `x-amz-checksum-sha256` string values. Use the URL for one exact ciphertext
   part with HTTP PUT and those exact signed headers. Its expiry is at most
@@ -49,7 +50,8 @@ abort at zero bytes. Clients send no API bearer or cookies to S3.
 - `POST /v1/ingest/sessions/{session_id}/complete` takes `source` (the exact
   create fields) and `parts` (ordered array of `part_number`, `etag`, and
   `ciphertext_sha256` in the same encodings as above). Supply one receipt for
-  each part, with an ETag of 1–128 printable ASCII bytes. Matching completed
+  each part, with a quoted ETag of at most 128 bytes. The bytes within its
+  quotes must be nonempty visible ASCII other than a double quote. Matching completed
   replay returns the GET response. Only return `200` after authenticated
   readback and durable completion. Resolve uncertain outcomes by reading
   scoped status and retrying the same body while active. The API alone sends
