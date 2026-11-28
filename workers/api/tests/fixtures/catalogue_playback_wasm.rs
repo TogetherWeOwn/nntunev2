@@ -1,8 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nntune_core::s3_locator::S3Binding;
-use wasm_bindgen::{prelude::*, JsCast};
-use worker::web_sys;
+use wasm_bindgen::prelude::*;
 
 use crate::{
     postgres::PgClient,
@@ -30,14 +29,6 @@ fn id(value: u8) -> [u8; 16] {
 
 fn now() -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(worker::Date::now().as_millis())
-}
-
-#[wasm_bindgen]
-pub async fn catalogue_playback_timer_cancellation() {
-    crate::worker_entry::with_deadline(async { Ok(()) }, 5, ())
-        .await
-        .unwrap();
-    worker::Delay::from(Duration::from_millis(20)).await;
 }
 
 #[wasm_bindgen]
@@ -185,7 +176,8 @@ pub async fn seed_subsonic_playback(track: String, key: String) -> String {
     let digest: [u8; 32] = row.get::<_, &[u8]>(1).try_into().unwrap();
     let raw = serde_json::json!({
         "owner_user_id": ISSUER, "invite_ids": [invite],
-        "expires_at": now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 120,
+        // The release Worker test runs later in this disposable CI job.
+        "expires_at": now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 2700,
         "library_scope": {
             "environment_id": "01010101-0101-4001-8001-010101010101",
             "library_id": "02020202-0202-4002-8002-020202020202",
@@ -222,15 +214,4 @@ pub async fn seed_subsonic_playback(track: String, key: String) -> String {
     .unwrap();
     tx.commit().await.unwrap();
     raw
-}
-
-#[wasm_bindgen]
-pub async fn subsonic_playback_fetch(
-    request: web_sys::Request,
-    env: JsValue,
-) -> Result<web_sys::Response, JsValue> {
-    crate::subsonic_response(&mut request.into(), env.unchecked_into())
-        .await
-        .map(Into::into)
-        .map_err(|_| JsValue::from_str("synthetic Subsonic dispatch failed"))
 }

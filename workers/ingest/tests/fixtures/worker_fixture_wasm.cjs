@@ -1,12 +1,10 @@
 'use strict';
 
 const { registerHooks } = require('node:module');
-const { readFileSync } = require('node:fs');
 const { pathToFileURL } = require('node:url');
 
-module.exports = function loadWorker(path, postgres = false, { workerTimers = false } = {}) {
+module.exports = function loadWorker(path, postgres = false) {
   // Load the Worker with runtime modules that refuse calls outside the fixture.
-  const workerUrl = workerTimers ? pathToFileURL(path).href : null;
   const workerStubs = new Map([
     ['cloudflare:workers', 'export const tracing = new Proxy({}, { get: refuse });'],
   ]);
@@ -24,16 +22,6 @@ module.exports = function loadWorker(path, postgres = false, { workerTimers = fa
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
-      if (url === workerUrl) {
-        // worker::Delay imports free timer functions. Bind those imports
-        // locally and leave the Node global available to WebCrypto and fetch.
-        const scope = JSON.stringify(require.resolve('./worker_timer_scope.cjs'));
-        return {
-          format: 'commonjs',
-          source: `'use strict';\nconst { setTimeout, clearTimeout } = require(${scope})();\n${readFileSync(new URL(url), 'utf8')}`,
-          shortCircuit: true,
-        };
-      }
       const stub = workerStubs.get(url);
       if (stub !== undefined) {
         return {
