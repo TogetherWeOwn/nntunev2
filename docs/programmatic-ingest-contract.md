@@ -1,151 +1,141 @@
-# Programmatic ingest session contract (proposal)
+# Programmatic ingest session contract v1
 
-This document is inactive preparation, not an endpoint, credential grant,
-storage or cryptographic implementation. The operation names and paths below
-are proposals, not available APIs. Coordinate upload, authorization and crypto
-consumers before activation, including independent Security and QA review;
-[ADR 0015](adr/0015-standard-s3-storage-boundary.md) also requires Applied
-Crypto approval of the encryption design. Existing administrator routes do not
-grant these permissions.
+This is the Day-1 contract for CLI clients and the Drop-Box Companion.
+Activation requires `INGEST_STAGING_ENABLED` on the staging Worker, Window 3
+qualification and Security, Applied Cryptography and QA acceptance under
+[ADR 0015](adr/0015-standard-s3-storage-boundary.md).
 
-## Operations and authorization
+## HTTP and authorization
+Use HTTPS and `Authorization: Bearer <native REST credential>` with scope
+`ingest:submit` and a current server-side grant for the operation, environment
+and library. Derive the principal from the credential and recheck expiry,
+revocation and ownership before each operation and durable completion. IDs
+for sessions and libraries are lowercase hyphenated UUIDv4 strings.
+Every response includes `Cache-Control: no-store`. Nonempty bodies use UTF-8
+JSON with `Content-Type: application/json`. Reject unknown and duplicate
+fields, query parameters, and trailing JSON. Cap create and complete bodies at
+32 KiB and 512 KiB respectively, the part request at 256 bytes, and status and
+abort at zero bytes. Clients send no API bearer or cookies to S3.
 
-- `POST /v1/ingest/sessions`: propose a FLAC session with bounded metadata,
-  declared length, a claimed plaintext SHA-256 and an idempotency-key header.
-- `GET /v1/ingest/sessions/{session_id}`: propose returning the owned session's
-  ingest job status. Agree the exposed status vocabulary with consumers.
-- `POST /v1/ingest/sessions/{session_id}/abort`: propose an owned session abort.
-  Agree terminal-state and concurrent completion behavior before activation.
+- `POST /v1/ingest/sessions` requires `Idempotency-Key` and a body with
+  `library_id`, `plaintext_bytes` (integer), `plaintext_sha256` (64 lowercase hex
+  characters), `title`, `artist`, and optional `album` (strings). Title and
+  artist are nonempty. The three strings together occupy at most 16,384 UTF-8
+  bytes and contain no NUL. Omit `album` when absent. Empty album is distinct.
+- A new session returns `201` with `session_id`, `state`, `expires_at`,
+  `ciphertext_bytes`, `part_count`, `media_header` (96 lowercase hex characters)
+  and `file_key` (64 lowercase hex characters). The API mints a fresh random
+  FileKey and header, wraps the key using a Worker-secret KEK, and commits that
+  binding before storage writes or key delivery. Only the first successful
+  create response carries the raw FileKey. A matching create replay returns
+  `200` with the same status fields as GET. If the first key response is lost,
+  fetch the session, abort it and create with a new idempotency key. Discard
+  the FileKey after sealing. Preserve exact ciphertext for retry.
+- `GET /v1/ingest/sessions/{session_id}` returns `200` with `session_id`,
+  `state` (`active`, `aborted`, `expired`, or `completed`) and `expires_at`
+  (Unix seconds, floored). Expiry is the earlier of the 24-hour absolute
+  deadline and the 60-minute idle deadline. The first accepted checksum for
+  each part renews idle expiry, up to the absolute deadline. Status, create
+  replay and URL reissue leave expiry unchanged. Terminal states are immutable.
+- `POST /v1/ingest/sessions/{session_id}/parts/{part_number}` requests one
+  presigned URL with `ciphertext_sha256` (padded standard Base64 of 32 bytes).
+  The one-based part number is decimal without leading zeroes. `200` returns
+  `url`, `expires_at` (Unix seconds), and `headers` with `content-length` and
+  `x-amz-checksum-sha256` string values. Use the URL for one exact ciphertext
+  part with HTTP PUT and those exact signed headers. Its expiry is at most
+  five minutes and bounded by credential and session expiry. Hide URLs from
+  logs and never follow redirects. Persist each part's first checksum before
+  signing. A changed checksum conflicts. Preserve the opaque S3 ETag with quotes.
+- `POST /v1/ingest/sessions/{session_id}/complete` takes `source` (the exact
+  create fields) and `parts` (ordered array of `part_number`, `etag`, and
+  `ciphertext_sha256` in the same encodings as above). Supply one receipt for
+  each part, with an ETag of 1–128 printable ASCII bytes. Matching completed
+  replay returns the GET response. Only return `200` after authenticated
+  readback and durable completion. Resolve uncertain outcomes by reading
+  scoped status and retrying the same body while active. The API alone sends
+  CompleteMultipartUpload, verifying the provider part sizes, checksums and
+  ETags and the exact completed version and ciphertext length. A success
+  status carrying an S3 error or an unconfirmed write is insufficient.
+- `POST /v1/ingest/sessions/{session_id}/abort` takes no body. `200` returns the
+  GET response for `aborted`, including repeat requests. Abort and completion
+  serialize under the same session fence. Abort tombstones the reservation and
+  schedules reconciliation. Presigned URLs can remain usable at S3 until their
+  signed expiry, so cleanup accounts for those writes. A tombstone never
+  admits further completion or new URLs.
 
-Each operation must recheck the authenticated grant, expiry, revocation,
-environment, library, ownership and relevant create, status, abort or reuse
-action; never trust a caller-supplied owner. The inactive authorization helper
-in `workers/api/src/ingest_session_auth.rs` is not a route or a credential
-issuer. The internal Worker-to-Worker ingest grant is distinct from the native
-bearer scope. Neither the existing NZB routes nor their size limits specify this
-new API. Bound the request body at the transport boundary before parsing, as
-well as bounding metadata, declared size and deployment resource use. Exact
-limits and wire schemas require consumer agreement before activation.
+Errors have the single JSON field `error`. The stable status/code pairs are
+`400 invalid_request`, `401 unauthenticated`, `403 forbidden`, `404 not_found`
+(including disabled routes or a session outside the grant), `409 conflict`
+(including mismatched replay, concurrent progress or incompatible terminal
+state), `413 body_too_large`, `422 invalid_media`, and `503 unavailable`
+(including uncertain storage or database outcomes). Do not log plaintext,
+claims, fingerprints, key material, credentials or upload URLs.
 
-## Idempotency and upload integrity
+## Reservation and deduplication
+The idempotency key is 1–128 ASCII bytes in `0x21..=0x7e`. Its exact bytes are
+scoped by the authorized `(environment, library, principal)`. The SHA-256
+fingerprint input is `ingest-session-v1\0`, plaintext length as BE64, the 32
+raw digest bytes, followed by title, artist, and album in order. Encode an
+absent field as `00` and a present field as `01 || BE32(UTF-8 length) || UTF-8`.
+Reserve the scoped tuple and fingerprint atomically. Changed fingerprints
+conflict. Matching replays retain the identity and deadlines, including after
+expiry or abort, for the lifetime of the reservation. A fresh lifecycle gets
+a new session, object, generation, FileKey and nonce.
 
-After authorization, scope each idempotency key by environment, library and
-authenticated principal. Atomically reserve that tuple with a versioned request
-fingerprint and intended session identity. A same-key, same-request retry
-returns that identity; a changed request conflicts. Define the fingerprint over
-a domain/version, declared length, claimed digest and unambiguous metadata,
-including optional-field presence. Agree retention, concurrency and post-expiry
-behavior before activation. This proposed reservation is distinct from existing
-admin content-hash deduplication and is not implemented by this document.
+The API streams authoritative version-pinned ciphertext back, authenticates
+all chunks with the wrapped key and independently verifies plaintext length,
+SHA-256 and valid FLAC before committing completion. Derive ciphertext digest
+sidecars from those authenticated bytes. Scope the plaintext digest map by
+environment, library, plaintext length and SHA-256, with the inventory and
+reference fences from Ranks 68, 72 and 75. Keep reuse and locators internal.
 
-Fingerprints, keys, metadata and digests are sensitive: do not log them or put
-them in errors. Return redacted typed errors and approved opaque audit
-identifiers. Synthetic fixtures must not contain real media or credentials.
-A caller's digest, declared length and metadata do **not** prove received byte
-equality or grant no-upload reuse. Verify actual plaintext digest and FLAC,
-complete authenticated upload and identity checks before publication. Reuse
-requires explicit authorization for a fully validated object in the permitted
-namespace; caller claims alone never establish ownership or eligibility.
+## Media object and part geometry
+Declare `P = plaintext_bytes` in `1..=8589934592`. For
+`L = ceil(P / 65536)` the object is the 48-byte media header followed by `L`
+chunks, each with a 16-byte tag. Its exact length is `C = 48 + P + 16*L`.
+Split the object from byte zero into `ceil(C / 5244160)` parts, at most
+1,639. Part `n` starts at `5244160*(n-1)` and has signed length
+`min(5244160, C - 5244160*(n-1))`. Parts can split chunks or tags. Nonfinal
+chunks carry 65,536 plaintext bytes. An aligned final chunk is full and uses
+the final-chunk flag. S3 receives the header and ciphertext/tag bytes only.
+Provider-observed lengths must match every signed part length and `C`.
+Playback authenticates complete chunks before returning a plaintext range.
 
-The off-route encrypted upload caller can admit short-lived reuse of the
-exact committed object from an owned session. It resolves immutable version
-pins from the final checkpoint and verified winner, then checks the current
-reuse grant under the session and winner locks. The protection lasts at most
-30 seconds, bounded by credential expiry, session expiry and winner retention.
-The returned pins carry no provider access. A future destination caller must
-authorize and bind its reference through guarded reference admission.
+Use `velmora.media.v1`, profile `nntune/media`, Random mode `01`. The header
+is `N || commitment`, where `N` is the first 16 bytes of `media_header`.
+HKDF-SHA256 extracts from FileKey with salt `N`. Expand 32 bytes with info
+`velmora.media.v1/commit || 00 || 01 || nntune/media` for the commitment,
+and with info `payload` for the chunk key. Here labels are ASCII and `00`
+and `01` are single bytes. For zero-based chunk `i`, use ChaCha20-Poly1305
+with nonce `BE88(i) || last_flag`, empty AAD, and append the tag after the
+ciphertext. Check the entire header before sealing. Use one sequential
+sealing lifecycle per key and header. If exact replay or trustworthy state
+is lost, abort and reconcile before opening another lifecycle.
 
-The off-route upload attempt checks this scoped result before opening an upload.
-A reused result carries the durable receipt pins and protection deadline.
-Compare those pins with authenticated readback when consuming receipt evidence.
-A refusal can fall through to the normal upload lease, which only opens a live,
-unstarted reservation. An unconfirmed result stops the attempt for reconciliation.
+## Scheme 2 key envelope
+The Worker-only 230-byte Scheme 2 record is
+`prefix || zero_nonce || wrapped_key_and_tag`. Its 170-byte prefix is
+`NNTMED01 || 00 || 02`, six 16-byte UUIDv4s (root version, environment,
+library, object, generation, provider configuration version), `BE64(P)`,
+`BE64(C)` and the exact 48-byte media header. HKDF-SHA256 uses the Worker KEK
+as IKM, ASCII `nntune/s3-media/wrap-kdf/v2\0` as salt, and ASCII
+`nntune/s3-media/wrap-key/v2\0` followed by the prefix as info. `\0` denotes
+one NUL byte. The output is a 32-byte AES-256-GCM key. Use a 12-byte zero
+nonce and AAD `nntune/s3-media/wrap/v2\0 || prefix` to wrap the 32-byte
+FileKey with a 16-byte tag. Each root/context pair wraps at most one FileKey.
+Retries use the persisted record. The KEK and Scheme 2 envelope stay on the
+trusted side of the boundary. Neither is part of the S3 media object.
 
-## Large uploads and activation requirements
+The [golden vectors](../crates/nntune-core/src/media_envelope_vectors.txt)
+contain lowercase hex Scheme 2 records and `payload P C SHA256` rows giving
+the complete ciphertext object digest. The payload rows use the FileKey
+bytes `00..1f`, nonce bytes `a0..af`, and plaintext byte `i mod 251` at
+zero-based position `i`. All inputs are synthetic.
 
-Follow ADR 0015's authenticated, resumable multipart design. Direct object
-storage transfers carry ciphertext only; never expose provider credentials or
-buffer whole files. The transfer protocol, client requirements and any browser
-CORS policy need consumer agreement; this proposal does not mandate a particular
-transport or claim an existing multipart pipeline. Before activation, consumers
-must agree which declared lengths describe plaintext and ciphertext, the
-per-piece and total ciphertext lengths and transfer caps, and how framing
-affects those lengths; ciphertext counts must not be compared directly with a
-plaintext declaration. At the receiving or storage boundary, use trusted
-observed byte counts to enforce each piece and the total ciphertext transfer;
-terminate transfers as soon as an agreed per-piece or total ciphertext length
-or transfer cap is exceeded, and reject completion if a piece or total is
-truncated or differs from its agreed length. If a
-plaintext length is declared, verify the observed plaintext length against it
-before publication. Bind each piece/checkpoint
-to environment, library, session, generation, offset, request fingerprint,
-lease revision and expiry. Accepted piece replay must be byte-identical; changed
-replay conflicts. If exact ciphertext replay or a trustworthy checkpoint is
-unavailable, fence, abort and reconcile before a fresh lifecycle; never reseal
-changed plaintext under an old lifecycle.
-
-The unmounted multipart handoff commits an object claim under the initial
-write lease before sending CreateMultipartUpload, then records the exact
-provider upload ID under the same fence. Parts require the committed target.
-Recover it with the current scoped checkpoint and lease before resuming, and
-verify the trusted sealer state and exact ciphertext independently.
-
-A claim without an ID may still be in flight. A racing caller can re-read it
-but cannot send another initiation or treat the pending state as checkpoint
-loss. After a confirmed interruption with a lost ID, fence the matching
-snapshot through the existing checkpoint-loss transition or let it expire.
-Reconcile the original object under the resulting cleanup intent. If S3
-may have created an upload whose ID was never recorded, cleanup must cover
-that exact object key, including late arrivals. Staging activation needs a
-verified incomplete-upload lifecycle policy on its configured bucket as a
-backstop. A new attempt uses fresh object and sealing identities.
-
-## Staging database handoff
-
-The [app migration](../migrations/0062_ingest_sessions.sql)
-creates reservations and durable cleanup intents. It depends on the app
-namespace, object-intent and digest-inventory migrations (0042, 0043 and 0055)
-and the existing users table. The new tables start with owner-only ACLs even
-when the migrator has default grants for the ordinary app roles. Hosted CI
-rehearses the registered bytes on a fresh app install and a populated upgrade.
-
-Use the
-[protected staging apply procedure](ops.md#staging-migrations)
-with independent approval for the exact DDL and a successful staging ledger
-receipt before merge. For a failed or uncertain apply, reconcile both the
-receipt and table state before retrying. On a confirmed apply, leave the
-additive schema and receipt in place when rolling back a caller.
-
-Provision the isolated staging writer separately, without inherited app
-roles, using the [scoped grant fixture](../workers/api/tests/fixtures/ingest_session_writer_grants.sql)
-as the access matrix for the upload and cleanup queries. The trusted caller
-must enforce environment, library and principal scope in every operation.
-The upload role has no session deletion or publication write grant. Before
-staging writes, agree how principal erasure and namespace retirement handle
-retained reservations. Their foreign keys forbid dropping referenced rows.
-Keep routes and cleanup scheduling off until isolated caller wiring, the
-provider and bucket checks above, and review of the cleanup behavior are
-complete. Publication authority has its own rollout.
-
-The opt-in API caller opens a signed upload from a scoped reservation and
-pre-enrolled intent, commits after authenticated readback, and replays durable
-pins. The [completion grants fixture](../workers/api/tests/fixtures/ingest_session_caller_grants.sql)
-covers inventory and outcome writes. Replay and the immediate post-commit read
-lock the scoped session before loading current credential and upload grant state
-through the trusted authorization reader. Use current, non-locking reads with
-separate access and keep credential and grant stores outside the upload writer's
-grants. Hosted fixtures cover waiting replay, revocation during the lock wait and rollback
-when the session expires after winner staging. Connect the sealed data producer
-and provision the live authorization reader and scoped staging grants separately.
-Wire scoped cleanup after bucket qualification.
-
-Proposed lifecycle bounds are at most 24 hours absolute and 60 minutes idle
-since accepted progress; status and retries do not extend absolute expiry.
-Consumers must agree limits, tombstones, lease fencing, cleanup, and race and
-terminal behavior before activation. Validate multipart completion and object
-integrity before publication; a successful part response or a completion
-response containing an error is not proof of completion. Apply ADR 0015's
-client-side envelope encryption and app-side plaintext deduplication decisions;
-cryptographic format, chunk size and multipart validation require the prescribed
-Security and Applied Crypto review. This document does not implement any of
-these obligations.
+## Staging custody
+Use the existing [session migration](../migrations/0062_ingest_sessions.sql),
+least-privilege upload writer, separate current authorization reader and
+[protected staging apply procedure](ops.md#staging-migrations) for any
+schema additions. Keep catalogue publication and the automatic cleanup runner
+separately gated. Qualify signed lengths and checksums, version readback and
+abort reconciliation, including lifecycle expiry for unrecorded uploads.

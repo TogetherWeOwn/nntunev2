@@ -1,7 +1,7 @@
 //! Bounded new-upload sealer. Digests are trusted only when retained from this
 //! origin; this module does not publish, persist, or authenticate a digest map.
 
-use crate::media::{self, FileKey, Header, Profile, Sealer, PLAIN_CHUNK_SIZE};
+use crate::media::{self, FileKey, Header, Profile, Sealer, NONCE_SIZE, PLAIN_CHUNK_SIZE};
 use crate::rng::{FillRandom, SystemRng};
 use sha2::{Digest, Sha256};
 
@@ -31,19 +31,32 @@ impl OriginSealer {
     }
 
     fn with_rng<R: FillRandom>(plaintext_len: u64, rng: &mut R) -> crate::Result<Self> {
-        if !(1..=MAX_NEW_PLAINTEXT).contains(&plaintext_len)
-            || media::ciphertext_size(plaintext_len).is_none()
-        {
-            return Err(crate::Error::Malformed("invalid new media length".into()));
-        }
+        validate_length(plaintext_len)?;
         let key = FileKey::generate(rng)?;
         let sealer = Sealer::random(&Profile::nntune(), &key, rng)?;
-        Ok(Self {
+        Ok(Self::with_sealer(plaintext_len, key, sealer))
+    }
+
+    /// Start client sealing with a FileKey and header from the same fresh
+    /// session. Invoke once per issuance. On a retry use retained ciphertext.
+    pub fn from_session(plaintext_len: u64, key: FileKey, header: Header) -> crate::Result<Self> {
+        validate_length(plaintext_len)?;
+        let sealer = Sealer::random(&Profile::nntune(), &key, &mut SessionNonce(header.nonce))?;
+        if sealer.header() != header {
+            return Err(crate::Error::Malformed(
+                "invalid session media header".into(),
+            ));
+        }
+        Ok(Self::with_sealer(plaintext_len, key, sealer))
+    }
+
+    fn with_sealer(plaintext_len: u64, key: FileKey, sealer: Sealer) -> Self {
+        Self {
             key,
             sealer,
             remaining: plaintext_len,
             failed: false,
-        })
+        }
     }
 
     /// For trusted wrapping only; key bytes must never be logged or persisted raw.
@@ -80,6 +93,24 @@ impl OriginSealer {
             digest,
             final_chunk,
         })
+    }
+}
+
+fn validate_length(plaintext_len: u64) -> crate::Result<()> {
+    if !(1..=MAX_NEW_PLAINTEXT).contains(&plaintext_len)
+        || media::ciphertext_size(plaintext_len).is_none()
+    {
+        return Err(crate::Error::Malformed("invalid new media length".into()));
+    }
+    Ok(())
+}
+
+struct SessionNonce([u8; NONCE_SIZE]);
+
+impl FillRandom for SessionNonce {
+    fn fill_bytes(&mut self, dest: &mut [u8]) -> crate::Result<()> {
+        dest.copy_from_slice(&self.0);
+        Ok(())
     }
 }
 
@@ -123,35 +154,25 @@ mod tests {
     }
 
     #[test]
-    fn approved_wire_vectors_match() {
-        // Same synthetic key, nonce and plaintext as media_approved_vectors.
-        struct VectorRng;
-        impl FillRandom for VectorRng {
-            fn fill_bytes(&mut self, dest: &mut [u8]) -> crate::Result<()> {
-                let start = match dest.len() {
-                    32 => 0,
-                    16 => 0xa0,
-                    _ => panic!("unexpected entropy length"),
-                };
-                for (i, byte) in dest.iter_mut().enumerate() {
-                    *byte = start + i as u8;
-                }
-                Ok(())
-            }
-        }
-        for (size, expected) in [
-            (
-                1,
-                "2b09c284bfecae4a7215a15956e3b27ceaf06baa660700875f055e6d35c5ae15",
-            ),
-            (
-                65537,
-                "41077c1a9caee69eb720a4dce47d9c8acb288b51deb2eb876cec5b760a1ccba9",
-            ),
-        ] {
+    fn approved_wire_vectors_match_client_session_sealing() {
+        let vectors = include_str!("media_envelope_vectors.txt");
+        let key = || FileKey::from_bytes(std::array::from_fn(|i| i as u8));
+        let nonce: [u8; 16] = std::array::from_fn(|i| 0xa0 + i as u8);
+        let header = Sealer::random(&Profile::nntune(), &key(), &mut SessionNonce(nonce))
+            .unwrap()
+            .header();
+        let mut rows = vectors
+            .lines()
+            .filter_map(|row| row.strip_prefix("payload "));
+        for size in [1, 65_535, 65_536, 65_537] {
+            let row: Vec<_> = rows.next().unwrap().split(' ').collect();
+            let [declared, length, expected] = row.as_slice() else {
+                panic!("invalid payload vector");
+            };
+            assert_eq!(declared.parse::<usize>().unwrap(), size);
             let plain: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-            let mut origin = OriginSealer::with_rng(size as u64, &mut VectorRng).unwrap();
-            let mut wire = origin.header().to_bytes().to_vec();
+            let mut origin = OriginSealer::from_session(size as u64, key(), header).unwrap();
+            let mut wire = header.to_bytes().to_vec();
             for chunk in plain.chunks(65536) {
                 wire.extend(origin.seal_chunk(chunk).unwrap().bytes);
             }
@@ -160,8 +181,12 @@ mod tests {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            assert_eq!(actual, expected);
+            assert_eq!(wire.len(), length.parse::<usize>().unwrap());
+            assert_eq!(&actual, expected);
         }
+        assert!(rows.next().is_none());
+        assert!(OriginSealer::from_session(1, FileKey::from_bytes([3; 32]), header).is_err());
+        assert!(OriginSealer::from_session(0, key(), header).is_err());
     }
 
     #[test]
