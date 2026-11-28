@@ -8,6 +8,7 @@ const {
   s3_completion_test: complete, s3_completion_file_selection_test: resumeAfterSelection,
   s3_presign_part_test: presign,
   s3_programmatic_list_parts_test: confirmProgrammaticParts,
+  s3_programmatic_recovery_test: recoverProgrammatic,
   s3_fixture_retirement_test: retire,
   s3_multipart_delayed_status_test: completeWithDelayedStatus,
   s3_multipart_conflicting_status_test: completeWithConflictingStatus,
@@ -41,6 +42,13 @@ test('part URL signs the exact target and earliest bounded expiry', () => {
   }
   for (const args of [[0, 120_000, false], [120_000, 0, false], [120_000, 120_000, true]]) {
     assert.equal(JSON.parse(presign(...args)), null);
+  }
+});
+
+test('programmatic recovery requires every original completion field', () => {
+  assert.equal(recoverProgrammatic(''), true);
+  for (const fault of ['configuration', 'length', 'checksum', 'marker', 'version']) {
+    assert.equal(recoverProgrammatic(fault), false, fault);
   }
 });
 

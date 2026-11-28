@@ -290,26 +290,8 @@ impl<'a> Completion<'a> {
         context: &EnvelopeContext,
         version: &str,
     ) -> Result<CompletedVersionedMedia> {
-        use MultipartError::{CompletionIdentity, CompletionVersion};
-        // Bound the allocation and refuse coalesced field values. Do not trim,
-        // decode or replace an opaque version (including with an ETag).
-        if version.len() > 1024 || version.contains(',') {
-            return Err(CompletionVersion);
-        }
         let (target, ciphertext_len) = self.object();
-        let locator = S3Locator::new(
-            target.bucket.into(),
-            target.key.into(),
-            S3Binding::VersionId(version.into()),
-        )
-        .map_err(|error| match error {
-            nntune_core::s3_locator::S3LocatorError::Binding => CompletionVersion,
-            _ => CompletionIdentity,
-        })?;
-        S3MediaMetadata::from_trusted_context(locator, context)
-            .filter(|metadata| metadata.ciphertext_len() == ciphertext_len)
-            .map(CompletedVersionedMedia)
-            .ok_or(CompletionIdentity)
+        completed_media(target, ciphertext_len, context, version)
     }
 
     // Returns whether both target fields were present, in addition to the
@@ -362,6 +344,33 @@ impl<'a> Completion<'a> {
             }
         }
     }
+}
+
+fn completed_media(
+    target: UploadTarget<'_>,
+    ciphertext_len: u64,
+    context: &EnvelopeContext,
+    version: &str,
+) -> Result<CompletedVersionedMedia> {
+    use MultipartError::{CompletionIdentity, CompletionVersion};
+    // Bound the allocation and refuse coalesced field values. Do not trim,
+    // decode or replace an opaque version (including with an ETag).
+    if version.len() > 1024 || version.contains(',') {
+        return Err(CompletionVersion);
+    }
+    let locator = S3Locator::new(
+        target.bucket.into(),
+        target.key.into(),
+        S3Binding::VersionId(version.into()),
+    )
+    .map_err(|error| match error {
+        nntune_core::s3_locator::S3LocatorError::Binding => CompletionVersion,
+        _ => CompletionIdentity,
+    })?;
+    S3MediaMetadata::from_trusted_context(locator, context)
+        .filter(|metadata| metadata.ciphertext_len() == ciphertext_len)
+        .map(CompletedVersionedMedia)
+        .ok_or(CompletionIdentity)
 }
 
 fn s3_receipt_reader(body: &[u8]) -> Result<xml::EventReader<&[u8]>> {
