@@ -90,7 +90,30 @@ pub(super) async fn prove(
         create(writer, auth, &scope, &changed, key, &root, reload).await,
         Err(Refused)
     ));
-    let upload = load_upload(writer, auth, &scope, session, reload)
+    assert!(matches!(
+        load_upload(writer, auth, &scope, session, async |_: &str| Ok(None)).await,
+        Err(Refused)
+    ));
+    let no_upload = async |id: &str| {
+        Ok(reload(id).await?.map(|mut current| {
+            current
+                .grant
+                .actions
+                .retain(|action| *action != Action::Upload);
+            current
+        }))
+    };
+    assert!(matches!(
+        load_upload(writer, auth, &scope, session, no_upload).await,
+        Err(Refused)
+    ));
+    let unchanged: bool = observer.query_one(
+        "SELECT write_lease_id IS NULL AND write_lease_generation IS NULL AND terminal_reason IS NULL
+         FROM public.ingest_session_reservations WHERE id = $1::text::uuid",
+        &[&uuid_text(session)],
+    ).await.unwrap().get(0);
+    assert!(unchanged);
+    let upload = load_upload(writer, auth, &scope, session, &reload)
         .await
         .unwrap();
     let recovered = load_upload(writer, auth, &scope, session, reload)
@@ -104,7 +127,11 @@ pub(super) async fn prove(
         writer,
         auth,
         [environment, library, session],
-        reload,
+        &reload,
     )
     .await;
+    assert!(matches!(
+        load_upload(writer, auth, &scope, session, reload).await,
+        Err(Refused)
+    ));
 }

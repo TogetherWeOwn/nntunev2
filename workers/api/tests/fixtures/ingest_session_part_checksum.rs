@@ -98,7 +98,49 @@ pub(super) async fn prove(
         status(writer, auth, &scope).await.unwrap().state,
         State::Active
     );
+    let durable = async || {
+        let row = observer
+            .query_one(
+                "SELECT write_lease_id::text, write_lease_generation::text, terminal_reason,
+                    (SELECT count(*) FROM public.ingest_session_cleanup_intents
+                     WHERE session_id = s.id AND kind = 'terminal_reconcile')
+             FROM public.ingest_session_reservations s WHERE s.id = $1::text::uuid",
+                &[&sid],
+            )
+            .await
+            .unwrap();
+        (
+            row.get::<_, Option<String>>(0),
+            row.get::<_, Option<String>>(1),
+            row.get::<_, Option<String>>(2),
+            row.get::<_, i64>(3),
+        )
+    };
+    let before = durable().await;
+    assert!(before.0.is_some() && before.1.is_some());
+    assert_eq!((before.2.as_deref(), before.3), (None, 0));
+    assert_eq!(
+        abort(writer, auth, &scope, async |_: &str| Ok(None)).await,
+        Err(LifecycleError::Forbidden)
+    );
+    let no_abort = async |id: &str| {
+        Ok(reload(id).await?.map(|mut current| {
+            current
+                .grant
+                .actions
+                .retain(|action| *action != Action::Abort);
+            current
+        }))
+    };
+    assert_eq!(
+        abort(writer, auth, &scope, no_abort).await,
+        Err(LifecycleError::Forbidden)
+    );
+    assert_eq!(durable().await, before);
     let aborted = abort(writer, auth, &scope, &reload).await.unwrap();
     assert_eq!(aborted.state, State::Aborted);
+    let terminal = (None, None, Some("aborted".to_owned()), 1);
+    assert_eq!(durable().await, terminal);
     assert_eq!(abort(writer, auth, &scope, reload).await, Ok(aborted));
+    assert_eq!(durable().await, terminal);
 }
