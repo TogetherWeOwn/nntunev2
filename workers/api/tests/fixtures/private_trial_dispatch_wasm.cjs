@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const loadWorker = require('../../../ingest/tests/fixtures/worker_fixture_wasm.cjs');
@@ -263,12 +264,13 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     const appBinding = 'PRIVATE_TRIAL_APP_DB';
     const appRole = 'nntune_trial_app';
     const appOid = Number(process.env.TRIAL_APP_ROLE_OID);
-    const response = await dispatch(identityRequest(), {
+    const probe = () => dispatch(identityRequest(), {
       ...identityEnv('app'),
       BUILD_SHA: sha,
       PRIVATE_TRIAL_IDENTITY_VERSION: { id: version },
       [appBinding]: new Hyperdrive(database, appRole, subtest),
     });
+    const response = await probe();
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
       build_sha: sha, version_id: version,
@@ -277,5 +279,21 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
         ledger: [['0001_app_fixture.sql', 'a'.repeat(64)]],
       }]],
     });
+
+    // The socket fixture has already verified the GitHub-hosted disposable database.
+    const changeLedgerGrant = (sql) => execFileSync('psql', [
+      '-XqAtw', '-h', '127.0.0.1', '-p', '5432', '-U', 'postgres', '-d', database,
+      '-v', 'ON_ERROR_STOP=1', '-c', sql,
+    ], { env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' }, timeout: 5_000 });
+    changeLedgerGrant('GRANT INSERT (file) ON public.schema_migrations TO nntune_trial_app');
+    try {
+      const refused = await probe();
+      assert.equal(refused.status, 503);
+      const { diagnostic } = await refused.json();
+      assert.equal(diagnostic.binding, appBinding);
+      assert.equal(diagnostic.phase, 'identity_query');
+    } finally {
+      changeLedgerGrant('REVOKE INSERT (file) ON public.schema_migrations FROM nntune_trial_app');
+    }
   });
 });
