@@ -3,21 +3,66 @@
 use std::{io, time::SystemTime};
 
 use nntune_core::digest_readback::{
-    EnrolledEnvelope, EnrolledReadbackError, ReadbackBody, ReadbackPin, ReadbackResponse,
+    enroll_programmatic, BodyReadbackError, EnrolledEnvelope, EnrolledReadbackError,
+    ProgrammaticOrigin, ProgrammaticReadback, ReadbackBody, ReadbackPin, ReadbackResponse,
 };
 use nntune_core::s3_signing::encode_query_value;
 use sha2::{Digest, Sha256};
 use worker::{js_sys::Uint8Array, web_sys::ReadableStreamDefaultReader};
 
 use super::{
-    content_length, fetch_response, next_response_chunk, RequestDeadline, S3CompletionSender,
-    SignedRequest,
+    content_length, fetch_response, next_response_chunk, CompletedVersionedMedia, RequestDeadline,
+    S3Binding, S3CompletionSender, SignedRequest,
 };
 use crate::multipart::readback_inventory::{
     BucketReadbackResponse, CompletedReadbackInventory, ReadbackScope, VerifiedCompletedReadback,
 };
 
 impl S3CompletionSender {
+    /// Stream only the exact completed version from the authorized provider.
+    pub async fn enroll_programmatic(
+        &self,
+        completed: &CompletedVersionedMedia,
+        envelope: EnrolledEnvelope<'_>,
+        map_id: [u8; 16],
+        plaintext_sha256: &[u8; 32],
+        part_checksums: &[[u8; 32]],
+        until: SystemTime,
+    ) -> Result<ProgrammaticOrigin, EnrolledReadbackError> {
+        let metadata = completed.metadata();
+        let locator = metadata.locator();
+        let configuration = envelope.context.identities[5];
+        if !self.matches_storage(configuration, locator.bucket())
+            || !metadata.matches_context(envelope.context)
+        {
+            return Err(BodyReadbackError::Inventory.into());
+        }
+        let S3Binding::VersionId(version) = locator.binding() else {
+            return Err(BodyReadbackError::Inventory.into());
+        };
+        enroll_programmatic(
+            ProgrammaticReadback {
+                bucket: locator.bucket(),
+                media: ReadbackPin {
+                    configuration,
+                    object_key: locator.key(),
+                    version: Some(version),
+                },
+                map_id,
+                plaintext_sha256,
+                part_checksums,
+            },
+            envelope,
+            async |pin| {
+                self.open_readback(locator.bucket(), pin, until)
+                    .await
+                    .map(|opened| opened.response)
+                    .map_err(|()| BodyReadbackError::Transport)
+            },
+        )
+        .await
+    }
+
     /// Authenticate a complete inventory from the authorized session using
     /// one absolute deadline for every version and its entire response body.
     pub async fn verify_readback<'inventory, 'receipts>(

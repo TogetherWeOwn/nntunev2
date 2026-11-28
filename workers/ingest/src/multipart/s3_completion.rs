@@ -47,6 +47,9 @@ const COMPLETION_MARKER: &str = "x-amz-meta-nntune-completion";
 #[path = "s3_readback.rs"]
 mod readback;
 
+#[path = "s3_programmatic.rs"]
+mod programmatic;
+
 #[path = "s3_fixture_retirement.rs"]
 mod fixture_retirement;
 pub use fixture_retirement::{FixtureRetirementError, FixtureVersionRemover};

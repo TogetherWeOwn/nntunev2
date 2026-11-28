@@ -8,6 +8,9 @@ const {
   s3_completion_test: complete, s3_completion_file_selection_test: resumeAfterSelection,
   s3_presign_part_test: presign,
   s3_programmatic_list_parts_test: confirmProgrammaticParts,
+  s3_programmatic_recovery_test: recoverProgrammatic,
+  s3_programmatic_recovery_entry_test: recoverProgrammaticAtProvider,
+  s3_programmatic_readback_entry_test: enrollProgrammatic,
   s3_fixture_retirement_test: retire,
   s3_multipart_delayed_status_test: completeWithDelayedStatus,
   s3_multipart_conflicting_status_test: completeWithConflictingStatus,
@@ -41,6 +44,13 @@ test('part URL signs the exact target and earliest bounded expiry', () => {
   }
   for (const args of [[0, 120_000, false], [120_000, 0, false], [120_000, 120_000, true]]) {
     assert.equal(JSON.parse(presign(...args)), null);
+  }
+});
+
+test('programmatic recovery requires every original completion field', () => {
+  assert.equal(recoverProgrammatic(''), true);
+  for (const fault of ['configuration', 'length', 'checksum', 'marker', 'version']) {
+    assert.equal(recoverProgrammatic(fault), false, fault);
   }
 });
 
@@ -131,6 +141,61 @@ for (const [name, second] of [
     });
     await assert.rejects(confirmProgrammaticParts(false), rejectedWith('Unconfirmed(Some(PartReceipt))'));
     assert.equal(fetch.mock.callCount(), 2);
+  });
+}
+
+test('programmatic recovery validates preflight before a signed checksum HEAD', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('request before preflight'));
+  for (const mode of ['wrong-bucket', 'wrong-provider', 'wrong-count']) {
+    await assert.rejects(recoverProgrammaticAtProvider(mode), rejectedWith('InvalidRequest'));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+for (const mode of ['matching', 'wrong-order', 'expired']) {
+  test(`programmatic recovery handles a ${mode} checksum HEAD`, async (t) => {
+    if (mode === 'expired') t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const digests = (mode === 'wrong-order' ? [2, 1] : [1, 2]).map(n => Buffer.alloc(32, n));
+    const fetch = t.mock.method(globalThis, 'fetch', async (request) => {
+      const body = await verifySignedRequest(request, 'HEAD', '', { 'x-amz-checksum-mode': 'ENABLED' });
+      assert.equal(body.length, 0);
+      if (mode === 'expired') t.mock.timers.tick(1100);
+      return new Response(null, { headers: {
+        'content-length': String(5_244_160 + 65),
+        'x-amz-checksum-type': 'COMPOSITE',
+        'x-amz-checksum-sha256': `${checksum(Buffer.concat(digests))}-2`,
+        'x-amz-version-id': version,
+        [completionMarker]: initiationHeaders[completionMarker],
+      } });
+    });
+    if (mode === 'matching') assert.equal(await recoverProgrammaticAtProvider(mode), version);
+    else await assert.rejects(recoverProgrammaticAtProvider(mode), rejectedWith(transportFailure));
+    assert.equal(fetch.mock.callCount(), 1);
+  });
+}
+
+test('programmatic readback refuses foreign context, bucket or ETag before fetching', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('request before custody checks'));
+  for (const mode of ['context', 'bucket', 'etag']) {
+    await assert.rejects(enrollProgrammatic(mode, () => {}), rejectedWith('Body(Inventory)'));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+for (const observed of [version, 'another-version']) {
+  test(`programmatic readback checks the signed GET version against ${observed}`, async (t) => {
+    let wire;
+    const fetch = t.mock.method(globalThis, 'fetch', async (request) => {
+      const body = await verifySignedRequest(request, 'GET', versionQuery, {});
+      assert.equal(body.length, 0);
+      return new Response(wire, { headers: {
+        'content-length': String(wire.length), 'x-amz-version-id': observed,
+      } });
+    });
+    const pending = enrollProgrammatic('matching', bytes => { wire = Buffer.from(bytes); });
+    if (observed === version) assert.equal(await pending, 1);
+    else await assert.rejects(pending, rejectedWith('Body(Response)'));
+    assert.equal(fetch.mock.callCount(), 1);
   });
 }
 

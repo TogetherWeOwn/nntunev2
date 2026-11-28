@@ -29,6 +29,9 @@ mod catalogue;
 #[path = "programmatic_list_parts_wasm.rs"]
 mod programmatic_list_parts;
 
+#[path = "programmatic_recovery_wasm.rs"]
+mod programmatic_recovery;
+
 // Mono, 8-bit, 19 constant samples at 44.1 kHz.
 const FLAC: &[u8] = b"fLaC\x80\0\0\x22\0\x10\0\x10\0\0\0\0\0\0\x0a\xc4\x40\x70\0\0\0\x13\
     \x46\xd2\xbe\x27\x5e\xd2\xdd\x86\xab\x2b\x53\x88\xf7\x34\x6d\x15\
@@ -77,6 +80,46 @@ pub fn s3_presign_part_test(credential_ms: u32, session_ms: u32, foreign: bool) 
     );
     serde_json::to_string(&result.map(|part| (part.url, part.ciphertext_bytes, part.expires_at)))
         .unwrap()
+}
+
+#[wasm_bindgen]
+pub fn s3_programmatic_recovery_test(fault: &str) -> bool {
+    use super::{programmatic::recovered_media, CompletionReadResponse};
+    let context = EnvelopeContext {
+        identities: [id(1), id(2), id(3), id(4), id(5), id(6)],
+        plaintext_len: 1,
+        header: [0; 48],
+    };
+    let key = format!("media/{}/{}", hex::encode(id(4)), hex::encode(id(5)));
+    let upload = DurableUpload::new(
+        UploadTarget {
+            bucket: "fixture-bucket",
+            key: &key,
+            upload_id: "fixture-upload",
+        },
+        &context,
+        "fixture-session",
+        now() + Duration::from_secs(30),
+    );
+    let checksum = [7; 32];
+    let mut response = CompletionReadResponse {
+        configuration: id(6),
+        content_length: Some(65),
+        composite_sha256: Some(format!("{}-1", STANDARD.encode(Sha256::digest(checksum)))),
+        marker: Some(upload.completion_marker().to_owned()),
+        version: Some("version-a".into()),
+    };
+    match fault {
+        "configuration" => response.configuration = id(7),
+        "length" => response.content_length = Some(66),
+        "checksum" => response.composite_sha256 = Some("wrong".into()),
+        "marker" => response.marker = Some("wrong".into()),
+        "version" => response.version = Some("a,b".into()),
+        _ => {}
+    }
+    recovered_media(&upload, &[checksum], response).is_ok_and(|value| {
+        value.metadata().locator().binding() == &S3Binding::VersionId("version-a".into())
+    })
 }
 
 #[wasm_bindgen]
