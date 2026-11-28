@@ -1,16 +1,9 @@
-//! Bounded, exact UploadPart receipt observations from the provider.
-
 use base64::{engine::general_purpose::STANDARD, Engine};
-use xml::reader::XmlEvent::{self, *};
 
-use super::{
-    s3_receipt_reader, MultipartError, Plan, UploadTarget, UploadedPart, S3_XML_NAMESPACE,
-};
+use super::{s3_xml::Element, MultipartError, Plan, UploadTarget, UploadedPart};
 use MultipartError::PartReceipt;
 
 pub(super) const PAGE_SIZE: u32 = 12;
-
-type Result<T> = std::result::Result<T, MultipartError>;
 
 pub(super) struct ObservedPart {
     pub number: u32,
@@ -25,98 +18,59 @@ pub(super) struct PartPage {
 }
 
 impl PartPage {
-    /// Verify target echoes, pagination and receipt shape. Match the returned
-    /// observations against independent commitments before completing.
-    pub fn parse(body: &[u8], target: UploadTarget<'_>, marker: u32) -> Result<Self> {
-        let mut reader = s3_receipt_reader(body).map_err(|_| PartReceipt)?;
+    pub fn parse(
+        body: &[u8],
+        target: UploadTarget<'_>,
+        marker: u32,
+    ) -> Result<Self, MultipartError> {
+        Self::parse_inner(body, target, marker).map_err(|()| PartReceipt)
+    }
+
+    fn parse_inner(body: &[u8], target: UploadTarget<'_>, marker: u32) -> Result<Self, ()> {
         if body.windows(4).any(|window| window == b"<!--") {
-            return Err(PartReceipt);
+            return Err(());
         }
-        let mut next = || loop {
-            match reader.next().map_err(|_| PartReceipt)? {
-                StartDocument { .. } | Whitespace(_) => {}
-                event => return Ok(event),
-            }
-        };
-        let StartElement { name: root, .. } = next()? else {
-            return Err(PartReceipt);
-        };
-        if root.local_name != "ListPartsResult"
-            || !matches!(root.namespace.as_deref(), None | Some(S3_XML_NAMESPACE))
+        let page = Element::document(body, "ListPartsResult")?;
+        if page.field("Bucket")? != Some(target.bucket)
+            || page.field("Key")? != Some(target.key)
+            || page.field("UploadId")? != Some(target.upload_id)
+            || page.field("PartNumberMarker")?.and_then(|n| n.parse().ok()) != Some(marker)
         {
-            return Err(PartReceipt);
+            return Err(());
         }
-        let namespace = root.namespace.as_deref();
-        let mut bucket = None;
-        let mut key = None;
-        let mut upload = None;
-        let mut started = None;
-        let mut following = None;
-        let mut truncated = None;
-        let mut parts = Vec::new();
-        while let Some(field) = item(&mut next, namespace)? {
-            match field.as_str() {
-                "Bucket" => take_text(&mut next, &mut bucket)?,
-                "Key" => take_text(&mut next, &mut key)?,
-                "UploadId" => take_text(&mut next, &mut upload)?,
-                "PartNumberMarker" => take_text(&mut next, &mut started)?,
-                "NextPartNumberMarker" => take_text(&mut next, &mut following)?,
-                "IsTruncated" => take_text(&mut next, &mut truncated)?,
-                "Part" if parts.len() < PAGE_SIZE as usize => {
-                    parts.push(ObservedPart::parse(&mut next, namespace)?)
-                }
-                "Initiator" | "Owner" | "StorageClass" | "ChecksumAlgorithm" | "ChecksumType"
-                | "MaxParts" => skip(&mut next)?,
-                _ => return Err(PartReceipt),
+        let mut parts = Vec::with_capacity(PAGE_SIZE as usize);
+        for record in page.children.iter().filter(|child| child.name == "Part") {
+            let part = ObservedPart::parse(record)?;
+            if parts.len() == PAGE_SIZE as usize
+                || Some(part.number) != marker.checked_add(parts.len() as u32 + 1)
+            {
+                return Err(());
             }
+            parts.push(part);
         }
-        if (bucket.as_deref(), key.as_deref(), upload.as_deref())
-            != (
-                Some(target.bucket),
-                Some(target.key),
-                Some(target.upload_id),
-            )
-            || started.as_deref().and_then(|n| n.parse().ok()) != Some(marker)
-            || !matches!(next()?, EndDocument)
-            || parts
-                .iter()
-                .enumerate()
-                .any(|(i, part)| part.number != marker + i as u32 + 1)
-        {
-            return Err(PartReceipt);
-        }
-        let next = match truncated.as_deref() {
+        let next = match page.field("IsTruncated")? {
             Some("false") => None,
             Some("true") => {
-                let cursor = following.and_then(|n| n.parse().ok()).ok_or(PartReceipt)?;
+                let cursor = page
+                    .field("NextPartNumberMarker")?
+                    .ok_or(())?
+                    .parse()
+                    .map_err(|_| ())?;
                 if parts.last().map(|p| p.number) != Some(cursor) {
-                    return Err(PartReceipt);
+                    return Err(());
                 }
                 Some(cursor)
             }
-            _ => return Err(PartReceipt),
+            _ => return Err(()),
         };
         Ok(Self { parts, next })
     }
 }
 
 impl ObservedPart {
-    fn parse(next: &mut impl FnMut() -> Result<XmlEvent>, namespace: Option<&str>) -> Result<Self> {
-        let mut number = None;
-        let mut size = None;
-        let mut etag = None;
-        let mut checksum = None;
-        while let Some(field) = item(next, namespace)? {
-            match field.as_str() {
-                "PartNumber" => take_text(next, &mut number)?,
-                "Size" => take_text(next, &mut size)?,
-                "ETag" => take_text(next, &mut etag)?,
-                "ChecksumSHA256" => take_text(next, &mut checksum)?,
-                "LastModified" => skip(next)?,
-                _ => return Err(PartReceipt),
-            }
-        }
-        let etag = etag.ok_or(PartReceipt)?;
+    fn parse(record: &Element) -> Result<Self, ()> {
+        let field = |name| record.field(name)?.ok_or(());
+        let etag = field("ETag")?;
         if etag.len() > 128
             || !etag
                 .strip_prefix('"')
@@ -125,24 +79,21 @@ impl ObservedPart {
                     !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_graphic() && b != b'"')
                 })
         {
-            return Err(PartReceipt);
+            return Err(());
         }
-        let checksum = checksum
-            .filter(|value| value.len() == 44)
-            .ok_or(PartReceipt)?;
+        let checksum = field("ChecksumSHA256")?;
+        if checksum.len() != 44 {
+            return Err(());
+        }
         Ok(Self {
-            number: number
-                .and_then(|value| value.parse().ok())
-                .ok_or(PartReceipt)?,
-            size: size
-                .and_then(|value| value.parse().ok())
-                .ok_or(PartReceipt)?,
-            etag,
+            number: field("PartNumber")?.parse().map_err(|_| ())?,
+            size: field("Size")?.parse().map_err(|_| ())?,
+            etag: etag.to_owned(),
             digest: STANDARD
                 .decode(checksum)
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or(PartReceipt)?,
+                .map_err(|_| ())?
+                .try_into()
+                .map_err(|_| ())?,
         })
     }
 
@@ -151,7 +102,7 @@ impl ObservedPart {
         plan: Plan<'a>,
         etag: &str,
         checksum: [u8; 32],
-    ) -> Result<UploadedPart<'a>> {
+    ) -> Result<UploadedPart<'a>, MultipartError> {
         if plan.ciphertext_part_len(self.number) != Some(self.size)
             || self.etag != etag
             || self.digest != checksum
@@ -169,49 +120,10 @@ impl ObservedPart {
     }
 }
 
-fn item(
-    next: &mut impl FnMut() -> Result<XmlEvent>,
-    namespace: Option<&str>,
-) -> Result<Option<String>> {
-    match next()? {
-        StartElement { name, .. } if name.namespace.as_deref() == namespace => {
-            Ok(Some(name.local_name))
-        }
-        EndElement { .. } => Ok(None),
-        _ => Err(PartReceipt),
-    }
-}
-
-fn take_text(
-    next: &mut impl FnMut() -> Result<XmlEvent>,
-    field: &mut Option<String>,
-) -> Result<()> {
-    let Characters(value) = next()? else {
-        return Err(PartReceipt);
-    };
-    if field.is_some() || !matches!(next()?, EndElement { .. }) {
-        return Err(PartReceipt);
-    }
-    *field = Some(value);
-    Ok(())
-}
-
-fn skip(next: &mut impl FnMut() -> Result<XmlEvent>) -> Result<()> {
-    let mut depth = 1;
-    while depth > 0 {
-        match next()? {
-            StartElement { .. } => depth += 1,
-            EndElement { .. } => depth -= 1,
-            EndDocument => return Err(PartReceipt),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::multipart::S3_XML_NAMESPACE;
     use nntune_core::origin_sealer::OriginSealer;
 
     #[test]
