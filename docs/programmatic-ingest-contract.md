@@ -1,8 +1,9 @@
 # Programmatic ingest session contract v1
 
 This is the Day-1 contract for CLI clients and the Drop-Box Companion.
-Activation requires `INGEST_STAGING_ENABLED` on the staging Worker and
-Staging Window 3 qualification under [ADR 0015](adr/0015-standard-s3-storage-boundary.md).
+Activation requires `INGEST_STAGING_ENABLED` on the staging Worker, Window 3
+qualification and Security, Applied Cryptography and QA acceptance under
+[ADR 0015](adr/0015-standard-s3-storage-boundary.md).
 
 ## HTTP and authorization
 Use HTTPS and `Authorization: Bearer <native REST credential>` with scope
@@ -13,7 +14,7 @@ for sessions and libraries are lowercase hyphenated UUIDv4 strings.
 Every response includes `Cache-Control: no-store`. Nonempty bodies use UTF-8
 JSON with `Content-Type: application/json`. Reject unknown and duplicate
 fields, query parameters, and trailing JSON. Cap create and complete bodies at
-32 KiB and 128 KiB respectively, the part request at 256 bytes, and status and
+32 KiB and 512 KiB respectively, the part request at 256 bytes, and status and
 abort at zero bytes. Clients send no API bearer or cookies to S3.
 
 - `POST /v1/ingest/sessions` requires `Idempotency-Key` and a body with
@@ -91,15 +92,13 @@ reference fences from Ranks 68, 72 and 75. Keep reuse and locators internal.
 Declare `P = plaintext_bytes` in `1..=8589934592`. For
 `L = ceil(P / 65536)` the object is the 48-byte media header followed by `L`
 chunks, each with a 16-byte tag. Its exact length is `C = 48 + P + 16*L`.
-The first part includes the header. Each part carries up to 256 consecutive
-chunks. There are `ceil(L / 256)` parts, at most 512. For part `n`, let
-`i = 256*(n-1)` and `k = min(256, L-i)`. The signed PUT length is
-`min(P - 65536*i, 65536*k) + 16*k + (48 if n=1 else 0)`. Nonfinal chunks
-carry 65,536 plaintext bytes. An exactly aligned final chunk is full and
-uses the final-chunk flag. S3 receives the header and ciphertext/tag bytes
-only. Provider-observed lengths must match the signed per-part lengths
-and exact object size before admission. Playback authenticates complete
-chunks before returning any requested plaintext range.
+Split the object from byte zero into `ceil(C / 5244160)` parts, at most
+1,639. Part `n` starts at `5244160*(n-1)` and has signed length
+`min(5244160, C - 5244160*(n-1))`. Parts can split chunks or tags. Nonfinal
+chunks carry 65,536 plaintext bytes. An aligned final chunk is full and uses
+the final-chunk flag. S3 receives the header and ciphertext/tag bytes only.
+Provider-observed lengths must match every signed part length and `C`.
+Playback authenticates complete chunks before returning a plaintext range.
 
 Use `velmora.media.v1`, profile `nntune/media`, Random mode `01`. The header
 is `N || commitment`, where `N` is the first 16 bytes of `media_header`.
