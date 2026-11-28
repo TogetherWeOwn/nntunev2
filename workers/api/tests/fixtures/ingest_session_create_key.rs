@@ -1,5 +1,6 @@
 use super::*;
 use crate::ingest_session_key::{create, CreateResult, CreateScope};
+use crate::ingest_session_upload::load_upload;
 use nntune_core::media_envelope::unwrap_scheme2;
 
 pub(super) async fn prove(
@@ -19,6 +20,8 @@ pub(super) async fn prove(
          GRANT INSERT (object_id, root_version_id, wrapped_record)
            ON public.storage_object_envelope_intents TO upload_fixture_writer;
          GRANT INSERT (object_id, environment_id, library_id, plaintext_bytes, plaintext_sha256)
+           ON public.storage_plaintext_digest_claim_intents TO upload_fixture_writer;
+         GRANT SELECT (object_id, plaintext_sha256)
            ON public.storage_plaintext_digest_claim_intents TO upload_fixture_writer;",
         )
         .await
@@ -87,6 +90,15 @@ pub(super) async fn prove(
         create(writer, auth, &scope, &changed, key, &root, reload).await,
         Err(Refused)
     ));
+    let upload = load_upload(writer, auth, &scope, session, reload)
+        .await
+        .unwrap();
+    let recovered = load_upload(writer, auth, &scope, session, reload)
+        .await
+        .unwrap();
+    assert_eq!(upload.lease, recovered.lease);
+    assert_eq!(upload.record.as_slice(), bytes);
+    assert_eq!(upload.plaintext_sha256, request.content_sha256);
     super::part_checksum::prove(
         observer,
         writer,
