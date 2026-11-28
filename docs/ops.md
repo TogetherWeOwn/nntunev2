@@ -1832,12 +1832,12 @@ until that window closes because pushes to `main` redeploy staging.
    compressed inputs and record the URL, archive SHA-256, schema sequence
    and UTC dump timestamp from the archive. Run
    [the ETL](../containers/mb-import/README.md#initial-dump-etl) with that
-   timestamp, `MB_ETL_CONSUME_INPUTS=1` in dedicated scratch, and plain TSV
-   output for COPY. Use guarded Boat offload or monitor `/home` for strictly
+   timestamp, `MB_ETL_CONSUME_INPUTS=1` in dedicated scratch,
+   `MB_ETL_IMPORT_ONLY=1`, and plain TSV output for COPY. Use guarded Boat
+   offload or monitor `/home` for strictly
    more than 60 GB free throughout, including SQLite and import scratch
    space. Delete any downloaded tarball immediately after extraction and
-   clean up scratch on exit. The ETL uses CC0 source tables and emits ancillary
-   sidecars. Pass only its ten import projections to the loader:
+   clean up scratch on exit. The import mode emits ten CC0 projections:
    `artist`, `release_group`, `release`, `recording`, `track`, `url`,
    `artist_url`, `recording_url`, `recording_music_video`, `recording_isrc`.
    Hourly Live Data Feed replication remains retired.
