@@ -54,6 +54,19 @@ fn stream_only_exposes_flac_and_media_headers() {
 }
 
 #[test]
+fn stream_adapter_reuses_ranges_and_replaces_upstream_headers() {
+    // The native fixture cannot construct a Worker service binding or response.
+    let (_, adapter) = include_str!("../../src/worker_entry.rs")
+        .split_once("\nasync fn subsonic_stream(")
+        .unwrap();
+    let (adapter, _) = adapter.split_once("\n}\n").unwrap();
+    let adapter = adapter.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(adapter.contains(".open_subsonic( &mut db, principal, track, range.is_some(),"));
+    assert!(adapter.contains("let headers = Headers::new(); for name in allowed {"));
+    assert!(adapter.ends_with("Ok(response.with_headers(headers))"));
+}
+
+#[test]
 fn private_catalogue_groups_admitted_occurrences_by_release() {
     let track = LibraryEntry {
         id: TRACK.into(),
