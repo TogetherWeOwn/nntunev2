@@ -95,6 +95,23 @@ impl S3CompletionSender {
         checksum: &str,
         authorization_cutoff: SystemTime,
     ) -> Option<PresignedUploadPart> {
+        self.presign_part_at(
+            upload,
+            number,
+            checksum,
+            authorization_cutoff,
+            Date::now().as_millis(),
+        )
+    }
+
+    fn presign_part_at(
+        &self,
+        upload: &DurableUpload<'_>,
+        number: u32,
+        checksum: &str,
+        authorization_cutoff: SystemTime,
+        now_millis: u64,
+    ) -> Option<PresignedUploadPart> {
         let target = upload.target();
         let context = upload.context();
         if !self.matches_storage(context.identities[5], target.bucket) {
@@ -103,7 +120,7 @@ impl S3CompletionSender {
         let header = nntune_core::media::Header::from_bytes(&context.header);
         let plan = Plan::new(target, header, context.plaintext_len).ok()?;
         let length = plan.ciphertext_part_len(number)?;
-        let now = Date::now().as_millis() / 1000;
+        let now = now_millis / 1000;
         let cutoff = upload
             .usable_until()
             .min(authorization_cutoff)
