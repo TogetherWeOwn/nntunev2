@@ -1,4 +1,5 @@
 use super::*;
+use crate::ingest_session_lifecycle::{abort, status, LifecycleError, State};
 use crate::ingest_session_part::{register, PartCommitment, PartError, PartScope};
 
 pub(super) async fn prove(
@@ -68,4 +69,36 @@ pub(super) async fn prove(
         register(writer, auth, &scope, &part, &reload).await,
         Err(PartError::Conflict)
     );
+    let mut grant = auth.grant.clone();
+    grant.actions.extend([Action::Status, Action::Abort]);
+    let auth = Authorization {
+        grant: &grant,
+        ..auth
+    };
+    assert_eq!(
+        status(writer, auth, &scope).await.unwrap().state,
+        State::Expired
+    );
+    let reload = async |id: &str| {
+        Ok(reload(id).await?.map(|mut state| {
+            state.grant.actions.push(Action::Abort);
+            state
+        }))
+    };
+    assert_eq!(
+        abort(writer, auth, &scope, &reload).await,
+        Err(LifecycleError::Conflict)
+    );
+    // Restore the fixture's clock offset to exercise a live abort and replay.
+    observer.execute(
+        "UPDATE public.ingest_session_reservations SET idle_deadline = clock_timestamp() + interval '10 minutes'
+         WHERE id = $1::text::uuid", &[&sid],
+    ).await.unwrap();
+    assert_eq!(
+        status(writer, auth, &scope).await.unwrap().state,
+        State::Active
+    );
+    let aborted = abort(writer, auth, &scope, &reload).await.unwrap();
+    assert_eq!(aborted.state, State::Aborted);
+    assert_eq!(abort(writer, auth, &scope, reload).await, Ok(aborted));
 }
