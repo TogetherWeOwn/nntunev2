@@ -34,7 +34,10 @@ function seed() {
     input: `BEGIN;
       CREATE ROLE ${reader} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
       CREATE ROLE ${writer} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
+      SELECT pg_catalog.to_regclass('public.ingest_session_part_checksums') IS NULL AS install_checksums \\gset
+      \\if :install_checksums
       ${checksumSchema}
+      \\endif
       ${fixtureGrants}
       GRANT SELECT ON public.native_rest_credentials TO ${reader};
       GRANT SELECT (envelope_bytes), INSERT ON public.storage_object_intents TO ${writer};
