@@ -424,7 +424,7 @@ async fn reauthorize(
     .map_err(|_| OutcomeError::Refused)
 }
 
-async fn acquire(
+pub(crate) async fn acquire(
     tx: &Transaction<'_>,
     scope: &CompletionScope<'_>,
     lease: &str,
