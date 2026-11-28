@@ -78,6 +78,8 @@ class Hyperdrive {
 module.exports = (complete) => {
   test('programmatic completion performs scoped provider recovery and guarded digest admission', { timeout: 120_000 }, async (t) => {
     seed();
+    const [databaseOid] = (process.env.TRIAL_IDENTITY_OIDS ?? '').split('|');
+    assert.match(databaseOid, /^[1-9][0-9]*$/);
     for (const [index, mode] of modes.entries()) {
       await t.test(mode, { timeout: 30_000 }, async (subtest) => {
         let mediaKey, wire, sidecar, marker;
@@ -140,7 +142,10 @@ module.exports = (complete) => {
           if (mode === 'late-revoke') revocationVisible = true;
           return new Response(sidecar, { headers: { 'x-amz-version-id': pageVersion, 'content-length': String(sidecar.length) } });
         });
-        await complete({ COMPLETION_FIXTURE_DB: new Hyperdrive(subtest) }, mode, index, (key, bytes) => {
+        await complete({
+          COMPLETION_FIXTURE_DB: new Hyperdrive(subtest),
+          PRIVATE_TRIAL_DATABASE_OID: databaseOid,
+        }, mode, index, (key, bytes) => {
           mediaKey = key;
           wire = Buffer.from(bytes);
         }, () => revocationVisible);
