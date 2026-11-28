@@ -310,4 +310,41 @@ mod tests {
             .decode(body.replace('=', "").as_bytes())
             .is_err());
     }
+
+    #[test]
+    fn completion_receipts_require_exact_order_and_valid_tags() {
+        let source = serde_json::json!({
+            "library_id": ID, "plaintext_bytes": 5_244_160,
+            "plaintext_sha256": "12".repeat(32), "title": "fixture", "artist": "fixture",
+        });
+        let check = |number, etag: &str, count| {
+            let part = |n, tag| {
+                serde_json::json!({
+                    "part_number": n, "etag": tag, "ciphertext_sha256": STANDARD.encode([7; 32]),
+                })
+            };
+            let body = serde_json::json!({
+                "source": source, "parts": [part(number, etag), part(2, "\"other\"")],
+            });
+            let id = uuid(ID).unwrap();
+            let Operation::Complete(_, complete) = Route::Complete(id)
+                .decode(body.to_string().as_bytes())
+                .unwrap()
+            else {
+                panic!("expected completion");
+            };
+            complete.receipts(count).map(|accepted| accepted.count())
+        };
+        assert_eq!(check(1, "\"tag\"", 2), Ok(2));
+        assert_eq!(check(1, &format!("\"{}\"", "x".repeat(126)), 2), Ok(2));
+        for tag in ["tag", "\"\"", "\"nested\"quote\""] {
+            assert_eq!(check(1, tag, 2), Err(WireError::Invalid));
+        }
+        assert_eq!(
+            check(1, &format!("\"{}\"", "x".repeat(127)), 2),
+            Err(WireError::Invalid)
+        );
+        assert_eq!(check(2, "\"tag\"", 2), Err(WireError::Invalid));
+        assert_eq!(check(1, "\"tag\"", 1), Err(WireError::Invalid));
+    }
 }
