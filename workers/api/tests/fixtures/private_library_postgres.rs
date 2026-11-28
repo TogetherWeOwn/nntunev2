@@ -181,10 +181,10 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .await
             .unwrap()
     );
-    use crate::private_catalogue_read::PublicationScope;
+    use crate::private_catalogue_read::{lookup_scoped, PublicationScope};
     use crate::private_playback::{browser::BrowserScope, PrivatePlayback};
     use crate::subsonic_auth::Principal;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     writer
         .execute(
@@ -202,6 +202,25 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         },
         root_version: source.root_version_id,
     };
+    let storage_deadline = SystemTime::now() + Duration::from_secs(120);
+    assert!(
+        writer
+            .query_one(
+                include_str!("private_catalogue_attach.sql"),
+                &[&track, &storage_deadline]
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0),
+        "attach the committed publication before exercising playback"
+    );
+    assert!(
+        lookup_scoped(&writer, &track, scope.publication, None, None)
+            .await
+            .unwrap()
+            .is_some(),
+        "the fixture must resolve the attached publication"
+    );
     let service = PrivatePlayback {
         policy: Some(policy),
         grant_secret: &[42; 32],
