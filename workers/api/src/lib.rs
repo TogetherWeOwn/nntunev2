@@ -262,7 +262,7 @@ pub async fn main(
     #[cfg(target_arch = "wasm32")]
     if is_subsonic_request(&req) {
         let mut req = req;
-        return opaque_subsonic_result(subsonic_response(&mut req).await);
+        return opaque_subsonic_result(subsonic_response(&mut req, env).await);
     }
     worker_entry::dispatch(req, env).await
 }
@@ -480,6 +480,11 @@ fn is_subsonic_path(path: &str) -> bool {
     path == "/rest" || path.starts_with("/rest/")
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+fn subsonic_rest_enabled(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 // The fetch macro logs returned errors. A runtime error may carry request
 // input, so expose only a fixed diagnostic for either Subsonic branch.
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -489,7 +494,7 @@ fn opaque_subsonic_result<T>(result: worker::Result<T>) -> worker::Result<T> {
 
 #[cfg(test)]
 mod subsonic_routing_tests {
-    use super::{is_subsonic_path, opaque_subsonic_result};
+    use super::{is_subsonic_path, opaque_subsonic_result, subsonic_rest_enabled};
 
     #[test]
     fn subsonic_fetch_errors_are_opaque() {
@@ -511,7 +516,16 @@ mod subsonic_routing_tests {
             .unwrap()
             .0;
         assert!(fetch.contains("return opaque_subsonic_result(response);"));
-        assert!(fetch.contains("return opaque_subsonic_result(subsonic_response(&mut req).await);"));
+        assert!(fetch
+            .contains("return opaque_subsonic_result(subsonic_response(&mut req, env).await);"));
+    }
+
+    #[test]
+    fn authenticated_mount_requires_explicit_arming() {
+        for value in [None, Some(""), Some("true"), Some("0"), Some(" 1")] {
+            assert!(!subsonic_rest_enabled(value));
+        }
+        assert!(subsonic_rest_enabled(Some("1")));
     }
 
     #[test]
@@ -532,14 +546,25 @@ mod subsonic_routing_tests {
     }
 }
 
-/// Serve one Subsonic request: v1 reads params from query plus POST form
-/// body (`$request->input()`), refusing bodies over 10 MB with error 10.
+/// Serve one Subsonic request with bounded query and POST form input.
 #[cfg(target_arch = "wasm32")]
-async fn subsonic_response(req: &mut Request) -> Result<Response> {
+async fn subsonic_response(req: &mut Request, env: Env) -> Result<Response> {
+    let value = env
+        .var("SUBSONIC_REST_ENABLED")
+        .ok()
+        .map(|var| var.to_string());
+    let enabled = subsonic_rest_enabled(value.as_deref());
     let url = req.url()?;
     let path = url.path().to_string();
-    let query = url.query().unwrap_or("").to_string();
-    let method = req.method().to_string();
+    let query = url.query().unwrap_or("");
+    if enabled && query.len() > crate::subsonic_http::STAGING_SOURCE_BYTES {
+        return respond(&oversized_body_response(query));
+    }
+    let method = if enabled {
+        req.inner().method()
+    } else {
+        req.method().to_string()
+    };
 
     // v1 reads params from query plus POST form body (`$request->input()`).
     let content_type = req
@@ -547,20 +572,31 @@ async fn subsonic_response(req: &mut Request) -> Result<Response> {
         .get("content-type")
         .unwrap_or_default()
         .unwrap_or_default();
+    let form_type = "application/x-www-form-urlencoded";
     let is_form_post = method.eq_ignore_ascii_case("POST")
-        && content_type.contains("application/x-www-form-urlencoded");
+        && if enabled {
+            content_type
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case(form_type))
+        } else {
+            content_type.contains(form_type)
+        };
     let declared = req
         .headers()
         .get("content-length")
         .unwrap_or_default()
         .and_then(|value| value.trim().parse::<usize>().ok());
     let fault_response = |fault: BodyFault| match fault {
-        BodyFault::Oversized => oversized_body_response(&query),
-        BodyFault::Unreadable => unreadable_body_response(&query),
+        BodyFault::Oversized => oversized_body_response(query),
+        BodyFault::Unreadable => unreadable_body_response(query),
     };
-    let mut form = FormBody::new(declared);
-    // v1 `MergeFormPostParams` refuses bodies over 10 MB on `Content-Length`
-    // before buffering: answer error 10 without reading the body at all.
+    let mut form = if enabled {
+        FormBody::with_cap(declared, crate::subsonic_http::STAGING_SOURCE_BYTES)
+    } else {
+        FormBody::new(declared)
+    };
+    // Refuse a declared oversize body before buffering.
     if is_form_post {
         if let Err(fault) = form.check_declared() {
             return respond(&fault_response(fault));
@@ -573,7 +609,7 @@ async fn subsonic_response(req: &mut Request) -> Result<Response> {
     {
         let mut stream = match req.stream() {
             Ok(stream) => stream,
-            Err(_) => return respond(&unreadable_body_response(&query)),
+            Err(_) => return respond(&unreadable_body_response(query)),
         };
         while let Some(chunk) = stream.next().await {
             let pushed = match chunk {
@@ -592,10 +628,16 @@ async fn subsonic_response(req: &mut Request) -> Result<Response> {
         String::new()
     };
 
-    // Keep the production surface fail-closed until the authenticated async
-    // store and shared playback adapter replace this empty store.
+    if enabled {
+        let trace = req
+            .headers()
+            .get(crate::logging::TRACE_HEADER)
+            .ok()
+            .flatten();
+        return worker_entry::subsonic_mount(&method, &path, query, &body, env, trace, req).await;
+    }
     let app = SubsonicApp::production(MemStore::empty());
-    let res = app.handle(&method, &path, &query, &body);
+    let res = app.handle(&method, &path, query, &body);
     respond(&res)
 }
 

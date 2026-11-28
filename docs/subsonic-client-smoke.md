@@ -49,23 +49,25 @@ native routes down. Token modes reuse the exact-version vault KEK set and
 the row/field-bound v2 envelope. No provisioning, credential generation or
 migration application is authorized by this procedure.
 
-The draft still mounts the empty compatibility store on `/rest/*`;
-credentials created through these native endpoints do not yet enable
-browsing or playback. The duplicate-rejecting query/form parser is written
-but is not yet mounted. Its eventual transport must reject duplicate auth
-parameters, including encoded names and copies split across query/form,
-before constructing credentials.
+The normal deployment serves the empty compatibility store on `/rest/*`.
+The Worker can select the authenticated catalogue adapter with
+`SUBSONIC_REST_ENABLED=1`; neither deployment workflow sets it. Keep it off
+until Rank 92 and the launch catalogue and playback admission checks pass.
+The gated parser rejects duplicate credentials across query and form sources.
+On authenticated routes it returns error 42 for `p=` and `p=enc:` before
+loading the keyring or calling the credential store.
 
-Native `/v1/plays` now calls the shared, identity-based issuance core in
-`workers/api/src/handlers.rs` (`issue_play_for_user`). It returns a typed
-internal grant after the same subscription, hour-cap and one-user lease gates;
-it does not authenticate compatibility credentials or enable a `/rest` stream.
-A future compatibility adapter must check caller membership and curated-source
-access first, then forward the grant privately to the native stream path. No
-cookie-session fabrication, query grant or client scrobble can replace those
-steps or delivered-byte metering. The shared ingest ledger's NULL owner is not
-a caller's `library_tracks` membership; its visibility is not authorization
-for compatibility catalogue, playlist entries or art.
+The mount requires private-listening entitlement. It uses explicit publication
+admissions, canonical NNTune track IDs and release groups with fallback labels
+where metadata is absent. Playback rechecks the credential, invitation and
+track admission before using the shared Stream binding, lease and FLAC meter.
+Same-track Range requests reuse the credential's live lease. Verify seeks and
+track changes in Amperfy, Feishin and Symfonium in the authorized window.
+
+Native `/v1/plays` uses the subscription and hour-cap gates for paid accounts.
+The private Subsonic mount uses the existing private entitlement and the same
+account lease and delivery meter. Grants travel only through the private
+service binding. A shared ingest ledger row grants no compatibility access.
 
 ## Checklist
 

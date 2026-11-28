@@ -85,6 +85,55 @@ pub mod snapshot_order;
 pub const FLAC_CONTENT_TYPE: &str = "audio/flac";
 pub const FLAC_SUFFIX: &str = "flac";
 
+pub(crate) fn private_catalogue(
+    entries: Vec<crate::catalogue::LibraryEntry>,
+) -> (Vec<ArtistDbRow>, Vec<ReleaseDbRow>, Vec<TrackDbRow>) {
+    const ARTIST_ID: &str = "unknown-artist";
+    const ARTIST: &str = "Unknown Artist";
+    const ALBUM: &str = "Unknown Album";
+
+    let mut releases = std::collections::BTreeMap::new();
+    let mut tracks = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (Some(release), Some(title)) = (entry.release_mbid, entry.title) else {
+            continue;
+        };
+        releases
+            .entry(release.clone())
+            .or_insert_with(|| ReleaseDbRow {
+                mbid: release.clone(),
+                title: ALBUM.into(),
+                release_type: None,
+                year: None,
+                artist_mbid: Some(ARTIST_ID.into()),
+                artist_name: Some(ARTIST.into()),
+            });
+        tracks.push(TrackDbRow {
+            release_mbid: release,
+            recording_mbid: entry.id,
+            title,
+            duration_ms: entry.duration_ms,
+            medium_no: entry.medium_no,
+            track_no: entry.track_no,
+            release_title: ALBUM.into(),
+            artist_mbid: Some(ARTIST_ID.into()),
+            artist_name: Some(ARTIST.into()),
+        });
+    }
+    let artists = if tracks.is_empty() {
+        Vec::new()
+    } else {
+        vec![ArtistDbRow {
+            mbid: ARTIST_ID.into(),
+            name: ARTIST.into(),
+            sort_name: ARTIST.into(),
+            artist_type: None,
+            country: None,
+        }]
+    };
+    (artists, releases.into_values().collect(), tracks)
+}
+
 /// Per-request catalogue snapshot: the authenticated identity, their own
 /// account record, and the membership catalogue as Subsonic rows. The
 /// store exists only for requests whose async authentication already
