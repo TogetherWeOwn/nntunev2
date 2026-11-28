@@ -4,6 +4,12 @@ name = "nntune-api"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
 
+# The production deployment workflow serves the web Worker today. A future
+# API deploy lane must also verify this setting in its serialized upload.
+# [env.production.observability]
+# enabled = false
+# redact_query_string = true
+
 [build]
 # `--locked` (after `--`, forwarded to `cargo build`) builds exactly the
 # committed, audited workers/api/Cargo.lock and fails if it is stale.

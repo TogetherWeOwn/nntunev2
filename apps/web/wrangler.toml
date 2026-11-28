@@ -30,3 +30,7 @@ zone_name = "nntune.com"
 
 [env.production]
 name = "nntune-web"
+
+[env.production.observability]
+enabled = false
+redact_query_string = true

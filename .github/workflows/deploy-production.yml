@@ -314,9 +314,6 @@ jobs:
           version="$("$shim/npx" wrangler --version)"
           test "$version" = "${WRANGLER_VERSION:?}"
           printf '%s\n' "$shim" >> "$GITHUB_PATH"
-      - name: Build production target without deploying
-        working-directory: apps/web
-        run: npx wrangler deploy --dry-run --env production --outdir dist-production
       - name: Require production Worker secret shape before upload
         # Offline shape check, not a secret read: the web Worker ships no
         # bindings and needs no secrets, so any production vars table in
@@ -326,6 +323,14 @@ jobs:
         # out the dispatch tip, while this job checked out the validated
         # promotion SHA above.
         run: node ci/check-production-secrets-shape.mjs
+      - name: Verify production query redaction without deploying
+        working-directory: apps/web
+        run: |
+          set -euo pipefail
+          upload_body=$(mktemp)
+          trap 'rm -- "$upload_body"' EXIT
+          npx wrangler versions upload --dry-run --env production --outdir dist-production --outfile "$upload_body"
+          python3 -I ../../.github/scripts/check_worker_upload.py --redacted-upload "$upload_body"
       - name: Require verified private rollback target before upload
         env: &rollback-env
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}

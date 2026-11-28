@@ -75,6 +75,16 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         observability = tomllib.loads("\n".join(line.removeprefix("# ") for line in block.splitlines()))
         self.assertIs(observability.get("redact_query_string"), True)
 
+    def test_production_upload_requires_query_redaction(self):
+        config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
+        self.assertEqual(config["env"]["production"]["observability"], {
+            "enabled": False, "redact_query_string": True,
+        })
+        workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
+        check = workflow.index("--redacted-upload")
+        self.assertLess(workflow.index("versions upload --dry-run"), check)
+        self.assertLess(check, workflow.index("versions upload --env production"))
+
     def test_synthetic_invocation_record(self):
         probe_id = uuid4().hex
         clean_url = "https://staging.example.test/v1/plans"

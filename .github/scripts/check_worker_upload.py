@@ -484,11 +484,17 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--wrangler", type=Path, help="path to wrangler/bin/wrangler.js")
     mode.add_argument("--invocation-probe-id", help="check one normalized synthetic JSON record from stdin")
+    mode.add_argument("--redacted-upload", type=Path, help="verify redaction in a dry-run upload body")
     args = parser.parse_args()
 
     if args.invocation_probe_id is not None:
         assert_invocation_redaction(sys.stdin.buffer, args.invocation_probe_id)
         print("check_worker_upload: synthetic invocation redaction ok")
+        return
+
+    if args.redacted_upload is not None:
+        assert_upload_redaction(args.redacted_upload, "production Worker")
+        print("check_worker_upload: production query redaction verified")
         return
 
     sha = os.environ.get("GITHUB_SHA", "")
