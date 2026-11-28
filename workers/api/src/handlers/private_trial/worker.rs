@@ -431,7 +431,7 @@ async fn read_identity(
         .ok()
         .filter(|role| !role.is_empty())
         .ok_or(IdentityProbeError::new("missing_or_invalid_binding"))?;
-    let mut client = connect_stage_role_with_phase(env, binding, &role, phase).await?;
+    let mut client = connect_stage_role_with_phase(env, binding, &role, None, phase).await?;
     phase.set("identity_begin");
     let tx = client.build_transaction().read_only(true);
     let tx = tx.start().await?;

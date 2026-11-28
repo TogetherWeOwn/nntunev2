@@ -6,7 +6,7 @@ import re
 import sys
 
 import staging_api_identity as identity
-from staging_stream_config import API_SETTINGS, PRIVATE_SETTINGS, TRIAL_DATABASES
+from staging_stream_config import API_SETTINGS, ARMED_TRIAL_DATABASES, PRIVATE_SETTINGS
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -46,7 +46,7 @@ def preflight(env, read):
                 "playback-not-disabled")
         if lane == "api":
             require("PRIVATE_TRIAL_UPLOAD_ENABLED" not in bindings and
-                    all(f"PRIVATE_TRIAL_{role}_DB" not in bindings for role in TRIAL_DATABASES),
+                    all(f"PRIVATE_TRIAL_{role}_DB" not in bindings for role in ARMED_TRIAL_DATABASES),
                     "upload-not-disabled")
         require(deployment() == pin["deployment_id"], "disable-deployment-drift")
 

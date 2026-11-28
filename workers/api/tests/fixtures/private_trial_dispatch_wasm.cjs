@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const loadWorker = require('../../../ingest/tests/fixtures/worker_fixture_wasm.cjs');
-const { private_trial_dispatch_test: dispatch } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
+const { private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected } =
+  loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
 
 const origin = 'https://staging.nntune.com';
 const byteLimit = 177175;
@@ -44,7 +45,8 @@ test('private trial requires every staging arm before reading its bounded body',
     const unarmed = request(byteLimit);
     const without = { ...env };
     delete without[flag];
-    assert.equal((await dispatch(unarmed, without)).status, 404, flag);
+    const expected = flag === 'SUBSONIC_MEASUREMENT_STAGE' ? 500 : 404;
+    assert.equal((await dispatch(unarmed, without)).status, expected, flag);
     assert.equal(unarmed.bodyUsed, false, flag);
   }
 
@@ -163,6 +165,7 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     user = 'edge_user';
     database = 'edge_db';
     password = 'ci-throwaway';
+    connections = 0;
 
     constructor(originDatabase, originUser, test) {
       this.originDatabase = originDatabase;
@@ -171,6 +174,7 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     }
 
     connect() {
+      this.connections++;
       const socket = connect({ hostname: '127.0.0.1', port: 5432 }, { secureTransport: 'off' });
       this.test.after(() => socket.close());
       const writer = socket.writable.getWriter();
@@ -224,4 +228,33 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
       });
     });
   }
+
+  await t.test('armed application store uses the pinned isolated database', { timeout: 20_000 }, async (subtest) => {
+    const app = new Hyperdrive(database, 'nntune_trial_app', subtest);
+    const env = {
+      RP_ORIGIN: origin,
+      SUBSONIC_MEASUREMENT_STAGE: 'staging', PRIVATE_TRIAL_UPLOAD_ENABLED: 'true', PRIVATE_PLAYBACK_ENABLED: 'true',
+      PRIVATE_TRIAL_APP_DB: app, PRIVATE_TRIAL_DATABASE_OID: String(databaseOid),
+    };
+    assert.equal(await storeConnected(env, false), true, 'pinned application connection');
+    assert.equal(app.connections, 1);
+
+    const noOid = { ...env };
+    delete noOid.PRIVATE_TRIAL_DATABASE_OID;
+    assert.equal(await storeConnected(noOid, false), false, 'missing database OID');
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_DATABASE_OID: '0' }, false), false, 'zero database OID');
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_UPLOAD_ENABLED: 'invalid' }, false), false, 'invalid arm');
+    assert.equal(app.connections, 1);
+
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_DATABASE_OID: String(databaseOid + 1) }, false), false);
+    assert.equal(app.connections, 2);
+    const wrongRole = new Hyperdrive(database, user, subtest);
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_APP_DB: wrongRole }, false), false, 'wrong login');
+    assert.equal(wrongRole.connections, 1);
+
+    let sharedReads = 0;
+    const billing = { ...env, get HYPERDRIVE() { sharedReads++; return undefined; } };
+    assert.equal(await storeConnected(billing, true), false, 'armed billing connection');
+    assert.equal(sharedReads, 0, 'armed billing must refuse before looking up the shared binding');
+  });
 });

@@ -55,9 +55,16 @@ If dedicated PostgreSQL provisioning stops partway through, use the
    until a separately reviewed serving lane proves that the exact build's
    account, invite, session, publication, Library, playback and cleanup
    connections all reach the same pinned isolated database.
-   Check the mounted upload caller and actual identities for all four dedicated,
-   uncached Hyperdrive bindings (`UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`). Use the
-   scoped role assigned to each binding by the reviewed caller. Verify the
+   Check the actual identities for the four uncached upload bindings (`UPLOAD`,
+   `AUTH`, `PUBLISH`, `ENROLL`) and the separate `PRIVATE_TRIAL_APP_DB` binding
+   for `nntune_trial_app`. Supply the verified app config ID through
+   `PRIVATE_TRIAL_APP_DB_STAGING_ID`, and pin the isolated database OID in the
+   staging API secret `PRIVATE_TRIAL_DATABASE_OID`. The armed API uses those
+   pins for its application and upload connections. The ordinary application
+   binding is mounted on disarmed deploys. Before arming, verify the exact
+   candidate's migration ledger on the isolated catalog. The ordinary staging
+   schema check uses the shared database's migrator connection. Use the scoped
+   role assigned to each binding by the reviewed caller. Verify the
    API–Stream service bindings, dedicated fixture bucket and matching storage
    configuration and root versions. For the selected synthetic upload, verify
    that `PRIVATE_TRIAL_MIRROR_EVIDENCE` in staging API secret custody contains

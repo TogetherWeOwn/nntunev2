@@ -83,6 +83,28 @@ fn env_string_raw(env: &Env, name: &str) -> Option<String> {
         .or_else(|| env.var(name).ok().map(|s| s.to_string()))
 }
 
+fn trial_database_armed(env: &Env) -> Option<bool> {
+    let arm = env
+        .var("PRIVATE_TRIAL_UPLOAD_ENABLED")
+        .ok()
+        .map(|v| v.to_string());
+    match arm.as_deref() {
+        None | Some("false") => Some(false),
+        Some("true") => {
+            let staging = env_string(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref()
+                == Some("staging")
+                && env_string(env, "RP_ORIGIN").as_deref() == Some("https://staging.nntune.com");
+            (staging
+                && cfg!(all(
+                    target_arch = "wasm32",
+                    feature = "encrypted-upload-caller"
+                )))
+            .then_some(true)
+        }
+        _ => None,
+    }
+}
+
 /// Half-width of the versioned-KEK discovery window around
 /// `VAULT_KEK_CURRENT` (see [`kek_set_from_lookup`]). The Worker's `Env`
 /// offers no key listing, so provisioned `VAULT_KEK_V<N>` secrets are
@@ -199,6 +221,7 @@ fn kek_set_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<KekSet> {
 }
 
 pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
+    trial_database_armed(env)?;
     // Runtime fail-closed gate for the Hyperdrive caching finding: auth
     // reads are plain SELECTs through the HYPERDRIVE binding, so a
     // caching-enabled config would serve stale sessions/credentials for
@@ -911,6 +934,27 @@ struct PgStore {
     test_mirror: Option<CatalogueTestMirror>,
 }
 
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "staging-body-wasm-test",
+    feature = "encrypted-upload-caller"
+))]
+pub(crate) async fn private_trial_store_connected(env: Env, owned_billing: bool) -> bool {
+    let store = PgStore {
+        env: Some(env),
+        trace_id: crate::logging::resolve_trace_id(None),
+        mirror_binding: MirrorBinding::Unconfigured,
+        #[cfg(feature = "billing-owned-wasm-test")]
+        work_deadline_observer: None,
+        #[cfg(feature = "billing-owned-wasm-test")]
+        cancel_token_observer: None,
+    };
+    if owned_billing {
+        return store.run_owned_billing(async |_| Ok(())).await.is_ok();
+    }
+    store.connect().await.is_ok()
+}
+
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 type TestConnectFuture =
     std::pin::Pin<Box<dyn Future<Output = Result<tokio_postgres::Client, StoreError>>>>;
@@ -1262,6 +1306,9 @@ impl PgStore {
                 #[cfg(not(feature = "billing-owned-wasm-test"))]
                 let target = {
                     let env = self.env.as_ref().ok_or(StoreError)?;
+                    if trial_database_armed(env).ok_or(StoreError)? {
+                        return Err(StoreError);
+                    }
                     let hyperdrive = env.hyperdrive(HYPERDRIVE_BINDING).map_err(|_| StoreError)?;
                     (
                         hyperdrive.host().to_owned(),
@@ -1769,39 +1816,61 @@ impl PgStore {
         // after dial rather than resetting the clock.
         let connected = with_deadline(
             async {
-                let hyperdrive = env.hyperdrive(HYPERDRIVE_BINDING).map_err(|_| StoreError)?;
-                reached.set("api.db.connect_failed.socket");
-                let socket = worker::Socket::builder()
-                    .secure_transport(worker::SecureTransport::StartTls)
-                    .connect(hyperdrive.host(), hyperdrive.port())
-                    .map_err(|_| StoreError)?;
-                // The builder connect is synchronous; the actual dial
-                // completes when the socket opens, bounded by the vault
-                // dial budget shared with the test-connection probe.
-                reached.set("api.db.connect_failed.dial");
-                with_deadline(
-                    async { socket.opened().await.map(|_| ()).map_err(|_| StoreError) },
-                    DIAL_TIMEOUT_MS,
-                    StoreError,
-                )
-                .await?;
-                reached.set("api.db.connect_failed.handshake");
-                let config: tokio_postgres::Config = hyperdrive
-                    .connection_string()
-                    .parse()
-                    .map_err(|_| StoreError)?;
-                let (client, connection) = config
-                    .connect_raw(socket, worker::postgres_tls::PassthroughTls)
-                    .await
-                    .map(|(client, connection)| (PgClient::new(client), connection))
-                    .map_err(|_| StoreError)?;
-                // The driver outlives the handler but still belongs to this request.
-                // Own its resolved trace and normalized build identity in the task.
-                let trace_id = self.trace_id.clone();
-                let build_sha = build_sha_from_env(env);
-                wasm_bindgen_futures::spawn_local(async move {
-                    let _ = Self::connection_diagnostic(connection, &trace_id, &build_sha).await;
-                });
+                let client = if trial_database_armed(env).ok_or(StoreError)? {
+                    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+                    {
+                        reached.set("api.db.connect_failed.trial_identity");
+                        handlers::private_trial::registration::connect_stage_role(
+                            env,
+                            "PRIVATE_TRIAL_APP_DB",
+                            "nntune_trial_app",
+                        )
+                        .await
+                        .map(PgClient::new)
+                        .map_err(|_| StoreError)?
+                    }
+                    #[cfg(not(all(
+                        target_arch = "wasm32",
+                        feature = "encrypted-upload-caller"
+                    )))]
+                    return Err(StoreError);
+                } else {
+                    let hyperdrive = env.hyperdrive(HYPERDRIVE_BINDING).map_err(|_| StoreError)?;
+                    reached.set("api.db.connect_failed.socket");
+                    let socket = worker::Socket::builder()
+                        .secure_transport(worker::SecureTransport::StartTls)
+                        .connect(hyperdrive.host(), hyperdrive.port())
+                        .map_err(|_| StoreError)?;
+                    // The builder connect is synchronous; the actual dial
+                    // completes when the socket opens, bounded by the vault
+                    // dial budget shared with the test-connection probe.
+                    reached.set("api.db.connect_failed.dial");
+                    with_deadline(
+                        async { socket.opened().await.map(|_| ()).map_err(|_| StoreError) },
+                        DIAL_TIMEOUT_MS,
+                        StoreError,
+                    )
+                    .await?;
+                    reached.set("api.db.connect_failed.handshake");
+                    let config: tokio_postgres::Config = hyperdrive
+                        .connection_string()
+                        .parse()
+                        .map_err(|_| StoreError)?;
+                    let (client, connection) = config
+                        .connect_raw(socket, worker::postgres_tls::PassthroughTls)
+                        .await
+                        .map(|(client, connection)| (PgClient::new(client), connection))
+                        .map_err(|_| StoreError)?;
+                    // The driver outlives the handler but still belongs to this request.
+                    // Own its resolved trace and normalized build identity in the task.
+                    let trace_id = self.trace_id.clone();
+                    let build_sha = build_sha_from_env(env);
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let _ =
+                            Self::connection_diagnostic(connection, &trace_id, &build_sha).await;
+                    });
+                    client
+                };
                 // Connect-time SET of the total budget; Hyperdrive RESETs
                 // pooled backends, so each Store method additionally races
                 // its statements through Self::bounded.

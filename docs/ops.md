@@ -1187,7 +1187,8 @@ UUIDv4. Provision the read-only S3 credentials and the 64-character
 lowercase hex root key on `nntune-stream-staging` in Worker secret custody. Share
 `PRIVATE_PLAYBACK_CUSTODY_SECRET` with the staging API only, independently
 of `PLAY_GRANT_SECRET`. Keep the upload writer's credentials separate.
-Arm `PRIVATE_PLAYBACK_STAGING_ENABLED=true` and the private journey together.
+Arm `PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED=true`,
+`PRIVATE_PLAYBACK_STAGING_ENABLED=true`, and the private journey together.
 The same arm prepares the staging API and browser build settings. Supply
 `PRIVATE_PLAYBACK_STAGING_ENVIRONMENT` and `PRIVATE_PLAYBACK_STAGING_LIBRARY`
 as lowercase UUIDv4 identifiers for the dedicated synthetic namespace. Staging

@@ -72,11 +72,15 @@ class CleanupContainmentTests(unittest.TestCase):
         self.assertEqual(approval["s3_access_key_sha256"], ACCESS_KEY_SHA)
 
     def test_refuses_armed_upload_or_moved_disable_version(self):
-        def armed(worker, path):
-            result = read(worker, path)
-            if worker == SCRIPT and path.startswith("versions/"):
-                result["resources"]["bindings"].append({"name": "PRIVATE_TRIAL_UPLOAD_DB", "type": "hyperdrive"})
-            return result
+        for binding in ("PRIVATE_TRIAL_UPLOAD_DB", "PRIVATE_TRIAL_APP_DB"):
+            def armed(worker, path):
+                result = read(worker, path)
+                if worker == SCRIPT and path.startswith("versions/"):
+                    result["resources"]["bindings"].append({"name": binding, "type": "hyperdrive"})
+                return result
+
+            with self.subTest(binding=binding), self.assertRaises(Unavailable):
+                preflight(ENV, armed)
 
         first = True
 
@@ -89,9 +93,8 @@ class CleanupContainmentTests(unittest.TestCase):
                 first = False
             return result
 
-        for provider in (armed, moved):
-            with self.subTest(provider=provider.__name__), self.assertRaises(Unavailable):
-                preflight(ENV, provider)
+        with self.assertRaises(Unavailable):
+            preflight(ENV, moved)
 
 
 if __name__ == "__main__":

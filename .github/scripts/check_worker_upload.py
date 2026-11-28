@@ -326,7 +326,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             "PRIVATE_PLAYBACK_STAGING_S3_REGION": "test-region",
         }
         trial_bindings = {f"PRIVATE_TRIAL_{role}_DB": str(i) * 32
-                          for i, role in enumerate(("UPLOAD", "AUTH", "PUBLISH", "ENROLL"), 1)}
+                          for i, role in enumerate(("UPLOAD", "AUTH", "PUBLISH", "ENROLL", "APP"), 1)}
         trial_ids = {f"{binding}_STAGING_ID": config_id for binding, config_id in trial_bindings.items()}
         upload_settings = {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **trial_ids}
         generator = step_text(job_text(wf_text, "staging-api"), "Generate staging wrangler.toml")
@@ -371,9 +371,8 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         args = ["bash", "-e", "-c", run_script(preflight)]
         output = tree / "trial-output"
         trial_env = {**env, **trial, "GITHUB_OUTPUT": str(output)}
-        good = run(args, cwd=tree, env=trial_env, label="private staging preflight")
-        check(good.returncode == 0 and output.read_text() == "browser_playback=1\nprivate_trial_upload=0\n",
-              "complete settings did not arm the browser build")
+        partial = run(args, cwd=tree, env=trial_env, label="private staging refuses playback without upload")
+        check(partial.returncode != 0 and not output.read_text(), "partial arm enabled the browser build")
         output.write_text("")
         off = run(args, cwd=tree, env={**trial_env, "PRIVATE_PLAYBACK_STAGING_ENABLED": "false",
                                       "PRIVATE_MUSIC_STAGING_JOURNEY": "false"}, label="private staging preflight disarmed")
@@ -400,7 +399,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             ("PRIVATE_MUSIC_STAGING_JOURNEY", "false"),
         ):
             output.write_text("")
-            bad = run(args, cwd=tree, env={**trial_env, key: value}, label=f"private staging preflight refuses {key}")
+            bad = run(args, cwd=tree, env={**upload_env, key: value}, label=f"private staging preflight refuses {key}")
             check(bad.returncode != 0 and not output.read_text(), f"trial preflight accepted invalid {key}")
         summary_env.update(storage, **upload_settings)
     config = generate(worker, gen_script, wdir, env, summary_env, label)
@@ -428,7 +427,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                     for key, value in summary_env.items() if key.startswith("PRIVATE_PLAYBACK_STAGING_")
                     and key not in ("PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT", "PRIVATE_PLAYBACK_STAGING_S3_REGION")}
         check(private_vars == expected, f"{label}: API private playback settings drifted")
-        expected_bindings = {"HYPERDRIVE": hd}
+        expected_bindings = trial_bindings.copy() if api_private else {"HYPERDRIVE": hd}
         if api_private:
             check(staging["services"] == [{"binding": "STREAM", "service": "nntune-stream-staging"}],
                   f"{label}: private API lacks its staging Stream binding")
@@ -437,7 +436,6 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                 "PRIVATE_TRIAL_UPLOAD_ENABLED": "true",
                 **{key.replace("PRIVATE_PLAYBACK_STAGING_", "PRIVATE_TRIAL_"): value for key, value in storage.items()},
             }, f"{label}: private upload variables drifted")
-            expected_bindings.update(trial_bindings)
         check(staging.get("observability", {}).get("redact_query_string") is True,
               f"{label}: staging API invocation query strings must be redacted")
         if mirror:
