@@ -87,4 +87,12 @@ pub(super) async fn prove(
         create(writer, auth, &scope, &changed, key, &root, reload).await,
         Err(Refused)
     ));
+    super::part_checksum::prove(
+        observer,
+        writer,
+        auth,
+        [environment, library, session],
+        reload,
+    )
+    .await;
 }
