@@ -34,8 +34,9 @@ abort at zero bytes. Clients send no API bearer or cookies to S3.
 - `GET /v1/ingest/sessions/{session_id}` returns `200` with `session_id`,
   `state` (`active`, `aborted`, `expired`, or `completed`) and `expires_at`
   (Unix seconds, floored). Expiry is the earlier of the 24-hour absolute
-  deadline and the 60-minute idle deadline. Status, create replay and URL
-  issuance do not renew expiry. Terminal states are immutable.
+  deadline and the 60-minute idle deadline. The first accepted checksum for
+  each part renews idle expiry, up to the absolute deadline. Status, create
+  replay and URL reissue leave expiry unchanged. Terminal states are immutable.
 - `POST /v1/ingest/sessions/{session_id}/parts/{part_number}` requests one
   presigned URL with `ciphertext_sha256` (padded standard Base64 of 32 bytes).
   The one-based part number is decimal without leading zeroes. `200` returns
@@ -43,8 +44,8 @@ abort at zero bytes. Clients send no API bearer or cookies to S3.
   `x-amz-checksum-sha256` string values. Use the URL for one exact ciphertext
   part with HTTP PUT and those exact signed headers. Its expiry is at most
   five minutes and bounded by credential and session expiry. Hide URLs from
-  logs and never follow redirects. Reissue a URL only for byte-identical
-  ciphertext. An S3 ETag is an opaque receipt, including its returned quotes.
+  logs and never follow redirects. Persist each part's first checksum before
+  signing. A changed checksum conflicts. Preserve the opaque S3 ETag with quotes.
 - `POST /v1/ingest/sessions/{session_id}/complete` takes `source` (the exact
   create fields) and `parts` (ordered array of `part_number`, `etag`, and
   `ciphertext_sha256` in the same encodings as above). Supply one receipt for
