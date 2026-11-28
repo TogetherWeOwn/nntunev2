@@ -3,6 +3,9 @@
 use wasm_bindgen::{prelude::*, JsCast};
 use worker::web_sys;
 
+#[path = "programmatic_completion_wasm.rs"]
+mod programmatic_completion;
+
 #[wasm_bindgen]
 pub async fn private_trial_dispatch_test(
     request: web_sys::Request,

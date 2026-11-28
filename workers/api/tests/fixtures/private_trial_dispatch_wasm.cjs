@@ -5,8 +5,11 @@ const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const loadWorker = require('../../../ingest/tests/fixtures/worker_fixture_wasm.cjs');
-const { private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected } =
-  loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
+const {
+  private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected,
+  programmatic_completion_worker_test: completeProgrammatic,
+} = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
+require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
 
 const origin = 'https://staging.nntune.com';
 const byteLimit = 177175;
