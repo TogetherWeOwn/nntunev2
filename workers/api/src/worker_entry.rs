@@ -8432,7 +8432,7 @@ async fn stream_service_get(
     headers.set(crate::logging::TRACE_HEADER, trace_id)?;
     let mut init = RequestInit::new();
     init.with_headers(headers)
-        .with_redirect(worker::RequestRedirect::Error);
+        .with_redirect(worker::RequestRedirect::Manual);
     let init = worker::web_sys::RequestInit::from(&init);
     init.set_signal(Some(&req.signal()));
     let upstream = worker::web_sys::Request::new_with_str_and_init(
@@ -8445,6 +8445,9 @@ async fn stream_service_get(
         .fetch_request(Request::from(upstream))
         .await?;
     let mut response = Response::try_from(upstream)?;
+    if (300..400).contains(&response.status_code()) {
+        return Err(worker::Error::RustError("Stream service redirected".into()));
+    }
     let headers = response.headers_mut();
     headers.set("cache-control", "private, no-store")?;
     headers.set("x-content-type-options", "nosniff")?;
