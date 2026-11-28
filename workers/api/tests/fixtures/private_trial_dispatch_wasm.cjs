@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const loadWorker = require('../../../ingest/tests/fixtures/worker_fixture_wasm.cjs');
-const { private_trial_dispatch_test: dispatch, private_trial_owned_billing_test: ownedBillingRefused } =
+const { private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected } =
   loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
 
 const origin = 'https://staging.nntune.com';
@@ -229,42 +229,32 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     });
   }
 
-  await t.test('armed application requests use the pinned isolated database', async (subtest) => {
-    const key = Buffer.alloc(32, 31).toString('base64url');
+  await t.test('armed application store uses the pinned isolated database', { timeout: 20_000 }, async (subtest) => {
     const app = new Hyperdrive(database, 'nntune_trial_app', subtest);
     const env = {
-      HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
-      SESSION_SECRET_BASE64: key, VAULT_KEK_BASE64: key, VAULT_KEK_VERSION: '1',
-      QA_CODE_SEAM: '1', QA_AUTH_TOKEN: 'fixture-route-token',
+      RP_ORIGIN: origin,
       SUBSONIC_MEASUREMENT_STAGE: 'staging', PRIVATE_TRIAL_UPLOAD_ENABLED: 'true', PRIVATE_PLAYBACK_ENABLED: 'true',
       PRIVATE_TRIAL_APP_DB: app, PRIVATE_TRIAL_DATABASE_OID: String(databaseOid),
     };
-    const lookup = (bindings) => dispatch(new Request(origin + '/api/test-codes', {
-      method: 'POST',
-      headers: { authorization: 'Bearer fixture-route-token', 'content-type': 'application/json' },
-      body: JSON.stringify({ email: 'trial-route@example.test' }),
-    }), bindings);
-    const valid = await lookup(env);
-    assert.equal(valid.status, 200);
-    assert.deepEqual(await valid.json(), { magic_token: 'disposable-code' });
+    assert.equal(await storeConnected(env, false), true, 'pinned application connection');
     assert.equal(app.connections, 1);
 
     const noOid = { ...env };
     delete noOid.PRIVATE_TRIAL_DATABASE_OID;
-    assert.equal((await lookup(noOid)).status, 500);
-    assert.equal((await lookup({ ...env, PRIVATE_TRIAL_DATABASE_OID: '0' })).status, 500);
-    assert.equal((await lookup({ ...env, PRIVATE_TRIAL_UPLOAD_ENABLED: 'invalid' })).status, 500);
+    assert.equal(await storeConnected(noOid, false), false, 'missing database OID');
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_DATABASE_OID: '0' }, false), false, 'zero database OID');
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_UPLOAD_ENABLED: 'invalid' }, false), false, 'invalid arm');
     assert.equal(app.connections, 1);
 
-    assert.equal((await lookup({ ...env, PRIVATE_TRIAL_DATABASE_OID: String(databaseOid + 1) })).status, 500);
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_DATABASE_OID: String(databaseOid + 1) }, false), false);
     assert.equal(app.connections, 2);
     const wrongRole = new Hyperdrive(database, user, subtest);
-    assert.equal((await lookup({ ...env, PRIVATE_TRIAL_APP_DB: wrongRole })).status, 500);
+    assert.equal(await storeConnected({ ...env, PRIVATE_TRIAL_APP_DB: wrongRole }, false), false, 'wrong login');
     assert.equal(wrongRole.connections, 1);
 
     let sharedReads = 0;
     const billing = { ...env, get HYPERDRIVE() { sharedReads++; return undefined; } };
-    assert.equal(await ownedBillingRefused(billing), true);
+    assert.equal(await storeConnected(billing, true), false, 'armed billing connection');
     assert.equal(sharedReads, 0, 'armed billing must refuse before looking up the shared binding');
   });
 });

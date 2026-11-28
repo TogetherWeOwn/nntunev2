@@ -939,8 +939,8 @@ struct PgStore {
     feature = "staging-body-wasm-test",
     feature = "encrypted-upload-caller"
 ))]
-pub(crate) async fn private_trial_owned_billing_refused(env: Env) -> bool {
-    PgStore {
+pub(crate) async fn private_trial_store_connected(env: Env, owned_billing: bool) -> bool {
+    let store = PgStore {
         env: Some(env),
         trace_id: crate::logging::resolve_trace_id(None),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -948,10 +948,11 @@ pub(crate) async fn private_trial_owned_billing_refused(env: Env) -> bool {
         work_deadline_observer: None,
         #[cfg(feature = "billing-owned-wasm-test")]
         cancel_token_observer: None,
+    };
+    if owned_billing {
+        return store.run_owned_billing(async |_| Ok(())).await.is_ok();
     }
-    .run_owned_billing(async |_| Ok(()))
-    .await
-    .is_err()
+    store.connect().await.is_ok()
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]

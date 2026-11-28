@@ -15,6 +15,6 @@ pub async fn private_trial_dispatch_test(
 }
 
 #[wasm_bindgen]
-pub async fn private_trial_owned_billing_test(env: JsValue) -> bool {
-    crate::worker_entry::private_trial_owned_billing_refused(env.unchecked_into()).await
+pub async fn private_trial_store_test(env: JsValue, owned_billing: bool) -> bool {
+    crate::worker_entry::private_trial_store_connected(env.unchecked_into(), owned_billing).await
 }
