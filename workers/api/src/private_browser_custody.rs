@@ -112,10 +112,17 @@ async fn serve(
         return fixed_response(404);
     };
     let scope = settings.scope();
+    let subsonic_enabled = env
+        .var("SUBSONIC_REST_ENABLED")
+        .ok()
+        .is_some_and(|value| value.to_string() == "1");
     let reply = super::with_deadline(
         async {
             let mut db = store.connect().await?;
-            let Some(receipt) = playback.load_for_stream(&db, bearer, scope, now).await? else {
+            let Some(receipt) = playback
+                .load_for_stream(&db, bearer, scope, now, subsonic_enabled)
+                .await?
+            else {
                 return Ok(None);
             };
             if req.path == LEASE_PATH {

@@ -90,6 +90,50 @@ pub async fn stage_admission(
     .map_err(|_| StoreError)
 }
 
+pub(crate) async fn subsonic_access(
+    db: &impl PgQuery,
+    user: &str,
+    credential: &str,
+    track: &str,
+    policy: &PrivateListening,
+) -> Result<bool, StoreError> {
+    let Some(scope) = policy.library_scope.as_ref() else {
+        return Ok(false);
+    };
+    if !canonical_uuid(credential) || !canonical_uuid(track) {
+        return Ok(false);
+    }
+    db.query_typed_one(
+        concat!(
+            "WITH access(allowed) AS (",
+            include_str!("private_listening_access.sql"),
+            ") ",
+            "SELECT EXISTS (SELECT FROM public.subsonic_credentials c ",
+            "WHERE c.id = $8::text::uuid AND c.user_id = $1 AND c.scope = 'subsonic' ",
+            "AND c.revoked_at IS NULL) AND EXISTS (",
+            include_str!("private_library_page.sql"),
+            ")"
+        ),
+        &[
+            (&user, Type::TEXT),
+            (&policy.owner_user_id, Type::TEXT),
+            (&policy.invite_ids, Type::INT8_ARRAY),
+            (&scope.environment_id, Type::TEXT),
+            (&scope.library_id, Type::TEXT),
+            (
+                &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
+                Type::INT8,
+            ),
+            (&Some(track), Type::TEXT),
+            (&credential, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .try_get(0)
+    .map_err(|_| StoreError)
+}
+
 pub(crate) async fn page(
     db: &impl PgQuery,
     user: &str,
@@ -104,7 +148,8 @@ pub(crate) async fn page(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
             ") ",
-            include_str!("private_library_page.sql")
+            include_str!("private_library_page.sql"),
+            " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8"
         ),
         &[
             (&user, Type::TEXT),
@@ -116,6 +161,7 @@ pub(crate) async fn page(
                 &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
                 Type::INT8,
             ),
+            (&None::<&str>, Type::TEXT),
             (&limit, Type::INT8),
         ],
     )

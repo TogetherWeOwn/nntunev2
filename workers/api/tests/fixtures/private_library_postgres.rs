@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    private_library::{page, stage_admission, Admission},
+    private_library::{page, stage_admission, subsonic_access, Admission},
     worker_entry::playback_store_for_postgres_test,
 };
 use nntune_ingest::catalogue_publication::{stage, PublicationError::Refused, PublishedObject};
@@ -156,6 +156,20 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     assert_eq!(ids(handle(&ctx, &request).await), [track.clone()]);
     assert_ne!(track, MBID);
     assert!(ids(handle(&ctx, &unrelated).await).is_empty());
+    let credential: String = writer.query_one(
+        "INSERT INTO public.subsonic_credentials
+          (user_id, subsonic_username, api_key_hmac, pepper_version)
+          VALUES ($1, 'fixture-apikey', repeat('a', 64), 1) RETURNING id::text",
+        &[&RECIPIENT],
+    ).await.unwrap().get(0);
+    assert!(subsonic_access(&writer, RECIPIENT, &credential, &track, policy).await.unwrap());
+    assert!(!subsonic_access(&writer, RECIPIENT, &credential, MBID, policy).await.unwrap());
+    assert!(!subsonic_access(&writer, OTHER_MEMBER, &credential, &track, policy).await.unwrap());
+    writer.execute(
+        "UPDATE public.subsonic_credentials SET revoked_at = now() WHERE id = $1::text::uuid",
+        &[&credential],
+    ).await.unwrap();
+    assert!(!subsonic_access(&writer, RECIPIENT, &credential, &track, policy).await.unwrap());
     let playlist =
         playlist_membership::exercise(&mut writer, &ctx, &request, &unrelated, &track, libraries)
             .await;

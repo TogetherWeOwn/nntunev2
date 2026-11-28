@@ -9,8 +9,8 @@ JOIN public.storage_validated_digest_winners w ON w.object_id = s.object_id
 JOIN public.storage_library_namespaces n
   ON (n.id, n.environment_id) = (w.library_id, w.environment_id)
 WHERE (SELECT allowed FROM access) AND u.id = $1 AND u.id <> $2 AND i.id = ANY($3)
+  AND ($7::text IS NULL OR a.track_id = $7::text::uuid)
   AND (w.environment_id, w.library_id) = ($4::text::uuid, $5::text::uuid)
   AND n.owner_id IS NULL AND extract(epoch FROM statement_timestamp()) < $6
   AND NOT w.quarantined AND w.deleting_at IS NULL
   AND w.retain_until > statement_timestamp() AND w.delete_until <= statement_timestamp()
-ORDER BY a.accepted_seq DESC, a.track_id LIMIT $7
