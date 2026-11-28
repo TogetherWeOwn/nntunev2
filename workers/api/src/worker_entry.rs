@@ -8666,10 +8666,6 @@ fn subsonic_flac_headers(status: u16, content_type: Option<&str>) -> Option<[&'s
     ])
 }
 
-#[cfg(test)]
-#[path = "../tests/fixtures/subsonic_private_stream.rs"]
-mod subsonic_private_stream_tests;
-
 async fn stream_service_get(
     env: &Env,
     req: &Request,
@@ -11456,3 +11452,7 @@ async fn reaper_selection_pause() {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/atomic_registration_store_acceptance.rs"]
 mod atomic_registration_store_acceptance;
+
+#[cfg(test)]
+#[path = "../tests/fixtures/subsonic_private_stream.rs"]
+mod subsonic_private_stream_tests;
