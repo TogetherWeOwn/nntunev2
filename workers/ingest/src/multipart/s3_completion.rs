@@ -312,6 +312,7 @@ impl S3CompletionSender {
         {
             return Err(InvalidRequest);
         }
+        let inconsistent = || Unconfirmed(Some(MultipartError::PartReceipt));
         let mut parts = Vec::with_capacity(receipts.len());
         let mut marker = 0;
         loop {
@@ -340,7 +341,7 @@ impl S3CompletionSender {
             let page = PartPage::parse(&reply.body, target, marker)
                 .map_err(|error| Unconfirmed(Some(error)))?;
             for observed in page.parts {
-                let receipt = receipts.get(parts.len()).ok_or(InvalidRequest)?;
+                let receipt = receipts.get(parts.len()).ok_or_else(inconsistent)?;
                 parts.push(
                     observed
                         .confirm(binding.plan, receipt.etag, receipt.checksum)
@@ -349,9 +350,12 @@ impl S3CompletionSender {
             }
             match page.next {
                 Some(next) if parts.len() < receipts.len() => marker = next,
-                Some(_) => return Err(InvalidRequest),
+                Some(_) => return Err(inconsistent()),
                 None => break,
             }
+        }
+        if parts.len() != receipts.len() {
+            return Err(inconsistent());
         }
         SessionCompletion::from_confirmed_parts(binding, context, parts)
     }

@@ -121,48 +121,5 @@ impl ObservedPart {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::multipart::S3_XML_NAMESPACE;
-    use nntune_core::origin_sealer::OriginSealer;
-
-    #[test]
-    fn list_receipts_bind_target_pagination_and_exact_part() {
-        let target = UploadTarget {
-            bucket: "fixture",
-            key: "media/object",
-            upload_id: "a&b",
-        };
-        let checksum = STANDARD.encode([5; 32]);
-        let body = format!("<ListPartsResult xmlns=\"{S3_XML_NAMESPACE}\"><Bucket>fixture</Bucket>\
-            <Key>media/object</Key><UploadId>a&amp;b</UploadId><PartNumberMarker>0</PartNumberMarker>\
-            <IsTruncated>false</IsTruncated><Part><PartNumber>1</PartNumber><ETag>&quot;opaque&quot;</ETag>\
-            <Size>65</Size><ChecksumSHA256>{checksum}</ChecksumSHA256></Part></ListPartsResult>");
-        let parse = |body: &str| PartPage::parse(body.as_bytes(), target, 0);
-        let mut observed = parse(&body).unwrap();
-        assert_eq!(observed.next, None);
-        assert_eq!(observed.parts.len(), 1);
-        let header = OriginSealer::new(1).unwrap().header();
-        let plan = Plan::new(target, header, 1).unwrap();
-        assert!(observed
-            .parts
-            .pop()
-            .unwrap()
-            .confirm(plan, "\"opaque\"", [5; 32])
-            .is_ok());
-        let other = parse(&body.replace("<Size>65", "<Size>66"))
-            .unwrap()
-            .parts
-            .pop()
-            .unwrap();
-        assert!(other.confirm(plan, "\"opaque\"", [5; 32]).is_err());
-        for bad in [
-            body.replace("<Bucket>fixture", "<Bucket>wrong"),
-            body.replace("<Size>65</Size>", "<Size>65</Size><Size>65</Size>"),
-            body.replace("<IsTruncated>false", "<IsTruncated>true"),
-            body.replace("<PartNumber>1", "<PartNumber>2"),
-        ] {
-            assert!(parse(&bad).is_err());
-        }
-    }
-}
+#[path = "../../tests/fixtures/programmatic_list_parts.rs"]
+mod tests;
