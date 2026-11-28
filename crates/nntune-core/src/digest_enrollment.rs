@@ -54,7 +54,7 @@ fn valid_snapshot_shape(pins: &DigestReadSnapshot<'_>, geometry: DigestGeometry)
 /// ```compile_fail
 /// use nntune_core::digest_enrollment::DigestEnrollment;
 /// fn enroll(builder: &mut DigestEnrollment, provider_hash: [u8; 32]) {
-///     builder.rows.push(provider_hash);
+///     builder.map.rows.push(provider_hash);
 /// }
 /// ```
 pub struct OriginManifest {
@@ -549,9 +549,9 @@ mod tests {
             let mut builder = DigestEnrollment::new(1, [id(1); 5], id(2)).unwrap();
             builder.seal_chunk(&[1]).unwrap();
             if extra {
-                builder.rows.push(builder.rows[0]);
+                builder.map.rows.push(builder.map.rows[0]);
             } else {
-                builder.rows.clear();
+                builder.map.rows.clear();
             }
             assert!(builder.finish().is_err());
         }
