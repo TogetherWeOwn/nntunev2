@@ -224,7 +224,7 @@ async fn operate(
             let cutoff = register(writer, auth, &scope(id), &commitment, &reload)
                 .await
                 .map_err(part_error)?;
-            let intent = load_upload(writer, auth, &scoped, id, reload)
+            let intent = load_upload(writer, auth, &scoped, id, &reload)
                 .await
                 .map_err(upload)?;
             let [_, _, _, object, generation, _] = intent.context.identities;
@@ -247,6 +247,14 @@ async fn operate(
             let part = sender
                 .presign_part(&target, number, &checksum, cutoff)
                 .ok_or(UNAVAILABLE)?;
+            // Reacquire the session fence after provider I/O, before handing
+            // out the capability. Replaying the checksum leaves idle alone.
+            let delivery_cutoff = register(writer, auth, &scope(id), &commitment, reload)
+                .await
+                .map_err(part_error)?;
+            if part.expires_at > delivery_cutoff || part.expires_at <= now_millis() / 1000 {
+                return Err(CONFLICT);
+            }
             Ok((
                 200,
                 json!({ "url": part.url, "expires_at": part.expires_at, "headers": {
