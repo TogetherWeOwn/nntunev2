@@ -47,6 +47,8 @@ const BINDINGS: [&str; 4] = [
     "PRIVATE_TRIAL_PUBLISH_DB",
     "PRIVATE_TRIAL_ENROLL_DB",
 ];
+pub(crate) const APP_BINDING: &str = "PRIVATE_TRIAL_APP_DB";
+pub(crate) const APP_ROLE: &str = "nntune_trial_app";
 
 const BUCKET: &str = "nntunev2-private-fixtures-staging";
 
@@ -357,6 +359,7 @@ pub(crate) async fn probe_identity(
     let bindings = match var(env, "PRIVATE_TRIAL_IDENTITY_MODE").as_deref() {
         Some("upload") => &BINDINGS[..1],
         Some("all") => &BINDINGS[..],
+        Some("app") => &[APP_BINDING],
         _ => return handlers::not_found(),
     };
     let authorized = crate::subsonic_measurement::authorized_runner(
@@ -427,10 +430,14 @@ async fn read_identity(
     binding: &str,
     phase: &Cell<&'static str>,
 ) -> Result<serde_json::Value, IdentityProbeError> {
-    let role = secret(env, &format!("{binding}_ROLE"))
-        .ok()
-        .filter(|role| !role.is_empty())
-        .ok_or(IdentityProbeError::new("missing_or_invalid_binding"))?;
+    let role = if binding == APP_BINDING {
+        Zeroizing::new(APP_ROLE.to_owned())
+    } else {
+        secret(env, &format!("{binding}_ROLE"))
+            .ok()
+            .filter(|role| !role.is_empty())
+            .ok_or(IdentityProbeError::new("missing_or_invalid_binding"))?
+    };
     let mut client = connect_stage_role_with_phase(env, binding, &role, None, phase).await?;
     phase.set("identity_begin");
     let tx = client.build_transaction().read_only(true);
@@ -439,9 +446,27 @@ async fn read_identity(
     let row = tx
         .query_typed_one(include_str!("identity.sql"), &[])
         .await?;
+    let ledger = if binding == APP_BINDING {
+        Some(
+            tx.query_typed_one(include_str!("app_identity_ledger.sql"), &[])
+                .await?,
+        )
+    } else {
+        None
+    };
     phase.set("identity_rollback");
     tx.rollback().await?;
     phase.set("identity_decode");
     let json: &str = row.try_get(0)?;
-    serde_json::from_str(json).map_err(|_| IdentityProbeError::new("invalid_identity"))
+    let parse = |raw: &str| {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .map_err(|_| IdentityProbeError::new("invalid_identity"))
+    };
+    let identity: serde_json::Value = parse(json)?;
+    if let Some(ledger) = ledger {
+        let json: &str = ledger.try_get(0)?;
+        let ledger: serde_json::Value = parse(json)?;
+        return Ok(serde_json::json!({"identity": identity, "ledger": ledger}));
+    }
+    Ok(identity)
 }

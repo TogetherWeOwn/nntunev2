@@ -22,6 +22,7 @@ API_SETTINGS = {"ENVIRONMENT": UUID_V4, "LIBRARY": UUID_V4, **{
 }}
 TRIAL_DATABASES = ("UPLOAD", "AUTH", "PUBLISH", "ENROLL")
 ARMED_TRIAL_DATABASES = (*TRIAL_DATABASES, "APP")
+TRIAL_IDENTITY_MODES = {"upload": TRIAL_DATABASES[:1], "all": TRIAL_DATABASES, "app": ("APP",)}
 
 
 def private_vars(env, settings):
@@ -44,7 +45,7 @@ def private_vars(env, settings):
 
 def identity_mode(env):
     mode = env.get("PRIVATE_TRIAL_IDENTITY_MODE", "")
-    if mode and (mode not in ("upload", "all") or trial_upload(env)
+    if mode and (mode not in TRIAL_IDENTITY_MODES or trial_upload(env)
                  or env.get("PRIVATE_PLAYBACK_STAGING_ENABLED", "") not in ("", "false")
                  or env.get("PRIVATE_MUSIC_STAGING_JOURNEY", "").lower() not in ("", "false")):
         raise ValueError("Private trial identity readback requires a valid mode and disarmed serving")
@@ -87,7 +88,7 @@ def trial_db_bindings(env):
         if binding.get("type") == "hyperdrive" for stage in ("prod", "staging")
     }
     bindings = []
-    roles = {"upload": TRIAL_DATABASES[:1], "all": TRIAL_DATABASES}.get(mode, ARMED_TRIAL_DATABASES)
+    roles = TRIAL_IDENTITY_MODES.get(mode, ARMED_TRIAL_DATABASES)
     for role in roles:
         name = f"PRIVATE_TRIAL_{role}_DB"
         value = env.get(f"{name}_STAGING_ID", "")

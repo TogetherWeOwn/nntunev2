@@ -775,6 +775,18 @@ for the first config or `all` for Stage C2. Supply the protected `CF_ACCESS_CLIE
 and `CF_ACCESS_CLIENT_SECRET`. If readback fails, correct the cause and dispatch
 again, or restore the recorded pre-probe disarmed push using the [staging rollback procedure](../ops.md#staging-deploy-lock-cutover-and-rollback).
 
+For the separate application connection, keep the arms unset and dispatch with
+`private_trial_identity_mode=app`. Add the independently verified app role OID
+as `role_oids.app` in `SELFHOST_TRIAL_PINS`, and supply the verified
+`PRIVATE_TRIAL_APP_DB_STAGING_ID`. The scoped application login needs
+`SELECT (file, sha256)` on `public.schema_migrations` for this readback.
+Require `PRIVATE_TRIAL_APP_DB` and `app_schema` to report `matched`. The probe
+compares the exact application manifest to the isolated ledger read through
+that binding. It refuses active write privileges on the ledger. Verify the
+provider origin, TLS and cache settings as above, verify the application
+grants and role memberships separately, and restore the disarmed API after
+the probe.
+
 Record one independently verified result per binding in the protected C2
 handoff. Include evidence references and match or pass outcomes. Keep
 credentials, connection strings and raw errors out of the record. A missing
