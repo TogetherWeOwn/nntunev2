@@ -69,23 +69,111 @@ fn extracts_untrusted_flac_hints_without_turning_claims_into_matches() {
 }
 
 #[test]
-fn duplicate_claims_are_unknown_not_first_or_last_wins() {
+fn repeated_artist_credits_keep_the_first_valid_hint_in_comment_order() {
+    let hints = read_flac_hints(&flac(&[
+        "ARTIST=   ",
+        "ARTIST= Lead artist ",
+        "artist=Lead artist",
+        "ARTIST=Guest artist",
+        "ALBUMARTIST=control\ntext",
+        "ALBUMARTIST=Album lead",
+        "albumartist=Album guest",
+        "MUSICBRAINZ_ARTISTID=not-a-mbid",
+        "MUSICBRAINZ_ARTISTID= 22222222-2222-2222-2222-222222222222 ",
+        "musicbrainz_artistid=22222222-2222-2222-2222-222222222222",
+        "MUSICBRAINZ_ARTISTID=11111111-1111-1111-1111-111111111111",
+        "MUSICBRAINZ_ALBUMARTISTID=44444444-4444-4444-4444-444444444444",
+        "MUSICBRAINZ_ALBUMARTISTID=not-a-mbid",
+        "musicbrainz_albumartistid=33333333-3333-3333-3333-333333333333",
+    ]))
+    .unwrap();
+    assert_eq!(hints.track_artist.as_deref(), Some("Lead artist"));
+    assert_eq!(hints.album_artist.as_deref(), Some("Album lead"));
+    assert_eq!(
+        hints.artist_mbid.as_deref(),
+        Some("22222222-2222-2222-2222-222222222222")
+    );
+    assert_eq!(
+        hints.album_artist_mbid.as_deref(),
+        Some("44444444-4444-4444-4444-444444444444")
+    );
+}
+
+#[test]
+fn identical_singular_comments_survive_cleaning_and_deduplication() {
+    let hints = read_flac_hints(&flac(&[
+        "TITLE= A title ",
+        "title=A title",
+        "ALBUM=An album",
+        "ALBUM=An album",
+        "TRACKNUMBER=2",
+        "TRACKNUMBER=2",
+        "DISCNUMBER= 1/3 ",
+        "discnumber=1/3",
+        "MUSICBRAINZ_ALBUMID= 33333333-3333-3333-3333-333333333333 ",
+        "MUSICBRAINZ_ALBUMID=33333333-3333-3333-3333-333333333333",
+        "MUSICBRAINZ_TRACKID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "musicbrainz_trackid=AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
+    ]))
+    .unwrap();
+    assert_eq!(hints.title.as_deref(), Some("A title"));
+    assert_eq!(hints.album.as_deref(), Some("An album"));
+    assert_eq!(hints.track_no, Some(2));
+    assert_eq!(hints.disc_no, Some(1));
+    assert_eq!(
+        hints.release_mbid.as_deref(),
+        Some("33333333-3333-3333-3333-333333333333")
+    );
+    assert_eq!(
+        hints.recording_mbid.as_deref(),
+        Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    );
+}
+
+#[test]
+fn conflicting_singular_comments_stay_unusable() {
     let hints = read_flac_hints(&flac(&[
         "TITLE=first",
         "title=second",
-        "ARTIST=one",
-        "ARTIST=two",
+        "TITLE=first",
+        "ALBUM=first album",
+        "ALBUM=second album",
+        "TRACKNUMBER=2/10",
+        "TRACKNUMBER=2/11",
         "DISCNUMBER=1",
-        "discnumber=bad",
-        "TRACKNUMBER=2",
-        "TRACKNUMBER=2",
+        "discnumber=2",
+        "MUSICBRAINZ_ALBUMID=11111111-1111-1111-1111-111111111111",
+        "MUSICBRAINZ_ALBUMID=22222222-2222-2222-2222-222222222222",
+        "MUSICBRAINZ_TRACKID=33333333-3333-3333-3333-333333333333",
+        "MUSICBRAINZ_TRACKID=44444444-4444-4444-4444-444444444444",
     ]))
     .unwrap();
     assert!(hints.title.is_none());
-    assert!(hints.track_artist.is_none());
-    assert_eq!(hints.disc_no, Some(0), "invalid disc presence is retained");
+    assert!(hints.album.is_none());
     assert!(hints.track_no.is_none());
-    assert_eq!(hints.duration_ms, Some(2000));
+    assert_eq!(hints.disc_no, Some(0));
+    assert!(hints.release_mbid.is_none());
+    assert!(hints.recording_mbid.is_none());
+}
+
+#[test]
+fn invalid_singular_comments_are_not_rescued_by_valid_duplicates() {
+    for fields in [
+        ["DISCNUMBER=1", "discnumber=bad"],
+        ["discnumber=bad", "DISCNUMBER=1"],
+    ] {
+        let hints = read_flac_hints(&flac(&fields)).unwrap();
+        assert_eq!(hints.disc_no, Some(0));
+    }
+    let hints = read_flac_hints(&flac(&[
+        "TITLE=valid",
+        "TITLE=   ",
+        "MUSICBRAINZ_ALBUMID=not-a-mbid",
+        "MUSICBRAINZ_ALBUMID=11111111-1111-1111-1111-111111111111",
+    ]))
+    .unwrap();
+    assert!(hints.title.is_none());
+    assert!(hints.release_mbid.is_none());
 }
 
 #[test]

@@ -6,7 +6,7 @@
 //! checkpoint write happens here; this reader is not yet wired into Matching.
 use std::collections::BTreeMap;
 
-use crate::audio_manifest::AudioHints;
+use crate::{audio_manifest::AudioHints, queue::validate_mbid};
 
 pub const MAX_TAG_PREFIX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_COMMENTS: usize = 4096;
@@ -46,13 +46,13 @@ fn le_len(input: &mut &[u8]) -> Result<usize, TagReadError> {
     Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize)
 }
 
-fn clean_text(raw: &str) -> Option<String> {
+fn clean_text(raw: &str) -> Option<&str> {
     let value = raw.trim();
     (!value.is_empty() && value.len() <= MAX_TEXT_BYTES && !raw.chars().any(char::is_control))
-        .then(|| value.to_owned())
+        .then_some(value)
 }
 
-fn position(raw: Option<String>) -> Option<i32> {
+fn position(raw: Option<&str>) -> Option<i32> {
     let raw = raw?;
     let mut parts = raw.split('/');
     let number = parts.next()?;
@@ -75,10 +75,6 @@ fn position(raw: Option<String>) -> Option<i32> {
     Some(number)
 }
 
-fn mbid(raw: Option<String>) -> Option<String> {
-    raw.filter(|value| crate::queue::validate_mbid(value))
-}
-
 fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError> {
     // An inconsistent length inside a complete block is malformed, not a reason
     // to fetch a bigger prefix. No allocation follows an untrusted length/count.
@@ -89,7 +85,7 @@ fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError>
         if count > MAX_COMMENTS {
             return Err(TagReadError::Malformed);
         }
-        let mut fields = BTreeMap::new();
+        let mut fields = BTreeMap::<&str, Option<&str>>::new();
         for _ in 0..count {
             let len = le_len(&mut body)?;
             let raw =
@@ -98,31 +94,54 @@ fn comments(mut body: &[u8], hints: &mut AudioHints) -> Result<(), TagReadError>
             if name.is_empty() || !name.bytes().all(|b| (0x20..=0x7d).contains(&b)) {
                 return Err(TagReadError::Malformed);
             }
-            if let Some(&key) = FIELDS.iter().find(|key| name.eq_ignore_ascii_case(key)) {
-                // Multiple values, even identical ones, are ambiguous claims.
+            let Some(&key) = FIELDS.iter().find(|key| name.eq_ignore_ascii_case(key)) else {
+                continue;
+            };
+            let is_mbid = key.starts_with("MUSICBRAINZ_");
+            let value = clean_text(value).filter(|value| !is_mbid || validate_mbid(value));
+            if matches!(
+                key,
+                "ARTIST" | "ALBUMARTIST" | "MUSICBRAINZ_ARTISTID" | "MUSICBRAINZ_ALBUMARTISTID"
+            ) {
+                // Artist credits can repeat. Keep the first valid hint in comment order.
+                if let Some(value) = value {
+                    fields.entry(key).or_insert(Some(value));
+                }
+            } else {
+                // A conflicting or invalid singular claim stays unusable on later duplicates.
                 fields
                     .entry(key)
-                    .and_modify(|value| *value = None)
-                    .or_insert_with(|| clean_text(value));
+                    .and_modify(|current| {
+                        let same_mbid = is_mbid
+                            && current
+                                .zip(value)
+                                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+                        if *current != value && !same_mbid {
+                            *current = None;
+                        }
+                    })
+                    .or_insert(value);
             }
         }
         if !body.is_empty() {
             return Err(TagReadError::Malformed);
         }
-        let disc_present = fields.contains_key("DISCNUMBER");
-        hints.title = fields.remove("TITLE").flatten();
-        hints.album = fields.remove("ALBUM").flatten();
-        hints.album_artist = fields.remove("ALBUMARTIST").flatten();
-        hints.track_artist = fields.remove("ARTIST").flatten();
-        hints.artist_mbid = mbid(fields.remove("MUSICBRAINZ_ARTISTID").flatten());
-        hints.album_artist_mbid = mbid(fields.remove("MUSICBRAINZ_ALBUMARTISTID").flatten());
-        hints.release_mbid = mbid(fields.remove("MUSICBRAINZ_ALBUMID").flatten());
-        hints.recording_mbid = mbid(fields.remove("MUSICBRAINZ_TRACKID").flatten());
-        hints.track_no = position(fields.remove("TRACKNUMBER").flatten());
+        let get = |key| fields.get(key).copied().flatten();
+        let text = |key| get(key).map(str::to_owned);
+        hints.title = text("TITLE");
+        hints.album = text("ALBUM");
+        hints.album_artist = text("ALBUMARTIST");
+        hints.track_artist = text("ARTIST");
+        hints.artist_mbid = text("MUSICBRAINZ_ARTISTID");
+        hints.album_artist_mbid = text("MUSICBRAINZ_ALBUMARTISTID");
+        hints.release_mbid = text("MUSICBRAINZ_ALBUMID");
+        hints.recording_mbid = text("MUSICBRAINZ_TRACKID");
+        hints.track_no = position(get("TRACKNUMBER"));
         // Preserve presence of a malformed/ambiguous disc tag as a nonpositive
         // hint. ADR 0002 permits implicit disc 1 only if *no* entry has a tag.
-        hints.disc_no =
-            disc_present.then(|| position(fields.remove("DISCNUMBER").flatten()).unwrap_or(0));
+        hints.disc_no = fields
+            .contains_key("DISCNUMBER")
+            .then(|| position(get("DISCNUMBER")).unwrap_or(0));
         Ok(())
     })();
     parsed.map_err(|_| TagReadError::Malformed)
