@@ -13,3 +13,8 @@ pub async fn private_trial_dispatch_test(
         .map(Into::into)
         .map_err(|_| JsValue::from_str("private trial dispatch failed"))
 }
+
+#[wasm_bindgen]
+pub async fn private_trial_owned_billing_test(env: JsValue) -> bool {
+    crate::worker_entry::private_trial_owned_billing_refused(env.unchecked_into()).await
+}
