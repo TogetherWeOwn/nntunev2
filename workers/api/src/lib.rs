@@ -53,6 +53,8 @@ pub mod ingest_session_caller;
 pub mod ingest_session_http;
 #[cfg(feature = "encrypted-upload-caller")]
 pub mod ingest_session_key;
+#[cfg(feature = "encrypted-upload-caller")]
+pub mod ingest_session_part;
 pub mod ingest_session_request;
 pub mod ledger;
 pub mod legacy_playlist_fixtures;

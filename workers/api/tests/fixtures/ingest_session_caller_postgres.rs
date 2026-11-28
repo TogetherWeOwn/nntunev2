@@ -47,6 +47,9 @@ mod inventory_pages;
 #[path = "ingest_session_create_key.rs"]
 mod create_key;
 
+#[path = "ingest_session_part_checksum.rs"]
+mod part_checksum;
+
 const DB: &str = "postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_upload_caller_ci";
 const WRITER: &str =
     "postgresql://upload_fixture_writer:ci-throwaway@127.0.0.1:5432/nntune_upload_caller_ci";
