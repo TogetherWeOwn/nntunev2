@@ -2,7 +2,36 @@
 
 const assert = require('node:assert/strict');
 
-module.exports = async ({ track, tone, grantKey, custodyKey, seed, dispatch }) => {
+module.exports = async options => {
+  // WorkerGlobalScope returns a numeric handle. Keep the Node Timeout object
+  // intact behind that handle so a dropped Rust Delay can cancel its callback.
+  const start = globalThis.setTimeout;
+  const stop = globalThis.clearTimeout;
+  const pending = new Map();
+  let next = -1;
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    const handle = next--;
+    pending.set(handle, start(() => {
+      if (pending.delete(handle)) callback(...args);
+    }, delay));
+    return handle;
+  };
+  globalThis.clearTimeout = handle => {
+    if (!pending.has(handle)) return stop(handle);
+    const timer = pending.get(handle);
+    pending.delete(handle);
+    stop(timer);
+  };
+  try {
+    await exerciseSubsonic(options);
+  } finally {
+    globalThis.setTimeout = start;
+    globalThis.clearTimeout = stop;
+    for (const timer of pending.values()) stop(timer);
+  }
+};
+
+async function exerciseSubsonic({ track, tone, grantKey, custodyKey, seed, dispatch }) {
   const key = 'synthetic-only-subsonic-playback-api-key';
   const cohort = await seed(track, key);
   const listening = JSON.parse(cohort);
@@ -87,4 +116,4 @@ module.exports = async ({ track, tone, grantKey, custodyKey, seed, dispatch }) =
 
   unavailable = true;
   assert.equal(await errorCode(fetch('bytes=12-23')), 70);
-};
+}
