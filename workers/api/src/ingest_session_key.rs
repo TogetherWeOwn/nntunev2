@@ -3,6 +3,7 @@
 
 use nntune_core::{
     digest_geometry::DigestGeometry,
+    media::FileKey,
     media_envelope::{wrap_session_file_key, EnvelopeContext},
     origin_sealer::OriginSealer,
 };
@@ -12,13 +13,17 @@ use tokio_postgres::{types::Type, Client};
 use crate::{
     handlers::StoreError,
     ingest_session_auth::{authorize, Action},
-    ingest_session_caller::{fresh_uuid, Authorization, CurrentAuthorization, UploadError},
+    ingest_session_caller::{
+        fresh_uuid, Authorization, CurrentAuthorization, UploadError, AUTHORITY_TIMEOUT_MS,
+    },
     ingest_session_request::{replay, Request},
     storage_digest_read::{uuid_text, ReadUuid},
-    worker_entry::now_millis,
+    worker_entry::{now_millis, with_deadline},
 };
 use UploadError::{Refused, Unconfirmed};
 
+/// Select the environment, provider configuration and root version from
+/// trusted Worker configuration. The requested library must match the grant.
 pub struct CreateScope {
     pub environment: [u8; 16],
     pub library: [u8; 16],
@@ -39,8 +44,8 @@ pub struct CreatedSession {
 }
 
 impl CreatedSession {
-    pub fn into_sealer(self) -> OriginSealer {
-        self.sealer
+    pub fn into_file_key(self) -> FileKey {
+        self.sealer.into_file_key()
     }
 }
 
@@ -92,18 +97,19 @@ pub async fn create(
     let ReadUuid(session) = reservation.try_get(0).map_err(|_| Unconfirmed)?;
     // The reservation may have waited on a competing create. Fetch current
     // authority using the separate, non-locking reader after the wait.
-    let current = reload(&auth.record.id)
+    let current = with_deadline(reload(&auth.record.id), AUTHORITY_TIMEOUT_MS, StoreError)
         .await
         .map_err(|_| Unconfirmed)?
         .filter(|current| {
             current.record.id == auth.record.id && current.record.user_id == auth.record.user_id
         })
         .ok_or(Refused)?;
-    check_create(Authorization {
+    let current = Authorization {
         record: &current.record,
         grant: &current.grant,
         ..auth
-    })?;
+    };
+    check_create(current)?;
     if session != fresh {
         tx.commit().await.map_err(|_| Unconfirmed)?;
         return Ok(CreateResult::Replay(session));
@@ -173,11 +179,15 @@ pub async fn create(
     )
     .await
     .map_err(|_| Unconfirmed)?;
-    check_create(Authorization {
-        record: &current.record,
-        grant: &current.grant,
-        ..auth
-    })?;
+    check_create(current)?;
+    let auth_until = i64::try_from(current.record.expires_at).map_err(|_| Refused)?;
+    tx.query_typed_opt(
+        "SELECT 1 WHERE clock_timestamp() < to_timestamp($1::bigint::double precision)",
+        &[(&auth_until, Type::INT8)],
+    )
+    .await
+    .map_err(|_| Unconfirmed)?
+    .ok_or(Refused)?;
     tx.commit().await.map_err(|_| Unconfirmed)?;
     Ok(CreateResult::New(CreatedSession { context, sealer }))
 }

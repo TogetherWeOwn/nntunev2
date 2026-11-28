@@ -12,7 +12,8 @@ pub(super) async fn prove(
 ) {
     observer
         .batch_execute(
-            "GRANT INSERT (object_id, generation_id, environment_id, library_id,
+            "GRANT SELECT (envelope_bytes) ON public.storage_object_intents TO upload_fixture_writer;
+         GRANT INSERT (object_id, generation_id, environment_id, library_id,
              provider_configuration_version_id, plaintext_bytes, envelope_bytes, header_tag)
            ON public.storage_object_intents TO upload_fixture_writer;
          GRANT INSERT (object_id, root_version_id, wrapped_record)
@@ -73,7 +74,7 @@ pub(super) async fn prove(
         .unwrap()
         .get(0);
     let unwrapped = unwrap_scheme2(&root, &created.context, &bytes).unwrap();
-    assert!(*unwrapped == *created.into_sealer().key().expose_secret());
+    assert!(*unwrapped == *created.into_file_key().expose_secret());
     assert!(matches!(
         create(writer, auth, &scope, request, key, &root, reload).await.unwrap(),
         CreateResult::Replay(id) if id == session

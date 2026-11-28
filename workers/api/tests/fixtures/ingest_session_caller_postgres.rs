@@ -396,17 +396,6 @@ async fn prove_attempt(
         artist: "fixture",
         album: None,
     };
-    if seed == 0 {
-        create_key::prove(
-            observer,
-            authority,
-            writer,
-            auth,
-            &request,
-            [environment, library, configuration, root_id],
-        )
-        .await;
-    }
     let sid = fresh_id().unwrap();
     let fingerprint = request.fingerprint().unwrap();
     let idempotency_key = if publish_fixture {
@@ -1403,6 +1392,18 @@ async fn prove_attempt(
             until,
             committed.outcome(),
         ))
+        .await;
+    }
+    // Exercise create after the receipt retry has checked its reservation count.
+    if seed == 0 {
+        create_key::prove(
+            observer,
+            authority,
+            writer,
+            auth,
+            &request,
+            [environment, library, configuration, root_id],
+        )
         .await;
     }
     let track = if publish_fixture {
