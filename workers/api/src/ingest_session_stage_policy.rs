@@ -99,7 +99,7 @@ pub mod worker {
 
     use super::StagePolicy;
     use crate::{
-        handlers::{private_trial::registration::connect_stage_role, StoreError},
+        handlers::{private_trial::registration::connect_stage_role_with_phase, StoreError},
         ingest_session_auth::{Action, Grant},
         ingest_session_caller::{CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
         ingest_session_key::CreateScope,
@@ -158,23 +158,21 @@ pub mod worker {
         }
 
         pub async fn connect_reader(env: &Env) -> Result<Client, StoreError> {
-            connect_stage_role(
+            connect_role(
                 env,
                 "PROGRAMMATIC_INGEST_AUTH_DB",
                 "nntune_ingest_session_auth",
             )
             .await
-            .map_err(|_| StoreError)
         }
 
         pub async fn connect_writer(env: &Env) -> Result<Client, StoreError> {
-            connect_stage_role(
+            connect_role(
                 env,
                 "PROGRAMMATIC_INGEST_WRITER_DB",
                 "nntune_ingest_session_writer",
             )
             .await
-            .map_err(|_| StoreError)
         }
 
         pub async fn read_authority(
@@ -240,6 +238,16 @@ pub mod worker {
             let raw = secret(env, "PROGRAMMATIC_INGEST_MEDIA_ROOT")?;
             hex::<32>(&raw).map(Zeroizing::new)
         }
+    }
+
+    async fn connect_role(env: &Env, binding: &str, role: &str) -> Result<Client, StoreError> {
+        let oid = secret(env, "PROGRAMMATIC_INGEST_DATABASE_OID")
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .filter(|oid| *oid != 0)
+            .ok_or(StoreError)?;
+        connect_stage_role_with_phase(env, binding, role, Some(oid), &std::cell::Cell::new(""))
+            .await
+            .map_err(|_| StoreError)
     }
 
     pub(super) fn var(env: &Env, name: &str) -> Option<String> {
