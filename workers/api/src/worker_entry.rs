@@ -8454,41 +8454,40 @@ pub async fn subsonic_mount(
         .await
         .map_err(|err| core::auth_error_response(&merged, err))
     };
-    let response = after_auth(auth, |principal| {
+    let response = after_auth(auth, async |principal| {
         let store = &store;
         let merged = &merged;
         let policy = config.private_listening.as_ref();
-        let env = &env;
-        let config = &config;
+        let denied = || {
+            respond_document(&core::render_error(
+                merged,
+                code::NOT_AUTHORIZED,
+                "Private listening access required.",
+            ))
+        };
+        let Some(policy) = policy.filter(|policy| now_millis / 1000 < policy.expires_at) else {
+            return Ok(denied());
+        };
+        if !store
+            .private_listening_access(
+                principal.user_id(),
+                &policy.owner_user_id,
+                &policy.invite_ids,
+            )
+            .await
+            .unwrap_or(false)
+        {
+            return Ok(denied());
+        }
+        if matches!(
+            nntune_subsonic::routes::route(path),
+            nntune_subsonic::routes::Route::Endpoint("stream")
+        ) {
+            return Ok(
+                subsonic_stream(&env, store, &config, &principal, req, query, body, merged).await,
+            );
+        }
         with_production_snapshot(merged, async move {
-            let denied = || {
-                respond_document(&core::render_error(
-                    merged,
-                    code::NOT_AUTHORIZED,
-                    "Private listening access required.",
-                ))
-            };
-            let Some(policy) = policy.filter(|policy| now_millis / 1000 < policy.expires_at) else {
-                return denied();
-            };
-            if !store
-                .private_listening_access(
-                    principal.user_id(),
-                    &policy.owner_user_id,
-                    &policy.invite_ids,
-                )
-                .await
-                .unwrap_or(false)
-            {
-                return denied();
-            }
-            if matches!(
-                nntune_subsonic::routes::route(path),
-                nntune_subsonic::routes::Route::Endpoint("stream")
-            ) {
-                return subsonic_stream(env, store, config, &principal, req, query, body, merged)
-                    .await;
-            }
             let catalogue = catalogue_for_route(path, || async {
                 store
                     .private_library(principal.user_id(), policy)
@@ -8536,6 +8535,7 @@ pub async fn subsonic_mount(
             ));
             respond_document(&app.handle(method, path, query, body))
         })
+        .await
     })
     .await;
     match response {
@@ -9137,16 +9137,17 @@ mod tests {
         let (before_admission, admitted) = mount
             .split_once("with_production_snapshot(merged, async move {")
             .expect("mount delegates preparation to the construction guard");
-        assert!(before_admission.contains("after_auth(auth, |principal| {"));
+        assert!(before_admission.contains("after_auth(auth, async |principal| {"));
         assert!(!before_admission.contains("catalogue_for_route("));
         assert!(!before_admission.contains("subsonic_account("));
         let (admitted, finish) = admitted
-            .split_once("\n        })\n    })")
+            .split_once("\n        })\n        .await\n    })")
             .expect("construction guard ends inside the authentication callback");
         assert!(admitted.contains("catalogue_for_route("));
         assert!(admitted.contains(".private_library(principal.user_id(), policy)"));
-        assert!(admitted
-            .contains("subsonic_stream(env, store, config, &principal, req, query, body, merged)"));
+        assert!(before_admission.contains(
+            "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"
+        ));
         assert!(admitted.contains("subsonic_account("));
         assert!(admitted
             .trim_end()

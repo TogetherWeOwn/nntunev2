@@ -23,10 +23,11 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   const base64 = byte => Buffer.alloc(32, byte).toString('base64url');
   const probes = [];
   let upstreamStatus;
+  let pause;
   let streamCalls = 0;
   const contentRange = 'bytes 12-23/' + tone.length;
 
-  const stream = request => {
+  const stream = async request => {
     streamCalls++;
     assert.equal(request.url, `https://nntune-stream/play/${track}`);
     const auth = request.headers.get('authorization') ?? '';
@@ -36,6 +37,12 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
     assert.equal(boundTrack, track);
     const range = request.headers.get('range');
     probes.push({ range, play });
+    if (pause) {
+      const { reached, release } = pause;
+      pause = undefined;
+      reached.resolve();
+      await release.promise;
+    }
     if (upstreamStatus === 302) {
       return new Response(null, { status: 302, headers: { location: 'https://nntune-stream/other' } });
     }
@@ -77,22 +84,50 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   const denied = JSON.stringify({ ...listening, invite_ids: [] });
   const runtime = new Miniflare(options({ ...env, PRIVATE_LISTENING_COHORT: denied }, { STREAM: stream }));
   t.after(() => runtime.dispose());
-  const fetch = (range, id = track) => {
-    const url = new URL('/rest/stream.view', origin);
-    url.search = new URLSearchParams({ f: 'json', apiKey: key, id });
-    return runtime.dispatchFetch(url.href, {
-      headers: range ? { range } : undefined, signal: AbortSignal.timeout(20_000),
-    });
+  const call = (endpoint, params, init) => {
+    const url = new URL(`/rest/${endpoint}`, origin);
+    url.search = new URLSearchParams({ f: 'json', ...params });
+    return runtime.dispatchFetch(url.href, { ...init, signal: AbortSignal.timeout(20_000) });
   };
+  const fetch = (range, id = track) => call('stream.view', { apiKey: key, id }, {
+    headers: range ? { range } : undefined,
+  });
   const errorCode = async request => (await (await request).json())['subsonic-response']?.error?.code;
   assert.equal(await errorCode(fetch()), 50);
   await runtime.setOptions(options(env, {}));
   assert.equal(await errorCode(fetch()), 70);
   await runtime.setOptions(options(env, { STREAM: stream }));
   assert.equal(await errorCode(fetch(undefined, 'ffffffff-ffff-4fff-8fff-ffffffffffff')), 70);
+  const oversized = 'a'.repeat(8192);
+  assert.equal(await errorCode(call('ping.view', { apiKey: key, pad: oversized })), 10);
+  assert.equal(await errorCode(call('ping.view', { apiKey: key }, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: `pad=${oversized}`,
+  })), 10);
+  const ignored = await call('ping.view', { apiKey: key }, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded-ignored' }, body: 'p=fixture',
+  });
+  assert.equal((await ignored.json())['subsonic-response'].status, 'ok');
+  assert.equal((await call('ping.view', { apiKey: key }, { method: 'PROPFIND' })).status, 404);
   assert.equal(probes.length, 0);
 
-  const full = await fetch();
+  const hold = { reached: Promise.withResolvers(), release: Promise.withResolvers() };
+  pause = hold;
+  const playing = call('stream.view', {}, {
+    method: 'POST', headers: { 'content-type': 'Application/X-Www-Form-Urlencoded; charset=UTF-8' },
+    body: new URLSearchParams({ apiKey: key, id: track }),
+  });
+  try {
+    await Promise.race([hold.reached.promise, playing.then(response => {
+      throw new Error(`Playback returned ${response.status} before reaching STREAM`);
+    })]);
+    const catalogue = await call('getSong.view', { apiKey: key, id: track });
+    const song = (await catalogue.json())['subsonic-response'];
+    assert.equal(song.status, 'ok');
+    assert.equal(song.song.id, track);
+  } finally {
+    hold.release.resolve();
+  }
+  const full = await playing;
   assert.equal(full.status, 200);
   assert.deepEqual(Buffer.from(await full.arrayBuffer()), tone);
   const partial = await fetch('bytes=12-23');
