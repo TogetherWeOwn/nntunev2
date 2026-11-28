@@ -83,6 +83,8 @@ class Hyperdrive {
 module.exports = (dispatch) => {
   test('programmatic Worker authenticates create and replay and fences URL delivery after abort', async (t) => {
     seed();
+    const [databaseOid] = (process.env.TRIAL_IDENTITY_OIDS ?? '').split('|');
+    assert.match(databaseOid, /^[1-9][0-9]*$/);
     let beforePartLock;
     const env = {
       SUBSONIC_MEASUREMENT_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true',
@@ -99,6 +101,7 @@ module.exports = (dispatch) => {
         }
       }),
       PROGRAMMATIC_INGEST_MEDIA_ROOT: '3b'.repeat(32),
+      PROGRAMMATIC_INGEST_DATABASE_OID: databaseOid,
       PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://programmatic.fixture.test',
       PROGRAMMATIC_INGEST_S3_BUCKET: bucket,
       PROGRAMMATIC_INGEST_S3_REGION: 'fixture-region',
@@ -117,6 +120,16 @@ module.exports = (dispatch) => {
     };
     const source = { library_id: library, plaintext_bytes: 1,
       plaintext_sha256: '14'.repeat(32), title: 'fixture', artist: 'fixture' };
+    for (const oid of [undefined, databaseOid === '1' ? '2' : '1']) {
+      const req = new Request(base, { method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+        body: JSON.stringify(source),
+      });
+      const response = await dispatch(req, { ...env, PROGRAMMATIC_INGEST_DATABASE_OID: oid });
+      assert.equal(response.status, 503);
+      assert.equal(req.bodyUsed, false);
+      assert.deepEqual(await response.json(), { error: 'unavailable' });
+    }
     const otherLibrary = 'f45d15d0-18e3-4007-9056-ac48395310f8';
     assert.deepEqual(await call('POST', '', 403, { ...source, library_id: otherLibrary }), { error: 'forbidden' });
     assert.deepEqual(await call('POST', '', 400, source, { 'content-type': 'text/plain' }), { error: 'invalid_request' });
