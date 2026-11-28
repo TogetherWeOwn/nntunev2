@@ -1888,10 +1888,12 @@ cache-hit ratio, deployed versions and rollback disposition.
 Enable `INGEST_STAGING_ENABLED` only after Rank 158 and TWO-1660 close
 the intake gate and staging lookup is accepted. The queue consumer
 activates on the first deploy, which requires `staging-mb` to deploy in
-the same run. Verify the app Hyperdrive pin, queue and DLQ, staging audio
-and scratch buckets, and the shared KV binding against the inventory.
-Verify `INGEST_CALLER_SECRET` presence on the staging API and ingest
-Workers through Operator custody. After deploy, verify the attached
+the same run. Use provider readback to verify the app and MB Hyperdrive
+pins, `nntunev2-ingest-staging` and `nntunev2-ingest-dlq-staging`, the
+staging ingest scratch, audio and art buckets, and the shared KV binding
+against the inventory. Through Operator custody, verify that the staging
+API and ingest Workers have matching `INGEST_CALLER_SECRET` values and
+record presence by name only. After deploy, verify the attached
 consumer, private `MB_API` service binding and structured tail records.
 Use the Worker evidence table above for the ingest build and deploy
 outcome.
