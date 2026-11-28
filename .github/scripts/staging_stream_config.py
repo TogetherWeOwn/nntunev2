@@ -58,8 +58,8 @@ def api_vars(env):
                   or env.get("STREAM_STAGING_DEPLOY_ENABLED") != "true"):
         raise ValueError("Private API playback requires the staging Stream service and deploy lane")
     if trial_upload(env):
-        if not lines or not env.get("HYPERDRIVE_ID_MB"):
-            raise ValueError("Private trial upload requires staged playback and the mirror binding")
+        if not lines:
+            raise ValueError("Private trial upload requires staged playback")
         lines.append('PRIVATE_TRIAL_UPLOAD_ENABLED = "true"')
         for name in ("ENDPOINT", "REGION"):
             value = env.get(f"PRIVATE_PLAYBACK_STAGING_S3_{name}", "")

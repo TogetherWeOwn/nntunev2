@@ -234,9 +234,10 @@ existing bound roots.
 The `post-deploy-private-music` job is an explicit staging opt-in in the
 same workflow and concurrency group as the staging deploy. Keep
 the repository variable `PRIVATE_MUSIC_STAGING_JOURNEY` unset until the
-protected upload route and schema, dedicated versioned S3 path, MusicBrainz
-mirror and serving bindings are qualified. Prepublish the `tone-b.flac` companion
-from the original [14-second FLAC fixtures](../fixtures/synthetic-flac/private-staging/manifest.json)
+protected upload route and schema, dedicated versioned S3 path, protected
+catalogue match evidence and serving bindings are qualified. Prepublish the
+`tone-b.flac` companion from the original
+[14-second FLAC fixtures](../fixtures/synthetic-flac/private-staging/manifest.json)
 and retain the version pins separately. Protected fixture setup admits that
 companion to the exact recipient after invite redemption. The browser waits
 up to 60 seconds for that admission before sending tone A.

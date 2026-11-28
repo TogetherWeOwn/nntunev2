@@ -376,12 +376,11 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
               "disarmed settings enabled the browser build")
         upload_env = {
             **trial_env, "PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true",
-            "HYPERDRIVE_ID_MB": summary_env["HYPERDRIVE_ID_MB"],
             **{f"PRIVATE_TRIAL_{name}_DB_STAGING_ID": str(i) * 32
                for i, name in enumerate(("UPLOAD", "AUTH", "PUBLISH", "ENROLL"), 1)},
         }
         output.write_text("")
-        upload = run(args, cwd=tree, env=upload_env, label="armed private trial upload preflight")
+        upload = run(args, cwd=tree, env=upload_env, label="armed private trial upload preflight without MB_DB")
         check(upload.returncode == 0 and output.read_text() == "browser_playback=1\nprivate_trial_upload=1\n",
               "complete settings did not arm the upload build")
         output.write_text("")
@@ -502,7 +501,7 @@ def main():
         for worker, mirror in (("api", True), ("api", False), ("mb", False), ("ingest", False),
                                ("stream", False), ("stream", True)):
             scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror)
-        scenario(wrangler, wf_text, sha, manifest, base, path, "api", True, api_private=True)
+        scenario(wrangler, wf_text, sha, manifest, base, path, "api", False, api_private=True)
     print("check_worker_upload: ok (api with/without mirror, mb, ingest, API and Stream with/without private playback)")
 
 

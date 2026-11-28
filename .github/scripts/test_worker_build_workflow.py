@@ -255,7 +255,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                         self.assertIn(f'config {result["id"]} must have query caching disabled', refused.stderr)
                 result["caching"] = {"disabled": True}
 
-    def test_private_upload_is_default_off_and_uses_distinct_staging_bindings(self):
+    def test_private_upload_is_default_off_and_uses_distinct_bindings_without_live_mirror(self):
         self.assertEqual(STREAM_CONFIG.api_vars({}), [])
         self.assertEqual(STREAM_CONFIG.trial_db_bindings({}), [])
         armed = {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true"}
@@ -273,7 +273,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             "PRIVATE_PLAYBACK_STAGING_S3_BUCKET": STREAM_CONFIG.FIXTURE_BUCKET,
             "PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT": "https://objects.example.test",
             "PRIVATE_PLAYBACK_STAGING_S3_REGION": "test-region",
-            "HYPERDRIVE_ID_MB": "d" * 32,
         }
         bindings = {
             f"PRIVATE_TRIAL_{role}_DB_STAGING_ID": str(index) * 32
