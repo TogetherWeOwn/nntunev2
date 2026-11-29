@@ -54,8 +54,8 @@ class ReadinessTest(unittest.TestCase):
                 finally:
                     stop_boundary()
 
-        self.assertEqual(provision.call_count, 1)
-        storage, = provision.call_args.args
+        storage = provision.call_args.args[0]
+        provision.assert_called_once_with(storage, (qualify.KEY,))
         stack = storage.stack
         evaluate.assert_not_called()
         probe = ("GET", "/", [("Connection", "close"), ("Host", "fixtures.invalid")])

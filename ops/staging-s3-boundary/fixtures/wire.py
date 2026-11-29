@@ -79,8 +79,8 @@ def read_to_close(stream):
     return bytes(chunks)
 
 
-def request_bytes(method, target, headers, body=b"", protocol="HTTP/1.1"):
-    lines = [f"{method} {target} {protocol}", "Connection: close"]
+def request_bytes(method, target, headers, body=b"", protocol="HTTP/1.1", *, connection="close"):
+    lines = [f"{method} {target} {protocol}", f"Connection: {connection}"]
     lines.extend(f"{name}: {value}" for name, value in headers)
     if body and not any(name.lower() in ("content-length", "transfer-encoding") for name, _ in headers):
         lines.append(f"Content-Length: {len(body)}")

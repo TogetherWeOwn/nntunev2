@@ -187,7 +187,7 @@ volumes:
                 pass
 
 
-def qualify(recording, bundle):
+def qualify(recording, bundle, serving=False):
     with tempfile.TemporaryDirectory(prefix="nntune-fixture-") as directory:
         stack = Stack(Path(directory), recording)
         try:
@@ -198,13 +198,19 @@ def qualify(recording, bundle):
                 from storage import Storage
                 stack.run("up", "-d", "backend", timeout=180)
                 storage = Storage(stack)
-                stack.scoped = storage.provision()
-                stack.config.write_text(render(stack.scoped[0], [KEY]))
-                storage.qualify(stack.start(), bundle)
+                stack.scoped = storage.provision((KEY, DIGEST) if serving else (KEY,))
+                if serving:
+                    from serving import qualify_serving
+                    qualify_serving(stack, storage)
+                else:
+                    stack.config.write_text(render(stack.scoped[0], [KEY]))
+                    storage.qualify(stack.start(), bundle)
         finally:
             stack.close()
     require(not Path(directory).exists(), "disposable scratch data remains")
     print("Verified disposable containers, networks, volumes, ports and scratch are gone.", flush=True)
+    if serving:
+        print("Qualified scoped upload, versioned readback, playback ranges and two-key retirement.", flush=True)
 
 
 def terminate(signum, _frame):
@@ -217,7 +223,8 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--contract", action="store_true", help="run the recording-upstream contract only")
     mode.add_argument("--storage", action="store_true", help="run the focused disposable storage check")
-    mode.add_argument("--bundle", type=Path, help="run both lanes and the reviewed launcher with this WASM JS")
+    mode.add_argument("--serving", action="store_true", help="run the scoped disposable serving check")
+    mode.add_argument("--bundle", type=Path, help="run all checks and the reviewed launcher with this WASM JS")
     settings = parser.parse_args()
     if settings.bundle and not settings.bundle.is_file():
         parser.error("a built provider preflight bundle is required")
@@ -225,3 +232,5 @@ if __name__ == "__main__":
         qualify(True, None)
     if settings.storage or settings.bundle:
         qualify(False, settings.bundle.resolve() if settings.bundle else None)
+    if settings.serving or settings.bundle:
+        qualify(False, None, serving=True)
