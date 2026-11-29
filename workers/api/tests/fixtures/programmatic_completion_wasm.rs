@@ -1,0 +1,304 @@
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use nntune_core::origin_sealer::OriginSealer;
+use nntune_ingest::multipart::s3_completion::S3CompletionSender;
+use sha2::{Digest, Sha256};
+use std::time::{Duration, UNIX_EPOCH};
+use tokio_postgres::types::Type;
+use worker::{
+    js_sys::{Function, Uint8Array},
+    Env,
+};
+
+use crate::{
+    handlers::private_trial::registration::connect_stage_role,
+    ingest_session_auth::{Action, Grant},
+    ingest_session_caller::{Authorization, CurrentAuthorization, UploadError},
+    ingest_session_complete::CompleteRequest,
+    ingest_session_complete_worker::{complete_active, CompleteStorage, CompletionError},
+    ingest_session_http::{Operation, Route},
+    ingest_session_key::{create, CreateResult, CreateScope},
+    ingest_session_part::{register, PartCommitment, PartScope},
+    ingest_session_request::Request,
+    ingest_session_upload::load_upload,
+    native_rest::{issue_credential, Pepper, Scope},
+    storage_digest_read::uuid_text,
+    worker_entry::now_millis,
+};
+
+const WRITER: &str = "programmatic_completion_fixture_writer";
+const BUCKET: &str = "completion-fixture-staging";
+const FLAC: &[u8] =
+    include_bytes!("../../../../fixtures/synthetic-flac/private-staging/tone-a.flac");
+
+fn id(fill: u8) -> [u8; 16] {
+    let mut bytes = [fill; 16];
+    bytes[6] = 0x40;
+    bytes[8] = 0x80;
+    bytes
+}
+
+fn wire_id(id: [u8; 16]) -> String {
+    let mut output = uuid_text(id);
+    for boundary in [20, 16, 12, 8] {
+        output.insert(boundary, '-');
+    }
+    output
+}
+
+#[wasm_bindgen]
+pub async fn programmatic_completion_worker_test(
+    env: JsValue,
+    mode: &str,
+    case: u8,
+    install: Function,
+    revoked: Function,
+) -> Result<(), JsValue> {
+    let env: Env = env.unchecked_into();
+    let mut writer = connect_stage_role(&env, "COMPLETION_FIXTURE_DB", WRITER)
+        .await
+        .unwrap();
+    let until = now_millis() / 1000 + 300;
+    let pepper = Pepper {
+        version: 1,
+        bytes: b"synthetic completion fixture pepper",
+    };
+    let auth_record = issue_credential(
+        "programmatic-composition-fixture",
+        &[Scope::IngestSubmit],
+        300,
+        now_millis() / 1000,
+        &pepper,
+    )
+    .unwrap();
+    let scope = CreateScope {
+        environment: id(31 + case),
+        library: id(41 + case),
+        configuration: id(51),
+        root_version: id(52),
+    };
+    let grant = Grant {
+        credential_id: auth_record.record.id.clone(),
+        environment: uuid_text(scope.environment),
+        library_id: uuid_text(scope.library),
+        actions: vec![Action::Create, Action::Upload],
+    };
+    let auth = Authorization {
+        record: &auth_record.record,
+        bearer: &auth_record.display_once,
+        peppers: &[pepper],
+        grant: &grant,
+    };
+    let reload = async |_: &str| {
+        Ok(
+            (!revoked.call0(&JsValue::NULL).unwrap().as_bool().unwrap()).then(|| {
+                CurrentAuthorization {
+                    record: auth_record.record.clone(),
+                    grant: grant.clone(),
+                }
+            }),
+        )
+    };
+    let root = [3; 32];
+    let request = Request {
+        file_bytes: FLAC.len() as u64,
+        content_sha256: Sha256::digest(FLAC).into(),
+        title: "fixture",
+        artist: "fixture",
+        album: None,
+    };
+    let busy_slot = if mode == "busy" {
+        let CreateResult::New(other) = create(
+            &mut writer,
+            auth,
+            &scope,
+            &request,
+            "busy-fixture",
+            &root,
+            &reload,
+        )
+        .await
+        .unwrap() else {
+            panic!("expected independent contention fixture");
+        };
+        let object = uuid_text(other.context.identities[3]);
+        let generation: Option<i64> = writer
+            .query_typed_one(
+                "SELECT public.reserve_storage_digest($1::text::uuid, 60)",
+                &[(&object, Type::TEXT)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        Some((object, generation.unwrap()))
+    } else {
+        None
+    };
+    let CreateResult::New(created) = create(
+        &mut writer,
+        auth,
+        &scope,
+        &request,
+        "completion-fixture",
+        &root,
+        &reload,
+    )
+    .await
+    .unwrap() else {
+        panic!("expected a new completion fixture");
+    };
+    let [_, _, _, session, generation, _] = created.context.identities;
+    let header = nntune_core::media::Header::from_bytes(&created.context.header);
+    let mut sealer =
+        OriginSealer::from_session(request.file_bytes, created.into_file_key(), header).unwrap();
+    let mut wire = header.to_bytes().to_vec();
+    for chunk in FLAC.chunks(65_536) {
+        wire.extend(sealer.seal_chunk(chunk).unwrap().bytes);
+    }
+    let sum: [u8; 32] = Sha256::digest(&wire).into();
+    let key = format!("media/{}/{}", uuid_text(session), uuid_text(generation));
+    install.call2(
+        &JsValue::NULL,
+        &JsValue::from_str(&key),
+        Uint8Array::from(wire.as_slice()).as_ref(),
+    )?;
+    let body = serde_json::json!({
+        "source": { "library_id": wire_id(scope.library), "plaintext_bytes": request.file_bytes,
+          "plaintext_sha256": request.content_sha256.iter().map(|byte| format!("{byte:02x}")).collect::<String>(), "title": request.title, "artist": request.artist },
+        "parts": [{ "part_number": 1, "etag": "\"fixture-etag\"", "ciphertext_sha256": STANDARD.encode(sum) }],
+    });
+    let Operation::Complete(_, body) = Route::Complete(session)
+        .decode(body.to_string().as_bytes())
+        .unwrap()
+    else {
+        panic!("expected completion request");
+    };
+    let receipts = CompleteRequest::new(&body).unwrap();
+    let sender = S3CompletionSender::new(
+        scope.configuration,
+        BUCKET.into(),
+        "https://fixture.test:8443",
+        "fixture-region".into(),
+        "FIXTUREACCESS".into(),
+        "fixture-secret".into(),
+    )
+    .unwrap();
+    let storage = CompleteStorage {
+        sender: &sender,
+        root: &root,
+        bucket: BUCKET,
+        retain_until: until as i64 + 60,
+    };
+    let part_scope = PartScope {
+        environment: scope.environment,
+        library: scope.library,
+        session,
+    };
+    register(
+        &mut writer,
+        auth,
+        &part_scope,
+        &PartCommitment {
+            number: 1,
+            checksum: sum,
+        },
+        &reload,
+    )
+    .await
+    .unwrap();
+    let intent = load_upload(&mut writer, auth, &scope, session, &reload)
+        .await
+        .unwrap();
+    if mode == "unopened" {
+        assert_eq!(
+            complete_active(
+                &mut writer,
+                auth,
+                &intent,
+                &request,
+                &receipts,
+                &storage,
+                &reload
+            )
+            .await,
+            Err(CompletionError::Upload(UploadError::Refused))
+        );
+        return Ok(());
+    }
+    sender
+        .open_upload(
+            &mut writer,
+            &intent.completion_scope(),
+            &intent.lease,
+            &intent.context,
+            &key,
+            UNIX_EPOCH + Duration::from_secs(intent.expires_at),
+        )
+        .await
+        .unwrap();
+    let intent = load_upload(&mut writer, auth, &scope, session, &reload)
+        .await
+        .unwrap();
+    let first = complete_active(
+        &mut writer,
+        auth,
+        &intent,
+        &request,
+        &receipts,
+        &storage,
+        &reload,
+    )
+    .await;
+    match mode {
+        "invalid" => assert_eq!(first, Err(CompletionError::InvalidMedia)),
+        "busy" | "late-revoke" => assert_eq!(
+            first,
+            Err(CompletionError::Upload(UploadError::Unconfirmed))
+        ),
+        _ => panic!("unknown completion fixture"),
+    }
+    let identity = uuid_text(session);
+    let state = writer.query_typed_one(
+        "SELECT s.terminal_reason, c.validation_started,
+                EXISTS (SELECT FROM public.storage_digest_map_intents WHERE object_id = s.id),
+                EXISTS (SELECT FROM public.storage_digest_inventory_intents v
+                        JOIN public.storage_digest_map_intents m ON m.map_id = v.map_id WHERE m.object_id = s.id),
+                EXISTS (SELECT FROM public.storage_validated_digest_winners WHERE object_id = s.id)
+         FROM public.ingest_session_reservations s JOIN public.ingest_session_completion_claims c ON c.session_id = s.id
+         WHERE s.id = $1::text::uuid", &[(&identity, Type::TEXT)],
+    ).await.unwrap();
+    assert_eq!(state.get::<_, Option<String>>(0), None);
+    assert!(!state.get::<_, bool>(3));
+    assert!(!state.get::<_, bool>(4));
+    assert_eq!(state.get::<_, bool>(1), mode == "late-revoke");
+    assert_eq!(state.get::<_, bool>(2), mode == "late-revoke");
+    if let Some((object, generation)) = busy_slot {
+        let released: bool = writer
+            .query_typed_one(
+                "SELECT public.release_storage_digest($1::text::uuid, $2)",
+                &[(&object, Type::TEXT), (&generation, Type::INT8)],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(released);
+        complete_active(
+            &mut writer,
+            auth,
+            &intent,
+            &request,
+            &receipts,
+            &storage,
+            reload,
+        )
+        .await
+        .unwrap();
+        let row = writer.query_typed_one(
+            "SELECT s.terminal_reason = 'completed',
+                    EXISTS (SELECT FROM public.storage_digest_inventory_intents WHERE map_id = s.completed_map_id)
+             FROM public.ingest_session_reservations s WHERE s.id = $1::text::uuid", &[(&identity, Type::TEXT)],
+        ).await.unwrap();
+        assert!(row.get::<_, bool>(0) && row.get::<_, bool>(1));
+    }
+    Ok(())
+}
