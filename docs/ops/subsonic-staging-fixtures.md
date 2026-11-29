@@ -7,7 +7,7 @@ allowlist of case IDs to the existing v1 lease fields. The entire value is
 bounded to 640 bytes. Unknown, duplicate or empty entries invalidate the whole
 schedule. The SHA, expiry, exact HTTPS staging host and runner bearer checks
 remain in force. The measurement mount admits only the three POST routes
-below. The runner selects one listed case with the
+  below. The runner selects one listed case with the
 `X-Subsonic-Measurement-Case` header; missing, malformed and unlisted selectors
 on an armed mount receive the same fixed 404 as a missing runner bearer.
 Fixture selection follows real auth against the dedicated binding and the
@@ -55,8 +55,9 @@ existing staging infrastructure with no new service or spend.
   `SUBSONIC_MEASUREMENT_RUNNER`. Measurement admission also requires the
   existing Worker staging flag `QA_CODE_SEAM=1`. Verify it only during a
   separately authorized measurement window. This draft leaves the flag unset
-  wherever it is currently off. No workflow consumes these inputs in this slice.
-  The Operator stages the dedicated Worker binding and runner inputs through
+  wherever it is currently off. The protected preflight consumes the runner
+  secret copies for offline shape validation. The Operator stages the
+  dedicated Worker binding and runner inputs through
   approved secret handling, never in repo config, logs, argv or cards. No
   fallback to shared QA, health or deploy credentials; those stay unchanged.
 - Use the shortest practical lifetime, at most 30 days for **each** of the
@@ -76,6 +77,36 @@ existing staging infrastructure with no new service or spend.
   applications, secrets, and the separate off/drain procedure untouched.
 
 [access-paths]: https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/
+
+## Operator placement handoff and protected preflight
+
+During the authorized staging window, keep the dedicated principal separate
+from the ordinary QA and health principals. Put the Access token ID and secret
+in the protected `staging` GitHub Environment as
+`SUBSONIC_MEASUREMENT_ACCESS_CLIENT_ID` and
+`SUBSONIC_MEASUREMENT_ACCESS_CLIENT_SECRET`. Put the expiring `v1` envelope in
+that Environment and on the experiment Worker as `SUBSONIC_MEASUREMENT_RUNNER`.
+Place the isolated synthetic auth origin's API key in the same Environment as
+`SUBSONIC_MEASUREMENT_FIXTURE_KEY`. The baseline Worker stays off and has no
+measurement credential binding. Complete the existing deployed API redaction
+proof before creating any real Subsonic credentials.
+
+Record the three exact POSTs, the negative method/path/alias checks after edge
+normalization, Access and bearer expiries, preserved OTP/QA access, and the
+synthetic-only auth origin in a redacted placement receipt. Record the writer
+fence, resource collector and runner-loss recovery method alongside it. After
+independent review, place only the receipt's SHA-256 in the protected staging
+variable `SUBSONIC_MEASUREMENT_PLACEMENT_SHA256`.
+
+The [protected measurement workflow](../../.github/workflows/subsonic-staging-measurement.yml)
+defaults to the credential-free matrix rehearsal. In the authorized window,
+enable `verify_preflight` and supply the placement hash and three pins from
+one current off-deployment receipt. Preflight validates the credential shapes,
+checks the off pin around fresh health and database samples, and shares the
+ordinary deployment queue. Its `preflight-only-verified` verdict covers those
+checks. Measurement still requires a provider-backed resource coverage reader
+and an all-writer restore fence with a recovery pin that survives runner loss.
+Keep the measurement mount off until those controls are available and verified.
 
 ## Fixture-to-boundary map
 

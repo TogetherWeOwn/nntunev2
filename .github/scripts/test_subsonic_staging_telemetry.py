@@ -3,6 +3,8 @@
 import runpy
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 policy = runpy.run_path(str(Path(__file__).with_name("subsonic_staging_telemetry.py")))
 Gate = policy["TelemetryGate"]
@@ -16,6 +18,38 @@ VERSION = "experiment"
 DB = Pressure(NOW, 0, 2)
 HEALTH = Health(NOW, VERSION, True)
 COVERED = Coverage(VERSION, OPEN, NOW, 0)
+
+
+class MeasurementPreflightTests(unittest.TestCase):
+    def test_preflight_requires_placement_and_fresh_pinned_readback(self):
+        preflight = runpy.run_path(str(Path(__file__).with_name(
+            "subsonic_staging_measurement_preflight.py",
+        )))["preflight"]
+        env = {
+            "PLACEMENT_SHA256": "1" * 64,
+            "APPROVED_PLACEMENT_SHA256": "1" * 64,
+            "EXPECTED_STAGING_BUILD_SHA": "2" * 40,
+            "EXPECTED_STAGING_VERSION_ID": "synthetic-version",
+            "SUBSONIC_MEASUREMENT_RUNNER": "v1:99:1000:" + "A" * 43,
+            "SUBSONIC_MEASUREMENT_FIXTURE_KEY": "synthetic-fixture-api-key-00000000",
+            "SUBSONIC_MEASUREMENT_ACCESS_CLIENT_ID": "synthetic-client-id",
+            "SUBSONIC_MEASUREMENT_ACCESS_CLIENT_SECRET": "synthetic-client-secret",
+        }
+        read = Mock(return_value=preflight.__globals__["CleanupResult"].VERIFIED)
+        options = dict(wall=lambda: 100, clock=lambda: 1.0, verify_off=read,
+                       health=Mock(return_value=SimpleNamespace(observed_ms=1000, build_sha="2" * 40)),
+                       pressure=Mock(return_value=SimpleNamespace(observed_ms=1000.01, measurement=0, ordinary_free=2)))
+
+        self.assertEqual(preflight({**env, "APPROVED_PLACEMENT_SHA256": ""}, **options),
+                         "placement-approval-missing")
+        self.assertEqual(preflight({**env, "SUBSONIC_MEASUREMENT_RUNNER": "v1:99:400:" + "A" * 43}, **options),
+                         "runner-credential-invalid")
+        read.assert_not_called()
+        self.assertEqual(preflight(env, **options), "preflight-only-verified")
+        self.assertEqual(read.call_count, 2)
+        options["health"].return_value = SimpleNamespace(observed_ms=1000, build_sha="3" * 40)
+        with self.assertRaisesRegex(Exception, "^health-unsafe$"):
+            preflight(env, **options)
 
 
 class TelemetryTests(unittest.TestCase):

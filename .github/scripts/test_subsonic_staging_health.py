@@ -167,7 +167,14 @@ class HealthTests(unittest.TestCase):
             text,
         )
         for other in path.parent.iterdir():
-            if other != path and other.suffix in {".yml", ".yaml"}:
+            if other == path.with_name("subsonic-staging-measurement.yml"):
+                prefix, step = other.read_text().split("      - name: Validate dedicated credentials and the off deployment pin\n")
+                self.assertIn("environment:\n      name: staging\n      deployment: false", prefix)
+                for name in ACCESS:
+                    self.assertNotIn(name, prefix)
+                    self.assertEqual(step.count(name), 2)
+                    self.assertIn(f"{name}: ${{{{ secrets.{name} }}}}", step)
+            elif other != path and other.suffix in {".yml", ".yaml"}:
                 source = other.read_text()
                 self.assertFalse(any(name in source for name in ACCESS), other.name)
 

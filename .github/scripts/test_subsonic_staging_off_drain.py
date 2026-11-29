@@ -169,7 +169,14 @@ class ReadbackTests(unittest.TestCase):
             + "        run: exec timeout -k 2s 32s python3 -I .github/scripts/subsonic_staging_off_drain.py 2>/dev/null\n",
         )
         for other in path.parent.iterdir():
-            if other not in {path, path.with_name("deploy.yml")} and other.suffix in {
+            if other == path.with_name("subsonic-staging-measurement.yml"):
+                prefix, step = other.read_text().split("      - name: Validate dedicated credentials and the off deployment pin\n")
+                self.assertIn("environment:\n      name: staging\n      deployment: false", prefix)
+                self.assertIn("inputs.verify_preflight && github.repository", prefix)
+                self.assertNotIn(READ_TOKEN, prefix)
+                self.assertEqual(step.count(READ_TOKEN), 2)
+                self.assertIn(f"{READ_TOKEN}: ${{{{ secrets.{READ_TOKEN} }}}}", step)
+            elif other not in {path, path.with_name("deploy.yml")} and other.suffix in {
                 ".yml",
                 ".yaml",
             }:
