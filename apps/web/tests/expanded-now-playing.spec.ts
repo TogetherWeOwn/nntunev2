@@ -37,9 +37,18 @@ async function startPlayback(page: Page) {
 async function expectExpanded(page: Page) {
 	await expect(page).toHaveURL(/\/now-playing$/);
 	await expect(heading(page)).toBeFocused();
-	await expect(page.getByRole('main').getByRole('heading', { name: track.title })).toBeVisible();
-	await expect(page.getByRole('main').getByText(track.artist, { exact: true })).toBeVisible();
-	await expect(page.getByRole('main').getByTestId('track-artwork')).toHaveAttribute('data-fallback', 'true');
+	const media = page.getByTestId('expanded-media');
+	const title = media.getByRole('heading', { name: track.title });
+	const artwork = media.getByTestId('track-artwork');
+	await expect(title).toBeVisible();
+	await expect(media.getByText(track.artist, { exact: true })).toBeVisible();
+	await expect(artwork).toHaveAttribute('data-fallback', 'true');
+	const [cover, text] = await Promise.all([artwork.boundingBox(), title.boundingBox()]);
+	expect(cover).not.toBeNull();
+	expect(text).not.toBeNull();
+	expect(cover!.width).toBeCloseTo(cover!.height, 0);
+	if (page.viewportSize()!.width < 800) expect(text!.y).toBeGreaterThan(cover!.y + cover!.height);
+	else expect(text!.x).toBeGreaterThan(cover!.x + cover!.width);
 	await expect(page.getByTestId('mini-player')).toHaveCount(0);
 }
 
@@ -125,12 +134,15 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 });
 
 test('direct entry is empty and offers standard Library access', async ({ page }) => {
+	await page.addInitScript(() => { Object.defineProperty(document, 'fullscreenEnabled', { get: () => false }); });
 	await serveLibrary(page);
 	await page.goto('/now-playing');
 	await expect(page.getByRole('main')).toHaveCount(1);
 	await expect(heading(page)).toBeVisible();
 	await expect(page).toHaveTitle('Now Playing — NNTune');
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
+	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
+	await expect(page.getByRole('main').getByRole('status')).toBeEmpty();
 	await expect(page.locator('audio')).toHaveCount(0);
 	await page.getByRole('main').getByRole('link', { name: 'Your Library' }).click();
 	await expect(page).toHaveURL(/\/library$/);
@@ -330,8 +342,12 @@ test('refused fullscreen entry and exit are truthful and retryable', async ({ pa
 	await openDesktopExpanded(page);
 	const enter = enterFullscreen(page);
 	const exit = exitFullscreen(page);
+	const status = page.getByRole('main').getByRole('status');
+	await expect(status).toBeEmpty();
+	const statusElement = await status.elementHandle();
 	await enter.click();
-	await expect(page.getByText('Could not enter full screen.')).toBeVisible();
+	await expect(status).toHaveText('Could not enter full screen.');
+	expect(await status.evaluate((element, original) => element === original, statusElement)).toBe(true);
 	await expect.poll(() => noFullscreen(page)).toBe(true);
 	await expect(enter).toBeFocused();
 
@@ -339,7 +355,8 @@ test('refused fullscreen entry and exit are truthful and retryable', async ({ pa
 	await expect(exit).toBeFocused();
 	await expect(page.getByText('Could not enter full screen.')).toHaveCount(0);
 	await exit.click();
-	await expect(page.getByText('Could not exit full screen.')).toBeVisible();
+	await expect(status).toHaveText('Could not exit full screen.');
+	expect(await status.evaluate((element, original) => element === original, statusElement)).toBe(true);
 	await expect(exit).toBeFocused();
 	await expect.poll(() => noFullscreen(page)).toBe(false);
 
