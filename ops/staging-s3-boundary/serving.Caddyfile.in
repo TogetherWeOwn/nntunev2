@@ -2,7 +2,6 @@
 		# Sealed readback uses whole-object GETs. Stream uses ranged media GETs.
 		@serving expression `
 			{http.request.proto} == "HTTP/1.1" &&
-			{http.request.orig_uri.query}.size() <= 1080 &&
 			!header({"Transfer-Encoding": "*"}) &&
 			!header({"Trailer": "*"}) &&
 			!header({"Expect": "*"}) &&
@@ -13,6 +12,16 @@
 			!header({"X-Forwarded-Prefix": "*"}) &&
 			!header({"X-Forwarded-Port": "*"}) &&
 			!header({"X-Amz-Copy-Source": "*"}) &&
+			!header({"X-Amz-Acl": "*"}) &&
+			!header({"X-Amz-Grant-Full-Control": "*"}) &&
+			!header({"X-Amz-Grant-Read": "*"}) &&
+			!header({"X-Amz-Grant-Read-Acp": "*"}) &&
+			!header({"X-Amz-Grant-Write": "*"}) &&
+			!header({"X-Amz-Grant-Write-Acp": "*"}) &&
+			!header({"X-Amz-Object-Lock-Mode": "*"}) &&
+			!header({"X-Amz-Object-Lock-Retain-Until-Date": "*"}) &&
+			!header({"X-Amz-Object-Lock-Legal-Hold": "*"}) &&
+			!header({"X-Amz-Tagging": "*"}) &&
 			(!header({"Connection": "*"}) || {http.request.header.Connection}.matches(r'(?i)^(close|keep-alive)$')) &&
 			(
 				(!header({"Content-Length": "*"}) || {http.request.header.Content-Length} == "0") &&

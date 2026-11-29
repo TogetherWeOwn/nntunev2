@@ -34,17 +34,43 @@ def provision(storage, name, actions):
     return xml(result, "AccessKeyId"), xml(result, "SecretAccessKey")
 
 
-def request(port, identity, method, target, body=b"", *, extra=(), extra_wire=()):
+def request(port, identity, method, target, body=b"", *, extra=(), extra_wire=(),
+            protocol="HTTP/1.1", connection="close"):
     headers = signed(method, target, "fixtures.invalid", identity, body, extra)
     with connect(port) as stream:
-        stream.sendall(request_bytes(method, target, headers + list(extra_wire), body))
+        stream.sendall(request_bytes(method, target, headers + list(extra_wire), body, protocol, connection=connection))
         return response(read_to_close(stream), decode_body=method not in ("HEAD", "DELETE"))
+
+
+def verify_render_identities(cleanup, writer, reader):
+    for wrong_writer, wrong_reader in ((None, reader), (writer, None), ("", reader), ("bad/id", reader),
+                                      (writer, "bad/id"), (cleanup, reader), (writer, cleanup), (writer, writer)):
+        try:
+            render(cleanup, [KEY], writer=wrong_writer, reader=wrong_reader)
+        except ValueError:
+            continue
+        raise RuntimeError("renderer accepted invalid serving identities")
+
+
+def deny_bad_framing(port, identity, media, extra):
+    for header, value in (("Trailer", "X-Fixture"), ("Expect", "100-continue"), ("Upgrade", "websocket"),
+                          ("X-HTTP-Method", "DELETE"), ("X-HTTP-Method-Override", "DELETE"),
+                          ("X-Method-Override", "DELETE"), ("X-Forwarded-Prefix", "/other"),
+                          ("X-Forwarded-Port", "443")):
+        require_denial(request(port, identity, "GET", media, extra=extra, extra_wire=((header, value),)), header)
+    require_denial(request(port, identity, "GET", media, b"0\r\n\r\n", extra=extra,
+                           extra_wire=(("Transfer-Encoding", "chunked"),)), "chunked GET")
+    require_denial(request(port, identity, "GET", media, b"x", extra=extra), "GET with Content-Length: 1")
+    require_denial(request(port, identity, "GET", media, extra=extra, protocol="HTTP/1.0"), "HTTP/1.0")
+    require_denial(request(port, identity, "GET", media, extra=extra,
+                           connection="Authorization, close"), "hop-by-hop Authorization")
 
 
 def qualify_serving(stack, storage):
     writer = provision(storage, "synthetic-writer", ["s3:PutObject", "s3:GetObject", "s3:GetObjectVersion",
                                                     "s3:ListMultipartUploadParts"])
     reader = provision(storage, "synthetic-reader", ["s3:GetObjectVersion"])
+    verify_render_identities(stack.scoped[0], writer[0], reader[0])
     stack.config.write_text(render(stack.scoped[0], [KEY], writer=writer[0], reader=reader[0]))
     port = stack.start().port
     mounted = stack.run("exec", "-T", "boundary", "cat", "/etc/caddy/Caddyfile")
@@ -87,7 +113,8 @@ def qualify_serving(stack, storage):
     require(request(port, writer, "HEAD", media)[1].get("x-amz-version-id") == [version], "versioned HEAD did not match")
     full = request(port, writer, "GET", media)
     require(full[0] == 200 and full[1].get("x-amz-version-id") == [version] and full[2] == data, "writer readback did not match")
-    part_range = request(port, reader, "GET", media, extra=(("range", "bytes=11-43"),))
+    range_header = (("range", "bytes=11-43"),)
+    part_range = request(port, reader, "GET", media, extra=range_header)
     require(part_range[0] == 206 and part_range[1].get("x-amz-version-id") == [version]
             and part_range[1].get("content-range") == [f"bytes 11-43/{len(data)}"]
             and part_range[2] == data[11:44], "reader range did not match")
@@ -105,6 +132,8 @@ def qualify_serving(stack, storage):
 
     expected = storage.inventory()
     events = storage.audit_barrier()
+    deny_bad_framing(port, writer, media, ())
+    deny_bad_framing(port, reader, media, range_header)
     for identity in (reader, writer):
         for method, target in (("GET", "/"), ("GET", BUCKET_PATH + "?versions"),
                                ("GET", BUCKET_PATH + "?uploads"), ("DELETE", media), ("GET", OTHER),
@@ -113,13 +142,20 @@ def qualify_serving(stack, storage):
         require_denial(request(port, identity, "POST", BUCKET_PATH + "?delete", bulk_body(version)), "bulk delete")
     require_denial(request(port, reader, "POST", OTHER + "?uploads="), "reader starts upload")
     require_denial(request(port, reader, "PUT", DIGEST_PATH, page), "reader writes digest")
-    require_denial(request(port, reader, "GET", media), "reader unbounded media read")
+    require_denial(request(port, reader, "GET", media), "reader GET without a range")
+    require_denial(request(port, reader, "GET", media, extra=(("range", "bytes=11-"),)), "reader open-ended range")
     require_denial(request(port, reader, "GET", media, extra=(("range", "bytes=1-2,4-5"),)), "reader multipart range")
     require_denial(request(port, stack.scoped, "GET", media, extra=(("range", "bytes=11-43"),)), "cleanup reads media")
-    require_denial(request(port, writer, "PUT", DIGEST_PATH, page,
-                           extra_wire=(("x-amz-copy-source", PATH),)), "writer copies an object")
+    for header, value in (("x-amz-copy-source", PATH), ("x-amz-acl", "public-read"),
+                          ("x-amz-grant-full-control", 'id="synthetic"'), ("x-amz-grant-read", 'id="synthetic"'),
+                          ("x-amz-grant-read-acp", 'id="synthetic"'), ("x-amz-grant-write", 'id="synthetic"'),
+                          ("x-amz-grant-write-acp", 'id="synthetic"'), ("x-amz-object-lock-mode", "COMPLIANCE"),
+                          ("x-amz-object-lock-retain-until-date", "2030-01-01T00:00:00Z"),
+                          ("x-amz-object-lock-legal-hold", "ON"), ("x-amz-tagging", "fixture=synthetic")):
+        require_denial(request(port, writer, "PUT", DIGEST_PATH, page,
+                               extra=(("x-amz-checksum-sha256", page_checksum), (header, value))), header)
     closing = storage.audit_barrier()
     require(closing[:-1] == events and storage.inventory() == expected, "denials reached the provider or changed inventory")
     wrong_secret = reader[0], writer[1]
-    denied = request(port, wrong_secret, "GET", media, extra=(("range", "bytes=11-43"),))
+    denied = request(port, wrong_secret, "GET", media, extra=range_header)
     require(denied[0] == 403 and not denied[1].get("x-nntune-boundary"), "provider accepted an invalid reader signature")

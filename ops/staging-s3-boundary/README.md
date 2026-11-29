@@ -75,8 +75,8 @@ For the synthetic staging journey, render both `--writer` and `--reader` with
 distinct SigV4 access key IDs. Keep the cleanup identity bound to the exact
 selected keys. The writer is limited to the multipart and completed-version
 readback operations and the one-page sidecar shape used by the trial. The
-reader can fetch a bounded range from a pinned media version or fetch its
-pinned digest page. Keep independent bucket policies for both serving
+reader can use a single-range GET on a pinned media version or fetch its
+pinned digest page. Keep separate IAM user policies for both serving
 identities and apply the boundary to every request. Run `--serving` to
 check both policies and the rendered route against the disposable provider.
 This check covers successful serving plus denials that never reach SeaweedFS.
