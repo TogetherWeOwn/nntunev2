@@ -2,11 +2,13 @@
 
 import hashlib
 import io
+import os
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import refresh
@@ -40,6 +42,16 @@ class RefreshDeltaTest(unittest.TestCase):
         rows = io.BytesIO(b"a\tb\t1\t2\na\tc\t1\t2\n")
         with self.assertRaisesRegex(refresh.RefreshError, "duplicate"):
             list(refresh.keyed_rows(rows, (0, 2, 3)))
+
+    def test_transport_requires_explicit_database_and_verified_tls(self):
+        config = {"PGHOST": "mirror.example.invalid", "PGDATABASE": "mirror", "PGSSLMODE": "verify-full"}
+        with mock.patch.dict(os.environ, config, clear=True):
+            refresh.require_verified_transport()
+            for name, value in (("PGSSLMODE", "prefer"), ("PGSERVICE", "inherited"),
+                                ("PGHOST", "/tmp/socket"), ("PGDATABASE", "sslmode=disable")):
+                with self.subTest(parameter=name), mock.patch.dict(os.environ, {name: value}):
+                    with self.assertRaisesRegex(refresh.RefreshError, "TLS verify-full"):
+                        refresh.require_verified_transport()
 
 
 if __name__ == "__main__":

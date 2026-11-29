@@ -155,7 +155,7 @@ def write_delta(table, before, after, sql):
 
         for direction, rows in (("old", removed), ("new", added)):
             name = f"{direction}_{table}"
-            emit(sql, f"CREATE TEMP TABLE {name} (LIKE public.mb_{table}, PRIMARY KEY ({key}));",
+            emit(sql, f"CREATE TEMP TABLE {name} (LIKE public.mb_{table} INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
                  f"COPY {name} ({columns}) FROM STDIN;")
             rows.seek(0)
             shutil.copyfileobj(rows, sql)
@@ -202,9 +202,11 @@ def psql(*, statement=None, script=None):
         command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
         if statement is not None:
             command.extend(["-c", statement])
-        result = subprocess.run(command, stdin=script, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                check=True, text=True)
-    except subprocess.CalledProcessError as error:
+        env = {**os.environ, "PGCONNECT_TIMEOUT": "15", "PGGSSENCMODE": "disable",
+               "PGOPTIONS": "-c lock_timeout=15000 -c statement_timeout=300000"}
+        result = subprocess.run(command, stdin=script, capture_output=True, env=env,
+                                check=True, text=True, timeout=3600)
+    except subprocess.SubprocessError as error:
         raise RefreshError("mirror transaction or connection failed") from error
     return result.stdout.strip()
 
@@ -250,16 +252,26 @@ def cycle(spool, work):
     return before
 
 
-def main():
+def require_verified_transport():
+    host = os.environ.get("PGHOST", "")
+    database = os.environ.get("PGDATABASE", "")
+    if (not re.fullmatch(r"[A-Za-z0-9.:-]+", host) or not re.fullmatch(r"[A-Za-z0-9_.-]+", database)
+            or os.environ.get("PGSERVICE")
+            or os.environ.get("PGSSLMODE") != "verify-full"):
+        raise RefreshError("mirror connection requires direct TLS verify-full")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--spool", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--alert-command", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     started = time.monotonic()
     report = {"job": "mb-cc0-refresh"}
     status = 0
     try:
+        require_verified_transport()
         with (args.work / "refresh.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -271,7 +283,7 @@ def main():
             report.update(sequence=current.sequence, lag_seconds=lag)
             if lag > LAG_LIMIT_SECONDS:
                 report["event"] = "lag"
-    except (OSError, KeyError, TypeError, ValueError, RefreshError) as error:
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RefreshError) as error:
         report["event"] = str(error) if isinstance(error, RefreshError) else "refresh_failed"
         status = 1
     report["duration_seconds"] = round(time.monotonic() - started, 3)
@@ -279,7 +291,7 @@ def main():
     print(payload, flush=True)
     if "event" in report:
         try:
-            subprocess.run([str(args.alert_command)], input=payload + "\n", text=True,
+            subprocess.run([str(args.alert_command)], input=payload + "\n", text=True, env={},
                            timeout=15, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError):
             print("mb-cc0-refresh: alert delivery failed", flush=True)
