@@ -47,6 +47,34 @@ and `template1` to the trial owner. It includes closed templates in its ACL
 snapshot, removes their ambient grants during restriction and restores the
 snapshot after trial roles retire.
 
+## Isolated application login
+
+Keep staging disarmed while preparing the application login. From the
+independently pinned cluster and database, issue `nntune_trial_app` without
+any memberships or elevated role attributes and with `LOGIN NOINHERIT`.
+Keep its fresh password in protected custody. Record the new OID in
+`role_oids.app`. Use the reviewed HBA file for the dedicated container and
+check `pg_hba_file_rules` after reloading. A missing database `CONNECT`
+grant denies the new role until ACL installation.
+
+Render the approved grants with
+`python3 -B .github/scripts/staging_trial_selfhost_app_acl.py <protected-pins> --install`.
+Run that SQL with `psql -X -v ON_ERROR_STOP=1` through the dedicated
+container's peer-authenticated `nntune_trial_bootstrap` socket. Render and
+apply the same command without `--install` for the read-only ACL audit.
+The transaction checks the cluster and database pins, expected role, ambient
+access and synthetic-only user catalog. It refuses unexpected grants and
+requires the exact column and sequence grants. Signup's reaper requires
+table-level `DELETE` on `users`, so keep the catalog synthetic throughout
+the trial. The migration ledger grants only `SELECT (file, sha256)`.
+
+Verify the new role over the pinned TLS route and complete the
+[disarmed Hyperdrive probe](../../docs/ops/private-staging-trial.md#stage-c2-hyperdrive-origin-connection)
+before using the login for the journey. Include its original OID and
+Hyperdrive binding in the stock target's eventual disposal record.
+
+## Rollout qualification
+
 Stage B reruns the merged commit with fresh disposables. Stage C0 checks
 account capacity, scoped authority and combined Tunnel/Access and origin
 TLS support before any write. The Tunnel/Access documentation omits an

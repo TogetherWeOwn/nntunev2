@@ -7,7 +7,7 @@ import subprocess
 from urllib.parse import parse_qs, urlsplit
 
 from staging_apply import StagingApplyError, evidence_child_env
-from staging_trial_isolated import ROLES
+from staging_trial_isolated import APP_ROLE, ROLES
 from staging_trial_role_acl import other_database_connections, require
 from staging_trial_role_lifecycle import check_catalog_connections, psql_output, target
 from staging_trial_role_preflight import DATABASE, oid
@@ -30,7 +30,8 @@ def tls_connection(raw, pins, route, role, ca_file, *, run=subprocess.run):
         raise ValueError
     env = evidence_child_env(raw, DATABASE)
     host, port = pins["routes"][route]
-    if ((env["PGHOST"], env["PGPORT"], env["PGUSER"]) != (host, str(port), ROLES[role])
+    login = APP_ROLE if role == "app" else ROLES[role]
+    if ((env["PGHOST"], env["PGPORT"], env["PGUSER"]) != (host, str(port), login)
             or not env["PGPASSWORD"] or ca_file.stat().st_size > 8192
             or fingerprint(ca_file.read_text(encoding="ascii")) != pins["ca_sha256"]):
         raise ValueError
@@ -70,5 +71,6 @@ def check_session(pins, role, env, *, query=psql_output):
     guard = session_guard(pins, role)
     if role not in ("owner", "executor"):
         guard += require(f"NOT EXISTS ({other_database_connections('current_user', include_closed=True)})")
-    query(env, "BEGIN READ ONLY;\n" + target(pins, ROLES[role], False) + guard + "COMMIT;\n",
+    login = APP_ROLE if role == "app" else ROLES[role]
+    query(env, "BEGIN READ ONLY;\n" + target(pins, login, False) + guard + "COMMIT;\n",
           "isolated session continuity")
