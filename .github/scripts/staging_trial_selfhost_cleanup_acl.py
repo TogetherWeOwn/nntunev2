@@ -54,6 +54,7 @@ def cleanup_acl_sql(pins, cleanup_oid, *, install):
         (*cleanup, "TABLE", "public.storage_validated_digest_winners", "UPDATE", "deleting_at"),
         (*cleanup, "FUNCTION", LOCK_WINNER, "EXECUTE", ""),
         (*cleanup, "FUNCTION", ADMIT_DELETE, "EXECUTE", ""),
+        (*cleanup, "FUNCTION", "pg_catalog.pg_control_system()", "EXECUTE", ""),
     ])
     mode = "WRITE" if install else "ONLY"
     sql = f"BEGIN READ {mode};\nSET LOCAL search_path = pg_catalog;\nSET LOCAL statement_timeout = '15s';\n"

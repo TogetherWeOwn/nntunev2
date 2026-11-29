@@ -37,10 +37,15 @@ and observed ports, the CA and leaf DER SHA-256 digests, and the database and
 role OIDs before running checks. Use `null` for each runtime role OID until
 that role is issued. SQL identity checks on both routes use the canonical
 owner for `pg_control_system()`. Restrict execution of that routine in the
-app database to bootstrap and owner. The executor and runtime roles prove
-their own canonical SQL identity and database and role OIDs. The leaf pin is
-checked via a separate TLS handshake. Each libpq connection enforces the
-dedicated CA, hostname, TLS 1.3 and SCRAM channel binding.
+app database to bootstrap and owner during provisioning. The cleanup ACL
+also grants it to the scoped cleanup login for cluster verification. The
+executor and serving roles prove their own canonical SQL identity and
+database and role OIDs. The operator checks the leaf pin in a separate TLS
+handshake. Each operator libpq connection enforces the dedicated CA,
+hostname, TLS 1.3 and SCRAM channel binding. The hosted cleanup transport
+checks the CA, hostname and leaf on the TLS session used for PostgreSQL
+authentication. The Worker reaches that session over the job-local
+loopback listener and uses SCRAM without channel binding.
 
 The stock ACL rehearsal transfers ownership of `postgres`, `template0`
 and `template1` to the trial owner. It includes closed templates in its ACL

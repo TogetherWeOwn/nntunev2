@@ -464,6 +464,19 @@ HEAD against the now-absent version and require the same status, body and
 optional version header checks. Treat HTTP 403, ambiguity or a policy that
 needs list access as a stop. Keep the scope and credentials in protected custody.
 
+For stock PostgreSQL, use the direct hostname and origin port from
+`SELFHOST_TRIAL_PINS` in the cleanup scope and database URL. The approved
+scope selects the stock transport by hostname. Put the stock CA
+in `PRIVATE_TRIAL_CLEANUP_STOCK_CA` and supply a cleanup-only service token in
+`PRIVATE_TRIAL_CLEANUP_ACCESS_CLIENT_ID` and
+`PRIVATE_TRIAL_CLEANUP_ACCESS_CLIENT_SECRET`. Admit that token only on the
+dedicated operator Access application. The hosted job opens a temporary
+loopback listener, checks the pinned hostname, CA and leaf during the actual
+PostgreSQL TLS handshake, and forwards one local Worker connection. The
+cleanup session checks the stock system identifier, database OID, TLS 1.3,
+and cleanup role and OID before touching a fixture. Confirm the revised stock
+ACL audit, then revoke the cleanup Access token during scoped teardown.
+
 #### Tabletop for a refused shared ingress reload
 
 In this offline example, the trial is disarmed and hosted qualification has

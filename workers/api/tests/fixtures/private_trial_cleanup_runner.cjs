@@ -2,13 +2,18 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, X509Certificate } = require('node:crypto');
+const { once } = require('node:events');
+const { readFileSync } = require('node:fs');
+const { createServer } = require('node:net');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { invoke } = require('../../../../.github/scripts/staging_trial_cleanup.cjs');
+const { cleanupTarget, invoke, run: launchCleanup, stockOrigin } = require('../../../../.github/scripts/staging_trial_cleanup.cjs');
+const { withStockTransport } = require('../../../../.github/scripts/staging_trial_cleanup_transport.cjs');
 
 const db = 'nntunev2_staging';
 const role = 'trial_cleanup_fixture';
+const stockHost = 'nntune-trial-db-op.nntune.com';
 const uri = `postgresql://${role}:disposable-cleanup-password@127.0.0.1:5432/${db}?sslmode=require`;
 const sha = (raw) => createHash('sha256').update(raw).digest('hex');
 const id = (n) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -68,6 +73,59 @@ function readPublication(target) {
   )`));
 }
 
+test('the cleanup scope chooses the route and stock pins retain their exact identity', () => {
+  const hostname = stockHost;
+  const hash = 'a'.repeat(64);
+  const pins = `{"kind":"selfhost-pg18","routes":{"direct":["${hostname}",5432]},
+    "database_oid":16387,"system_identifier":18446744073709551615,"ca_sha256":"${hash}","server_sha256":"${hash}"}`;
+  const env = { CLEANUP_STOCK_PINS: pins, CLEANUP_STOCK_CA: 'synthetic CA' };
+  const scoped = (host) => {
+    const raw = JSON.stringify({ database_host: host });
+    return { ...env, CLEANUP_SCOPE: raw, CLEANUP_SCOPE_SHA256: sha(raw) };
+  };
+  assert.equal(cleanupTarget(scoped(hostname)), 'stock');
+  assert.equal(cleanupTarget(scoped('cleanup.example.test')), 'direct');
+  assert.equal(cleanupTarget({ ...scoped(hostname), CLEANUP_SCOPE_SHA256: hash }), null);
+  assert.deepEqual(stockOrigin(env)?.route, {
+    hostname, origin_port: 5432, database_oid: 16387, system_identifier: '18446744073709551615',
+  });
+  for (const invalid of [
+    '{', 'null', pins.replace(hostname, 'cleanup.example.test'), pins.replace('5432', '5433'),
+    pins.replace('16387', '16494'), pins.replace('16387', '16500'),
+    pins.replace('18446744073709551615', '18446744073709551616'),
+    pins.replace('18446744073709551615', '"18446744073709551615"'),
+  ]) {
+    assert.equal(stockOrigin({ ...env, CLEANUP_STOCK_PINS: invalid }), null);
+  }
+});
+
+test('the stock startup deadline includes an active TLS handshake', { timeout: 14_000 }, async () => {
+  const ca = readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'ascii');
+  const fingerprint = sha(new X509Certificate(ca).raw);
+  const startedAt = performance.now();
+  let sawTlsHandshake = false;
+  const origin = createServer((socket) => {
+    socket.once('data', () => {
+      if (performance.now() - startedAt < 6000) {
+        socket.end();
+        return;
+      }
+      socket.once('data', (record) => { sawTlsHandshake = record[0] === 0x16; });
+      socket.write('S');
+    });
+  }).listen(0, '127.0.0.1');
+  await once(origin, 'listening');
+  try {
+    await assert.rejects(withStockTransport({
+      port: origin.address().port, hostname: stockHost, ca, caSha256: fingerprint, leafSha256: fingerprint,
+    }, () => assert.fail('cleanup started before TLS completed')), { name: 'AbortError' });
+    assert.ok(sawTlsHandshake, 'the origin must receive a TLS handshake record before timeout');
+    assert.ok(performance.now() - startedAt < 10_000, 'TLS must share the startup deadline');
+  } finally {
+    await new Promise((resolve) => origin.close(resolve));
+  }
+});
+
 test('isolates approved cleanup and recovers the same fixture', { timeout: 120_000 }, async (t) => {
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
@@ -115,9 +173,9 @@ test('isolates approved cleanup and recovers the same fixture', { timeout: 120_0
     const approvalFor = (selection) => ({
       provider: selection.provider, scope_sha256: sha(JSON.stringify(selection)), s3_access_key_sha256: sha(cleanupAccessKey),
     });
-    const run = (selection = scope, overrides = {}, outbound = origin) => {
+    const run = (selection = scope, overrides = {}, outbound = origin, launch = invoke) => {
       const raw = JSON.stringify(selection);
-      return invoke(process.env.PRIVATE_TRIAL_CLEANUP_BUNDLE, {
+      return launch(process.env.PRIVATE_TRIAL_CLEANUP_BUNDLE, {
         CLEANUP_STAGE: 'staging', CLEANUP_SCOPE: raw, CLEANUP_SCOPE_SHA256: sha(raw),
         CLEANUP_APPROVAL: JSON.stringify(approvalFor(scope)), CLEANUP_S3: s3, CLEANUP_DATABASE_URL: uri, ...overrides,
       }, outbound);
@@ -171,8 +229,27 @@ test('isolates approved cleanup and recovers the same fixture', { timeout: 120_0
       versions.set(selectedMedia, new Set([selected.media_version, 'other-media']));
       versions.set(selectedPage, new Set([selected.page_version, 'other-page']));
       const requests = [];
-      assert.equal(await run(selected, { CLEANUP_APPROVAL: approved(selected) },
-        storageOrigin(requests)), 'confirmed');
+      const stockTarget = { ...selected, database_host: stockHost, database_role: 'nntune_trial_cleanup',
+        database_role_oid: Number(psql(db, '-c', "SELECT oid FROM pg_roles WHERE rolname = 'nntune_trial_cleanup'")) };
+      const databaseOid = Number(psql(db, '-c', 'SELECT oid FROM pg_database WHERE datname = current_database()'));
+      const systemId = psql(db, '-c', 'SELECT system_identifier FROM pg_control_system()');
+      const ca = readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'ascii');
+      const digest = new X509Certificate(ca).fingerprint256.replaceAll(':', '').toLowerCase();
+      const runStock = (oid, systemIdentifier) => run(stockTarget, {
+        CLEANUP_APPROVAL: approved(stockTarget),
+        CLEANUP_DATABASE_URL: uri.replace(role, stockTarget.database_role).replace('127.0.0.1', stockHost),
+        CLEANUP_STOCK_CA: ca, CLEANUP_ACCESS_PORT: '5432',
+        CLEANUP_STOCK_PINS: JSON.stringify({ kind: 'selfhost-pg18', routes: { direct: [stockHost, 5432] },
+          database_oid: oid, system_identifier: JSON.rawJSON(systemIdentifier), ca_sha256: digest, server_sha256: digest }),
+      }, storageOrigin(requests), launchCleanup);
+      assert.equal(await runStock(databaseOid + 1, systemId), 'refused');
+      assert.equal(await runStock(databaseOid, '1'), 'refused');
+      psql(db, '-c', 'REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM nntune_trial_cleanup');
+      assert.equal(await runStock(databaseOid, systemId), 'unconfirmed');
+      psql(db, '-c', 'GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO nntune_trial_cleanup');
+      assert.deepEqual(requests, []);
+      assert.deepEqual(readPublication(selected), before);
+      assert.equal(await runStock(databaseOid, systemId), 'confirmed');
       assert.deepEqual(requests, expectedRequests(selected));
       const after = readPublication(selected);
       assert.equal(typeof after.winner.deleting_at, 'string');
@@ -243,5 +320,6 @@ test('isolates approved cleanup and recovers the same fixture', { timeout: 120_0
   } finally {
     psql('postgres', '-c', 'DROP DATABASE IF EXISTS nntunev2_staging WITH (FORCE)');
     psql('postgres', '-c', 'DROP ROLE IF EXISTS trial_cleanup_fixture');
+    psql('postgres', '-c', 'DROP ROLE IF EXISTS nntune_trial_cleanup');
   }
 });

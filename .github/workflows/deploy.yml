@@ -148,11 +148,34 @@ jobs:
           CLEANUP_SCOPE: ${{ secrets.PRIVATE_TRIAL_CLEANUP_SCOPE }}
           CLEANUP_DATABASE_URL: ${{ secrets.PRIVATE_TRIAL_CLEANUP_DATABASE_URL }}
           CLEANUP_S3: ${{ secrets.PRIVATE_TRIAL_CLEANUP_S3 }}
+          CLEANUP_STOCK_PINS: ${{ secrets.SELFHOST_TRIAL_PINS }}
+          CLEANUP_STOCK_CA: ${{ secrets.PRIVATE_TRIAL_CLEANUP_STOCK_CA }}
+          TUNNEL_SERVICE_TOKEN_ID: ${{ secrets.PRIVATE_TRIAL_CLEANUP_ACCESS_CLIENT_ID }}
+          TUNNEL_SERVICE_TOKEN_SECRET: ${{ secrets.PRIVATE_TRIAL_CLEANUP_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           CLEANUP_APPROVAL="$(cat "$RUNNER_TEMP/trial-cleanup-approval.json")"
           export CLEANUP_APPROVAL
-          exec timeout -k 3s 45s node .github/scripts/staging_trial_cleanup.cjs "$RUNNER_TEMP/trial-cleanup" 2>/dev/null
+          refuse_cleanup() {
+            echo 'Private staging fixture cleanup: refused'
+            exit 1
+          }
+          target=$(env -u TUNNEL_SERVICE_TOKEN_ID -u TUNNEL_SERVICE_TOKEN_SECRET \
+            node .github/scripts/staging_trial_cleanup.cjs --target) || refuse_cleanup
+          if [[ "$target" == stock ]]; then
+            [[ -n "$TUNNEL_SERVICE_TOKEN_ID" && -n "$TUNNEL_SERVICE_TOKEN_SECRET" ]] || refuse_cleanup
+            image='cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6'
+            container="nntune-trial-cleanup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            trap 'timeout -k 2s 12s docker stop -t 2 "$container" >/dev/null 2>&1 || true' EXIT
+            timeout -k 2s 90s docker run --detach --rm --name "$container" --read-only --cap-drop ALL \
+              --security-opt no-new-privileges -p 127.0.0.1::51843 \
+              --env TUNNEL_SERVICE_TOKEN_ID --env TUNNEL_SERVICE_TOKEN_SECRET "$image" \
+              access tcp --hostname nntune-trial-db-op.nntune.com --url 0.0.0.0:51843 >/dev/null
+            CLEANUP_ACCESS_PORT=$(docker inspect --format '{{(index (index .NetworkSettings.Ports "51843/tcp") 0).HostPort}}' "$container")
+            export CLEANUP_ACCESS_PORT
+          fi
+          unset TUNNEL_SERVICE_TOKEN_ID TUNNEL_SERVICE_TOKEN_SECRET
+          timeout -k 3s 55s node .github/scripts/staging_trial_cleanup.cjs "$RUNNER_TEMP/trial-cleanup" 2>/dev/null
 
   gate:
     name: gate
