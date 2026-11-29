@@ -160,7 +160,7 @@ const PROTECTED: Record<string, { dark: string; light: string }> = {
 	'--nt-fg-muted': { dark: '#a7b0c2', light: '#4d5670' },
 	'--nt-accent': { dark: '#7c9aff', light: '#2f4fe0' },
 	'--nt-accent-fg': { dark: '#0b0d12', light: '#ffffff' },
-	'--nt-border': { dark: '#2a3247', light: '#dfe3ee' },
+	'--nt-border': { dark: '#262d40', light: '#dfe3ee' },
 	'--nt-good': { dark: '#57d98d', light: '#1a7f45' },
 	'--nt-bad': { dark: '#ff7a7a', light: '#c0262d' }
 };

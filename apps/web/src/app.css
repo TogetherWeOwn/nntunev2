@@ -90,3 +90,13 @@ a {
 		transition-duration: 0.01ms !important;
 	}
 }
+
+html { scroll-padding-block-end: var(--nt-tabbar-h); }
+body:has(.nt-topbar) { padding-block-end: var(--nt-tabbar-h); }
+
+@media (max-width: 799px) {
+	:root {
+		--nt-tabbar-h: calc(3.35rem + env(safe-area-inset-bottom));
+		--nt-topbar-h: 3.55rem;
+	}
+}

@@ -9,7 +9,7 @@
 	--nt-fg-muted: #a7b0c2;
 	--nt-accent: #7c9aff;
 	--nt-accent-fg: #0b0d12;
-	--nt-border: #2a3247;
+	--nt-border: #262d40;
 	--nt-good: #57d98d;
 	--nt-bad: #ff7a7a;
 	--nt-good-text: #57d98d;
@@ -77,7 +77,7 @@
 	--nt-fg-muted: #a7b0c2;
 	--nt-accent: #7c9aff;
 	--nt-accent-fg: #0b0d12;
-	--nt-border: #2a3247;
+	--nt-border: #262d40;
 	--nt-good: #57d98d;
 	--nt-bad: #ff7a7a;
 	--nt-good-text: #57d98d;
@@ -180,9 +180,9 @@
 	--nt-control: 3rem;
 	--nt-control-lg: 3.5rem;
 	--nt-icon: 1.5rem;
-	--nt-topbar-h: 3rem;
+	--nt-topbar-h: 4.25rem;
 	--nt-player-h: 4.5rem;
-	--nt-rail-w: 14.5rem;
+	--nt-rail-w: 13.125rem;
 	--nt-rail-w-min: 12.5rem;
 	--nt-rail-w-max: 30rem;
 	--nt-rail-w-icons: 4.5rem;
@@ -192,6 +192,7 @@
 	--nt-shell-gap: 0.5rem;
 	--nt-content-max: 1955px;
 	--nt-target-coarse: 2.5rem;
+	--nt-tabbar-h: 0px;
 
 	--nt-z-rail: 4;
 	--nt-z-above-panes: 5;
@@ -223,7 +224,8 @@
 	--nt-surface-tint: rgb(242 244 248 / 0.08);
 	--nt-surface-tint-hover: rgb(242 244 248 / 0.12);
 	--nt-surface-tint-press: rgb(242 244 248 / 0.16);
-	--nt-fg-subtle: #8b95ab;
+	--nt-fg-subtle: #8f9ab1;
+	--nt-accent-tint: #1b2644;
 	--nt-scrim: rgb(0 0 0 / 0.6);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
 	--nt-hero-scrim: linear-gradient(to top, rgb(16 19 27 / 0.92), rgb(16 19 27 / 0));
@@ -238,7 +240,8 @@
 		--nt-surface-tint: rgb(20 24 36 / 0.06);
 		--nt-surface-tint-hover: rgb(20 24 36 / 0.12);
 		--nt-surface-tint-press: rgb(20 24 36 / 0.16);
-		--nt-fg-subtle: #5d6780;
+		--nt-fg-subtle: #606a84;
+		--nt-accent-tint: #e9edff;
 		--nt-scrim: rgb(11 13 18 / 0.45);
 		--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
 		--nt-hero-scrim: linear-gradient(to top, rgb(238 240 246 / 0.94), rgb(238 240 246 / 0));
@@ -253,7 +256,8 @@
 	--nt-surface-tint: rgb(20 24 36 / 0.06);
 	--nt-surface-tint-hover: rgb(20 24 36 / 0.12);
 	--nt-surface-tint-press: rgb(20 24 36 / 0.16);
-	--nt-fg-subtle: #5d6780;
+	--nt-fg-subtle: #606a84;
+	--nt-accent-tint: #e9edff;
 	--nt-scrim: rgb(11 13 18 / 0.45);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
 	--nt-hero-scrim: linear-gradient(to top, rgb(238 240 246 / 0.94), rgb(238 240 246 / 0));
@@ -267,7 +271,8 @@
 	--nt-surface-tint: rgb(242 244 248 / 0.08);
 	--nt-surface-tint-hover: rgb(242 244 248 / 0.12);
 	--nt-surface-tint-press: rgb(242 244 248 / 0.16);
-	--nt-fg-subtle: #8b95ab;
+	--nt-fg-subtle: #8f9ab1;
+	--nt-accent-tint: #1b2644;
 	--nt-scrim: rgb(0 0 0 / 0.6);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
 	--nt-hero-scrim: linear-gradient(to top, rgb(16 19 27 / 0.92), rgb(16 19 27 / 0));

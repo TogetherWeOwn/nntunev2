@@ -27,6 +27,7 @@
 		type Toast
 	} from '#lib/shell/toasts.js';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
+	import Icon from '#lib/design/Icon.svelte';
 	import AppPlayer from '#lib/player/AppPlayer.svelte';
 	import '../app.css';
 	import type { LayoutProps } from './$types';
@@ -61,6 +62,7 @@
 	const APPEARANCE_ATTRIBUTE = 'data-appearance';
 
 	let appearance = $state<Appearance>('system');
+	let systemDark = $state(true);
 
 	function readStoredAppearance(): Appearance {
 		try {
@@ -103,8 +105,10 @@
 		applyAppearance(initial);
 		const media = window.matchMedia('(prefers-color-scheme: dark)');
 		const onChange = () => {
+			systemDark = media.matches;
 			if (untrack(() => appearance) === 'system') applyAppearance('system');
 		};
+		systemDark = media.matches;
 		media.addEventListener('change', onChange);
 		return () => media.removeEventListener('change', onChange);
 	});
@@ -433,7 +437,7 @@
 
 {#if isPublicRoute}
 	<header class="nt-public nt-wrap" data-testid="shell-topbar">
-		<a class="nt-brand" href="/">NNTune</a>
+		{@render brand('/')}
 		<div class="nt-public-links">
 			<a href="/pricing">Pricing</a>
 			<a href="/login">Log in</a>
@@ -452,20 +456,23 @@
 	</header>
 	{@render children()}
 {:else}
-	<div class="nt-topbar nt-wrap" data-testid="shell-topbar">
-		<a class="nt-brand" href="/home">NNTune</a>
+	<header class="nt-topbar" data-testid="shell-topbar">
+		{@render brand('/home')}
 		<form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={onSearchSubmit}>
+			<Icon name="search" size={16} />
 			<input
 				type="search"
 				name="q"
 				aria-label="Search"
-				placeholder="Search"
+				placeholder="Search your library"
 				autocomplete="off"
 				bind:value={searchText}
 			/>
 		</form>
-		<div class="nt-appearance">
+		<div class="nt-appearance nt-appearance-control">
+			<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={16} />
 			<label for="nt-appearance-select">Appearance</label>
+			<span class="nt-appearance-chevron"><Icon name="chevron-down" size={14} /></span>
 			<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
 				<option value="system">System</option>
 				<option value="light">Light</option>
@@ -482,7 +489,7 @@
 				onclick={(event) => toggleMenu('account', event)}
 				onkeydown={onMenuKeydown}
 			>
-				Account
+				<Icon name="user" size={18} />
 			</button>
 			{#if openMenu === 'account'}
 				<div class="nt-menu" role="menu" tabindex="-1" id="nt-account-menu" onkeydown={onMenuKeydown}>
@@ -506,29 +513,21 @@
 				</div>
 			{/if}
 		</div>
-	</div>
+	</header>
 	{#snippet appBody()}
 	<div class="nt-body">
 		<div class="nt-rail" data-testid="shell-rail">
 			<nav aria-label="Primary" class="nt-destinations nt-rail-nav">
-				<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-					Home
-				</a>
-				<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
-					Search
-				</a>
-				<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-					Your Library
-				</a>
+				{@render destinations()}
 			</nav>
-			<div class="nt-chips" role="group" aria-label="Library views">
-				<a href="/library">All</a>
-				<a href="/library/liked">Liked</a>
-				<a href="/library/recent">Recent</a>
+			<div class="nt-collection" role="group" aria-label="Library views">
+				<p>Collection</p>
+				<a href="/library/liked"><Icon name="heart" size={17} /><span>Favorites</span></a>
+				<a href="/library/recent"><Icon name="clock" size={17} /><span>Recent listens</span></a>
 			</div>
 			{#if miniHint && page.route.id !== '/now-playing'}
-				<a class="nt-button nt-button--ghost" href="/now-playing" bind:this={desktopNowPlayingLink} onclick={openNowPlaying}>
-					Now Playing
+				<a class="nt-rail-player" href="/now-playing" bind:this={desktopNowPlayingLink} onclick={openNowPlaying}>
+					<Icon name="disc-3" size={17} /><span>Now Playing</span>
 				</a>
 			{/if}
 		</div>
@@ -558,17 +557,26 @@
 		</div>
 	{/if}
 	<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-destinations nt-tabbar">
-		<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
-			Home
-		</a>
-		<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
-			Search
-		</a>
-		<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
-			Your Library
-		</a>
+		{@render destinations()}
+		<a href="/library/liked"><Icon name="heart" size={18} /><span>Favorites</span></a>
 	</nav>
 {/if}
+
+{#snippet brand(href: string)}
+	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span>NNTune</a>
+{/snippet}
+
+{#snippet destinations()}
+	<a href="/home" aria-current={primaryDestination === 'home' ? 'page' : undefined}>
+		<Icon name="house" size={18} /><span>Home</span>
+	</a>
+	<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
+		<Icon name="search" size={18} /><span>Search</span>
+	</a>
+	<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
+		<Icon name="library" size={18} /><span>Your Library</span>
+	</a>
+{/snippet}
 
 {#if toasts.length > 0}
 	<div class="nt-toasts" role="status" aria-live="polite">
@@ -605,10 +613,26 @@
 	}
 
 	.nt-brand {
+		display: inline-flex;
+		align-items: center;
+		gap: .65rem;
 		color: var(--nt-fg);
-		font-weight: 700;
+		font-size: 1.34rem;
+		font-weight: 800;
+		letter-spacing: -.055em;
 		text-decoration: none;
 		white-space: nowrap;
+		justify-self: start;
+	}
+
+	.nt-mark {
+		display: grid;
+		place-items: center;
+		inline-size: 2.06rem;
+		aspect-ratio: 1;
+		border-radius: .62rem;
+		background: var(--nt-accent);
+		color: var(--nt-accent-fg);
 	}
 
 	.nt-public {
@@ -633,83 +657,123 @@
 	}
 
 	.nt-topbar {
-		display: flex;
-		flex-wrap: wrap;
+		display: grid;
+		grid-template-columns: var(--nt-rail-w) minmax(0, 26rem) 1fr auto;
 		align-items: center;
-		gap: var(--nt-space-2) var(--nt-space-3);
-		padding-block: var(--nt-space-2);
+		gap: 1.25rem;
+		min-block-size: var(--nt-topbar-h);
+		padding-inline: 1.5rem 2rem;
 		border-bottom: 1px solid var(--nt-border);
-		background: var(--nt-bg);
+	}
+
+	.nt-topbar-search, .nt-appearance-control {
+		display: flex;
+		align-items: center;
+		gap: .65rem;
 	}
 
 	.nt-topbar-search {
-		flex: 1 1 8rem;
-		min-width: 0;
-	}
-
-	.nt-topbar-search input {
-		width: 100%;
-		padding: var(--nt-space-1) var(--nt-space-2);
+		min-inline-size: 0;
+		min-block-size: 2.45rem;
+		padding-inline: .75rem;
 		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg);
-	}
-
-	.nt-appearance {
-		display: flex;
-		align-items: center;
-		gap: var(--nt-space-1);
+		border-radius: .6rem;
+		background: var(--nt-surface-pane);
 		color: var(--nt-fg-muted);
 	}
 
-	.nt-appearance select {
-		padding: var(--nt-space-1) var(--nt-space-2);
+	.nt-topbar-search:focus-within, .nt-appearance-control:focus-within {
+		outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring);
+		outline-offset: var(--nt-focus-ring-offset);
+	}
+
+	.nt-topbar-search input {
+		min-inline-size: 0;
+		width: 100%;
+		padding: .4rem 0;
+		border: 0;
+		outline: none;
+		background: transparent;
+		color: var(--nt-fg);
+		font: inherit;
+		font-size: .84rem;
+	}
+
+	.nt-appearance-control, .nt-menu-root > button {
+		position: relative;
+		min-block-size: 2.4rem;
 		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
+		border-radius: .55rem;
 		background: var(--nt-bg-raised);
 		color: var(--nt-fg);
+	}
+
+	.nt-appearance-control {
+		justify-self: end;
+		padding: 0 .8rem;
+		font-size: .81rem;
+		font-weight: 700;
+	}
+
+	.nt-appearance-control select {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		margin: 0;
+		opacity: 0;
+		cursor: pointer;
 	}
 
 	.nt-body {
 		container: shell / inline-size;
-		display: flex;
-		align-items: flex-start;
+		display: grid;
+		grid-template-columns: var(--nt-rail-w) minmax(0, 1fr) auto;
 	}
+
+	.nt-body > :global(main) { min-inline-size: 0; }
 
 	.nt-rail {
 		display: flex;
-		flex: 0 0 12rem;
 		flex-direction: column;
-		gap: var(--nt-space-3);
-		padding: var(--nt-space-3) var(--nt-space-2);
-		border-right: 1px solid var(--nt-border);
+		gap: .85rem;
+		padding: 1.45rem .8rem;
+		background: var(--nt-surface-pane);
+		border-inline-end: 1px solid var(--nt-border);
 	}
 
-	/* Design-token styling pin (NAV-18): this rule matches each Primary
-	 * nav itself while carrying a var(--nt-*) declaration. */
-	nav.nt-destinations {
-		background-color: var(--nt-bg);
-	}
+	nav.nt-destinations { background-color: var(--nt-surface-pane); }
+	.nt-rail-nav, .nt-collection { display: grid; gap: .32rem; }
 
-	.nt-rail-nav {
+	.nt-rail a, .nt-tabbar a {
 		display: flex;
-		flex-direction: column;
-		gap: var(--nt-space-1);
-	}
-
-	.nt-rail-nav a {
-		padding: var(--nt-space-1) var(--nt-space-2);
-		border-radius: var(--nt-radius);
+		align-items: center;
+		gap: .75rem;
+		min-block-size: 2.68rem;
+		padding-inline: .75rem;
+		border: 1px solid transparent;
+		border-radius: .55rem;
 		color: var(--nt-fg-muted);
+		font-size: .875rem;
+		font-weight: 700;
 		text-decoration: none;
 	}
 
-	.nt-rail-nav a[aria-current='page'],
-	.nt-tabbar a[aria-current='page'] {
-		color: var(--nt-fg);
-		font-weight: 600;
-		text-decoration: underline;
+	.nt-collection p {
+		margin: .5rem .75rem .25rem;
+		color: var(--nt-fg-subtle);
+		font-size: .68rem;
+		font-weight: 800;
+		letter-spacing: .16em;
+		text-transform: uppercase;
+	}
+
+	.nt-rail-player { margin-block-start: auto; }
+
+	.nt-rail a:hover, .nt-tabbar a:hover { background: var(--nt-surface-hover); }
+
+	.nt-rail a[aria-current='page'], .nt-tabbar a[aria-current='page'] {
+		background: var(--nt-accent-tint);
+		color: var(--nt-accent);
 	}
 
 	.nt-menu-root {
@@ -717,18 +781,18 @@
 	}
 
 	.nt-menu-root > button {
-		padding: var(--nt-space-1) var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg);
+		display: grid;
+		place-items: center;
+		inline-size: 2.4rem;
+		cursor: pointer;
 	}
 
 	.nt-menu {
 		position: absolute;
 		top: calc(100% + var(--nt-space-1));
-		inset-inline-start: 0;
-		z-index: 20;
+		inset-inline-end: 0;
+		z-index: var(--nt-z-popover);
+		box-shadow: var(--nt-shadow-overlay);
 		display: flex;
 		flex-direction: column;
 		min-width: 12rem;
@@ -755,23 +819,7 @@
 		text-decoration: underline;
 	}
 
-	.nt-chips {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--nt-space-1) var(--nt-space-2);
-	}
-
-	.nt-chips a {
-		padding: var(--nt-space-1) var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		color: var(--nt-fg-muted);
-		text-decoration: none;
-	}
-
-	.nt-tabbar {
-		display: none;
-	}
+	.nt-tabbar { display: none; }
 
 	.nt-miniplayer {
 		display: none;
@@ -780,8 +828,8 @@
 	.nt-toasts {
 		position: fixed;
 		inset-inline-end: var(--nt-space-3);
-		bottom: var(--nt-space-3);
-		z-index: 30;
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-space-3));
+		z-index: var(--nt-z-toast);
 		display: flex;
 		flex-direction: column;
 		gap: var(--nt-space-2);
@@ -793,6 +841,7 @@
 		align-items: center;
 		gap: var(--nt-space-2) var(--nt-space-3);
 		padding: var(--nt-space-2) var(--nt-space-3);
+		box-shadow: var(--nt-shadow-overlay);
 		border: 1px solid var(--nt-border);
 		border-radius: var(--nt-radius);
 		background: var(--nt-bg-raised);
@@ -808,15 +857,12 @@
 		white-space: nowrap;
 	}
 
-	.nt-body:has(> .nt-right-panel) > :global(main) {
-		flex: 1 1 0;
-		min-width: 0;
-	}
+	.nt-body:has(> .nt-right-panel) > :global(main) { width: 100%; }
 
 	.nt-right-panel {
-		box-sizing: border-box;
-		flex: 0 0 clamp(19rem, 30vw, 27rem);
+		width: clamp(var(--nt-panel-w-min), 22vw, var(--nt-panel-w-max));
 		min-width: 0;
+		background: var(--nt-surface-pane);
 		border-inline-start: 1px solid var(--nt-border);
 		padding-block: var(--nt-space-3);
 	}
@@ -838,14 +884,23 @@
 		color: var(--nt-fg-muted);
 	}
 
-	@media (max-width: 799px) {
-		.nt-rail {
-			display: none;
-		}
+	@media (width <= 55rem) {
+		.nt-topbar { grid-template-columns: auto minmax(0, 26rem) 1fr auto; padding-inline: 1rem; }
+		.nt-body { --nt-rail-w: var(--nt-rail-w-icons); }
+		.nt-rail { padding-inline: .42rem; }
+		.nt-rail a { justify-content: center; padding: 0; }
+		.nt-rail a span, .nt-collection p { position: absolute; clip-path: inset(50%); }
+	}
 
-		.nt-body {
-			display: block;
-		}
+	@media (max-width: 799px) {
+		.nt-rail { display: none; }
+		.nt-body { display: block; }
+		.nt-topbar { gap: .45rem; padding-inline: .65rem; grid-template-columns: auto minmax(0, 1fr) auto auto; }
+		.nt-brand { font-size: 1.05rem; gap: .35rem; }
+		.nt-mark { inline-size: 1.65rem; border-radius: .5rem; }
+		.nt-appearance-control { padding-inline: .65rem; }
+		.nt-appearance-control label { position: absolute; clip-path: inset(50%); }
+		.nt-appearance-chevron { display: none; }
 
 		.nt-miniplayer {
 			display: block;
@@ -855,28 +910,28 @@
 		}
 
 		.nt-tabbar {
-			position: sticky;
-			bottom: 0;
+			position: fixed;
+			inset: auto 0 0;
+			z-index: var(--nt-z-rail);
 			display: flex;
-			align-items: stretch;
 			border-top: 1px solid var(--nt-border);
-			background: var(--nt-bg-raised);
+			min-block-size: var(--nt-tabbar-h);
+			padding-block-end: env(safe-area-inset-bottom);
 		}
 
 		.nt-tabbar a {
-			display: flex;
 			flex: 1 1 0;
-			align-items: center;
+			flex-direction: column;
 			justify-content: center;
-			min-height: 48px;
-			padding: var(--nt-space-1);
-			color: var(--nt-fg-muted);
-			text-decoration: none;
+			gap: .2rem;
+			min-block-size: 3.25rem;
+			padding: .15rem;
+			border: 0;
+			border-radius: 0;
+			font-size: .66rem;
 			text-align: center;
 		}
 
-		.nt-toasts {
-			bottom: calc(48px + var(--nt-space-3));
-		}
+		.nt-tabbar a:focus-visible { outline-offset: -3px; }
 	}
 </style>

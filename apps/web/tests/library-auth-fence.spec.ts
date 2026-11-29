@@ -121,7 +121,7 @@ test('a verifier outage allows Retry; replacement retires local player and Undo'
 	expect(await page.evaluate((key) => localStorage.getItem(key), favoritesKey)).toBe('["track"]');
 	failNext = true;
 	const remove = page.getByRole('button', { name: 'Remove Scoped track from Liked' });
-	await page.getByRole('link', { name: 'Liked', exact: true }).click();
+	await page.getByTestId('shell-rail').getByRole('link', { name: 'Favorites', exact: true }).click();
 	await expect(retry).toBeVisible();
 	await expect(remove).toHaveCount(0);
 	const before = await time();
