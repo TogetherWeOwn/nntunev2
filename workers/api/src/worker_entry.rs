@@ -2155,7 +2155,8 @@ fn credential_from_row(row: &tokio_postgres::Row) -> Result<PasskeyCredential, S
 
 const CREDENTIAL_COLUMNS: &str = "cred_id, user_id, public_key, sign_count, registered_at";
 
-const NATIVE_REST_COLUMNS: &str = "id, user_id, label, key_prefix, key_hmac, pepper_version, \
+pub(crate) const NATIVE_REST_COLUMNS: &str =
+    "id, user_id, label, key_prefix, key_hmac, pepper_version, \
      scopes, created_at, expires_at, last_used_at, revoked_at, created_from_ip";
 
 /// Map a `native_rest_credentials` row (migration 0019). Stored scopes
@@ -8576,6 +8577,28 @@ pub(crate) async fn reconcile_paid_invites(env: Env, hour: i64) -> Result<(), St
     handlers::reconcile_paid_targets(&ctx, targets).await
 }
 
+pub(crate) async fn collect_worker_body(req: &mut Request, body_cap: usize) -> CollectedBody {
+    let declared_len = req
+        .headers()
+        .get("content-length")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<usize>().ok());
+    let source = if declared_len.is_some_and(|len| len > body_cap) || req.inner().body().is_none() {
+        BodySource::Bodyless
+    } else {
+        match req.stream() {
+            Ok(stream) => BodySource::Stream(WorkerBodyStream {
+                inner: Box::pin(stream),
+            }),
+            Err(_) => BodySource::SetupFailed,
+        }
+    };
+    // Per-route collection bound: the in-handler gate re-checks the
+    // same bound as defense in depth, so the two cannot drift apart.
+    collect_body_with_cap(declared_len, source, body_cap).await
+}
+
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     // Trace ID first: every record below carries it, including the
     // fail-closed paths. An invalid inbound value is dropped, never logged.
@@ -8630,30 +8653,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     // end-of-stream); chunked (length-less) oversized bodies stop
     // buffering at the same cap, and a chunked abort the adapter hides
     // is undetectable at this seam.
-    let declared_len = req
-        .headers()
-        .get("content-length")
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse::<usize>().ok());
     let body_cap = handlers::max_body_bytes(req.method().as_ref(), &req.path());
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let body_cap = trial
         .as_ref()
         .map_or(body_cap, |_| handlers::private_trial::FIXTURE_BYTES);
-    let source = if declared_len.is_some_and(|len| len > body_cap) || req.inner().body().is_none() {
-        BodySource::Bodyless
-    } else {
-        match req.stream() {
-            Ok(stream) => BodySource::Stream(WorkerBodyStream {
-                inner: Box::pin(stream),
-            }),
-            Err(_) => BodySource::SetupFailed,
-        }
-    };
-    // Per-route collection bound: the in-handler gate re-checks the
-    // same bound as defense in depth, so the two cannot drift apart.
-    let collected = collect_body_with_cap(declared_len, source, body_cap).await;
+    let collected = collect_worker_body(&mut req, body_cap).await;
     let headers_map: HashMap<String, String> = req
         .headers()
         .entries()

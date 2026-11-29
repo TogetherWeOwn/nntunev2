@@ -1072,8 +1072,13 @@ fn worker_entry_dispatch_uses_the_tested_collection_and_gate() {
         .find("pub async fn dispatch(")
         .expect("worker dispatch entry exists");
     let dispatch_code = &code[dispatch_at..];
+    let transport_at = code
+        .find("async fn collect_worker_body(")
+        .expect("worker transport exists");
+    let transport_code = &code[transport_at..dispatch_at];
     assert!(
-        dispatch_code.contains("collect_body_with_cap("),
+        dispatch_code.contains("collect_worker_body(&mut req, body_cap)")
+            && transport_code.contains("collect_body_with_cap(declared_len, source, body_cap)"),
         "Worker dispatch must collect through the tested collection seam"
     );
     assert!(
@@ -1086,9 +1091,9 @@ fn worker_entry_dispatch_uses_the_tested_collection_and_gate() {
         "Worker dispatch must reach the handlers only through the tested gate"
     );
     assert!(
-        dispatch_code.contains("BodySource::Bodyless")
-            && dispatch_code.contains("BodySource::SetupFailed")
-            && dispatch_code.contains("BodySource::Stream("),
+        transport_code.contains("BodySource::Bodyless")
+            && transport_code.contains("BodySource::SetupFailed")
+            && transport_code.contains("BodySource::Stream("),
         "Worker dispatch must classify bodyless vs setup-failure vs stream \
          from the actual runtime request"
     );

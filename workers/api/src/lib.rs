@@ -62,6 +62,8 @@ pub mod ingest_session_lifecycle;
 #[cfg(feature = "encrypted-upload-caller")]
 pub mod ingest_session_part;
 pub mod ingest_session_request;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub mod ingest_session_stage_policy;
 #[cfg(feature = "encrypted-upload-caller")]
 pub mod ingest_session_upload;
 pub mod ledger;

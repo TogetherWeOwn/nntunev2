@@ -135,6 +135,8 @@ bytes `00..1f`, nonce bytes `a0..af`, and plaintext byte `i mod 251` at
 zero-based position `i`. All inputs are synthetic.
 
 ## Staging custody
+Pin the staging database with the `PROGRAMMATIC_INGEST_DATABASE_OID` Worker secret.
+
 Use the existing [session migration](../migrations/0062_ingest_sessions.sql),
 least-privilege upload writer, separate current authorization reader and
 [protected staging apply procedure](ops.md#staging-migrations) for any
