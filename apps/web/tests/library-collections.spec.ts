@@ -56,6 +56,30 @@ test('browses member collections without changing track selection or queue', asy
 	await expect(meter).toHaveCount(1);
 });
 
+for (const { width, colorScheme, columns } of [
+	{ width: 320, colorScheme: 'dark', columns: 2 },
+	{ width: 1280, colorScheme: 'light', columns: 4 }
+] as const) {
+	test('Album cards fit at ' + width + 'px in ' + colorScheme + ' mode', async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme });
+		await page.route('**/api/library', (route) => route.fulfill({ json: [] }));
+		await page.route('**/v1/releases', (route) => route.fulfill({ json: Array.from({ length: 4 }, (_, index) => ({
+			...cafe, mbid: mbid(index + 1), art_url: null, title: 'Album ' + (index + 1)
+		})) }));
+		await page.goto('/library');
+		const { choose, region } = controls(page);
+		await choose('Albums');
+		const grid = region.getByRole('list');
+		await expect(grid.getByRole('listitem')).toHaveCount(4);
+		expect(await grid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(columns);
+		expect(await grid.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		const cover = await grid.locator('img').first().boundingBox();
+		expect(cover).not.toBeNull();
+		expect(cover!.width).toBeCloseTo(cover!.height, 0);
+	});
+}
+
 test('retries collection reads and renders single, empty and sign-in states', async ({ page }) => {
 	await page.route('**/api/library', (route) => route.fulfill({ json: [] }));
 	let requests = 0;

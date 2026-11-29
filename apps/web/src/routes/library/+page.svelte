@@ -1717,7 +1717,7 @@
 			{/each}
 		</div>
 	</div>
-	{#if collectionFilter === 'albums' && collectionReceipt && !loading && !listingUnavailable && favoriteTracks.length}
+	{#if collectionFilter === 'albums' && collectionReceipt && !requiresSignIn && !listingUnavailable && favoriteTracks.length}
 		<section class="nt-album-favorites" aria-labelledby="album-favorites-heading">
 			<header>
 				<h2 id="album-favorites-heading">Favorites</h2>
