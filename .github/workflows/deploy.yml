@@ -661,6 +661,7 @@ jobs:
           postCommands: >-
             status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
             [ "$status" -le 1 ] && printf '%s\n' "$receipt" > "$RUNNER_TEMP/staging-api-identity.json" || true
+      # Remove the deploy-only secret input before recording the result.
       - name: Remove the disarmed trial runner input
         if: always() && contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)
         run: |
