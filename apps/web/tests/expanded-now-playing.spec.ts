@@ -111,6 +111,36 @@ for (const width of [320, 360, 390]) {
 	}
 }
 
+test('desktop Back restores the exact fixed-player link that opened the route', async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 844 });
+	await startPlayback(page);
+	const expand = page.getByTestId('player-bar').getByRole('link', { name: 'Expand to Now Playing', exact: true });
+	for (const opener of [miniLink(page), expand]) {
+		await opener.press('Enter');
+		await expectExpanded(page);
+		await page.goBack();
+		await expect(page).toHaveURL(/\/library$/);
+		await expect(opener).toBeFocused();
+	}
+});
+
+test('a track without a stream keeps its mobile Now Playing link', async ({ page }) => {
+	await page.setViewportSize({ width: 320, height: 844 });
+	await serveLibrary(page);
+	await page.goto('/library');
+	await page.getByTestId('library-item').filter({ hasText: nextTrack.title }).click();
+	const opener = miniLink(page);
+	await expect(opener).toHaveAccessibleName(nextTrack.title + ' Now Playing');
+	await expect(opener).toBeInViewport({ ratio: 1 });
+	await expect(audio(page)).toHaveCount(0);
+	await opener.press('Enter');
+	await expect(page.getByRole('main').getByRole('heading', { name: nextTrack.title })).toBeVisible();
+	await expect(opener).toHaveCount(0);
+	await page.goBack();
+	await expect(opener).toBeFocused();
+	await expect(audio(page)).toHaveCount(0);
+});
+
 test('a short route leaves the mobile mini-player in view', async ({ page }) => {
 	await page.setViewportSize({ width: 390, height: 1200 });
 	await startPlayback(page);

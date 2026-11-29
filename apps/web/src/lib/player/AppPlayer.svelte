@@ -4,6 +4,7 @@
 	import { subscribeAuthFenceInvalidation } from '../auth-fence.js';
 	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY } from '../library/cache.js';
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
+	import { displayArtist, displayTitle } from '../library/order.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
 	import NativePlayer from './NativePlayer.svelte';
 	import PlaybackSpeedControl from './PlaybackSpeedControl.svelte';
@@ -82,6 +83,14 @@
 			{...$seekFeedback} restartCurrentTrack={media.restart} jumpRelative={media.jump} {favoriteAction} />
 		<ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />
 	</div>
+{:else if sticky && currentTrack}
+	<div class="nt-track-entry nt-wrap" data-testid="mini-player">
+		<a id="nt-player-track" href="/now-playing" onclick={openNowPlaying}>
+			{displayTitle(currentTrack)}
+			{#if displayArtist(currentTrack)}<span>{' — ' + displayArtist(currentTrack)}</span>{/if}
+			<span class="nt-visually-hidden">Now Playing</span>
+		</a>
+	</div>
 {/if}
 {#if streamUrl}
 	<div class="nt-wrap">
@@ -95,3 +104,21 @@
 	<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-cancel" onclick={sleepTimer.cancel}>Cancel sleep timer</button>
 	<p data-testid="sleep-timer-status" aria-live="polite">{$sleepTimer.announcement}</p>
 {/if}
+
+<style>
+	.nt-track-entry { display: none; }
+	@media (max-width: 799px) {
+		.nt-track-entry {
+			position: fixed;
+			inset: auto 0 var(--nt-tabbar-h);
+			z-index: var(--nt-z-player);
+			display: flex;
+			align-items: center;
+			max-inline-size: none;
+			block-size: var(--nt-active-player-h);
+			background: var(--nt-bg-raised);
+			border-block-start: 1px solid var(--nt-border);
+		}
+		.nt-track-entry a { color: var(--nt-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	}
+</style>
