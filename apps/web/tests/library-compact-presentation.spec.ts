@@ -81,6 +81,22 @@ for (const width of [320, 390, 799, 800, 1024, 1280]) {
 	}
 }
 
+test('sticky transport follows the active queue outside Library', async ({ page }) => {
+	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: '/api/demo/audio?track=compact-moss' };
+	await page.route('**/api/library', (route) => route.fulfill({ json: [track, next] }));
+	await page.goto('/library');
+	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	const bar = page.getByTestId('player-bar');
+	const title = bar.getByTestId('library-now-playing');
+	await expect(title).toContainText(track.title);
+	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await bar.getByRole('button', { name: 'Next track', exact: true }).click();
+	await expect(title).toContainText(next.title);
+	await expect(bar.getByRole('button', { name: 'Next track', exact: true })).toBeDisabled();
+	await bar.getByRole('button', { name: 'Previous track', exact: true }).click();
+	await expect(title).toContainText(track.title);
+});
+
 test('Tab reaches named controls in order, with native stops and keyboard jump feedback', async ({ page }) => {
 	const { audio, favorite, play, restart, seek, back, forward, feedback, volume, mute } = await openPlayer(page, 1024);
 	await play.focus();
