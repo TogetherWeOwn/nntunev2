@@ -713,10 +713,41 @@ jobs:
           test -n "$API_IDENTITY"
           max_bytes=4096
           if [[ "$PRIVATE_TRIAL_IDENTITY_MODE" == app ]]; then max_bytes=32768; fi
-          printf 'Authorization: Bearer %s\nCF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\n' \
-            "$PRIVATE_TRIAL_IDENTITY_TOKEN" "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" |
-            curl -qsS --fail-with-body --max-time 20 --max-filesize "$max_bytes" -H @- -X POST https://staging.nntune.com/v1/admin/private-trial/db-identity |
-            python3 -E -s .github/scripts/staging_trial_identity.py | tee -a "$GITHUB_STEP_SUMMARY"
+          umask 077
+          reply=$(mktemp "${RUNNER_TEMP:?}/trial-identity.XXXXXX")
+          trap 'rm -- "$reply"' EXIT
+          # The control-plane deployment can match before the protected edge
+          # route serves it. Only a 404 gets a bounded propagation window.
+          for delay in 0 2 4 8 16; do
+            if [[ "$delay" != 0 ]]; then sleep "$delay"; fi
+            if ! status=$(printf 'Authorization: Bearer %s\nCF-Access-Client-Id: %s\nCF-Access-Client-Secret: %s\n' \
+                "$PRIVATE_TRIAL_IDENTITY_TOKEN" "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" |
+                curl -qsS --max-time 20 --max-filesize "$max_bytes" -H @- -X POST \
+                  --output "$reply" --write-out '%{http_code}' https://staging.nntune.com/v1/admin/private-trial/db-identity); then
+              echo 'Disarmed trial identity transport failed.' >&2
+              exit 1
+            fi
+            if [[ "$status" != 404 ]]; then break; fi
+          done
+          case "$status" in
+            200)
+              python3 -E -s .github/scripts/staging_trial_identity.py < "$reply" | tee -a "$GITHUB_STEP_SUMMARY"
+              ;;
+            503)
+              # Keep the existing allowlisted Worker diagnostics without
+              # allowing a non-200 response to write a positive receipt.
+              python3 -E -s .github/scripts/staging_trial_identity.py < "$reply" >/dev/null
+              exit 1
+              ;;
+            *)
+              if [[ "$status" =~ ^[0-9]{3}$ ]]; then
+                printf 'Disarmed trial identity route returned HTTP %s.\n' "$status" >&2
+              else
+                echo 'Disarmed trial identity route status was invalid.' >&2
+              fi
+              exit 1
+              ;;
+          esac
       - name: Bind private API deployment to this attempt
         id: private-pin
         if: vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true'
