@@ -124,17 +124,50 @@ deployment or separately reachable Worker version still references any trial
 config. Keep step 1 pending if a binding, deployment or removal result is
 unresolved. Complete this readback before deleting any Hyperdrive config.
 
-If any runtime SQL login was issued, require a separately reviewed
-stock-target procedure and scoped readbacks for fencing, draining and
-withdrawing those roles before infrastructure teardown. The linked `fence`
-and `retire` workflow accepts PlanetScale targets only. Until the stock
-procedure and required evidence are available, keep the trial disarmed,
-record disposal as pending and send the exact blocker to Engineering.
+### Withdraw issued stock runtime logins
+
+After verifying fixture containment and Worker detachment above, use the
+reviewed stock target script to fence, drain and withdraw the four serving
+roles, the app role and the cleanup role where issued. The PlanetScale
+workflow remains specific to its own target. Keep the independent original
+cluster and database pins and the OID of every issued runtime login in
+protected custody. Use `--cleanup-role-oid` with the original verified OID
+if the dedicated `nntune_trial_cleanup` role was issued. The script refuses
+an existing runtime role without its original pin. The peer bootstrap,
+database owner and migration executor remain available until the dedicated
+cluster is disposed.
+
+For each stage, render the reviewed SQL with the pinned input file and use
+the dedicated container's `nntune_trial_bootstrap` peer socket. Run with
+`psql -X -v ON_ERROR_STOP=1`. Hold the shared staging writer lock recorded
+at provisioning across all four stages and prevent any reissue until final
+verification. The SQL also takes the migration advisory lock within each
+transaction.
+
+```sh
+python3 -B .github/scripts/staging_trial_selfhost_withdrawal.py <stage> <protected-pins>
+```
+
+1. Use `fence` to commit `NOLOGIN` and withdraw direct database `CONNECT`
+   for the pinned roles. Confirm a dedicated runtime credential is refused
+   through its original route before proceeding.
+2. Use `drain` to terminate remaining sessions for those role OIDs in the
+   pinned database. The stage refuses any session for them on a different
+   database and requires zero sessions after the drain.
+3. Use `withdraw` to revoke ACLs and remove the pinned runtime roles. The
+   stage requires the fence and drain, and rejects ownership, policies or
+   cross-database dependencies. Any unresolved dependency stops disposal
+   with the login fence in place.
+4. Use `verify` in a new connection to confirm that all runtime names and
+   pinned role OIDs are absent and their sessions are drained. Record the
+   four stage results with the approved fixture containment and Worker
+   detachment evidence. Keep access and configs available for reconciliation
+   if any stage is unresolved.
 
 | Order | Targets and required readback |
 | --- | --- |
 | 1 | Verify [containment and withdrawal](#confirm-containment-and-stock-target-withdrawal) before clearing trial-specific Environment inputs. Check absence by Environment and name, using secret metadata only. The known partial layout has no inputs to clear. |
-| 2 | Remove each verified trial Hyperdrive config and confirm its exact ID is absent in `<account>`. Treat the four entries independently. In the known partial layout all were unsent. If any sent create or deletion is unresolved, pause before step 3 and retain the CA, route, Access and database resources pending reconciliation. Keep the trial disarmed and report the exact pending IDs or requests. |
+| 2 | Remove each verified trial Hyperdrive config and confirm its exact ID is absent in `<account>`. Treat each recorded config independently, including APP if issued. In the known partial layout all were unsent. If any sent create or deletion is unresolved, pause before step 3 and retain the CA, route, Access and database resources pending reconciliation. Keep the trial disarmed and report the exact pending IDs or requests. |
 | 3 | Stop and remove `<connector-id>`, remove `<op-dns-id>` and `<hd-dns-id>`, then delete `<tunnel-id>` after the connector disconnects. Check the container ID among running and stopped containers on `<docker-host>`, both DNS IDs in `<zone>` and the exact tunnel ID in `<account>` for verified absence or an explicit deleted state. |
 | 4 | Once route removal is verified, remove both Access apps with their app-scoped policies and revoke both service tokens. Verify each app and token ID is absent in `<account>` and confirm its child policy was removed with the app. Remove `<origin-ca-id>` after step 2 is verified and confirm its exact ID is absent. |
 | 5 | Stop and remove `<pg-id>` and remove `<internal-id>` and `<egress-id>`. Verify the exact container and network IDs are absent on `<docker-host>`. Remove and verify any recorded trial-owned volume by its exact name on the same host. |

@@ -77,10 +77,11 @@ infrastructure resource:
   is unresolved.
 - If any runtime SQL login was issued, keep the trial disarmed and block
   infrastructure teardown until those roles are fenced, drained and withdrawn
-  under a separately reviewed stock-target procedure with scoped readbacks.
+  using the [stock runtime withdrawal procedure](ops/private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins)
+  and its scoped readbacks.
 
-Treat the four trial Hyperdrive configs (`UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`)
-independently. Remove each verified config and confirm its exact ID is absent
+Treat each issued trial Hyperdrive config (`UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`
+and `APP`) independently. Remove each verified config and confirm its exact ID is absent
 in the recorded account before removing the origin CA, even if the trial never
 reached serving. If any sent config create or deletion is unresolved, pause
 before removing the origin CA, route, Access or database resources, keep the
