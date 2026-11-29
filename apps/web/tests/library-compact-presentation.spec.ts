@@ -26,6 +26,7 @@ async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = '
 	await expect(play).toBeEnabled();
 	await expect(restart).toBeEnabled();
 	await expect(seek).toHaveAttribute('aria-valuetext', '0:02 of 0:16');
+	if (width < 800) await region.getByRole('button', { name: 'Volume and mute' }).click();
 	await expect(volume).toBeEnabled();
 	await expect(favorite).toBeEnabled();
 	await expect(audio).toBeVisible();
@@ -100,9 +101,10 @@ test('sticky transport follows the active queue outside Library', async ({ page 
 test('Tab reaches named controls in order, with native stops and keyboard jump feedback', async ({ page }) => {
 	const { audio, favorite, play, restart, seek, back, forward, feedback, volume, mute } = await openPlayer(page, 1024);
 	await play.focus();
-	await tabThrough(page, seek, page.getByRole('link', { name: 'Expand to Now Playing' }));
+	const queue = page.getByRole('button', { name: 'Queue', exact: true });
+	await tabThrough(page, seek, volume, mute, queue, page.getByRole('link', { name: 'Expand to Now Playing' }));
 	await tabThroughNativeAudio(page, audio, restart);
-	await tabThrough(page, favorite, volume, mute, back);
+	await tabThrough(page, favorite, back);
 	await page.keyboard.press('Enter');
 	await expect(back).toBeFocused();
 	await expect(feedback).toHaveText('Back to the start, 0:00.');
@@ -112,6 +114,12 @@ test('Tab reaches named controls in order, with native stops and keyboard jump f
 	await expect(feedback).toHaveText('Forward 10 seconds, now at 0:10.');
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 	await expect(page.getByTestId('player-next')).toBeVisible();
+	await queue.press('Enter');
+	const drawer = page.getByRole('dialog', { name: 'Playback queue' });
+	await expect(drawer.getByRole('button', { name: /Coral Night/ })).toHaveAttribute('aria-current', 'true');
+	await page.keyboard.press('Escape');
+	await expect(drawer).toBeHidden();
+	await expect(queue).toBeFocused();
 });
 
 test('breakpoint changes preserve the decoder, live regions and focus', async ({ page }) => {
@@ -141,6 +149,7 @@ test('breakpoint changes preserve the decoder, live regions and focus', async ({
 	await favorite.focus();
 	await page.setViewportSize({ width: 799, height: 900 });
 	await expect(favorite).toBeFocused();
+	await region.getByRole('button', { name: 'Volume and mute' }).click();
 	await mute.focus();
 	await page.setViewportSize({ width: 800, height: 900 });
 	await expect(mute).toBeFocused();

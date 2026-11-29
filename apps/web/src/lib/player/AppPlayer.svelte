@@ -6,6 +6,7 @@
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
+	import { resolveStreamUrl } from '../library/stream-url.js';
 	import NativePlayer from './NativePlayer.svelte';
 	import PlaybackSpeedControl from './PlaybackSpeedControl.svelte';
 	import ShortcutHelp from './ShortcutHelp.svelte';
@@ -39,12 +40,19 @@
 	const currentTrack = $derived(queueCurrentTrack($queue));
 	const streamUrl = $derived(player.streamFor(currentTrack));
 	const sleepTimer = media.sleepTimer;
+	function playQueued(index: number): void {
+		const snapshot = queue.snapshot;
+		const track = snapshot.tracks[index];
+		if (!track) return;
+		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
+		if (source) void media.playSelected(snapshot, index, source);
+	}
 	let shortcutHelp = $state.raw<ReturnType<typeof ShortcutHelp>>();
 	let shortcutScope = $state<HTMLDivElement>();
 	function onShortcutKeydown(event: KeyboardEvent) {
 		const active = document.activeElement;
 		// Require the same player button to own focus and the keydown; native audio keeps its keys.
-		if (!streamUrl || !active?.matches('button') || !shortcutScope?.contains(active) || !event.composedPath().includes(active)) return;
+		if (!streamUrl || !active?.matches('button') || active.closest('dialog') || !shortcutScope?.contains(active) || !event.composedPath().includes(active)) return;
 		handleAppShortcut(event, media, shortcutHelp);
 	}
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
@@ -68,7 +76,7 @@
 </script>
 <svelte:window onkeydown={onShortcutKeydown} />
 {#snippet soundControls(part: 'controls' | 'status')}
-	<VolumeControls {...$sound} {part} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />
+	<VolumeControls {...$sound} {part} compact={sticky} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children()}
@@ -78,7 +86,7 @@
 		<NativePlayer {currentTrack} mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} volumeControls={soundControls}
 			playbackStatus={streamUrl ? $playbackStatus : 'paused'} playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent}
 			retryCurrent={media.retryCurrent} {sticky} {openNowPlaying}
-			queue={$queue} previous={media.previousFromTransport} next={() => media.nextFromQueue('system')}
+			queue={$queue} previous={media.previousFromTransport} next={() => media.nextFromQueue('system')} {playQueued}
 			seekState={$absoluteSeek} seek={media.seek}
 			{...$seekFeedback} restartCurrentTrack={media.restart} jumpRelative={media.jump} {favoriteAction} />
 		<ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />

@@ -42,7 +42,8 @@
 
 <div class="nt-player-seek" class:compact>
 	<span aria-hidden="true">{elapsed}</span>
-	<input type="range" data-testid="player-seek" aria-label="Seek"
+	<input type="range" data-testid="player-seek" aria-label="Seek" class:nt-player-range={compact}
+		style:--nt-range-fill={compact ? (state.duration ? 100 * value / state.duration : 0) + '%' : undefined}
 		aria-valuetext={`${state.seeking ? `Seeking to ${formatDuration(value)}` : elapsed} of ${total ?? 'unknown duration'}`}
 		min="0" max={state.duration || 1} step="any" {value} disabled={!state.enabled}
 		onpointerdown={() => { pointerReplay = true; }} oninput={input} onkeydown={keydown} />
