@@ -542,7 +542,7 @@
 	{#if page.route.id === null}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} children={appBody} allowDesktopRow={page.route.id !== '/now-playing'}
+		<AppPlayer {claimShareEntry} children={appBody}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	{#if miniHint && page.route.id !== '/now-playing'}
@@ -828,7 +828,7 @@
 	.nt-toasts {
 		position: fixed;
 		inset-inline-end: var(--nt-space-3);
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-space-3));
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-mini-h, 0px) + var(--nt-space-3));
 		z-index: var(--nt-z-toast);
 		display: flex;
 		flex-direction: column;
@@ -903,10 +903,24 @@
 		.nt-appearance-chevron { display: none; }
 
 		.nt-miniplayer {
-			display: block;
-			padding: var(--nt-space-2) var(--nt-space-3);
+			position: fixed;
+			inset-inline: 0;
+			inset-block-end: var(--nt-tabbar-h);
+			z-index: var(--nt-z-player);
+			display: grid;
+			align-items: center;
+			block-size: var(--nt-active-mini-h);
+			max-inline-size: none;
+			padding-inline: var(--nt-space-3);
 			border-top: 1px solid var(--nt-border);
 			background: var(--nt-bg-raised);
+		}
+
+		.nt-miniplayer a { flex-wrap: nowrap; min-inline-size: 0; }
+		.nt-miniplayer :is(.nt-miniplayer-title, .nt-miniplayer-artist) {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
 		}
 
 		.nt-tabbar {

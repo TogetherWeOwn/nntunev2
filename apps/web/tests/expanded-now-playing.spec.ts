@@ -117,6 +117,11 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 	await tab(page, 'Search').click();
 	await expect(page).toHaveURL(/\/search$/);
 	await expect(miniLink(page)).toBeInViewport({ ratio: 1 });
+	const [mini, tabs] = await Promise.all([
+		page.getByTestId('mini-player').boundingBox(),
+		page.getByTestId('shell-tabbar').boundingBox()
+	]);
+	expect(mini!.y + mini!.height).toBeCloseTo(tabs!.y, 1);
 });
 
 test('direct entry is empty and offers standard Library access', async ({ page }) => {
