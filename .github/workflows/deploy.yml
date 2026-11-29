@@ -627,20 +627,46 @@ jobs:
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
         run: python3 .github/scripts/staging_api_schema_gate.py
+      - name: Prepare the disarmed trial runner secret
+        id: trial-identity-secret
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)
+        env:
+          PRIVATE_TRIAL_IDENTITY_TOKEN: ${{ secrets.PRIVATE_TRIAL_IDENTITY_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -I - <<'PY'
+          import json, os, re, time
+          from pathlib import Path
+
+          bearer = os.environ.get('PRIVATE_TRIAL_IDENTITY_TOKEN', '')
+          if not re.fullmatch(r'[A-Za-z0-9_-]{43}', bearer):
+              raise SystemExit('Disarmed trial bearer is absent or invalid.')
+          now = int(time.time())
+          target = Path(os.environ['RUNNER_TEMP']) / 'trial-identity-runner.json'
+          with target.open('x', encoding='ascii') as output:
+              json.dump({'PRIVATE_TRIAL_IDENTITY_RUNNER': f'v1:{now - 60}:{now + 900}:{bearer}'}, output)
+          PY
       - name: Deploy api to staging
         id: deploy
-        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success'
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success')
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }}
+          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
             status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
             [ "$status" -le 1 ] && printf '%s\n' "$receipt" > "$RUNNER_TEMP/staging-api-identity.json" || true
+      - name: Remove the disarmed trial runner input
+        if: always() && contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)
+        run: |
+          if [[ -f "$RUNNER_TEMP/trial-identity-runner.json" ]]; then
+            rm -- "$RUNNER_TEMP/trial-identity-runner.json"
+          fi
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record API deployment outcome
