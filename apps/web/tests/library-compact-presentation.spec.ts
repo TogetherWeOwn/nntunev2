@@ -88,6 +88,12 @@ test('desktop Tab reaches transport, sound, and native controls in order', async
 	await expect(feedback).toHaveText('Forward 10 seconds, now at 0:10.');
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 	await expect(page.getByTestId('player-next')).toBeVisible();
+	const queue = page.getByRole('button', { name: 'Queue', exact: true });
+	await queue.press('Enter');
+	const drawer = page.getByRole('dialog', { name: 'Playback queue' });
+	await expect(drawer.getByRole('button', { name: /Coral Night/ })).toHaveAttribute('aria-current', 'true');
+	await page.keyboard.press('Escape');
+	await expect(queue).toBeFocused();
 });
 
 for (const width of [320, 360, 390, 799]) {

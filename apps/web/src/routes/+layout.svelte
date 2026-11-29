@@ -474,7 +474,6 @@
 				bind:value={searchText}
 			/>
 		</form>
-
 		<div class="nt-appearance nt-appearance-control">
 			<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={16} />
 			<label for="nt-appearance-select">Appearance</label>
@@ -769,7 +768,6 @@
 
 	.nt-rail a[aria-current='page'], .nt-tabbar a[aria-current='page'] {
 		background: var(--nt-accent-tint);
-		border-color: color-mix(in srgb, var(--nt-accent) 30%, var(--nt-border));
 		color: var(--nt-accent);
 	}
 

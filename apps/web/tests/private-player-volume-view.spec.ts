@@ -42,8 +42,8 @@ test('keyboard volume follows private playback between Library and Now Playing',
 	await page.getByRole('button', { name: 'Play displayed from the top', exact: true }).click();
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.readyState >= node.HAVE_CURRENT_DATA)).toBe(true);
 	await expect(audio).toHaveJSProperty('currentSrc', origin + fixture.mediaPath(track.id));
-	await expect(volume).toBeEnabled();
 	await mobileSound.click();
+	await expect(volume).toBeEnabled();
 	await expect(volume).toHaveValue('100');
 	await volume.press('Home');
 	await volume.press('ArrowRight');

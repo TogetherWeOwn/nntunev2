@@ -180,8 +180,8 @@
 				<button class="nt-player-icon" aria-label="Close queue" title="Close queue"><Icon name="x" size={18} /></button>
 			</form>
 		</header>
-		<ol>
-			{#each queue.tracks as track, index}
+		<ol hidden={!queueOpen}>
+			{#each queueOpen ? queue.tracks : [] as track, index}
 				<li>
 					<button class="nt-button nt-button--ghost" type="button" aria-current={index === queue.currentIndex ? 'true' : undefined}
 						onclick={() => playQueued(index)}>
@@ -332,12 +332,10 @@
 	}
 	.nt-queue-drawer::backdrop { background: var(--nt-scrim); overflow: hidden; overscroll-behavior: contain; }
 	.nt-queue-drawer header { display: flex; align-items: center; justify-content: space-between; }
-	.nt-queue-drawer h2 { margin: 0; font-size: 1.38rem; }
 	.nt-queue-drawer ol { padding: 0; list-style: none; }
 	.nt-queue-drawer li button { display: grid; width: 100%; text-align: start; overflow-wrap: anywhere; }
 	.nt-queue-drawer li button:hover { background: var(--nt-surface-hover); }
 	.nt-queue-drawer li button[aria-current] { color: var(--nt-accent); background: var(--nt-accent-tint); }
-	.nt-queue-drawer li small { color: var(--nt-fg-muted); }
 
 	@media (max-width: 799px) {
 		.nt-player-row.sticky {
@@ -350,7 +348,6 @@
 		.sticky :global(.nt-player-seek) { grid-area: 2 / 1 / auto / -1; }
 		.sticky .nt-player-actions { grid-area: 1 / 3; gap: 0; }
 		.nt-player-art { inline-size: 2.36rem; }
-		.nt-player-track { gap: .43rem; }
 		.nt-player-identity strong { font-size: .76rem; }
 		.nt-player-identity small { font-size: .67rem; }
 		.nt-player-expand { display: none; }
