@@ -1106,6 +1106,17 @@ staging API Worker, a per-run probe ID supplied independently of the record,
 and the exact query-free synthetic URL. It reports only a verdict or a fixed
 failure reason.
 
+The protected production workflow checks redaction in a Wrangler `deploy`
+dry run and reads the production web Worker's effective settings before
+promotion. Observability is a Worker-level setting. Wrangler `versions
+upload` omits it. During an authorized production window, the Operator can
+apply the reviewed observability settings with Cloudflare's [script settings
+API][worker-settings] and record the pinned Worker's settings readback in the
+release evidence. A future production API lane must verify its own effective
+redaction before issuing production Subsonic credentials.
+
+[worker-settings]: https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/settings/methods/edit/
+
 Before any real Subsonic credentials are provisioned, the authorized
 operator must read back query-string redaction in the deployed staging API
 Worker's observability settings and verify it in that Worker's invocation log:
@@ -1439,17 +1450,13 @@ complete evidence. See the [first private release handoff](#first-private-releas
 
 ### Production Worker secret-shape gate
 
-The production lane refuses any production vars beyond `name` in
-`[env.production]` before uploading a version. The gate step
-(`.github/workflows/deploy-production.yml:233-241`) runs
-`node ci/check-production-secrets-shape.mjs`, which enforces the offline
-policy in `ci/check-production-secrets-shape.mjs:1-7`: the web Worker ships
-no bindings and needs no secrets, so its production env table must carry
-only `name` (current state: `apps/web/wrangler.toml:31-32`). It runs in the
-`deploy-production` job after that job checks out the validated promotion
-SHA (`.github/workflows/deploy-production.yml:210-214`), not in preflight
-(preflight checks out the dispatch tip,
-`.github/workflows/deploy-production.yml:84-86`). It is an offline
+The production lane allows the Worker name and the reviewed observability
+settings in `[env.production]`. The gate step runs
+`node ci/check-production-secrets-shape.mjs` before uploading a version.
+The web Worker needs no production bindings or secrets. The redaction checks
+require boolean `true` for `observability.redact_query_string` in both the
+dry-run deploy metadata and the effective Worker settings. The secret-shape
+check runs on the validated promotion SHA in the `deploy-production` job. It is an offline
 shape check — no credentials, no network — that reads key names only and
 never reads or prints values
 (`ci/check-production-secrets-shape.mjs:6-7`).
@@ -1554,9 +1561,8 @@ requires independent release approval. A push to `main` deploys to the
   a card link, never dismissed.
 - [ ] Secret-shape gate: the promotion run's `Require production Worker
   secret shape before upload` step passed on the promotion SHA
-  (`.github/workflows/deploy-production.yml:233-241` runs
-  `ci/check-production-secrets-shape.mjs`, which refuses any
-  `[env.production]` table beyond `name`). Same-checker CI coverage
+  (`ci/check-production-secrets-shape.mjs` allows the Worker name and the
+  reviewed observability settings). Same-checker CI coverage
   (`.github/workflows/ci.yml:824-842`) is not promotion evidence on its
   own; require the deploy-production job's pass on the exact head being
   promoted.

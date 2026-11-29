@@ -45,11 +45,21 @@ const CLEAN_TOML = '[env.production]\nname = "nntune-web"\n';
 const BAD_TOML = '[env.production.vars]\nFOO = "x"\n';
 
 describe("assertProductionSecretsShape", () => {
-  it("accepts the committed config: [env.production] with only a name", () => {
+  it("accepts the committed config with reviewed observability settings", () => {
     const config = readFileSync(new URL("../apps/web/wrangler.toml", import.meta.url), "utf8");
     assertProductionSecretsShape(config);
     assertProductionSecretsShape('[env.production]\nname = "nntune-web"\n');
     assertProductionSecretsShape('[env.staging.vars]\nFOO = "x"\n');
+  });
+
+  it("refuses unreviewed production observability options", () => {
+    for (const config of [
+      '[env.production.observability]\nlogs.enabled = true\n',
+      '[env]\nproduction = { observability = { enabled = { extra = true } } }\n',
+      '[[env.production.observability]]\nenabled = false\n',
+    ]) {
+      assert.throws(() => assertProductionSecretsShape(config), /review production secret requirements/);
+    }
   });
 
   it("refuses production vars in every valid TOML spelling", () => {

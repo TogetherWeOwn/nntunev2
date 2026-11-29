@@ -602,24 +602,29 @@ test.describe('production seed gate (exact checked-in block, stubbed wrangler)',
 });
 
 test.describe('production secret-shape gate (workflow wiring pin)', () => {
-  test('the secret-shape step runs after the dry-run and before the version upload', () => {
+  test('the secret-shape check precedes the redaction checks and version upload', () => {
     // The checker itself is covered by ci/test-check-production-secrets-shape.mjs
-    // (ci-ok job); this pins the wiring: offline shape proof on the validated
-    // SHA after wrangler accepts the config, before any version upload.
+    // This pins the offline shape and redaction checks on the validated SHA
+    // and the effective redaction read before any version upload.
     const stepAt = productionWorkflow.indexOf(
       'node ci/check-production-secrets-shape.mjs',
     );
     expect(stepAt).toBeGreaterThan(-1);
     const dryRunAt = productionWorkflow.indexOf(
-      'Build production target without deploying',
+      'Verify configured production query redaction without deploying',
+    );
+    const readbackAt = productionWorkflow.indexOf(
+      'Require effective production query redaction before upload',
     );
     const uploadAt = productionWorkflow.indexOf(
       'Upload reviewed production version',
     );
-    expect(dryRunAt).toBeGreaterThan(-1);
-    expect(uploadAt).toBeGreaterThan(-1);
-    expect(stepAt).toBeGreaterThan(dryRunAt);
-    expect(stepAt).toBeLessThan(uploadAt);
+    expect(dryRunAt).toBeGreaterThan(stepAt);
+    expect(readbackAt).toBeGreaterThan(dryRunAt);
+    expect(uploadAt).toBeGreaterThan(readbackAt);
+    const dryRunStep = productionWorkflow.slice(dryRunAt, readbackAt);
+    expect(dryRunStep).toContain('wrangler deploy --dry-run --env production');
+    expect(dryRunStep).toContain('--redacted-upload "$upload_body"');
     // A position check alone cannot prove the step blocks the job (`|| true`,
     // continue-on-error, if: false, or the command demoted to a comment all
     // keep it green), so extract the exact step block and require the run

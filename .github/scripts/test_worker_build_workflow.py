@@ -75,6 +75,36 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         observability = tomllib.loads("\n".join(line.removeprefix("# ") for line in block.splitlines()))
         self.assertIs(observability.get("redact_query_string"), True)
 
+    def test_production_upload_requires_query_redaction(self):
+        config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
+        self.assertEqual(config["env"]["production"]["observability"], {
+            "enabled": False, "redact_query_string": True,
+        })
+        workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
+        check = workflow.index("--redacted-upload")
+        readback = workflow.index(".github/scripts/production_web_redaction.py")
+        self.assertLess(workflow.index("deploy --dry-run --env production"), check)
+        self.assertLess(check, readback)
+        self.assertLess(readback, workflow.index("versions upload --env production"))
+
+    def test_effective_production_redaction_requires_pinned_worker_and_boolean_true(self):
+        import runpy
+
+        verify = runpy.run_path(str(ROOT / ".github/scripts/production_web_redaction.py"))["verify"]
+        account, worker = "a" * 32, "b" * 32
+        env = {"CLOUDFLARE_ACCOUNT_ID": account, "WORKER_ID": worker, "CLOUDFLARE_API_TOKEN": "synthetic"}
+        prefix = f"/client/v4/accounts/{account}/workers"
+        identity = {"id": worker, "name": "nntune-web"}
+        for value in (True, False, "true", None):
+            read = Mock(side_effect=[identity, {"observability": {"redact_query_string": value}}])
+            self.assertIs(verify(env, read), value is True)
+            self.assertEqual([call.args[0] for call in read.call_args_list], [
+                f"{prefix}/workers/{worker}", f"{prefix}/scripts/nntune-web/settings",
+            ])
+        read = Mock(return_value={**identity, "name": "nntune-web-staging"})
+        self.assertFalse(verify(env, read))
+        self.assertEqual(read.call_count, 1)
+
     def test_synthetic_invocation_record(self):
         probe_id = uuid4().hex
         clean_url = "https://staging.example.test/v1/plans"

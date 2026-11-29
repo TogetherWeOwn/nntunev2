@@ -1,7 +1,8 @@
 // Production Worker secret-shape check for the web frontend's wrangler config.
 //
 // Offline policy gate (no credentials, no network): the web Worker ships no
-// bindings and needs no secrets, so [env.production] must carry only `name`.
+// bindings and needs no secrets. Production allows its name and the two
+// reviewed observability settings. The upload gate validates redaction.
 // Anything beyond refuses with a pointer to this file, so a config that grows
 // a production vars/secrets table is reviewed here first. Names only; values
 // are never read or printed.
@@ -23,7 +24,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // config must carry no production vars/secret tables. Any future
 // production var or secret requirement must be reviewed here first
 // (declare the required secret NAMES and verify them), so a config that
-// grows an env.production table beyond its name refuses before any
+// grows an env.production table beyond the reviewed settings refuses before any
 // deploy. Parsed TOML-aware with no dependencies: quoted or spaced table
 // headers (["env"."production"."vars"], [ env . production . vars ]),
 // dotted keys (production.vars.X under [env]), and inline tables
@@ -297,10 +298,20 @@ function productionBeyondName(root) {
   const nodes = Array.isArray(production) ? production : [production];
   for (const node of nodes) {
     if (!node || typeof node !== "object" || Array.isArray(node)) return "env.production";
-    const extra = Object.keys(node).filter((key) => key !== "name");
+    const extra = Object.keys(node).filter((key) => key !== "name" && key !== "observability");
     if (extra.length > 0) return `env.production.${extra[0]}`;
+    if (Object.hasOwn(node, "observability")) {
+      const settings = node.observability;
+      if (Object.keys(settings).some((key) => !isObservabilityLeaf(key) || !settings[key]?.scalar)) {
+        return "env.production.observability";
+      }
+    }
   }
   return null;
+}
+
+function isObservabilityLeaf(key) {
+  return key === "enabled" || key === "redact_query_string";
 }
 
 function refuseProductionTable(label) {
@@ -322,7 +333,8 @@ export function assertProductionSecretsShape(configText) {
       if (
         segments.length > 2 &&
         segments[0] === "env" &&
-        segments[1] === "production"
+        segments[1] === "production" &&
+        !(segments.length === 3 && segments[2] === "observability" && !trimmed.startsWith("[["))
       ) {
         refuseProductionTable(segments.join("."));
       }
@@ -335,10 +347,9 @@ export function assertProductionSecretsShape(configText) {
     const segments = splitTomlKey(assignment[0]).filter((s) => s !== "");
     if (segments.length === 0) continue;
     const full = [...current, ...segments];
-    // The `name` leaf itself (e.g. `name = "..."` under [env.production])
-    // is the allowed production name; anything else beyond env.production
-    // needs gate review first.
-    const beyondName = full.length > 2 && (full[2] !== "name" || full.length > 3);
+    const allowed = (full.length === 3 && ["name", "observability"].includes(full[2])) ||
+      (full.length === 4 && full[2] === "observability" && isObservabilityLeaf(full[3]));
+    const beyondName = full.length > 2 && !allowed;
     if (beyondName && full[0] === "env" && full[1] === "production") {
       refuseProductionTable(full.join("."));
     }

@@ -314,9 +314,6 @@ jobs:
           version="$("$shim/npx" wrangler --version)"
           test "$version" = "${WRANGLER_VERSION:?}"
           printf '%s\n' "$shim" >> "$GITHUB_PATH"
-      - name: Build production target without deploying
-        working-directory: apps/web
-        run: npx wrangler deploy --dry-run --env production --outdir dist-production
       - name: Require production Worker secret shape before upload
         # Offline shape check, not a secret read: the web Worker ships no
         # bindings and needs no secrets, so any production vars table in
@@ -326,6 +323,15 @@ jobs:
         # out the dispatch tip, while this job checked out the validated
         # promotion SHA above.
         run: node ci/check-production-secrets-shape.mjs
+      - name: Verify configured production query redaction without deploying
+        working-directory: apps/web
+        run: |
+          set -euo pipefail
+          upload_body=$(mktemp)
+          trap 'rm -- "$upload_body"' EXIT
+          # Observability is Worker-level metadata and versions upload omits it.
+          npx wrangler deploy --dry-run --env production --outdir dist-production --outfile "$upload_body"
+          python3 -I ../../.github/scripts/check_worker_upload.py --redacted-upload "$upload_body"
       - name: Require verified private rollback target before upload
         env: &rollback-env
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
@@ -336,6 +342,13 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DOMAIN: ${{ needs.preflight.outputs.domain }}
         run: node ci/production-maintenance/final-smoke-rollback.mjs check-seed
+      - name: Require effective production query redaction before upload
+        if: inputs.mode == 'promote'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+        run: exec timeout -k 2s 15s python3 -I .github/scripts/production_web_redaction.py
       # Check the same name-based Wrangler read used by the shared action,
       # after the authenticated immutable Worker and maintenance checks.
       - name: Require one-time production seed deployment
