@@ -114,8 +114,8 @@ body:has(.nt-topbar) { padding-block-end: calc(var(--nt-tabbar-h) + var(--nt-act
 .nt-player-icon {
 	display: inline-grid;
 	place-items: center;
-	inline-size: 2.12rem;
-	block-size: 2.12rem;
+	inline-size: var(--nt-player-icon-size, 2.12rem);
+	block-size: var(--nt-player-icon-size, 2.12rem);
 	padding: 0;
 	border: 0;
 	border-radius: .55rem;
@@ -126,7 +126,7 @@ body:has(.nt-topbar) { padding-block-end: calc(var(--nt-tabbar-h) + var(--nt-act
 .nt-player-icon:hover, .nt-player-icon[aria-expanded='true'] { background: var(--nt-surface-hover); color: var(--nt-accent); }
 .nt-player-icon:disabled, .nt-player-icon[aria-disabled='true'], .nt-player-range:disabled { opacity: .5; cursor: default; }
 @media (pointer: coarse) {
-	.nt-player-icon { min-width: var(--nt-target-coarse); min-height: var(--nt-target-coarse); }
+	.nt-player-icon { --nt-player-icon-size: var(--nt-target-coarse); }
 }
 
 .nt-player-range {

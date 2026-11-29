@@ -75,6 +75,9 @@
 	};
 </script>
 
+<svelte:document onpointerdown={(event) => {
+	if (volumeOpen && !volumeTrigger?.parentElement?.contains(event.target as Node)) volumeOpen = false;
+}} />
 <section aria-label="Player">
 	<h2 class:nt-visually-hidden={sticky}>Now playing</h2>
 	<div class="nt-player-row" class:sticky data-testid={sticky ? 'player-bar' : undefined}>
@@ -349,7 +352,6 @@
 		.sticky .nt-player-actions { grid-area: 1 / 3; gap: 0; }
 		.nt-player-art { inline-size: 2.36rem; }
 		.nt-player-identity strong { font-size: .76rem; }
-		.nt-player-identity small { font-size: .67rem; }
 		.nt-player-expand { display: none; }
 		.sticky .nt-volume-trigger { display: inline-grid; }
 		.sticky .nt-volume {
