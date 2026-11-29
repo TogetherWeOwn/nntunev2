@@ -440,12 +440,14 @@ seed the singleton checkpoint with the sequence, schema sequence, UTC
 publication time and digest computed by `Snapshot.read`. Confirm the
 mirror refresh role has `TEMP`, catalogue DML and checkpoint SELECT/UPDATE
 on that mirror. The refresh role is the sole catalogue writer after
-handoff. Use the mirror-specific libpq configuration with TLS
-`verify-full`, provided in the service environment via Operator custody.
+handoff. Provide the direct mirror libpq settings in the service
+environment via Operator custody, including `PGHOST`, `PGDATABASE` and
+`PGSSLMODE=verify-full`.
 
 Schedule verified core exports twice weekly. The hourly spool check
 emits a JSON summary with elapsed time and age in seconds. Route the
 alert command's JSON stdin to the existing n8n path during activation.
+Supply the adapter's own configuration through its credential file.
 Alerts cover failed runs, checksum mismatch, schema changes and age
 over four days. Forward cycle summaries to the progress log from the
 host during activation.

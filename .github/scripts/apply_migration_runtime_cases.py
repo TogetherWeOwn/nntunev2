@@ -64,7 +64,7 @@ MIRROR_FILES = [
     ("0030_mb_mirror_w6b.sql",
      "004fd5068e141c330d45fcc2cf23d48dc5623752b671d0b17fda8f085178b6ef"),
     ("0064_mb_cc0_refresh_state.sql",
-     "912f3a1a247b7555455cb367ae742ab088d45123741688baa07690ba79ef6cf5"),
+     "016fd75a3d8209117e06d5299bc8d57f89862557ba2a4244dd452c0d1124fe28"),
 ]
 
 ADVISORY_KEY = 7271901
