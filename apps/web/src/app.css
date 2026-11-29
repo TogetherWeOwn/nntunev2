@@ -91,68 +91,12 @@ a {
 	}
 }
 
-html { scroll-padding-block-end: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px)); }
-html:has(.nt-player-row.sticky) { --nt-active-player-h: var(--nt-player-h); }
-body:has(.nt-topbar) { padding-block-end: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px)); }
+html { scroll-padding-block-end: var(--nt-tabbar-h); }
+body:has(.nt-topbar) { padding-block-end: var(--nt-tabbar-h); }
 
 @media (max-width: 799px) {
 	:root {
 		--nt-tabbar-h: calc(3.35rem + env(safe-area-inset-bottom));
 		--nt-topbar-h: 3.55rem;
 	}
-}
-
-.nt-visually-hidden {
-	position: absolute;
-	inline-size: 1px;
-	block-size: 1px;
-	overflow: hidden;
-	clip-path: inset(50%);
-	white-space: nowrap;
-}
-
-.nt-player-icon {
-	display: inline-grid;
-	place-items: center;
-	inline-size: var(--nt-player-icon-size, 2.12rem);
-	block-size: var(--nt-player-icon-size, 2.12rem);
-	padding: 0;
-	border: 0;
-	border-radius: .55rem;
-	background: transparent;
-	color: var(--nt-fg-muted);
-	cursor: pointer;
-}
-.nt-player-icon:hover, .nt-player-icon[aria-expanded='true'] { background: var(--nt-surface-hover); color: var(--nt-accent); }
-.nt-player-icon:disabled, .nt-player-icon[aria-disabled='true'], .nt-player-range:disabled { opacity: .5; cursor: default; }
-@media (pointer: coarse) {
-	.nt-player-icon { --nt-player-icon-size: var(--nt-target-coarse); }
-}
-
-.nt-player-range {
-	appearance: none;
-	block-size: 1.25rem;
-	margin: 0;
-	background: transparent;
-}
-.nt-player-range:dir(rtl) { --nt-range-direction: to left; }
-.nt-player-range::-webkit-slider-runnable-track {
-	height: .22rem;
-	border-radius: var(--nt-radius-pill);
-	background: linear-gradient(var(--nt-range-direction, to right), var(--nt-accent) var(--nt-range-fill), var(--nt-slider-track) var(--nt-range-fill));
-}
-.nt-player-range::-webkit-slider-thumb {
-	appearance: none;
-	width: .56rem;
-	height: .56rem;
-	margin-top: -.17rem;
-	border-radius: 50%;
-	background: var(--nt-accent);
-}
-.nt-player-range::-moz-range-track { height: .22rem; border-radius: var(--nt-radius-pill); background: var(--nt-slider-track); }
-.nt-player-range::-moz-range-progress { height: .22rem; border-radius: var(--nt-radius-pill); background: var(--nt-accent); }
-.nt-player-range::-moz-range-thumb { width: .56rem; height: .56rem; border: 0; border-radius: 50%; background: var(--nt-accent); }
-
-@media (forced-colors: active) {
-	.nt-player-range { appearance: auto; }
 }

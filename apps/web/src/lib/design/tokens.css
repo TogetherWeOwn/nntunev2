@@ -225,7 +225,6 @@
 	--nt-surface-tint-hover: rgb(242 244 248 / 0.12);
 	--nt-surface-tint-press: rgb(242 244 248 / 0.16);
 	--nt-fg-subtle: #8f9ab1;
-	--nt-slider-track: #5e6982;
 	--nt-accent-tint: #1b2644;
 	--nt-scrim: rgb(0 0 0 / 0.6);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
@@ -242,7 +241,6 @@
 		--nt-surface-tint-hover: rgb(20 24 36 / 0.12);
 		--nt-surface-tint-press: rgb(20 24 36 / 0.16);
 		--nt-fg-subtle: #606a84;
-		--nt-slider-track: #868ea3;
 		--nt-accent-tint: #e9edff;
 		--nt-scrim: rgb(11 13 18 / 0.45);
 		--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
@@ -259,7 +257,6 @@
 	--nt-surface-tint-hover: rgb(20 24 36 / 0.12);
 	--nt-surface-tint-press: rgb(20 24 36 / 0.16);
 	--nt-fg-subtle: #606a84;
-	--nt-slider-track: #868ea3;
 	--nt-accent-tint: #e9edff;
 	--nt-scrim: rgb(11 13 18 / 0.45);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
@@ -275,7 +272,6 @@
 	--nt-surface-tint-hover: rgb(242 244 248 / 0.12);
 	--nt-surface-tint-press: rgb(242 244 248 / 0.16);
 	--nt-fg-subtle: #8f9ab1;
-	--nt-slider-track: #5e6982;
 	--nt-accent-tint: #1b2644;
 	--nt-scrim: rgb(0 0 0 / 0.6);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);

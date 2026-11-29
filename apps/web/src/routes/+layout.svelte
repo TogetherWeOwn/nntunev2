@@ -291,7 +291,7 @@
 		menuOpener = null;
 	}
 
-	let playerOpener: string | undefined;
+	let miniLink: HTMLAnchorElement | undefined = $state();
 	let desktopNowPlayingLink: HTMLAnchorElement | undefined = $state();
 	let expandedFromOpener = false;
 
@@ -302,7 +302,6 @@
 			event.ctrlKey || event.metaKey || event.shiftKey
 		) return;
 		event.preventDefault();
-		playerOpener = (event.currentTarget as HTMLElement).id || undefined;
 		void goto('/now-playing', { state: { nowPlayingFromMini: true } });
 	}
 
@@ -316,11 +315,7 @@
 			restoreAfterNavigation = false;
 			restoreFocus();
 		} else if (returnToOpener) {
-			const opener = [
-				playerOpener ? document.getElementById(playerOpener) : null,
-				desktopNowPlayingLink,
-				document.getElementById('nt-player-track')
-			].find((link) => link?.getClientRects().length);
+			const opener = [desktopNowPlayingLink, miniLink].find((link) => link?.getClientRects().length);
 			opener?.focus({ preventScroll: true });
 			// Auth teardown can remove both openers.
 			if (document.activeElement !== opener) focusMain();
@@ -547,8 +542,19 @@
 	{#if page.route.id === null}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} sticky={page.route.id !== '/now-playing'}
+		<AppPlayer {claimShareEntry} children={appBody} allowDesktopRow={page.route.id !== '/now-playing'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
+	{/if}
+	{#if miniHint && page.route.id !== '/now-playing'}
+		<div class="nt-miniplayer nt-wrap" data-testid="mini-player">
+			<a href="/now-playing" bind:this={miniLink} onclick={openNowPlaying}>
+				<span class="nt-miniplayer-title">{miniHint.title}</span>
+				{#if miniHint.artist}
+					<span class="nt-miniplayer-artist">{miniHint.artist}</span>
+				{/if}
+				<span class="nt-miniplayer-context">Now Playing</span>
+			</a>
+		</div>
 	{/if}
 	<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-destinations nt-tabbar">
 		{@render destinations()}
@@ -722,7 +728,7 @@
 		container: shell / inline-size;
 		display: grid;
 		grid-template-columns: var(--nt-rail-w) minmax(0, 1fr) auto;
-		min-block-size: calc(100dvh - var(--nt-topbar-h) - var(--nt-tabbar-h) - var(--nt-active-player-h, 0px));
+		min-block-size: calc(100dvh - var(--nt-topbar-h) - var(--nt-tabbar-h));
 	}
 
 	.nt-body > :global(main) { min-inline-size: 0; }
@@ -816,10 +822,14 @@
 
 	.nt-tabbar { display: none; }
 
+	.nt-miniplayer {
+		display: none;
+	}
+
 	.nt-toasts {
 		position: fixed;
 		inset-inline-end: var(--nt-space-3);
-		bottom: calc(var(--nt-tabbar-h) + var(--nt-active-player-h, 0px) + var(--nt-space-3));
+		bottom: calc(var(--nt-tabbar-h) + var(--nt-space-3));
 		z-index: var(--nt-z-toast);
 		display: flex;
 		flex-direction: column;
@@ -858,6 +868,23 @@
 		padding-block: var(--nt-space-3);
 	}
 
+	.nt-miniplayer a {
+		display: flex;
+		align-items: baseline;
+		gap: var(--nt-space-1) var(--nt-space-2);
+		color: var(--nt-fg);
+		text-decoration: none;
+	}
+
+	.nt-miniplayer-title {
+		font-weight: 600;
+	}
+
+	.nt-miniplayer-artist,
+	.nt-miniplayer-context {
+		color: var(--nt-fg-muted);
+	}
+
 	@media (width <= 55rem) {
 		.nt-topbar { grid-template-columns: auto minmax(0, 26rem) 1fr auto; padding-inline: 1rem; }
 		.nt-body { --nt-rail-w: var(--nt-rail-w-icons); }
@@ -875,6 +902,13 @@
 		.nt-appearance-control { padding-inline: .65rem; }
 		.nt-appearance-control label { position: absolute; clip-path: inset(50%); }
 		.nt-appearance-chevron { display: none; }
+
+		.nt-miniplayer {
+			display: block;
+			padding: var(--nt-space-2) var(--nt-space-3);
+			border-top: 1px solid var(--nt-border);
+			background: var(--nt-bg-raised);
+		}
 
 		.nt-tabbar {
 			position: fixed;
