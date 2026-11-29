@@ -5,6 +5,7 @@
 	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY } from '../library/cache.js';
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { clearMiniPlayerHint } from '../shell/mini-player.js';
+	import { resolveStreamUrl } from '../library/stream-url.js';
 	import NativePlayer from './NativePlayer.svelte';
 	import PlaybackSpeedControl from './PlaybackSpeedControl.svelte';
 	import ShortcutHelp from './ShortcutHelp.svelte';
@@ -20,11 +21,12 @@
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, allowDesktopRow }: {
+	let { children, claimShareEntry, signedOut, sticky, openNowPlaying }: {
 		children: Snippet;
 		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
-		allowDesktopRow?: boolean;
+		sticky?: boolean;
+		openNowPlaying?: (event: MouseEvent) => void;
 	} = $props();
 	let shareOwner: string | undefined;
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined);
@@ -37,6 +39,13 @@
 	const currentTrack = $derived(queueCurrentTrack($queue));
 	const streamUrl = $derived(player.streamFor(currentTrack));
 	const sleepTimer = media.sleepTimer;
+	function playQueued(index: number): void {
+		const snapshot = queue.snapshot;
+		const track = snapshot.tracks[index];
+		if (!track) return;
+		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
+		if (source) void media.playSelected(snapshot, index, source);
+	}
 	let shortcutHelp = $state.raw<ReturnType<typeof ShortcutHelp>>();
 	let shortcutScope = $state<HTMLDivElement>();
 	function onShortcutKeydown(event: KeyboardEvent) {
@@ -66,7 +75,7 @@
 </script>
 <svelte:window onkeydown={onShortcutKeydown} />
 {#snippet soundControls(part: 'controls' | 'status')}
-	<VolumeControls {...$sound} {part} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />
+	<VolumeControls {...$sound} {part} compact={sticky} onvolumeinput={media.sound.setVolume} ontogglemute={media.sound.toggleMute} />
 {/snippet}
 <svelte:document onvisibilitychange={() => { if (document.visibilityState === 'visible') sleepTimer.tick(); }} />
 {@render children()}
@@ -75,7 +84,8 @@
 	<div class="nt-wrap" bind:this={shortcutScope}>
 		<NativePlayer {currentTrack} mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} volumeControls={soundControls}
 			playbackStatus={streamUrl ? $playbackStatus : 'paused'} playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent}
-			retryCurrent={media.retryCurrent} {allowDesktopRow}
+			retryCurrent={media.retryCurrent} {sticky} {openNowPlaying}
+			queue={$queue} previous={media.previousFromTransport} next={() => media.nextFromQueue('system')} {playQueued}
 			seekState={$absoluteSeek} seek={media.seek}
 			{...$seekFeedback} restartCurrentTrack={media.restart} jumpRelative={media.jump} {favoriteAction} />
 		<ShortcutHelp bind:this={shortcutHelp} actions={appShortcutActions} buttonClass="nt-button nt-button--ghost" playerScoped />

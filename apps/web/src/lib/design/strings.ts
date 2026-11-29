@@ -61,7 +61,11 @@ export const DESIGN_STRINGS_EN: Record<DesignStringKey, string> = {
 	'design.icon.wifi-off': 'Offline',
 	'design.icon.refresh-cw': 'Retry',
 	'design.icon.grip-vertical': 'Reorder',
-	'design.icon.video': 'Video'
+	'design.icon.video': 'Video',
+	'design.icon.mark': 'NNTune',
+	'design.icon.moon': 'Dark appearance',
+	'design.icon.sun': 'Light appearance',
+	'design.icon.expand': 'Open Now Playing'
 };
 
 export function designString(key: DesignStringKey): string {

@@ -59,7 +59,7 @@ global reduce rule. Durations and times render with tabular figures.
 
 ## Icons (`icons.ts`, `Icon.svelte`)
 
-49 stencils for the R1/R2 surfaces on a 24-unit grid in `currentColor`.
+53 stencils for the shell and player on a 24-unit grid in `currentColor`.
 Stroked chrome at weight 2 with round caps; solid fills for transport
 glyphs, status dots and the liked heart. Hosts render through `Icon`:
 

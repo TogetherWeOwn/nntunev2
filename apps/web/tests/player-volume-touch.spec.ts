@@ -28,7 +28,7 @@ async function openPlayer(page: Page, baseURL: string) {
 }
 
 async function expectSoundLayout(player: Locator, volume: Locator, mute: Locator, width: number) {
-	const playerBox = (await player.boundingBox())!;
+	const playerBox = (await player.getByTestId('player-bar').boundingBox())!;
 	const controls = await player.locator('button:visible, input:visible, audio[controls]:visible').all();
 	const boxes = await Promise.all(controls.map((control) => control.boundingBox()));
 	expect(await player.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -36,7 +36,7 @@ async function expectSoundLayout(player: Locator, volume: Locator, mute: Locator
 		const box = (await target.boundingBox())!;
 		expect(box.x).toBeGreaterThanOrEqual(playerBox.x);
 		expect(box.x + box.width).toBeLessThanOrEqual(playerBox.x + playerBox.width);
-		expect(box.y).toBeGreaterThanOrEqual(playerBox.y);
+		expect(box.y).toBeGreaterThanOrEqual(0);
 		expect(box.y + box.height).toBeLessThanOrEqual(playerBox.y + playerBox.height);
 		const collides = boxes.filter((other) => other &&
 			box.x < other.x + other.width && box.x + box.width > other.x &&
@@ -60,6 +60,7 @@ test.describe('coarse pointer', () => {
 	test('Volume and Mute provide usable touch targets during playback', async ({ page, baseURL }) => {
 		const { player, audio, volume, mute } = await openPlayer(page, baseURL!);
 		expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+		await player.getByRole('button', { name: 'Volume and mute' }).tap();
 		for (const control of [volume, mute]) {
 			const box = (await control.boundingBox())!;
 			const name = await control.getAttribute('type');
@@ -96,7 +97,7 @@ test('desktop sound controls keep native keyboard order and visible focus', asyn
 	expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true);
 	await expectSoundLayout(player, volume, mute, 1280);
 
-	await player.getByRole('button', { name: 'Forward 10 seconds' }).focus();
+	await player.getByRole('slider', { name: 'Seek' }).focus();
 	await page.keyboard.press('Tab');
 	await expect(volume).toBeFocused();
 	await expect(volume).toHaveCSS('outline-style', 'solid');

@@ -18,6 +18,7 @@ test('keyboard volume follows private playback between Library and Now Playing',
 	const audio = transport.getByTestId(player.audio).and(page.locator('audio'));
 	const volume = transport.getByRole('slider', { name: /^Volume / });
 	const mini = page.getByTestId('mini-player').getByRole('link', { name: /Now Playing/ });
+	const mobileSound = transport.getByRole('button', { name: 'Volume and mute' });
 	const main = page.getByRole('main');
 
 	const expectSavedVolume = async (percent: number) => {
@@ -42,6 +43,7 @@ test('keyboard volume follows private playback between Library and Now Playing',
 	await expect.poll(() => audio.evaluate((node: HTMLAudioElement) => node.readyState >= node.HAVE_CURRENT_DATA)).toBe(true);
 	await expect(audio).toHaveJSProperty('currentSrc', origin + fixture.mediaPath(track.id));
 	await expect(volume).toBeEnabled();
+	await mobileSound.click();
 	await expect(volume).toHaveValue('100');
 	await volume.press('Home');
 	await volume.press('ArrowRight');
@@ -54,6 +56,7 @@ test('keyboard volume follows private playback between Library and Now Playing',
 
 	await main.getByRole('button', { name: 'Back', exact: true }).click();
 	await expect(page).toHaveURL(origin + library.path);
+	await mobileSound.click();
 	await expectSavedVolume(2);
 	await openNowPlaying();
 	await expectSavedVolume(2);

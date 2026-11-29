@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { tick, type ComponentProps, type Snippet } from 'svelte';
-	import { MediaQuery } from 'svelte/reactivity';
+	import { type ComponentProps, type Snippet } from 'svelte';
+	import Icon from '../design/Icon.svelte';
+	import Artwork from './Artwork.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import NativeAudio from './NativeAudio.svelte';
 	import PlayerSeek from './PlayerSeek.svelte';
 	import type { PlaybackStatus } from './mediaController.js';
-	import type { Track } from './queue.js';
+	import type { QueueState, Track } from './queue.js';
 	import type { JumpDirection } from './relativeJump.js';
 
 	let {
@@ -13,11 +14,16 @@
 		playbackStatus, playCurrent, pauseCurrent, retryCurrent,
 		seekState, seek,
 		restartCanSeek, restartStatus, restartStatusVersion, restartCurrentTrack,
-		favoriteAction, allowDesktopRow = true,
+		favoriteAction, sticky = false, openNowPlaying, queue, previous, next, playQueued,
 		jumpStatus, jumpStatusVersion, jumpRelative, volumeControls
 	}: ComponentProps<typeof NativeAudio> & {
 		volumeControls: Snippet<['controls' | 'status']>;
-		currentTrack: Pick<Track, 'id' | 'title' | 'artist'> | null;
+		currentTrack: Track | null;
+		queue: QueueState;
+		previous: () => void;
+		next: () => void;
+		playQueued: (index: number) => void;
+		openNowPlaying?: (event: MouseEvent) => void;
 		seekState: ComponentProps<typeof PlayerSeek>['state'];
 		seek: ComponentProps<typeof PlayerSeek>['seek'];
 		playbackStatus: PlaybackStatus;
@@ -32,38 +38,32 @@
 		jumpStatusVersion: number;
 		jumpRelative: (direction: JumpDirection) => void;
 		favoriteAction?: Snippet<[statusOnly: boolean]>;
-		allowDesktopRow?: boolean;
+		sticky?: boolean;
 	} = $props();
-	// Match the shell's mobile cutoff. Only the accessory controls change hosts.
-	const wideShell = new MediaQuery('(width > 799px)');
-	const desktop = $derived(allowDesktopRow && wideShell.current);
-	let row = $state<HTMLDivElement>(), passive = $state<HTMLDivElement>(), jumps = $state<HTMLDivElement>();
+	let drawer = $state<HTMLDialogElement>();
+	let queueOpen = $state(false);
+	let volumeOpen = $state(false);
+	let volumeTrigger = $state<HTMLButtonElement>();
+	const drawerId = $props.id();
+	const volumeId = drawerId + '-volume';
+
+	function closeVolume(event: KeyboardEvent): void {
+		if (event.key !== 'Escape' || !volumeTrigger?.getClientRects().length) return;
+		event.preventDefault();
+		volumeOpen = false;
+		volumeTrigger?.focus();
+	}
+
 	$effect(() => {
-		if (!row || !passive || !jumps) return;
-		// Match reading order without remounting the live regions or moving Seek and the jumps.
-		const before = desktop ? null : jumps;
-		if (passive.nextElementSibling === before) return;
-		if (row.moveBefore) row.moveBefore(passive, before);
-		else row.insertBefore(passive, before);
+		if (!sticky) {
+			drawer?.close();
+			queueOpen = false;
+			volumeOpen = false;
+		}
 	});
-	let wasDesktop = false;
-	$effect.pre(() => {
-		if (desktop === wasDesktop) return;
-		wasDesktop = desktop;
-		const active = document.activeElement;
-		const host = row;
-		if (!active || !host?.contains(active)) return;
-		const selector = ['[data-testid="player-favorite"]', '.nt-sound input', '.nt-sound button']
-			.find((candidate) => active.matches(candidate));
-		if (!selector) return;
-		void tick().then(() => {
-			// Don't steal focus if the user has already moved to a different control.
-			if (!active.isConnected && document.activeElement === document.body) {
-				host.querySelector<HTMLElement>(selector)?.focus();
-			}
-		});
-	});
+
 	const canPause = $derived(playbackStatus === 'playing' || playbackStatus === 'starting');
+	const playLabel = $derived(playbackStatus === 'error' || playbackStatus === 'retrying' ? 'Retry playback' : canPause ? 'Pause' : 'Play');
 	const statusText: Record<PlaybackStatus, string> = {
 		unavailable: 'Playback is unavailable.',
 		paused: 'Paused',
@@ -76,65 +76,123 @@
 </script>
 
 <section aria-label="Player">
-	<h2>Now playing</h2>
-	<div class="nt-player-row" class:desktop bind:this={row}>
-		<div class="nt-player-left">
-			{#if currentTrack}
+	<h2 class:nt-visually-hidden={sticky}>Now playing</h2>
+	<div class="nt-player-row" class:sticky data-testid={sticky ? 'player-bar' : undefined}>
+		{#if currentTrack}
+			{#if sticky}
+				<div data-testid="mini-player">
+					<a class="nt-player-track" id="nt-player-track" href="/now-playing" onclick={openNowPlaying}>
+						<span class="nt-player-art" aria-hidden="true"><Artwork src={currentTrack.artworkUrl} /></span>
+						<span class="nt-player-identity" data-testid="library-now-playing">
+							<strong>{displayTitle(currentTrack)}</strong>{#if displayArtist(currentTrack)}<span hidden>{' — '}</span><small>{displayArtist(currentTrack)}</small>{/if}
+						</span>
+						<span class="nt-visually-hidden">Now Playing</span>
+					</a>
+				</div>
+			{:else}
 				<p class="nt-player-identity" data-testid="library-now-playing">
 					{displayTitle(currentTrack)}{#if displayArtist(currentTrack)}{' — '}{displayArtist(currentTrack)}{/if}
 				</p>
 			{/if}
-			{#if desktop}{@render favoriteAction?.(false)}{/if}
-		</div>
-		<div class="nt-player-primary">
-			{@render transport()}
-			{#key seekState.attachment}<PlayerSeek state={seekState} {seek} />{/key}
-		</div>
-		<div class="nt-player-passive" bind:this={passive}>
-			{#key seekState.attachment}
-				<p class="nt-seek-feedback" aria-live="polite" aria-atomic="true">
-					{#if seekState.seeking}<span aria-hidden="true">Seeking… </span>{/if}
-					{#key seekState.feedbackVersion}{#if seekState.feedback}<span>{seekState.feedback}</span>{/if}{/key}
-				</p>
-			{/key}
-			{#if !desktop}{@render volumeControls('controls')}{/if}
-			{@render statusLines()}
-		</div>
-		{@render jumpExtension()}
-		{#if desktop}
-			<div class="nt-player-right">{@render volumeControls('controls')}</div>
 		{/if}
-	</div>
-</section>
-
-{#snippet transport()}
-	<div class="nt-library-player-controls">
-		<button class="nt-button nt-library-transport" type="button"
-			disabled={playbackStatus === 'unavailable'}
-			aria-disabled={playbackStatus === 'retrying' ? 'true' : undefined}
-			onclick={() => {
-				if (playbackStatus === 'retrying') return;
-				if (playbackStatus === 'error') void retryCurrent();
-				else if (canPause) pauseCurrent();
-				else void playCurrent();
+		<div class="nt-player-primary">
+			<div class="nt-library-player-controls" role="group" aria-label="Playback controls">
+				{#if sticky}
+					<button class="nt-player-icon" type="button" aria-label="Previous track" title="Previous track"
+						onclick={previous}><Icon name="skip-back" size={18} /></button>
+				{/if}
+				<button class="nt-button nt-library-transport" class:nt-player-icon={sticky} type="button"
+					data-testid="player-play-pause" aria-label={playLabel} title={playLabel}
+					disabled={playbackStatus === 'unavailable'}
+					aria-disabled={playbackStatus === 'retrying' ? 'true' : undefined}
+					onclick={() => {
+						if (playbackStatus === 'retrying') return;
+						if (playbackStatus === 'error') void retryCurrent();
+						else if (canPause) pauseCurrent();
+						else void playCurrent();
+					}}>
+					{#if sticky}<Icon name={canPause ? 'pause' : playbackStatus === 'error' ? 'refresh-cw' : 'play'} size={18} />
+					{:else}{playLabel}{/if}
+				</button>
+				{#if sticky}
+					<button class="nt-player-icon" type="button" aria-label="Next track" title="Next track"
+						disabled={queue.currentIndex >= queue.tracks.length - 1}
+						onclick={next}><Icon name="skip-forward" size={18} /></button>
+				{/if}
+			</div>
+			{#key seekState.attachment}<PlayerSeek state={seekState} {seek} compact={sticky} />{/key}
+		</div>
+		<div class="nt-player-actions">
+			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
+			<div role="group" aria-label="Sound" onkeydown={closeVolume} onfocusout={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) volumeOpen = false;
 			}}>
-			{playbackStatus === 'error' || playbackStatus === 'retrying' ? 'Retry playback' : canPause ? 'Pause' : 'Play'}
-		</button>
+				{#if sticky}
+					<button class="nt-player-icon nt-volume-trigger" type="button" bind:this={volumeTrigger}
+						aria-label="Volume and mute" title="Volume and mute" aria-controls={volumeId}
+						aria-expanded={volumeOpen} onclick={() => { volumeOpen = !volumeOpen; }}>
+						<Icon name="volume-2" size={17} />
+					</button>
+				{/if}
+				<div id={volumeId} class="nt-volume" class:volume-open={volumeOpen}>
+					{@render volumeControls('controls')}
+				</div>
+			</div>
+			{#if sticky}
+				<button class="nt-player-icon" type="button" aria-label="Queue" title="Queue" aria-haspopup="dialog"
+					aria-expanded={queueOpen} aria-controls={drawerId}
+					onclick={() => { drawer?.showModal(); queueOpen = drawer?.open ?? false; }}>
+					<Icon name="list-music" size={18} />
+				</button>
+				<a class="nt-player-icon nt-player-expand" id="nt-player-expand" href="/now-playing"
+					aria-label="Expand to Now Playing" title="Expand to Now Playing" onclick={openNowPlaying}>
+					<Icon name="expand" size={18} />
+				</a>
+			{/if}
+		</div>
+	</div>
+	<div class="nt-player-extras">
 		{#if streamUrl}<NativeAudio {mediaRevision} {streamUrl} {attachNativeAudio} />{/if}
-		<button
-			class="nt-button nt-library-restart"
-			type="button"
-			data-testid="library-restart"
-			disabled={!restartCanSeek}
-			aria-describedby={restartCanSeek ? undefined : 'library-restart-hint'}
-			onclick={restartCurrentTrack}
-		>
+		<button class="nt-button nt-button--ghost nt-library-restart" type="button"
+			data-testid="library-restart" disabled={!restartCanSeek}
+			aria-describedby={restartCanSeek ? undefined : 'library-restart-hint'} onclick={restartCurrentTrack}>
 			Restart current track
 		</button>
-		{#if !desktop}{@render favoriteAction?.(false)}{/if}
+		{@render favoriteAction?.(false)}
 		{@render favoriteAction?.(true)}
 	</div>
-{/snippet}
+	{#key seekState.attachment}
+		<p class="nt-seek-feedback" aria-live="polite" aria-atomic="true">
+			{#if seekState.seeking}<span aria-hidden="true">Seeking… </span>{/if}
+			{#key seekState.feedbackVersion}{#if seekState.feedback}<span>{seekState.feedback}</span>{/if}{/key}
+		</p>
+	{/key}
+	{@render statusLines()}
+	{@render jumpExtension()}
+</section>
+
+{#if sticky}
+	<dialog id={drawerId} class="nt-queue-drawer" aria-label="Playback queue" bind:this={drawer}
+		closedby="any" onclose={() => { queueOpen = false; }}>
+		<header>
+			<h2>Queue</h2>
+			<form method="dialog">
+				<button class="nt-player-icon" aria-label="Close queue" title="Close queue"><Icon name="x" size={18} /></button>
+			</form>
+		</header>
+		<ol>
+			{#each queue.tracks as track, index}
+				<li>
+					<button class="nt-button nt-button--ghost" type="button" aria-current={index === queue.currentIndex ? 'true' : undefined}
+						onclick={() => playQueued(index)}>
+						<strong>{displayTitle(track)}</strong>
+						{#if displayArtist(track)}<small>{displayArtist(track)}</small>{/if}
+					</button>
+				</li>
+			{/each}
+		</ol>
+	</dialog>
+{/if}
 
 {#snippet statusLines()}
 	<div class="nt-player-status">
@@ -203,49 +261,110 @@
 		min-height: 2.75rem;
 	}
 
-	/* Ordinary mobile keeps its existing boxes and source order. */
-	.nt-player-row, .nt-player-left, .nt-player-passive, .nt-player-primary, .nt-player-status {
-		display: contents;
-	}
-	.nt-player-row.desktop {
+	.nt-player-row { display: contents; }
+	.nt-player-primary { display: grid; min-inline-size: 0; }
+	.nt-player-actions, .nt-player-extras { display: flex; align-items: center; gap: var(--nt-space-2); }
+	.nt-player-extras { flex-wrap: wrap; margin-block: var(--nt-space-2); }
+	.nt-seek-feedback:empty { margin: 0; }
+
+	.nt-player-row.sticky {
+		position: fixed;
+		inset: auto 0 var(--nt-tabbar-h);
+		z-index: var(--nt-z-player);
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr);
-		column-gap: var(--nt-shell-gap);
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr);
+		align-items: center;
+		gap: 1rem;
+		block-size: var(--nt-player-h);
+		padding-inline: 1.45rem;
+		background: var(--nt-bg-raised);
+		border-block-start: 1px solid color-mix(in srgb, var(--nt-accent) 45%, var(--nt-border));
+		box-shadow: 0 -8px 25px rgb(0 0 0 / 0.06);
 	}
-	.desktop :is(.nt-player-primary, .nt-player-jump, [data-testid='player-seek-feedback'], .nt-seek-feedback, .nt-player-status) {
-		grid-column: 2;
+	.nt-player-track {
+		display: flex;
+		align-items: center;
+		gap: .7rem;
+		color: var(--nt-fg);
+		text-decoration: none;
 	}
-	.nt-seek-feedback:empty, .desktop .nt-seek-feedback { margin: 0; }
-	.desktop .nt-player-status { display: block; }
-	.desktop .nt-player-left, .desktop .nt-player-right {
+	.nt-player-art { inline-size: 2.9rem; flex: none; }
+	.nt-player-art :global(img) {
 		display: block;
-		grid-row: 1;
-		align-self: center;
+		width: 100%;
+		aspect-ratio: 1;
+		object-fit: cover;
+		border-radius: var(--nt-radius-md);
 	}
-	.desktop .nt-player-left { grid-column: 1; }
-	.desktop .nt-player-right { grid-column: 3; }
-	.desktop .nt-player-primary {
-		display: grid;
-		/* Side metadata may grow the row; keep seek flush to the jump extension. */
-		align-content: end;
-		min-block-size: var(--nt-player-h);
+	.nt-player-track .nt-player-identity { min-inline-size: 0; }
+	.nt-player-identity :is(strong, small) {
+		display: block;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		line-height: var(--nt-leading-sm);
 	}
-	.desktop .nt-player-identity, .desktop [data-testid='player-seek-feedback'], .desktop :global(.nt-sound) {
+	.nt-player-identity strong { font-size: .875rem; }
+	.nt-player-identity small { font-size: .73rem; color: var(--nt-fg-muted); }
+	.sticky .nt-library-player-controls { justify-content: center; gap: .47rem; }
+	.sticky .nt-player-actions { justify-self: end; gap: .24rem; }
+	.sticky .nt-library-transport {
+		min-block-size: 0;
+		border-radius: 50%;
+		background: var(--nt-accent);
+		color: var(--nt-accent-fg);
+	}
+	.nt-volume-trigger { display: none; }
+
+	.nt-queue-drawer {
+		position: fixed;
+		inset: var(--nt-topbar-h) 0 calc(var(--nt-player-h) + var(--nt-tabbar-h)) auto;
 		margin: 0;
+		inline-size: min(var(--nt-panel-w), 93vw);
+		max-block-size: none;
+		padding: .9rem;
+		overflow: auto;
+		overscroll-behavior: contain;
+		background: var(--nt-surface-pane);
+		color: var(--nt-fg);
+		border: 1px solid var(--nt-border);
+		box-shadow: var(--nt-shadow-overlay);
 	}
-	.desktop .nt-library-player-controls, .desktop .nt-player-jump { gap: var(--nt-space-2); }
-	.desktop .nt-player-jump { margin-block-end: 0; }
-	.desktop :is(.nt-library-player-controls, .nt-player-jump) button {
-		min-block-size: var(--nt-control);
-		min-inline-size: var(--nt-control);
-		max-inline-size: 100%;
-		padding-inline: var(--nt-space-2);
+	.nt-queue-drawer::backdrop { background: var(--nt-scrim); overflow: hidden; overscroll-behavior: contain; }
+	.nt-queue-drawer header { display: flex; align-items: center; justify-content: space-between; }
+	.nt-queue-drawer h2 { margin: 0; font-size: 1.38rem; }
+	.nt-queue-drawer ol { padding: 0; list-style: none; }
+	.nt-queue-drawer li button { display: grid; width: 100%; text-align: start; overflow-wrap: anywhere; }
+	.nt-queue-drawer li button:hover { background: var(--nt-surface-hover); }
+	.nt-queue-drawer li button[aria-current] { color: var(--nt-accent); background: var(--nt-accent-tint); }
+	.nt-queue-drawer li small { color: var(--nt-fg-muted); }
+
+	@media (max-width: 799px) {
+		.nt-player-row.sticky {
+			grid-template-columns: minmax(0, 1fr) auto auto;
+			gap: 0 .16rem;
+			padding-inline: .48rem;
+		}
+		.sticky .nt-player-primary { display: contents; }
+		.sticky .nt-library-player-controls { grid-area: 1 / 2; gap: 0; }
+		.sticky :global(.nt-player-seek) { grid-area: 2 / 1 / auto / -1; }
+		.sticky .nt-player-actions { grid-area: 1 / 3; gap: 0; }
+		.nt-player-art { inline-size: 2.36rem; }
+		.nt-player-track { gap: .43rem; }
+		.nt-player-identity strong { font-size: .76rem; }
+		.nt-player-identity small { font-size: .67rem; }
+		.nt-player-expand { display: none; }
+		.sticky .nt-volume-trigger { display: inline-grid; }
+		.sticky .nt-volume {
+			display: none;
+			position: absolute;
+			inset: auto .5rem calc(100% + .5rem) auto;
+			padding: .65rem;
+			border: 1px solid var(--nt-border);
+			border-radius: var(--nt-radius);
+			background: var(--nt-bg-raised);
+			box-shadow: var(--nt-shadow-overlay);
+		}
+		.sticky .nt-volume:is(.volume-open, :focus-within) { display: block; }
 	}
-	.desktop .nt-library-player-controls .nt-library-transport { min-block-size: var(--nt-control-lg); }
-	/* Wrap at the browser's native control width, not the narrow flex basis. */
-	.desktop .nt-library-player-controls :global(audio[controls]) { flex-basis: auto; }
-	.desktop :global(.nt-sound input) { max-inline-size: 100%; }
-	.desktop :global(.nt-sound label) { display: grid; }
-	.desktop .nt-player-primary :global(.nt-player-seek) { line-height: 1; }
-	.desktop .nt-player-primary :global(.nt-player-seek input) { min-height: var(--nt-space-px-12); }
 </style>

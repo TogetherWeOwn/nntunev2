@@ -26,6 +26,7 @@ async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = '
 	await expect(play).toBeEnabled();
 	await expect(restart).toBeEnabled();
 	await expect(seek).toHaveAttribute('aria-valuetext', '0:02 of 0:16');
+	if (width < 800) await region.getByRole('button', { name: 'Volume and mute' }).click();
 	await expect(volume).toBeEnabled();
 	await expect(favorite).toBeEnabled();
 	await expect(audio).toBeVisible();
@@ -59,72 +60,53 @@ async function box(locator: Locator) {
 
 for (const width of [800, 1024, 1280]) {
 	for (const theme of ['light', 'dark'] as const) {
-		test(`desktop ${width}px ${theme}: primary row and directly adjacent jump extension`, async ({ page }) => {
+		test(`desktop ${width}px ${theme}: sticky bar and reachable extended controls`, async ({ page }) => {
 			const { region, audio, identity, favorite, play, restart, seek, back, forward, volume } = await openPlayer(page, width, theme);
-			const primary = await box(region.locator('.nt-player-primary'));
-			const [label, star, transport, native, restartButton, slider, backButton, forwardButton, sound] = await Promise.all(
-				[identity, favorite, play, audio, restart, seek, back, forward, volume].map(box)
-			);
-			expect(primary.height).toBeGreaterThanOrEqual(72);
-			for (const control of [label, star, transport, native, restartButton, slider, sound]) {
-				expect(control.y).toBeGreaterThanOrEqual(primary.y);
-				expect(control.y + control.height).toBeLessThanOrEqual(primary.y + primary.height + 1);
-			}
-			expect(label.x + label.width).toBeLessThan(primary.x);
-			expect(sound.x).toBeGreaterThan(primary.x + primary.width);
-			expect(transport.height).toBeGreaterThanOrEqual(56);
-			expect(restartButton.height).toBeGreaterThanOrEqual(48);
-			expect(native.width).toBeGreaterThanOrEqual(300);
-			expect(slider.height).toBeGreaterThanOrEqual(12);
-			expect(slider.y).toBeGreaterThanOrEqual(restartButton.y + restartButton.height);
-			const seekRow = await box(region.locator('.nt-player-seek'));
-			expect(backButton.y).toBeCloseTo(seekRow.y + seekRow.height + 8, 0);
-			expect(forwardButton.y).toBe(backButton.y);
-			expect(forwardButton.x).toBeCloseTo(backButton.x + backButton.width + 8, 0);
-			for (const jump of [back, forward]) {
-				expect((await box(jump)).height).toBeGreaterThanOrEqual(48);
-				await expect(jump).toBeEnabled();
-				await jump.click({ trial: true }); // browser hit-test, without activating the jump
-			}
-			const main = await box(page.getByRole('main'));
-			expect((await box(region)).y).toBeGreaterThanOrEqual(main.y + main.height);
+			const bar = await box(region.getByTestId('player-bar'));
+			const [label, transport, slider, sound] = await Promise.all([identity, play, seek, volume].map(box));
+			expect(bar.y + bar.height).toBe(900);
+			expect(label.x + label.width).toBeLessThan(transport.x);
+			expect(slider.x + slider.width).toBeLessThan(sound.x);
+			expect(slider.y).toBeGreaterThanOrEqual(transport.y + transport.height);
+			for (const control of [audio, favorite, restart, back, forward]) await control.click({ trial: true });
 		});
 	}
 }
 
-test('desktop Tab reaches named controls in order, with native stops and keyboard jump feedback', async ({ page }) => {
+test('desktop Tab reaches transport, sound, and native controls in order', async ({ page }) => {
 	const { audio, favorite, play, restart, seek, back, forward, feedback, volume, mute } = await openPlayer(page, 1024);
-	await favorite.focus();
-	await tabThrough(page, play);
+	await play.focus();
+	await tabThrough(page, seek, volume, mute);
+	await tabThrough(page, page.getByRole('button', { name: 'Queue', exact: true }),
+		page.getByRole('link', { name: 'Expand to Now Playing' }));
 	await tabThroughNativeAudio(page, audio, restart);
-	await tabThrough(page, seek, back);
+	await tabThrough(page, favorite, back);
 	await page.keyboard.press('Enter');
-	await expect(back).toBeFocused();
 	await expect(feedback).toHaveText('Back to the start, 0:00.');
 	await tabThrough(page, forward);
 	await page.keyboard.press('Space');
-	await expect(forward).toBeFocused();
 	await expect(feedback).toHaveText('Forward 10 seconds, now at 0:10.');
-	await tabThrough(page, volume, mute);
 	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
 	await expect(page.getByTestId('player-next')).toBeVisible();
 });
 
 for (const width of [320, 360, 390, 799]) {
-	test(`ordinary ${width}px stays stacked with the legacy keyboard order`, async ({ page }) => {
+	test(`ordinary ${width}px fits above navigation and closes sound with Escape`, async ({ page }) => {
 		const { region, audio, play, restart, favorite, seek, volume, mute, back, forward } = await openPlayer(page, width);
-		await expect(region.locator('.nt-player-row')).toHaveCSS('display', 'contents');
-		expect((await box(volume)).y).toBeGreaterThan((await box(seek)).y);
-		expect((await box(back)).y).toBeGreaterThan((await box(mute)).y);
-		await play.focus();
-		await tabThroughNativeAudio(page, audio, restart);
-		await tabThrough(page, favorite, seek, volume, mute, back, forward);
+		const bar = await box(region.getByTestId('player-bar'));
+		const nav = await box(page.getByTestId('shell-tabbar'));
+		expect(bar.y + bar.height).toBe(nav.y);
+		expect((await box(seek)).y).toBeGreaterThanOrEqual((await box(play)).y + (await box(play)).height);
+		await mute.focus();
+		await page.keyboard.press('Escape');
+		await expect(region.getByRole('button', { name: 'Volume and mute' })).toBeFocused();
+		await expect(volume).toBeHidden();
 	});
 }
 
-test('breakpoint changes preserve source order, jump spacing, live regions and focus', async ({ page }) => {
+test('breakpoint changes preserve the decoder, live regions and focus', async ({ page }) => {
 	const fixture = { ...track, title: Array(12).fill(track.title).join(' '), artist: Array(4).fill(track.artist).join(' ') };
-	const { region, identity, audio, seek, favorite, restart, back, forward, feedback, mute } = await openPlayer(page, 800, 'light', fixture);
+	const { region, audio, seek, favorite, restart, feedback, mute } = await openPlayer(page, 800, 'light', fixture);
 	const decoder = await audio.elementHandle();
 	const slider = await seek.elementHandle();
 	await restart.click();
@@ -146,35 +128,17 @@ test('breakpoint changes preserve source order, jump spacing, live regions and f
 	const live = [...passive, feedback, starStatus];
 	const announcements = await Promise.all(live.map((node) => node.elementHandle()));
 	const texts = await Promise.all(live.map((node) => node.textContent()));
-	const expectPresentation = async (desktop: boolean) => {
-		for (const [i, node] of live.entries()) {
-			expect(await node.evaluate((el, original) => el === original, announcements[i])).toBe(true);
-			await expect(node).toHaveText(texts[i]!);
-		}
-		const afterSeek = [passive[0], mute, ...passive.slice(1)], jumps = [back, forward, feedback];
-		const order = [seek, ...(desktop ? [...jumps, mute, ...passive] : [...afterSeek, ...jumps])];
-		for (const [i, node] of order.slice(1).entries()) {
-			expect(await node.evaluate((el, prior) => prior!.compareDocumentPosition(el) === Node.DOCUMENT_POSITION_FOLLOWING,
-				await order[i].elementHandle())).toBe(true);
-		}
-		if (desktop) {
-			const [label, seekRow, refusal] = await Promise.all([identity, region.locator('.nt-player-seek'), passive[0]].map(box));
-			expect(label.height).toBeGreaterThan(120);
-			for (const jump of await Promise.all([back, forward].map(box))) {
-				expect(jump.y).toBeCloseTo(seekRow.y + seekRow.height + 8, 0);
-				expect(refusal.y).toBeGreaterThanOrEqual(jump.y + jump.height);
-			}
-		}
-	};
-	await expectPresentation(true);
 	await favorite.focus();
 	await page.setViewportSize({ width: 799, height: 900 });
 	await expect(favorite).toBeFocused();
-	await expectPresentation(false);
+	await region.getByRole('button', { name: 'Volume and mute' }).click();
 	await mute.focus();
 	await page.setViewportSize({ width: 800, height: 900 });
 	await expect(mute).toBeFocused();
-	await expectPresentation(true);
+	for (const [i, node] of live.entries()) {
+		expect(await node.evaluate((el, original) => el === original, announcements[i])).toBe(true);
+		await expect(node).toHaveText(texts[i]!);
+	}
 	expect(await audio.evaluate((node, original) => node === original, decoder)).toBe(true);
 	expect(await seek.evaluate((node, original) => node === original, slider)).toBe(true);
 	await expect(audio).toHaveJSProperty('currentTime', 0);

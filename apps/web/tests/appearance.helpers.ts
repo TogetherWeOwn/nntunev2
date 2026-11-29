@@ -8,7 +8,7 @@ export type Palette = 'light' | 'dark';
 // palette catches selectors that repaint only the body but leave controls mixed.
 const palettes = {
 	light: ['#f7f8fb', '#ffffff', '#141824', '#4d5670', '#2f4fe0', '#ffffff', '#dfe3ee', '#1a7f45', '#c0262d'],
-	dark: ['#0b0d12', '#141824', '#f2f4f8', '#a7b0c2', '#7c9aff', '#0b0d12', '#2a3247', '#57d98d', '#ff7a7a']
+	dark: ['#0b0d12', '#141824', '#f2f4f8', '#a7b0c2', '#7c9aff', '#0b0d12', '#262d40', '#57d98d', '#ff7a7a']
 };
 const tokenNames = ['bg', 'bg-raised', 'fg', 'fg-muted', 'accent', 'accent-fg', 'border', 'good', 'bad'];
 
