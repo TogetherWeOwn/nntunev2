@@ -156,16 +156,14 @@ jobs:
           set -euo pipefail
           CLEANUP_APPROVAL="$(cat "$RUNNER_TEMP/trial-cleanup-approval.json")"
           export CLEANUP_APPROVAL
-          target=$(env -u TUNNEL_SERVICE_TOKEN_ID -u TUNNEL_SERVICE_TOKEN_SECRET \
-            node .github/scripts/staging_trial_cleanup.cjs --target) || {
+          refuse_cleanup() {
             echo 'Private staging fixture cleanup: refused'
             exit 1
           }
+          target=$(env -u TUNNEL_SERVICE_TOKEN_ID -u TUNNEL_SERVICE_TOKEN_SECRET \
+            node .github/scripts/staging_trial_cleanup.cjs --target) || refuse_cleanup
           if [[ "$target" == stock ]]; then
-            if [[ -z "$TUNNEL_SERVICE_TOKEN_ID" || -z "$TUNNEL_SERVICE_TOKEN_SECRET" ]]; then
-              echo 'Private staging fixture cleanup: refused'
-              exit 1
-            fi
+            [[ -n "$TUNNEL_SERVICE_TOKEN_ID" && -n "$TUNNEL_SERVICE_TOKEN_SECRET" ]] || refuse_cleanup
             image='cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6'
             container="nntune-trial-cleanup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             trap 'timeout -k 2s 12s docker stop -t 2 "$container" >/dev/null 2>&1 || true' EXIT
@@ -173,7 +171,6 @@ jobs:
               --security-opt no-new-privileges -p 127.0.0.1::51843 \
               --env TUNNEL_SERVICE_TOKEN_ID --env TUNNEL_SERVICE_TOKEN_SECRET "$image" \
               access tcp --hostname nntune-trial-db-op.nntune.com --url 0.0.0.0:51843 >/dev/null
-            (set +o pipefail; timeout -k 1s 8s docker logs --follow "$container" 2>&1 | grep -qm1 'Start Websocket listener')
             CLEANUP_ACCESS_PORT=$(docker inspect --format '{{(index (index .NetworkSettings.Ports "51843/tcp") 0).HostPort}}' "$container")
             export CLEANUP_ACCESS_PORT
           fi

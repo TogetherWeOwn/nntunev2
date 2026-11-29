@@ -86,26 +86,27 @@ function stockOrigin(env) {
   };
 }
 
-async function run(bundlePath, env, target) {
-  if (target === 'direct') return invoke(bundlePath, env);
+async function run(bundlePath, env, outboundService) {
+  const target = cleanupTarget(env);
+  if (target === 'direct') return invoke(bundlePath, env, outboundService);
   if (target !== 'stock') return 'refused';
   const origin = stockOrigin(env);
   const port = Number(env.CLEANUP_ACCESS_PORT);
   if (!origin || !Number.isInteger(port) || port < 1 || port > 65535) return 'refused';
-  return withStockTransport({ ...origin.transport, port }, (loopbackPort) => invoke(bundlePath, env, undefined, {
+  return withStockTransport({ ...origin.transport, port }, (loopbackPort) => invoke(bundlePath, env, outboundService, {
     ...origin.route, loopback_port: loopbackPort,
   }));
 }
 
-module.exports = { invoke, cleanupTarget, stockOrigin };
+module.exports = { invoke, cleanupTarget, stockOrigin, run };
 
 if (require.main === module) {
-  const target = cleanupTarget(process.env);
   if (process.argv[2] === '--target') {
+    const target = cleanupTarget(process.env);
     if (target === 'direct' || (target === 'stock' && stockOrigin(process.env))) console.log(target);
     else process.exitCode = 1;
   } else {
-    run(process.argv[2], process.env, target).catch(() => 'unconfirmed').then((verdict) => {
+    run(process.argv[2], process.env).catch(() => 'unconfirmed').then((verdict) => {
       console.log(`Private staging fixture cleanup: ${verdict}`);
       if (verdict !== 'confirmed') process.exitCode = 1;
     });

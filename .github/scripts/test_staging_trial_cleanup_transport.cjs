@@ -25,7 +25,12 @@ test('stock cleanup sends PostgreSQL startup only over the pinned origin', { tim
     const secureContext = createSecureContext({ cert: ca, key: readFileSync(keyPath), minVersion: 'TLSv1.3' });
     const sha = new X509Certificate(ca).fingerprint256.replaceAll(':', '').toLowerCase();
     let startup = 0;
+    let connections = 0;
     const server = createServer((socket) => {
+      if (++connections === 1) {
+        socket.once('data', () => socket.end());
+        return;
+      }
       socket.once('data', (message) => {
         if (message.toString('hex') !== '0000000804d2162f') return socket.destroy();
         socket.write('S');

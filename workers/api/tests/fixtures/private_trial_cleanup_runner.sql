@@ -16,4 +16,5 @@ GRANT DELETE ON public.catalogue_s3_sources, public.private_library_admissions,
   public.storage_validated_digest_references TO trial_cleanup_fixture, nntune_trial_cleanup;
 GRANT EXECUTE ON FUNCTION public.admit_storage_digest_delete(uuid,uuid,bytea,bigint,uuid,uuid,uuid),
   public.lock_storage_digest_winner(uuid,uuid,bytea,bigint,uuid,uuid,uuid) TO trial_cleanup_fixture, nntune_trial_cleanup;
+REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO nntune_trial_cleanup;
