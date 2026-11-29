@@ -103,10 +103,15 @@ test('the stock startup deadline includes an active TLS handshake', { timeout: 1
   const ca = readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'ascii');
   const fingerprint = sha(new X509Certificate(ca).raw);
   const startedAt = performance.now();
+  let sawTlsHandshake = false;
   const origin = createServer((socket) => {
     socket.once('data', () => {
-      if (performance.now() - startedAt < 6000) socket.end();
-      else socket.write('S');
+      if (performance.now() - startedAt < 6000) {
+        socket.end();
+        return;
+      }
+      socket.once('data', (record) => { sawTlsHandshake = record[0] === 0x16; });
+      socket.write('S');
     });
   }).listen(0, '127.0.0.1');
   await once(origin, 'listening');
@@ -114,6 +119,7 @@ test('the stock startup deadline includes an active TLS handshake', { timeout: 1
     await assert.rejects(withStockTransport({
       port: origin.address().port, hostname: stockHost, ca, caSha256: fingerprint, leafSha256: fingerprint,
     }, () => assert.fail('cleanup started before TLS completed')), { name: 'AbortError' });
+    assert.ok(sawTlsHandshake, 'the origin must receive a TLS handshake record before timeout');
     assert.ok(performance.now() - startedAt < 10_000, 'TLS must share the startup deadline');
   } finally {
     await new Promise((resolve) => origin.close(resolve));
