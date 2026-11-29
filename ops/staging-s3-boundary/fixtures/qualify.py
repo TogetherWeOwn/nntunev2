@@ -198,7 +198,7 @@ def qualify(recording, bundle, serving=False):
                 from storage import Storage
                 stack.run("up", "-d", "backend", timeout=180)
                 storage = Storage(stack)
-                stack.scoped = storage.provision()
+                stack.scoped = storage.provision((KEY, DIGEST) if serving else (KEY,))
                 if serving:
                     from serving import qualify_serving
                     qualify_serving(stack, storage)
@@ -210,7 +210,7 @@ def qualify(recording, bundle, serving=False):
     require(not Path(directory).exists(), "disposable scratch data remains")
     print("Verified disposable containers, networks, volumes, ports and scratch are gone.", flush=True)
     if serving:
-        print("Qualified scoped multipart upload, exact-version readback and playback ranges against the pinned provider.", flush=True)
+        print("Qualified scoped upload, versioned readback, playback ranges and two-key retirement.", flush=True)
 
 
 def terminate(signum, _frame):

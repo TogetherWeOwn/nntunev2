@@ -79,7 +79,11 @@ reader can use a single-range GET on a pinned media version or fetch its
 pinned digest page. Keep separate IAM user policies for both serving
 identities and apply the boundary to every request. Run `--serving` to
 check both policies and the rendered route against the disposable provider.
-This check covers successful serving plus denials that never reach SeaweedFS.
+It verifies that only the cleanup identity retires the resulting versions
+and that denied requests never reach SeaweedFS. Before arming, document who
+can list incomplete uploads inside the private backend. On teardown, abort
+the trial's incomplete uploads by exact key and upload ID, then verify the
+scoped upload inventory is empty. Keep that authority inside the backend.
 
 The pinned SeaweedFS development image includes upstream change `8ab78a9a0648`
 for the required `ListParts` SHA-256 receipt. The `4.55` release omits that

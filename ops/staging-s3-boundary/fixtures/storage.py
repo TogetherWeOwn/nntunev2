@@ -15,15 +15,17 @@ from wire import request_bytes, response, signed
 ENDPOINT = "127.0.0.1:8333"
 BUCKET_PATH = f"/{BUCKET}"
 USER = "synthetic-fixture"
-POLICY = {
-    "Version": "2012-10-17",
-    "Statement": [
-        {"Effect": "Allow", "Action": ["s3:GetObjectVersion", "s3:DeleteObjectVersion"],
-         "Resource": f"arn:aws:s3:::{BUCKET}/{KEY}"},
-        {"Effect": "Deny", "Action": ["s3:ListAllMyBuckets", "s3:ListBucket*", "s3:GetObject",
-                                      "s3:DeleteObject", "s3:PutObject*"], "Resource": "*"},
-    ],
-}
+def cleanup_policy(keys):
+    resources = [f"arn:aws:s3:::{BUCKET}/{key}" for key in keys]
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Effect": "Allow", "Action": ["s3:GetObjectVersion", "s3:DeleteObjectVersion"],
+             "Resource": resources[0] if len(resources) == 1 else resources},
+            {"Effect": "Deny", "Action": ["s3:ListAllMyBuckets", "s3:ListBucket*", "s3:GetObject",
+                                          "s3:DeleteObject", "s3:PutObject*"], "Resource": "*"},
+        ],
+    }
 
 
 def version_target(version):
@@ -82,7 +84,7 @@ class Storage:
         require(len(versions) == 1 and versions[0] not in ("", "null"), "upload did not return a version")
         return versions[0]
 
-    def provision(self):
+    def provision(self, keys=(KEY,)):
         def ready():
             # During startup the port may not yet accept a connection.
             try:
@@ -102,7 +104,8 @@ class Storage:
             require(xml(ET.fromstring(body), field) == expected, "bucket configuration mismatch")
 
         self.iam("CreateUser", UserName=USER)
-        created = self.iam("CreatePolicy", PolicyName=USER, PolicyDocument=json.dumps(POLICY))
+        policy = cleanup_policy(keys)
+        created = self.iam("CreatePolicy", PolicyName=USER, PolicyDocument=json.dumps(policy))
         self.arn = xml(created, "Arn")
         self.iam("AttachUserPolicy", UserName=USER, PolicyArn=self.arn)
         key = self.iam("CreateAccessKey", UserName=USER)
@@ -112,7 +115,7 @@ class Storage:
         require(arns == [self.arn], "managed policy attachment mismatch")
         version = xml(self.iam("GetPolicy", PolicyArn=self.arn), "DefaultVersionId")
         doc = xml(self.iam("GetPolicyVersion", PolicyArn=self.arn, VersionId=version), "Document")
-        require(doc is not None and json.loads(unquote(doc)) == POLICY, "managed policy readback mismatch")
+        require(doc is not None and json.loads(unquote(doc)) == policy, "managed policy readback mismatch")
         require(all(identity), "scoped credential missing")
         self.selected = self.upload(b"fixture selected")
         self.sibling = self.upload(b"fixture sibling")
