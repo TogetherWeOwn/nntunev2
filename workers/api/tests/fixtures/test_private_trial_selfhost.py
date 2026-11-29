@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import sys
@@ -90,7 +91,7 @@ class Disposable:
         subprocess.run(self.command + ["up", "--wait", "--wait-timeout", "40", "--pull", self.pull, *options],
                        check=True, timeout=150, env=self.env)
 
-    def run(self, argv, *, env, **kwargs):
+    def client_invocation(self, argv, env):
         child = {key: value for key, value in env.items() if key.startswith("PG")}
         args = [item.replace(str(self.path / "tls"), "/trial/tls") for item in argv]
         if "PGSSLROOTCERT" in child:
@@ -101,8 +102,11 @@ class Disposable:
             destination = args.index("-connect") + 1
             args[destination] = "127.0.0.1:5432"
         options = [item for key in child for item in ("-e", key)]
-        return subprocess.run(self.command + ["exec", "-T", *options, SERVICE, *args],
-                              env=self.env | child, **kwargs)
+        return self.command + ["exec", "-T", *options, SERVICE, *args], self.env | child
+
+    def run(self, argv, *, env, **kwargs):
+        command, child = self.client_invocation(argv, env)
+        return subprocess.run(command, env=child, **kwargs)
 
     def psql(self, env, sql):
         return self.run(PSQL, env=env, input=sql, capture_output=True, text=True, timeout=30)
@@ -419,11 +423,29 @@ class Qualification(unittest.TestCase):
         login = cluster.connect(pins, "routed", "app")
         self.assertEqual(cluster.query(login, "SELECT 1;", "app is still live after rejected withdrawal"), "1\n")
 
-        cluster.admin(stages["fence"])
-        refused = cluster.psql(login, "SELECT 1;")
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("not permitted to log in", refused.stderr)
-        cluster.admin(stages["drain"])
+        command, env = cluster.client_invocation(PSQL, login)
+        with subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+            try:
+                client.stdin.write("SELECT pg_backend_pid();\n")
+                client.stdin.flush()
+                self.assertTrue(select.select([client.stdout], [], [], 10)[0], "held app session did not open")
+                pid = int(client.stdout.readline())
+                cluster.admin(stages["fence"])
+                refused = cluster.psql(login, "SELECT 1;")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("not permitted to log in", refused.stderr)
+                self.assertEqual(cluster.admin(f"SELECT count(*) FROM pg_stat_activity WHERE pid = {pid};"), "1")
+                with self.assertRaisesRegex(AssertionError, "contract refused"):
+                    cluster.admin(stages["withdraw"])
+                cluster.admin(stages["drain"])
+                self.assertEqual(cluster.admin(f"SELECT count(*) FROM pg_stat_activity WHERE pid = {pid};"), "0")
+                client.communicate("SELECT 1;\n", timeout=10)
+                self.assertNotEqual(client.returncode, 0)
+            finally:
+                if client.poll() is None:
+                    client.kill()
+                    client.wait(timeout=5)
         cluster.admin(f"CREATE TABLE withdrawal_control (id int); ALTER TABLE withdrawal_control OWNER TO {APP_ROLE};")
         with self.assertRaisesRegex(AssertionError, "contract refused"):
             cluster.admin(stages["withdraw"])

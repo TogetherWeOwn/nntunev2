@@ -139,8 +139,10 @@ cluster is disposed.
 
 For each stage, render the reviewed SQL with the pinned input file and use
 the dedicated container's `nntune_trial_bootstrap` peer socket. Run with
-`psql -X -v ON_ERROR_STOP=1`. Keep the staging writer lock and prevent any
-reissue until final verification.
+`psql -X -v ON_ERROR_STOP=1`. Hold the shared staging writer lock recorded
+at provisioning across all four stages and prevent any reissue until final
+verification. The SQL also takes the migration advisory lock within each
+transaction.
 
 ```sh
 python3 -B .github/scripts/staging_trial_selfhost_withdrawal.py <stage> <protected-pins>
