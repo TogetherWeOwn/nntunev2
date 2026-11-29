@@ -73,7 +73,7 @@ test('Library and Now Playing display elapsed time and duration from the private
 	await expect(seek).toHaveAttribute('aria-valuetext', /^0:(0[1-9]|1[0-3]) of 0:14$/);
 	await expect(clocks.first()).toHaveText(/^0:(0[1-9]|1[0-3])$/);
 	await expect(audio).toHaveJSProperty('paused', false);
-	await player.getByRole('button', { name: 'Pause', exact: true }).click();
+	await main.getByTestId('expanded-controls').getByRole('button', { name: 'Pause', exact: true }).click();
 	await expect(audio).toHaveJSProperty('paused', true);
 	const seconds = await audio.evaluate((el: HTMLAudioElement) => Math.floor(el.currentTime));
 	expect(seconds).toBeGreaterThan(0);
