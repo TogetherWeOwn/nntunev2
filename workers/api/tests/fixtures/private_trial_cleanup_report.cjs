@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -32,8 +33,14 @@ test('reports unconfirmed when cleanup confirmation evidence is missing', (t) =>
     ['missing bundle path', [], null, 'unconfirmed', 1],
   ];
   for (const [label, args, receipt, verdict, exitCode] of cases) {
+    const scope = JSON.stringify({ database_host: 'cleanup.example.test', ...receipt });
     const run = spawnSync(process.execPath, [launcher, ...args], {
-      env: { CLEANUP_SCOPE: JSON.stringify(receipt) }, encoding: 'utf8', timeout: 15_000,
+      env: {
+        CLEANUP_SCOPE: scope,
+        CLEANUP_SCOPE_SHA256: createHash('sha256').update(scope).digest('hex'),
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
     });
     assert.ifError(run.error);
     assert.equal(run.status, exitCode, label);
