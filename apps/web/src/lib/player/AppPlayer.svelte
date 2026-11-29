@@ -56,7 +56,7 @@
 		const active = document.activeElement;
 		// Require the same player button to own focus and the keydown; native audio keeps its keys.
 		if (!streamUrl || !active?.matches('button') || active.closest('dialog') || !event.composedPath().includes(active)) return;
-		if (!shortcutScope?.contains(active) && !active.closest('[data-testid="expanded-controls"]')) return;
+		if (!shortcutScope?.contains(active) && !active.closest('[data-player-shortcut-scope]')) return;
 		handleAppShortcut(event, media, shortcutHelp);
 	}
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });

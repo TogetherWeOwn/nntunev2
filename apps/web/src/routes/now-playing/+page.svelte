@@ -130,7 +130,7 @@
 
 	{#if track}
 		<PlaybackView {track}>
-			<div class="media-view" data-testid="expanded-media">
+			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
 				<div class="artwork">
 					<Artwork />
 				</div>
@@ -157,12 +157,9 @@
 								<div class="playback-settings">
 									<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
 										feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
-									<details>
-										<summary>Sleep timer</summary>
-										<section aria-label="Sleep timer">
-											<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} />
-										</section>
-									</details>
+									<section aria-label="Sleep timer">
+										<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
+									</section>
 								</div>
 							{/if}
 						</div>
@@ -262,6 +259,5 @@
 		border-radius: var(--nt-radius-pane);
 		background: var(--nt-bg-raised);
 	}
-	.playback-settings summary { min-block-size: var(--nt-control); align-content: center; cursor: pointer; }
 	.artist { color: var(--nt-fg-muted); margin-block: 0 var(--nt-space-4); }
 </style>

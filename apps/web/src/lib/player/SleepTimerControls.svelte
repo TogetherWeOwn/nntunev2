@@ -1,11 +1,12 @@
 <script lang="ts">
 	import type { SleepTimerMode } from './sleepTimer.js';
-	let { armed, remaining, announcement, start, cancel }: {
+	let { armed, remaining, announcement, start, cancel, collapsible = false }: {
 		armed: boolean;
 		remaining: string;
 		announcement: string;
 		start: (mode: SleepTimerMode, message: string) => void;
 		cancel: () => void;
+		collapsible?: boolean;
 	} = $props();
 	const id = $props.id();
 	type Field = 'minutes' | 'tracks';
@@ -40,17 +41,29 @@
 		{#if errorId}<p id={errorId} class="sleep-error" role="alert">{errors[field]}</p>{/if}
 	</form>
 {/snippet}
-{@render entry('minutes', 'Sleep timer (minutes)', 15, 'duration', 'Sleep after duration')}
-<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-set-end-of-track"
-	onclick={() => arm({ kind: 'end-of-track' }, 'Sleep at end of track')}>Sleep at end of track</button>
-{@render entry('tracks', 'Stop after tracks', 2, 'stop-after', 'Sleep after N tracks')}
-<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-cancel"
-	disabled={!armed} onclick={() => { clearErrors(); cancel(); }}>Cancel sleep timer</button>
+{#snippet controls()}
+	{@render entry('minutes', 'Sleep timer (minutes)', 15, 'duration', 'Sleep after duration')}
+	<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-set-end-of-track"
+		onclick={() => arm({ kind: 'end-of-track' }, 'Sleep at end of track')}>Sleep at end of track</button>
+	{@render entry('tracks', 'Stop after tracks', 2, 'stop-after', 'Sleep after N tracks')}
+	<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-cancel"
+		disabled={!armed} onclick={() => { clearErrors(); cancel(); }}>Cancel sleep timer</button>
+	<p>Duration timers use wall-clock time and continue while paused.</p>
+{/snippet}
+
+{#if collapsible}
+	<details>
+		<summary>Sleep timer</summary>
+		{@render controls()}
+	</details>
+{:else}
+	{@render controls()}
+{/if}
 {#if armed && remaining}<p data-testid="sleep-timer-remaining">{remaining}</p>{/if}
 <p data-testid="sleep-timer-status" aria-live="polite">{announcement}</p>
-<p>Duration timers use wall-clock time and continue while paused.</p>
 
 <style>
+	summary { min-block-size: var(--nt-control); align-content: center; cursor: pointer; }
 	.sleep-row {
 		display: flex;
 		flex-wrap: wrap;

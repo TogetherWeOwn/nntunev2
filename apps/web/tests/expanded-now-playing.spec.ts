@@ -344,10 +344,22 @@ for (const paused of [true, false]) {
 }
 
 test('expanded transport operates the existing decoder in full screen', async ({ page }) => {
-	const decoder = await openDesktopExpanded(page);
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const decoder = await startPlayback(page);
+	const arm = page.getByRole('button', { name: 'Sleep at end of track', exact: true });
+	await arm.click();
+	await desktopLink(page).press('Enter');
+	await expectExpanded(page);
+
 	await enterFullscreen(page).click();
 	const controls = page.getByTestId('expanded-controls');
-	await controls.getByRole('button', { name: 'Pause', exact: true }).click();
+	await expect(arm).toBeHidden();
+	await expect(controls.getByTestId('sleep-timer-remaining')).toBeVisible();
+	const timerStatus = controls.getByTestId('sleep-timer-status');
+	await expect(timerStatus).toBeVisible();
+	await expect(timerStatus).toHaveText('Sleep at end of track');
+
+	await controls.getByRole('button', { name: 'Pause', exact: true }).press('k');
 	await expect.poll(() => decoder.evaluate((node) => node.paused)).toBe(true);
 	await controls.getByRole('slider', { name: 'Seek', exact: true }).press('Home');
 	await expect.poll(() => decoder.evaluate((node) => node.currentTime)).toBe(0);
