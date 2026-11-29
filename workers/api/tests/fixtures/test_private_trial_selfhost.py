@@ -355,12 +355,23 @@ class Qualification(unittest.TestCase):
             ("private_catalogue(text, text, text, bigint, text, text, text, text)",
              (source / "private_catalogue_read.sql").read_text(),
              "private_catalogue(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),
+            ("legacy_library(text, bigint)", (source / "library_page.sql").read_text(), "legacy_library('trial-qa', 50)"),
+            ("protect_read(text, text, bytea, bigint, text, text, text, text, timestamptz, text, timestamptz)",
+             (source / "storage_digest_read_lookup.sql").read_text(),
+             "protect_read(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),
+            ("custody(text, text, text, text, text, text)", (source / "storage_digest_read/custody.sql").read_text(),
+             "custody(NULL, NULL, NULL, NULL, NULL, NULL)"),
             ("observe_expiry(bigint)", (source / "observe_invite_expiry.sql").read_text(), "observe_expiry(NULL)"),
         )
         for signature, sql, invocation in statements:
             with self.subTest(statement=signature):
                 cluster.query(app, f"PREPARE {signature} AS {sql.strip()};\nEXPLAIN EXECUTE {invocation};",
                               "stock app caller grants")
+        with self.subTest(statement="invoker winner lock"):
+            cluster.query(app, "SELECT * FROM public.lock_storage_digest_winner(NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
+                          "stock app winner lock executes with caller grants")
+        with self.subTest(statement="invite defaults"):
+            cluster.query(app, "SELECT key, value FROM app_settings;", "stock app invite defaults")
         cluster.query(app, "BEGIN; INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);"
                       "INSERT INTO sessions (id, user_id, created_at, expires_at, rotation_counter, revoked) "
                       "VALUES ('trial-session', 'trial-qa', 1, 2, 0, false);"
@@ -369,11 +380,25 @@ class Qualification(unittest.TestCase):
                       "bytes_served, recorded_at) VALUES ('trial-play', 'trial-qa', 'trial-track', '2026-11', 1, 10, 1) "
                       "ON CONFLICT (idempotency_key) DO UPDATE SET bytes_served = EXCLUDED.bytes_served;"
                       "ROLLBACK;", "stock synthetic authentication and settlement")
+        result = cluster.query(app, """
+            BEGIN;
+            INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);
+            INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at)
+            VALUES ('trial-qa', 'trial-session', 'trial-track', 'trial-play', 1, 2, 1);
+            UPDATE public.playback_leases SET browser_receipt = '{"fixture": true}'::text::jsonb WHERE user_id = 'trial-qa';
+            SELECT browser_receipt::text FROM public.playback_leases
+            WHERE user_id = 'trial-qa' AND play_id = 'trial-play' AND epoch = 1;
+            ROLLBACK;
+        """, "stock app playback receipt")
+        self.assertEqual(json.loads(result), {"fixture": True})
         probe = (source / "handlers/private_trial/app_identity_ledger.sql").read_text()
         self.assertTrue(json.loads(cluster.query(app, probe, "app ledger probe")))
         for denied in ("UPDATE schema_migrations SET sha256 = NULL WHERE false",
                        "UPDATE users SET role = 'admin' WHERE false", "SELECT key_hmac FROM native_rest_credentials",
-                       "INSERT INTO private_library_admissions (invite_id) VALUES (1)"):
+                       "INSERT INTO private_library_admissions (invite_id) VALUES (1)",
+                       "UPDATE storage_validated_digest_winners SET deleting_at = NULL WHERE false",
+                       "UPDATE storage_validated_digest_references SET object_id = NULL WHERE false",
+                       "SELECT public.attach_storage_digest_reference(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"):
             refusal = cluster.psql(app, denied)
             self.assertNotEqual(refusal.returncode, 0)
             self.assertIn("permission denied", refusal.stderr)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from apply_migration import ADVISORY_LOCK_KEY
 from staging_trial_isolated import APP_ROLE, selfhost_target_config
-from staging_trial_role_acl import audit, change, identities, isolated_extensions, require
+from staging_trial_role_acl import ROUTINES, audit, change, identities, isolated_extensions, require
 from staging_trial_role_lifecycle import baseline, target
 from staging_trial_role_preflight import DATABASE
 from staging_trial_selfhost import CONTROL, VERSION
@@ -55,25 +55,31 @@ AUTH = {
 
 # Private Library and media relay lookups, including the settlement metadata query.
 READ = {
+    "app_settings": "key value",
+    "library": "job_id release_mbid recording_mbids user_id idempotency_key",
     "private_library_admissions": "invite_id recipient_id track_id accepted_seq object_id",
     "catalogue_s3_sources": "track_id accepted_seq object_id",
     "tracks": "id mbid release_id title duration_ms track_no medium_no",
     "track_media": "track_id user_id bitrate verified_at content_hash",
     "cache_objects": "content_hash byte_size",
-    "storage_validated_digest_winners": "object_id environment_id library_id root_version_id plaintext_sha256 plaintext_bytes quarantined deleting_at retain_until delete_until",
+    # The invoker lock routine selects the complete winner row.
+    "storage_validated_digest_winners": "object_id environment_id library_id root_version_id plaintext_sha256 plaintext_bytes quarantined deleting_at retain_until read_until upload_until delete_until",
     "storage_validated_digest_references": "environment_id library_id reference_id object_id",
     "storage_library_namespaces": "id environment_id owner_id",
-    "storage_object_intents": "object_id generation_id provider_configuration_version_id",
+    "storage_object_intents": "object_id generation_id provider_configuration_version_id environment_id library_id plaintext_bytes header_tag",
+    "storage_object_envelope_intents": "object_id root_version_id wrapped_record",
     "storage_s3_locator_intents": "object_id root_version_id s3_key s3_bucket s3_version_id",
     "storage_digest_map_intents": "object_id map_id",
-    "storage_digest_inventory_intents": "map_id media_version",
+    "storage_digest_inventory_intents": "map_id media_version page_versions",
+    "storage_digest_map_page_intents": "map_id page_index expected_hash",
     "schema_migrations": "file sha256",
 }
 
 PLAYBACK = {
     "playback_leases": {
         "SELECT INSERT": "user_id session_id track_id play_id epoch expires_at updated_at continuation_deadline continuation_epoch",
-        "UPDATE": "session_id track_id play_id epoch expires_at updated_at continuation_deadline continuation_epoch",
+        "SELECT": "browser_receipt",
+        "UPDATE": "session_id track_id play_id epoch expires_at updated_at continuation_deadline continuation_epoch browser_receipt",
     },
     "private_plays": {"SELECT": "user_id play_key", "INSERT": "user_id play_key marked_at"},
     "private_sessions": {
@@ -96,6 +102,14 @@ def app_acl_sql(pins, *, install):
                        for privileges, cols in clauses.items() for privilege in privileges.split())
     entries.extend((*app, "SEQUENCE", f"public.{table}_id_seq", "USAGE", "")
                    for table in ("audit_log", "stream_play_ledger"))
+    # Row locking requires UPDATE on a column of the reference. Its foreign
+    # key fixes environment_id to the immutable object and namespace.
+    lock_winner, _ = ROUTINES
+    entries.extend([
+        (*app, "FUNCTION", lock_winner, "EXECUTE", ""),
+        (*app, "TABLE", "public.storage_validated_digest_references", "UPDATE", "environment_id"),
+        (*app, "TABLE", "public.storage_validated_digest_winners", "UPDATE", "read_until"),
+    ])
 
     mode = "WRITE" if install else "ONLY"
     sql = f"BEGIN READ {mode};\nSET LOCAL search_path = pg_catalog;\nSET LOCAL statement_timeout = '15s';\n"
