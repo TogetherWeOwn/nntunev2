@@ -4,9 +4,9 @@ import argparse
 from pathlib import Path
 
 from apply_migration import ADVISORY_LOCK_KEY
-from staging_trial_isolated import CLEANUP_ROLE, selfhost_target_config
-from staging_trial_role_acl import ROUTINES, audit, change, identities, isolated_extensions, require
-from staging_trial_role_lifecycle import baseline, target
+from staging_trial_isolated import CLEANUP_ROLE, ROLES, selfhost_target_config
+from staging_trial_role_acl import GUARD, ROUTINES, audit, change, identities, isolated_extensions, require
+from staging_trial_role_lifecycle import baseline, lock_contract, target
 from staging_trial_role_preflight import DATABASE, oid
 from staging_trial_selfhost import CONTROL, VERSION
 from staging_trial_selfhost_app_acl import BOOTSTRAP
@@ -32,11 +32,15 @@ READ = {
 }
 ADMIT_DELETE = "public.admit_storage_digest_delete(uuid,uuid,bytea,bigint,uuid,uuid,uuid)"
 LOCK_WINNER, _ = ROUTINES
+SOURCE_GUARD = "private_trial_cleanup_lock_only"
 
 
 def cleanup_acl_sql(pins, cleanup_oid, *, install):
     if not oid(cleanup_oid) or cleanup_oid in pins["role_oids"].values():
         raise ValueError("invalid stock cleanup role pin")
+    publisher_oid = pins["role_oids"]["publish"]
+    if not oid(publisher_oid):
+        raise ValueError("stock publication guard is not pinned")
     cleanup = (CLEANUP_ROLE, cleanup_oid)
     entries = [(*cleanup, "DATABASE", DATABASE, "CONNECT", ""), (*cleanup, "SCHEMA", "public", "USAGE", "")]
     entries.extend((*cleanup, "TABLE", f"public.{table}", "SELECT", columns) for table, columns in READ.items())
@@ -44,7 +48,8 @@ def cleanup_acl_sql(pins, cleanup_oid, *, install):
         "catalogue_s3_sources", "private_library_admissions", "storage_validated_digest_references",
     ))
     entries.extend([
-        # The source lookup locks the row before it checks for other links.
+        # The source lookup locks the row. The statement trigger prevents
+        # using the required UPDATE privilege to change its publication.
         (*cleanup, "TABLE", "public.catalogue_s3_sources", "UPDATE", "accepted_seq"),
         (*cleanup, "TABLE", "public.storage_validated_digest_winners", "UPDATE", "deleting_at"),
         (*cleanup, "FUNCTION", LOCK_WINNER, "EXECUTE", ""),
@@ -57,11 +62,26 @@ def cleanup_acl_sql(pins, cleanup_oid, *, install):
     sql += f"SELECT pg_advisory_xact_lock({ADVISORY_LOCK_KEY});\n" + baseline() + isolated_extensions()
     sql += identities({"cleanup": cleanup, "issuer_oid": 0}, keys=("cleanup",))
     sql += require("NOT EXISTS (SELECT FROM public.users WHERE email IS NULL OR email !~* '@example[.]test$')")
+    sql += require("NOT EXISTS (SELECT FROM public.invite_codes WHERE email IS NOT NULL AND email !~* '@example[.]test$')")
     sql += require(f"SELECT NOT prosecdef AND prokind = 'f' AND proconfig = ARRAY['search_path=pg_catalog, public'] "
                    f"FROM pg_proc WHERE oid = '{ADMIT_DELETE}'::regprocedure")
+    sql += lock_contract({"writer": (ROLES["publish"], publisher_oid)}, "verify")
+    source_guard = f"tgrelid = 'public.catalogue_s3_sources'::regclass AND tgname = '{SOURCE_GUARD}'"
     if install:
         sql += audit(entries, exact=False, include_closed=True)
+        sql += f"""
+SELECT NOT EXISTS (SELECT FROM pg_trigger WHERE {source_guard}) AS missing_cleanup_guard \\gset
+\\if :missing_cleanup_guard
+CREATE TRIGGER {SOURCE_GUARD} BEFORE UPDATE ON public.catalogue_s3_sources
+    FOR EACH STATEMENT WHEN (CURRENT_USER = pg_catalog.pg_get_userbyid('{cleanup_oid}'::pg_catalog.oid))
+    EXECUTE FUNCTION {GUARD};
+ALTER TABLE public.catalogue_s3_sources ENABLE ALWAYS TRIGGER {SOURCE_GUARD};
+\\endif
+"""
         sql += change(entries, "GRANT") + "\n"
+    sql += require(f"""SELECT tgenabled = 'A' AND tgtype = 18 AND tgfoid = '{GUARD}'::regprocedure
+        AND pg_get_expr(tgqual, tgrelid) = format('(CURRENT_USER = pg_get_userbyid(%L::oid))', '{cleanup_oid}')
+        FROM pg_trigger WHERE {source_guard}""")
     return sql + audit(entries, exact=True, include_closed=True) + "COMMIT;\n"
 
 
