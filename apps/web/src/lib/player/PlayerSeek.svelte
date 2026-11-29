@@ -3,7 +3,7 @@
 	import { formatDuration } from '../format.js';
 	import type { AbsoluteSeekState } from './absoluteSeek.js';
 
-	let { state, seek }: { state: AbsoluteSeekState; seek: (attachment: number, seconds: number, replay: boolean) => void } = $props();
+	let { state, seek, compact = false }: { state: AbsoluteSeekState; compact?: boolean; seek: (attachment: number, seconds: number, replay: boolean) => void } = $props();
 	// The keyed child keeps its original receipt even before DOM teardown flushes.
 	const attachment = untrack(() => state.attachment);
 	const elapsed = $derived(formatDuration(state.elapsed));
@@ -40,7 +40,7 @@
 </script>
 <svelte:window onpointerup={endPointer} onpointercancel={endPointer} onblur={endPointer} />
 
-<div class="nt-player-seek">
+<div class="nt-player-seek" class:compact>
 	<span aria-hidden="true">{elapsed}</span>
 	<input type="range" data-testid="player-seek" aria-label="Seek"
 		aria-valuetext={`${state.seeking ? `Seeking to ${formatDuration(value)}` : elapsed} of ${total ?? 'unknown duration'}`}
@@ -63,6 +63,8 @@
 		margin: 0;
 		accent-color: var(--nt-accent);
 	}
+	.compact { color: var(--nt-fg-muted); font-size: .75rem; }
+	.compact input { min-block-size: 1.5rem; }
 	input:focus-visible {
 		outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring);
 		outline-offset: var(--nt-focus-ring-offset);

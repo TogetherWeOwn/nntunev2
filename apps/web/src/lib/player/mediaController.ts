@@ -797,7 +797,7 @@ export function createMediaController(queue: QueueAuthority, selection?: MediaSe
 		seekFeedback: { subscribe: seekFeedback.subscribe },
 		absoluteSeek: { subscribe: absoluteSeek.subscribe }, seek,
 		playbackStatus: { subscribe: playbackStatus.subscribe },
-		playCurrent, pauseCurrent, nextFromQueue, retryCurrent: () => startCurrent(true),
+		playCurrent, pauseCurrent, nextFromQueue, previousFromTransport, retryCurrent: () => startCurrent(true),
 		bindPausedTransport(track: Track) {
 			const lifetime = pausedTransport = new AbortController();
 			const guard = (run: () => void) => () => { if (!lifetime.signal.aborted && !queue.purging) run(); };
