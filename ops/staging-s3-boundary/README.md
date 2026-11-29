@@ -1,6 +1,6 @@
 # Disposable staging fixture storage
 
-The boundary accepts HTTP/1.1 HEAD and DELETE for exact fixture keys in
+The cleanup boundary accepts HTTP/1.1 HEAD and DELETE for exact fixture keys in
 `nntunev2-private-fixtures-staging`. It checks the original origin-form target,
 a single nonempty `versionId` query and the configured SigV4 access key ID.
 Caddy forwards the signed request to SeaweedFS for signature and policy
@@ -68,6 +68,25 @@ For focused reproduction, use `--contract` for the recording upstream or
 `--storage` for the SeaweedFS lifecycle with the synthetic wire client. The
 hosted `worker release builds` job runs `--bundle` and records the reviewed
 launcher verdict.
+
+## Qualify private fixture serving
+
+For the synthetic staging journey, render both `--writer` and `--reader` with
+distinct SigV4 access key IDs. Keep the cleanup identity bound to the exact
+selected keys. The writer is limited to the multipart and completed-version
+readback operations and the one-page sidecar shape used by the trial. The
+reader can fetch a bounded range from a pinned media version or fetch its
+pinned digest page. Keep independent bucket policies for both serving
+identities and apply the boundary to every request. Run `--serving` to
+check both policies and the rendered route against the disposable provider.
+This check covers successful serving plus denials that never reach SeaweedFS.
+
+The pinned SeaweedFS development image includes upstream change `8ab78a9a0648`
+for the required `ListParts` SHA-256 receipt. The `4.55` release omits that
+field. Retest both cleanup and serving with any image change. Before live
+serving, approve the dedicated ingress extension and rehearse its rollback.
+Test the same endpoint used by the Workers and cleanup runner. Qualify a
+separately paced origin response for the relay disconnect drill before arming.
 
 ## Check DNS convergence for the disposable ingress
 

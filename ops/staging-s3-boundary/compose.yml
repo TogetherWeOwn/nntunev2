@@ -1,6 +1,8 @@
 services:
   backend:
-    image: chrislusf/seaweedfs@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9 # 4.55
+    # The 4.55 release omits the required ListParts SHA-256. This upstream dev
+    # digest includes the fix and is used only for this disposable stack.
+    image: chrislusf/seaweedfs@sha256:83e812079e9eaa60b428892a75c6e44f15c6355fc48ed52f584c63e3a83d9c7d # 7092edfb0621
     command:
       - mini
       - -dir=/data

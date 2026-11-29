@@ -1,0 +1,58 @@
+		# These are synthetic-trial operations on canonical media and digest keys.
+		# Sealed readback uses whole-object GETs. Stream uses ranged media GETs.
+		@serving expression `
+			{http.request.proto} == "HTTP/1.1" &&
+			{http.request.orig_uri.query}.size() <= 1080 &&
+			!header({"Transfer-Encoding": "*"}) &&
+			!header({"Trailer": "*"}) &&
+			!header({"Expect": "*"}) &&
+			!header({"Upgrade": "*"}) &&
+			!header({"X-HTTP-Method": "*"}) &&
+			!header({"X-HTTP-Method-Override": "*"}) &&
+			!header({"X-Method-Override": "*"}) &&
+			!header({"X-Forwarded-Prefix": "*"}) &&
+			!header({"X-Forwarded-Port": "*"}) &&
+			!header({"X-Amz-Copy-Source": "*"}) &&
+			(!header({"Connection": "*"}) || {http.request.header.Connection}.matches(r'(?i)^(close|keep-alive)$')) &&
+			(
+				(!header({"Content-Length": "*"}) || {http.request.header.Content-Length} == "0") &&
+				{http.request.orig_uri.query} != "versionId=null" &&
+				{http.request.header.Authorization}.matches(r'^AWS4-HMAC-SHA256 Credential=(?:@WRITER@|@READER@)/[0-9]{8}/[a-z0-9-]{1,64}/s3/aws4_request, SignedHeaders=[a-z0-9-]+(?:;[a-z0-9-]+)*, Signature=[0-9a-f]{64}$') &&
+				{method} == "GET" &&
+				(
+					{http.request.orig_uri}.matches(r'^@DIGEST@\?versionId=[A-Za-z0-9._-]{1,1000}$') && !header({"Range": "*"}) ||
+					{http.request.orig_uri}.matches(r'^@MEDIA@\?versionId=[A-Za-z0-9._-]{1,1000}$') &&
+					(
+						{http.request.header.Range}.matches(r'^bytes=[0-9]{1,16}-[0-9]{1,16}$') ||
+						!header({"Range": "*"}) && {http.request.header.Authorization}.startsWith("AWS4-HMAC-SHA256 Credential=@WRITER@/")
+					)
+				) ||
+				{http.request.header.Authorization}.matches(r'^AWS4-HMAC-SHA256 Credential=@WRITER@/[0-9]{8}/[a-z0-9-]{1,64}/s3/aws4_request, SignedHeaders=[a-z0-9-]+(?:;[a-z0-9-]+)*, Signature=[0-9a-f]{64}$') &&
+				!header({"Range": "*"}) &&
+				(
+					(!header({"Content-Length": "*"}) || {http.request.header.Content-Length} == "0") &&
+					(
+						{method} == "POST" && {http.request.orig_uri}.matches(r'^@MEDIA@\?uploads=$') ||
+						{method} == "GET" && {http.request.orig_uri}.matches(r'^@MEDIA@\?max-parts=12&part-number-marker=[0-9]{1,4}&uploadId=[A-Za-z0-9._-]{1,1000}$') ||
+						{method} == "HEAD" && {http.request.orig_uri.query} != "versionId=null" &&
+						{http.request.orig_uri}.matches(r'^@MEDIA@(?:\?versionId=[A-Za-z0-9._-]{1,1000})?$')
+					) ||
+					{http.request.header.Content-Length}.matches(r'^[1-9][0-9]{0,6}$') &&
+					(
+						{method} == "POST" && {http.request.orig_uri}.matches(r'^@MEDIA@\?uploadId=[A-Za-z0-9._-]{1,1000}$') ||
+						{method} == "PUT" &&
+						{http.request.orig_uri}.matches(r'^(?:@MEDIA@\?partNumber=[1-9][0-9]{0,3}&uploadId=[A-Za-z0-9._-]{1,1000}|@DIGEST@)$')
+					)
+				)
+			)
+		`
+		reverse_proxy @serving backend:8333 {
+			header_down -X-NNTune-Boundary
+			flush_interval 10ms
+			transport http {
+				versions 1.1
+				compression off
+				dial_timeout 3s
+				response_header_timeout 10s
+			}
+		}

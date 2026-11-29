@@ -57,7 +57,7 @@
 			}
 		}
 
-		header X-NNTune-Boundary deny
+@SERVING_ROUTES@		header X-NNTune-Boundary deny
 		respond 403
 	}
 }
