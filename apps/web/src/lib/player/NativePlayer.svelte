@@ -105,7 +105,7 @@
 						onclick={previous}><Icon name="skip-back" size={18} /></button>
 				{/if}
 				<button class="nt-button nt-library-transport" class:nt-player-icon={sticky} type="button"
-					data-testid="player-play-pause" aria-label={playLabel} title={playLabel}
+					data-testid="player-play-pause" title={playLabel}
 					disabled={playbackStatus === 'unavailable'}
 					aria-disabled={playbackStatus === 'retrying' ? 'true' : undefined}
 					onclick={() => {
@@ -114,8 +114,8 @@
 						else if (canPause) pauseCurrent();
 						else void playCurrent();
 					}}>
-					{#if sticky}<Icon name={canPause ? 'pause' : playbackStatus === 'error' ? 'refresh-cw' : 'play'} size={18} />
-					{:else}{playLabel}{/if}
+					{#if sticky}<Icon name={canPause ? 'pause' : playbackStatus === 'error' ? 'refresh-cw' : 'play'} size={18} />{/if}
+					<span class:nt-visually-hidden={sticky}>{playLabel}</span>
 				</button>
 				{#if sticky}
 					<button class="nt-player-icon" type="button" aria-label="Next track" title="Next track"
