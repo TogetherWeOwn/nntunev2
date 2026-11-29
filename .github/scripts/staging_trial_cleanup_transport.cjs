@@ -9,7 +9,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const sslRequest = Buffer.from('0000000804d2162f', 'hex');
 const fingerprint = (certificate) => certificate.fingerprint256.replaceAll(':', '').toLowerCase();
 
-async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }) {
+async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }, wait) {
+  wait.signal.throwIfAborted();
   if (ca.length > 8192 || !/^-----BEGIN CERTIFICATE-----[\sA-Za-z0-9+/=]+-----END CERTIFICATE-----\s*$/.test(ca)
       || fingerprint(new X509Certificate(ca)) !== caSha256) {
     throw new Error('Invalid stock cleanup CA');
@@ -17,14 +18,13 @@ async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }) {
   const socket = createConnection({ host: '127.0.0.1', port });
   let secure;
   try {
-    const wait = { signal: AbortSignal.timeout(5000) };
     const answer = Promise.race([once(socket, 'data', wait), once(socket, 'end', wait)]);
     socket.write(sslRequest);
     const [data] = await answer;
     if (!data) throw Object.assign(new Error('Access listener closed before the SSL reply'), { code: 'ECONNRESET' });
     if (!data.equals(Buffer.from('S'))) throw new Error('Stock cleanup origin refused TLS');
     secure = tlsConnect({ socket, servername: hostname, ca, minVersion: 'TLSv1.3', rejectUnauthorized: true });
-    await once(secure, 'secureConnect', { signal: AbortSignal.timeout(5000) });
+    await once(secure, 'secureConnect', wait);
     if (!secure.authorized || fingerprint(secure.getPeerX509Certificate()) !== leafSha256) {
       throw new Error('Stock cleanup origin leaf mismatch');
     }
@@ -40,15 +40,15 @@ async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }) {
 }
 
 async function withStockTransport(origin, invoke) {
-  const startupDeadline = performance.now() + 8000;
+  const wait = { signal: AbortSignal.timeout(8000) };
   let upstream;
   for (;;) {
     try {
-      upstream = await connectOrigin(origin);
+      upstream = await connectOrigin(origin, wait);
       break;
     } catch (error) {
-      if (performance.now() >= startupDeadline || !['ECONNREFUSED', 'ECONNRESET'].includes(error.code)) throw error;
-      await delay(250);
+      if (!['ECONNREFUSED', 'ECONNRESET'].includes(error.code)) throw error;
+      await delay(250, undefined, wait);
     }
   }
   let downstream;

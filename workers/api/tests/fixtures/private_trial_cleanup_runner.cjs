@@ -3,10 +3,13 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash, X509Certificate } = require('node:crypto');
+const { once } = require('node:events');
 const { readFileSync } = require('node:fs');
+const { createServer } = require('node:net');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { cleanupTarget, invoke, run: launchCleanup, stockOrigin } = require('../../../../.github/scripts/staging_trial_cleanup.cjs');
+const { withStockTransport } = require('../../../../.github/scripts/staging_trial_cleanup_transport.cjs');
 
 const db = 'nntunev2_staging';
 const role = 'trial_cleanup_fixture';
@@ -93,6 +96,27 @@ test('the cleanup scope chooses the route and stock pins retain their exact iden
     pins.replace('18446744073709551615', '"18446744073709551615"'),
   ]) {
     assert.equal(stockOrigin({ ...env, CLEANUP_STOCK_PINS: invalid }), null);
+  }
+});
+
+test('the stock startup deadline includes an active TLS handshake', { timeout: 14_000 }, async () => {
+  const ca = readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'ascii');
+  const fingerprint = sha(new X509Certificate(ca).raw);
+  const startedAt = performance.now();
+  const origin = createServer((socket) => {
+    socket.once('data', () => {
+      if (performance.now() - startedAt < 6000) socket.end();
+      else socket.write('S');
+    });
+  }).listen(0, '127.0.0.1');
+  await once(origin, 'listening');
+  try {
+    await assert.rejects(withStockTransport({
+      port: origin.address().port, hostname: stockHost, ca, caSha256: fingerprint, leafSha256: fingerprint,
+    }, () => assert.fail('cleanup started before TLS completed')), { name: 'AbortError' });
+    assert.ok(performance.now() - startedAt < 10_000, 'TLS must share the startup deadline');
+  } finally {
+    await new Promise((resolve) => origin.close(resolve));
   }
 });
 
