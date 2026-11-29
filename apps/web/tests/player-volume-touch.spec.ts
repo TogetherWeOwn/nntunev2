@@ -96,7 +96,7 @@ test('desktop sound controls keep native keyboard order and visible focus', asyn
 	expect(await page.evaluate(() => matchMedia('(pointer: fine)').matches)).toBe(true);
 	await expectSoundLayout(player, volume, mute, 1280);
 
-	await player.getByRole('button', { name: 'Forward 10 seconds' }).focus();
+	await player.getByRole('button', { name: 'Favorite Touch volume fixture', exact: true }).focus();
 	await page.keyboard.press('Tab');
 	await expect(volume).toBeFocused();
 	await expect(volume).toHaveCSS('outline-style', 'solid');
