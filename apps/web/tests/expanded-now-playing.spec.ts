@@ -172,7 +172,7 @@ test('direct entry is empty and offers standard Library access', async ({ page }
 	await expect(page).toHaveTitle('Now Playing — NNTune');
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
-	await expect(page.getByRole('main').getByRole('status')).toBeEmpty();
+	await expect(page.getByRole('main').locator('.fullscreen-control[role="status"]')).toBeEmpty();
 	await expect(page.locator('audio')).toHaveCount(0);
 	await page.getByRole('main').getByRole('link', { name: 'Your Library' }).click();
 	await expect(page).toHaveURL(/\/library$/);
@@ -388,7 +388,7 @@ test('refused fullscreen entry and exit are truthful and retryable', async ({ pa
 	await openDesktopExpanded(page);
 	const enter = enterFullscreen(page);
 	const exit = exitFullscreen(page);
-	const status = page.getByRole('main').getByRole('status');
+	const status = page.getByRole('main').locator('.fullscreen-control[role="status"]');
 	await expect(status).toBeEmpty();
 	const statusElement = await status.elementHandle();
 	await enter.click();
