@@ -21,6 +21,7 @@ NAMES = ("nntune_trial_reader", "nntune_trial_writer")
 SERVING = tuple(role.lower() for role in TRIAL_DATABASES)
 ROLES = {role: f"nntune_trial_{role}" for role in ("owner", "executor", *SERVING)}
 APP_ROLE = "nntune_trial_app"
+CLEANUP_ROLE = "nntune_trial_cleanup"
 
 
 def target_config(raw, scope, fixture):

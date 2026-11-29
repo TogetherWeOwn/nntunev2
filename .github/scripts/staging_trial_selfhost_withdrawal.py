@@ -5,14 +5,13 @@ from pathlib import Path
 
 from apply_migration import ADVISORY_LOCK_KEY
 from staging_apply import quote_literal
-from staging_trial_isolated import APP_ROLE, ROLES, SERVING, selfhost_target_config
+from staging_trial_isolated import APP_ROLE, CLEANUP_ROLE, ROLES, SERVING, selfhost_target_config
 from staging_trial_role_acl import identities, isolated_extensions, require
 from staging_trial_role_lifecycle import baseline, target
 from staging_trial_role_preflight import DATABASE, oid
 from staging_trial_selfhost import CONTROL, VERSION
 from staging_trial_selfhost_app_acl import BOOTSTRAP
 
-CLEANUP_ROLE = "nntune_trial_cleanup"
 RUNTIME = {key: ROLES[key] for key in SERVING} | {"app": APP_ROLE, "cleanup": CLEANUP_ROLE}
 STAGES = ("fence", "drain", "withdraw", "verify")
 
