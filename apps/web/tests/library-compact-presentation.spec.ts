@@ -59,7 +59,7 @@ async function box(locator: Locator) {
 
 for (const width of [320, 390, 799, 800, 1024, 1280]) {
 	for (const theme of ['light', 'dark'] as const) {
-		test(`player controls fit and stay reachable at ${width}px in ${theme} mode`, async ({ page }) => {
+		test(`fixed player fits and leaves extended controls reachable at ${width}px in ${theme} mode`, async ({ page }) => {
 			const { region, identity, audio, favorite, play, restart, seek, volume, back, forward } = await openPlayer(page, width, theme);
 			for (const control of [identity, audio, favorite, play, restart, seek, volume, back, forward]) {
 				const bounds = await box(control);
@@ -67,6 +67,14 @@ for (const width of [320, 390, 799, 800, 1024, 1280]) {
 				expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
 			}
 			for (const control of [favorite, play, restart, back, forward]) await control.click({ trial: true });
+			const bar = await box(region.getByTestId('player-bar'));
+			const bottom = width < 800 ? (await box(page.getByTestId('shell-tabbar'))).y : 900;
+			expect(bar.y + bar.height).toBeCloseTo(bottom, 1);
+			for (const control of [identity, play, seek]) {
+				const bounds = await box(control);
+				expect(bounds.y).toBeGreaterThanOrEqual(bar.y);
+				expect(bounds.y + bounds.height).toBeLessThanOrEqual(bottom);
+			}
 			const main = await box(page.getByRole('main'));
 			expect((await box(region)).y).toBeGreaterThanOrEqual(main.y + main.height);
 		});
@@ -76,7 +84,7 @@ for (const width of [320, 390, 799, 800, 1024, 1280]) {
 test('Tab reaches named controls in order, with native stops and keyboard jump feedback', async ({ page }) => {
 	const { audio, favorite, play, restart, seek, back, forward, feedback, volume, mute } = await openPlayer(page, 1024);
 	await play.focus();
-	await tabThrough(page, seek);
+	await tabThrough(page, seek, page.getByRole('link', { name: 'Expand to Now Playing' }));
 	await tabThroughNativeAudio(page, audio, restart);
 	await tabThrough(page, favorite, volume, mute, back);
 	await page.keyboard.press('Enter');

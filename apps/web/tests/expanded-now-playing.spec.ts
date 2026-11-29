@@ -118,7 +118,7 @@ test('a short route leaves the mobile mini-player in view', async ({ page }) => 
 	await expect(page).toHaveURL(/\/search$/);
 	await expect(miniLink(page)).toBeInViewport({ ratio: 1 });
 	const [mini, tabs] = await Promise.all([
-		page.getByTestId('mini-player').boundingBox(),
+		page.getByTestId('player-bar').boundingBox(),
 		page.getByTestId('shell-tabbar').boundingBox()
 	]);
 	expect(mini!.y + mini!.height).toBeCloseTo(tabs!.y, 1);
