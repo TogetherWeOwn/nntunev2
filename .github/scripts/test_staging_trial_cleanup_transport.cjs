@@ -9,6 +9,7 @@ const { createConnection, createServer } = require('node:net');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createSecureContext, TLSSocket } = require('node:tls');
 const { withStockTransport } = require('./staging_trial_cleanup_transport.cjs');
 
@@ -41,6 +42,8 @@ test('stock cleanup sends PostgreSQL startup only over the pinned origin', { tim
     try {
       const origin = { hostname: 'cleanup.test', port: server.address().port, ca, caSha256: sha, leafSha256: sha };
       await withStockTransport(origin, async (port) => {
+        // Leave the authenticated connection idle beyond the handshake timeout.
+        await delay(5200);
         const client = createConnection({ host: '127.0.0.1', port });
         try {
           const reply = once(client, 'data', { signal: AbortSignal.timeout(3000) });

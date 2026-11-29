@@ -16,7 +16,6 @@ async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }) {
   const socket = createConnection({ host: '127.0.0.1', port });
   let secure;
   try {
-    socket.setTimeout(5000, () => socket.destroy(new Error('Stock cleanup connection timed out')));
     const answer = once(socket, 'data', { signal: AbortSignal.timeout(5000) });
     socket.write(sslRequest);
     const [data] = await answer;
@@ -26,7 +25,6 @@ async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }) {
     if (!secure.authorized || fingerprint(secure.getPeerX509Certificate()) !== leafSha256) {
       throw new Error('Stock cleanup origin leaf mismatch');
     }
-    secure.setTimeout(0);
     return secure;
   } catch (error) {
     secure?.destroy();

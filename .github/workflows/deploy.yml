@@ -156,7 +156,7 @@ jobs:
           set -euo pipefail
           CLEANUP_APPROVAL="$(cat "$RUNNER_TEMP/trial-cleanup-approval.json")"
           export CLEANUP_APPROVAL
-          if [[ -n "$CLEANUP_STOCK_PINS$CLEANUP_STOCK_CA$TUNNEL_SERVICE_TOKEN_ID$TUNNEL_SERVICE_TOKEN_SECRET" ]]; then
+          if [[ -n "$CLEANUP_STOCK_CA$TUNNEL_SERVICE_TOKEN_ID$TUNNEL_SERVICE_TOKEN_SECRET" ]]; then
             test -n "$CLEANUP_STOCK_PINS" && test -n "$CLEANUP_STOCK_CA" && \
               test -n "$TUNNEL_SERVICE_TOKEN_ID" && test -n "$TUNNEL_SERVICE_TOKEN_SECRET" || exit 1
             image='cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6'

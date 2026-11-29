@@ -65,7 +65,7 @@ async function invokeStock(bundlePath, env) {
 }
 
 if (require.main === module) {
-  const run = process.env.CLEANUP_STOCK_PINS ? invokeStock : invoke;
+  const run = process.env.CLEANUP_ACCESS_PORT ? invokeStock : invoke;
   run(process.argv[2], process.env).catch(() => 'unconfirmed').then((verdict) => {
     console.log(`Private staging fixture cleanup: ${verdict}`);
     if (verdict !== 'confirmed') process.exitCode = 1;
