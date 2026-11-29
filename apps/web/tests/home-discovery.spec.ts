@@ -25,26 +25,20 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 	await page.goto('/home');
 
 	const shelf = discovery(page);
-	await expect(shelf).toContainText('the same library catalogue as Search');
-	await expect(shelf).toContainText(
-		'Your account listening history is not used to select or rank them.'
-	);
-	await expect(shelf.getByRole('heading', { name: 'From your library (6)' })).toBeVisible();
-	await expect(
-		page.getByRole('main').getByRole('heading', { name: 'From your library (6)', exact: true })
-	).toHaveCount(1);
-	await expect(shelf.getByRole('listitem')).toHaveText([
-		'Zulu — Example Artist',
-		'Echo — Example Artist',
-		'Alpha — Example Artist',
-		'Delta — Example Artist',
-		'Bravo — Example Artist'
-	]);
+	const featured = page.getByRole('region', { name: 'Zulu', exact: true });
+	await expect(featured.getByRole('link', { name: 'Open track' })).toHaveAttribute('href', '/library?track=recording-0&t=0');
+	await expect(shelf.getByRole('listitem')).toHaveCount(5);
+	for (const [i, row] of rows.slice(0, 5).entries()) {
+		const card = shelf.getByRole('listitem').nth(i);
+		await expect(card).toContainText(row.title);
+		await expect(card).toContainText(row.artist);
+		await expect(card.getByRole('link')).toHaveAttribute('href', `/library?track=${row.id}&t=0`);
+	}
 	await expect(shelf.getByRole('link', { name: 'Open Your Library' })).toHaveAttribute(
 		'href',
 		'/library'
 	);
-	await expect(page.getByRole('region', { name: 'Liked (1)' }).getByRole('link')).toHaveAttribute(
+	await expect(page.getByRole('region', { name: 'Liked (1)' }).getByRole('link', { name: 'Open Liked' })).toHaveAttribute(
 		'href',
 		'/library/liked'
 	);
@@ -92,6 +86,36 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 	await expect(status).toHaveText('6 results for “Example Artist”.');
 	await expect(results).toHaveCount(6);
 	expect(await status.evaluate((current, original) => current === original, mountedStatus)).toBe(true);
+});
+
+for (const [width, colorScheme] of [[320, 'dark'], [1280, 'light']] as const) {
+	test(`Home shelves fit at ${width}px in ${colorScheme} mode`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme });
+		await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
+		await page.goto('/home');
+		await expect(page.getByRole('heading', { name: 'Zulu', exact: true })).toBeVisible();
+		const cards = discovery(page).getByRole('list');
+		await expect(cards.getByRole('listitem')).toHaveCount(5);
+		const sizes = await cards.evaluate((el) => ({
+			content: el.scrollWidth, shelf: el.clientWidth, page: document.documentElement.scrollWidth
+		}));
+		expect(sizes.page).toBeLessThanOrEqual(width);
+		if (width < 800) expect(sizes.content).toBeGreaterThan(sizes.shelf);
+		else expect(sizes.content).toBe(sizes.shelf);
+		await cards.getByRole('link').last().focus();
+		await expect(cards.getByRole('link').last()).toBeInViewport({ ratio: 1 });
+	});
+}
+
+test('Home keeps its shelves usable when a catalogue title has a blank track ID', async ({ page }) => {
+	await page.route('**/api/library', (route) => route.fulfill({
+		json: [{ id: ' ', title: 'Imported track' }]
+	}));
+	await page.goto('/home');
+	await expect(page.getByRole('region', { name: 'Imported track', exact: true })
+		.getByRole('link', { name: 'Open track' })).toHaveAttribute('href', '/library');
+	await expect(discovery(page).getByRole('link', { name: 'Imported track' })).toHaveAttribute('href', '/library');
 });
 
 for (const { status, message, action } of [
@@ -172,7 +196,7 @@ test('Home keeps scoped recent searches hidden until a successful Retry', async 
 	await expect(recent).toHaveCount(0);
 
 	await shelf.getByRole('button', { name: 'Retry' }).click();
-	await expect(shelf.getByRole('listitem')).toHaveText('Zulu — Example Artist');
+	await expect(shelf.getByRole('link', { name: 'Zulu Example Artist', exact: true })).toBeVisible();
 	await expect(shelf.getByRole('alert')).toHaveCount(0);
 	await expect(recent.getByRole('link', { name: 'Retry & match' })).toHaveAttribute(
 		'href', '/search?q=Retry%20%26%20match'
