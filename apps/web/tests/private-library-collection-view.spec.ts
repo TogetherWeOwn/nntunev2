@@ -84,12 +84,12 @@ test('keyboard collection view changes preserve focus and invited Library playba
 	await reverse.press('Enter');
 	await page.keyboard.press('Tab');
 	await expect(view).toBeFocused();
-	await expect(view).toHaveValue('list');
-	await expect(list).toHaveCSS('display', 'block');
+	await expect(view).toHaveValue('grid');
+	await expect(list).toHaveCSS('display', 'grid');
 
 	for (const { key, mode, display } of [
-		{ key: 'ArrowDown', mode: 'grid', display: 'grid' },
-		{ key: 'ArrowUp', mode: 'list', display: 'block' }
+		{ key: 'ArrowUp', mode: 'list', display: 'block' },
+		{ key: 'ArrowDown', mode: 'grid', display: 'grid' }
 	]) {
 		await page.keyboard.press(key);
 		await expect(view).toHaveValue(mode);

@@ -34,6 +34,10 @@ test('browses member collections without changing track selection or queue', asy
 	await choose('Artists');
 	await expect(rows).toHaveText(Array.from({ length: 50 }, (_, i) => new RegExp(`Artist ${i + 1}\\s*Artist`)));
 	await choose('Albums');
+	await expect(region.getByRole('heading', { name: 'All albums' })).toBeVisible();
+	await expect(region.getByRole('list')).toHaveCSS('display', 'grid');
+	const view = region.getByRole('combobox', { name: 'Collection view' });
+	await view.selectOption('list');
 	await region.getByRole('combobox', { name: 'Sort collections' }).selectOption('title');
 	await expect(rows).toHaveText([/Café/, /Élan/]);
 	await region.getByRole('searchbox').fill('Café');
@@ -41,7 +45,7 @@ test('browses member collections without changing track selection or queue', asy
 	const row = await rows.elementHandle(), comfortable = (await rows.boundingBox())!.height;
 	await page.getByRole('combobox', { name: 'Density' }).selectOption('compact');
 	await expect.poll(async () => (await rows.boundingBox())!.height).toBeLessThan(comfortable);
-	await region.getByRole('combobox', { name: 'Collection view' }).selectOption('grid');
+	await view.selectOption('grid');
 	await expect(region.getByRole('list')).toHaveCSS('display', 'grid');
 	await expect(rows.locator('img')).toHaveAttribute('src', '/placeholder-artwork.svg');
 	expect(await rows.evaluate((node, original) => node === original, row)).toBe(true);
@@ -50,6 +54,57 @@ test('browses member collections without changing track selection or queue', asy
 	await expect(queue).toHaveText(/Track One/);
 	expect(await queue.evaluate((node, original) => node === original, queued)).toBe(true);
 	await expect(meter).toHaveCount(1);
+});
+
+for (const { width, colorScheme, columns } of [
+	{ width: 320, colorScheme: 'dark', columns: 2 },
+	{ width: 1280, colorScheme: 'light', columns: 4 }
+] as const) {
+	test('Album cards fit at ' + width + 'px in ' + colorScheme + ' mode', async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		await page.emulateMedia({ colorScheme });
+		await page.route('**/api/library', (route) => route.fulfill({ json: [] }));
+		await page.route('**/v1/releases', (route) => route.fulfill({ json: Array.from({ length: 4 }, (_, index) => ({
+			...cafe, mbid: mbid(index + 1), art_url: null, title: 'Album ' + (index + 1)
+		})) }));
+		await page.goto('/library');
+		const { choose, region } = controls(page);
+		await choose('Albums');
+		const grid = region.getByRole('list');
+		await expect(grid.getByRole('listitem')).toHaveCount(4);
+		expect(await grid.evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(columns);
+		expect(await grid.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+		const cover = await grid.locator('img').first().boundingBox();
+		expect(cover).not.toBeNull();
+		expect(cover!.width).toBeCloseTo(cover!.height, 0);
+	});
+}
+
+test('Albums shows a bounded favorites shelf for the current library', async ({ page }) => {
+	const favorites = Array.from({ length: 5 }, (_, i) => ({ id: 'favorite-' + i, title: 'Favorite ' + (i + 1) }));
+	await page.addInitScript((ids) => {
+		const context = 'albums-favorites-fixture';
+		sessionStorage.setItem('nntune.library.auth-context.v1', context);
+		localStorage.setItem('nntune.library.favorites.v1.' + context, JSON.stringify(ids));
+	}, favorites.map(({ id }) => id));
+	await page.route('**/api/library', (route) => route.fulfill({ json: favorites }));
+	await page.route('**/v1/releases', (route) => route.fulfill({ json: [cafe] }));
+	await page.goto('/library');
+
+	const { choose } = controls(page);
+	const showFavorites = page.getByRole('link', { name: 'Show favorites', exact: true });
+	const shelf = page.getByRole('region', { name: 'Favorites', exact: true }).filter({ has: showFavorites });
+	await expect(shelf).toHaveCount(0);
+	await choose('Albums');
+	await expect(showFavorites).toHaveAttribute('href', '/library/liked');
+	await expect(shelf.getByRole('listitem')).toHaveText(favorites.slice(0, 4).map(({ title }) => title));
+	await shelf.getByRole('button', { name: 'Favorite 1', exact: true }).click();
+	await expect(page.getByTestId('queue-item')).toContainText('Favorite 1');
+	await expect(page.locator('audio')).toHaveCount(0);
+
+	await page.route('**/api/library', (route) => route.fulfill({ status: 401 }));
+	await crossTabReset(page);
+	await expect(shelf).toHaveCount(0);
 });
 
 test('retries collection reads and renders single, empty and sign-in states', async ({ page }) => {
