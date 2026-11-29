@@ -1,5 +1,6 @@
 import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
+import { createCurrentTrackFavorite } from '#lib/player/currentTrackFavorite.svelte.js';
 import type { TrackLyrics } from '#lib/player/LyricsPanel.svelte';
 import { createQueue, nextTrack, type Track } from '#lib/player/queue.js';
 import { clearMiniPlayerHint } from '#lib/shell/mini-player.js';
@@ -26,7 +27,9 @@ afterEach(() => {
 
 function draw() {
 	const player = createPlayerController(createQueue(tracks), { flush: async () => {} });
-	vi.mocked(getAppPlayer, { partial: true }).mockReturnValue({ queue: player.queue });
+	vi.mocked(getAppPlayer).mockReturnValue(Object.assign(player, {
+		currentFavorite: createCurrentTrackFavorite(player.queue)
+	}));
 	return { player, body: (lyrics?: TrackLyrics) => render(NowPlaying, { props: { lyrics } }).body };
 }
 
@@ -38,7 +41,7 @@ function supplied(trackId: string, ...texts: string[]): TrackLyrics {
 }
 
 function expectNoLyrics(body: string) {
-	expect(body).not.toMatch(/<(details|summary)\b/);
+	expect(body).not.toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
 }
 
 it('omits Lyrics without a matching non-empty result', () => {
@@ -57,7 +60,7 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 	const html = body(
 		supplied('first', 'Paper moon', '', '<em>Blue signal\nNorth window</em>', 'Last mirror')
 	);
-	const [, attributes = '', content = ''] = html.match(/<details\b([^>]*)>(.*?)<\/details>/s) ?? [];
+	const [, attributes = '', content = ''] = html.match(/<details\b([^>]*)>\s*(<summary\b[^>]*>Lyrics<\/summary>.*?)<\/details>/s) ?? [];
 	expect(attributes).not.toMatch(/\sopen\b/);
 	expect(content).toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
 	const list = content.match(/<ol\b[^>]*>(.*?)<\/ol>/s)?.[1] ?? '';

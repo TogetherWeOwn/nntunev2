@@ -61,13 +61,14 @@ async function startPrivatePlayback({ page, context, origin }: InvitedPage) {
 		return serveFlac(route, tone.body);
 	});
 
-	const transport = page.getByRole('region', { name: 'Player', exact: true });
+	const playerRegion = page.getByRole('region', { name: 'Player', exact: true });
+	const transport = page.getByRole('group', { name: 'Playback controls', exact: true });
 	const play = transport.getByRole('button', { name: 'Play', exact: true });
 	const pause = transport.getByRole('button', { name: 'Pause', exact: true });
-	const audio = transport.getByTestId(player.audio);
+	const audio = playerRegion.getByTestId(player.audio);
 	const expectQueue = async () => {
 		await expect(page.locator(player.currentQueueItem)).toHaveAttribute(player.queueId, selected.id);
-		await expect(transport.getByTestId('library-now-playing')).toHaveText(selected.title);
+		await expect(playerRegion.getByTestId('library-now-playing')).toHaveText(selected.title);
 		await expect.poll(() => page.getByTestId(player.queueItem).evaluateAll(
 			(items, attr) => items.map((item) => item.getAttribute(attr)), player.queueId
 		)).toEqual(tracks.map(({ id }) => id));

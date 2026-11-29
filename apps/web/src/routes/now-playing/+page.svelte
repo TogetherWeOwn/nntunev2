@@ -6,15 +6,23 @@
 	import Artwork from '#lib/player/Artwork.svelte';
 	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
 	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
+	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
+	import PlaybackSpeedControl from '#lib/player/PlaybackSpeedControl.svelte';
+	import SleepTimerControls from '#lib/player/SleepTimerControls.svelte';
+	import CurrentTrackFavorite from '#lib/player/CurrentTrackFavorite.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
 	import { currentTrack } from '#lib/player/queue.js';
 
 	// No route loader supplies lyrics yet. This is a presentation input only.
 	let { lyrics = null }: { lyrics?: TrackLyrics | null } = $props();
 
-	// Presentation only: the layout keeps the existing native controls and decoder.
-	const { queue } = getAppPlayer();
+	const player = getAppPlayer();
+	const { queue, media, currentFavorite } = player;
+	const { absoluteSeek, playbackStatus, speed, sleepTimer } = media;
+	const speedState = speed.state;
 	const track = $derived(currentTrack($queue));
+	const streamUrl = $derived(player.streamFor(track));
 	const artist = $derived(track ? displayArtist(track) : null);
 	let heading: HTMLHeadingElement | undefined = $state();
 	let fullscreenButton: HTMLButtonElement | undefined = $state();
@@ -122,16 +130,39 @@
 
 	{#if track}
 		<PlaybackView {track}>
-			<div class="media-view" data-testid="expanded-media">
+			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
 				<div class="artwork">
 					<Artwork />
 				</div>
 				<div class="track-details">
-					<h2>{displayTitle(track)}</h2>
+					<div class="track-heading">
+						<h2>{displayTitle(track)}</h2>
+						{#if streamUrl || player.privateListening}
+							<CurrentTrackFavorite {currentFavorite} snapshot={$queue} statusOnly={false} />
+						{/if}
+					</div>
 					{#if artist || track.album}
 						<p class="artist">
 							{#if artist}<span>{artist}</span>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
 						</p>
+					{/if}
+					{#if streamUrl || player.privateListening}
+						<div class="expanded-controls" data-testid="expanded-controls">
+							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact />{/key}
+							<PlayerTransport playbackStatus={streamUrl ? $playbackStatus : 'paused'}
+								playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent} retryCurrent={media.retryCurrent}
+								previous={media.previousFromTransport} next={() => media.nextFromQueue('system')}
+								hasNext={$queue.currentIndex < $queue.tracks.length - 1} compact large />
+							{#if streamUrl}
+								<div class="playback-settings">
+									<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
+										feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
+									<section aria-label="Sleep timer">
+										<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
+									</section>
+								</div>
+							{/if}
+						</div>
 					{/if}
 					<LyricsPanel trackId={track.id} {lyrics} />
 				</div>
@@ -217,6 +248,16 @@
 		font-size: clamp(1.9rem, 1.4rem + 3vi, 3.5rem);
 		line-height: 1.06;
 		margin-block: 0 var(--nt-space-2);
+	}
+	.track-heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--nt-space-2); }
+	.expanded-controls { display: grid; gap: var(--nt-space-3); }
+	.playback-settings {
+		display: grid;
+		gap: var(--nt-space-2);
+		padding: var(--nt-space-2);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius-pane);
+		background: var(--nt-bg-raised);
 	}
 	.artist { color: var(--nt-fg-muted); margin-block: 0 var(--nt-space-4); }
 </style>

@@ -22,13 +22,15 @@
 </script>
 <script lang="ts">
 	import { PUBLIC_BROWSER_PLAYBACK } from '$app/env/public';
-	let { children, claimShareEntry, signedOut, sticky, openNowPlaying }: {
+	let { children, claimShareEntry, signedOut, mode = 'inline', openNowPlaying }: {
 		children: Snippet;
 		claimShareEntry?: (owner: string, restoredQueue: boolean) => boolean;
 		signedOut?: boolean;
-		sticky?: boolean;
+		mode?: 'inline' | 'sticky' | 'expanded';
 		openNowPlaying?: (event: MouseEvent) => void;
 	} = $props();
+	const sticky = $derived(mode === 'sticky');
+	const expanded = $derived(mode === 'expanded');
 	let shareOwner: string | undefined;
 	const controller = createPlayerController(createQueue([]), { flush: tick }, undefined, PUBLIC_BROWSER_PLAYBACK ? {} : undefined);
 	const player = setAppPlayer(Object.assign(controller, { currentFavorite: createCurrentTrackFavorite(controller.queue),
@@ -53,7 +55,8 @@
 	function onShortcutKeydown(event: KeyboardEvent) {
 		const active = document.activeElement;
 		// Require the same player button to own focus and the keydown; native audio keeps its keys.
-		if (!streamUrl || !active?.matches('button') || active.closest('dialog') || !shortcutScope?.contains(active) || !event.composedPath().includes(active)) return;
+		if (!streamUrl || !active?.matches('button') || active.closest('dialog') || !event.composedPath().includes(active)) return;
+		if (!shortcutScope?.contains(active) && !active.closest('[data-player-shortcut-scope]')) return;
 		handleAppShortcut(event, media, shortcutHelp);
 	}
 	$effect.pre(() => { if (signedOut) untrack(player.purgeAtAuthBoundary); });
@@ -86,7 +89,7 @@
 	<div class="nt-wrap" bind:this={shortcutScope}>
 		<NativePlayer {currentTrack} mediaRevision={player.mediaRevision} {streamUrl} {attachNativeAudio} volumeControls={soundControls}
 			playbackStatus={streamUrl ? $playbackStatus : 'paused'} playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent}
-			retryCurrent={media.retryCurrent} {sticky} {openNowPlaying}
+			retryCurrent={media.retryCurrent} {sticky} {expanded} {openNowPlaying}
 			queue={$queue} previous={media.previousFromTransport} next={() => media.nextFromQueue('system')} {playQueued}
 			seekState={$absoluteSeek} seek={media.seek}
 			{...$seekFeedback} restartCurrentTrack={media.restart} jumpRelative={media.jump} {favoriteAction} />
@@ -102,13 +105,15 @@
 	</div>
 {/if}
 {#if streamUrl}
-	<div class="nt-wrap">
-		<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
-			feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
-	</div>
-	<section class="nt-wrap" aria-label="Sleep timer">
-		<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} />
-	</section>
+	{#if !expanded}
+		<div class="nt-wrap">
+			<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
+				feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
+		</div>
+		<section class="nt-wrap" aria-label="Sleep timer">
+			<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} />
+		</section>
+	{/if}
 {:else if $sleepTimer.armed}
 	<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-cancel" onclick={sleepTimer.cancel}>Cancel sleep timer</button>
 	<p data-testid="sleep-timer-status" aria-live="polite">{$sleepTimer.announcement}</p>

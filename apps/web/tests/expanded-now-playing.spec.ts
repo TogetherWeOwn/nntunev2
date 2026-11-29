@@ -40,6 +40,10 @@ async function expectExpanded(page: Page) {
 	const media = page.getByTestId('expanded-media');
 	const title = media.getByRole('heading', { name: track.title });
 	const artwork = media.getByTestId('track-artwork');
+	const controls = media.getByTestId('expanded-controls');
+	await expect(controls.getByRole('slider', { name: 'Seek', exact: true })).toBeVisible();
+	await expect(controls.getByTestId('player-play-pause')).toBeVisible();
+	await expect(page.getByTestId('player-seek')).toHaveCount(1);
 	await expect(title).toBeVisible();
 	await expect(media.getByText(track.artist, { exact: true })).toBeVisible();
 	await expect(artwork).toHaveAttribute('data-fallback', 'true');
@@ -172,7 +176,7 @@ test('direct entry is empty and offers standard Library access', async ({ page }
 	await expect(page).toHaveTitle('Now Playing — NNTune');
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
 	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
-	await expect(page.getByRole('main').getByRole('status')).toBeEmpty();
+	await expect(page.getByRole('main').locator('.fullscreen-control[role="status"]')).toBeEmpty();
 	await expect(page.locator('audio')).toHaveCount(0);
 	await page.getByRole('main').getByRole('link', { name: 'Your Library' }).click();
 	await expect(page).toHaveURL(/\/library$/);
@@ -339,6 +343,34 @@ for (const paused of [true, false]) {
 	});
 }
 
+test('expanded transport operates the existing decoder in full screen', async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const decoder = await startPlayback(page);
+	const arm = page.getByRole('button', { name: 'Sleep at end of track', exact: true });
+	await arm.click();
+	await desktopLink(page).press('Enter');
+	await expectExpanded(page);
+
+	await enterFullscreen(page).click();
+	const controls = page.getByTestId('expanded-controls');
+	await expect(arm).toBeHidden();
+	await expect(controls.getByTestId('sleep-timer-remaining')).toBeVisible();
+	const timerStatus = controls.getByTestId('sleep-timer-status');
+	await expect(timerStatus).toBeVisible();
+	await expect(timerStatus).toHaveText('Sleep at end of track');
+
+	await controls.getByRole('button', { name: 'Pause', exact: true }).press('k');
+	await expect.poll(() => decoder.evaluate((node) => node.paused)).toBe(true);
+	await controls.getByRole('slider', { name: 'Seek', exact: true }).press('Home');
+	await expect.poll(() => decoder.evaluate((node) => node.currentTime)).toBe(0);
+	await controls.getByRole('button', { name: 'Play', exact: true }).click();
+	await expect.poll(() => decoder.evaluate((node) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	expect(await decoder.evaluate((node) => document.querySelector('audio') === node)).toBe(true);
+	await expect(controls.getByRole('combobox', { name: 'Playback speed' })).toBeVisible();
+	await controls.getByText('Sleep timer', { exact: true }).click();
+	await expect(controls.getByRole('button', { name: 'Sleep at end of track' })).toBeVisible();
+});
+
 test('unavailable fullscreen leaves the expanded view and Back usable', async ({ page }) => {
 	await page.addInitScript(() => {
 		Object.defineProperty(document, 'fullscreenEnabled', { get: () => false });
@@ -372,7 +404,7 @@ test('refused fullscreen entry and exit are truthful and retryable', async ({ pa
 	await openDesktopExpanded(page);
 	const enter = enterFullscreen(page);
 	const exit = exitFullscreen(page);
-	const status = page.getByRole('main').getByRole('status');
+	const status = page.getByRole('main').locator('.fullscreen-control[role="status"]');
 	await expect(status).toBeEmpty();
 	const statusElement = await status.elementHandle();
 	await enter.click();

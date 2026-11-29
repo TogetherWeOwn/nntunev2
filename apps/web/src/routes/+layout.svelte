@@ -547,7 +547,7 @@
 	{#if page.route.id === null}
 		{@render appBody()}
 	{:else}
-		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} sticky={page.route.id !== '/now-playing'}
+		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
 	<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-destinations nt-tabbar">
