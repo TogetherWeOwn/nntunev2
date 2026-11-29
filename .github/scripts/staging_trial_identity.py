@@ -8,10 +8,10 @@ import sys
 from staging_api_identity import decode, require, Unavailable
 from staging_api_schema_gate import CategorizedFailure, GateError, compare, load_expected, parse_rows
 from staging_stream_config import TRIAL_IDENTITY_MODES
-from staging_trial_isolated import ROLES, selfhost_target_config
+from staging_trial_isolated import APP_ROLE, ROLES, selfhost_target_config
 from staging_trial_role_preflight import DATABASE, oid
 
-PROBE_ROLES = ROLES | {"app": "nntune_trial_app"}
+PROBE_ROLES = ROLES | {"app": APP_ROLE}
 
 
 def probe_targets(mode):

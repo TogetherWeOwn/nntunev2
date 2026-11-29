@@ -53,6 +53,7 @@ AMBIENT = (
 KINDS = {
     "TABLE": ("pg_class", "regclass"), "FUNCTION": ("pg_proc", "regprocedure"),
     "SCHEMA": ("pg_namespace", "regnamespace"), "DATABASE": ("pg_database", None),
+    "SEQUENCE": ("pg_class", "regclass"),
 }
 
 

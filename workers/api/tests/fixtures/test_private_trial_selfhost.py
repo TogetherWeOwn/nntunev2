@@ -24,10 +24,11 @@ from staging_api_schema_gate import load_expected
 from staging_apply import StagingApplyError
 from staging_trial_ambient_acl import SELFHOST_CATALOG, compose_selfhost
 from staging_trial_identity import verify
-from staging_trial_isolated import FIXTURE_HOSTS, HOSTS, KIND, NAMES, ROLES, SERVING, selfhost_target_config, target_config
+from staging_trial_isolated import APP_ROLE, FIXTURE_HOSTS, HOSTS, KIND, NAMES, ROLES, SERVING, selfhost_target_config, target_config
 from staging_stream_config import api_vars, trial_db_bindings
 from staging_trial_role_preflight import BASELINE, BINDINGS, DATABASE
 from staging_trial_selfhost_grants import install_sql
+from staging_trial_selfhost_app_acl import app_acl_sql
 from staging_trial_selfhost import (
     CONTROL, check_catalog, check_session, fingerprint, tls_connection,
 )
@@ -108,7 +109,7 @@ class Disposable:
     def query(self, env, sql, stage):
         result = self.psql(env, sql)
         if result.returncode:
-            raise StagingApplyError(stage)
+            raise StagingApplyError(f"{stage}: {result.stderr.strip()}")
         return result.stdout
 
     def admin(self, sql, *, database=DATABASE):
@@ -155,7 +156,8 @@ class Disposable:
 
     def connect(self, pins, route, role, *, mode="verify-full", ca=None):
         host, port = pins["routes"][route]
-        url = f"postgresql://{ROLES[role]}:{PASSWORD}@{host}:{port}/{DATABASE}?sslmode={mode}"
+        login = APP_ROLE if role == "app" else ROLES[role]
+        url = f"postgresql://{login}:{PASSWORD}@{host}:{port}/{DATABASE}?sslmode={mode}"
         return tls_connection(url, pins, route, role, ca or self.ca, run=self.run)
 
 
@@ -167,7 +169,7 @@ class Qualification(unittest.TestCase):
             FROM pg_hba_file_rules ORDER BY rule_number;
         """).splitlines(), [
             f"local:all:{BOOTSTRAP}::peer",
-            f"hostssl:{DATABASE}:{','.join(ROLES.values())}:all:scram-sha-256",
+            f"hostssl:{DATABASE}:{','.join((*ROLES.values(), APP_ROLE))}:all:scram-sha-256",
             "host:all:all:all:reject",
         ])
         self.assertEqual(cluster.admin("SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL OR options IS NOT NULL;"), "0")
@@ -277,6 +279,7 @@ class Qualification(unittest.TestCase):
         deploy = {"identity": "matched", "build_sha": "a" * 40, "version_id": "version", "deployment_id": "deployment"}
         self.assertEqual(verify("all", pins, deploy, {**deploy, "rows": rows})["bindings"],
                          dict.fromkeys(BINDINGS, "matched"))
+        self.exercise_app_acl(cluster, pins)
 
         environment = "a0000000-0000-4000-8000-000000000001"
         library = "b0000000-0000-4000-8000-000000000001"
@@ -321,6 +324,89 @@ class Qualification(unittest.TestCase):
         for _ in range(2):
             cluster.query(owner, statements["restore-ambient"], "restore ambient")
         self.assertEqual(json.loads(cluster.admin(SELFHOST_CATALOG)), before)
+
+    def exercise_app_acl(self, cluster, pins):
+        cluster.admin(f"CREATE ROLE {APP_ROLE} LOGIN NOINHERIT PASSWORD '{PASSWORD}';")
+        pins = pins | {"role_oids": pins["role_oids"] | {"app": cluster.role_oid(APP_ROLE)}}
+        install = app_acl_sql(pins, install=True)
+        readback = app_acl_sql(pins, install=False)
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(app_acl_sql(pins | {"system_identifier": 1}, install=True))
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(readback)
+        cluster.admin("INSERT INTO users (id, email, created_at) VALUES ('outside', 'fixture@example.invalid', 1);")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(install)
+        cluster.admin("DELETE FROM users WHERE id = 'outside';")
+        cluster.admin(install)
+        cluster.admin(install)
+        cluster.admin(readback)
+        app = cluster.connect(pins, "routed", "app")
+        check_session(pins, "app", app, query=cluster.query)
+        # Operator evidence sessions use pg_catalog only and default to read-only.
+        # Exercise the application's transaction and public-schema access here.
+        app = app | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
+        source = ROOT / "workers/api/src"
+        library_query = ("WITH access(allowed) AS (" + (source / "private_listening_access.sql").read_text()
+                         + ") " + (source / "private_library_page.sql").read_text())
+        statements = (
+            ("private_library(text, text, bigint[], text, text, bigint, bigint)", library_query,
+             "private_library(NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
+            ("private_catalogue(text, text, text, bigint, text, text, text, text)",
+             (source / "private_catalogue_read.sql").read_text(),
+             "private_catalogue(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),
+            ("legacy_library(text, bigint)", (source / "library_page.sql").read_text(), "legacy_library('trial-qa', 50)"),
+            ("protect_read(text, text, bytea, bigint, text, text, text, text, timestamptz, text, timestamptz)",
+             (source / "storage_digest_read_lookup.sql").read_text(),
+             "protect_read(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),
+            ("custody(text, text, text, text, text, text)", (source / "storage_digest_read/custody.sql").read_text(),
+             "custody(NULL, NULL, NULL, NULL, NULL, NULL)"),
+            ("observe_expiry(bigint)", (source / "observe_invite_expiry.sql").read_text(), "observe_expiry(NULL)"),
+        )
+        for signature, sql, invocation in statements:
+            with self.subTest(statement=signature):
+                cluster.query(app, f"PREPARE {signature} AS {sql.strip()};\nEXPLAIN EXECUTE {invocation};",
+                              "stock app caller grants")
+        with self.subTest(statement="invoker winner lock"):
+            cluster.query(app, "SELECT * FROM public.lock_storage_digest_winner(NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
+                          "stock app winner lock executes with caller grants")
+        with self.subTest(statement="invite defaults"):
+            cluster.query(app, "SELECT key, value FROM app_settings;", "stock app invite defaults")
+        cluster.query(app, "BEGIN; INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);"
+                      "INSERT INTO sessions (id, user_id, created_at, expires_at, rotation_counter, revoked) "
+                      "VALUES ('trial-session', 'trial-qa', 1, 2, 0, false);"
+                      "INSERT INTO audit_log (user_id, action, ok, source_ip, at) VALUES ('trial-qa', 'test', true, '', 1);"
+                      "INSERT INTO stream_play_ledger (idempotency_key, user_id, track_id, period_month, stream_seconds, "
+                      "bytes_served, recorded_at) VALUES ('trial-play', 'trial-qa', 'trial-track', '2026-11', 1, 10, 1) "
+                      "ON CONFLICT (idempotency_key) DO UPDATE SET bytes_served = EXCLUDED.bytes_served;"
+                      "ROLLBACK;", "stock synthetic authentication and settlement")
+        result = cluster.query(app, """
+            BEGIN;
+            INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);
+            INSERT INTO playback_leases (user_id, session_id, track_id, play_id, epoch, expires_at, updated_at)
+            VALUES ('trial-qa', 'trial-session', 'trial-track', 'trial-play', 1, 2, 1);
+            UPDATE public.playback_leases SET browser_receipt = '{"fixture": true}'::text::jsonb WHERE user_id = 'trial-qa';
+            SELECT browser_receipt::text FROM public.playback_leases
+            WHERE user_id = 'trial-qa' AND play_id = 'trial-play' AND epoch = 1;
+            ROLLBACK;
+        """, "stock app playback receipt")
+        self.assertEqual(json.loads(result), {"fixture": True})
+        probe = (source / "handlers/private_trial/app_identity_ledger.sql").read_text()
+        self.assertTrue(json.loads(cluster.query(app, probe, "app ledger probe")))
+        for denied in ("UPDATE schema_migrations SET sha256 = NULL WHERE false",
+                       "UPDATE users SET role = 'admin' WHERE false", "SELECT key_hmac FROM native_rest_credentials",
+                       "INSERT INTO private_library_admissions (invite_id) VALUES (1)",
+                       "UPDATE storage_validated_digest_winners SET deleting_at = NULL WHERE false",
+                       "UPDATE storage_validated_digest_references SET object_id = NULL WHERE false",
+                       "SELECT public.attach_storage_digest_reference(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"):
+            refusal = cluster.psql(app, denied)
+            self.assertNotEqual(refusal.returncode, 0)
+            self.assertIn("permission denied", refusal.stderr)
+        cluster.admin(f"GRANT UPDATE (sha256) ON schema_migrations TO {APP_ROLE};")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(install)
+        cluster.admin(f"REVOKE UPDATE (sha256) ON schema_migrations FROM {APP_ROLE};")
+        cluster.admin(f"DROP OWNED BY {APP_ROLE}; DROP ROLE {APP_ROLE};")
 
     def exercise_restart_and_channel_binding(self, cluster, pins, owner):
         # An empty mounted file is sufficient after initialization. Give this
