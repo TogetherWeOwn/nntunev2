@@ -231,7 +231,7 @@ async function checkPauseDuringRenewal({ page, context, origin }: InvitedPage, n
 			addLibraryTrack(newTrack);
 			await main.getByRole('button', { name: 'Back', exact: true }).press('Enter');
 			await expect(page).toHaveURL(origin + library.path);
-			await expect(main.getByRole('heading', { name: 'Your Library', exact: true })).toBeVisible();
+			await expect(main.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
 			await expect(main.getByTestId(library.item).filter({ hasText: newTrack.title })).toBeVisible();
 			await expectQueue();
 			await expectPausedDecoder();

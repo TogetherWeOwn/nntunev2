@@ -147,7 +147,7 @@ invitedLibraryTest.describe('Library player', () => {
 			await fixture.signIn();
 			await page.goto(`${origin}${PRIVATE_MUSIC.library.path}`);
 			const main = page.getByRole('main');
-			await expect(main.getByRole('heading', { name: 'Your Library', exact: true })).toBeVisible();
+			await expect(main.getByRole('heading', { name: 'Library', exact: true })).toBeVisible();
 			await main.getByRole('button', { name: track.title, exact: true }).click();
 
 			const player = page.getByRole('region', { name: 'Player', exact: true });

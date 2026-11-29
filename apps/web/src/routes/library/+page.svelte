@@ -1692,7 +1692,7 @@
 </svelte:head>
 
 <main class="nt-wrap library-page" data-density={density}>
-	<h1>Your Library</h1>
+	<h1>Library</h1>
 	{#if player.privateListening}
 		<button class="nt-button nt-button--ghost" type="button" aria-pressed={player.privateListening.enabled}
 			aria-disabled={player.privateListening.pending}

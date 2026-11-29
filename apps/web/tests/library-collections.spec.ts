@@ -80,6 +80,33 @@ for (const { width, colorScheme, columns } of [
 	});
 }
 
+test('Albums shows a bounded favorites shelf for the current library', async ({ page }) => {
+	const favorites = Array.from({ length: 5 }, (_, i) => ({ id: 'favorite-' + i, title: 'Favorite ' + (i + 1) }));
+	await page.addInitScript((ids) => {
+		const context = 'albums-favorites-fixture';
+		sessionStorage.setItem('nntune.library.auth-context.v1', context);
+		localStorage.setItem('nntune.library.favorites.v1.' + context, JSON.stringify(ids));
+	}, favorites.map(({ id }) => id));
+	await page.route('**/api/library', (route) => route.fulfill({ json: favorites }));
+	await page.route('**/v1/releases', (route) => route.fulfill({ json: [cafe] }));
+	await page.goto('/library');
+
+	const { choose } = controls(page);
+	const showFavorites = page.getByRole('link', { name: 'Show favorites', exact: true });
+	const shelf = page.getByRole('region', { name: 'Favorites', exact: true }).filter({ has: showFavorites });
+	await expect(shelf).toHaveCount(0);
+	await choose('Albums');
+	await expect(showFavorites).toHaveAttribute('href', '/library/liked');
+	await expect(shelf.getByRole('listitem')).toHaveText(favorites.slice(0, 4).map(({ title }) => title));
+	await shelf.getByRole('button', { name: 'Favorite 1', exact: true }).click();
+	await expect(page.getByTestId('queue-item')).toContainText('Favorite 1');
+	await expect(page.locator('audio')).toHaveCount(0);
+
+	await page.route('**/api/library', (route) => route.fulfill({ status: 401 }));
+	await crossTabReset(page);
+	await expect(shelf).toHaveCount(0);
+});
+
 test('retries collection reads and renders single, empty and sign-in states', async ({ page }) => {
 	await page.route('**/api/library', (route) => route.fulfill({ json: [] }));
 	let requests = 0;

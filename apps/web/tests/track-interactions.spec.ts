@@ -133,7 +133,7 @@ test('Copy link is inline, restores focus and preserves whole-menu dismissal', a
 	await page.keyboard.press('Tab');
 	await expect(menu(page)).toHaveCount(0);
 	await expect(page.locator('body')).not.toBeFocused();
-	const heading = page.getByRole('heading', { name: 'Your Library', exact: true });
+	const heading = page.getByRole('heading', { name: 'Library', exact: true });
 	await heading.scrollIntoViewIfNeeded();
 	await more.scrollIntoViewIfNeeded();
 	await startFocusJournal(page);
@@ -166,7 +166,7 @@ for (const scenario of ['outside-click', 'scroll-only', 'scroll-then-click', 'ou
 			document.body.append(spacer);
 		});
 		const more = libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore);
-		const heading = page.getByRole('heading', { name: 'Your Library', exact: true });
+		const heading = page.getByRole('heading', { name: 'Library', exact: true });
 		const refresh = page.getByRole('button', { name: 'Refresh', exact: true });
 		await heading.scrollIntoViewIfNeeded();
 		await more.scrollIntoViewIfNeeded();
