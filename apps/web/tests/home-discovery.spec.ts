@@ -196,7 +196,7 @@ test('Home keeps scoped recent searches hidden until a successful Retry', async 
 	await expect(recent).toHaveCount(0);
 
 	await shelf.getByRole('button', { name: 'Retry' }).click();
-	await expect(shelf.getByRole('listitem')).toHaveText('Zulu — Example Artist');
+	await expect(shelf.getByRole('link', { name: 'Zulu Example Artist', exact: true })).toBeVisible();
 	await expect(shelf.getByRole('alert')).toHaveCount(0);
 	await expect(recent.getByRole('link', { name: 'Retry & match' })).toHaveAttribute(
 		'href', '/search?q=Retry%20%26%20match'

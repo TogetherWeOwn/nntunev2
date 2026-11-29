@@ -183,9 +183,12 @@ for (const view of ['Home', 'Albums', 'Artists']) {
 		await expect(page.getByRole('alert')).toContainText('Could not verify your library session');
 		await expect(row.or(gatedRegion)).toHaveCount(0);
 		await page.getByRole('button', { name: 'Retry', exact: true }).click();
-		await expect(row).toBeVisible();
-		if (home) await expect(gatedRegion.getByRole('link', { name: 'Scoped query' })).toBeVisible();
-		else {
+		if (home) {
+			const discovery = page.getByRole('region', { name: 'Discover your library' });
+			await expect(discovery.getByRole('link', { name: 'Scoped track', exact: true })).toBeVisible();
+			await expect(gatedRegion.getByRole('link', { name: 'Scoped query' })).toBeVisible();
+		} else {
+			await expect(row).toBeVisible();
 			await page.evaluate(() => {
 				const key = 'nntune.auth.generation.v1';
 				localStorage.setItem(key, 'replacement-generation');

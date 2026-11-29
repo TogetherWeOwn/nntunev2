@@ -60,7 +60,7 @@
 				<li>
 					{#if item}<strong>{displayTitle(item)}</strong>{/if}
 					<span>
-						{eventLabel[event.event]}{#if !item} · Track reference: <bdi>{event.track}</bdi>{/if}
+						{eventLabel[event.event]}{#if !item}{' · Track reference: '}<bdi>{event.track}</bdi>{/if}
 					</span>
 					<time datetime={event.recordedAt.toISOString()}>{dateFormat.format(event.recordedAt)}</time>
 				</li>
