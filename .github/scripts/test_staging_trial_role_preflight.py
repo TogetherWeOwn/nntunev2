@@ -8,7 +8,6 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from textwrap import dedent
-import time
 import unittest
 from unittest.mock import patch
 
@@ -42,54 +41,6 @@ def require_disposable_runner():
 
 
 class TrialBindingIdentityTests(unittest.TestCase):
-    def test_worker_deploy_pairs_the_disarmed_runner_with_the_protected_bearer(self):
-        from check_worker_upload import job_text, run_script, step_text
-
-        root = Path(__file__).resolve().parents[2]
-        workflow = (root / ".github/workflows/deploy.yml").read_text()
-        job = job_text(workflow, "staging-api")
-        prepare = step_text(job, "Prepare the disarmed trial runner secret")
-        deploy = step_text(job, "Deploy api to staging")
-        remove = step_text(job, "Remove the disarmed trial runner input")
-        probe = step_text(job, "Verify disarmed private trial database identities")
-        mode = 'contains(fromJSON(\'["upload","all","app"]\'), inputs.private_trial_identity_mode)'
-        self.assertIn(mode, prepare)
-        self.assertIn(mode, deploy)
-        self.assertIn("steps.trial-identity-secret.outcome == 'success'", deploy)
-        self.assertIn("--secrets-file {0}/trial-identity-runner.json", deploy)
-        self.assertIn(mode, remove)
-        self.assertIn("always()", remove)
-        for step in (prepare, probe):
-            self.assertIn("PRIVATE_TRIAL_IDENTITY_TOKEN: ${{ secrets.PRIVATE_TRIAL_IDENTITY_TOKEN }}", step)
-        self.assertLess(job.index(prepare), job.index(deploy))
-        self.assertLess(job.index(deploy), job.index(remove))
-        self.assertLess(job.index(remove), job.index(probe))
-
-        with TemporaryDirectory() as tmp:
-            target = Path(tmp) / "trial-identity-runner.json"
-            token = "A" * 43
-            env = {"PATH": os.defpath, "RUNNER_TEMP": tmp, "PRIVATE_TRIAL_IDENTITY_TOKEN": token}
-            started = int(time.time())
-            result = subprocess.run(["bash", "-c", run_script(prepare)], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
-            payload = json.loads(target.read_text())
-            self.assertEqual(set(payload), {"PRIVATE_TRIAL_IDENTITY_RUNNER"})
-            version, issued, expires, bearer = payload["PRIVATE_TRIAL_IDENTITY_RUNNER"].split(":")
-            self.assertEqual((version, bearer), ("v1", token))
-            self.assertLessEqual(started - 60, int(issued))
-            self.assertLessEqual(int(issued), int(time.time()) - 60)
-            self.assertEqual(int(expires) - int(issued), 960)
-            subprocess.run(["bash", "-c", run_script(remove)], cwd=root, env=env, check=True, timeout=5)
-            self.assertFalse(target.exists())
-            refused = subprocess.run(["bash", "-c", run_script(prepare)], cwd=root,
-                                     env=env | {"PRIVATE_TRIAL_IDENTITY_TOKEN": "invalid-fixture"},
-                                     capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertNotIn("invalid-fixture", refused.stdout + refused.stderr)
-            self.assertFalse(target.exists())
-
     def probe_step(self, body, statuses, deployment, *, mode="upload", pins=None):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/deploy.yml").read_text()

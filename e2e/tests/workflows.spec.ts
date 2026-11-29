@@ -885,6 +885,8 @@ test.describe('fail-closed artifact publication gate', () => {
 // and the journey job additionally requires the caller-only
 // `inputs.post_deploy`. Scheduled/manual runs stay synthetic monitoring.
 const deployWorkflow = readFileSync(new URL('deploy.yml', workflowDir), 'utf8');
+const stagingApiDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }} '
+  + "${{ steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}";
 const PRIVATE_TRIAL_CLEANUP_JOB = 'staging-private-trial-cleanup';
 
 function jobSection(workflow: string, job: string): string {
@@ -1804,9 +1806,7 @@ ${mbMirror}`);
     expect(step).toContain('uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0');
     expect(step).toContain("if: steps.config.outputs.configured == 'true'");
     expect(step).toContain('workingDirectory: workers/api');
-    expect(step?.match(/^          command: (.+)$/m)?.[1]).toBe(
-      'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
-    );
+    expect(step?.match(/^          command: (.+)$/m)?.[1]).toBe(stagingApiDeployCommand);
   });
 
   for (const [name, overrides, diagnostic] of [
@@ -1951,7 +1951,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
       'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
       'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
-      'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
+      stagingApiDeployCommand,
     ]);
     // Raw-CLI pin: no `run:` step may invoke a wrangler deploy, even split
     // across lines (`wrangler \` + newline + `deploy`), version-pinned

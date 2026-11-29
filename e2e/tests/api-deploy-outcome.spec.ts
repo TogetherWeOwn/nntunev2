@@ -69,6 +69,7 @@ const positive = {
 };
 
 function assertWiring(source: string) {
+  const trialProbeMode = `contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)`;
   for (const name of ['deployed', 'outcome', 'source_sha']) {
     expect(source).toContain(`      ${name}: \${{ steps.deployment.outputs.${name} }}`);
   }
@@ -91,7 +92,10 @@ function assertWiring(source: string) {
   for (const [name, id, condition] of [
     ['Hyperdrive cache-disabled gate', 'hyperdrive', "steps.config.outputs.configured == 'true'"],
     ['Verify actual staging migration schema (read-only)', 'schema', "steps.config.outputs.configured == 'true'"],
-    ['Deploy api to staging', 'deploy', "steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success'"],
+    ['Prepare the disarmed trial runner secret', 'trial-identity-secret',
+      `steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && ${trialProbeMode}`],
+    ['Deploy api to staging', 'deploy',
+      `steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (!${trialProbeMode} || steps.trial-identity-secret.outcome == 'success')`],
   ]) {
     const section = step(name!, source);
     expect(section).toContain(`        id: ${id}\n`);
@@ -115,6 +119,7 @@ function assertWiring(source: string) {
   expect(step('Hyperdrive cache-disabled gate', source)).toContain('working-directory: workers/api');
   expect(step('Generate staging wrangler.toml', source)).toContain('working-directory: workers/api');
   expect(step('Hyperdrive cache-disabled gate', source)).not.toContain('--allow-skip');
+  expect(step('Remove the disarmed trial runner input', source)).toContain(`        if: always() && ${trialProbeMode}\n`);
   expect(source.indexOf('- name: Record API deployment outcome')).toBeGreaterThan(source.indexOf('- name: Deploy api to staging'));
   expect(step('Deploy api to staging', source)).toContain('command: deploy --env staging --var BUILD_SHA:${{ github.sha }}');
 }
