@@ -4,7 +4,9 @@ import importlib.util
 import io
 import json
 import re
+import os
 import subprocess
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -180,6 +182,60 @@ class IdentityTests(unittest.TestCase):
             conn.request.assert_called_once_with("GET", "/mock", headers={
                 "Authorization": "Bearer synthetic-token", "Cache-Control": "no-cache, no-store",
             })
+
+    def test_worker_deploy_pairs_the_disarmed_runner_with_the_protected_bearer(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/deploy.yml").read_text()
+        job = workflow.split("\n  staging-api:\n", 1)[1].split("\n  staging-mb:\n", 1)[0]
+
+        def step(name):
+            return job.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+
+        def run_script(section):
+            body = section.split("        run: |\n", 1)[1]
+            return dedent(re.split(r"\n(?= {0,9}\S)", body, maxsplit=1)[0])
+
+        prepare = step("Prepare the disarmed trial runner secret")
+        deploy = step("Deploy api to staging")
+        remove = step("Remove the disarmed trial runner input")
+        probe = step("Verify disarmed private trial database identities")
+        mode = 'contains(fromJSON(\'["upload","all","app"]\'), inputs.private_trial_identity_mode)'
+        self.assertIn(mode, prepare)
+        self.assertIn(mode, deploy)
+        self.assertIn("steps.trial-identity-secret.outcome == 'success'", deploy)
+        self.assertIn("--secrets-file {0}/trial-identity-runner.json", deploy)
+        self.assertIn(mode, remove)
+        self.assertIn("always()", remove)
+        for step in (prepare, probe):
+            self.assertIn("PRIVATE_TRIAL_IDENTITY_TOKEN: ${{ secrets.PRIVATE_TRIAL_IDENTITY_TOKEN }}", step)
+        self.assertLess(job.index("- name: Prepare the disarmed trial runner secret"), job.index("- name: Deploy api to staging"))
+        self.assertLess(job.index("- name: Deploy api to staging"), job.index("- name: Remove the disarmed trial runner input"))
+        self.assertLess(job.index("- name: Remove the disarmed trial runner input"), job.index("- name: Verify disarmed private trial database identities"))
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "trial-identity-runner.json"
+            token = "A" * 43
+            env = {"PATH": os.defpath, "RUNNER_TEMP": tmp, "PRIVATE_TRIAL_IDENTITY_TOKEN": token}
+            started = int(time.time())
+            result = subprocess.run(["bash", "-c", run_script(prepare)], cwd=root, env=env,
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            payload = json.loads(target.read_text())
+            self.assertEqual(set(payload), {"PRIVATE_TRIAL_IDENTITY_RUNNER"})
+            version, issued, expires, bearer = payload["PRIVATE_TRIAL_IDENTITY_RUNNER"].split(":")
+            self.assertEqual((version, bearer), ("v1", token))
+            self.assertLessEqual(started - 60, int(issued))
+            self.assertLessEqual(int(issued), int(time.time()) - 60)
+            self.assertEqual(int(expires) - int(issued), 960)
+            subprocess.run(["bash", "-c", run_script(remove)], cwd=root, env=env, check=True, timeout=5)
+            self.assertFalse(target.exists())
+            refused = subprocess.run(["bash", "-c", run_script(prepare)], cwd=root,
+                                     env=env | {"PRIVATE_TRIAL_IDENTITY_TOKEN": "invalid-fixture"},
+                                     capture_output=True, text=True, timeout=5)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn("invalid-fixture", refused.stdout + refused.stderr)
+            self.assertFalse(target.exists())
 
     def test_workflow_keeps_deploy_marker_separate_from_identity(self):
         wiring = (Path(__file__).parents[1] / "workflows/deploy.yml").read_text()

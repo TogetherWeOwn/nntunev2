@@ -772,7 +772,11 @@ and Worker query.
 
 Dispatch `deploy.yml` on protected main with `private_trial_identity_mode=upload`
 for the first config or `all` for Stage C2. Supply the protected `CF_ACCESS_CLIENT_ID`
-and `CF_ACCESS_CLIENT_SECRET`. If readback fails, correct the cause and dispatch
+and `CF_ACCESS_CLIENT_SECRET`, plus the staging Environment's
+`PRIVATE_TRIAL_IDENTITY_TOKEN`. During a disarmed identity dispatch, the job
+uses that bearer to set the Worker runner secret with a short validity window
+in the same deployment. The job also uses it for the protected readback.
+If readback fails, correct the cause and dispatch
 again, or restore the recorded pre-probe disarmed push using the [staging rollback procedure](../ops.md#staging-deploy-lock-cutover-and-rollback).
 
 For the separate application connection, keep the arms unset and dispatch with
