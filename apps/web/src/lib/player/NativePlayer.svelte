@@ -5,6 +5,7 @@
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import NativeAudio from './NativeAudio.svelte';
 	import PlayerSeek from './PlayerSeek.svelte';
+	import PlayerTransport from './PlayerTransport.svelte';
 	import type { PlaybackStatus } from './mediaController.js';
 	import type { QueueState, Track } from './queue.js';
 	import type { JumpDirection } from './relativeJump.js';
@@ -14,7 +15,7 @@
 		playbackStatus, playCurrent, pauseCurrent, retryCurrent,
 		seekState, seek,
 		restartCanSeek, restartStatus, restartStatusVersion, restartCurrentTrack,
-		favoriteAction, sticky = false, openNowPlaying, queue, previous, next, playQueued,
+		favoriteAction, sticky = false, expanded = false, openNowPlaying, queue, previous, next, playQueued,
 		jumpStatus, jumpStatusVersion, jumpRelative, volumeControls
 	}: ComponentProps<typeof NativeAudio> & {
 		volumeControls: Snippet<['controls' | 'status']>;
@@ -39,6 +40,7 @@
 		jumpRelative: (direction: JumpDirection) => void;
 		favoriteAction?: Snippet<[statusOnly: boolean]>;
 		sticky?: boolean;
+		expanded?: boolean;
 	} = $props();
 	let drawer = $state<HTMLDialogElement>();
 	let queueOpen = $state(false);
@@ -76,8 +78,6 @@
 		}
 	});
 
-	const canPause = $derived(playbackStatus === 'playing' || playbackStatus === 'starting');
-	const playLabel = $derived(playbackStatus === 'error' || playbackStatus === 'retrying' ? 'Retry playback' : canPause ? 'Pause' : 'Play');
 	const statusText: Record<PlaybackStatus, string> = {
 		unavailable: 'Playback is unavailable.',
 		paused: 'Paused',
@@ -112,33 +112,13 @@
 				</p>
 			{/if}
 		{/if}
-		<div class="nt-player-primary">
-			<div class="nt-library-player-controls" role="group" aria-label="Playback controls">
-				{#if sticky}
-					<button class="nt-player-icon" type="button" aria-label="Previous track" title="Previous track"
-						onclick={previous}><Icon name="skip-back" size={18} /></button>
-				{/if}
-				<button class="nt-button nt-library-transport" class:nt-player-icon={sticky} type="button"
-					data-testid="player-play-pause" title={playLabel}
-					disabled={playbackStatus === 'unavailable'}
-					aria-disabled={playbackStatus === 'retrying' ? 'true' : undefined}
-					onclick={() => {
-						if (playbackStatus === 'retrying') return;
-						if (playbackStatus === 'error') void retryCurrent();
-						else if (canPause) pauseCurrent();
-						else void playCurrent();
-					}}>
-					{#if sticky}<Icon name={canPause ? 'pause' : playbackStatus === 'error' ? 'refresh-cw' : 'play'} size={18} />{/if}
-					<span class:nt-visually-hidden={sticky}>{playLabel}</span>
-				</button>
-				{#if sticky}
-					<button class="nt-player-icon" type="button" aria-label="Next track" title="Next track"
-						disabled={queue.currentIndex >= queue.tracks.length - 1}
-						onclick={next}><Icon name="skip-forward" size={18} /></button>
-				{/if}
+		{#if !expanded}
+			<div class="nt-player-primary">
+				<PlayerTransport {playbackStatus} {playCurrent} {pauseCurrent} {retryCurrent} compact={sticky}
+					{previous} {next} hasNext={queue.currentIndex < queue.tracks.length - 1} />
+				{#key seekState.attachment}<PlayerSeek state={seekState} {seek} compact={sticky} />{/key}
 			</div>
-			{#key seekState.attachment}<PlayerSeek state={seekState} {seek} compact={sticky} />{/key}
-		</div>
+		{/if}
 		<div class="nt-player-actions">
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
 			<div role="group" aria-label="Sound" onkeydown={closeVolume}
@@ -180,7 +160,7 @@
 			aria-describedby={restartCanSeek ? undefined : 'library-restart-hint'} onclick={restartCurrentTrack}>
 			Restart current track
 		</button>
-		{@render favoriteAction?.(false)}
+		{#if !expanded}{@render favoriteAction?.(false)}{/if}
 		{@render favoriteAction?.(true)}
 	</div>
 	{#key seekState.attachment}
@@ -254,13 +234,6 @@
 	.nt-player-identity {
 		overflow-wrap: anywhere;
 	}
-	.nt-library-player-controls {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: var(--nt-space-2) var(--nt-space-3);
-	}
-	.nt-library-transport,
 	.nt-library-restart {
 		flex: 0 0 auto;
 		min-height: 2.75rem;
@@ -268,8 +241,6 @@
 		cursor: pointer;
 		font: inherit;
 	}
-	.nt-library-transport:disabled,
-	.nt-library-transport[aria-disabled='true'],
 	.nt-library-restart:disabled {
 		cursor: default;
 		opacity: 0.5;
@@ -329,14 +300,7 @@
 	}
 	.nt-player-identity strong { font-size: .875rem; }
 	.nt-player-identity small { font-size: .73rem; color: var(--nt-fg-muted); }
-	.sticky .nt-library-player-controls { justify-content: center; gap: .47rem; }
 	.sticky .nt-player-actions { justify-self: end; gap: .24rem; }
-	.sticky .nt-library-transport {
-		min-block-size: 0;
-		border-radius: 50%;
-		background: var(--nt-accent);
-		color: var(--nt-accent-fg);
-	}
 	.nt-volume-trigger { display: none; }
 
 	.nt-queue-drawer {
@@ -367,7 +331,7 @@
 			padding-inline: .48rem;
 		}
 		.sticky .nt-player-primary { display: contents; }
-		.sticky .nt-library-player-controls { grid-area: 1 / 2; gap: 0; }
+		.sticky :global(.nt-player-transport) { grid-area: 1 / 2; }
 		.sticky :global(.nt-player-seek) { grid-area: 2 / 1 / auto / -1; }
 		.sticky .nt-player-actions { grid-area: 1 / 3; gap: 0; }
 		.nt-player-art { inline-size: 2.36rem; }

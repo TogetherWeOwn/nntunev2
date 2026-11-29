@@ -17,8 +17,8 @@ test('Library and Now Playing display elapsed time and duration from the private
 		audio: tone.body
 	});
 	const player = page.getByRole('region', { name: 'Player', exact: true });
-	const seek = player.getByRole('slider', { name: 'Seek', exact: true });
-	const clocks = player.locator('.nt-player-seek > span');
+	const seek = page.getByRole('slider', { name: 'Seek', exact: true });
+	const clocks = page.locator('.nt-player-seek > span');
 	const audio = player.getByTestId(hooks.audio);
 	const mini = page.getByTestId('mini-player');
 	const miniLink = mini.getByRole('link', { name: `${track.title} Now Playing`, exact: true });

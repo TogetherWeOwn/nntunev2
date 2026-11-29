@@ -339,6 +339,22 @@ for (const paused of [true, false]) {
 	});
 }
 
+test('expanded transport operates the existing decoder in full screen', async ({ page }) => {
+	const decoder = await openDesktopExpanded(page);
+	await enterFullscreen(page).click();
+	const controls = page.getByTestId('expanded-controls');
+	await controls.getByRole('button', { name: 'Pause', exact: true }).click();
+	await expect.poll(() => decoder.evaluate((node) => node.paused)).toBe(true);
+	await controls.getByRole('slider', { name: 'Seek', exact: true }).press('Home');
+	await expect.poll(() => decoder.evaluate((node) => node.currentTime)).toBe(0);
+	await controls.getByRole('button', { name: 'Play', exact: true }).click();
+	await expect.poll(() => decoder.evaluate((node) => !node.paused && node.currentTime > 0.2)).toBe(true);
+	expect(await decoder.evaluate((node) => document.querySelector('audio') === node)).toBe(true);
+	await expect(controls.getByRole('combobox', { name: 'Playback speed' })).toBeVisible();
+	await controls.getByText('Sleep timer', { exact: true }).click();
+	await expect(controls.getByRole('button', { name: 'Sleep at end of track' })).toBeVisible();
+});
+
 test('unavailable fullscreen leaves the expanded view and Back usable', async ({ page }) => {
 	await page.addInitScript(() => {
 		Object.defineProperty(document, 'fullscreenEnabled', { get: () => false });
