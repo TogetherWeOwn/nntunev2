@@ -40,6 +40,10 @@ async function expectExpanded(page: Page) {
 	const media = page.getByTestId('expanded-media');
 	const title = media.getByRole('heading', { name: track.title });
 	const artwork = media.getByTestId('track-artwork');
+	const controls = media.getByTestId('expanded-controls');
+	await expect(controls.getByRole('slider', { name: 'Seek', exact: true })).toBeVisible();
+	await expect(controls.getByTestId('player-play-pause')).toBeVisible();
+	await expect(page.getByTestId('player-seek')).toHaveCount(1);
 	await expect(title).toBeVisible();
 	await expect(media.getByText(track.artist, { exact: true })).toBeVisible();
 	await expect(artwork).toHaveAttribute('data-fallback', 'true');
