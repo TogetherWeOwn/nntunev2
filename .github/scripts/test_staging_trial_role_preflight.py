@@ -12,8 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from staging_apply import StagingApplyError
+from staging_api_schema_gate import load_expected
 import staging_trial_role_lifecycle as lifecycle
 import staging_trial_role_preflight as preflight
+from staging_trial_isolated import APP_ROLE, HOSTS, KIND, ROLES
 from test_apply_migration_postgres import run_psql
 from test_ingest_session_migration_postgres import scratch_database
 
@@ -39,11 +41,46 @@ def require_disposable_runner():
 
 
 class TrialBindingIdentityTests(unittest.TestCase):
-    def test_worker_failure_diagnostic_is_bound_to_source_and_allowlisted(self):
+    def probe_step(self, body, statuses, deployment, *, mode="upload", pins=None):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/deploy.yml").read_text()
         step = workflow.split("- name: Verify disarmed private trial database identities\n", 1)[1]
         script = dedent(step.split("\n      - ", 1)[0].split("        run: |\n", 1)[1])
+        with TemporaryDirectory() as temp:
+            base = Path(temp)
+            curl, sleep, payload, summary, calls, responses = (
+                base / name for name in ("curl", "sleep", "reply", "summary", "calls", "statuses")
+            )
+            curl.write_text(
+                '#!/bin/sh\nset -eu\ncat >/dev/null\n'
+                'while [ "$#" -gt 0 ]; do\n'
+                '  if [ "$1" = --output ]; then shift; output=$1; fi\n'
+                '  shift\n'
+                'done\n'
+                'printf "request\\n" >> "$RUNNER_TEMP/calls"\n'
+                'count=$(wc -l < "$RUNNER_TEMP/calls")\n'
+                'status=$(sed -n "${count}p" "$RUNNER_TEMP/statuses")\n'
+                '[ -n "$status" ] || exit 1\n'
+                'cp "$RUNNER_TEMP/reply" "$output"\n'
+                'printf "%s" "$status"\n'
+            )
+            curl.chmod(0o700)
+            sleep.write_text("#!/bin/sh\nexit 0\n")
+            sleep.chmod(0o700)
+            payload.write_text(json.dumps(body))
+            responses.write_text("\n".join(statuses) + "\n")
+            result = subprocess.run(
+                ["bash", "-c", script], cwd=root,
+                env={"PATH": f"{temp}:{os.defpath}", "RUNNER_TEMP": temp,
+                     "GITHUB_STEP_SUMMARY": str(summary), "API_IDENTITY": json.dumps(deployment),
+                     "SELFHOST_TRIAL_PINS": json.dumps(pins), "PRIVATE_TRIAL_IDENTITY_MODE": mode,
+                     "PRIVATE_TRIAL_IDENTITY_TOKEN": "fixture", "CF_ACCESS_CLIENT_ID": "fixture",
+                     "CF_ACCESS_CLIENT_SECRET": "fixture"},
+                capture_output=True, text=True, timeout=5,
+            )
+            return result, len(calls.read_text().splitlines()), summary.read_text() if summary.exists() else ""
+
+    def test_worker_failure_diagnostic_is_bound_to_source_and_allowlisted(self):
         sha = "1" * 40
         deployment = {"identity": "matched", "build_sha": sha}
         binding = next(iter(BINDING_ROLES))
@@ -69,30 +106,43 @@ class TrialBindingIdentityTests(unittest.TestCase):
             {"sqlstate": "provider-controlled-code"},
         )
         cases.extend((reply | {"diagnostic": diagnostic | bad}, refused) for bad in invalid_diagnostics)
-        with TemporaryDirectory() as temp:
-            curl, payload, summary = (Path(temp, name) for name in ("curl", "reply", "summary"))
-            curl.write_text(
-                '#!/bin/sh\ncat >/dev/null\n'
-                'case " $* " in *" --fail-with-body "*) cat "$WORKER_REPLY";; esac\nexit 22\n'
-            )
-            curl.chmod(0o700)
-            env = {
-                "PATH": f"{temp}:{os.defpath}", "WORKER_REPLY": str(payload),
-                "GITHUB_STEP_SUMMARY": str(summary), "API_IDENTITY": json.dumps(deployment),
-                "PRIVATE_TRIAL_IDENTITY_MODE": "upload", "PRIVATE_TRIAL_IDENTITY_TOKEN": "fixture",
-                "CF_ACCESS_CLIENT_ID": "fixture", "CF_ACCESS_CLIENT_SECRET": "fixture",
-            }
-            for body, expected in cases:
-                with self.subTest(body=body):
-                    payload.write_text(json.dumps(body))
-                    result = subprocess.run(
-                        ["bash", "-c", script], cwd=root, env=env,
-                        capture_output=True, text=True, timeout=5,
-                    )
-                    self.assertEqual(result.returncode, 1)
-                    self.assertEqual(result.stderr, expected + "\n")
-                    self.assertEqual(result.stdout, "")
-                    self.assertEqual(summary.read_text(), "")
+        for body, expected in cases:
+            with self.subTest(body=body):
+                result, calls, summary = self.probe_step(body, ["503", "200"], deployment)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(calls, 1)
+                self.assertEqual(result.stderr, expected + "\n")
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(summary, "")
+
+    def test_identity_retries_only_edge_404_and_still_requires_exact_app_proof(self):
+        pins = {"kind": KIND, "system_identifier": 1, "database_oid": 20000,
+                "ca_sha256": "3" * 64, "server_sha256": "4" * 64,
+                "routes": {key: [host, 5432] for key, host in HOSTS.items()},
+                "role_oids": {key: 20001 + n for n, key in enumerate(ROLES | {"app": APP_ROLE})}}
+        deployment = {"identity": "matched", "build_sha": "1" * 40, "version_id": "version", "deployment_id": "deploy"}
+        app_oid = pins["role_oids"]["app"]
+        reply = {"build_sha": deployment["build_sha"], "version_id": "version", "rows": [["PRIVATE_TRIAL_APP_DB", {
+            "identity": [preflight.DATABASE, pins["database_oid"], APP_ROLE, app_oid, APP_ROLE, app_oid],
+            "ledger": [[file, digest] for file, digest, _ in load_expected()],
+        }]]}
+        matched, calls, summary = self.probe_step(reply, ["404", "200"], deployment, mode="app", pins=pins)
+        self.assertEqual(matched.returncode, 0, matched.stderr)
+        self.assertEqual(calls, 2)
+        self.assertEqual(json.loads(summary)["app_schema"], "matched")
+
+        for statuses, expected_calls in ((["404"] * 5 + ["200"], 5), (["404", "403", "200"], 2),
+                                         (["404", "503", "200"], 2)):
+            with self.subTest(statuses=statuses):
+                refused, calls, summary = self.probe_step(reply, statuses, deployment, mode="app", pins=pins)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(calls, expected_calls)
+                self.assertEqual(summary, "")
+        stale, calls, summary = self.probe_step(reply | {"version_id": "stale"}, ["404", "200", "200"],
+                                                deployment, mode="app", pins=pins)
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertEqual(calls, 2)
+        self.assertEqual(summary, "")
 
     def test_fixed_binding_verdicts(self):
         database_oid = 40200
