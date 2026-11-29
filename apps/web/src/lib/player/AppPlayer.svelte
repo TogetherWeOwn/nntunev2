@@ -104,15 +104,17 @@
 		</a>
 	</div>
 {/if}
-{#if streamUrl && !expanded}
-	<div class="nt-wrap">
-		<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
-			feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
-	</div>
-	<section class="nt-wrap" aria-label="Sleep timer">
-		<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} />
-	</section>
-{:else if !streamUrl && $sleepTimer.armed}
+{#if streamUrl}
+	{#if !expanded}
+		<div class="nt-wrap">
+			<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
+				feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
+		</div>
+		<section class="nt-wrap" aria-label="Sleep timer">
+			<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} />
+		</section>
+	{/if}
+{:else if $sleepTimer.armed}
 	<button class="nt-button nt-button--ghost" type="button" data-testid="sleep-timer-cancel" onclick={sleepTimer.cancel}>Cancel sleep timer</button>
 	<p data-testid="sleep-timer-status" aria-live="polite">{$sleepTimer.announcement}</p>
 {/if}

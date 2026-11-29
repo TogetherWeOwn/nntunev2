@@ -21,8 +21,8 @@
 	const { queue, media, currentFavorite } = player;
 	const { absoluteSeek, playbackStatus, speed, sleepTimer } = media;
 	const speedState = speed.state;
-	const streamUrl = $derived(player.streamFor(track));
 	const track = $derived(currentTrack($queue));
+	const streamUrl = $derived(player.streamFor(track));
 	const artist = $derived(track ? displayArtist(track) : null);
 	let heading: HTMLHeadingElement | undefined = $state();
 	let fullscreenButton: HTMLButtonElement | undefined = $state();
