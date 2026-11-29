@@ -1691,8 +1691,8 @@
 	<meta name="description" content="Your NNTune library, available even when the API is down." />
 </svelte:head>
 
-<main class="nt-wrap" data-density={density}>
-	<h1>Library</h1>
+<main class="nt-wrap library-page" data-density={density}>
+	<h1>Your Library</h1>
 	{#if player.privateListening}
 		<button class="nt-button nt-button--ghost" type="button" aria-pressed={player.privateListening.enabled}
 			aria-disabled={player.privateListening.pending}
@@ -1701,20 +1701,40 @@
 	{/if}
 	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
 
-	<div class="nt-library-density">
-		<label for="library-density">Density</label>
-		<select id="library-density" value={density} onchange={onDensityChange}>
-			<option value="comfortable">Comfortable</option>
-			<option value="compact">Compact</option>
-		</select>
-	</div>
+	<div class="nt-library-toolbar">
+		<div class="nt-library-density">
+			<label for="library-density">Density</label>
+			<select id="library-density" value={density} onchange={onDensityChange}>
+				<option value="comfortable">Comfortable</option>
+				<option value="compact">Compact</option>
+			</select>
+		</div>
 
-	<div class="nt-library-types" role="group" aria-label="Library type" bind:this={libraryTypeGroup}>
-		{#each libraryTypes as [type, label] (type)}
-			<button class="nt-button nt-button--ghost" type="button" aria-pressed={collectionFilter === type}
-				onclick={() => { collectionFilter = type; }}>{label}</button>
-		{/each}
+		<div class="nt-library-types" role="group" aria-label="Library type" bind:this={libraryTypeGroup}>
+			{#each libraryTypes as [type, label] (type)}
+				<button class="nt-button nt-button--ghost" type="button" aria-pressed={collectionFilter === type}
+					onclick={() => { collectionFilter = type; }}>{label}</button>
+			{/each}
+		</div>
 	</div>
+	{#if collectionFilter === 'albums' && collectionReceipt && !loading && !listingUnavailable && favoriteTracks.length}
+		<section class="nt-album-favorites" aria-labelledby="album-favorites-heading">
+			<header>
+				<h2 id="album-favorites-heading">Favorites</h2>
+				<a href="/library/liked">Show favorites</a>
+			</header>
+			<ul role="list">
+				{#each favoriteTracks.slice(0, 4) as track (libraryItemKey(track))}
+					<li>
+						<button type="button" class="nt-button nt-button--ghost" onclick={() => selectTrack(track.id, track)}>
+							<strong>{displayTitle(track)}</strong>
+							{#if displayArtist(track)}<small>{displayArtist(track)}</small>{/if}
+						</button>
+					</li>
+				{/each}
+			</ul>
+		</section>
+	{/if}
 	{#if collectionFilter !== 'tracks' && (collectionReceipt || requiresSignIn)}
 		<CollectionBrowser filter={collectionFilter} {requiresSignIn}
 			runIfCurrent={collectionReceipt} accountSession={collectionAccount} reverify={refreshFromButton} />
@@ -2260,6 +2280,33 @@
 {/snippet}
 
 <style>
+	.library-page { inline-size: 100%; }
+	.library-page h1 { font-size: clamp(1.8rem, 1.4rem + 2vi, 2.9rem); margin-block: var(--nt-space-4); }
+	.nt-library-toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--nt-space-2) var(--nt-space-4);
+	}
+	.nt-album-favorites { margin-block: var(--nt-space-3); }
+	.nt-album-favorites header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; }
+	.nt-album-favorites h2 { margin: 0; }
+	.nt-album-favorites ul {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: var(--nt-space-2);
+		list-style: none;
+		padding: 0;
+	}
+	.nt-album-favorites button {
+		display: grid;
+		inline-size: 100%;
+		min-block-size: var(--nt-control);
+		background: var(--nt-bg-raised);
+		text-align: start;
+		overflow-wrap: anywhere;
+	}
+	.nt-album-favorites small { color: var(--nt-fg-muted); }
 	.nt-favorite-more { font: inherit; padding: var(--nt-space-2); }
 	[data-context-menu-longpress] { -webkit-touch-callout: none; user-select: none; }
 	@media (pointer: coarse) {

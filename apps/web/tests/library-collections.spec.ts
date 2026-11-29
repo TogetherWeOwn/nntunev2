@@ -34,6 +34,10 @@ test('browses member collections without changing track selection or queue', asy
 	await choose('Artists');
 	await expect(rows).toHaveText(Array.from({ length: 50 }, (_, i) => new RegExp(`Artist ${i + 1}\\s*Artist`)));
 	await choose('Albums');
+	await expect(region.getByRole('heading', { name: 'All albums' })).toBeVisible();
+	await expect(region.getByRole('list')).toHaveCSS('display', 'grid');
+	const view = region.getByRole('combobox', { name: 'Collection view' });
+	await view.selectOption('list');
 	await region.getByRole('combobox', { name: 'Sort collections' }).selectOption('title');
 	await expect(rows).toHaveText([/Café/, /Élan/]);
 	await region.getByRole('searchbox').fill('Café');
@@ -41,7 +45,7 @@ test('browses member collections without changing track selection or queue', asy
 	const row = await rows.elementHandle(), comfortable = (await rows.boundingBox())!.height;
 	await page.getByRole('combobox', { name: 'Density' }).selectOption('compact');
 	await expect.poll(async () => (await rows.boundingBox())!.height).toBeLessThan(comfortable);
-	await region.getByRole('combobox', { name: 'Collection view' }).selectOption('grid');
+	await view.selectOption('grid');
 	await expect(region.getByRole('list')).toHaveCSS('display', 'grid');
 	await expect(rows.locator('img')).toHaveAttribute('src', '/placeholder-artwork.svg');
 	expect(await rows.evaluate((node, original) => node === original, row)).toBe(true);

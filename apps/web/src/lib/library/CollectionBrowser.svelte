@@ -13,7 +13,8 @@
 	let searchInput = $state<HTMLInputElement>();
 	let sort = $state<CollectionSort>('catalogue');
 	let reverse = $state(false);
-	let layout = $state<'list' | 'grid'>('list');
+	let chosenLayout = $state<'list' | 'grid' | null>(null);
+	const layout = $derived(chosenLayout ?? (filter === 'albums' ? 'grid' : 'list'));
 	let status = $state<'loading' | 'ready' | 'sign-in' | 'error' | 'unverified'>('loading');
 	let rows = $state<Collection[]>([]);
 	let active: AbortController | undefined;
@@ -68,7 +69,7 @@
 		return () => { owner?.signal.removeEventListener('abort', retire); active?.abort(); };
 	});
 </script>
-<section aria-label="Library collections">
+<section class="collections" aria-label="Library collections">
 	<div class="nt-collection-toolbar">
 		<label>Search in Your Library <input class="nt-button nt-button--ghost" type="search" bind:this={searchInput} bind:value={query} /></label>
 		<label>Sort collections
@@ -81,7 +82,8 @@
 		<button class="nt-button nt-button--ghost" type="button" aria-pressed={reverse}
 			onclick={() => { reverse = !reverse; }}>Reverse order</button>
 		<label>Collection view
-			<select class="nt-button nt-button--ghost" bind:value={layout}>
+			<select class="nt-button nt-button--ghost" value={layout}
+				onchange={(event) => { chosenLayout = event.currentTarget.value === 'grid' ? 'grid' : 'list'; }}>
 				<option value="list">List</option>
 				<option value="grid">Grid</option>
 			</select>
@@ -95,6 +97,7 @@
 		<p role="alert">Could not load your collections.</p>
 		<button class="nt-button" type="button" onclick={() => void (status === 'unverified' ? reverify() : load(filter))}>Retry collections</button>
 	{:else}
+		{#if filter === 'albums'}<h2>All albums</h2>{/if}
 		<p role="status">{rows.length ? `Showing ${visible.length} of ${rows.length} loaded items.` : `No ${filter === 'all' ? 'collections' : filter} in the loaded results.`}</p>
 		{#if visible.length > 0}
 			<ul role="list" data-view={layout}>
@@ -119,14 +122,18 @@
 	{/if}
 </section>
 <style>
+	.collections { container: collections / inline-size; }
+	h2 { margin-block-end: 0; }
 	.nt-collection-toolbar {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: center;
+		align-items: end;
 		gap: var(--nt-space-2) var(--nt-space-3);
 		margin-block: var(--nt-space-3);
 	}
-	label { display: grid; gap: var(--nt-space-1); max-width: 100%; }
+	label { display: grid; gap: var(--nt-space-1); max-inline-size: 100%; }
+	label:has(input) { flex: 1 1 12rem; }
+	label, .nt-collection-toolbar button { font-size: .875rem; }
 	input, select { font: inherit; background: var(--nt-bg-raised); min-height: var(--nt-control); min-width: 0; }
 	ul { list-style: none; padding: 0; }
 	li {
@@ -148,9 +155,19 @@
 	[data-kind='Artist'] img { border-radius: var(--nt-radius-pill); }
 	[data-view='grid'] {
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: var(--nt-space-3);
 	}
-	[data-view='grid'] li { display: block; min-width: 0; }
+	[data-view='grid'] li {
+		display: block;
+		min-inline-size: 0;
+		background: var(--nt-bg-raised);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius-pane);
+	}
+	[data-view='grid'] li p { font-size: .85rem; }
+	@container collections (inline-size >= 34rem) {
+		[data-view='grid'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+	}
 	[data-view='grid'] img { display: block; width: 100%; margin-bottom: var(--nt-space-2); }
 </style>
