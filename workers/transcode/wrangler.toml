@@ -18,7 +18,8 @@ compatibility_date = "2026-10-01"
 workers_dev = false
 
 [build]
-command = "cargo install -q worker-build --locked && worker-build --release"
+# Use the tools for this Worker's Cargo.lock. See docs/ops.md (Worker build tools).
+command = "worker-build --release -- --locked"
 
 [[containers]]
 class_name = "TranscodeContainer"

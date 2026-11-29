@@ -63,34 +63,11 @@ class ManifestAndLocks(unittest.TestCase):
         self.assertEqual(workers, wt.LOCKED_WORKERS)
         self.assertEqual(ordinary["worker-build"]["version"], "0.9.0")
         repair, workers = wt.select_profile(manifest, "repair")
+        stream, _ = wt.select_profile(manifest, "stream")
         self.assertEqual(workers, ("repair",))
-        self.assertEqual(
-            repair["worker-build"],
-            {
-                "version": "0.9.0",
-                "sha256": "bdcd75703783317d833b09c6724d5e4f642ad23804d8d14e3ac362e990c7cab7",
-            },
-        )
-        self.assertEqual(
-            repair["wasm-bindgen-cli"],
-            {
-                "version": "0.2.130",
-                "sha256": "c37f6904387d19a319525c74af274c73912f3871c35555aa49f3ea64ebb2fc7a",
-            },
-        )
-        # Verify isolation even when the ordinary and repair pins happen to match.
-        distinct = {
-            **manifest,
-            "worker-build": {**manifest["worker-build"], "version": "0.8.7"},
-        }
-        self.assertEqual(
-            wt.select_profile(distinct, "ordinary")[0]["worker-build"]["version"],
-            "0.8.7",
-        )
-        self.assertEqual(
-            wt.select_profile(distinct, "repair")[0]["worker-build"],
-            repair["worker-build"],
-        )
+        self.assertEqual(repair, stream)
+        self.assertNotEqual(repair["worker-build"], ordinary["worker-build"])
+        self.assertNotEqual(repair["wasm-bindgen-cli"], ordinary["wasm-bindgen-cli"])
         self.assertEqual(repair["binaryen"], ordinary["binaryen"])
         self.assertEqual(repair["esbuild-npm"], ordinary["esbuild-npm"])
         with self.assertRaises(ValueError):
@@ -118,6 +95,8 @@ class ManifestAndLocks(unittest.TestCase):
 
     def test_repair_lock_selection_and_mismatch(self):
         pins, workers = wt.select_profile(wt.load_pins(), "repair")
+        worker_version = pins["worker-build"]["version"]
+        bindgen_version = pins["wasm-bindgen-cli"]["version"]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             directory = root / "workers/repair"
@@ -130,17 +109,18 @@ class ManifestAndLocks(unittest.TestCase):
                     f'[[package]]\nname = "wasm-bindgen"\nversion = "{bindgen}"\n'
                 )
 
-            write_lock("0.9.0", "0.2.130")
+            write_lock(worker_version, bindgen_version)
             wt.check_locks(pins, root, workers)
-            for worker, bindgen in (("0.8.7", "0.2.130"), ("0.9.0", "0.2.129")):
+            for worker, bindgen in (("0.0.0", bindgen_version), (worker_version, "0.0.0")):
                 write_lock(worker, bindgen)
                 with self.assertRaises(ValueError):
                     wt.check_locks(pins, root, workers)
-            lock.write_text('[[package]]\nname = "worker"\nversion = "0.9.0"\n')
+            lock.write_text(f'[[package]]\nname = "worker"\nversion = "{worker_version}"\n')
             with self.assertRaises(ValueError):
                 wt.check_locks(pins, root, workers)
 
     def test_install_passes_selected_pins_to_verified_route(self):
+        pins, workers = wt.select_profile(wt.load_pins(), "repair")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = {
@@ -159,9 +139,9 @@ class ManifestAndLocks(unittest.TestCase):
 
             def run(cmd, **kwargs):
                 version = {
-                    "wasm-bindgen": "0.2.130",
+                    "wasm-bindgen": pins["wasm-bindgen-cli"]["version"],
                     "tool": "0.28.2 version 132",
-                    "worker-build": "0.9.0",
+                    "worker-build": pins["worker-build"]["version"],
                 }[Path(cmd[0]).name]
                 return mock.Mock(stdout=version)
 
@@ -174,7 +154,6 @@ class ManifestAndLocks(unittest.TestCase):
                 mock.patch.object(wt.os, "access", return_value=True),
             ):
                 wt.install(env, run=run, profile="repair")
-            pins, workers = wt.select_profile(wt.load_pins(), "repair")
             locks.assert_called_once_with(pins, workers=workers)
             self.assertEqual(
                 installed,
@@ -183,7 +162,12 @@ class ManifestAndLocks(unittest.TestCase):
             self.assertIn("WASM_OPT_BIN=", (root / "env").read_text())
 
     def test_repository_locks_agree(self):
-        wt.check_locks(wt.load_pins())
+        manifest = wt.load_pins()
+        wt.check_locks(manifest, workers=(*wt.LOCKED_WORKERS, "transcode"))
+        repair, workers = wt.select_profile(manifest, "repair")
+        wt.check_locks(repair, workers=workers)
+        stream, workers = wt.select_profile(manifest, "stream")
+        wt.check_locks(stream, workers=(*workers, "youtube"))
 
     def test_stream_tools_match_the_shared_workspace_lock(self):
         manifest = wt.load_pins()
@@ -517,6 +501,9 @@ class CheckBuild(unittest.TestCase):
 
     def test_good(self):
         self.run_check()
+
+    def test_wrangler_custom_build_log(self):
+        self.run_check([f"\x1b[31m[custom build]\x1b[0m {line}" for line in self.lines])
 
     def test_ansi_emoji_and_crlf_log(self):
         coloured = [

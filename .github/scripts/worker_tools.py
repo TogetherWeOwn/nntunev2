@@ -6,8 +6,8 @@ Usage:
   worker_tools.py check-build <worker-build-log> [repair|stream]
 
 Pins live in .github/worker-toolchain.json, the single manifest. The install and
-log-check logic is adapted from the earlier qualification tooling, reduced to what
-ordinary api, mb and ingest release builds need. Repair and Stream select separate profiles.
+log-check logic prepares the ordinary api, mb and ingest release tools. Transcode
+uses the same pins. Repair and Stream share a profile with different pins.
 
 worker-build resolves each tool from a <NAME>_BIN override first, then its
 cache, then a download. `check-build` proves every build used the overrides.
@@ -34,7 +34,7 @@ MANIFEST = ROOT / ".github/worker-toolchain.json"
 LOCKED_WORKERS = ("api", "mb", "ingest")
 CREDENTIAL_PREFIXES = ("CLOUDFLARE_", "CF_")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-# worker-build 0.8.7 full names, as printed in "Using custom <name> from <VAR>: <path>".
+# Full tool names printed by worker-build in "Using custom <name> from <VAR>: <path>".
 OVERRIDES = (
     ("WASM_BINDGEN_BIN", "Wasm Bindgen"),
     ("ESBUILD_BIN", "Esbuild"),
@@ -99,25 +99,27 @@ def select_profile(pins: dict, profile: str) -> tuple[dict, tuple[str, ...]]:
     if profile == "ordinary":
         return pins, LOCKED_WORKERS
     if profile in ("repair", "stream"):
-        return {**pins, **pins[f"{profile}-profile"]}, (profile,)
+        return {**pins, **pins["stream-repair-profile"]}, (profile,)
     raise ValueError(f"unknown worker tool profile: {profile}")
 
 
 def check_locks(pins: dict, root: Path = ROOT, workers: tuple[str, ...] = LOCKED_WORKERS) -> None:
     for worker in workers:
-        lock = "Cargo.lock" if worker == "stream" else f"workers/{worker}/Cargo.lock"
-        packages = tomllib.loads((root / lock).read_text())["package"]
-        stream_deps = None
-        if worker == "stream":
-            stream = next((p for p in packages if p["name"] == "nntune-stream"), {})
-            stream_deps = stream.get("dependencies", ())
+        lock = root / "workers" / worker / "Cargo.lock"
+        workspace_lock = not lock.is_file()
+        if workspace_lock:
+            lock = root / "Cargo.lock"
+        packages = tomllib.loads(lock.read_text())["package"]
+        if workspace_lock:
+            member = next((p for p in packages if p["name"] == f"nntune-{worker}"), {})
+            dependencies = member.get("dependencies", ())
         for name, version in (("worker", pins["worker-build"]["version"]),
                               ("wasm-bindgen", pins["wasm-bindgen-cli"]["version"])):
             locked = [p["version"] for p in packages if p["name"] == name]
-            if stream_deps is not None:
+            if workspace_lock:
                 # In a shared lockfile Cargo qualifies ambiguous dependency names.
-                locked = [v for v in locked if f"{name} {v}" in stream_deps
-                          or (len(locked) == 1 and name in stream_deps)]
+                locked = [v for v in locked if f"{name} {v}" in dependencies
+                          or (len(locked) == 1 and name in dependencies)]
             if set(locked) != {version}:
                 raise ValueError(f"{worker} locked library disagrees with {name} tool")
 
@@ -232,7 +234,8 @@ def install(env=os.environ, dl=download, run=subprocess.run, profile: str = "ord
     require_actions(env)
     pins, workers = select_profile(load_pins(), profile)
     check_locks(pins, workers=workers)
-    root = Path(env["RUNNER_TEMP"]) / ("worker-tools-stream" if profile == "stream" else "worker-tools")
+    root_name = "worker-tools" if profile == "ordinary" else f"worker-tools-{profile}"
+    root = Path(env["RUNNER_TEMP"]) / root_name
     root.mkdir()  # A reused or nonempty root is not admissible.
     tool_root = root / "installed"
     for name in ("worker-build", "wasm-bindgen-cli"):
@@ -281,6 +284,7 @@ def check_build(log_path: str, env=os.environ) -> None:
     # The styled prefix is "[INFO]"; strip any ANSI colour and CR so a coloured or
     # CRLF-captured log still matches. Paths are printed raw, unquoted.
     text = ANSI.sub("", Path(log_path).read_text(errors="replace")).replace("\r", "")
+    text = re.sub(r"^\[custom build\] ", "", text, flags=re.M)
     tool_download = any(f"Downloading {name}@" in text for _, name in OVERRIDES)
     if "falling back to internal" in text or tool_download:
         raise ValueError("worker-build fell back or attempted a tool download")

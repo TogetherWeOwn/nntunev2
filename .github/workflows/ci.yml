@@ -2442,17 +2442,37 @@ jobs:
         run: python3 -I .github/scripts/worker_span_runtime.py --self-test
       - name: Exercise concurrent Rust span identity in real workerd
         run: python3 -I .github/scripts/worker_span_runtime.py
-      # Select Stream tools after all ordinary Worker compilation and smoke tests.
-      - name: Prepare pinned Stream tools
-        run: python3 -I .github/scripts/worker_tools.py install stream
-      - name: Build the Stream release bundle
-        working-directory: workers/stream
+      - name: Build Transcode through Wrangler dry-run
+        working-directory: workers/transcode
+        env:
+          WRANGLER_SEND_METRICS: 'false'
         run: |
           set -euo pipefail
           cargo metadata --locked --format-version 1 > /dev/null
-          worker-build --release -- --locked 2>&1 | tee "$RUNNER_TEMP/worker-stream.log"
-          python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log" stream
-          git diff --exit-code -- ../../Cargo.lock
+          worker-build --version
+          node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
+            --outdir "$RUNNER_TEMP/worker-transcode-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-transcode.log"
+          python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-transcode.log"
+          git diff --exit-code -- Cargo.lock
+      # Select the shared Stream and Repair pins after the ordinary builds and smoke tests.
+      - name: Prepare pinned Stream and Repair tools
+        run: python3 -I .github/scripts/worker_tools.py install stream
+      - name: Build Stream and Repair through Wrangler dry-run
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          for worker in stream repair; do
+            (
+              cd "workers/$worker"
+              cargo metadata --locked --format-version 1 > /dev/null
+              worker-build --version
+              node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
+                --outdir "$RUNNER_TEMP/worker-$worker-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
+              python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$worker.log" "$worker"
+            )
+          done
+          git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock
       - name: Dry-run generated staging upload configs without rebuilding
         run: |
           set -euo pipefail

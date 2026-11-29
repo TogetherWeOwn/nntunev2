@@ -6,7 +6,7 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
 
 [build]
-command = "cargo install -q worker-build --locked && worker-build --release"
+command = "worker-build --release -- --locked"
 
 # Extraction gate (code: src/runtime.rs, src/routes.rs). Same-script
 # `YtExtract` Durable Object: rate limits + circuit breakers on `/player`
