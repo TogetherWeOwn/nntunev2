@@ -40,6 +40,8 @@ fn present_id<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<Str
 #[derive(Serialize, Deserialize)]
 struct ReceiptPins {
     account_session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subsonic_credential: Option<String>,
     play: String,
     tab: String,
     epoch: u64,
@@ -53,6 +55,36 @@ struct ReceiptPins {
     version: String,
     duration_ms: NonZeroU64,
     private: bool,
+}
+
+impl PlaybackCaller {
+    fn account_session(&self, user: &str) -> String {
+        match self {
+            Self::Browser(claims) => claims.session_id.clone(),
+            Self::Subsonic(credential) => {
+                crate::subsonic_dispatch::compat_session_id(user, credential)
+            }
+        }
+    }
+
+    fn credential(&self) -> Option<&str> {
+        match self {
+            Self::Browser(_) => None,
+            Self::Subsonic(id) => Some(id),
+        }
+    }
+
+    fn compatible_with(&self, user: &str, pins: &ReceiptPins) -> bool {
+        pins.subsonic_credential.as_deref() == self.credential()
+            && pins.account_session == self.account_session(user)
+    }
+
+    fn expires_at(&self) -> u64 {
+        match self {
+            Self::Browser(claims) => claims.expires_at,
+            Self::Subsonic(_) => u64::MAX,
+        }
+    }
 }
 
 async fn current(
@@ -99,10 +131,12 @@ fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError>
 }
 
 impl PrivatePlayback<'_> {
-    async fn browser_receipt_for(
+    #[allow(clippy::too_many_arguments)]
+    async fn receipt_for(
         &self,
         db: &impl PgQuery,
-        claims: &SessionClaims,
+        caller: &PlaybackCaller,
+        user: &str,
         lease: LeaseRow,
         pins: &ReceiptPins,
         scope: BrowserScope<'_>,
@@ -112,19 +146,19 @@ impl PrivatePlayback<'_> {
         let Some(policy) = self.policy.filter(|policy| exp <= policy.expires_at) else {
             return Ok(None);
         };
-        if claims.session_id != pins.account_session
+        if !caller.compatible_with(user, pins)
             || exp <= now
             || exp - now > crate::play_grant::MAX_GRANT_TTL
             || pins.renew_until.is_some_and(|until| exp > until)
-            || exp > lease.continuation_deadline.min(claims.expires_at)
+            || exp > lease.continuation_deadline.min(caller.expires_at())
             || self.grant_secret.len() < MIN_SECRET_BYTES
-            || !authorized(db, policy, claims).await?
+            || !caller.authorized(db, policy, user, &lease.track_id).await?
         {
             return Ok(None);
         }
-        let key = derive_play_idempotency_key(&claims.user_id, &lease.track_id, &lease.play_id)
+        let key = derive_play_idempotency_key(user, &lease.track_id, &lease.play_id)
             .map_err(|_| StoreError)?;
-        if playback_privacy_mark(db, &claims.user_id, &key).await? != pins.private {
+        if playback_privacy_mark(db, user, &key).await? != pins.private {
             return Ok(None);
         }
         let Some((mut music, row)) = lookup_scoped(
@@ -151,7 +185,7 @@ impl PrivatePlayback<'_> {
             .ok_or(StoreError)?;
         let grant = mint_grant(
             self.grant_secret,
-            &claims.user_id,
+            user,
             &lease.track_id,
             &lease.play_id,
             lease.epoch,
@@ -159,8 +193,11 @@ impl PrivatePlayback<'_> {
             &digest,
         )?;
         let relay = BrowserReceipt {
-            user_id: claims.user_id.clone(),
-            session_binding: session_binding(claims),
+            user_id: user.into(),
+            session_binding: match caller {
+                PlaybackCaller::Browser(claims) => session_binding(claims),
+                PlaybackCaller::Subsonic(_) => pins.account_session.clone(),
+            },
             lease,
             artifact_sha256: digest,
             duration_ms: pins.duration_ms,
@@ -168,7 +205,7 @@ impl PrivatePlayback<'_> {
         };
         Ok(Some(PrivateReceipt {
             relay,
-            session: claims.clone(),
+            caller: caller.clone(),
             accepted_seq: pins.accepted_seq,
             music,
         }))
@@ -189,19 +226,28 @@ impl PrivatePlayback<'_> {
             return Ok(None);
         }
         let receipt = self
-            .browser_receipt_for(db, claims, lease, &pins, scope, seconds(now())?)
+            .receipt_for(
+                db,
+                &PlaybackCaller::Browser(claims.clone()),
+                &claims.user_id,
+                lease,
+                &pins,
+                scope,
+                seconds(now())?,
+            )
             .await?;
         Ok(receipt.filter(|receipt| now() < receipt.music.grant_deadline))
     }
 
-    /// Stream authenticates independently. Recover the session only from the
-    /// committed receipt and bind the caller to the exact reconstructed bearer.
+    /// Recover the caller only from the committed receipt and bind it to the
+    /// exact reconstructed bearer. Subsonic receipts require the mount flag.
     pub(crate) async fn load_for_stream(
         &self,
         db: &impl PgQuery,
         bearer: &str,
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
+        subsonic_enabled: bool,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
         let Some(user) = stream_grant_user(self.grant_secret, bearer, seconds(now())?) else {
             return Ok(None);
@@ -209,31 +255,20 @@ impl PrivatePlayback<'_> {
         let Some((lease, pins)) = current(db, &user).await? else {
             return Ok(None);
         };
-        let Some(row) = db.query_typed_opt(
-            "SELECT created_at, expires_at, rotation_counter FROM public.sessions WHERE id = $1 AND user_id = $2 AND NOT revoked",
-            &[(&pins.account_session, Type::TEXT), (&user, Type::TEXT)],
-        ).await.map_err(|_| StoreError)? else {
-            return Ok(None);
-        };
-        let time = |col| {
-            let seconds: i64 = row.try_get(col).map_err(|_| StoreError)?;
-            u64::try_from(seconds).map_err(|_| StoreError)
-        };
-        let created_at = time("created_at")?;
-        let claims = SessionClaims {
-            session_id: pins.account_session.clone(),
-            user_id: user.clone(),
-            created_at,
-            issued_at: created_at,
-            expires_at: time("expires_at")?,
-            rotation_counter: u32::try_from(
-                row.try_get::<_, i32>("rotation_counter")
-                    .map_err(|_| StoreError)?,
-            )
-            .map_err(|_| StoreError)?,
+        let caller = if let Some(id) = pins.subsonic_credential.as_ref() {
+            if !subsonic_enabled {
+                return Ok(None);
+            }
+            PlaybackCaller::Subsonic(id.clone())
+        } else {
+            let Some(caller) = Self::load_browser_caller(db, &user, &pins.account_session).await?
+            else {
+                return Ok(None);
+            };
+            caller
         };
         let receipt = self
-            .browser_receipt_for(db, &claims, lease, &pins, scope, seconds(now())?)
+            .receipt_for(db, &caller, &user, lease, &pins, scope, seconds(now())?)
             .await?;
         let Some(receipt) = receipt.filter(|receipt| {
             bool::from(
@@ -249,6 +284,36 @@ impl PrivatePlayback<'_> {
             (lease.as_ref() == Some(&receipt.relay.lease) && now() < receipt.music.grant_deadline)
                 .then_some(receipt),
         )
+    }
+
+    async fn load_browser_caller(
+        db: &impl PgQuery,
+        user: &str,
+        session: &str,
+    ) -> Result<Option<PlaybackCaller>, StoreError> {
+        let Some(row) = db.query_typed_opt(
+            "SELECT created_at, expires_at, rotation_counter FROM public.sessions WHERE id = $1 AND user_id = $2 AND NOT revoked",
+            &[(&session, Type::TEXT), (&user, Type::TEXT)],
+        ).await.map_err(|_| StoreError)? else {
+            return Ok(None);
+        };
+        let time = |col| {
+            let seconds: i64 = row.try_get(col).map_err(|_| StoreError)?;
+            u64::try_from(seconds).map_err(|_| StoreError)
+        };
+        let created_at = time("created_at")?;
+        Ok(Some(PlaybackCaller::Browser(SessionClaims {
+            session_id: session.into(),
+            user_id: user.into(),
+            created_at,
+            issued_at: created_at,
+            expires_at: time("expires_at")?,
+            rotation_counter: u32::try_from(
+                row.try_get::<_, i32>("rotation_counter")
+                    .map_err(|_| StoreError)?,
+            )
+            .map_err(|_| StoreError)?,
+        })))
     }
 
     pub(crate) fn catalogue_reference(receipt: &PrivateReceipt) -> [u8; 16] {
@@ -269,6 +334,51 @@ impl PrivatePlayback<'_> {
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
+        self.open(
+            db,
+            PlaybackCaller::Browser(claims.clone()),
+            &claims.user_id,
+            input,
+            false,
+            scope,
+            now,
+        )
+        .await
+    }
+
+    #[allow(dead_code)] // The dormant HTTP mount supplies the first caller.
+    pub(crate) async fn open_subsonic(
+        &self,
+        db: &mut impl PgConnect,
+        principal: &crate::subsonic_auth::Principal,
+        track_id: &str,
+        resume_range: bool,
+        scope: BrowserScope<'_>,
+        now: impl Fn() -> SystemTime,
+    ) -> Result<Option<PrivateReceipt>, StoreError> {
+        let user = principal.user_id();
+        let caller = PlaybackCaller::Subsonic(principal.credential_id().into());
+        let input = BrowserStart {
+            track_id: track_id.into(),
+            session_id: caller.account_session(user),
+            play_id: None,
+            request_id: None,
+        };
+        self.open(db, caller, user, &input, resume_range, scope, now)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn open(
+        &self,
+        db: &mut impl PgConnect,
+        caller: PlaybackCaller,
+        user: &str,
+        input: &BrowserStart,
+        resume_range: bool,
+        scope: BrowserScope<'_>,
+        now: impl Fn() -> SystemTime,
+    ) -> Result<Option<PrivateReceipt>, StoreError> {
         let operation = async {
             let Some(policy) = self
                 .policy
@@ -277,10 +387,9 @@ impl PrivatePlayback<'_> {
                 return Ok(None);
             };
             let start = seconds(now())?;
-            let user = &claims.user_id;
             let track = &input.track_id;
             let tab = &input.session_id;
-            let authorized_until = policy.expires_at.min(claims.expires_at);
+            let authorized_until = policy.expires_at.min(caller.expires_at());
             if start >= authorized_until
                 || !is_valid_key_field(tab, 128)
                 || input
@@ -299,30 +408,33 @@ impl PrivatePlayback<'_> {
             tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS)
                 .await
                 .map_err(|_| StoreError)?;
-            if !lock_playback_account(&tx, user).await? || !authorized(&tx, policy, claims).await? {
+            if !lock_playback_account(&tx, user).await?
+                || !caller.authorized(&tx, policy, user, track).await?
+            {
                 return Ok(None);
             }
             let mut continuation = None;
             if let Some((lease, pins)) = current(&tx, user).await? {
                 if lease.is_live(start)
                     && lease.session_id == *tab
-                    && pins.account_session != claims.session_id
+                    && !caller.compatible_with(user, &pins)
                 {
                     return Ok(None);
                 }
-                let retry = input.play_id.as_ref() == Some(&lease.play_id);
+                let retry = input.play_id.as_ref() == Some(&lease.play_id)
+                    || (resume_range && lease.is_continuation(tab, &lease.play_id, track, start));
                 let replay = input.request_id.is_some() && input.request_id == pins.request_id;
                 if retry || replay {
                     if lease.session_id != *tab
                         || lease.track_id != *track
-                        || pins.account_session != claims.session_id
+                        || !caller.compatible_with(user, &pins)
                     {
                         return Ok(None);
                     }
                     let checked_at = seconds(now())?;
                     if !retry || lease.is_live(start) {
                         return self
-                            .browser_receipt_for(&tx, claims, lease, &pins, scope, checked_at)
+                            .receipt_for(&tx, &caller, user, lease, &pins, scope, checked_at)
                             .await;
                     }
                     continuation = Some(pins);
@@ -354,7 +466,8 @@ impl PrivatePlayback<'_> {
                 let key =
                     derive_play_idempotency_key(user, track, &play).map_err(|_| StoreError)?;
                 ReceiptPins {
-                    account_session: claims.session_id.clone(),
+                    account_session: caller.account_session(user),
+                    subsonic_credential: caller.credential().map(str::to_owned),
                     play,
                     tab: tab.clone(),
                     epoch: 0,
@@ -407,7 +520,7 @@ impl PrivatePlayback<'_> {
                 continuation_deadline: end,
             };
             let Some(receipt) = self
-                .browser_receipt_for(&tx, claims, lease, &pins, scope, seconds(now())?)
+                .receipt_for(&tx, &caller, user, lease, &pins, scope, seconds(now())?)
                 .await?
             else {
                 return Ok(None);
@@ -523,9 +636,13 @@ mod tests {
             )
             .unwrap();
             service
-                .load_for_stream(&db, &grant.token, scope, || {
-                    UNIX_EPOCH + Duration::from_secs(119)
-                })
+                .load_for_stream(
+                    &db,
+                    &grant.token,
+                    scope,
+                    || UNIX_EPOCH + Duration::from_secs(119),
+                    false,
+                )
                 .await
         };
         assert!(

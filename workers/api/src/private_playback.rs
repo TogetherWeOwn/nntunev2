@@ -34,9 +34,32 @@ use crate::{
 /// authenticates that unique play, while this value retains its exact pins.
 pub struct PrivateReceipt {
     relay: BrowserReceipt,
-    session: SessionClaims,
+    caller: PlaybackCaller,
     accepted_seq: i64,
     music: ResolvedMusic,
+}
+
+#[derive(Clone)]
+enum PlaybackCaller {
+    Browser(SessionClaims),
+    Subsonic(String),
+}
+
+impl PlaybackCaller {
+    async fn authorized(
+        &self,
+        db: &impl PgQuery,
+        policy: &PrivateListening,
+        user: &str,
+        track: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Browser(claims) => authorized(db, policy, claims).await,
+            Self::Subsonic(credential) => {
+                crate::private_library::subsonic_access(db, user, credential, track, policy).await
+            }
+        }
+    }
 }
 
 impl PrivateReceipt {
@@ -235,7 +258,7 @@ impl PrivatePlayback<'_> {
                     duration_ms,
                     grant,
                 },
-                session: claims,
+                caller: PlaybackCaller::Browser(claims),
                 accepted_seq: pins.accepted_seq,
                 music,
             };
@@ -285,7 +308,11 @@ impl PrivatePlayback<'_> {
                 else {
                     return Ok(None);
                 };
-                let active = found == *stored && authorized(db, policy, &receipt.session).await?;
+                let active = found == *stored
+                    && receipt
+                        .caller
+                        .authorized(db, policy, &expected.user_id, &expected.lease.track_id)
+                        .await?;
                 Ok::<_, StoreError>(
                     (active && now() < stored.grant_deadline).then_some(found.target),
                 )
