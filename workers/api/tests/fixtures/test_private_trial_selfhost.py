@@ -29,6 +29,7 @@ from staging_stream_config import api_vars, trial_db_bindings
 from staging_trial_role_preflight import BASELINE, BINDINGS, DATABASE
 from staging_trial_selfhost_grants import install_sql
 from staging_trial_selfhost_app_acl import app_acl_sql
+from staging_trial_selfhost_withdrawal import CLEANUP_ROLE, withdrawal_sql
 from staging_trial_selfhost import (
     CONTROL, check_catalog, check_session, fingerprint, tls_connection,
 )
@@ -279,7 +280,7 @@ class Qualification(unittest.TestCase):
         deploy = {"identity": "matched", "build_sha": "a" * 40, "version_id": "version", "deployment_id": "deployment"}
         self.assertEqual(verify("all", pins, deploy, {**deploy, "rows": rows})["bindings"],
                          dict.fromkeys(BINDINGS, "matched"))
-        self.exercise_app_acl(cluster, pins)
+        app_pins = self.exercise_app_acl(cluster, pins)
 
         environment = "a0000000-0000-4000-8000-000000000001"
         library = "b0000000-0000-4000-8000-000000000001"
@@ -318,9 +319,7 @@ class Qualification(unittest.TestCase):
         with self.assertRaises(StagingApplyError):
             cluster.query(executor, recipe, "reject closed-template CONNECT drift")
         cluster.admin(f"REVOKE CONNECT ON DATABASE template0 FROM {ROLES['auth']};")
-        for key in SERVING:
-            role = ROLES[key]
-            cluster.admin(f"DROP OWNED BY {role}; DROP ROLE {role};")
+        self.exercise_stock_withdrawal(cluster, app_pins)
         for _ in range(2):
             cluster.query(owner, statements["restore-ambient"], "restore ambient")
         self.assertEqual(json.loads(cluster.admin(SELFHOST_CATALOG)), before)
@@ -406,7 +405,32 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "contract refused"):
             cluster.admin(install)
         cluster.admin(f"REVOKE UPDATE (sha256) ON schema_migrations FROM {APP_ROLE};")
-        cluster.admin(f"DROP OWNED BY {APP_ROLE}; DROP ROLE {APP_ROLE};")
+        return pins
+
+    def exercise_stock_withdrawal(self, cluster, pins):
+        cluster.admin(f"CREATE ROLE {CLEANUP_ROLE} LOGIN NOINHERIT; GRANT CONNECT ON DATABASE {DATABASE} TO {CLEANUP_ROLE};")
+        cleanup_oid = cluster.role_oid(CLEANUP_ROLE)
+        stages = {step: withdrawal_sql(pins, step, cleanup_oid) for step in ("fence", "drain", "withdraw", "verify")}
+        for statement in (withdrawal_sql(pins, "fence"),
+                          withdrawal_sql(pins | {"system_identifier": 1}, "fence", cleanup_oid),
+                          stages["drain"], stages["withdraw"], stages["verify"]):
+            with self.assertRaisesRegex(AssertionError, "contract refused"):
+                cluster.admin(statement)
+        login = cluster.connect(pins, "routed", "app")
+        self.assertEqual(cluster.query(login, "SELECT 1;", "app is still live after rejected withdrawal"), "1\n")
+
+        cluster.admin(stages["fence"])
+        refused = cluster.psql(login, "SELECT 1;")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("not permitted to log in", refused.stderr)
+        cluster.admin(stages["drain"])
+        cluster.admin(f"CREATE TABLE withdrawal_control (id int); ALTER TABLE withdrawal_control OWNER TO {APP_ROLE};")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(stages["withdraw"])
+        cluster.admin("DROP TABLE withdrawal_control;")
+        for _ in range(2):
+            for sql in stages.values():
+                cluster.admin(sql)
 
     def exercise_restart_and_channel_binding(self, cluster, pins, owner):
         # An empty mounted file is sufficient after initialization. Give this
