@@ -10,6 +10,7 @@ const {
   programmatic_completion_worker_test: completeProgrammatic,
 } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
 require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
+require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
 
 const origin = 'https://staging.nntune.com';
 const byteLimit = 177175;
@@ -31,6 +32,39 @@ function identityEnv(mode) {
     PRIVATE_TRIAL_IDENTITY_RUNNER: `v1:${now - 60}:${now + 60}:${identityToken}`,
   };
 }
+
+test('programmatic ingest routes are dormant until staging and the explicit flag agree', async () => {
+  const base = origin + '/v1/ingest/sessions';
+  const id = '12345678-1234-4123-8123-123456789abc';
+  const paths = [['POST', base], ['GET', `${base}/${id}`],
+    ['POST', `${base}/${id}/abort`], ['POST', `${base}/${id}/parts/1`],
+    ['POST', `${base}/${id}/complete`]];
+  const call = (method, url, env) => dispatch(new Request(url, { method }), env);
+  for (const env of [{}, { SUBSONIC_MEASUREMENT_STAGE: 'staging' }, {
+    SUBSONIC_MEASUREMENT_STAGE: 'production', INGEST_STAGING_ENABLED: 'true',
+  }]) {
+    for (const [method, url] of paths) {
+      const response = await call(method, url, env);
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await response.json(), { error: 'not_found' });
+    }
+  }
+  const armed = { SUBSONIC_MEASUREMENT_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true' };
+  for (const [method, url] of paths) {
+    const response = await call(method, url, armed);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { error: 'unauthenticated' });
+  }
+  assert.equal((await call('POST', base + '?unexpected=1', armed)).status, 400);
+  const missingPolicy = await dispatch(new Request(base, {
+    method: 'POST', headers: { authorization: `Bearer ntk_${'A'.repeat(43)}` },
+  }), armed);
+  assert.equal(missingPolicy.status, 503);
+  assert.equal(missingPolicy.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await missingPolicy.json(), { error: 'unavailable' });
+});
 
 test('private trial requires every staging arm before reading its bounded body', async () => {
   const key = Buffer.alloc(32, 31).toString('base64url');

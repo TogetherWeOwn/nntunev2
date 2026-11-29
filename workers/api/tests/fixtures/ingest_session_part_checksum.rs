@@ -1,7 +1,9 @@
 use super::*;
 use crate::ingest_session_complete::CompleteRequest;
 use crate::ingest_session_lifecycle::{abort, status, LifecycleError, State};
-use crate::ingest_session_part::{register, PartCommitment, PartError, PartScope};
+use crate::ingest_session_part::{
+    confirm_delivery, register, PartCommitment, PartError, PartScope,
+};
 use crate::ingest_session_upload::UploadIntent;
 
 pub(super) async fn prove(
@@ -146,12 +148,51 @@ pub(super) async fn prove(
         Err(LifecycleError::Forbidden)
     );
     assert_eq!(durable().await, before);
+    let cutoff = register(writer, auth, &scope, &part, &reload)
+        .await
+        .unwrap();
+    assert_eq!(
+        confirm_delivery(writer, auth, &scope, &part, cutoff, &reload).await,
+        Ok(())
+    );
+    assert_eq!(
+        confirm_delivery(writer, auth, &scope, &part, cutoff + 1, &reload).await,
+        Err(PartError::Conflict)
+    );
+    assert_eq!(
+        confirm_delivery(writer, auth, &scope, &part, cutoff, async |_: &str| Ok(
+            None
+        ))
+        .await,
+        Err(PartError::Authority(
+            crate::native_rest::CredentialError::Unauthenticated
+        ))
+    );
+    assert_eq!(
+        confirm_delivery(writer, auth, &scope, &part, cutoff, async |id: &str| {
+            Ok(reload(id).await?.map(|mut current| {
+                current
+                    .grant
+                    .actions
+                    .retain(|action| *action != Action::Upload);
+                current
+            }))
+        })
+        .await,
+        Err(PartError::Authority(
+            crate::native_rest::CredentialError::Forbidden
+        ))
+    );
     let aborted = abort(writer, auth, &scope, &reload).await.unwrap();
     assert_eq!(aborted.state, State::Aborted);
     let terminal = (None, None, Some("aborted".to_owned()), 1);
     assert_eq!(durable().await, terminal);
     super::completion_claim::refuse_closed(writer, auth, intent, &completion, &claim, &reload)
         .await;
+    assert_eq!(
+        confirm_delivery(writer, auth, &scope, &part, cutoff, &reload).await,
+        Err(PartError::Conflict)
+    );
     assert_eq!(abort(writer, auth, &scope, reload).await, Ok(aborted));
     assert_eq!(durable().await, terminal);
 }

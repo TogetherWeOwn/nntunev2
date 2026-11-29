@@ -54,7 +54,8 @@ or cookies to S3.
   quotes must be nonempty visible ASCII other than a double quote. Matching completed
   replay returns the GET response. Only return `200` after authenticated
   readback and durable completion. Resolve uncertain outcomes by reading
-  scoped status and retrying the same body while active. The API alone sends
+  scoped status and retrying the same body while active. If the retry stays
+  unresolved, abort and start a new session. The API alone sends
   CompleteMultipartUpload, verifying the provider part sizes, checksums and
   ETags and the exact completed version and ciphertext length. A success
   status carrying an S3 error or an unconfirmed write is insufficient.

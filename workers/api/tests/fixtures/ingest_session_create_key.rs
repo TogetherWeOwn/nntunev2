@@ -1,5 +1,6 @@
 use super::*;
 use crate::ingest_session_key::{create, CreateResult, CreateScope};
+use crate::ingest_session_part::PartError;
 use crate::ingest_session_upload::load_upload;
 use nntune_core::media_envelope::unwrap_scheme2;
 
@@ -92,7 +93,9 @@ pub(super) async fn prove(
     ));
     assert!(matches!(
         load_upload(writer, auth, &scope, session, async |_: &str| Ok(None)).await,
-        Err(Refused)
+        Err(PartError::Authority(
+            crate::native_rest::CredentialError::Unauthenticated
+        ))
     ));
     let no_upload = async |id: &str| {
         Ok(reload(id).await?.map(|mut current| {
@@ -105,7 +108,9 @@ pub(super) async fn prove(
     };
     assert!(matches!(
         load_upload(writer, auth, &scope, session, no_upload).await,
-        Err(Refused)
+        Err(PartError::Authority(
+            crate::native_rest::CredentialError::Forbidden
+        ))
     ));
     let unchanged: bool = observer.query_one(
         "SELECT write_lease_id IS NULL AND write_lease_generation IS NULL AND terminal_reason IS NULL
@@ -125,6 +130,6 @@ pub(super) async fn prove(
     super::part_checksum::prove(observer, writer, auth, &upload, request, &reload).await;
     assert!(matches!(
         load_upload(writer, auth, &scope, session, reload).await,
-        Err(Refused)
+        Err(PartError::Conflict)
     ));
 }
