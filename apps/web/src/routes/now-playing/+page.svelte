@@ -2,6 +2,7 @@
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
+	import Icon from '#lib/design/Icon.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
 	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
@@ -95,33 +96,46 @@
 </svelte:head>
 
 <main class="nt-wrap expanded" id="main-content" use:observeFullscreen>
-	<h1 tabindex="-1" bind:this={heading}>Now Playing</h1>
-	{#if page.state.nowPlayingFromMini === true}
-		<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>Back</button>
-	{:else}
-		<a class="nt-button nt-button--ghost route-button" href="/library">Your Library</a>
-	{/if}
-	{#if track || fullscreenActive || fullscreenPending}
-		<button
-			bind:this={fullscreenButton}
-			type="button"
-			class="nt-button nt-button--ghost route-button fullscreen-control"
-			aria-disabled={!fullscreenAvailable || fullscreenPending}
-			onclick={() => toggleFullscreen?.()}
-		>
-			{fullscreenActive ? 'Exit full screen' : 'Full screen'}
-		</button>
-		<p class="fullscreen-control status" role="status">{fullscreenFailure}</p>
-	{/if}
+	<header class="expanded-header">
+		{#if page.state.nowPlayingFromMini === true}
+			<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>
+				<Icon name="arrow-left" size={16} /> Back
+			</button>
+		{:else}
+			<a class="nt-button nt-button--ghost route-button" href="/library">Your Library</a>
+		{/if}
+		<h1 tabindex="-1" bind:this={heading}>Now Playing</h1>
+		{#if track || fullscreenActive || fullscreenPending}
+			<button
+				bind:this={fullscreenButton}
+				type="button"
+				class="nt-button nt-button--ghost route-button fullscreen-control"
+				aria-disabled={!fullscreenAvailable || fullscreenPending}
+				onclick={() => toggleFullscreen?.()}
+			>
+				<Icon name="maximize" size={16} />
+				{fullscreenActive ? 'Exit full screen' : 'Full screen'}
+			</button>
+		{/if}
+	</header>
+	{#if fullscreenFailure}<p class="fullscreen-control status" role="status">{fullscreenFailure}</p>{/if}
 
 	{#if track}
 		<PlaybackView {track}>
-			<div class="artwork">
-				<Artwork />
+			<div class="media-view" data-testid="expanded-media">
+				<div class="artwork">
+					<Artwork src={track.artworkUrl} />
+				</div>
+				<div class="track-details">
+					<h2>{displayTitle(track)}</h2>
+					{#if artist || track.album}
+						<p class="artist">
+							{#if artist}<span>{artist}</span>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
+						</p>
+					{/if}
+					<LyricsPanel trackId={track.id} {lyrics} />
+				</div>
 			</div>
-			<h2>{displayTitle(track)}</h2>
-			{#if artist}<p class="artist">{artist}</p>{/if}
-			<LyricsPanel trackId={track.id} {lyrics} />
 		</PlaybackView>
 	{:else}
 		<p>Nothing playing. Choose a track in Your Library.</p>
@@ -130,48 +144,78 @@
 
 <style>
 	.expanded {
-		width: 100%;
-		min-width: 0;
+		container: expanded / inline-size;
+		inline-size: 100%;
+		max-inline-size: none;
+		min-inline-size: 0;
+		padding: var(--nt-space-3) var(--nt-space-4) var(--nt-space-5);
+		background: radial-gradient(ellipse at 22% 45%, var(--nt-accent-tint), transparent 65%);
 		overflow-wrap: anywhere;
 	}
 	.expanded:fullscreen {
-		max-inline-size: none;
 		overflow: auto;
-		background: var(--nt-bg);
-		text-align: center;
+		background-color: var(--nt-bg);
 	}
-	.expanded:fullscreen .artwork {
-		inline-size: min(100%, 58vh);
-		margin-inline: auto;
+	.expanded-header {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+		align-items: center;
+		gap: var(--nt-space-2);
 	}
-	@media (max-width: 799px) {
-		.expanded:not(:fullscreen) .fullscreen-control {
-			display: none;
-		}
-	}
-	.status {
-		margin-block: 0;
-	}
+	h1 { grid-column: 2; margin: 0; font-size: 1.125rem; }
+	.status { margin-block: var(--nt-space-2) 0; text-align: end; }
 	.route-button {
+		justify-self: start;
 		display: inline-flex;
 		align-items: center;
-		min-height: 3rem;
+		gap: var(--nt-space-2);
+		min-block-size: var(--nt-control);
+		padding-inline: var(--nt-space-2);
 		font: inherit;
 	}
-	.artwork {
-		max-inline-size: 19.5rem;
-		aspect-ratio: 1;
-		margin-block-start: var(--nt-space-3);
-		overflow: hidden;
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
+	.expanded-header .fullscreen-control { justify-self: end; }
+	.media-view {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		align-items: center;
+		gap: var(--nt-space-4);
+		max-inline-size: 68rem;
+		margin-inline: auto;
+		padding-block-start: clamp(1rem, 5dvh, 4rem);
 	}
+	@container expanded (inline-size >= 44rem) {
+		.media-view {
+			grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+			gap: clamp(2rem, 5vi, 5rem);
+			padding-block: clamp(2rem, 10dvh, 8rem);
+		}
+	}
+	@media (max-width: 799px) {
+		.expanded:not(:fullscreen) .fullscreen-control { display: none; }
+		.expanded { padding-inline: var(--nt-space-3); }
+	}
+	.artwork {
+		aspect-ratio: 1;
+		max-inline-size: 31rem;
+		inline-size: 100%;
+		justify-self: center;
+		border-radius: var(--nt-radius-pane);
+		background: var(--nt-bg-raised);
+		box-shadow: var(--nt-shadow-overlay);
+	}
+	.expanded:fullscreen .artwork { max-inline-size: 62dvh; }
 	.artwork :global(img) {
 		display: block;
 		inline-size: 100%;
 		block-size: 100%;
+		object-fit: cover;
+		border-radius: inherit;
 	}
-	.artist {
-		color: var(--nt-fg-muted);
+	.track-details { min-inline-size: 0; }
+	.track-details h2 {
+		font-size: clamp(1.9rem, 1.4rem + 3vi, 3.5rem);
+		line-height: 1.06;
+		margin-block: 0 var(--nt-space-2);
 	}
+	.artist { color: var(--nt-fg-muted); margin-block: 0 var(--nt-space-4); }
 </style>

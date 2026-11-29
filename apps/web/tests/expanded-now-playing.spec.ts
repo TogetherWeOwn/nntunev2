@@ -37,9 +37,18 @@ async function startPlayback(page: Page) {
 async function expectExpanded(page: Page) {
 	await expect(page).toHaveURL(/\/now-playing$/);
 	await expect(heading(page)).toBeFocused();
-	await expect(page.getByRole('main').getByRole('heading', { name: track.title })).toBeVisible();
-	await expect(page.getByRole('main').getByText(track.artist, { exact: true })).toBeVisible();
-	await expect(page.getByRole('main').getByTestId('track-artwork')).toHaveAttribute('data-fallback', 'true');
+	const media = page.getByTestId('expanded-media');
+	const title = media.getByRole('heading', { name: track.title });
+	const artwork = media.getByTestId('track-artwork');
+	await expect(title).toBeVisible();
+	await expect(media.getByText(track.artist, { exact: true })).toBeVisible();
+	await expect(artwork).toHaveAttribute('data-fallback', 'true');
+	const [cover, text] = await Promise.all([artwork.boundingBox(), title.boundingBox()]);
+	expect(cover).not.toBeNull();
+	expect(text).not.toBeNull();
+	expect(cover!.width).toBeCloseTo(cover!.height, 0);
+	if (page.viewportSize()!.width < 800) expect(text!.y).toBeGreaterThan(cover!.y + cover!.height);
+	else expect(text!.x).toBeGreaterThan(cover!.x + cover!.width);
 	await expect(page.getByTestId('mini-player')).toHaveCount(0);
 }
 
