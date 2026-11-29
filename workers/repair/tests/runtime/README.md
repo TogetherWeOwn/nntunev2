@@ -9,7 +9,7 @@ The caller supplies `{ pins, versions, controls, transition }` and must fail the
 probe if the returned `ok` is false. `pins` should come from the `runtime` entry
 in `.github/worker-toolchain.json`; the caller must independently resolve and
 report the versions actually loaded. The repair build uses that manifest's
-`repair-profile`, independently of these runtime version checks.
+`stream-repair-profile`, independently of these runtime version checks.
 
 `controls.bodyError` and `controls.get` are `{ kind, status, text }` results.
 The transition object uses the same result shape in `a` and `b`, native context

@@ -4,6 +4,7 @@
 #
 # Usage: stage.sh up <snap-dir> | bench <mbids-dir> <golden.tsv> <out.json> | down
 # Env: MB_DUMP, WRANGLER_VERSION, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID.
+# Prerequisite: prepare the Worker tools for workers/mb/Cargo.lock (docs/ops.md).
 #
 # Uses only the existing CI token (Workers Scripts + Workers R2 Storage
 # edit); no new credential. The bucket gets a 14-day expiry rule on
@@ -47,7 +48,7 @@ workers_dev = true
 preview_urls = false
 
 [build]
-command = "cargo install -q worker-build --locked && worker-build --release"
+command = "worker-build --release -- --locked"
 
 [vars]
 MB_BACKEND = "r2snapshot"

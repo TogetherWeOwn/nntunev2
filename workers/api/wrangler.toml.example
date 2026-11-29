@@ -13,7 +13,7 @@ compatibility_date = "2026-10-01"
 [build]
 # `--locked` (after `--`, forwarded to `cargo build`) builds exactly the
 # committed, audited workers/api/Cargo.lock and fails if it is stale.
-# Prepare the canonical tools first; see docs/ops.md (Worker build tools).
+# Prepare the canonical tools that match this lockfile. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"
 
 [vars]

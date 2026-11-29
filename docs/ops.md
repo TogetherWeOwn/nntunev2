@@ -1041,8 +1041,11 @@ Notes, all referencing (not changing) owning-lane state:
 
 ## Worker build tools
 
-The api, mb and ingest release builds share the exact tool versions in
-`.github/worker-toolchain.json`. The Actions-only helper
+The api, mb, ingest and transcode Workers use the ordinary tool pins in
+`.github/worker-toolchain.json`. Stream and repair share a second profile
+because their lockfiles select the same `worker` and `wasm-bindgen` releases.
+Stream uses the workspace lockfile. Each of the other five has its own.
+The Actions-only helper
 `.github/scripts/worker_tools.py install` prepares worker-build and
 wasm-bindgen-cli by checking their exact-version crate archives against the
 manifest, unpacking bounded regular files into fresh directories and using
@@ -1059,8 +1062,12 @@ The helper exports absolute `WASM_BINDGEN_BIN`, `ESBUILD_BIN` and
 `WASM_OPT_BIN` paths and a fresh `XDG_CACHE_HOME`. It refuses Cloudflare
 environment variables. The committed Wrangler build commands invoke only
 `worker-build --release -- --locked`; prepare the canonical tools first.
-Do not add another version pin to a workflow or config example. Local full
-builds are not part of this procedure: use the
+On the shared host, run Wrangler from the Worker directory so the
+`worker-build` shim selects the version from the nearest `Cargo.lock`.
+For a lane without that shim, prepare the exact manifest pin under a
+lane-local Cargo `--root` and prepend its `bin` directory to that lane's
+`PATH`. Keep tool installs out of Wrangler commands and shared Cargo roots.
+Run full builds under the
 [Actions verification contract](../CONTRIBUTING.md#verification-github-actions-first).
 
 The staging lanes prepare tools and build before any Cloudflare credential
@@ -1078,9 +1085,11 @@ configs retain their installed-binary build command. Existing configuration,
 Hyperdrive, schema, ingest-enable and deployment outcome gates remain in
 force. Production workflow and secret scope are unchanged.
 
-The required `worker-release-builds` CI job exercises the same tool
-preparation and all three ordinary release builds without deployment
-credentials. Its negative tests cover changed archives, missing overrides,
+The required `worker-release-builds` CI job checks the canonical pins
+against each Worker's lockfile and rejects inline tool installs in Wrangler
+configs. It builds and dry-runs Stream, Repair and Transcode through their
+committed configs without deployment credentials or container rollouts.
+Its negative tests cover changed archives, missing overrides,
 fallbacks, cache contents and workflow/config agreement. After building,
 `check_worker_upload.py` runs the actual config generators and pinned
 Wrangler upload argv with `--dry-run`, including both API mirror states.

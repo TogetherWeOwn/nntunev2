@@ -543,11 +543,18 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 self.assertNotIn("--no-build", items[upload])
 
     def test_committed_configs_keep_the_local_build_command(self):
-        for path in ("workers/api/wrangler.toml.example", "workers/mb/wrangler.toml",
-                     "workers/ingest/wrangler.toml"):
+        paths = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)**/wrangler*.toml*"], cwd=ROOT, text=True
+        ).split("\0")
+        for path in filter(None, paths):
             with self.subTest(path=path):
                 config = tomllib.loads((ROOT / path).read_text())
-                self.assertEqual(config["build"]["command"], BUILD)
+                if path.startswith("workers/") and config.get("main") == "build/worker/shim.mjs":
+                    self.assertEqual(config.get("build", {}).get("command"), BUILD)
+                for scope in (config, *config.get("env", {}).values()):
+                    command = scope.get("build", {}).get("command", "")
+                    if "worker-build" in command:
+                        self.assertEqual(command, BUILD)
 
     def test_release_builds_are_required_and_credential_free(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()
@@ -574,17 +581,23 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("check_worker_upload.py --wrangler", section)
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
-    def test_stream_profile_selects_tools_after_ordinary_builds_and_smoke(self):
+    def test_wrangler_dry_runs_use_matching_profiles(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
         items = steps(ci)
+        transcode = next(i for i, s in enumerate(items) if "working-directory: workers/transcode" in s)
         prepare = next(i for i, s in enumerate(items) if "worker_tools.py install stream" in s)
         smoke = next(i for i, s in enumerate(items) if "Exercise concurrent Rust span identity in real workerd" in s)
         build = items[prepare + 1]
-        self.assertLess(smoke, prepare)
-        self.assertIn("working-directory: workers/stream", build)
-        self.assertIn(BUILD, build)
-        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', build)
-        self.assertIn("git diff --exit-code -- ../../Cargo.lock", build)
+        self.assertLess(smoke, transcode)
+        self.assertLess(transcode, prepare)
+        for step in (items[transcode], build):
+            self.assertIn("deploy --dry-run --containers-rollout=none", step)
+            self.assertIn('test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"', step)
+            self.assertIn("worker-build --version", step)
+            self.assertIn("worker_tools.py check-build", step)
+        self.assertIn("for worker in stream repair; do", build)
+        self.assertIn('check-build "$RUNNER_TEMP/worker-$worker.log" "$worker"', build)
+        self.assertIn("git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock", build)
         self.assertIn("check_worker_upload.py --wrangler", items[prepare + 2])
 
     def test_candidate_upload_uses_verified_preparation_outputs(self):
