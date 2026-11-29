@@ -41,13 +41,6 @@ def withdrawal_sql(pins, stage, cleanup_oid=None):
 
     sql += require(f"NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN ({names}) AND oid NOT IN ({ids}))")
     sql += identities(selected | {"issuer_oid": 0}, missing=True, login=False, keys=tuple(selected))
-    # The dedicated cluster is disposable, but role withdrawal may only
-    # revoke ACLs. Refuse ownership, policies and dependencies in other databases.
-    sql += require(f"""NOT EXISTS (SELECT FROM pg_shdepend
-        WHERE refclassid = 'pg_authid'::regclass AND refobjid IN ({ids})
-          AND NOT (deptype = 'a' AND dbid IN (0, {pins['database_oid']})))""")
-    sql += "SELECT to_regclass('public.private_library_admissions') IS NOT NULL AS has_overlay \\gset\n"
-    sql += "\\if :has_overlay\n" + require("NOT EXISTS (SELECT FROM public.private_library_admissions)") + "\\endif\n"
     if stage == "fence":
         sql += f"SELECT format('ALTER ROLE %I NOLOGIN', rolname) FROM ({selected_rows}) r \\gexec\n"
         sql += f"SELECT format('REVOKE CONNECT ON DATABASE {DATABASE} FROM %I', rolname) FROM ({selected_rows}) r \\gexec\n"
@@ -60,6 +53,13 @@ def withdrawal_sql(pins, stage, cleanup_oid=None):
         sql += "SELECT pg_stat_clear_snapshot();\n" + drained
     if stage == "withdraw":
         sql += drained
+        # Leave the committed fence in place if teardown must stop. Only
+        # ACL revocation is allowed, even on this disposable cluster.
+        sql += require(f"""NOT EXISTS (SELECT FROM pg_shdepend
+            WHERE refclassid = 'pg_authid'::regclass AND refobjid IN ({ids})
+              AND NOT (deptype = 'a' AND dbid IN (0, {pins['database_oid']})))""")
+        sql += "SELECT to_regclass('public.private_library_admissions') IS NOT NULL AS has_overlay \\gset\n"
+        sql += "\\if :has_overlay\n" + require("NOT EXISTS (SELECT FROM public.private_library_admissions)") + "\\endif\n"
         sql += f"SELECT format('DROP OWNED BY %I RESTRICT', rolname) FROM ({selected_rows}) r \\gexec\n"
         sql += f"SELECT format('DROP ROLE %I', rolname) FROM ({selected_rows}) r \\gexec\n"
         sql += absent

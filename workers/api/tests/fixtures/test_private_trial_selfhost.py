@@ -111,6 +111,26 @@ class Disposable:
     def psql(self, env, sql):
         return self.run(PSQL, env=env, input=sql, capture_output=True, text=True, timeout=30)
 
+    @contextmanager
+    def held_session(self, env):
+        command, child = self.client_invocation(PSQL, env)
+        with subprocess.Popen(command, env=child, text=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
+            try:
+                client.stdin.write("SELECT pg_backend_pid();\n")
+                client.stdin.flush()
+                if not select.select([client.stdout], [], [], 10)[0]:
+                    raise AssertionError("held app session did not open")
+                yield client, int(client.stdout.readline())
+            finally:
+                if client.poll() is None:
+                    client.stdin.close()
+                    try:
+                        client.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        client.kill()
+                        client.wait(timeout=5)
+
     def query(self, env, sql, stage):
         result = self.psql(env, sql)
         if result.returncode:
@@ -423,36 +443,46 @@ class Qualification(unittest.TestCase):
         login = cluster.connect(pins, "routed", "app")
         self.assertEqual(cluster.query(login, "SELECT 1;", "app is still live after rejected withdrawal"), "1\n")
 
-        command, env = cluster.client_invocation(PSQL, login)
-        with subprocess.Popen(command, env=env, text=True, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
-            try:
-                client.stdin.write("SELECT pg_backend_pid();\n")
-                client.stdin.flush()
-                self.assertTrue(select.select([client.stdout], [], [], 10)[0], "held app session did not open")
-                pid = int(client.stdout.readline())
-                cluster.admin(stages["fence"])
-                refused = cluster.psql(login, "SELECT 1;")
-                self.assertNotEqual(refused.returncode, 0)
-                self.assertIn("not permitted to log in", refused.stderr)
-                self.assertEqual(cluster.admin(f"SELECT count(*) FROM pg_stat_activity WHERE pid = {pid};"), "1")
-                with self.assertRaisesRegex(AssertionError, "contract refused"):
-                    cluster.admin(stages["withdraw"])
-                cluster.admin(stages["drain"])
-                self.assertEqual(cluster.admin(f"SELECT count(*) FROM pg_stat_activity WHERE pid = {pid};"), "0")
-                client.communicate("SELECT 1;\n", timeout=10)
-                self.assertNotEqual(client.returncode, 0)
-            finally:
-                if client.poll() is None:
-                    client.kill()
-                    client.wait(timeout=5)
         cluster.admin(f"CREATE TABLE withdrawal_control (id int); ALTER TABLE withdrawal_control OWNER TO {APP_ROLE};")
+        # Simulate an unexpected route in the disposable cluster only. A
+        # restart applies the HBA fixture before either held session opens.
+        hba = cluster.path / "config" / HBA
+        original = hba.read_text(encoding="ascii")
+        extra_rule = f"hostssl {EXTRA_DB} {APP_ROLE} all scram-sha-256\n"
+        hba.write_text(extra_rule + original, encoding="ascii")
+        try:
+            cluster.admin(f"GRANT CONNECT ON DATABASE {EXTRA_DB} TO {APP_ROLE};")
+            cluster.up("--force-recreate")
+            self.exercise_stock_drain(cluster, stages, login)
+        finally:
+            hba.write_text(original, encoding="ascii")
+            cluster.admin(f"REVOKE CONNECT ON DATABASE {EXTRA_DB} FROM {APP_ROLE}; SELECT pg_reload_conf();")
         with self.assertRaisesRegex(AssertionError, "contract refused"):
             cluster.admin(stages["withdraw"])
         cluster.admin("DROP TABLE withdrawal_control;")
         for _ in range(2):
             for sql in stages.values():
                 cluster.admin(sql)
+
+    def exercise_stock_drain(self, cluster, stages, login):
+        def sessions(*pids):
+            values = ",".join(map(str, pids))
+            return int(cluster.admin(f"SELECT count(*) FROM pg_stat_activity WHERE pid IN ({values});"))
+
+        with cluster.held_session(login) as (client, pid):
+            with cluster.held_session(login | {"PGDATABASE": EXTRA_DB}) as (_, other_pid):
+                cluster.admin(stages["fence"])
+                refused = cluster.psql(login, "SELECT 1;")
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("not permitted to log in", refused.stderr)
+                for stage in ("withdraw", "drain"):
+                    with self.assertRaisesRegex(AssertionError, "contract refused"):
+                        cluster.admin(stages[stage])
+                self.assertEqual(sessions(pid, other_pid), 2)
+            cluster.admin(stages["drain"])
+            self.assertEqual(sessions(pid), 0)
+            client.communicate("SELECT 1;\n", timeout=10)
+            self.assertNotEqual(client.returncode, 0)
 
     def exercise_restart_and_channel_binding(self, cluster, pins, owner):
         # An empty mounted file is sufficient after initialization. Give this
