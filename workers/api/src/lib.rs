@@ -535,8 +535,23 @@ mod subsonic_routing_tests {
             .unwrap();
         let (before_gate, gated) = response.split_once("\n    if enabled {\n").unwrap();
         let (armed, fallback) = gated.split_once("\n    }\n").unwrap();
-        assert!(before_gate.contains(".var(\"SUBSONIC_REST_ENABLED\")"));
-        assert!(before_gate.contains("let enabled = subsonic_rest_enabled(value.as_deref());"));
+        let (before_body, _) = before_gate
+            .split_once("let body = if is_form_post")
+            .unwrap();
+        assert!(before_body.contains(".var(\"SUBSONIC_REST_ENABLED\")"));
+        assert!(before_body.contains("let enabled = subsonic_rest_enabled(value.as_deref());"));
+        assert!(before_body.contains(concat!(
+            "if enabled && query.len() > crate::subsonic_http::STAGING_SOURCE_BYTES {\n",
+            "        return respond(&oversized_body_response(query));\n",
+            "    }",
+        )));
+        assert!(before_body.contains(concat!(
+            "let mut form = if enabled {\n",
+            "        FormBody::with_cap(declared, crate::subsonic_http::STAGING_SOURCE_BYTES)\n",
+            "    } else {\n",
+            "        FormBody::new(declared)\n",
+            "    };",
+        )));
         assert_eq!(response.matches("worker_entry::subsonic_mount(").count(), 1);
         assert!(armed.contains("return worker_entry::subsonic_mount("));
         assert!(fallback.starts_with("    let app = SubsonicApp::production(MemStore::empty());"));
