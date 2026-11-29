@@ -108,6 +108,16 @@ for (const [width, colorScheme] of [[320, 'dark'], [1280, 'light']] as const) {
 	});
 }
 
+test('Home keeps its shelves usable when a catalogue title has a blank track ID', async ({ page }) => {
+	await page.route('**/api/library', (route) => route.fulfill({
+		json: [{ id: ' ', title: 'Imported track' }]
+	}));
+	await page.goto('/home');
+	await expect(page.getByRole('region', { name: 'Imported track', exact: true })
+		.getByRole('link', { name: 'Open track' })).toHaveAttribute('href', '/library');
+	await expect(discovery(page).getByRole('link', { name: 'Imported track' })).toHaveAttribute('href', '/library');
+});
+
 for (const { status, message, action } of [
 	{ status: 200, message: 'Your library is empty.', action: ['Open Your Library', '/library'] },
 	{ status: 401, message: 'Sign in to see your library.', action: ['Sign in', '/login'] },

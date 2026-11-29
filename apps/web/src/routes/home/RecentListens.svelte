@@ -3,9 +3,11 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { observeAccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
+	import { LIBRARY_AUTH_TRANSITION_KEY, type LibraryItem } from '#lib/library/cache.js';
+	import { displayTitle } from '#lib/library/order.js';
 	import { createRecentListensReader, type RecentListensView } from './recent-listens.js';
 
+	let { items }: { items: readonly LibraryItem[] } = $props();
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 	const eventLabel = { start: 'Playback started', complete: 'Playback completed', skip: 'Playback skipped' };
 	let view = $state<RecentListensView>({ kind: 'loading' });
@@ -52,11 +54,14 @@
 		</p>
 		<button type="button" onclick={load}>Retry loading listening history</button>
 	{:else if view.kind === 'ready'}
-		<p>Up to five recorded playback events, in the order returned by your listening history.</p>
-		<ul>
+		<ul role="list">
 			{#each view.events as event (event.key)}
+				{@const item = items.find(({ id }) => id === event.track)}
 				<li>
-					{eventLabel[event.event]} · Track reference: <bdi>{event.track}</bdi> · Recorded
+					{#if item}<strong>{displayTitle(item)}</strong>{/if}
+					<span>
+						{eventLabel[event.event]}{#if !item} · Track reference: <bdi>{event.track}</bdi>{/if}
+					</span>
 					<time datetime={event.recordedAt.toISOString()}>{dateFormat.format(event.recordedAt)}</time>
 				</li>
 			{/each}
@@ -65,7 +70,15 @@
 </section>
 
 <style>
+	h2 { font-size: 1.2rem; margin-block: var(--nt-space-4) var(--nt-space-2); }
+	ul { list-style: none; margin: 0; padding: 0; }
 	li {
+		display: grid;
+		gap: var(--nt-space-1);
+		padding: var(--nt-space-2);
+		border-block-end: 1px solid var(--nt-border);
+		background: var(--nt-bg-raised);
 		overflow-wrap: anywhere;
 	}
+	time { color: var(--nt-fg-muted); font-size: .85rem; }
 </style>

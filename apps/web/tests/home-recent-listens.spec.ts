@@ -58,3 +58,17 @@ test('Home sends browser Origin and discards already rendered listens on a cross
 	await expect(shelf.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
 	await expect(shelf.getByRole('listitem')).toHaveCount(0);
 });
+
+test('Home names a recent listen using its current library catalogue', async ({ page }) => {
+	const track = { id: 'member-track', title: 'A Fixture Song' };
+	await page.route('**/api/library', (route) => route.fulfill({ json: [track] }));
+	await page.route(path, (route) => route.fulfill({ json: envelope([{
+		playback_id: '10000000-0000-0000-0000-000000000000', track_id: track.id,
+		event: 'complete', recorded_at: 1_700_000_000
+	}]) }));
+	await page.goto('/home');
+	const row = page.getByRole('region', { name: 'Recent listens' }).getByRole('listitem');
+	await expect(row).toContainText(track.title);
+	await expect(row).toContainText('Playback completed');
+	await expect(row).not.toContainText(track.id);
+});

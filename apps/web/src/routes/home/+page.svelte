@@ -12,7 +12,6 @@
 	import { loadRecentFinds, recentFindsKey } from '#lib/library/recent-finds.js';
 	import { createLibraryRefresher } from '#lib/library/refresh.js';
 	import { ARTWORK_PLACEHOLDER_SRC } from '#lib/player/artwork.js';
-	import { buildShareQuery } from '#lib/player/shareTimestamp.js';
 	import RecentListens from './RecentListens.svelte';
 
 	// Home shows only the visitor's own data: their library snapshot, their
@@ -86,7 +85,9 @@
 	const featured = $derived(
 		!loading && !loadError && !libraryUnavailable && !requiresSignIn && !accessRefused ? preview[0] : undefined
 	);
-	const trackHref = (item: LibraryItem) => `/library?${buildShareQuery(item.id, 0)}`;
+	const trackHref = (item: LibraryItem) => item.id.trim()
+		? '/library?' + new URLSearchParams({ track: item.id, t: '0' })
+		: '/library';
 
 	function retryDiscovery(event: MouseEvent): void {
 		// Loading removes Retry, so keep its keyboard position inside the shelf.
@@ -151,7 +152,7 @@
 	</section>
 
 	<div class="activity">
-		<RecentListens />
+		<RecentListens items={featured ? items : []} />
 
 		{#if liked.length > 0}
 			<section aria-labelledby="home-liked-heading">
