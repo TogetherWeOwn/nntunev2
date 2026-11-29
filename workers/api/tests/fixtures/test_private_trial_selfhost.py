@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[4]
 OPS = ROOT / "ops/staging-trial-pg"
@@ -460,9 +461,31 @@ class Qualification(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "contract refused"):
             cluster.admin(stages["withdraw"])
         cluster.admin("DROP TABLE withdrawal_control;")
+        self.exercise_admission_blocks_withdrawal(cluster, stages["withdraw"], login)
         for _ in range(2):
             for sql in stages.values():
                 cluster.admin(sql)
+
+    def exercise_admission_blocks_withdrawal(self, cluster, withdraw, login):
+        identifiers = {key: uuid4() for key in ("env", "lib", "object", "generation", "config", "map",
+                                                 "root", "session", "track")}
+        invite = 155
+        variables = identifiers | {
+            "issuer": "withdrawal-owner", "listener": "withdrawal-listener", "invite": invite,
+            "job": "withdrawal-job", "bucket": "nntunev2-private-fixtures-staging",
+            "media_key": f"media/{identifiers['object'].hex}/{identifiers['generation'].hex}",
+            "media_version": "withdrawal-media-v1", "page_version": "withdrawal-page-v1",
+        }
+        fixture = Path(__file__).with_name("private_trial_cleanup_publication.sql").read_text(encoding="ascii")
+        cluster.admin("\n".join(f"\\set {key} {value}" for key, value in variables.items()) + "\n" + fixture)
+        self.assertEqual(cluster.admin(f"SELECT count(*) FROM private_library_admissions WHERE invite_id = {invite};"), "1")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(withdraw)
+        self.assertEqual(cluster.admin(f"SELECT rolcanlogin FROM pg_roles WHERE rolname = '{APP_ROLE}';"), "f")
+        refused = cluster.psql(login, "SELECT 1;")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("not permitted to log in", refused.stderr)
+        cluster.admin(f"DELETE FROM private_library_admissions WHERE invite_id = {invite};")
 
     def exercise_stock_drain(self, cluster, stages, login):
         def sessions(*pids):
