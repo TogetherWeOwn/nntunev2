@@ -22,7 +22,7 @@
 		queue: QueueState;
 		previous: () => void;
 		next: () => void;
-		playQueued: (index: number) => void;
+		playQueued: (id: string) => void;
 		openNowPlaying?: (event: MouseEvent) => void;
 		seekState: ComponentProps<typeof PlayerSeek>['state'];
 		seek: ComponentProps<typeof PlayerSeek>['seek'];
@@ -42,6 +42,7 @@
 	} = $props();
 	let drawer = $state<HTMLDialogElement>();
 	let queueOpen = $state(false);
+	let queueTrigger = $state<HTMLButtonElement>();
 	let volumeOpen = $state(false);
 	let volumeFocused = $state(false);
 	let volumeTrigger = $state<HTMLButtonElement>();
@@ -53,6 +54,11 @@
 		event.preventDefault();
 		volumeOpen = false;
 		volumeTrigger?.focus();
+	}
+
+	function closeQueue(): void {
+		queueOpen = false;
+		if (queueTrigger?.getClientRects().length) queueTrigger.focus();
 	}
 
 	function dismissQueueBackdrop(event: MouseEvent & { currentTarget: HTMLDialogElement }): void {
@@ -156,7 +162,7 @@
 			</div>
 			{#if sticky}
 				<button class="nt-player-icon" type="button" aria-label="Queue" title="Queue" aria-haspopup="dialog"
-					aria-expanded={queueOpen} aria-controls={drawerId}
+					bind:this={queueTrigger} aria-expanded={queueOpen} aria-controls={drawerId}
 					onclick={() => { drawer?.showModal(); queueOpen = drawer?.open ?? false; }}>
 					<Icon name="list-music" size={18} />
 				</button>
@@ -189,8 +195,8 @@
 
 {#if sticky}
 	<!-- svelte-ignore a11y_click_events_have_key_events (the dialog closes via Escape and the Close button) -->
-<dialog id={drawerId} class="nt-queue-drawer" aria-label="Playback queue" bind:this={drawer}
-		closedby="any" onclick={dismissQueueBackdrop} onclose={() => { queueOpen = false; }}>
+	<dialog id={drawerId} class="nt-queue-drawer" aria-label="Playback queue" bind:this={drawer}
+		closedby="any" onclick={dismissQueueBackdrop} onclose={closeQueue}>
 		<header>
 			<h2>Queue</h2>
 			<form method="dialog">
@@ -198,10 +204,10 @@
 			</form>
 		</header>
 		<ol hidden={!queueOpen}>
-			{#each queueOpen ? queue.tracks : [] as track, index}
+			{#each queueOpen ? queue.tracks : [] as track, index (track.id)}
 				<li>
 					<button class="nt-button nt-button--ghost" type="button" aria-current={index === queue.currentIndex ? 'true' : undefined}
-						onclick={() => playQueued(index)}>
+						onclick={() => playQueued(track.id)}>
 						<strong>{displayTitle(track)}</strong>
 						{#if displayArtist(track)}<small>{displayArtist(track)}</small>{/if}
 					</button>

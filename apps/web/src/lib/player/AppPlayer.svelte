@@ -5,8 +5,8 @@
 	import { browserStorage, LIBRARY_AUTH_TRANSITION_KEY } from '../library/cache.js';
 	import { LIBRARY_ACCESS_REFUSED_EVENT } from '../library/refresh.js';
 	import { displayArtist, displayTitle } from '../library/order.js';
-	import { clearMiniPlayerHint } from '../shell/mini-player.js';
 	import { resolveStreamUrl } from '../library/stream-url.js';
+	import { clearMiniPlayerHint } from '../shell/mini-player.js';
 	import NativePlayer from './NativePlayer.svelte';
 	import PlaybackSpeedControl from './PlaybackSpeedControl.svelte';
 	import ShortcutHelp from './ShortcutHelp.svelte';
@@ -40,8 +40,9 @@
 	const currentTrack = $derived(queueCurrentTrack($queue));
 	const streamUrl = $derived(player.streamFor(currentTrack));
 	const sleepTimer = media.sleepTimer;
-	function playQueued(index: number): void {
+	function playQueued(id: string): void {
 		const snapshot = queue.snapshot;
+		const index = snapshot.tracks.findIndex((track) => track.id === id);
 		const track = snapshot.tracks[index];
 		if (!track) return;
 		const source = queue.sourceForQueuedPlay(track.id, resolveStreamUrl(track) || undefined);
