@@ -47,6 +47,10 @@ MANIFEST = ".github/scripts/binding_manifest.toml"
 PRIVATE_CONFIG = ".github/scripts/staging_stream_config.py"
 OBSERVATION = "1" * 32 + ":" + "2" * 64
 STAGING_API_WORKER = "nntune-api-staging"
+DISARMED_IDENTITY_SECRET_SUFFIX = (
+    " ${{ steps.trial-identity-secret.outcome == 'success' && "
+    "format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}"
+)
 SYNTHETIC_INVOCATION_URL = "https://staging.example.test/v1/plans"
 INVOCATION_RECORD_MAX_BYTES = 4096
 BUILD_CMD = "worker-build --release -- --locked"
@@ -96,6 +100,10 @@ def workflow_commands(text, worker, sha):
     m = re.search(r"^          command: (deploy .*)$", deploy, re.M)
     check(m, f"missing upload command for {worker}")
     command = m.group(1).replace("${{ github.sha }}", sha)
+    # The credential-free fixtures model push deploys, where the disarmed
+    # dispatcher has no runner secret. Do not evaluate any other expression.
+    if worker == "api":
+        command = command.removesuffix(DISARMED_IDENTITY_SECRET_SUFFIX)
     check("${{" not in command, f"unsubstituted expression in upload command: {command}")
     argv = shlex.split(command)
     check("--no-build" not in argv, f"{worker}: upload still passes unsupported --no-build: {command}")

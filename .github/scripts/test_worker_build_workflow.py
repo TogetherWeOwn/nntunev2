@@ -150,6 +150,17 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     UPLOAD.scenario(None, workflow, "1" * 40, manifest, base, "", "api", False)
                 upload.assert_not_called()
 
+    def test_worker_upload_fixture_omits_the_exact_disarmed_secret_suffix(self):
+        workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
+        sha = "1" * 40
+        self.assertIn(UPLOAD.DISARMED_IDENTITY_SECRET_SUFFIX, workflow)
+        _, argv = UPLOAD.workflow_commands(workflow, "api", sha)
+        self.assertEqual(argv, ["deploy", "--env", "staging", "--var", f"BUILD_SHA:{sha}"])
+        changed = workflow.replace("trial-identity-runner.json', runner.temp)", "trial-identity-runner.json', github.sha)")
+        self.assertNotEqual(changed, workflow)
+        with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression"):
+            UPLOAD.workflow_commands(changed, "api", sha)
+
     def test_private_upload_uses_the_gate_and_checks_all_connections_before_deploy(self):
         text = (ROOT / ".github/workflows/deploy.yml").read_text()
         gate = job(text, "gate")
