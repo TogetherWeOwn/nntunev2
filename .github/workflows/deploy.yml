@@ -156,9 +156,16 @@ jobs:
           set -euo pipefail
           CLEANUP_APPROVAL="$(cat "$RUNNER_TEMP/trial-cleanup-approval.json")"
           export CLEANUP_APPROVAL
-          if [[ -n "$CLEANUP_STOCK_CA$TUNNEL_SERVICE_TOKEN_ID$TUNNEL_SERVICE_TOKEN_SECRET" ]]; then
-            test -n "$CLEANUP_STOCK_PINS" && test -n "$CLEANUP_STOCK_CA" && \
-              test -n "$TUNNEL_SERVICE_TOKEN_ID" && test -n "$TUNNEL_SERVICE_TOKEN_SECRET" || exit 1
+          target=$(env -u TUNNEL_SERVICE_TOKEN_ID -u TUNNEL_SERVICE_TOKEN_SECRET \
+            node .github/scripts/staging_trial_cleanup.cjs --target) || {
+            echo 'Private staging fixture cleanup: refused'
+            exit 1
+          }
+          if [[ "$target" == stock ]]; then
+            if [[ -z "$TUNNEL_SERVICE_TOKEN_ID" || -z "$TUNNEL_SERVICE_TOKEN_SECRET" ]]; then
+              echo 'Private staging fixture cleanup: refused'
+              exit 1
+            fi
             image='cloudflare/cloudflared@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6'
             container="nntune-trial-cleanup-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             trap 'timeout -k 2s 12s docker stop -t 2 "$container" >/dev/null 2>&1 || true' EXIT

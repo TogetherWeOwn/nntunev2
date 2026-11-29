@@ -1,14 +1,16 @@
 'use strict';
 
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 const { createRequire } = require('node:module');
 const { resolve } = require('node:path');
 const { withStockTransport } = require('./staging_trial_cleanup_transport.cjs');
-const fromWeb = createRequire(resolve(__dirname, '../../apps/web/package.json'));
-const fromWrangler = createRequire(fromWeb.resolve('wrangler/package.json'));
-const { Miniflare, Log, LogLevel, convertV4MiniflareOptions } = fromWrangler('miniflare');
+const stockHost = 'nntune-trial-db-op.nntune.com';
+const sha256 = /^[a-f0-9]{64}$/;
 
 async function invoke(bundlePath, env, outboundService, stock) {
+  const fromWeb = createRequire(resolve(__dirname, '../../apps/web/package.json'));
+  const fromWrangler = createRequire(fromWeb.resolve('wrangler/package.json'));
+  const { Miniflare, Log, LogLevel, convertV4MiniflareOptions } = fromWrangler('miniflare');
   const bundle = resolve(bundlePath);
   const bindings = Object.fromEntries([
     'CLEANUP_STAGE', 'CLEANUP_SCOPE', 'CLEANUP_SCOPE_SHA256', 'CLEANUP_APPROVAL',
@@ -44,30 +46,68 @@ async function invoke(bundlePath, env, outboundService, stock) {
   }
 }
 
-module.exports = { invoke };
+function cleanupTarget(env) {
+  const raw = env.CLEANUP_SCOPE ?? '';
+  if (!raw || Buffer.byteLength(raw) > 8192
+      || createHash('sha256').update(raw).digest('hex') !== env.CLEANUP_SCOPE_SHA256) return null;
+  try {
+    const host = JSON.parse(raw)?.database_host;
+    if (typeof host !== 'string' || !host) return null;
+    return host === stockHost ? 'stock' : 'direct';
+  } catch {
+    return null;
+  }
+}
 
-async function invokeStock(bundlePath, env) {
-  if (!env.CLEANUP_STOCK_PINS || env.CLEANUP_STOCK_PINS.length > 4096) return 'refused';
-  const pins = JSON.parse(env.CLEANUP_STOCK_PINS, (key, value, context) =>
-    key === 'system_identifier' ? context?.source : value);
-  const [hostname, originPort] = pins.routes.direct;
-  const port = Number(env.CLEANUP_ACCESS_PORT);
-  if (pins.kind !== 'selfhost-pg18' || hostname !== 'nntune-trial-db-op.nntune.com' || originPort !== 5432
-      || !Number.isInteger(port) || port < 1 || port > 65535
+function stockOrigin(env) {
+  if (!env.CLEANUP_STOCK_PINS || env.CLEANUP_STOCK_PINS.length > 4096) return null;
+  let pins;
+  try {
+    pins = JSON.parse(env.CLEANUP_STOCK_PINS, (key, value, context) => {
+      if (key !== 'system_identifier') return value;
+      return typeof value === 'number' ? context?.source : null;
+    });
+  } catch {
+    return null;
+  }
+  const direct = pins?.routes?.direct;
+  if (pins?.kind !== 'selfhost-pg18' || !Array.isArray(direct) || direct.length !== 2
+      || direct[0] !== stockHost || direct[1] !== 5432
       || !Number.isInteger(pins.database_oid) || pins.database_oid < 1 || pins.database_oid > 0xffffffff
-      || pins.database_oid === 16500 || !/^[1-9][0-9]{0,19}$/.test(pins.system_identifier ?? '')
-      || BigInt(pins.system_identifier) > 0xffffffffffffffffn || !env.CLEANUP_STOCK_CA) return 'refused';
-  return withStockTransport({ port, hostname, ca: env.CLEANUP_STOCK_CA,
-    caSha256: pins.ca_sha256, leafSha256: pins.server_sha256 }, (loopbackPort) => invoke(bundlePath, env, undefined, {
-    hostname, origin_port: originPort, loopback_port: loopbackPort, database_oid: pins.database_oid,
-    system_identifier: pins.system_identifier,
+      || [16494, 16500].includes(pins.database_oid)
+      || typeof pins.system_identifier !== 'string' || !/^[1-9][0-9]{0,19}$/.test(pins.system_identifier)
+      || BigInt(pins.system_identifier) > 0xffffffffffffffffn || !env.CLEANUP_STOCK_CA
+      || ![pins.ca_sha256, pins.server_sha256].every((pin) => typeof pin === 'string' && sha256.test(pin))) return null;
+  return {
+    transport: { hostname: direct[0], ca: env.CLEANUP_STOCK_CA,
+      caSha256: pins.ca_sha256, leafSha256: pins.server_sha256 },
+    route: { hostname: direct[0], origin_port: direct[1], database_oid: pins.database_oid,
+      system_identifier: pins.system_identifier },
+  };
+}
+
+async function run(bundlePath, env, target) {
+  if (target === 'direct') return invoke(bundlePath, env);
+  if (target !== 'stock') return 'refused';
+  const origin = stockOrigin(env);
+  const port = Number(env.CLEANUP_ACCESS_PORT);
+  if (!origin || !Number.isInteger(port) || port < 1 || port > 65535) return 'refused';
+  return withStockTransport({ ...origin.transport, port }, (loopbackPort) => invoke(bundlePath, env, undefined, {
+    ...origin.route, loopback_port: loopbackPort,
   }));
 }
 
+module.exports = { invoke, cleanupTarget, stockOrigin };
+
 if (require.main === module) {
-  const run = process.env.CLEANUP_ACCESS_PORT ? invokeStock : invoke;
-  run(process.argv[2], process.env).catch(() => 'unconfirmed').then((verdict) => {
-    console.log(`Private staging fixture cleanup: ${verdict}`);
-    if (verdict !== 'confirmed') process.exitCode = 1;
-  });
+  const target = cleanupTarget(process.env);
+  if (process.argv[2] === '--target') {
+    if (target === 'direct' || (target === 'stock' && stockOrigin(process.env))) console.log(target);
+    else process.exitCode = 1;
+  } else {
+    run(process.argv[2], process.env, target).catch(() => 'unconfirmed').then((verdict) => {
+      console.log(`Private staging fixture cleanup: ${verdict}`);
+      if (verdict !== 'confirmed') process.exitCode = 1;
+    });
+  }
 }

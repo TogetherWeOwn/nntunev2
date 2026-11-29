@@ -465,7 +465,8 @@ optional version header checks. Treat HTTP 403, ambiguity or a policy that
 needs list access as a stop. Keep the scope and credentials in protected custody.
 
 For stock PostgreSQL, use the direct hostname and origin port from
-`SELFHOST_TRIAL_PINS` in the cleanup scope and database URL. Put the stock CA
+`SELFHOST_TRIAL_PINS` in the cleanup scope and database URL. The approved
+scope selects the stock transport by hostname. Put the stock CA
 in `PRIVATE_TRIAL_CLEANUP_STOCK_CA` and supply a cleanup-only service token in
 `PRIVATE_TRIAL_CLEANUP_ACCESS_CLIENT_ID` and
 `PRIVATE_TRIAL_CLEANUP_ACCESS_CLIENT_SECRET`. Admit that token only on the

@@ -6,7 +6,7 @@ const { createHash, X509Certificate } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { invoke } = require('../../../../.github/scripts/staging_trial_cleanup.cjs');
+const { cleanupTarget, invoke, stockOrigin } = require('../../../../.github/scripts/staging_trial_cleanup.cjs');
 const { withStockTransport } = require('../../../../.github/scripts/staging_trial_cleanup_transport.cjs');
 
 const db = 'nntunev2_staging';
@@ -69,6 +69,32 @@ function readPublication(target) {
     'source', (SELECT to_jsonb(s) FROM public.catalogue_s3_sources s WHERE object_id = '${target.object}')
   )`));
 }
+
+test('the cleanup scope chooses the route and stock pins retain their exact identity', () => {
+  const hostname = 'nntune-trial-db-op.nntune.com';
+  const hash = 'a'.repeat(64);
+  const pins = `{"kind":"selfhost-pg18","routes":{"direct":["${hostname}",5432]},
+    "database_oid":16387,"system_identifier":18446744073709551615,"ca_sha256":"${hash}","server_sha256":"${hash}"}`;
+  const env = { CLEANUP_STOCK_PINS: pins, CLEANUP_STOCK_CA: 'synthetic CA' };
+  const scoped = (host) => {
+    const raw = JSON.stringify({ database_host: host });
+    return { ...env, CLEANUP_SCOPE: raw, CLEANUP_SCOPE_SHA256: sha(raw) };
+  };
+  assert.equal(cleanupTarget(scoped(hostname)), 'stock');
+  assert.equal(cleanupTarget(scoped('cleanup.example.test')), 'direct');
+  assert.equal(cleanupTarget({ ...scoped(hostname), CLEANUP_SCOPE_SHA256: hash }), null);
+  assert.deepEqual(stockOrigin(env)?.route, {
+    hostname, origin_port: 5432, database_oid: 16387, system_identifier: '18446744073709551615',
+  });
+  for (const invalid of [
+    '{', 'null', pins.replace(hostname, 'cleanup.example.test'), pins.replace('5432', '5433'),
+    pins.replace('16387', '16494'), pins.replace('16387', '16500'),
+    pins.replace('18446744073709551615', '18446744073709551616'),
+    pins.replace('18446744073709551615', '"18446744073709551615"'),
+  ]) {
+    assert.equal(stockOrigin({ ...env, CLEANUP_STOCK_PINS: invalid }), null);
+  }
+});
 
 test('isolates approved cleanup and recovers the same fixture', { timeout: 120_000 }, async (t) => {
   assert.equal(process.env.GITHUB_ACTIONS, 'true');

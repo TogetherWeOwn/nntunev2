@@ -136,8 +136,7 @@ async fn connect(
         if route.hostname != scope.database_host
             || route.origin_port != scope.database_port
             || route.loopback_port == 0
-            || route.database_oid == 0
-            || route.database_oid == 16500
+            || matches!(route.database_oid, 0 | 16494 | 16500)
             || route
                 .system_identifier
                 .parse::<u64>()
