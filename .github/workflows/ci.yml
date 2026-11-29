@@ -2449,6 +2449,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo metadata --locked --format-version 1 > /dev/null
+          test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"
           worker-build --version
           node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
             --outdir "$RUNNER_TEMP/worker-transcode-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-transcode.log"
@@ -2466,6 +2467,7 @@ jobs:
             (
               cd "workers/$worker"
               cargo metadata --locked --format-version 1 > /dev/null
+              test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"
               worker-build --version
               node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
                 --outdir "$RUNNER_TEMP/worker-$worker-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"

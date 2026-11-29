@@ -549,9 +549,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         for path in filter(None, paths):
             with self.subTest(path=path):
                 config = tomllib.loads((ROOT / path).read_text())
+                if path.startswith("workers/") and config.get("main") == "build/worker/shim.mjs":
+                    self.assertEqual(config.get("build", {}).get("command"), BUILD)
                 for scope in (config, *config.get("env", {}).values()):
                     command = scope.get("build", {}).get("command", "")
-                    if "worker-build" in command or scope.get("main") == "build/worker/shim.mjs":
+                    if "worker-build" in command:
                         self.assertEqual(command, BUILD)
 
     def test_release_builds_are_required_and_credential_free(self):
@@ -590,6 +592,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertLess(transcode, prepare)
         for step in (items[transcode], build):
             self.assertIn("deploy --dry-run --containers-rollout=none", step)
+            self.assertIn('test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"', step)
             self.assertIn("worker-build --version", step)
             self.assertIn("worker_tools.py check-build", step)
         self.assertIn("for worker in stream repair; do", build)
