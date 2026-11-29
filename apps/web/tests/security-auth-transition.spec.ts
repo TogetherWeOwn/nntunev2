@@ -559,6 +559,7 @@ for (const { path, signIn } of [
 				endpoint = await beginSecurity(page, 'logout');
 			} else {
 				await page.goto('/account/security');
+				await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 				await seedState(page);
 			}
 			await page.evaluate((contextKey) => {
@@ -571,8 +572,16 @@ for (const { path, signIn } of [
 			const main = page.getByRole('main');
 			const row = main.getByRole('listitem').filter({ hasText: 'Juniper Track' });
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
-			await expect(row).toBeVisible();
-			if (path === '/home') await expect(recent).toBeVisible();
+			if (path === '/home') {
+				await expect(main.getByRole('heading', { name: 'Juniper Track', exact: true })).toBeVisible();
+				for (const name of ['Discover your library', 'Liked (1)']) {
+					const shelf = main.getByRole('region', { name, exact: true });
+					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
+				}
+				await expect(recent).toBeVisible();
+			} else {
+				await expect(row).toBeVisible();
+			}
 
 			if (endpoint !== null) {
 				await release(page, endpoint, 200, { ok: true });
@@ -584,6 +593,7 @@ for (const { path, signIn } of [
 
 			await expect(main.getByText(signIn, { exact: false })).toBeVisible();
 			await expect(row).toHaveCount(0);
+			if (path === '/home') await expect(main.getByText('Juniper Track', { exact: true })).toHaveCount(0);
 			await expect(recent).toHaveCount(0);
 			await expect(page).toHaveURL((url) => url.pathname + url.search === path);
 		});
