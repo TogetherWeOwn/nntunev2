@@ -118,13 +118,13 @@
 			</button>
 		{/if}
 	</header>
-	{#if fullscreenFailure}<p class="fullscreen-control status" role="status">{fullscreenFailure}</p>{/if}
+	<p class="fullscreen-control status" role="status">{track || fullscreenActive || fullscreenPending ? fullscreenFailure : ''}</p>
 
 	{#if track}
 		<PlaybackView {track}>
 			<div class="media-view" data-testid="expanded-media">
 				<div class="artwork">
-					<Artwork src={track.artworkUrl} />
+					<Artwork />
 				</div>
 				<div class="track-details">
 					<h2>{displayTitle(track)}</h2>
@@ -164,6 +164,7 @@
 	}
 	h1 { grid-column: 2; margin: 0; font-size: 1.125rem; }
 	.status { margin-block: var(--nt-space-2) 0; text-align: end; }
+	.status:empty { margin: 0; }
 	.route-button {
 		justify-self: start;
 		display: inline-flex;
