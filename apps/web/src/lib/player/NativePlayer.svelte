@@ -43,12 +43,13 @@
 	let drawer = $state<HTMLDialogElement>();
 	let queueOpen = $state(false);
 	let volumeOpen = $state(false);
+	let volumeFocused = $state(false);
 	let volumeTrigger = $state<HTMLButtonElement>();
 	const drawerId = $props.id();
 	const volumeId = drawerId + '-volume';
 
 	function closeVolume(event: KeyboardEvent): void {
-		if (event.key !== 'Escape' || !volumeTrigger?.getClientRects().length) return;
+		if (event.key !== 'Escape' || !(volumeOpen || volumeFocused) || !volumeTrigger?.getClientRects().length) return;
 		event.preventDefault();
 		volumeOpen = false;
 		volumeTrigger?.focus();
@@ -134,13 +135,18 @@
 		</div>
 		<div class="nt-player-actions">
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
-			<div role="group" aria-label="Sound" onkeydown={closeVolume} onfocusout={(event) => {
-				if (!event.currentTarget.contains(event.relatedTarget as Node | null)) volumeOpen = false;
-			}}>
+			<div role="group" aria-label="Sound" onkeydown={closeVolume}
+				onfocusin={(event) => { volumeFocused = event.target !== volumeTrigger; }}
+				onfocusout={(event) => {
+					if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+						volumeFocused = false;
+						volumeOpen = false;
+					}
+				}}>
 				{#if sticky}
 					<button class="nt-player-icon nt-volume-trigger" type="button" bind:this={volumeTrigger}
 						aria-label="Volume and mute" title="Volume and mute" aria-controls={volumeId}
-						aria-expanded={volumeOpen} onclick={() => { volumeOpen = !volumeOpen; }}>
+						aria-expanded={volumeOpen || volumeFocused} onclick={() => { volumeOpen = !volumeOpen; }}>
 						<Icon name="volume-2" size={17} />
 					</button>
 				{/if}
