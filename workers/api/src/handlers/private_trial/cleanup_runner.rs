@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::{
     config::{Host, SslMode},
     types::Type,
-    Client, Config,
+    Client, Config, NoTls,
 };
 use worker::{Env, Method, Request, Response, SecureTransport, Socket};
 use zeroize::Zeroizing;
@@ -55,6 +55,16 @@ struct Approval {
     provider: Provider,
     scope_sha256: String,
     s3_access_key_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StockRoute {
+    hostname: String,
+    origin_port: u16,
+    loopback_port: u16,
+    database_oid: u32,
+    system_identifier: String,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -104,8 +114,12 @@ fn uuid(raw: &str) -> Result<[u8; 16], TrialError> {
         .ok_or(Refused)
 }
 
-async fn connect(scope: &Scope, dsn: &str) -> Result<Client, TrialError> {
-    let cfg: Config = dsn.parse().map_err(|_| Refused)?;
+async fn connect(
+    scope: &Scope,
+    dsn: &str,
+    stock: Option<StockRoute>,
+) -> Result<Client, TrialError> {
+    let mut cfg: Config = dsn.parse().map_err(|_| Refused)?;
     if cfg.get_dbname() != Some(DATABASE)
         || cfg.get_user() != Some(&scope.database_role)
         || cfg.get_hosts() != [Host::Tcp(scope.database_host.clone())]
@@ -118,18 +132,54 @@ async fn connect(scope: &Scope, dsn: &str) -> Result<Client, TrialError> {
     {
         return Err(Refused);
     }
-    let socket = Socket::builder()
-        .secure_transport(SecureTransport::StartTls)
-        .connect(&scope.database_host, scope.database_port)
-        .map_err(|_| Unconfirmed)?;
-    socket.opened().await.map_err(|_| Unconfirmed)?;
-    let (db, connection) = cfg
-        .connect_raw(socket, worker::postgres_tls::PassthroughTls)
-        .await
-        .map_err(|_| Unconfirmed)?;
-    wasm_bindgen_futures::spawn_local(async move {
-        let _ = connection.await;
-    });
+    let (db, stock) = if let Some(route) = stock {
+        if route.hostname != scope.database_host
+            || route.origin_port != scope.database_port
+            || route.loopback_port == 0
+            || route.database_oid == 0
+            || route.database_oid == 16500
+            || route
+                .system_identifier
+                .parse::<u64>()
+                .ok()
+                .is_none_or(|id| id == 0)
+            || scope.database_role != "nntune_trial_cleanup"
+        {
+            return Err(Refused);
+        }
+        // The job-local transport has already established and pinned TLS
+        // on this PostgreSQL session. This socket reaches only that listener.
+        let socket = Socket::builder()
+            .connect("127.0.0.1", route.loopback_port)
+            .map_err(|_| Unconfirmed)?;
+        socket.opened().await.map_err(|_| Unconfirmed)?;
+        let (db, connection) = cfg
+            .ssl_mode(SslMode::Disable)
+            .connect_raw(socket, NoTls)
+            .await
+            .map_err(|_| Unconfirmed)?;
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = connection.await;
+        });
+        (db, Some(route))
+    } else {
+        if scope.database_host == "nntune-trial-db-op.nntune.com" {
+            return Err(Refused);
+        }
+        let socket = Socket::builder()
+            .secure_transport(SecureTransport::StartTls)
+            .connect(&scope.database_host, scope.database_port)
+            .map_err(|_| Unconfirmed)?;
+        socket.opened().await.map_err(|_| Unconfirmed)?;
+        let (db, connection) = cfg
+            .connect_raw(socket, worker::postgres_tls::PassthroughTls)
+            .await
+            .map_err(|_| Unconfirmed)?;
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = connection.await;
+        });
+        (db, None)
+    };
     db.batch_execute("SET statement_timeout = '3s'; SET lock_timeout = '2s'")
         .await
         .map_err(|_| Unconfirmed)?;
@@ -144,6 +194,22 @@ async fn connect(scope: &Scope, dsn: &str) -> Result<Client, TrialError> {
         &[(&scope.database_role, Type::TEXT), (&scope.database_role_oid, Type::OID)],
     ).await.map_err(|_| Unconfirmed)?;
     verified.ok_or(Refused)?;
+    if let Some(route) = stock {
+        db.query_typed_opt(
+            "SELECT 1 FROM pg_catalog.pg_database
+             WHERE datname = current_database() AND oid = $1
+               AND (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) = $2
+               AND EXISTS (SELECT FROM pg_catalog.pg_stat_ssl
+                 WHERE pid = pg_backend_pid() AND ssl AND version = 'TLSv1.3')",
+            &[
+                (&route.database_oid, Type::OID),
+                (&route.system_identifier, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        .ok_or(Refused)?;
+    }
     Ok(db)
 }
 
@@ -221,7 +287,12 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
         keys.secret_key,
     )
     .map_err(|_| Refused)?;
-    let mut db = connect(&scope, &secret(env, "CLEANUP_DATABASE_URL", 2_048)?).await?;
+    let route = env
+        .secret("CLEANUP_STOCK_ROUTE")
+        .map_err(|_| Refused)?
+        .to_string();
+    let stock = (!route.is_empty()).then(|| parse(&route)).transpose()?;
+    let mut db = connect(&scope, &secret(env, "CLEANUP_DATABASE_URL", 2_048)?, stock).await?;
     // These storage identities and pins are append-only. The adapter takes
     // the retirement locks and checks the mutable admission, reference and lease state.
     db.query_typed_opt(

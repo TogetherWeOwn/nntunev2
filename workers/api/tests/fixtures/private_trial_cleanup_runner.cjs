@@ -2,10 +2,12 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, X509Certificate } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { invoke } = require('../../../../.github/scripts/staging_trial_cleanup.cjs');
+const { withStockTransport } = require('../../../../.github/scripts/staging_trial_cleanup_transport.cjs');
 
 const db = 'nntunev2_staging';
 const role = 'trial_cleanup_fixture';
@@ -115,12 +117,12 @@ test('isolates approved cleanup and recovers the same fixture', { timeout: 120_0
     const approvalFor = (selection) => ({
       provider: selection.provider, scope_sha256: sha(JSON.stringify(selection)), s3_access_key_sha256: sha(cleanupAccessKey),
     });
-    const run = (selection = scope, overrides = {}, outbound = origin) => {
+    const run = (selection = scope, overrides = {}, outbound = origin, stock) => {
       const raw = JSON.stringify(selection);
       return invoke(process.env.PRIVATE_TRIAL_CLEANUP_BUNDLE, {
         CLEANUP_STAGE: 'staging', CLEANUP_SCOPE: raw, CLEANUP_SCOPE_SHA256: sha(raw),
         CLEANUP_APPROVAL: JSON.stringify(approvalFor(scope)), CLEANUP_S3: s3, CLEANUP_DATABASE_URL: uri, ...overrides,
-      }, outbound);
+      }, outbound, stock);
     };
     const approved = (selection) => JSON.stringify(approvalFor(selection));
     const wrongVersion = { ...scope, page_version: 'other-page' };
@@ -171,8 +173,23 @@ test('isolates approved cleanup and recovers the same fixture', { timeout: 120_0
       versions.set(selectedMedia, new Set([selected.media_version, 'other-media']));
       versions.set(selectedPage, new Set([selected.page_version, 'other-page']));
       const requests = [];
-      assert.equal(await run(selected, { CLEANUP_APPROVAL: approved(selected) },
-        storageOrigin(requests)), 'confirmed');
+      const stockTarget = { ...selected, database_host: 'localhost', database_role: 'nntune_trial_cleanup',
+        database_role_oid: Number(psql(db, '-c', "SELECT oid FROM pg_roles WHERE rolname = 'nntune_trial_cleanup'")) };
+      const databaseOid = Number(psql(db, '-c', 'SELECT oid FROM pg_database WHERE datname = current_database()'));
+      const systemId = psql(db, '-c', 'SELECT system_identifier FROM pg_control_system()');
+      const ca = readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'ascii');
+      const digest = new X509Certificate(ca).fingerprint256.replaceAll(':', '').toLowerCase();
+      const runStock = (oid, systemIdentifier) => withStockTransport({
+        hostname: 'localhost', port: 5432, ca, caSha256: digest, leafSha256: digest,
+      }, (loopbackPort) => run(stockTarget, { CLEANUP_APPROVAL: approved(stockTarget),
+        CLEANUP_DATABASE_URL: uri.replace(role, stockTarget.database_role).replace('127.0.0.1', 'localhost'),
+      }, storageOrigin(requests), { hostname: 'localhost', origin_port: 5432, loopback_port: loopbackPort,
+        database_oid: oid, system_identifier: systemIdentifier }));
+      assert.equal(await runStock(databaseOid + 1, systemId), 'refused');
+      assert.equal(await runStock(databaseOid, '1'), 'refused');
+      assert.deepEqual(requests, []);
+      assert.deepEqual(readPublication(selected), before);
+      assert.equal(await runStock(databaseOid, systemId), 'confirmed');
       assert.deepEqual(requests, expectedRequests(selected));
       const after = readPublication(selected);
       assert.equal(typeof after.winner.deleting_at, 'string');
@@ -243,5 +260,6 @@ test('isolates approved cleanup and recovers the same fixture', { timeout: 120_0
   } finally {
     psql('postgres', '-c', 'DROP DATABASE IF EXISTS nntunev2_staging WITH (FORCE)');
     psql('postgres', '-c', 'DROP ROLE IF EXISTS trial_cleanup_fixture');
+    psql('postgres', '-c', 'DROP ROLE IF EXISTS nntune_trial_cleanup');
   }
 });

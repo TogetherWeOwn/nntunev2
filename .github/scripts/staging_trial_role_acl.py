@@ -140,7 +140,8 @@ WITH expected AS (SELECT * FROM ({values}) e(role_id, class_id, obj, sub, priv, 
                   WHERE role_id IN (SELECT oid FROM pg_roles)),
 schemas AS (SELECT * FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'),
 relations AS (SELECT c.* FROM pg_class c JOIN schemas s ON s.oid = c.relnamespace),
-routines AS (SELECT p.* FROM pg_proc p JOIN schemas s ON s.oid = p.pronamespace),
+routines AS (SELECT p.* FROM pg_proc p WHERE p.pronamespace IN (SELECT oid FROM schemas)
+             OR p.oid IN (SELECT obj FROM expected WHERE class_id = 'pg_proc'::regclass)),
 objects(class_id, obj, sub, acl) AS (
     SELECT 'pg_database'::regclass::oid, oid, 0, COALESCE(datacl, acldefault('d',datdba))
       FROM pg_database WHERE datname = current_database()
