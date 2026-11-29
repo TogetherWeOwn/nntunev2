@@ -109,7 +109,7 @@ class Disposable:
     def query(self, env, sql, stage):
         result = self.psql(env, sql)
         if result.returncode:
-            raise StagingApplyError(stage)
+            raise StagingApplyError(f"{stage}: {result.stderr.strip()}")
         return result.stdout
 
     def admin(self, sql, *, database=DATABASE):
@@ -334,21 +334,33 @@ class Qualification(unittest.TestCase):
             cluster.admin(app_acl_sql(pins | {"system_identifier": 1}, install=True))
         with self.assertRaisesRegex(AssertionError, "contract refused"):
             cluster.admin(readback)
+        cluster.admin("INSERT INTO users (id, email, created_at) VALUES ('outside', 'fixture@example.invalid', 1);")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(install)
+        cluster.admin("DELETE FROM users WHERE id = 'outside';")
         cluster.admin(install)
         cluster.admin(install)
         cluster.admin(readback)
         app = cluster.connect(pins, "routed", "app")
         check_session(pins, "app", app, query=cluster.query)
+        # Operator evidence sessions use pg_catalog only and default to read-only.
+        # Exercise the application's transaction and public-schema access here.
+        app = app | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
         source = ROOT / "workers/api/src"
-        statements = {
-            "private_library": "WITH access(allowed) AS (VALUES (true)) " + (source / "private_library_page.sql").read_text(),
-            "private_catalogue": (source / "private_catalogue_read.sql").read_text(),
-            "observe_expiry": (source / "observe_invite_expiry.sql").read_text(),
-        }
-        cluster.query(app, "\n".join(f"PREPARE {name} AS {sql.strip()};" for name, sql in statements.items())
-                      + "\nEXPLAIN EXECUTE private_library(NULL, NULL, NULL, NULL, NULL, NULL, 1);"
-                      + "\nEXPLAIN EXECUTE private_catalogue(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);"
-                      + "\nEXPLAIN EXECUTE observe_expiry(NULL);", "stock app caller grants")
+        library_query = ("WITH access(allowed) AS (" + (source / "private_listening_access.sql").read_text()
+                         + ") " + (source / "private_library_page.sql").read_text())
+        statements = (
+            ("private_library(text, text, bigint[], text, text, bigint, bigint)", library_query,
+             "private_library(NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
+            ("private_catalogue(text, text, text, bigint, text, text, text, text)",
+             (source / "private_catalogue_read.sql").read_text(),
+             "private_catalogue(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),
+            ("observe_expiry(bigint)", (source / "observe_invite_expiry.sql").read_text(), "observe_expiry(NULL)"),
+        )
+        for signature, sql, invocation in statements:
+            with self.subTest(statement=signature):
+                cluster.query(app, f"PREPARE {signature} AS {sql.strip()};\nEXPLAIN EXECUTE {invocation};",
+                              "stock app caller grants")
         cluster.query(app, "BEGIN; INSERT INTO users (id, email, created_at) VALUES ('trial-qa', 'trial-qa@example.test', 1);"
                       "INSERT INTO sessions (id, user_id, created_at, expires_at, rotation_counter, revoked) "
                       "VALUES ('trial-session', 'trial-qa', 1, 2, 0, false);"

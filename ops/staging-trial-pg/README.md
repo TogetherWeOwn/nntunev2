@@ -66,12 +66,17 @@ The transaction checks the cluster and database pins, expected role, ambient
 access and synthetic-only user catalog. It refuses unexpected grants and
 requires the exact column and sequence grants. Signup's reaper requires
 table-level `DELETE` on `users`, so keep the catalog synthetic throughout
-the trial. The migration ledger grants only `SELECT (file, sha256)`.
+the trial. Use only email-bound `@example.test` invites and repeat the
+read-only audit immediately before arming and after containment, before
+withdrawing the app role. The migration ledger grants only
+`SELECT (file, sha256)`.
 
 Verify the new role over the pinned TLS route and complete the
 [disarmed Hyperdrive probe](../../docs/ops/private-staging-trial.md#stage-c2-hyperdrive-origin-connection)
 before using the login for the journey. Include its original OID and
-Hyperdrive binding in the stock target's eventual disposal record.
+Hyperdrive binding in the stock target's disposal record. Follow the
+[stock withdrawal gate](../../docs/ops/private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal)
+and verify the role is absent before restoring any ambient database grants.
 
 ## Rollout qualification
 
