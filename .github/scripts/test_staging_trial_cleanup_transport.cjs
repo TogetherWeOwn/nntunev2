@@ -13,7 +13,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createSecureContext, TLSSocket } = require('node:tls');
 const { withStockTransport } = require('./staging_trial_cleanup_transport.cjs');
 
-test('stock cleanup sends PostgreSQL startup only over the pinned origin', { timeout: 12_000 }, async () => {
+test('stock cleanup sends PostgreSQL startup only over the pinned origin', { timeout: 16_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'trial-cleanup-transport-'));
   const certPath = join(dir, 'cert.pem');
   const keyPath = join(dir, 'key.pem');
@@ -25,9 +25,9 @@ test('stock cleanup sends PostgreSQL startup only over the pinned origin', { tim
     const secureContext = createSecureContext({ cert: ca, key: readFileSync(keyPath), minVersion: 'TLSv1.3' });
     const sha = new X509Certificate(ca).fingerprint256.replaceAll(':', '').toLowerCase();
     let startup = 0;
-    let connections = 0;
+    const availableAt = performance.now() + 3500;
     const server = createServer((socket) => {
-      if (++connections === 1) {
+      if (performance.now() < availableAt) {
         socket.once('data', () => socket.end());
         return;
       }

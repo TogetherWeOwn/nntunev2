@@ -40,14 +40,14 @@ async function connectOrigin({ port, hostname, ca, caSha256, leafSha256 }) {
 }
 
 async function withStockTransport(origin, invoke) {
-  // Pin the origin before accepting the job-local PostgreSQL connection.
+  const startupDeadline = performance.now() + 8000;
   let upstream;
-  for (let attempt = 0; ; attempt += 1) {
+  for (;;) {
     try {
       upstream = await connectOrigin(origin);
       break;
     } catch (error) {
-      if (attempt === 10 || !['ECONNREFUSED', 'ECONNRESET'].includes(error.code)) throw error;
+      if (performance.now() >= startupDeadline || !['ECONNREFUSED', 'ECONNRESET'].includes(error.code)) throw error;
       await delay(250);
     }
   }
