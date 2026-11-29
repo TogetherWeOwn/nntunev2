@@ -206,7 +206,7 @@
 {/snippet}
 
 {#snippet jumpExtension()}
-	<div class="nt-player-jump" bind:this={jumps}>
+	<div class="nt-player-jump">
 		<button
 			class="nt-button nt-button--ghost"
 			type="button"
