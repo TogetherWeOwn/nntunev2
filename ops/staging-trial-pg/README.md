@@ -78,6 +78,27 @@ Hyperdrive binding in the stock target's disposal record. Follow the
 [stock withdrawal gate](../../docs/ops/private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal)
 and verify the role is absent before restoring any ambient database grants.
 
+## Isolated cleanup login
+
+Use `nntune_trial_cleanup` only for the protected fixture cleanup runner.
+Issue it with `LOGIN NOINHERIT`, no role memberships, and a separate password
+in protected custody. Record the independently verified role OID with the
+original stock cluster pins for cleanup and withdrawal.
+
+On the dedicated container's bootstrap peer socket, use
+`psql -X -v ON_ERROR_STOP=1` to apply the reviewed SQL rendered by
+`python3 -B .github/scripts/staging_trial_selfhost_cleanup_acl.py <protected-pins> <cleanup-role-oid> --install`.
+Run the renderer without `--install` for an independent read-only ACL audit.
+The audit requires synthetic users and synthetic-only stored invite email
+addresses. Repeat it after containment before handing the login to the cleanup
+runner. The source lock grant includes a verified trigger that rejects source
+updates from the cleanup role. The role can delete fixture links and set the
+winner retirement timestamp, so keep its credential scoped to this dedicated
+catalog and the protected runner. The runner applies the fixture and retention
+checks before making those writes. Verify the effective role and cross-database
+denial on the selected TLS path. Pair the role qualification with a qualified
+[runner transport and two-key S3 credential](../../docs/ops/private-staging-trial.md#protected-cleanup-dispatch).
+
 ## Rollout qualification
 
 Stage B reruns the merged commit with fresh disposables. Stage C0 checks

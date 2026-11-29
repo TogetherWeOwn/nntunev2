@@ -26,14 +26,15 @@ from staging_api_schema_gate import load_expected
 from staging_apply import StagingApplyError
 from staging_trial_ambient_acl import SELFHOST_CATALOG, compose_selfhost
 from staging_trial_identity import verify
-from staging_trial_isolated import APP_ROLE, FIXTURE_HOSTS, HOSTS, KIND, NAMES, ROLES, SERVING, selfhost_target_config, target_config
+from staging_trial_isolated import APP_ROLE, CLEANUP_ROLE, FIXTURE_HOSTS, HOSTS, KIND, NAMES, ROLES, SERVING, selfhost_target_config, target_config
 from staging_stream_config import api_vars, trial_db_bindings
 from staging_trial_role_preflight import BASELINE, BINDINGS, DATABASE
 from staging_trial_selfhost_grants import install_sql
 from staging_trial_selfhost_app_acl import app_acl_sql
-from staging_trial_selfhost_withdrawal import CLEANUP_ROLE, withdrawal_sql
+from staging_trial_selfhost_cleanup_acl import SOURCE_GUARD, cleanup_acl_sql
+from staging_trial_selfhost_withdrawal import withdrawal_sql
 from staging_trial_selfhost import (
-    CONTROL, check_catalog, check_session, fingerprint, tls_connection,
+    CONTROL, LOGIN_ROLES, check_catalog, check_session, fingerprint, tls_connection,
 )
 
 BOOTSTRAP = "nntune_trial_bootstrap"
@@ -182,7 +183,7 @@ class Disposable:
 
     def connect(self, pins, route, role, *, mode="verify-full", ca=None):
         host, port = pins["routes"][route]
-        login = APP_ROLE if role == "app" else ROLES[role]
+        login = LOGIN_ROLES[role]
         url = f"postgresql://{login}:{PASSWORD}@{host}:{port}/{DATABASE}?sslmode={mode}"
         return tls_connection(url, pins, route, role, ca or self.ca, run=self.run)
 
@@ -195,7 +196,7 @@ class Qualification(unittest.TestCase):
             FROM pg_hba_file_rules ORDER BY rule_number;
         """).splitlines(), [
             f"local:all:{BOOTSTRAP}::peer",
-            f"hostssl:{DATABASE}:{','.join((*ROLES.values(), APP_ROLE))}:all:scram-sha-256",
+            f"hostssl:{DATABASE}:{','.join(LOGIN_ROLES.values())}:all:scram-sha-256",
             "host:all:all:all:reject",
         ])
         self.assertEqual(cluster.admin("SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL OR options IS NOT NULL;"), "0")
@@ -433,8 +434,9 @@ class Qualification(unittest.TestCase):
         return pins
 
     def exercise_stock_withdrawal(self, cluster, pins):
-        cluster.admin(f"CREATE ROLE {CLEANUP_ROLE} LOGIN NOINHERIT; GRANT CONNECT ON DATABASE {DATABASE} TO {CLEANUP_ROLE};")
+        cluster.admin(f"CREATE ROLE {CLEANUP_ROLE} LOGIN NOINHERIT PASSWORD '{PASSWORD}';")
         cleanup_oid = cluster.role_oid(CLEANUP_ROLE)
+        self.exercise_cleanup_acl(cluster, pins, cleanup_oid)
         stages = {step: withdrawal_sql(pins, step, cleanup_oid) for step in ("fence", "drain", "withdraw", "verify")}
         for statement in (withdrawal_sql(pins, "fence"),
                           withdrawal_sql(pins | {"system_identifier": 1}, "fence", cleanup_oid),
@@ -466,18 +468,65 @@ class Qualification(unittest.TestCase):
             for sql in stages.values():
                 cluster.admin(sql)
 
+    def exercise_cleanup_acl(self, cluster, pins, role_oid):
+        install = cleanup_acl_sql(pins, role_oid, install=True)
+        verify = cleanup_acl_sql(pins, role_oid, install=False)
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(verify)
+        cluster.admin("INSERT INTO invite_codes (code_hash, used, created_at, expires_at, email) "
+                      "VALUES ('outside-cleanup-fixture', false, 1, 20, 'invitee@example.invalid');")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(install)
+        cluster.admin("DELETE FROM invite_codes WHERE code_hash = 'outside-cleanup-fixture';")
+        cluster.admin(install)
+        cluster.admin(install)
+        cluster.admin(verify)
+        env = cluster.connect(pins, "routed", "cleanup")
+        check_session(pins | {"role_oids": pins["role_oids"] | {"cleanup": role_oid}}, "cleanup", env, query=cluster.query)
+        env = env | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
+        source = ROOT / "workers/api/src/handlers/private_trial"
+        cases = (
+            ("cleanup_preflight", "cleanup_runner.sql", ["text"] * 13 + ["bigint", "text", "bytea"]),
+            ("cleanup_lock", "cleanup.sql", ["text"] * 7 + ["bigint", "text", "bigint", "bytea"]),
+        )
+        for name, path, types in cases:
+            sql = (source / path).read_text().strip()
+            cluster.query(env, f"PREPARE {name}({', '.join(types)}) AS {sql}; "
+                          f"EXPLAIN EXECUTE {name}({', '.join(['NULL'] * len(types))});",
+                          "stock cleanup caller grants")
+        cluster.query(env, "BEGIN; SELECT public.admit_storage_digest_delete(NULL, NULL, NULL, NULL, NULL, NULL, NULL);"
+                      "DELETE FROM private_library_admissions WHERE invite_id = 0; "
+                      "DELETE FROM storage_validated_digest_references WHERE reference_id IS NULL; "
+                      "DELETE FROM catalogue_s3_sources WHERE source_job_id = ''; ROLLBACK;",
+                      "stock cleanup retirement authority")
+        track = self.seed_cleanup_publication(cluster, 156)
+        source = f"WHERE track_id = '{track}'::uuid"
+        locked = cluster.query(env, f"BEGIN; SELECT track_id FROM catalogue_s3_sources {source} FOR UPDATE; ROLLBACK;",
+                               "stock cleanup source lock")
+        self.assertEqual(locked.strip(), str(track))
+        rewritten = cluster.psql(env, f"UPDATE catalogue_s3_sources SET accepted_seq = accepted_seq + 1 {source};")
+        self.assertNotEqual(rewritten.returncode, 0)
+        self.assertIn("private trial writer may only lock this relation", rewritten.stderr)
+        cluster.admin("DELETE FROM private_library_admissions WHERE invite_id = 156;")
+        cluster.admin(f"ALTER TABLE catalogue_s3_sources DISABLE TRIGGER {SOURCE_GUARD};")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(verify)
+        cluster.admin(f"ALTER TABLE catalogue_s3_sources ENABLE ALWAYS TRIGGER {SOURCE_GUARD};")
+        cluster.admin(verify)
+        for statement in ("SELECT id FROM users", "UPDATE storage_validated_digest_winners SET read_until = NULL WHERE false",
+                          "INSERT INTO private_library_admissions (invite_id) VALUES (1)",
+                          "SELECT public.attach_storage_digest_reference(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"):
+            refused = cluster.psql(env, statement)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("permission denied", refused.stderr)
+        cluster.admin(f"GRANT SELECT (id) ON users TO {CLEANUP_ROLE};")
+        with self.assertRaisesRegex(AssertionError, "contract refused"):
+            cluster.admin(install)
+        cluster.admin(f"REVOKE SELECT (id) ON users FROM {CLEANUP_ROLE};")
+
     def exercise_admission_blocks_withdrawal(self, cluster, withdraw, login):
-        identifiers = {key: uuid4() for key in ("env", "lib", "object", "generation", "config", "map",
-                                                 "root", "session", "track")}
         invite = 155
-        variables = identifiers | {
-            "issuer": "withdrawal-owner", "listener": "withdrawal-listener", "invite": invite,
-            "job": "withdrawal-job", "bucket": "nntunev2-private-fixtures-staging",
-            "media_key": f"media/{identifiers['object'].hex}/{identifiers['generation'].hex}",
-            "media_version": "withdrawal-media-v1", "page_version": "withdrawal-page-v1",
-        }
-        fixture = Path(__file__).with_name("private_trial_cleanup_publication.sql").read_text(encoding="ascii")
-        cluster.admin("\n".join(f"\\set {key} {value}" for key, value in variables.items()) + "\n" + fixture)
+        self.seed_cleanup_publication(cluster, invite)
         self.assertEqual(cluster.admin(f"SELECT count(*) FROM private_library_admissions WHERE invite_id = {invite};"), "1")
         with self.assertRaisesRegex(AssertionError, "contract refused"):
             cluster.admin(withdraw)
@@ -486,6 +535,19 @@ class Qualification(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("not permitted to log in", refused.stderr)
         cluster.admin(f"DELETE FROM private_library_admissions WHERE invite_id = {invite};")
+
+    def seed_cleanup_publication(self, cluster, invite):
+        identifiers = {key: uuid4() for key in ("env", "lib", "object", "generation", "config", "map",
+                                                 "root", "session", "track")}
+        variables = identifiers | {
+            "issuer": f"cleanup-owner-{invite}", "listener": f"cleanup-listener-{invite}", "invite": invite,
+            "job": f"cleanup-job-{invite}", "bucket": "nntunev2-private-fixtures-staging",
+            "media_key": f"media/{identifiers['object'].hex}/{identifiers['generation'].hex}",
+            "media_version": "withdrawal-media-v1", "page_version": "withdrawal-page-v1",
+        }
+        fixture = Path(__file__).with_name("private_trial_cleanup_publication.sql").read_text(encoding="ascii")
+        cluster.admin("\n".join(f"\\set {key} {value}" for key, value in variables.items()) + "\n" + fixture)
+        return identifiers["track"]
 
     def exercise_stock_drain(self, cluster, stages, login):
         def sessions(*pids):
