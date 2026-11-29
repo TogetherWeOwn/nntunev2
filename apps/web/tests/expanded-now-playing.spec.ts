@@ -111,6 +111,14 @@ for (const width of [320, 360, 390]) {
 	}
 }
 
+test('a short route leaves the mobile mini-player in view', async ({ page }) => {
+	await page.setViewportSize({ width: 390, height: 1200 });
+	await startPlayback(page);
+	await tab(page, 'Search').click();
+	await expect(page).toHaveURL(/\/search$/);
+	await expect(miniLink(page)).toBeInViewport({ ratio: 1 });
+});
+
 test('direct entry is empty and offers standard Library access', async ({ page }) => {
 	await serveLibrary(page);
 	await page.goto('/now-playing');

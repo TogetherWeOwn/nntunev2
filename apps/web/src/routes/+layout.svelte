@@ -728,7 +728,6 @@
 		container: shell / inline-size;
 		display: grid;
 		grid-template-columns: var(--nt-rail-w) minmax(0, 1fr) auto;
-		min-block-size: calc(100dvh - var(--nt-topbar-h) - var(--nt-tabbar-h));
 	}
 
 	.nt-body > :global(main) { min-inline-size: 0; }
