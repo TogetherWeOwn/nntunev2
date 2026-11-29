@@ -514,7 +514,8 @@ mod subsonic_routing_tests {
             .unwrap()
             .0;
         assert!(fetch.contains("return opaque_subsonic_result(response);"));
-        assert!(fetch.contains("return opaque_subsonic_result(subsonic_response(&mut req, env).await);"));
+        assert!(fetch
+            .contains("return opaque_subsonic_result(subsonic_response(&mut req, env).await);"));
     }
 
     #[test]
@@ -546,7 +547,10 @@ mod subsonic_routing_tests {
 /// Serve one Subsonic request with bounded query and POST form input.
 #[cfg(target_arch = "wasm32")]
 async fn subsonic_response(req: &mut Request, env: Env) -> Result<Response> {
-    let value = env.var("SUBSONIC_REST_ENABLED").ok().map(|var| var.to_string());
+    let value = env
+        .var("SUBSONIC_REST_ENABLED")
+        .ok()
+        .map(|var| var.to_string());
     let enabled = subsonic_rest_enabled(value.as_deref());
     let url = req.url()?;
     let path = url.path().to_string();
@@ -611,7 +615,11 @@ async fn subsonic_response(req: &mut Request, env: Env) -> Result<Response> {
     };
 
     if enabled {
-        let trace = req.headers().get(crate::logging::TRACE_HEADER).ok().flatten();
+        let trace = req
+            .headers()
+            .get(crate::logging::TRACE_HEADER)
+            .ok()
+            .flatten();
         return worker_entry::subsonic_mount(&method, &path, query, &body, env, trace).await;
     }
     let app = SubsonicApp::production(MemStore::empty());
