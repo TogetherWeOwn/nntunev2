@@ -373,10 +373,11 @@ class Qualification(unittest.TestCase):
         app = app | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
         source = ROOT / "workers/api/src"
         library_query = ("WITH access(allowed) AS (" + (source / "private_listening_access.sql").read_text()
-                         + ") " + (source / "private_library_page.sql").read_text())
+                         + ") " + (source / "private_library_page.sql").read_text()
+                         + " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8")
         statements = (
-            ("private_library(text, text, bigint[], text, text, bigint, bigint)", library_query,
-             "private_library(NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
+            ("private_library(text, text, bigint[], text, text, bigint, text, bigint)", library_query,
+             "private_library(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
             ("private_catalogue(text, text, text, bigint, text, text, text, text)",
              (source / "private_catalogue_read.sql").read_text(),
              "private_catalogue(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),

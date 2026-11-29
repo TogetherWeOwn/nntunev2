@@ -3,14 +3,15 @@
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 const { once } = require('node:events');
-const { readFileSync } = require('node:fs');
+const { readFileSync, writeFileSync } = require('node:fs');
 const { createServer } = require('node:https');
 const { join } = require('node:path');
 const { test } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const loadWorker = require('./worker_fixture_wasm.cjs');
 const { upload_for_playback } = loadWorker(process.env.INGEST_WASM_JS, true);
-const { resolve_uploaded_playback } = loadWorker(process.env.CATALOGUE_PLAYBACK_WASM_JS, true);
+const { resolve_uploaded_playback, seed_subsonic_playback } =
+  loadWorker(process.env.CATALOGUE_PLAYBACK_WASM_JS, true);
 const { fetch: streamFetch, delivered_meter_window } = require('../../../stream/tests/fixtures/s3_stream_wasm.cjs');
 const {
   authorization, bucket, checksum, completionReceipt, initiationHeaders,
@@ -529,4 +530,8 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
     assert.deepEqual(custody.splice(0), ['resolve', 'lease'], fault);
     assert.deepEqual(reports, [], fault);
   }
+  const key = 'synthetic-only-subsonic-playback-api-key';
+  const cohort = await seed_subsonic_playback(track, key);
+  writeFileSync(join(process.env.RUNNER_TEMP, 'subsonic-playback.json'),
+    JSON.stringify({ track, grantKey, custodyKey, key, cohort }), { flag: 'wx', mode: 0o600 });
 });

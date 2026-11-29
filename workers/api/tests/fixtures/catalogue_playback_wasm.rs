@@ -141,3 +141,77 @@ pub async fn resolve_uploaded_playback(track: String, grant_key: String) -> Stri
     })
     .to_string()
 }
+
+#[wasm_bindgen]
+pub async fn seed_subsonic_playback(track: String, key: String) -> String {
+    use crate::private_library::{stage_admission, Admission};
+
+    const MEMBER: &str = "catalogue-other";
+    const ISSUER: &str = "catalogue-owner";
+    let mut db = postgres::connect().await;
+    if db
+        .query_one(
+            "SELECT to_regclass('public.private_library_admissions') IS NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        db.batch_execute(include_str!("../../src/private_library_schema.sql"))
+            .await
+            .unwrap();
+    }
+    let row = db.query_one(
+        "SELECT i.id FROM public.invite_codes i JOIN public.users u ON i.code_hash = u.invite_code_hash
+         WHERE u.id = $1 AND i.redeemed_by = u.id",
+        &[&MEMBER],
+    ).await.unwrap();
+    let invite: i64 = row.get(0);
+    let row = db.query_one(
+        "SELECT s.source_job_id, w.plaintext_sha256 FROM public.catalogue_s3_sources s
+         JOIN public.storage_validated_digest_winners w USING (object_id) WHERE s.track_id = $1::text::uuid",
+        &[&track],
+    ).await.unwrap();
+    let digest: [u8; 32] = row.get::<_, &[u8]>(1).try_into().unwrap();
+    let raw = serde_json::json!({
+        "owner_user_id": ISSUER, "invite_ids": [invite],
+        // The release Worker test runs later in this disposable CI job.
+        "expires_at": now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 2700,
+        "library_scope": {
+            "environment_id": "01010101-0101-4001-8001-010101010101",
+            "library_id": "02020202-0202-4002-8002-020202020202",
+        }
+    })
+    .to_string();
+    let policy = PrivateListening::parse(&raw).unwrap();
+    let tx = db.transaction().await.unwrap();
+    assert!(stage_admission(
+        &tx,
+        Some(&policy),
+        Admission {
+            issuer: ISSUER,
+            recipient: MEMBER,
+            invite_id: invite,
+            track_id: &track,
+            job_id: row.get(0),
+            plaintext_sha256: &digest,
+        }
+    )
+    .await
+    .unwrap());
+    tx.execute(
+        "INSERT INTO public.subsonic_credentials (user_id, subsonic_username, api_key_hmac, pepper_version)
+         VALUES ($1, 'catalogue-fixture-subsonic', $2, 1)",
+        &[&MEMBER, &crate::native_rest::credential_hmac(&key, &[44; 32])],
+    ).await.unwrap();
+    // The browser portion of the fixture has finished with this account.
+    tx.execute(
+        "DELETE FROM public.playback_leases WHERE user_id = $1",
+        &[&MEMBER],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    raw
+}

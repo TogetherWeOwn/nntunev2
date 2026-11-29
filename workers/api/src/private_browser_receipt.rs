@@ -346,7 +346,6 @@ impl PrivatePlayback<'_> {
         .await
     }
 
-    #[allow(dead_code)] // The dormant HTTP mount supplies the first caller.
     pub(crate) async fn open_subsonic(
         &self,
         db: &mut impl PgConnect,
