@@ -524,6 +524,22 @@ mod subsonic_routing_tests {
             assert!(!subsonic_rest_enabled(value));
         }
         assert!(subsonic_rest_enabled(Some("1")));
+
+        // The native test cannot run the Worker entry point. Check that its
+        // authenticated branch and empty fallback use the same opt-in.
+        let (response, _) = include_str!("lib.rs")
+            .split_once("\nasync fn subsonic_response(")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap();
+        let (before_gate, gated) = response.split_once("\n    if enabled {\n").unwrap();
+        let (armed, fallback) = gated.split_once("\n    }\n").unwrap();
+        assert!(before_gate.contains(".var(\"SUBSONIC_REST_ENABLED\")"));
+        assert!(before_gate.contains("let enabled = subsonic_rest_enabled(value.as_deref());"));
+        assert_eq!(response.matches("worker_entry::subsonic_mount(").count(), 1);
+        assert!(armed.contains("return worker_entry::subsonic_mount("));
+        assert!(fallback.starts_with("    let app = SubsonicApp::production(MemStore::empty());"));
     }
 
     #[test]

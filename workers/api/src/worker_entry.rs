@@ -8975,12 +8975,22 @@ mod tests {
             .split_once("with_production_snapshot(merged, async move {")
             .expect("mount delegates preparation to the construction guard");
         assert!(before_admission.contains("after_auth(auth, |principal| {"));
+        assert!(before_admission.contains("let policy = config.private_listening.as_ref();"));
         assert!(!before_admission.contains("catalogue_for_route("));
         assert!(!before_admission.contains("subsonic_account("));
         let (admitted, finish) = admitted
             .split_once("\n        })\n    })")
             .expect("construction guard ends inside the authentication callback");
-        assert!(admitted.contains("catalogue_for_route("));
+        let (before_catalogue, _) = admitted
+            .split_once("let catalogue = catalogue_for_route(")
+            .expect("catalogue load follows the private policy check");
+        let (_, policy_guard) = before_catalogue
+            .split_once("\n            if policy.is_some() {\n")
+            .expect("private listening must refuse the legacy catalogue");
+        let (refusal, _) = policy_guard.split_once("\n            }\n").unwrap();
+        assert!(refusal.trim_start().starts_with("return respond_document("));
+        assert!(refusal.contains("code::NOT_AUTHORIZED"));
+        assert!(!before_catalogue.contains("subsonic_account("));
         assert!(admitted.contains("subsonic_account("));
         assert!(admitted.ends_with("respond_document(&app.handle(method, path, query, body))"));
         assert!(!finish.contains("app.handle("));
