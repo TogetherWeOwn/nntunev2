@@ -4,9 +4,10 @@ use std::{cell::RefCell, pin::pin, time::Duration};
 
 use futures_util::future::{select, Either};
 use worker::{
-    js_sys::{Date, Object, Promise},
+    js_sys::{Date, Error, Promise},
+    wasm_bindgen::JsCast,
     wasm_bindgen_futures::JsFuture,
-    web_sys::AbortSignal,
+    web_sys::{AbortController, AbortSignal},
     Delay, Env, Request,
 };
 
@@ -51,8 +52,12 @@ impl ReadObservation {
         self.log("private_storage_read_completed");
     }
 
-    pub(super) fn dropping_pending_read(&self, read: Promise, signal: AbortSignal) {
-        self.cancellation.replace(Some((read, signal)));
+    pub(super) fn abort_pending_read(&self, read: Promise, controller: &AbortController) {
+        // Workerd copies Fetch rejection errors. The trace binds the copy to
+        // this observation and distinguishes it from default deadline aborts.
+        let reason = Error::new(&format!("private storage observation {}", self.trace));
+        self.cancellation.replace(Some((read, controller.signal())));
+        controller.abort_with_reason(reason.as_ref());
     }
 
     pub(super) async fn confirm_abort(&self) {
@@ -64,7 +69,13 @@ impl ReadObservation {
         // The pending Fetch read must reject with this controller's reason.
         // A fulfilled read, independent error or expired witness is inconclusive.
         if let Either::Left((Err(error), _)) = select(read, timeout).await {
-            if signal.aborted() && Object::is(&error, &signal.reason()) {
+            let reason = signal.reason();
+            if signal.aborted()
+                && error
+                    .dyn_ref::<Error>()
+                    .zip(reason.dyn_ref::<Error>())
+                    .is_some_and(|(error, reason)| error.message() == reason.message())
+            {
                 self.log("private_storage_read_aborted");
             }
         }

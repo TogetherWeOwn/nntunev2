@@ -484,10 +484,10 @@ impl Drop for Body {
     fn drop(&mut self) {
         if let (Some(read), Some(observation)) = (self.pending.take(), &self.observation) {
             if self.abort.check().is_ok() {
-                observation.dropping_pending_read(read, self.abort.signal());
+                observation.abort_pending_read(read, &self.abort.controller);
             }
         }
-        // Deadline drops next, aborting the original Fetch signal.
+        // Deadline drops next, clearing its timer and aborting if still live.
     }
 }
 
