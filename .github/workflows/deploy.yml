@@ -69,15 +69,6 @@ on:
         description: Full reviewed protected-main commit for private trial preparation
         type: string
         default: ''
-      programmatic_ingest_mode:
-        description: Window 3 API Worker arm or disarm
-        type: choice
-        options: [off, arm, disarm]
-        default: off
-      programmatic_ingest_ref:
-        description: Full reviewed protected-main commit for the Window 3 API Worker
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -88,7 +79,7 @@ permissions:
 # Empty-scope dispatches only run the gate. Queue those by ref using the
 # existing gate group, including dispatches still using the old job-level lock.
 concurrency:
-  group: ${{ (github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref) }}
+  group: ${{ (github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
   queue: max
 
@@ -106,8 +97,7 @@ jobs:
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
           github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
           github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != '' && inputs.private_trial_identity_mode == 'off' &&
-          inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' &&
-          inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' }}
+          inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -199,7 +189,7 @@ jobs:
 
   gate:
     name: gate
-    if: ${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_mode != 'off' || inputs.programmatic_ingest_ref != '' }}
+    if: ${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' }}
     environment:
       name: staging
       deployment: false
@@ -210,7 +200,6 @@ jobs:
       browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}
       private_trial_upload: ${{ steps.trial.outputs.private_trial_upload || '0' }}
       private_trial_prepare: ${{ steps.prepare.outputs.mode }}
-      programmatic_ingest: ${{ steps.programmatic.outputs.mode }}
     steps:
       - name: Admit private trial preparation on protected main
         id: prepare
@@ -237,41 +226,18 @@ jobs:
           [[ "$PREPARE_MODE" == bootstrap || -z "$OBSERVATION" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$PREPARE_REF" ]]
           printf 'mode=%s\n' "$PREPARE_MODE" >> "$GITHUB_OUTPUT"
-      - name: Admit Window 3 programmatic ingest on protected main
-        id: programmatic
-        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.programmatic_ingest_mode != 'off' || inputs.programmatic_ingest_ref != '') }}
-        env:
-          MODE: ${{ inputs.programmatic_ingest_mode }}
-          PINNED_REF: ${{ inputs.programmatic_ingest_ref }}
-          OTHER_MODES_OFF: ${{ inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_identity_mode == 'off' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' }}
-          TRIAL_UPLOAD_ARM: ${{ vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED }}
-          PLAYBACK_ARM: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
-          JOURNEY_ARM: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_REPOSITORY" == TogetherWeOwn/nntunev2 && "$GITHUB_REF" == refs/heads/main &&
-             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$PINNED_REF" =~ ^[0-9a-f]{40}$ && "$PINNED_REF" == "$GITHUB_SHA" && "$OTHER_MODES_OFF" == true ]]
-          [[ "$MODE" == arm || "$MODE" == disarm ]]
-          for setting in "$TRIAL_UPLOAD_ARM" "$PLAYBACK_ARM" "$JOURNEY_ARM"; do
-            [[ -z "$setting" || "$setting" == false ]]
-          done
-          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$PINNED_REF" ]]
-          printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
       - id: check
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STREAM_ARM: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
           PRIVATE_JOURNEY_ARM: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
           PREPARE_MODE: ${{ steps.prepare.outputs.mode }}
-          PROGRAMMATIC_MODE: ${{ steps.programmatic.outputs.mode }}
         run: |
           set -euo pipefail
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [[ -n "$PREPARE_MODE$PROGRAMMATIC_MODE" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
-            echo '::error::The requested staging operation requires the deploy credential.'
+          elif [[ -n "$PREPARE_MODE" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
+            echo '::error::Armed Stream staging requires the deploy credential.'
             exit 1
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -401,7 +367,7 @@ jobs:
   staging-api:
     name: staging-api
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && (((needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '') && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))) }}
+    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && ((needs.gate.outputs.private_trial_prepare != '' && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment. Deploy uses repository credentials;
@@ -424,7 +390,6 @@ jobs:
         id: config
         working-directory: workers/api
         env:
-          PROGRAMMATIC_MODE: ${{ needs.gate.outputs.programmatic_ingest }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           API_RP_ID_STAGING: ${{ vars.API_RP_ID_STAGING }}
           API_RP_ORIGIN_STAGING: ${{ vars.API_RP_ORIGIN_STAGING }}
@@ -435,10 +400,6 @@ jobs:
           [ -n "${API_RP_ID_STAGING:-}" ] || missing="$missing API_RP_ID_STAGING"
           [ -n "${API_RP_ORIGIN_STAGING:-}" ] || missing="$missing API_RP_ORIGIN_STAGING"
           if [ -n "$missing" ]; then
-            if [[ -n "$PROGRAMMATIC_MODE" ]]; then
-              echo '::error::Window 3 requires the ordinary staging API configuration.'
-              exit 1
-            fi
             echo "configured=false" >> "$GITHUB_OUTPUT"
             {
               echo "### staging-api skipped: staging not configured"
@@ -454,10 +415,16 @@ jobs:
       - name: Build api with canonical tools
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/api
+        env:
+          PRIVATE_TRIAL_BUILD: ${{ contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && '1' || needs.gate.outputs.private_trial_upload }}
         run: |
           set -euo pipefail
           cargo metadata --locked --format-version 1 > /dev/null
-          worker-build --release -- --locked --features encrypted-upload-caller 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
+          if [[ "$PRIVATE_TRIAL_BUILD" == 1 ]]; then
+            worker-build --release -- --locked --features encrypted-upload-caller 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
+          else
+            worker-build --release -- --locked 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
+          fi
           python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
           git diff --exit-code -- Cargo.lock
       - name: Hyperdrive cache-disabled gate
@@ -471,28 +438,11 @@ jobs:
         run: |
           set -euo pipefail
           ./check_hyperdrive_cache.sh --config-id "$HYPERDRIVE_ID_STAGING"
-      - name: Check Window 3 Hyperdrive caching
-        if: steps.config.outputs.configured == 'true' && needs.gate.outputs.programmatic_ingest == 'arm'
-        working-directory: workers/api
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_AUTH_DB_ID }}
-          PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_WRITER_DB_ID }}
-        run: |
-          set -euo pipefail
-          ./check_hyperdrive_cache.sh --config-id "$PROGRAMMATIC_INGEST_AUTH_DB_ID"
-          ./check_hyperdrive_cache.sh --config-id "$PROGRAMMATIC_INGEST_WRITER_DB_ID"
       - name: Generate staging wrangler.toml
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/api
         env:
           PRIVATE_TRIAL_PREPARE_MODE: ${{ needs.gate.outputs.private_trial_prepare }}
-          PROGRAMMATIC_INGEST_MODE: ${{ needs.gate.outputs.programmatic_ingest }}
-          PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_AUTH_DB_ID }}
-          PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_WRITER_DB_ID }}
-          PROGRAMMATIC_INGEST_S3_ORIGIN: ${{ vars.PROGRAMMATIC_INGEST_S3_ORIGIN }}
-          PROGRAMMATIC_INGEST_S3_REGION: ${{ vars.PROGRAMMATIC_INGEST_S3_REGION }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
@@ -577,7 +527,6 @@ jobs:
                   "STREAM_SERVICE_STAGING must equal the staging stream Worker name"
           PY
           private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)
-          programmatic_ingest=$(python3 -I ../../.github/scripts/staging_programmatic_ingest.py vars)
           # Generated, never committed: bindings + public vars only, no
           # secrets. HYPERDRIVE_CACHING_DISABLED=1 is set here only because
           # the gate step above passed for this env's Hyperdrive config
@@ -649,7 +598,6 @@ jobs:
           # Identifies this deployment; no measurement enable, lease, or DB binding.
           SUBSONIC_MEASUREMENT_STAGE = "staging"
           ${private_playback}
-          ${programmatic_ingest}
 
           # Workers Logs persistence for the structured api records (the
           # build_sha evidence is read there). Without this block the
@@ -671,7 +619,6 @@ jobs:
           EOF
           fi
           python3 -I ../../.github/scripts/staging_stream_config.py --trial-db-bindings >> wrangler.toml
-          python3 -I ../../.github/scripts/staging_programmatic_ingest.py bindings >> wrangler.toml
           if [ -n "${HYPERDRIVE_ID_MB:-}" ]; then
             # Staging MusicBrainz read mirror for the catalogue slice-1 probes.
             cat >> wrangler.toml <<EOF
@@ -770,7 +717,7 @@ jobs:
               json.dump({'PRIVATE_TRIAL_IDENTITY_RUNNER': f'v1:{now - 60}:{now + 900}:{bearer}'}, output)
           PY
       - name: Recheck private preparation before deploy
-        if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != ''
+        if: needs.gate.outputs.private_trial_prepare != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
