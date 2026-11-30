@@ -5,7 +5,7 @@ This is the protected staging rehearsal for the [v1 encrypted ingest API](../../
 ## Admission before the arm
 
 - Record the successful exact-source CI and two T0 reviews, the squash SHA and the reviewed protected-main candidate. Record the currently serving API deployment ID, version ID, build SHA, successful run URL and fresh health result. Confirm the ordinary staging configuration can be restored by the disarm below. Keep protected `main` stable through verification and disarm.
-- Confirm two distinct cache-disabled Hyperdrive configurations route to `nntunev2_staging` as `nntune_ingest_session_auth` and `nntune_ingest_session_writer` respectively. Use dedicated non-escalating logins with only staging CONNECT and schema USAGE at issuance. Apply the read-only [role preflight](../../docs/ops.md#private-trial-schema) to these roles on the verified staging database. Confirm both routed sessions use the recorded staging database OID and the exact login roles. Give the staging Environment these four configuration variables:
+- Confirm two distinct cache-disabled Hyperdrive configurations route to `nntunev2_staging` as `nntune_ingest_session_auth` and `nntune_ingest_session_writer` respectively. Use dedicated logins with no membership in other roles and only staging CONNECT and schema USAGE at issuance. Apply the read-only [role preflight](../../docs/ops.md#private-trial-schema) to these roles on the verified staging database. Confirm both routed sessions use the recorded staging database OID and the exact login roles. Give the staging Environment these four configuration variables:
 
   | Variable | Value |
   | --- | --- |
@@ -55,7 +55,35 @@ gh run list -R "$repo" -w deploy.yml --event workflow_dispatch --commit "$sha" -
 
 The pre-arm probe prints health at the prior API SHA and `404 not_found`. Identify the fresh attempt-one arm run by its dispatch and time. Wait for `staging-api` success, including the executed Hyperdrive cache and migration schema steps, `deployed=true`, the candidate source SHA and matched provider identity. The web, Stream, MB and ingest deploy jobs are skipped for this dispatch.
 
+Set `RANK158_VERSION_ID` to the version ID in that matched receipt. Load `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_WORKERS_READ_TOKEN` from approved custody before running this read-only binding check.
+
 ```bash
+read_rank158_bindings() {
+  PYTHONPATH=.github/scripts python3 -B - "$1" "$sha" "$RANK158_VERSION_ID" <<'PY'
+import os
+import re
+import sys
+import staging_api_identity as identity
+
+mode, sha, version = sys.argv[1:]
+account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
+assert re.fullmatch(r"[0-9a-f]{32}", account) and identity.valid(identity.UUID, version)
+path = f"/client/v4/accounts/{account}/workers/scripts/{identity.SCRIPT}"
+token = os.environ["CLOUDFLARE_WORKERS_READ_TOKEN"]
+deployment = identity.current_deployment(identity.provider_result(path + "/deployments", token), version)
+bindings = identity.verify_build(identity.provider_result(path + "/versions/" + version, token), version, sha)
+flag = "INGEST_STAGING_ENABLED"
+names = ("PROGRAMMATIC_INGEST_AUTH_DB", "PROGRAMMATIC_INGEST_WRITER_DB")
+if mode == "arm":
+    assert bindings[flag]["type"] == "plain_text" and bindings[flag]["text"] == "true"
+    assert all(bindings[name]["type"] == "hyperdrive" for name in names)
+else:
+    assert mode == "disarm" and all(name not in bindings for name in (flag, *names))
+assert identity.current_deployment(identity.provider_result(path + "/deployments", token), version) == deployment
+print(f"Bindings matched {mode} for deployment {deployment} and version {version}")
+PY
+}
+read_rank158_bindings arm
 RANK158_API_SHA="$sha" node scripts/programmatic_ingest_smoke.cjs verify
 ```
 
@@ -69,12 +97,15 @@ On any failed check, or at the end of rehearsal, dispatch disarm. Use the same a
 gh workflow run deploy.yml -R "$repo" --ref main \
   -f programmatic_ingest_mode=disarm -f programmatic_ingest_ref="$sha"
 gh run list -R "$repo" -w deploy.yml --event workflow_dispatch --commit "$sha" --limit 5
-# After staging-api succeeds and the new provider identity matches:
+# After staging-api succeeds, set RANK158_VERSION_ID to its matched version:
+read_rank158_bindings disarm
 RANK158_API_SHA="$sha" node scripts/programmatic_ingest_smoke.cjs off
 ```
 
 Require health at the disarmed build and `404 not_found`. Read back the provider version with the ingest arm and both programmatic DB bindings absent. If the disarm deployment fails, keep the window and follow the existing [staging rollback procedure](../../docs/ops.md#staging-promotion-checklist) using the prior known-good API version and its allowlisted compatibility evidence. A failed disarm or failed readback leaves the window open.
 
 With the API disarmed, revoke the short-lived fixture bearer via the fresh staging login and `DELETE /v1/credentials/{id}`. Allow already-issued URLs to expire before custodial reconciliation. Confirm the aborted session has a `terminal_reconcile` intent, a completed session has its version-pinned inventory, and incomplete uploads are covered by the bucket lifecycle. Any object retirement is handled separately by approved, version-specific synthetic cleanup. Preserve the database overlay and durable session rows across the flag rollback.
+
+Disarm leaves the Worker secrets in custody. Revoke the temporary S3 credential when reconciliation no longer needs it. Retain the KEK under its existing root version while retained envelopes depend on it.
 
 Record the Window 1 and 2 closure receipts, review/CI and schema apply URLs, prior/armed/disarmed Worker version and deployment IDs with exact build SHAs, provider and grant preflight verdicts, sanitized smoke output, and cleanup or reconciliation disposition. Record checks and identity metadata only. Keep credentials, DB OIDs, hashes, upload URLs, object keys and raw responses in their respective custody systems.
