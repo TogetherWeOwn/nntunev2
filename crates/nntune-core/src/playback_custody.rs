@@ -15,6 +15,8 @@ pub const RESOLVE_PATH: &str = "/internal/v1/private-playback/resolve";
 pub const LEASE_PATH: &str = "/internal/v1/private-playback/lease";
 pub const SECRET_BINDING: &str = "PRIVATE_PLAYBACK_CUSTODY_SECRET";
 pub const AUTH_SCHEME: &str = "PlaybackCustody";
+/// Exact plaintext response length carried from Stream to the API service.
+pub const RELAY_LENGTH_HEADER: &str = "x-nntune-relay-length";
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Both calls POST the exact v4 bearer as their body. Use an independent key

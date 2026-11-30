@@ -10,7 +10,7 @@ const { test } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
 const loadWorker = require('./worker_fixture_wasm.cjs');
 const { upload_for_playback } = loadWorker(process.env.INGEST_WASM_JS, true);
-const { resolve_uploaded_playback, seed_subsonic_playback } =
+const { browser_media_response_test, resolve_uploaded_playback, seed_subsonic_playback } =
   loadWorker(process.env.CATALOGUE_PLAYBACK_WASM_JS, true);
 const { fetch: streamFetch, delivered_meter_window } = require('../../../stream/tests/fixtures/s3_stream_wasm.cjs');
 const {
@@ -35,6 +35,71 @@ const originalPage = 'page+/%?=&1';
 const access = 'FixtureAccess';
 const signingMaterial = 'fixture-reader-signing-material';
 const queryFor = version => `versionId=${encodeURIComponent(version)}`;
+const relayLength = 'x-nntune-relay-length';
+
+function installFixedLengthStream(t) {
+  const lengths = [];
+  globalThis.FixedLengthStream = class FixedLengthStream extends TransformStream {
+    constructor(length) {
+      lengths.push(length);
+      let written = 0;
+      super({
+        transform(chunk, controller) {
+          written += chunk.length;
+          assert.ok(written <= length);
+          controller.enqueue(chunk);
+        },
+        flush() { assert.equal(written, length); },
+      });
+    }
+  };
+  t.after(() => { delete globalThis.FixedLengthStream; });
+  return lengths;
+}
+
+test('API restores exact media framing and propagates cancellation', { timeout: 5000 }, async (t) => {
+  const lengths = installFixedLengthStream(t);
+  for (const [status, bytes, range] of [
+    [200, [102, 76, 97, 67], null],
+    [206, [76, 97], 'bytes 1-2/4'],
+  ]) {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Uint8Array.from(bytes));
+        controller.close();
+      },
+    });
+    const framed = browser_media_response_test(new Response(body, {
+      status,
+      headers: { [relayLength]: String(bytes.length), ...(range && { 'content-range': range }) },
+    }));
+    assert.equal(framed.status, status);
+    assert.equal(framed.headers.get('content-length'), String(bytes.length));
+    assert.equal(framed.headers.get('content-range'), range);
+    assert.equal(framed.headers.get(relayLength), null);
+    assert.deepEqual([...new Uint8Array(await framed.arrayBuffer())], bytes);
+  }
+  assert.deepEqual(lengths, [4, 2]);
+
+  const { promise: canceled, resolve: onCancel } = Promise.withResolvers();
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(Uint8Array.of(102)); },
+    cancel(reason) { onCancel(reason); },
+  });
+  const pending = browser_media_response_test(new Response(body, { headers: { [relayLength]: '4' } }));
+  const reader = pending.body.getReader();
+  assert.deepEqual((await reader.read()).value, Uint8Array.of(102));
+  await reader.cancel('client disconnected');
+  assert.equal(await canceled, 'client disconnected');
+
+  const short = browser_media_response_test(new Response(Uint8Array.of(102), {
+    headers: { [relayLength]: '4' },
+  }));
+  await assert.rejects(short.arrayBuffer());
+  assert.throws(() => browser_media_response_test(new Response('bad', {
+    headers: { [relayLength]: '4, 5' },
+  })));
+});
 
 test('Stream plays and seeks the committed FLAC, and refuses invalid pinned responses', { timeout: 30_000 }, async (t) => {
   const neighbor = Buffer.from('unrelated synthetic object');
@@ -305,21 +370,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
       } };
     }
   }
-  // Emulate the Worker's backpressured response stream in Node.
-  globalThis.FixedLengthStream = class FixedLengthStream extends TransformStream {
-    constructor(length) {
-      let count = 0;
-      super({
-        transform(chunk, controller) {
-          count += chunk.length;
-          assert.ok(count <= length);
-          controller.enqueue(chunk);
-        },
-        flush() { assert.equal(count, length); },
-      });
-    }
-  };
-  t.after(() => { delete globalThis.FixedLengthStream; });
+  installFixedLengthStream(t);
   const env = {
     API: new Fetcher(),
     NNTP_POOL: new DurableObjectNamespace(),
@@ -410,6 +461,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
   const full = await request();
   assert.equal(full.response.status, 200);
   assert.equal(full.response.headers.get('content-type'), 'audio/flac');
+  assert.equal(full.response.headers.get(relayLength), String(plaintextLength));
   assert.equal(full.response.headers.get('content-range'), null);
   assert.equal(full.bytes.length, plaintextLength);
   assert.equal(full.bytes.toString('ascii', 0, 4), 'fLaC');
@@ -429,6 +481,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
   const partial = await request(lastByte);
   assert.equal(partial.response.status, 206);
   assert.equal(partial.response.headers.get('content-range'), 'bytes 177174-177174/177175');
+  assert.equal(partial.response.headers.get(relayLength), '1');
   assert.deepEqual(partial.bytes, tone.subarray(-1));
   assert.deepEqual(operations.splice(0), ['GET range', 'GET page']);
   assert.deepEqual(custody.splice(0), ['resolve', 'lease', 'lease']);
