@@ -131,7 +131,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     ] {
         assert!(!stage_admission(&tx, config, attempt).await.unwrap());
     }
-    assert!(page(&tx, RECIPIENT, policy).await.unwrap().is_empty());
+    assert!(page(&tx, RECIPIENT, policy, None).await.unwrap().is_empty());
     for (role, expected) in [("member", false), ("admin", true)] {
         tx.execute(
             "UPDATE users SET role = $1 WHERE id = $2",
@@ -354,7 +354,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .await
         .unwrap();
     assert_eq!(handle(&ctx, &request).await.status, 403);
-    assert!(page(&writer, RECIPIENT, policy).await.unwrap().is_empty());
+    assert!(page(&writer, RECIPIENT, policy, None).await.unwrap().is_empty());
     playlist_membership::assert_denied(
         private_playlists::route(
             &ctx,
