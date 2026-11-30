@@ -8875,7 +8875,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let body_cap = trial
         .as_ref()
-        .map_or(body_cap, |_| handlers::private_trial::FIXTURE_BYTES);
+        .map_or(body_cap, |selection| selection.target().fixture.bytes());
     let collected = collect_worker_body(&mut req, body_cap).await;
     let headers_map: HashMap<String, String> = req
         .headers()

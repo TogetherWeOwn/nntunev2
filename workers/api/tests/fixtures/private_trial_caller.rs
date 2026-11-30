@@ -16,7 +16,7 @@ use nntune_ingest::{
     },
     multipart::session_outcome::CompletionScope,
 };
-use private_trial::{upload, MatchEvidence, Target};
+use private_trial::{upload, Fixture, MatchEvidence, Target};
 use tokio_postgres::{Client, NoTls};
 
 #[path = "../support/blocker_observer.rs"]
@@ -96,6 +96,7 @@ pub(crate) async fn verify_registration(
         job: JOB,
         actor: &auth.record.user_id,
         fingerprint: &fingerprint,
+        fixture: Fixture::ToneA,
     };
     let scope = CompletionScope {
         environment,
@@ -338,6 +339,7 @@ pub(crate) async fn verify_publication(
     let target = Some(Target {
         invite_id: 931,
         job_id: JOB,
+        fixture: Fixture::ToneA,
     });
     let deny = async |req: &Request, target| {
         upload(&ctx, req, target, async |_, _| {
@@ -1085,6 +1087,7 @@ pub(crate) async fn verify_publication(
     let replacement = Some(Target {
         invite_id: 931,
         job_id: storage_failure::JOB,
+        fixture: Fixture::ToneA,
     });
     let unconfirmed = Box::pin(upload(&ctx, &request, replacement, async |permit, body| {
         permit.preflight(&mut publication).await?;

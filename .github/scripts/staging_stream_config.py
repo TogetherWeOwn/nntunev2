@@ -56,6 +56,9 @@ def api_vars(env):
     if mode := identity_mode(env):
         return [f'PRIVATE_TRIAL_IDENTITY_MODE = "{mode}"']
     lines = private_vars(env, API_SETTINGS)
+    prepare_mode = env.get("PRIVATE_TRIAL_PREPARE_MODE", "")
+    if prepare_mode not in ("", "bootstrap", "restore") or (prepare_mode == "bootstrap" and not lines):
+        raise ValueError("Private companion upload requires the armed staging bootstrap")
     if bool(lines) != trial_upload(env):
         raise ValueError("Arm private trial upload and staged playback together")
     if lines and (env.get("STREAM_SERVICE_STAGING") != "nntune-stream-staging"
@@ -63,6 +66,8 @@ def api_vars(env):
         raise ValueError("Private API playback requires the staging Stream service and deploy lane")
     if lines:
         lines.append('PRIVATE_TRIAL_UPLOAD_ENABLED = "true"')
+        if prepare_mode == "bootstrap":
+            lines.append('PRIVATE_TRIAL_COMPANION_UPLOAD = "true"')
         for name in ("ENDPOINT", "REGION"):
             value = env.get(f"PRIVATE_PLAYBACK_STAGING_S3_{name}", "")
             if len(value) > 253 or not re.fullmatch(PRIVATE_SETTINGS[f"S3_{name}"], value):

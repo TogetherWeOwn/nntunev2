@@ -34,10 +34,9 @@ use super::super::{
         authorize_enrollment, connect_stage_role, connect_stage_role_with_phase, load_authority,
         Enrollment, IdentityProbeError,
     },
-    FIXTURE_BYTES,
 };
 use super::{
-    CommittedPublication, MatchEvidence, Permit, Target,
+    CommittedPublication, Fixture, MatchEvidence, Permit, Target,
     TrialError::{self, Refused, Unconfirmed},
 };
 
@@ -64,6 +63,8 @@ pub(crate) struct Selection {
     credential_id: String,
     title: String,
     release_mbid: String,
+    #[serde(skip)]
+    fixture: Fixture,
 }
 
 fn var(env: &Env, name: &str) -> Option<String> {
@@ -94,9 +95,18 @@ pub(crate) fn selected(env: &Env) -> Option<Selection> {
     let raw = secret(env, "PRIVATE_TRIAL_UPLOAD_TARGET")
         .ok()
         .filter(|value| value.len() <= 2_048)?;
+    let fixture = match var(env, "PRIVATE_TRIAL_COMPANION_UPLOAD").as_deref() {
+        None | Some("false") => Fixture::ToneA,
+        Some("true") => Fixture::ToneB,
+        _ => return None,
+    };
     serde_json::from_str::<Selection>(&raw)
         .ok()
         .filter(|target| (1..=64).contains(&target.credential_id.len()))
+        .map(|mut target| {
+            target.fixture = fixture;
+            target
+        })
 }
 
 impl Selection {
@@ -104,6 +114,7 @@ impl Selection {
         Target {
             invite_id: self.invite_id,
             job_id: &self.job_id,
+            fixture: self.fixture,
         }
     }
 
@@ -184,7 +195,7 @@ impl Selection {
         let generation = uuid(&self.generation_id).ok_or(Refused)?;
         let map = uuid(&self.map_id).ok_or(Refused)?;
         let request = Request {
-            file_bytes: FIXTURE_BYTES as u64,
+            file_bytes: self.fixture.bytes() as u64,
             content_sha256: permit.digest,
             title: "Synthetic trial tone",
             artist: "NNTune",
@@ -232,6 +243,7 @@ impl Selection {
                 job: &self.job_id,
                 actor,
                 fingerprint: fingerprint.bytes(),
+                fixture: self.fixture,
             };
             let fixture = enrollment
                 .register(&mut registrar, body, identities, map, root_version, &root)
@@ -257,7 +269,7 @@ impl Selection {
                 generation,
                 configuration,
             ],
-            plaintext_len: FIXTURE_BYTES as u64,
+            plaintext_len: self.fixture.bytes() as u64,
             header,
         };
         let intent = CandidateIntent {

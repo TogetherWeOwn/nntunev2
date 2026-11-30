@@ -374,6 +374,8 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         trial_ids = {f"{binding}_STAGING_ID": config_id for binding, config_id in trial_bindings.items()}
         upload_settings = {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **trial_ids}
         generator = step_text(job_text(wf_text, "staging-api"), "Generate staging wrangler.toml")
+        check("          PRIVATE_TRIAL_PREPARE_MODE: ${{ needs.gate.outputs.private_trial_prepare }}" in generator.splitlines(),
+              "companion upload selection must come from the protected preparation gate")
         check_variable_mappings(generator, trial | storage | trial_ids, playback_mappings | {
             "STREAM_STAGING_DEPLOY_ENABLED": f"{PREPARE_MODE} != '' && 'true' || ",
         })
@@ -452,8 +454,15 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             bad = run(args, cwd=tree, env={**upload_env, key: value}, label=f"private staging preflight refuses {key}")
             check(bad.returncode != 0 and not output.read_text(), f"trial preflight accepted invalid {key}")
         summary_env.update(storage, **upload_settings)
+        bootstrap = generate(worker, gen_script, wdir, env,
+                             {**summary_env, "PRIVATE_TRIAL_PREPARE_MODE": "bootstrap"}, "private companion bootstrap")
+        check(bootstrap["env"]["staging"]["vars"].get("PRIVATE_TRIAL_COMPANION_UPLOAD") == "true",
+              "protected bootstrap did not select the companion fixture")
     config = generate(worker, gen_script, wdir, env, summary_env, label)
     assert_no_build(config, label)
+    if worker == "api":
+        check("PRIVATE_TRIAL_COMPANION_UPLOAD" not in config["env"]["staging"].get("vars", {}),
+              "ordinary or measured staging selected the companion fixture")
     if worker in ("api", "stream"):
         check("enable_request_signal" in config["env"]["staging"]["compatibility_flags"], f"{label}: request cancellation missing")
     if worker == "stream":

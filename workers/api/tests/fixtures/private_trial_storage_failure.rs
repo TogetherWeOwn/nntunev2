@@ -17,7 +17,7 @@ use nntune_ingest::multipart::{
 };
 use private_trial::{
     registered::registered_header, registration::Enrollment, sealed_fixture::TrialStorage,
-    CommittedPublication, TrialError,
+    CommittedPublication, Fixture, TrialError,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -189,6 +189,7 @@ pub(super) async fn attempt(
         job: JOB,
         actor: prior.scope.principal,
         fingerprint: fingerprint.bytes(),
+        fixture: Fixture::ToneA,
     }
     .register(
         &mut registrar,
