@@ -1,5 +1,24 @@
 # NNTune v2 agent notes
 
+## Production facts
+
+> Ground truth for measuring, optimizing or changing infra in this repo. Read this before any climb, cost/perf work or deploy change. Each fact cites the file and line on `main` it comes from; `t3-prodfacts` (server, hourly + before every climb/codepass) fails when a cited snippet no longer matches. If you change a cited config, update the fact in the same PR.
+
+- **Hosting/runtime:** Cloudflare Workers: SvelteKit web Worker plus Rust Workers (api, ingest, stream, mb, repair, transcode) built with worker-build. [`apps/web/wrangler.toml:7`] `main = ".svelte-kit/cloudflare/_worker.js` [`workers/api/wrangler.toml.example:17`] `command = "worker-build --release -- --locked"`
+- **api config:** the api Worker's wrangler.toml is not committed; the staging lane generates it from repo variables. [`workers/api/wrangler.toml.example:1`] `Never commit the real file` [`.github/workflows/deploy.yml:34`] `wrangler config is generated in the job`
+- **Database:** PlanetScale Postgres through Hyperdrive; no D1 binding in any Worker config. [`workers/api/wrangler.toml.example:58`] `Hyperdrive binding for PlanetScale Postgres` [`workers/ingest/wrangler.toml:102`] `binding = "LIBRARY_DB"` [`workers/ingest/wrangler.toml`] !`d1_databases` [`workers/stream/wrangler.toml`] !`d1_databases` [`docs/ops.md:242`] `No D1 or Pages permissions.`
+- **Prod database not launched:** the prod Hyperdrive points at a placeholder postgres database that must not be used; only staging (nntunev2_staging) holds app data. [`docs/ops.md:935`] `clean launch DB deferred` [`docs/ops.md:297`] `Do not enable the production app`
+- **MusicBrainz mirror:** retired; MB lookups are unavailable and the MB Hyperdrive id must never be reused. [`docs/ops.md:828`] `deleted, never reuse`
+- **Storage:** Cloudflare R2 buckets (audio, ingest scratch, art) with audio fetched over NNTP via the NntpPool DO; standard S3 (ADR 0015) is design only, with no S3 client on main. [`workers/stream/wrangler.toml:81`] `bucket_name = "nntunev2-audio-prod"` [`workers/ingest/wrangler.toml:141`] `bucket_name = "nntunev2-ingest-scratch-prod"` [`workers/stream/wrangler.toml:37`] `class_name = "NntpPool"` [`docs/adr/0015-standard-s3-storage-boundary.md:4`] `no implementation, migration or removal is claimed`
+- **Bindings:** ingest uses Queues + DLQ, shared config KV, Analytics Engine, and service bindings to repair, transcode and mb. [`workers/ingest/wrangler.toml:67`] `queue = "nntunev2-ingest-prod"` [`workers/ingest/wrangler.toml:107`] `binding = "INGEST_STATE"` [`workers/ingest/wrangler.toml:149`] `binding = "INGEST_METER"` [`workers/ingest/wrangler.toml:169`] `service = "nntune-mb-production"`
+- **Containers:** repair and transcode run as Cloudflare Containers behind Durable Objects. [`workers/repair/wrangler.toml:24`] `[[containers]]` [`workers/transcode/wrangler.toml:24`] `[[containers]]`
+- **Costs:** Workers, R2, KV, Queues, Analytics Engine and PlanetScale (app DB about 5 USD/month compute); formulas live in docs/cost-basis.md. [`docs/ops.md:883`] `R2, KV, Queues, Analytics Engine and PlanetScale Postgres are in` [`docs/ops.md:282`] `The separate app database has a reported $5/month compute line`
+- **Frozen/legacy:** the NNTP/NZB ingest fetch/verify/repair path is slated for retirement; do not optimize it. [`docs/adr/0015-standard-s3-storage-boundary.md:51`] `NZB fetch/verify/repair path; the core NNTP shim is removed`
+- **Staging deploy:** every push to main deploys web and api to their staging env. [`.github/workflows/deploy.yml:51`] `branches: [main]` [`.github/workflows/deploy.yml:295`] `command: deploy --env staging`
+- **Production deploy:** manual workflow_dispatch, web Worker only, gated and currently refusing (empty approval list); backend Workers have no production lane. [`.github/workflows/deploy-production.yml:3`] `Production promotion for the web frontend (apps/web only).` [`.github/workflows/deploy-production.yml:46`] `workflow_dispatch:` [`.github/workflows/deploy-production.yml:23`] `The approval list is empty, so real admission refuses.`
+- **Environments:** staging is a named env with a -staging suffix; the top-level Wrangler target is production. [`apps/web/wrangler.toml:16`] `name = "nntune-web-staging"` [`workers/stream/wrangler.toml:60`] `name = "nntune-stream-staging"` [`workers/ingest/wrangler.toml:38`] `Top-level target is the default`
+- **Known drift:** mb production ART_CACHE still binds the staging art bucket (tracked as known_drift). [`workers/mb/wrangler.toml:112`] `bucket_name = "nntunev2-art-staging"` [`.github/scripts/binding_manifest.toml:250`] `actual = "nntunev2-art-staging"`
+
 ## Documentation map
 
 - Start with the [roadmap](ROADMAP.md) for agreed product boundaries and conditional work.
