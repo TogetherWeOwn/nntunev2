@@ -280,7 +280,7 @@ test('Stream plays and seeks the committed FLAC, and refuses invalid pinned resp
       const prefix = '/internal/v1/private-playback/';
       assert.equal(origin, 'https://nntune-api');
       assert.equal(req.method, 'POST');
-      assert.equal(req.redirect, 'error');
+      assert.equal(req.redirect, 'manual');
       assert.equal(await req.text(), bearer);
       const signature = createHmac('sha256', custodyKey).update(`${pathname}\n${bearer}`).digest('hex');
       assert.equal(req.headers.get('authorization'), `PlaybackCustody ${signature}`);
