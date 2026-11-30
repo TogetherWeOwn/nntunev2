@@ -1,0 +1,16 @@
+[Unit]
+Description=Check MetaBrainz Live Data Feed access
+ConditionPathExists=/home/ubuntu/secure-drop/metabrainz.env
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/home/ubuntu/secure-drop/metabrainz.env
+StateDirectory=nntunev2-mb-feed-check
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -I -B /opt/nntunev2/mb-import/check_feed_access.py
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+TimeoutStartSec=30s

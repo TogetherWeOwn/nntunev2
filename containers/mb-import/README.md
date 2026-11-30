@@ -407,3 +407,54 @@ guard, final-chunk prune); `test-import.sh:555-565` (older dump leaves rows alon
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)
+
+## Dormant CC0 export refresh
+
+Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
+inputs in scratch and keeps ten curated projections. Upstream numeric source
+keys and join inputs are absent from those projections. The hourly Live Data
+Feed remains excluded under [ADR 0007](../../docs/adr/0007-mb-mirror.md) and
+[ADR 0012](../../docs/adr/0012-compliant-youtube-video-and-brainz-data.md#5-metabrainz-licence-correction--free-cc0-only-owner-decision-2026-11-03).
+
+Place each verified CC0 core export under its upstream sequence in the
+refresh spool. Include `dump-meta.json`, the ten plain TSVs from the Rank 157
+`MB_ETL_IMPORT_ONLY=1` path, and `curated.sha256` with exactly their ten
+SHA-256 sums. Verify source identity and archive integrity before ETL.
+Publish each directory by atomic rename and keep it immutable.
+Retain the current snapshot as the baseline for the next diff.
+
+The refresh uses one external sort per source and table. Size host scratch
+for both sorted copies of the largest table, sort spill and the aggregate
+delta. It copies only the deltas into temporary PostgreSQL tables, checks
+prior values on affected keys, then upserts and deletes in dependency order.
+The state update and catalogue changes commit together. A replay of the
+current snapshot leaves the catalogue and checkpoint untouched. Schema
+changes halt the catch-up. Core export sequences can advance by more than
+one because each export contains the complete source snapshot.
+
+The committed timer preset disables the hourly :15 spool check. Phase 2
+starts after Rank 157 merges and its import is verified, under the existing
+mirror release and access procedure. Apply the mirror migration, verify
+the exact Rank 157 curated baseline against its signed-off hashes, and
+seed the singleton checkpoint with the sequence, schema sequence, UTC
+publication time and digest computed by `Snapshot.read`. Confirm the
+mirror refresh role has `TEMP`, catalogue DML and checkpoint SELECT/UPDATE
+on that mirror. The refresh role is the sole catalogue writer after
+handoff. Provide the direct mirror libpq settings in the service
+environment via Operator custody, including `PGHOST`, `PGDATABASE` and
+`PGSSLMODE=verify-full`.
+
+Schedule verified core exports twice weekly. The hourly spool check
+emits a JSON summary with elapsed time and age in seconds. Route the
+alert command's JSON stdin to the existing n8n path during activation.
+Supply the adapter's own configuration through its credential file.
+Alerts cover failed runs, checksum mismatch, schema changes and age
+over four days. Forward cycle summaries to the progress log from the
+host during activation.
+
+The dormant `nntunev2-mb-feed-check.service` reads `METABRAINZ_TOKEN` from
+`/home/ubuntu/secure-drop/metabrainz.env` (mode `0600`). It checks
+`replication-info` via HTTPS with the `?token=` query parameter. The check
+allows one request per hour and logs only fixed status messages. It has
+no timer and runs under a dedicated systemd identity.
+Packet ingestion still requires a recorded licence decision and source baseline.

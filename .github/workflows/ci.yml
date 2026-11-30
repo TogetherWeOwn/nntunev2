@@ -774,6 +774,8 @@ jobs:
         run: python3 containers/mb-import/tests/test_stream_extract.py
       - name: Run offline CC0 refresh planner tests
         run: python3 -B containers/mb-import/tests/test_refresh_delta.py
+      - name: Run synthetic MetaBrainz feed access tests
+        run: python3 -B containers/mb-import/tests/test_feed_access.py
       - name: Run offline CC0 genre-extract contract tests
         run: python3 -I containers/genre-extract/tests/test_extract.py
       - name: Run offline genre extract receipt tests
@@ -1455,6 +1457,7 @@ jobs:
         image: postgres:18-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: nntune_mb_import_ci
         ports:
           - 5432:5432
         options: >-
@@ -1496,6 +1499,10 @@ jobs:
           docker run --rm --network none
           -v "$GITHUB_WORKSPACE:/src:ro"
           mb-import:ci bash /src/containers/mb-import/tests/test_readiness.sh
+      - name: Prove atomic CC0 refresh on a disposable mirror
+        env:
+          MB_REFRESH_TEST_POSTGRES: disposable-ci
+        run: python3 -B containers/mb-import/tests/test_refresh.py
 
   # Cache policy: archive reservation guard (docs/cache-policy.md). Fails
   # any Worker R2 binding that targets a reserved archive bucket.

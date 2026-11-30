@@ -320,3 +320,8 @@ sha256 = "00ef502288181c1a18b77a0974d8b3a900fdfa49efce8907ce38d70353121ff3"
 file = "0063_browser_playback_receipt.sql"
 target = "app"
 sha256 = "cbf0c5796654ac439698a32e6b399f1fde1faffb4f032c535a688a0138d0c73b"
+
+[[migration]]
+file = "0064_mb_cc0_refresh_state.sql"
+target = "mirror"
+sha256 = "016fd75a3d8209117e06d5299bc8d57f89862557ba2a4244dd452c0d1124fe28"

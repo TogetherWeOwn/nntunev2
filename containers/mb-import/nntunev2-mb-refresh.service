@@ -1,0 +1,21 @@
+[Unit]
+Description=Apply MusicBrainz core export changes
+ConditionPathExists=/etc/nntunev2/mb-refresh.env
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=nntunev2-mb-refresh
+EnvironmentFile=/etc/nntunev2/mb-refresh.env
+StateDirectory=nntunev2-mb-refresh
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /opt/nntunev2/mb-import/refresh.py --spool /var/lib/nntunev2-mb-refresh/spool --work /var/lib/nntunev2-mb-refresh --alert-command /usr/local/libexec/nntunev2-mb-refresh-alert
+ExecStopPost=/bin/sh -c 'case "$$SERVICE_RESULT" in timeout|signal|core-dump|watchdog|oom-kill) printf "%%s\\n" "$$1" | /usr/bin/env -i /usr/local/libexec/nntunev2-mb-refresh-alert ;; esac' -- '{"job":"mb-cc0-refresh","event":"service_interrupted"}'
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+NoNewPrivileges=true
+PrivateTmp=true
+TimeoutStartSec=3h
+TimeoutStopSec=20s
