@@ -9,8 +9,8 @@ const {
   private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected,
   programmatic_completion_worker_test: completeProgrammatic,
 } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
-require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
 require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
+require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
 
 const origin = 'https://staging.nntune.com';
 const byteLimit = 177175;

@@ -201,9 +201,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             for name in ("Build api with canonical tools", "Generate staging wrangler.toml",
                          "Require uncached private trial connections", "id: deploy\n")
         )
-        self.assertIn('if [[ "$PRIVATE_TRIAL_BUILD" == 1 ]]; then', items[build])
         self.assertIn(BUILD + " --features encrypted-upload-caller 2>&1 | tee", items[build])
-        self.assertIn("else\n            " + BUILD + " 2>&1 | tee", items[build])
         self.assertIn("          private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)", items[generate])
         self.assertIn("--trial-db-bindings >> wrangler.toml", items[generate])
         self.assertLess(generate, cache)
@@ -518,18 +516,15 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 self.assertLess(build, upload)
                 for step in (items[install], items[build]):
                     self.assertNotIn("secrets.", step)
-                    if worker == "api" and step == items[build]:
-                        self.assertEqual(step.split("        env:\n")[1].split("        run:")[0],
-                                         """          PRIVATE_TRIAL_BUILD: ${{ contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && '1' || needs.gate.outputs.private_trial_upload }}\n""")
-                    else:
-                        self.assertNotIn("env:", step)
+                    self.assertNotIn("env:", step)
                     self.assertIn("if: steps.config.outputs.configured == 'true'", step)
                     if worker == "ingest":
                         self.assertIn("steps.config.outputs.enabled == 'true'", step)
                 self.assertNotIn("    env:\n", section.split("    steps:\n", 1)[0])
                 self.assertIn(f"working-directory: workers/{worker}", items[build])
                 self.assertIn("set -euo pipefail", items[build])
-                self.assertIn(BUILD + ' 2>&1 | tee', items[build])
+                features = " --features encrypted-upload-caller" if worker == "api" else ""
+                self.assertIn(BUILD + features + ' 2>&1 | tee', items[build])
                 self.assertLess(items[build].index('cargo metadata --locked --format-version 1'),
                                 items[build].index(BUILD))
                 self.assertGreater(items[build].index('git diff --exit-code -- Cargo.lock'),

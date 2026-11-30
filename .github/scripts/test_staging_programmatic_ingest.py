@@ -1,0 +1,85 @@
+"""Offline tests for the Window 3 API configuration renderer."""
+
+import runpy
+import subprocess
+import tempfile
+import textwrap
+import tomllib
+import unittest
+from pathlib import Path
+
+render = runpy.run_path(str(Path(__file__).with_name("staging_programmatic_ingest.py")))["render"]
+
+
+class ProgrammaticConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.armed = {
+            "PROGRAMMATIC_INGEST_MODE": "arm",
+            "PROGRAMMATIC_INGEST_AUTH_DB_ID": "a" * 32,
+            "PROGRAMMATIC_INGEST_WRITER_DB_ID": "b" * 32,
+            "PROGRAMMATIC_INGEST_S3_ORIGIN": "https://synthetic.example.invalid",
+            "PROGRAMMATIC_INGEST_S3_REGION": "test-region",
+            "INGEST_STAGING_ENABLED": "true",
+        }
+
+    def test_default_and_disarm_ignore_armed_settings(self):
+        for mode in ("", "disarm"):
+            self.assertEqual(render({**self.armed, "PROGRAMMATIC_INGEST_MODE": mode}), ([], []))
+
+    def test_arm_is_scoped_to_staging(self):
+        variables, bindings = render(self.armed)
+        config = tomllib.loads("\n".join(["[env.staging.vars]", *variables, *bindings]))
+        self.assertEqual(set(config["env"]), {"staging"})
+        staging = config["env"]["staging"]
+        self.assertEqual(staging["vars"]["INGEST_STAGING_ENABLED"], "true")
+        self.assertEqual(staging["vars"]["PROGRAMMATIC_INGEST_S3_BUCKET"],
+                         "nntunev2-programmatic-ingest-staging")
+        self.assertEqual(staging["hyperdrive"], [
+            {"binding": "PROGRAMMATIC_INGEST_AUTH_DB", "id": "a" * 32},
+            {"binding": "PROGRAMMATIC_INGEST_WRITER_DB", "id": "b" * 32},
+        ])
+
+    def test_arm_rejects_unsafe_settings(self):
+        for override in (
+            {"PROGRAMMATIC_INGEST_MODE": "ARM"},
+            {"PROGRAMMATIC_INGEST_S3_ORIGIN": "https://foo.invalid/path"},
+            {"PROGRAMMATIC_INGEST_S3_REGION": 'a"\n'},
+            {"PROGRAMMATIC_INGEST_AUTH_DB_ID": ""},
+            {"PROGRAMMATIC_INGEST_WRITER_DB_ID": "a" * 32},
+            {"HYPERDRIVE_ID_STAGING": "a" * 32},
+            {"PRIVATE_TRIAL_UPLOAD_DB_STAGING_ID": "b" * 32},
+        ):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                render({**self.armed, **override})
+
+    def test_dispatch_requires_exact_protected_main_and_excludes_other_arms(self):
+        workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
+        gate = workflow.read_text().split("        id: programmatic\n", 1)[1]
+        script = textwrap.dedent(gate.split("        run: |\n", 1)[1].split("      - id: check", 1)[0])
+        stub = 'gh() { printf "%s\\n" "$CURRENT_MAIN"; }\n'
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            env = {
+                "GITHUB_REPOSITORY": "TogetherWeOwn/nntunev2",
+                "GITHUB_REF": "refs/heads/main", "GITHUB_REF_PROTECTED": "true",
+                "GITHUB_WORKFLOW_SHA": sha, "GITHUB_SHA": sha, "GITHUB_RUN_ATTEMPT": "1",
+                "GITHUB_OUTPUT": str(output), "CURRENT_MAIN": sha, "PINNED_REF": sha,
+                "MODE": "arm", "OTHER_MODES_OFF": "true",
+                "TRIAL_UPLOAD_ARM": "", "PLAYBACK_ARM": "", "JOURNEY_ARM": "",
+            }
+            for override in ({}, {"MODE": "disarm"}, {"CURRENT_MAIN": "b" * 40},
+                             {"GITHUB_REF_PROTECTED": "false"}, {"GITHUB_RUN_ATTEMPT": "2"},
+                             {"OTHER_MODES_OFF": "false"}, {"TRIAL_UPLOAD_ARM": "true"},
+                             {"MODE": "off"}, {"PINNED_REF": ""}):
+                with self.subTest(override=override):
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", stub + script], timeout=5,
+                                            env=env | override, capture_output=True)
+                    expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
+                    self.assertEqual(result.returncode, 0 if expected else 1)
+                    self.assertEqual(output.read_text(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -32,8 +32,6 @@ function seed() {
   const grants = ['writer', 'caller', 'reuse'].map(kind =>
     readFileSync(join(__dirname, `ingest_session_${kind}_grants.sql`), 'utf8')
       .replaceAll('upload_fixture_writer', writer)).join('\n');
-  const schema = ['part', 'completion'].map(kind =>
-    readFileSync(join(__dirname, `../../src/ingest_session_${kind}_schema.sql`), 'utf8')).join('\n');
   const namespaces = modes.map((_, index) => `
     INSERT INTO public.storage_environments VALUES ('${id(31 + index)}');
     INSERT INTO public.storage_library_namespaces VALUES
@@ -44,7 +42,6 @@ function seed() {
     env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
     input: `BEGIN;
       CREATE ROLE ${writer} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
-      ${schema}
       ${grants}
       GRANT SELECT (envelope_bytes), INSERT ON public.storage_object_intents TO ${writer};
       GRANT INSERT ON public.storage_object_envelope_intents TO ${writer};
