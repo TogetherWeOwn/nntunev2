@@ -1080,7 +1080,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const lockPattern = /^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: false\n  queue: max$/m;
     const assertDeployLock = (body: string) => {
       const header = body.split('\njobs:\n')[0]!;
-      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \[off, upload, all, app\]\n        default: off\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \[off, bootstrap, restore\]\n        default: off\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
+      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
       const lock = header.match(lockPattern);
       expect(lock, 'queued workflow-level lock').not.toBeNull();
       expect(lock![1], 'dispatch key must use the workflow and ref').toContain(dispatchFormat);
@@ -1139,6 +1139,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
           `\n  ${name}:\n    concurrency:\n      group: deploy-staging-main\n`,
         ),
       ),
+      deployWorkflow.replaceAll("default: 'off'", 'default: off'),
     ]) {
       expect(mutant, 'mutation must change the workflow').not.toBe(deployWorkflow);
       expect(() => assertDeployLock(mutant)).toThrow();
