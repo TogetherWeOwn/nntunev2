@@ -598,6 +598,13 @@ jobs:
     permissions: {}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    env:
+      POOLER_SNAPSHOT: 20261115T000000Z
+      # File paths and SHA-512 digests from Ubuntu's signed tenacious index.
+      POOLER_PACKAGES: |
+        3010c515042da51394d87e53576ab997511dea028057301f8a4ad8b230f5344e1adc29b888e3f445710a9585a6155a560c37fa45b7ba1919be9a2b771aa3068d pool/universe/p/pgbouncer/pgbouncer_1.26.1-1_amd64.deb
+        152a159b1baa585e1633911df51a5d9915a44628e33367945ac15c9c4dde69743ac6fb78eb706434d6167488ba4f9d4c7c58f18810b6cc6065f475ddd171e1b4 pool/main/o/openssl/libssl4_4.0.3-1ubuntu1_amd64.deb
+        583297e37a73120caec231658d793d3eed3196fa7c18504449df923af44efad26f02aa2e4d1a535f15b35fde3820b773cd08d0fbab60512ae75f7f6fb9cdc25f pool/main/o/openssl/openssl-provider-legacy_4.0.3-1ubuntu1_amd64.deb
     services:
       postgres:
         image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
@@ -612,16 +619,56 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
+      - name: Key the pooler package cache
+        id: pooler-key
+        run: |
+          package_hash=$(printf '%s' "$POOLER_PACKAGES" | sha256sum | cut -d ' ' -f 1)
+          printf 'key=billing-pooler-v1-%s-%s-%s\n' "$RUNNER_ARCH" "$POOLER_SNAPSHOT" "$package_hash" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned Ubuntu packages
+        id: pooler-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/billing-pooler-debs
+          key: ${{ steps.pooler-key.outputs.key }}
       - name: Install pinned Ubuntu pooler
         timeout-minutes: 8
         run: |
+          set -euo pipefail
+          cache="$RUNNER_TEMP/billing-pooler-debs"
+          test ! -L "$cache"
+          mkdir -p "$cache"
+          download=$(mktemp "$RUNNER_TEMP/billing-pooler-deb.XXXXXX")
+          trap 'rm -- "$download"' EXIT
+          valid_package() {
+            test -f "$2" && test ! -L "$2" &&
+              printf '%s  %s\n' "$1" "$2" | sha512sum --check --status
+          }
+          curl_options=(--fail --silent --show-error --location --proto '=https' --proto-redir '=https'
+            --connect-timeout 5 --max-time 12 --retry 3 --retry-max-time 45 --max-filesize 20000000)
+          packages=()
+          while read -r digest path; do
+            target="$cache/${path##*/}"
+            if ! valid_package "$digest" "$target"; then
+              # The archive can supply the same verified bytes during a snapshot outage.
+              if ! curl "${curl_options[@]}" "https://archive.ubuntu.com/ubuntu/$path" -o "$download" ||
+                 ! valid_package "$digest" "$download"; then
+                curl "${curl_options[@]}" "https://snapshot.ubuntu.com/ubuntu/$POOLER_SNAPSHOT/$path" -o "$download"
+                valid_package "$digest" "$download"
+              fi
+              install -m 0644 -- "$download" "$target"
+            fi
+            packages+=("$target")
+          done <<< "${POOLER_PACKAGES%$'\n'}"
+          test "${#packages[@]}" -eq 3
           apt_fetch_options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
-          printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261115T000000Z tenacious main universe' | sudo tee /etc/apt/sources.list.d/fixture-pooler.list >/dev/null
-          printf 'Package: *\nPin: release n=tenacious\nPin-Priority: 100\n' | sudo tee /etc/apt/preferences.d/fixture-pooler >/dev/null
-          sudo apt-get "${apt_fetch_options[@]}" update --error-on=any
-          sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_fetch_options[@]}" install -y --no-install-recommends \
-            pgbouncer=1.26.1-1 libssl4=4.0.3-1ubuntu1 openssl-provider-legacy=4.0.3-1ubuntu1
+          sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_fetch_options[@]}" install -y --no-install-recommends -- "${packages[@]}"
           sudo systemctl stop pgbouncer.service
+      - name: Save pinned Ubuntu packages from protected main
+        if: steps.pooler-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/billing-pooler-debs
+          key: ${{ steps.pooler-key.outputs.key }}
       - name: Configure disposable pool
         env:
           PGPASSWORD: ci-throwaway
