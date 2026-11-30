@@ -45,10 +45,9 @@ BEGIN
        OR pg_catalog.has_schema_privilege(writer, 'public', 'CREATE')
        OR NOT pg_catalog.has_schema_privilege(reader, 'public', 'USAGE')
        OR NOT pg_catalog.has_schema_privilege(writer, 'public', 'USAGE')
-       OR pg_catalog.pg_has_role(reader, writer, 'MEMBER')
-       OR pg_catalog.pg_has_role(writer, reader, 'MEMBER')
-       OR pg_catalog.pg_has_role(reader, current_user, 'MEMBER')
-       OR pg_catalog.pg_has_role(writer, current_user, 'MEMBER') THEN
+       OR EXISTS (SELECT FROM pg_catalog.pg_auth_members AS membership
+                  JOIN pg_catalog.pg_roles AS login ON membership.member = login.oid
+                  WHERE login.rolname IN (reader, writer)) THEN
         RAISE EXCEPTION 'programmatic roles require non-escalating dedicated staging logins';
     END IF;
     IF pg_catalog.to_regclass('public.ingest_session_part_checksums') IS NOT NULL

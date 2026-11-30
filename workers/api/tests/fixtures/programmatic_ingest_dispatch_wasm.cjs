@@ -27,22 +27,12 @@ function seed() {
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(process.env.DATABASE_URL, 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci');
-  const root = join(__dirname, '../../../..');
-  const [baseline, overlay] = execFileSync('python3', ['-B', '-c', `
-import sys
-sys.path.insert(0, '.github/scripts')
-from staging_programmatic_ingest_schema import BASELINE, compose, migrator
-baseline = next(e for e in migrator.load_manifest('migrations/manifest.toml') if e['file'] == BASELINE)
-print(f"INSERT INTO public.schema_migrations VALUES ('{BASELINE}', '{baseline['sha256']}');")
-print(compose('.', '.', database='nntunev2_staging')[0])
-`], { cwd: root, encoding: 'utf8' }).split(/\n(.*)/s, 2);
   execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
     '-U', 'postgres', '-d', database], {
     env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
     input: `BEGIN;
       CREATE ROLE ${reader} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
       CREATE ROLE ${writer} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
-      ${baseline}
       INSERT INTO public.users (id, email, created_at)
         VALUES ('programmatic-fixture-owner', 'programmatic-fixture@example.invalid', 1);
       INSERT INTO public.storage_environments VALUES ('${environment}');
@@ -52,8 +42,10 @@ print(compose('.', '.', database='nntunev2_staging')[0])
         VALUES ('${credential}', 'programmatic-fixture-owner', 'synthetic', '${keyHmac}', 1,
           ARRAY['ingest:submit'], extract(epoch FROM clock_timestamp())::bigint - 10,
           extract(epoch FROM clock_timestamp())::bigint + 300, '127.0.0.1');
-      COMMIT;
-      ${overlay}`,
+      COMMIT;`,
+  });
+  execFileSync('python3', ['-B', join(__dirname, 'programmatic_ingest_overlay_postgres.py')], {
+    stdio: ['ignore', 'inherit', 'inherit'],
   });
 }
 
