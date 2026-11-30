@@ -362,7 +362,7 @@ class World:
             r[f"artifacts/{ARTIFACT_ID}/zip"] = self.archive
         # Discovery fixtures expose only the bounded queries. The unfiltered
         # lifetime endpoint remains above to demonstrate that it is not needed.
-        candidate = [run for run in self.runs if run.get("head_sha") == SHA]
+        candidate = [run for run in self.runs if run.get("head_sha") == SHA and run.get("event") == "push"]
         queries = {f"head_sha={SHA}": candidate, f"head_sha={OTHER_SHA}": []}
         for status in ("queued", "in_progress", "waiting", "pending", "requested"):
             queries[f"status={status}"] = [run for run in self.runs if run.get("status") == status]
@@ -375,10 +375,13 @@ class World:
             query = f"created={first}..{last}" if last else f"created=%3E%3D{first}"
             queries[query] = [run for day, run in dated if day >= first and (last is None or day <= last)]
         for query, rows in queries.items():
-            for start in range(0, max(1, len(rows)), 100):
-                route = (f"workflows/{WORKFLOW_ID}/runs?branch=main&event=push&{query}"
-                         f"&per_page=100&page={start // 100 + 1}")
-                r[route] = page("workflow_runs", rows[start:start + 100], total=len(rows))
+            events = ("push",) if query.startswith("head_sha=") else ("push", "workflow_dispatch")
+            for event in events:
+                matching = [run for run in rows if run.get("event") == event]
+                for start in range(0, max(1, len(matching)), 100):
+                    route = (f"workflows/{WORKFLOW_ID}/runs?branch=main&event={event}&{query}"
+                             f"&per_page=100&page={start // 100 + 1}")
+                    r[route] = page("workflow_runs", matching[start:start + 100], total=len(matching))
         for rid, jobs_ in self.others.items():
             r[f"runs/{rid}/attempts/1/jobs{base}"] = page("jobs", jobs_)
             r[f"runs/{rid}/jobs?filter=all&per_page=100&page=1"] = page("jobs", jobs_)
@@ -1342,6 +1345,19 @@ class VerifyTests(Base):
             w.add_other(conclusion, status=status, job="staging-web")
             self.assertWorldRefused(w, "intervening staging deployment")
 
+    def test_same_sha_manual_deploy_invalidates_a_push_receipt(self):
+        world = World()
+        world.add_other("success")
+        world.runs[-1].update(event="workflow_dispatch", head_sha=SHA)
+        # A preparation or identity dispatch can deploy API without Web.
+        world.others[101] = [dict(world.others[101][0], head_sha=SHA)]
+        self.assertWorldRefused(world, "intervening staging deployment")
+
+        world.others[101] = []
+        self.assertEqual(world.verify(), world.receipt)
+        world.runs[-1].update(status="queued", conclusion=None)
+        self.assertWorldRefused(world, "missing conflicting staging jobs")
+
     def test_older_queued_run_can_deploy_late(self):
         w = World()
         w.add_other("success")
@@ -1403,6 +1419,8 @@ class VerifyTests(Base):
         rows["status=queued"].append(recent)
         routes = {f"{base}&{query}&per_page=100&page=1": page("workflow_runs", batch)
                   for query, batch in rows.items()}
+        routes.update({f"{base.replace('event=push', 'event=workflow_dispatch')}&{query}&per_page=100&page=1":
+                       page("workflow_runs", []) for query in rows})
         actions = FakeActions(routes)
         self.assertCountEqual(actions.conflicts(str(WORKFLOW_ID), opening),
                               [run for batch in rows.values() for run in batch if run is not recent] + [recent])

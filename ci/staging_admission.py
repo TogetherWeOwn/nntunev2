@@ -607,11 +607,10 @@ class Actions:
         # before the receipt opening, rounded down, plus ALL unresolved runs
         # independently of creation time. See staging-admission.md for sources.
         cutoff = opening.astimezone(timezone.utc).date() - timedelta(days=66)
-        base = f"workflows/{workflow_id}/runs?branch=main&event=push"
         found = {}
 
-        def record(run):
-            require(run.get("head_branch") == "main" and run.get("event") == "push"
+        def record(run, event):
+            require(run.get("head_branch") == "main" and run.get("event") == event
                     and decimal(run.get("workflow_id")) == workflow_id,
                     "staging run outside requested workflow scope")
             rid = decimal(run.get("id"))
@@ -620,21 +619,22 @@ class Actions:
             found[rid] = run
 
         # GitHub date ranges include both UTC dates. Use two closed 22-day
-        # slices and one open tail to cover exactly the old query's horizon,
-        # including pushes after the journey opened, under one shared deadline.
-        for offset in (0, 22, 44):
-            first = cutoff + timedelta(days=offset)
-            last = first + timedelta(days=21) if offset < 44 else None
-            created = f"{first}..{last}" if last else f"%3E%3D{first}"
-            for run in self.runs(f"{base}&created={created}"):
-                day = timestamp(run.get("created_at")).astimezone(timezone.utc).date()
-                require(day >= first and (last is None or day <= last),
-                        "staging run outside requested creation dates")
-                record(run)
-        for status in PENDING_RUN_STATES:
-            for run in self.runs(f"{base}&status={status}"):
-                require(run.get("status") == status, "staging run outside requested status")
-                record(run)
+        # slices and one open tail per event. Both writer types share one deadline.
+        for event in ("push", "workflow_dispatch"):
+            base = f"workflows/{workflow_id}/runs?branch=main&event={event}"
+            for offset in (0, 22, 44):
+                first = cutoff + timedelta(days=offset)
+                last = first + timedelta(days=21) if offset < 44 else None
+                created = f"{first}..{last}" if last else f"%3E%3D{first}"
+                for run in self.runs(f"{base}&created={created}"):
+                    day = timestamp(run.get("created_at")).astimezone(timezone.utc).date()
+                    require(day >= first and (last is None or day <= last),
+                            "staging run outside requested creation dates")
+                    record(run, event)
+            for status in PENDING_RUN_STATES:
+                for run in self.runs(f"{base}&status={status}"):
+                    require(run.get("status") == status, "staging run outside requested status")
+                    record(run, event)
         return list(found.values())
 
 
@@ -873,8 +873,11 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         # Include ALL attempts: a failed latest rerun must not hide a mutation
         # from an earlier attempt after the candidate journey started.
         other_jobs = actions.jobs(f"runs/{other_id}/jobs?filter=all")
-        require(all(any(job.get("name") == lane for job in other_jobs) for lane in deploy_steps),
-                "missing conflicting staging jobs; fresh journey required")
+        # A finished diagnostic dispatch can have no staging deploy jobs. A
+        # pending dispatch may still start them, even when no job is listed yet.
+        if other.get("event") == "push" or other["status"] != "completed":
+            require(all(any(job.get("name") == lane for job in other_jobs) for lane in deploy_steps),
+                    "missing conflicting staging jobs; fresh journey required")
         if other["status"] != "completed":
             other_attempt = int(decimal(other.get("run_attempt")))
             require(all(any(job.get("name") == lane and job.get("run_attempt") == other_attempt
