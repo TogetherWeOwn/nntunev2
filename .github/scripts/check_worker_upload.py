@@ -45,6 +45,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/deploy.yml"
 MANIFEST = ".github/scripts/binding_manifest.toml"
 PRIVATE_CONFIG = ".github/scripts/staging_stream_config.py"
+PROGRAMMATIC_CONFIG = ".github/scripts/staging_programmatic_ingest.py"
 OBSERVATION = "1" * 32 + ":" + "2" * 64
 STAGING_API_WORKER = "nntune-api-staging"
 DISARMED_IDENTITY_SECRET_SUFFIX = (
@@ -201,6 +202,8 @@ def fixture(base, worker, label):
         shutil.copy(ROOT / "workers/stream/wrangler.toml", wdir / "wrangler.toml")
     if worker in ("api", "stream"):
         shutil.copy(ROOT / PRIVATE_CONFIG, tree / PRIVATE_CONFIG)
+    if worker == "api":
+        shutil.copy(ROOT / PROGRAMMATIC_CONFIG, tree / PROGRAMMATIC_CONFIG)
     return tree, wdir
 
 
