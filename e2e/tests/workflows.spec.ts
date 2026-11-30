@@ -1692,8 +1692,10 @@ prod = "dummy-prod-mirror"
       // Dummy inventory exercises the real parity preflight without reading
       // credentials or using a live resource id. The public RP host is just
       // an inert string here: the generator's exact-host gate requires it.
-      const renderer = '.github/scripts/staging_stream_config.py';
-      writeFileSync(join(probe, renderer), readFileSync(new URL(`../../${renderer}`, import.meta.url)));
+      for (const name of ['staging_stream_config.py', 'staging_programmatic_ingest.py']) {
+        const renderer = `.github/scripts/${name}`;
+        writeFileSync(join(probe, renderer), readFileSync(new URL(`../../${renderer}`, import.meta.url)));
+      }
       writeFileSync(join(probe, '.github/scripts/binding_manifest.toml'), `
 [[worker]]
 name = "api"
@@ -1742,6 +1744,23 @@ ${mbMirror}`);
       { service: 'nntune-alerts-staging' },
     ]);
   }
+
+  test('generated staging API config adds programmatic ingest only when armed', () => {
+    const settings = {
+      PROGRAMMATIC_INGEST_AUTH_DB_ID: 'a'.repeat(32),
+      PROGRAMMATIC_INGEST_WRITER_DB_ID: 'b'.repeat(32),
+      PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://synthetic.example.invalid',
+      PROGRAMMATIC_INGEST_S3_REGION: 'test-region',
+    };
+    for (const mode of ['', 'arm', 'disarm']) {
+      const result = generateConfig({ ...settings, PROGRAMMATIC_INGEST_MODE: mode });
+      expect(result.status, result.output).toBe(0);
+      const configuration = result.toml!;
+      for (const marker of ['INGEST_STAGING_ENABLED', 'PROGRAMMATIC_INGEST_AUTH_DB', 'PROGRAMMATIC_INGEST_WRITER_DB']) {
+        expect(configuration.includes(marker), `${mode || 'default'} ${marker}`).toBe(mode === 'arm');
+      }
+    }
+  });
 
   test('generated TOML attaches exactly the existing consumer at staging scope', () => {
     const result = generateConfig();
