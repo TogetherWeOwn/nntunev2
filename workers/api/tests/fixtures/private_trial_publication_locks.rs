@@ -220,7 +220,7 @@ async fn scoped_writer_locks_and_publishes_without_base_updates() {
         .await
         .unwrap();
     let policy = fixture.policy(ISSUER);
-    assert!(page(&reader, RECIPIENT, &policy).await.unwrap().is_empty());
+    assert!(page(&reader, RECIPIENT, &policy, None).await.unwrap().is_empty());
     let occurrence = fixture.occurrence(JOB, ISSUER, MBID);
     let mut prior = None;
     for replay in [false, true] {
@@ -259,7 +259,7 @@ async fn scoped_writer_locks_and_publishes_without_base_updates() {
         for probe in LOCK_PROBES {
             observer.query_one(*probe, &[]).await.unwrap();
         }
-        let listed = page(&reader, RECIPIENT, &policy).await.unwrap();
+        let listed = page(&reader, RECIPIENT, &policy, None).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, track);
         prior = Some(track);
@@ -348,7 +348,7 @@ async fn scoped_writer_locks_and_publishes_without_base_updates() {
             .unwrap(),
         1
     );
-    assert!(page(&reader, RECIPIENT, &policy).await.unwrap().is_empty());
+    assert!(page(&reader, RECIPIENT, &policy, None).await.unwrap().is_empty());
     // An in-flight grant on the last table must leave the earlier guards in place.
     assert_contract_refuses_concurrent_grant(
         &observer,

@@ -372,12 +372,13 @@ class Qualification(unittest.TestCase):
         # Exercise the application's transaction and public-schema access here.
         app = app | {"PGOPTIONS": "-c search_path=pg_catalog,public -c statement_timeout=30000"}
         source = ROOT / "workers/api/src"
+        projection = (source / "private_library_projection.sql").read_text()
         library_query = ("WITH access(allowed) AS (" + (source / "private_listening_access.sql").read_text()
-                         + ") " + (source / "private_library_page.sql").read_text()
+                         + ") " + projection + (source / "private_library_page.sql").read_text()
                          + " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8")
         statements = (
-            ("private_library(text, text, bigint[], text, text, bigint, text, bigint)", library_query,
-             "private_library(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1)"),
+            ("private_library(text, text, bigint[], text, text, bigint, text, bigint, int)", library_query,
+             "private_library(NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, 8192)"),
             ("private_catalogue(text, text, text, bigint, text, text, text, text)",
              (source / "private_catalogue_read.sql").read_text(),
              "private_catalogue(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)"),
@@ -393,6 +394,20 @@ class Qualification(unittest.TestCase):
             with self.subTest(statement=signature):
                 cluster.query(app, f"PREPARE {signature} AS {sql.strip()};\nEXPLAIN EXECUTE {invocation};",
                               "stock app caller grants")
+        widths = cluster.query(app, f"""
+            PREPARE title_width(int, int, int, int, int, int, int, int, int) AS
+            SELECT json_agg(octet_length(p.title) ORDER BY p.track_no)
+            FROM (
+              {projection}
+              FROM (VALUES (NULL, NULL, NULL, repeat('é', 4096), NULL, 1, 1),
+                           (NULL, NULL, NULL, repeat('é', 4096) || 'x', NULL, 2, 1))
+                   AS t(id, mbid, release_id, title, duration_ms, track_no, medium_no)
+            ) p;
+            EXECUTE title_width(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 8192);
+            EXECUTE title_width(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        """, "private catalogue title widths before transfer")
+        self.assertEqual([json.loads(line) for line in widths.splitlines()],
+                         [[8192, None], [8192, 8193]])
         with self.subTest(statement="invoker winner lock"):
             cluster.query(app, "SELECT * FROM public.lock_storage_digest_winner(NULL, NULL, NULL, NULL, NULL, NULL, NULL);",
                           "stock app winner lock executes with caller grants")

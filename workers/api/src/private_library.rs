@@ -110,7 +110,7 @@ pub(crate) async fn subsonic_access(
             ") ",
             "SELECT EXISTS (SELECT FROM public.subsonic_credentials c ",
             "WHERE c.id = $8::text::uuid AND c.user_id = $1 AND c.scope = 'subsonic' ",
-            "AND c.revoked_at IS NULL) AND EXISTS (",
+            "AND c.revoked_at IS NULL) AND EXISTS (SELECT 1 ",
             include_str!("private_library_page.sql"),
             ")"
         ),
@@ -138,6 +138,7 @@ pub(crate) async fn page(
     db: &impl PgQuery,
     user: &str,
     policy: &PrivateListening,
+    max_title_bytes: Option<i32>,
 ) -> Result<Vec<LibraryEntry>, StoreError> {
     let Some(scope) = &policy.library_scope else {
         return Ok(Vec::new());
@@ -148,6 +149,9 @@ pub(crate) async fn page(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
             ") ",
+            // The source title is NOT NULL. A NULL projection rejects the
+            // page without transferring an oversized title to the Worker.
+            include_str!("private_library_projection.sql"),
             include_str!("private_library_page.sql"),
             " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8"
         ),
@@ -163,6 +167,7 @@ pub(crate) async fn page(
             ),
             (&None::<&str>, Type::TEXT),
             (&limit, Type::INT8),
+            (&max_title_bytes, Type::INT4),
         ],
     )
     .await
@@ -183,7 +188,7 @@ pub(crate) async fn page(
                 .into_iter()
                 .collect(),
             release_mbid: row.try_get(2).map_err(|_| StoreError)?,
-            title: row.try_get(3).map_err(|_| StoreError)?,
+            title: Some(row.try_get::<_, String>(3).map_err(|_| StoreError)?),
             duration_ms: row.try_get(4).map_err(|_| StoreError)?,
             track_no: position(5usize)?,
             medium_no: position(6usize)?,

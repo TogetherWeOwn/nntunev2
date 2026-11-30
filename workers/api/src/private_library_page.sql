@@ -1,5 +1,3 @@
-SELECT t.id::text, t.mbid::text, t.release_id::text, t.title,
-       t.duration_ms, t.track_no, t.medium_no
 FROM public.users u
 JOIN public.invite_codes i ON i.code_hash = u.invite_code_hash AND i.redeemed_by = u.id
 JOIN public.private_library_admissions a ON (a.invite_id, a.recipient_id) = (i.id, u.id)
