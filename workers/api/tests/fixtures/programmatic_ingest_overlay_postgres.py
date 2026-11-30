@@ -71,6 +71,9 @@ class ProgrammaticOverlay(unittest.TestCase):
             baseline = next(entry for entry in migrator.load_manifest(ROOT / MANIFEST)
                             if entry["file"] == BASELINE)
             self.sql(f"INSERT INTO public.schema_migrations VALUES ('{BASELINE}', '{baseline['sha256']}')")
+            # The private-trial identity probe uses the same disposable ledger.
+            self.addCleanup(self.sql, f"DELETE FROM public.schema_migrations "
+                            f"WHERE file = '{BASELINE}' AND sha256 = '{baseline['sha256']}'")
             for change, reset in (
                 (f"ALTER ROLE {WRITER} INHERIT", f"ALTER ROLE {WRITER} NOINHERIT"),
                 (f"ALTER ROLE {WRITER} SUPERUSER", f"ALTER ROLE {WRITER} NOSUPERUSER"),
