@@ -91,7 +91,7 @@ impl<'a> WorkerSource<'a> {
         let init = web_sys::RequestInit::new();
         init.set_method("POST");
         init.set_headers(headers.as_ref());
-        init.set_redirect(web_sys::RequestRedirect::Error);
+        init.set_redirect(web_sys::RequestRedirect::Manual);
         init.set_signal(Some(&abort.signal()));
         init.set_body(&JsValue::from_str(self.bearer));
         let req =
