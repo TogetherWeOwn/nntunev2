@@ -104,6 +104,13 @@ class ProgrammaticOverlay(unittest.TestCase):
                     SELECT NOT has_any_column_privilege('{OUTSIDER}', '{table}', 'SELECT,INSERT,UPDATE')
                        AND NOT has_table_privilege('{OUTSIDER}', '{table}', 'DELETE,TRUNCATE');
                 """), "t")
+            self.assertEqual(self.sql(f"""
+                SELECT has_column_privilege('{WRITER}', c.oid, 'session_id', 'SELECT')
+                   AND has_column_privilege('{WRITER}', c.oid, 'kind', 'SELECT')
+                   AND NOT has_column_privilege('{WRITER}', c.oid, 'due_at', 'SELECT')
+                   AND NOT has_any_column_privilege('{WRITER}', c.oid, 'UPDATE')
+                FROM pg_catalog.pg_class c WHERE c.oid = 'public.ingest_session_cleanup_intents'::regclass;
+            """), "t")
 
             self.assertEqual(self.dispatch(summary), (0, ""))
             self.assertIn("Programmatic ingest schema already installed", summary.read_text())

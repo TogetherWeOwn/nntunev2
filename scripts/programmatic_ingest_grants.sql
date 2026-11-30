@@ -12,7 +12,9 @@ GRANT SELECT,
               write_lease_id, write_lease_generation, terminal_reason, terminal_at, completed_map_id,
               multipart_object_id, multipart_bucket, multipart_upload_id)
     ON public.ingest_session_reservations TO nntune_ingest_session_writer;
-GRANT INSERT (session_id, kind, due_at) ON public.ingest_session_cleanup_intents
+-- Reservation replay needs to resolve the unique key in ON CONFLICT.
+GRANT SELECT (session_id, kind), INSERT (session_id, kind, due_at)
+    ON public.ingest_session_cleanup_intents
     TO nntune_ingest_session_writer;
 GRANT SELECT, INSERT ON public.ingest_session_part_checksums TO nntune_ingest_session_writer;
 GRANT SELECT, INSERT (session_id, request_sha256, map_id), UPDATE (validation_started)
