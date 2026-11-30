@@ -123,7 +123,8 @@ def seed_sql(fx, mirror=False):
 def mirror_files():
     # Same ordered set CI's mirror job applies (manifest target = "mirror").
     return ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
-            "0017_mb_replication_packet_ledger.sql", "0030_mb_mirror_w6b.sql")
+            "0017_mb_replication_packet_ledger.sql", "0030_mb_mirror_w6b.sql",
+            "0064_mb_cc0_refresh_state.sql")
 
 
 def snapshot_sql():
