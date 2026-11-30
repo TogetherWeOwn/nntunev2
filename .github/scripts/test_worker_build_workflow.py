@@ -488,13 +488,15 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             manifest = source / UPLOAD.MANIFEST
             manifest.parent.mkdir(parents=True)
             manifest.write_text("worker = []\n")
-            renderer = source / UPLOAD.PRIVATE_CONFIG
-            renderer.write_bytes((ROOT / UPLOAD.PRIVATE_CONFIG).read_bytes())
+            generators = (UPLOAD.PRIVATE_CONFIG, UPLOAD.PROGRAMMATIC_CONFIG)
+            for generator in generators:
+                (source / generator).write_bytes((ROOT / generator).read_bytes())
             with patch.object(UPLOAD, "ROOT", source):
                 tree, wdir = UPLOAD.fixture(base, "api", "fixture")
             self.assertEqual(wdir, tree / "workers/api")
             self.assertEqual((tree / UPLOAD.MANIFEST).read_bytes(), manifest.read_bytes())
-            self.assertEqual((tree / UPLOAD.PRIVATE_CONFIG).read_bytes(), renderer.read_bytes())
+            for generator in generators:
+                self.assertEqual((tree / generator).read_bytes(), (source / generator).read_bytes())
             for name, content in files.items():
                 self.assertEqual((wdir / "build" / name).read_bytes(), content)
 
