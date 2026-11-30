@@ -285,6 +285,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       return new Response(null, { status: ++leaseNo >= revokeAt ? 404 : 204 });
     }
   }
+  class ServiceStub extends Fetcher {}
   class DurableObjectNamespace {
     constructor(deliver) { this.deliver = deliver; }
     idFromName(user) { assert.equal(user, 'member'); return {}; }
@@ -313,7 +314,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   };
   t.after(() => { delete globalThis.FixedLengthStream; });
   const env = {
-    API: new Fetcher(),
+    API: new ServiceStub(),
     NNTP_POOL: new DurableObjectNamespace(),
     PLAY_GRANT_SECRET: grantKey,
     PRIVATE_PLAYBACK_ENABLED: 'true',
@@ -595,7 +596,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       async setAlarm(date) { alarm = +date; },
     };
     const pool = new NntpPool({ id: { name: 'member' }, storage }, {
-      API: new Fetcher(bearer, writeBatch), METER_SINK_SECRET: meterKey,
+      API: new ServiceStub(bearer, writeBatch), METER_SINK_SECRET: meterKey,
     });
     t.after(() => pool.free());
     const NNTP_POOL = new DurableObjectNamespace(async req => {

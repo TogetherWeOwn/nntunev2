@@ -4,7 +4,7 @@ use std::time::UNIX_EPOCH;
 use nntune_core::playback_custody::{self, CustodySnapshot, LEASE_PATH, RESOLVE_PATH};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use worker::Response;
+use worker::{js_sys, wasm_bindgen::JsCast, Fetcher, Response};
 use zeroize::Zeroizing;
 
 use super::{
@@ -33,11 +33,34 @@ fn custody_secret(env: &Env) -> Option<Zeroizing<String>> {
     (secret.len() >= 32).then_some(secret)
 }
 
+pub(super) fn stream_service(env: &Env) -> WorkerResult<Fetcher> {
+    const BINDING: &str = "STREAM";
+    env.service(BINDING).or_else(|error| {
+        // workers-rs 0.9 only recognizes Fetcher, while deployed Workers
+        // can expose the same service binding as ServiceStub.
+        let binding = js_sys::Reflect::get(env.as_ref(), &BINDING.into())?;
+        if binding.is_object()
+            && js_sys::Object::from(binding.clone()).constructor().name() == "ServiceStub"
+            && js_sys::Reflect::get(&binding, &"fetch".into())?.is_function()
+        {
+            Ok(binding.unchecked_into())
+        } else {
+            Err(error)
+        }
+    })
+}
+
 pub(super) fn can_open(env: &Env) -> bool {
     super::private_browser_worker::enabled(env)
-        && env.service("STREAM").is_ok()
+        && stream_service(env).is_ok()
         && custody_secret(env).is_some()
         && root_secret(env).is_some()
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn browser_playback_ready_test(env: wasm_bindgen::JsValue) -> bool {
+    can_open(&env.unchecked_into())
 }
 
 fn authentic(secret: &[u8], path: &str, bearer: &str, header: Option<&str>) -> bool {

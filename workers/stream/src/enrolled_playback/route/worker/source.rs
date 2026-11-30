@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::{
     enrolled_playback::s3_transport::{hex, now, valid_version, Deadline, S3Body, S3Reader},
-    runtime::{API_SERVICE_BINDING, POOL_BINDING},
+    runtime::{api_service, POOL_BINDING},
 };
 
 pub(super) struct WorkerSource<'a> {
@@ -49,7 +49,7 @@ impl<'a> WorkerSource<'a> {
         if var("PRIVATE_PLAYBACK_ENABLED")?.as_str() != "true" {
             return None;
         }
-        let api = env.service(API_SERVICE_BINDING).ok()?;
+        let api = api_service(env).ok()?;
         env.durable_object(POOL_BINDING).ok()?;
         let custody_secret = secret(playback_custody::SECRET_BINDING)?;
         if custody_secret.len() < 32 {
