@@ -8710,8 +8710,7 @@ async fn stream_service_get(
         &init,
     )
     .map_err(worker::Error::from)?;
-    let upstream = env
-        .service("STREAM")?
+    let upstream = private_browser_custody::stream_service(env)?
         .fetch_request(Request::from(upstream))
         .await?;
     let mut response = Response::try_from(upstream)?;

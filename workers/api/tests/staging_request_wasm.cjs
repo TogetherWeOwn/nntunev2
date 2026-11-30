@@ -2,7 +2,24 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { staging_input_test: collect } = require(process.env.STAGING_BODY_WASM_JS);
+const { browser_playback_ready_test: playbackReady, staging_input_test: collect } =
+  require(process.env.STAGING_BODY_WASM_JS);
+
+test('browser playback admits both service binding classes and requires a configured service', () => {
+  class Fetcher { fetch() { assert.fail('readiness must not call Stream'); } }
+  class ServiceStub extends Fetcher {}
+  const env = {
+    PRIVATE_PLAYBACK_ENABLED: 'true',
+    PRIVATE_PLAYBACK_ROOT_KEY: '42'.repeat(32),
+    PRIVATE_PLAYBACK_CUSTODY_SECRET: 'c'.repeat(43),
+  };
+  assert.equal(playbackReady({ ...env, STREAM: new ServiceStub() }), true);
+  assert.equal(playbackReady({ ...env, STREAM: new Fetcher() }), true);
+  assert.equal(playbackReady({ ...env, STREAM: { fetch() {} } }), false);
+  assert.equal(playbackReady({ ...env, STREAM: new (class ServiceStub {})() }), false);
+  assert.equal(playbackReady(env), false);
+  assert.equal(playbackReady({ ...env, STREAM: new ServiceStub(), PRIVATE_PLAYBACK_ENABLED: 'false' }), false);
+});
 
 const url = 'https://example.test/rest/ping';
 const formType = 'application/x-www-form-urlencoded';

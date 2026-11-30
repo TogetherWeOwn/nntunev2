@@ -39,10 +39,10 @@ use std::time::Duration;
 use futures_util::{Stream, StreamExt};
 use nntune_core::nntp::NntpClient;
 use nntune_core::transports::WorkerTransport;
-use worker::wasm_bindgen::JsValue;
+use worker::wasm_bindgen::{JsCast, JsValue};
 use worker::{
-    durable_object, event, ByteStream, Context, Date, Delay, DurableObject, Env, Headers, Method,
-    Range, Request, RequestInit, Response, Result, State,
+    durable_object, event, js_sys, ByteStream, Context, Date, Delay, DurableObject, Env, Fetcher,
+    Headers, Method, Range, Request, RequestInit, Response, Result, State,
 };
 
 use crate::api_error::ApiError;
@@ -72,7 +72,7 @@ pub(crate) const POOL_BINDING: &str = "NNTP_POOL";
 /// Delivered-report URL on the pool object (path: [`routes::DELIVERED_PATH`]).
 const POOL_DELIVERED_URL: &str = "https://nntp-pool/delivered";
 /// Service binding to the api Worker (meter sink flush target).
-pub(crate) const API_SERVICE_BINDING: &str = "API";
+const API_SERVICE_BINDING: &str = "API";
 /// Flush URL on the api Worker (path: [`meter_sink::SINK_PATH`]); the
 /// host is never resolved — the service binding routes the fetch.
 const API_SINK_URL: &str = "https://nntune-api/internal/v1/play-windows";
@@ -85,6 +85,22 @@ const METER_FLUSH_DELAY_MS: i64 = 20_000;
 const METER_RETRY_DELAY_MS: i64 = 60_000;
 /// Re-arm delay when a batch cap left more windows pending.
 const METER_CONTINUE_DELAY_MS: i64 = 1_000;
+
+pub(crate) fn api_service(env: &Env) -> Result<Fetcher> {
+    env.service(API_SERVICE_BINDING).or_else(|error| {
+        // workers-rs 0.8 rejects ServiceStub, the deployed representation
+        // of the binding on newer Cloudflare runtimes.
+        let binding = js_sys::Reflect::get(env.as_ref(), &API_SERVICE_BINDING.into())?;
+        if binding.is_object()
+            && js_sys::Object::from(binding.clone()).constructor().name() == "ServiceStub"
+            && js_sys::Reflect::get(&binding, &"fetch".into())?.is_function()
+        {
+            Ok(binding.unchecked_into())
+        } else {
+            Err(error)
+        }
+    })
+}
 /// A track pointer object is one sha256-hex hash; anything bigger is not a
 /// pointer and is never buffered whole.
 const MAX_POINTER_BYTES: u64 = 256;
@@ -650,7 +666,7 @@ impl NntpPool {
         authorization: &str,
         body: Vec<u8>,
     ) -> core::result::Result<meter_sink::FlushAck, ()> {
-        let fetcher = self.env.service(API_SERVICE_BINDING).map_err(|_| ())?;
+        let fetcher = api_service(&self.env).map_err(|_| ())?;
         let headers = Headers::new();
         headers
             .set("content-type", "application/json")
