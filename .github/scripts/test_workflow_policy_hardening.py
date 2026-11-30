@@ -281,14 +281,24 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         # still records evidence.
         self.assertIn("if: always() && steps.apply.conclusion != 'skipped'", apply)
 
-    def test_private_trial_schema_requires_a_protected_single_dispatch(self):
+    def test_staging_overlays_require_a_protected_single_dispatch(self):
         text = (WORKFLOWS / "migrations-staging-apply.yml").read_text()
         apply = job(text, "apply")
-        self.assertIn('"$MIGRATION_FILE" == private-trial && "$APPLY_MODE" == single', apply)
-        self.assertIn("steps.apply.conclusion != 'skipped' && inputs.file != 'private-trial'", apply)
+        self.assertIn(
+            'if [[ ( "$MIGRATION_FILE" == private-trial || "$MIGRATION_FILE" == programmatic-ingest )'
+            ' && "$APPLY_MODE" == single ]]; then',
+            apply,
+        )
+        self.assertIn(
+            "steps.apply.conclusion != 'skipped' && inputs.file != 'private-trial'"
+            " && inputs.file != 'programmatic-ingest'",
+            apply,
+        )
         for name in ("deploy.yml", "deploy-production.yml"):
-            self.assertNotIn("staging_trial_schema", (WORKFLOWS / name).read_text())
-            self.assertNotIn("migrations-staging-apply.yml", (WORKFLOWS / name).read_text())
+            deploy = (WORKFLOWS / name).read_text()
+            self.assertNotIn("staging_trial_schema", deploy)
+            self.assertNotIn("staging_programmatic_ingest_schema", deploy)
+            self.assertNotIn("migrations-staging-apply.yml", deploy)
 
     def test_isolated_trial_setup_uses_protected_dispatch_and_dedicated_credentials(self):
         name = "staging-trial-isolated-setup.yml"
