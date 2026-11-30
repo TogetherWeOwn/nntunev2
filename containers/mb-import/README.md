@@ -451,3 +451,10 @@ Supply the adapter's own configuration through its credential file.
 Alerts cover failed runs, checksum mismatch, schema changes and age
 over four days. Forward cycle summaries to the progress log from the
 host during activation.
+
+The dormant `nntunev2-mb-feed-check.service` reads `METABRAINZ_TOKEN` from
+`/home/ubuntu/secure-drop/metabrainz.env` (mode `0600`). It checks
+`replication-info` via HTTPS with the `?token=` query parameter. The check
+allows one request per hour and logs only fixed status messages. It has
+no timer and the CC0 writer uses its own database environment file.
+Packet ingestion still requires a recorded licence decision and source baseline.
