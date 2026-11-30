@@ -2291,9 +2291,10 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       expect(runShell(script, { ...base, ...override }), JSON.stringify(override)).toEqual({ status: 1, output: '' });
     }
     const trusted = "github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1";
-    for (const [lane, deploy] of [
+    const deployLanes = [
       ['staging-api', 'Deploy api to staging'], ['staging-stream', 'Deploy stream to staging'], ['staging-web', 'Deploy to staging'],
-    ]) {
+    ] as const;
+    for (const [lane, deploy] of deployLanes) {
       const condition = jobIf(deployWorkflow, lane)!;
       const dispatch = condition.split(trusted + ' && ')[1];
       expect(dispatch?.replace(/^\(\(/, '')).toMatch(/^needs\.gate\.outputs\.private_trial_prepare != ''/);
