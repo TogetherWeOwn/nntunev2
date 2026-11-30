@@ -5983,7 +5983,7 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
         Self::bounded(
             async {
-                crate::private_library::page(&self.connect().await?, user_id, policy)
+                crate::private_library::page(&self.connect().await?, user_id, policy, None)
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
             },
@@ -8252,7 +8252,7 @@ where
 {
     if matches!(
         nntune_subsonic::routes::route(path),
-        nntune_subsonic::routes::Route::Endpoint("ping")
+        nntune_subsonic::routes::Route::Endpoint("ping" | "getLicense")
     ) {
         Ok(R::default())
     } else {
@@ -8296,12 +8296,13 @@ struct SubsonicSnapshotLimits {
     order_work: crate::subsonic_dispatch::snapshot_order::OrderWork,
 }
 
-// Provisional limits for the dormant adapter's construction step only. The
-// query guards separately bound the source rows, including the retained tracks.
-// These limits do not cover driver allocations, dispatch, or concurrent work.
+const SUBSONIC_ROW_TEXT_BYTES: i32 = 8 * 1024;
+
+// Construction limits. PostgreSQL separately caps the source row count and
+// title widths before transfer. The limits here cover snapshot construction.
 const PRODUCTION_SNAPSHOT_LIMITS: SubsonicSnapshotLimits = SubsonicSnapshotLimits {
     allocation_bytes: 8 * 1024 * 1024,
-    row_text_bytes: 8 * 1024,
+    row_text_bytes: SUBSONIC_ROW_TEXT_BYTES as usize,
     total_text_bytes: 1024 * 1024,
     order_work: crate::subsonic_dispatch::snapshot_order::OrderWork {
         // The SQL row caps bound pairwise comparisons but allow much larger
@@ -8489,10 +8490,20 @@ pub async fn subsonic_mount(
         }
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
-                store
-                    .private_library(principal.user_id(), policy)
-                    .await
-                    .map(core::private_catalogue)
+                PgStore::bounded(
+                    async {
+                        crate::private_library::page(
+                            &store.connect().await?,
+                            principal.user_id(),
+                            policy,
+                            Some(SUBSONIC_ROW_TEXT_BYTES),
+                        )
+                        .await
+                        .map(core::private_catalogue)
+                    },
+                    TOTAL_TIMEOUT_MS,
+                )
+                .await
             })
             .await;
             let (artist_rows, release_rows, track_rows) = match catalogue {
@@ -9144,7 +9155,8 @@ mod tests {
             .split_once("\n        })\n        .await\n    })")
             .expect("construction guard ends inside the authentication callback");
         assert!(admitted.contains("catalogue_for_route("));
-        assert!(admitted.contains(".private_library(principal.user_id(), policy)"));
+        assert!(admitted.contains("crate::private_library::page("));
+        assert!(admitted.contains("Some(SUBSONIC_ROW_TEXT_BYTES)"));
         assert!(before_admission.contains(
             "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"
         ));
@@ -9373,8 +9385,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authenticated_ping_does_not_load_catalogue() {
-        for path in ["/rest/ping", "/rest/ping.view"] {
+    async fn authenticated_ping_and_license_do_not_load_catalogue() {
+        for path in [
+            "/rest/ping",
+            "/rest/ping.view",
+            "/rest/getLicense",
+            "/rest/getLicense.view",
+        ] {
             let result = after_auth(async { Ok::<_, &str>(42) }, |user| async move {
                 catalogue_for_route(path, || async { Err::<Vec<()>, _>("mirror unavailable") })
                     .await

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { join, resolve } = require('node:path');
@@ -154,4 +155,20 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   assert.equal(blocked.status, 500);
   assert.equal(blocked.headers.get('location'), null);
   assert.equal(streamCalls, beforeRedirect + 1);
+
+  const updateTitle = (expression) => execFileSync('psql', [
+    '-Xq', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'nntune_ci', '-v', 'ON_ERROR_STOP=1',
+    '-v', `track=${track}`,
+  ], {
+    env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
+    input: `UPDATE public.tracks SET title = ${expression} WHERE id = :'track';`,
+    timeout: 5000,
+  });
+  updateTitle("repeat('é', 4097)");
+  assert.equal(await errorCode(call('getSong.view', { apiKey: key, id: track })), 0);
+  const license = await call('getLicense.view', { apiKey: key });
+  assert.equal((await license.json())['subsonic-response'].license.valid, true);
+  updateTitle("'Recovered title'");
+  const recovered = await call('getSong.view', { apiKey: key, id: track });
+  assert.equal((await recovered.json())['subsonic-response'].song.title, 'Recovered title');
 });
