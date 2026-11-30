@@ -85,22 +85,6 @@ const METER_FLUSH_DELAY_MS: i64 = 20_000;
 const METER_RETRY_DELAY_MS: i64 = 60_000;
 /// Re-arm delay when a batch cap left more windows pending.
 const METER_CONTINUE_DELAY_MS: i64 = 1_000;
-
-pub(crate) fn api_service(env: &Env) -> Result<Fetcher> {
-    env.service(API_SERVICE_BINDING).or_else(|error| {
-        // workers-rs 0.8 rejects ServiceStub, the deployed representation
-        // of the binding on newer Cloudflare runtimes.
-        let binding = js_sys::Reflect::get(env.as_ref(), &API_SERVICE_BINDING.into())?;
-        if binding.is_object()
-            && js_sys::Object::from(binding.clone()).constructor().name() == "ServiceStub"
-            && js_sys::Reflect::get(&binding, &"fetch".into())?.is_function()
-        {
-            Ok(binding.unchecked_into())
-        } else {
-            Err(error)
-        }
-    })
-}
 /// A track pointer object is one sha256-hex hash; anything bigger is not a
 /// pointer and is never buffered whole.
 const MAX_POINTER_BYTES: u64 = 256;
@@ -768,4 +752,20 @@ fn respond_body(reply: BodyReply) -> Result<Response> {
     Ok(Response::from_bytes(reply.body)?
         .with_status(reply.status)
         .with_headers(headers))
+}
+
+pub(crate) fn api_service(env: &Env) -> Result<Fetcher> {
+    env.service(API_SERVICE_BINDING).or_else(|error| {
+        // workers-rs 0.8 rejects ServiceStub, the deployed representation
+        // of the binding on newer Cloudflare runtimes.
+        let binding = js_sys::Reflect::get(env.as_ref(), &API_SERVICE_BINDING.into())?;
+        if binding.is_object()
+            && js_sys::Object::from(binding.clone()).constructor().name() == "ServiceStub"
+            && js_sys::Reflect::get(&binding, &"fetch".into())?.is_function()
+        {
+            Ok(binding.unchecked_into())
+        } else {
+            Err(error)
+        }
+    })
 }
