@@ -148,11 +148,10 @@ pub(crate) async fn page(
         concat!(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
-            ") SELECT t.id::text, t.mbid::text, t.release_id::text, ",
+            ") ",
             // The source title is NOT NULL. A NULL projection rejects the
             // page without transferring an oversized title to the Worker.
-            "CASE WHEN octet_length(t.title) > $9 THEN NULL ELSE t.title END, ",
-            "t.duration_ms, t.track_no, t.medium_no ",
+            include_str!("private_library_projection.sql"),
             include_str!("private_library_page.sql"),
             " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8"
         ),

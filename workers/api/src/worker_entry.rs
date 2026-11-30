@@ -1168,6 +1168,28 @@ impl DriverErrorCode for tokio_postgres::Error {
 }
 
 impl PgStore {
+    async fn private_library_with_title_limit(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+        max_title_bytes: Option<i32>,
+    ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
+        Self::bounded(
+            async {
+                crate::private_library::page(
+                    &self.connect().await?,
+                    user_id,
+                    policy,
+                    max_title_bytes,
+                )
+                .await
+                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Prepare an exact-target fold and commit it through the owned transaction.
     /// The callback must exhaust the paid invoice list and each line list.
     #[allow(dead_code)] // Off-route until the release caller is enabled.
@@ -5981,15 +6003,8 @@ impl Store for PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
     ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
-        Self::bounded(
-            async {
-                crate::private_library::page(&self.connect().await?, user_id, policy, None)
-                    .await
-                    .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
+        self.private_library_with_title_limit(user_id, policy, None)
+            .await
     }
 
     /// Member-scoped artist collection: the caller's distinct member
@@ -8490,20 +8505,14 @@ pub async fn subsonic_mount(
         }
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
-                PgStore::bounded(
-                    async {
-                        crate::private_library::page(
-                            &store.connect().await?,
-                            principal.user_id(),
-                            policy,
-                            Some(SUBSONIC_ROW_TEXT_BYTES),
-                        )
-                        .await
-                        .map(core::private_catalogue)
-                    },
-                    TOTAL_TIMEOUT_MS,
-                )
-                .await
+                store
+                    .private_library_with_title_limit(
+                        principal.user_id(),
+                        policy,
+                        Some(SUBSONIC_ROW_TEXT_BYTES),
+                    )
+                    .await
+                    .map(core::private_catalogue)
             })
             .await;
             let (artist_rows, release_rows, track_rows) = match catalogue {
@@ -9155,7 +9164,7 @@ mod tests {
             .split_once("\n        })\n        .await\n    })")
             .expect("construction guard ends inside the authentication callback");
         assert!(admitted.contains("catalogue_for_route("));
-        assert!(admitted.contains("crate::private_library::page("));
+        assert!(admitted.contains(".private_library_with_title_limit("));
         assert!(admitted.contains("Some(SUBSONIC_ROW_TEXT_BYTES)"));
         assert!(before_admission.contains(
             "subsonic_stream(&env, store, &config, &principal, req, query, body, merged)"
