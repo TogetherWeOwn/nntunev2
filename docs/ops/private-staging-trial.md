@@ -119,6 +119,9 @@ from protected `main` with `private_trial_prepare_mode=bootstrap` and
 `private_trial_prepare_ref` set to the reviewed current full commit SHA.
 Require the first attempt's API, Stream and Web jobs to succeed on that SHA.
 This deploy mounts the trial bindings for the protected synthetic setup.
+Each Worker rechecks the current main SHA before upload. If main advances
+after one Worker deploys, restore staging on the reviewed current tip before
+starting a fresh preparation dispatch.
 
 Use the normal app routes and the [admin bootstrap procedure](../ops.md#admin-bootstrap-owner-promotion)
 for the isolated synthetic owner, then issue the email-bound invites, prepublish

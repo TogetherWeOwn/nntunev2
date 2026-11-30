@@ -2290,8 +2290,22 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     ]) {
       expect(runShell(script, { ...base, ...override }), JSON.stringify(override)).toEqual({ status: 1, output: '' });
     }
-    for (const lane of ['staging-api', 'staging-stream', 'staging-web']) {
-      expect(jobIf(deployWorkflow, lane)).toContain("needs.gate.outputs.private_trial_prepare != ''");
+    const trusted = "github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1";
+    for (const [lane, deploy] of [
+      ['staging-api', 'Deploy api to staging'], ['staging-stream', 'Deploy stream to staging'], ['staging-web', 'Deploy to staging'],
+    ]) {
+      const condition = jobIf(deployWorkflow, lane)!;
+      const dispatch = condition.split(trusted + ' && ')[1];
+      expect(dispatch?.replace(/^\(\(/, '')).toMatch(/^needs\.gate\.outputs\.private_trial_prepare != ''/);
+      const section = jobSection(deployWorkflow, lane);
+      const recheck = section.split('      - name: Recheck private preparation before deploy\n')[1]!;
+      const [recheckStep, nextStep] = recheck.split('\n      - ');
+      expect(nextStep).toMatch(new RegExp(`^name: ${deploy}\\n`));
+      expect(recheckStep).toContain("if: needs.gate.outputs.private_trial_prepare != ''");
+      const checkedShell = `gh() { printf '%s\\n' "$CURRENT_MAIN"; }\n${recheckStep!.split('        run: |\n')[1]!.replace(/^          /gm, '')}`;
+      expect(runShell(checkedShell, base)).toEqual({ status: 0, output: '' });
+      expect(runShell(checkedShell, { ...base, CURRENT_MAIN: 'b'.repeat(40) })).toEqual({ status: 1, output: '' });
+      expect(runShell(checkedShell, { ...base, GITHUB_RUN_ATTEMPT: '2' })).toEqual({ status: 1, output: '' });
     }
   });
 
