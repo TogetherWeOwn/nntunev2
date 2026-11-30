@@ -60,6 +60,15 @@ on:
         description: Recorded SHA-256 of the contained tone A cleanup scope
         type: string
         default: ''
+      private_trial_prepare_mode:
+        description: Prepare synthetic private staging fixtures or restore ordinary staging
+        type: choice
+        options: [off, bootstrap, restore]
+        default: off
+      private_trial_prepare_ref:
+        description: Full reviewed protected-main commit for private trial preparation
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -70,7 +79,7 @@ permissions:
 # Empty-scope dispatches only run the gate. Queue those by ref using the
 # existing gate group, including dispatches still using the old job-level lock.
 concurrency:
-  group: ${{ (github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref) }}
+  group: ${{ (github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
   queue: max
 
@@ -87,7 +96,8 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
           github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
-          github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != '' && inputs.private_trial_identity_mode == 'off' }}
+          github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != '' && inputs.private_trial_identity_mode == 'off' &&
+          inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -179,7 +189,7 @@ jobs:
 
   gate:
     name: gate
-    if: ${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' }}
+    if: ${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' }}
     environment:
       name: staging
       deployment: false
@@ -189,32 +199,59 @@ jobs:
       enabled: ${{ steps.check.outputs.enabled }}
       browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}
       private_trial_upload: ${{ steps.trial.outputs.private_trial_upload || '0' }}
+      private_trial_prepare: ${{ steps.prepare.outputs.mode }}
     steps:
+      - name: Admit private trial preparation on protected main
+        id: prepare
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '') }}
+        env:
+          PREPARE_MODE: ${{ inputs.private_trial_prepare_mode }}
+          PREPARE_REF: ${{ inputs.private_trial_prepare_ref }}
+          IDENTITY_MODE: ${{ inputs.private_trial_identity_mode }}
+          CLEANUP_SCOPE: ${{ inputs.private_trial_cleanup_scope_sha256 }}
+          TRIAL_UPLOAD_ARM: ${{ vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED }}
+          PLAYBACK_ARM: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
+          JOURNEY_ARM: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
+          STREAM_ARM: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
+          OBSERVATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == TogetherWeOwn/nntunev2 && "$GITHUB_REF" == refs/heads/main &&
+             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$PREPARE_REF" =~ ^[0-9a-f]{40}$ && "$PREPARE_REF" == "$GITHUB_SHA" ]]
+          [[ "$PREPARE_MODE" == bootstrap || "$PREPARE_MODE" == restore ]]
+          [[ "$IDENTITY_MODE" == off && -z "$CLEANUP_SCOPE" ]]
+          [[ -z "$TRIAL_UPLOAD_ARM$PLAYBACK_ARM$JOURNEY_ARM$STREAM_ARM" ]]
+          [[ "$PREPARE_MODE" == bootstrap || -z "$OBSERVATION" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$PREPARE_REF" ]]
+          printf 'mode=%s\n' "$PREPARE_MODE" >> "$GITHUB_OUTPUT"
       - id: check
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           STREAM_ARM: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
           PRIVATE_JOURNEY_ARM: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
+          PREPARE_MODE: ${{ steps.prepare.outputs.mode }}
         run: |
           set -euo pipefail
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ]]; then
+          elif [[ -n "$PREPARE_MODE" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
             echo '::error::Armed Stream staging requires the deploy credential.'
             exit 1
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '') }}
+        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || (github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '')) }}
         with:
           persist-credentials: false
       - name: Validate private staging trial settings
         id: trial
-        if: ${{ github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '') }}
+        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || (github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '')) }}
         env:
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
-          PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED: ${{ vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED }}
+          PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED: ${{ steps.prepare.outputs.mode == 'bootstrap' && 'true' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED }}
           PRIVATE_TRIAL_UPLOAD_DB_STAGING_ID: ${{ vars.PRIVATE_TRIAL_UPLOAD_DB_STAGING_ID }}
           PRIVATE_TRIAL_AUTH_DB_STAGING_ID: ${{ vars.PRIVATE_TRIAL_AUTH_DB_STAGING_ID }}
           PRIVATE_TRIAL_PUBLISH_DB_STAGING_ID: ${{ vars.PRIVATE_TRIAL_PUBLISH_DB_STAGING_ID }}
@@ -223,9 +260,9 @@ jobs:
           API_RP_ID_STAGING: ${{ vars.API_RP_ID_STAGING }}
           API_RP_ORIGIN_STAGING: ${{ vars.API_RP_ORIGIN_STAGING }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
-          STREAM_STAGING_DEPLOY_ENABLED: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
-          PRIVATE_MUSIC_STAGING_JOURNEY: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
-          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
+          STREAM_STAGING_DEPLOY_ENABLED: ${{ steps.prepare.outputs.mode == 'bootstrap' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
+          PRIVATE_MUSIC_STAGING_JOURNEY: ${{ steps.prepare.outputs.mode == 'bootstrap' && 'true' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
+          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ steps.prepare.outputs.mode == 'bootstrap' && 'true' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
           PRIVATE_PLAYBACK_STAGING_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENVIRONMENT }}
           PRIVATE_PLAYBACK_STAGING_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_STAGING_LIBRARY }}
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
@@ -240,7 +277,7 @@ jobs:
   staging-web:
     name: staging-web
     needs: [gate, staging-api, staging-stream]
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.gate.result == 'success' && needs.gate.outputs.enabled == 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.result == 'success' && needs.gate.outputs.enabled == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Protected staging environment; deployment uses repository credentials.
@@ -257,7 +294,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify armed playback deployments
-        if: ${{ needs.gate.outputs.browser_playback == '1' }}
+        if: ${{ needs.gate.outputs.browser_playback == '1' || needs.gate.outputs.private_trial_prepare == 'restore' }}
         env:
           API_RESULT: ${{ needs.staging-api.result }}
           API_SOURCE_SHA: ${{ needs.staging-api.outputs.source_sha }}
@@ -282,6 +319,14 @@ jobs:
         env:
           PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}
         run: pnpm build
+      - name: Recheck private preparation before deploy
+        if: needs.gate.outputs.private_trial_prepare != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy to staging
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
@@ -322,7 +367,7 @@ jobs:
   staging-api:
     name: staging-api
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_cleanup_scope_sha256 == '') }}
+    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && ((needs.gate.outputs.private_trial_prepare != '' && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment. Deploy uses repository credentials;
@@ -400,9 +445,9 @@ jobs:
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
-          STREAM_STAGING_DEPLOY_ENABLED: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
-          PRIVATE_MUSIC_STAGING_JOURNEY: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
-          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
+          STREAM_STAGING_DEPLOY_ENABLED: ${{ needs.gate.outputs.private_trial_prepare != '' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
+          PRIVATE_MUSIC_STAGING_JOURNEY: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
+          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
           PRIVATE_PLAYBACK_STAGING_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENVIRONMENT }}
           PRIVATE_PLAYBACK_STAGING_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_STAGING_LIBRARY }}
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
@@ -670,6 +715,14 @@ jobs:
           with target.open('x', encoding='ascii') as output:
               json.dump({'PRIVATE_TRIAL_IDENTITY_RUNNER': f'v1:{now - 60}:{now + 900}:{bearer}'}, output)
           PY
+      - name: Recheck private preparation before deploy
+        if: needs.gate.outputs.private_trial_prepare != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy api to staging
         id: deploy
         if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success')
@@ -1317,7 +1370,7 @@ jobs:
   staging-stream:
     name: staging-stream
     needs: [gate, staging-api]
-    if: ${{ github.event_name == 'push' && (vars.STREAM_STAGING_DEPLOY_ENABLED == 'true' || vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true') }}
+    if: ${{ (github.event_name == 'push' && (vars.STREAM_STAGING_DEPLOY_ENABLED == 'true' || vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true')) || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '' && needs.gate.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
@@ -1329,7 +1382,7 @@ jobs:
     steps:
       - name: Require staging Stream and API deployment gates
         env:
-          STREAM_DEPLOY_ENABLED: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
+          STREAM_DEPLOY_ENABLED: ${{ needs.gate.outputs.private_trial_prepare != '' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
           DEPLOY_TOKEN_PRESENT: ${{ needs.gate.outputs.enabled }}
           API_DEPLOYED: ${{ needs.staging-api.outputs.deployed }}
           API_SOURCE_SHA: ${{ needs.staging-api.outputs.source_sha }}
@@ -1357,8 +1410,8 @@ jobs:
       - name: Generate staging wrangler.toml
         working-directory: workers/stream
         env:
-          PRIVATE_MUSIC_STAGING_JOURNEY: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
-          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
+          PRIVATE_MUSIC_STAGING_JOURNEY: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
+          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
           PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
@@ -1367,11 +1420,19 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
         run: |
           python3 -I ../../.github/scripts/staging_stream_config.py
+      - name: Recheck private preparation before deploy
+        if: needs.gate.outputs.private_trial_prepare != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy stream to staging
         id: deploy
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
-          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
+          PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -110,6 +110,32 @@ If dedicated PostgreSQL provisioning stops partway through, use the
    publication and versioned storage pins for cleanup. Keep tone B's pins
    separately for its recorded disposition.
 
+### Prepare the synthetic accounts and companion on protected staging
+
+With the storage and isolated database prerequisites verified, configure the
+scoped staging Worker secrets and non-arm settings. Keep the upload, playback,
+private journey and Stream deploy arm variables empty. Dispatch `deploy.yml`
+from protected `main` with `private_trial_prepare_mode=bootstrap` and
+`private_trial_prepare_ref` set to the reviewed current full commit SHA.
+Require the first attempt's API, Stream and Web jobs to succeed on that SHA.
+This deploy mounts the trial bindings for the protected synthetic setup.
+Each Worker rechecks the current main SHA before upload. If main advances
+after one Worker deploys, restore staging on the reviewed current tip before
+starting a fresh preparation dispatch.
+
+Use the normal app routes and the [admin bootstrap procedure](../ops.md#admin-bootstrap-owner-promotion)
+for the isolated synthetic owner, then issue the email-bound invites, prepublish
+the companion and record its versioned receipt. The measured journey and its
+admission receipt run on the protected push in step 5.
+
+For containment after preparation or the journey, clear the arms, cohort and
+read observation selector. Revoke the synthetic owner session and drain armed
+runs. Dispatch `private_trial_prepare_mode=restore` with the current reviewed
+full `private_trial_prepare_ref`. Require first-attempt API, Stream and Web
+readbacks and verify the default API binding and disabled Stream playback
+before making the cleanup containment receipt. Keep the original version and
+database pins in protected custody through retirement.
+
 ### Read ordinary staging progress for a pinned candidate
 
 For a disarmed candidate, match the full recorded SHA, run ID and attempt to the

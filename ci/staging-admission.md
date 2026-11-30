@@ -111,9 +111,10 @@ update along with the test/runner change; do not narrow the roots to whatever
 happens to pass an older receipt. Changes elsewhere (for example an unrelated
 operations document) remain allowed and do not create a commit-age expiry rule.
 
-Candidate discovery queries the exact source SHA, not all lifetime history.
-Conflict discovery includes every run created within 66 days before the opening
-identity observation, plus independent all-time queries for queued, in-progress,
+Candidate discovery queries push runs for the exact source SHA. Conflict
+discovery covers pushes and manual dispatches. It includes every run created
+within 66 days before the opening identity observation, plus independent
+all-time queries for queued, in-progress,
 waiting, pending and requested runs. The window is a conservative execution
 horizon, not a receipt TTL: GitHub permits reruns only within [30 days of the
 initial run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
@@ -123,8 +124,8 @@ was rerun or waited before deploying late is included; a small creation-only
 lookback would not be sufficient. Revisit this horizon if those platform limits
 change. Creation-date discovery uses two inclusive 22-day UTC ranges starting
 at the rounded cutoff, then an open-ended range starting on the next UTC date.
-The ranges do not overlap and the open tail includes pushes after the journey
-opened. The five all-time unresolved searches still have no date filter.
+The ranges do not overlap and the open tail includes runs after the journey
+opened. Each event's five all-time unresolved searches have no date filter.
 
 Each query must return a complete, stable-count, duplicate-free listing below
 GitHub's 1,000-result search ceiling (up to ten pages, 4 MiB per page). A recent
@@ -140,6 +141,8 @@ expose both deployment lanes in its current attempt; historical terminal lanes
 cannot substitute for current-attempt evidence. Missing deployment lanes,
 nonterminal jobs (even with a stray skipped conclusion), absent conclusions,
 actual deployment execution after opening and uncertain mutation all refuse.
+A completed manual dispatch can omit deploy lanes. Check every deploy lane it
+did run, including same-SHA preparation and restore deployments.
 A completed skipped job is non-mutating. A later failed job is also non-mutating
 only when the reviewed producer source matches, an earlier prerequisite failed,
 and the uniquely identified deployment step explicitly completed as skipped.

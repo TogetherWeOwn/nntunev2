@@ -55,6 +55,9 @@ SYNTHETIC_INVOCATION_URL = "https://staging.example.test/v1/plans"
 INVOCATION_RECORD_MAX_BYTES = 4096
 BUILD_CMD = "worker-build --release -- --locked"
 TIMEOUT = 600
+PREPARE_MODE = "needs.gate.outputs.private_trial_prepare"
+PREPARE_PLAYBACK = f"{PREPARE_MODE} == 'bootstrap' && 'true' || {PREPARE_MODE} == 'restore' && 'false' || "
+PLAYBACK_ARMS = ("PRIVATE_MUSIC_STAGING_JOURNEY", "PRIVATE_PLAYBACK_STAGING_ENABLED")
 
 
 class Failure(Exception):
@@ -112,10 +115,14 @@ def workflow_commands(text, worker, sha):
     return gen, argv
 
 
-def check_variable_mappings(step, keys):
+def check_variable_mappings(step, keys, conditional_prefixes):
+    lines = step.splitlines()
     for key in keys:
-        expected = f"          {key}: " + "${{ vars." + key + " }}"
-        check(step.splitlines().count(expected) == 1, f"missing or duplicate staging variable mapping {key}")
+        field = f"          {key}: "
+        expression = conditional_prefixes.get(key, "") + f"vars.{key}"
+        expected = field + "${{ " + expression + " }}"
+        check([line for line in lines if line.startswith(field)] == [expected],
+              f"missing, duplicate or unexpected staging variable mapping {key}")
 
 
 # --- process helpers -----------------------------------------------------
@@ -318,6 +325,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
     hd = workers["api"]["HYPERDRIVE"]["staging"]
     summary_env = {"GITHUB_STEP_SUMMARY": str(base / f"summary-{tag}.md")}
     Path(summary_env["GITHUB_STEP_SUMMARY"]).touch()
+    playback_mappings = dict.fromkeys(PLAYBACK_ARMS, PREPARE_PLAYBACK)
     if worker == "api":
         summary_env.update(HYPERDRIVE_ID_STAGING=hd, API_RP_ID_STAGING="staging.nntune.com",
                            API_RP_ORIGIN_STAGING="https://staging.nntune.com")
@@ -338,7 +346,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             PRIVATE_PLAYBACK_STAGING_ROOT_VERSION="22222222-2222-4222-8222-222222222222",
         )
         generator = step_text(job_text(wf_text, "staging-stream"), "Generate staging wrangler.toml")
-        check_variable_mappings(generator, (key for key in summary_env if key.startswith("PRIVATE_")))
+        check_variable_mappings(generator, (key for key in summary_env if key.startswith("PRIVATE_")), playback_mappings)
     if api_private:
         summary_env.update(
             STREAM_SERVICE_STAGING="nntune-stream-staging", STREAM_STAGING_DEPLOY_ENABLED="true",
@@ -366,13 +374,17 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         trial_ids = {f"{binding}_STAGING_ID": config_id for binding, config_id in trial_bindings.items()}
         upload_settings = {"PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true", **trial_ids}
         generator = step_text(job_text(wf_text, "staging-api"), "Generate staging wrangler.toml")
-        check_variable_mappings(generator, trial | storage | trial_ids)
+        check_variable_mappings(generator, trial | storage | trial_ids, playback_mappings | {
+            "STREAM_STAGING_DEPLOY_ENABLED": f"{PREPARE_MODE} != '' && 'true' || ",
+        })
         trial.update(storage, PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION)
         gate = job_text(wf_text, "gate")
         preflight = step_text(gate, "Validate private staging trial settings")
-        condition = "        if: ${{ github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '') }}"
+        condition = ("        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || "
+                     "(github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || "
+                     "vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '')) }}")
         check(condition in preflight.splitlines() and gate.splitlines().count(condition) == 2,
-              "trial preflight and its checkout must run when either arm is configured")
+              "trial preflight and its checkout must run for bootstrap and armed pushes")
         check("        id: trial" in preflight.splitlines(), "missing trial preflight output ID")
         check("browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}" in gate,
               "the protected gate must supply a default-off browser mode")
@@ -383,8 +395,8 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         check("PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}" in web_build,
               "the browser build must use the validated trial gate result")
         readiness = step_text(web, "Verify armed playback deployments")
-        check("        if: ${{ needs.gate.outputs.browser_playback == '1' }}" in readiness,
-              "same-run deployment verification must run for armed playback only")
+        check("        if: ${{ needs.gate.outputs.browser_playback == '1' || " + PREPARE_MODE + " == 'restore' }}" in readiness,
+              "same-run deployment verification must run for private playback and restore")
         for prefix, lane in (("API", "staging-api"), ("STREAM", "staging-stream")):
             for key, source in (("RESULT", "result"), ("SOURCE_SHA", "outputs.source_sha")):
                 mapping = f"          {prefix}_{key}: $" + "{{ needs." + lane + "." + source + " }}"
@@ -400,7 +412,9 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                            ("API_SOURCE_SHA", other_sha), ("STREAM_SOURCE_SHA", other_sha)):
             bad = run(ready_args, cwd=tree, env={**ready_env, key: value}, label=f"armed web refuses wrong {key}")
             check(bad.returncode != 0, f"armed web accepted wrong {key}")
-        check_variable_mappings(preflight, trial | upload_settings)
+        prepare_arms = (*PLAYBACK_ARMS, "PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED", "STREAM_STAGING_DEPLOY_ENABLED")
+        check_variable_mappings(preflight, trial | upload_settings,
+                                dict.fromkeys(prepare_arms, "steps.prepare.outputs.mode == 'bootstrap' && 'true' || "))
         stream_dir = tree / "workers/stream"
         stream_dir.mkdir()
         shutil.copy(ROOT / "workers/stream/wrangler.toml", stream_dir / "wrangler.toml")

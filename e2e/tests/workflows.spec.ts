@@ -1012,8 +1012,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
   });
 
   test('deploy calls e2e-staging only after successful push staging-web and staging-api (evaluated)', () => {
-    // The deploy being sequenced after is itself push-only and gated on
-    // the Cloudflare token; when it skips, dependents must skip too.
+    // The ordinary journey follows a push and requires both deploys.
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("github.event_name == 'push'");
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("needs.gate.outputs.enabled == 'true'");
 
@@ -1081,16 +1080,17 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const lockPattern = /^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: false\n  queue: max$/m;
     const assertDeployLock = (body: string) => {
       const header = body.split('\njobs:\n')[0]!;
-      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \[off, upload, all, app\]\n        default: off\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
+      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \[off, upload, all, app\]\n        default: off\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \[off, bootstrap, restore\]\n        default: off\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
       const lock = header.match(lockPattern);
       expect(lock, 'queued workflow-level lock').not.toBeNull();
       expect(lock![1], 'dispatch key must use the workflow and ref').toContain(dispatchFormat);
       const workflowName = header.match(/^name: ([\w-]+)$/m)?.[1];
       expect(workflowName).toBe('deploy');
-      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off'): string => {
+      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false): string => {
         const expression = lock![1]!
           .replace("github.event_name == 'push'", String(event === 'push'))
           .replace("inputs.private_trial_cleanup_scope_sha256 != ''", String(hasScope))
+          .replace("inputs.private_trial_prepare_ref != ''", String(prepare))
           .replace(identityWriter, String(identityModes.includes(identity)))
           .replace(dispatchFormat, "'diagnostic'");
         expect(expression, 'supported staging lock expression').toMatch(
@@ -1101,13 +1101,14 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       };
       expect(groupFor('push', false), 'next candidate waits for the older writer').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', true), 'scoped cleanup waits for writers').toBe(olderWriterGroup);
+      expect(groupFor('workflow_dispatch', false, mainRef, 'off', true), 'preparation waits for writers').toBe(olderWriterGroup);
       for (const mode of identityModes) {
         expect(groupFor('workflow_dispatch', false, mainRef, mode), mode).toBe(olderWriterGroup);
       }
       expect(groupFor('workflow_dispatch', false)).toBe('deploy-gate-refs/heads/main');
       expect(groupFor('workflow_dispatch', false, 'refs/heads/topic')).toBe('deploy-gate-refs/heads/topic');
 
-      expect(jobIf(body, 'gate')).toBe("${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' }}");
+      expect(jobIf(body, 'gate')).toBe("${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' }}");
       for (const lane of lanes) {
         expect(jobIf(body, lane)).toContain("github.event_name == 'push'");
       }
@@ -1118,6 +1119,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       expect(cleanup).toContain("github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&");
       expect(cleanup).toContain("github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&");
       expect(cleanup).toContain("github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != ''");
+      expect(cleanup).toContain("inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''");
     };
     assertDeployLock(deployWorkflow);
     const lock = deployWorkflow.match(lockPattern)![0];
@@ -1129,6 +1131,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       deployWorkflow.replace(lock, lock.replace(dispatchFormat, "'diagnostic'")),
       deployWorkflow.replace(lock, lock.replace("github.event_name == 'push'", 'false')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_cleanup_scope_sha256 != ''", '')),
+      deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_prepare_ref != ''", '')),
       deployWorkflow.replace(lock, lock.replace(` || ${identityWriter}`, '')),
       ...['gate', ...lanes, PRIVATE_TRIAL_CLEANUP_JOB].map(name =>
         deployWorkflow.replace(
@@ -2259,7 +2262,52 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(stream).toContain('test -s "$RUNNER_TEMP/staging-stream-identity.json"');
     expect(jobSection(deployWorkflow, 'gate')).toMatch(/echo '::error::Armed Stream staging requires the deploy credential\.'\n +exit 1\n/);
     const deployStream = stream.split('      - name: Deploy stream to staging\n')[1]!.split('\n      - ')[0]!;
-    expect(deployStream).toContain('PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}');
+    expect(deployStream).toContain("PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}");
+  });
+
+  test('private trial preparation requires a fresh exact protected-main dispatch', () => {
+    const gate = jobSection(deployWorkflow, 'gate');
+    const step = gate.split('      - name: Admit private trial preparation on protected main\n')[1]?.split('\n      - ')[0];
+    expect(step).toContain("github.event_name == 'workflow_dispatch'");
+    expect(step).toContain('GH_TOKEN: ${{ github.token }}');
+    const body = step!.split('        run: |\n')[1]!.replace(/^          /gm, '');
+    const script = `gh() { printf '%s\\n' "$CURRENT_MAIN"; }\n${body}`;
+    const sha = 'a'.repeat(40);
+    const base = {
+      GITHUB_REPOSITORY: 'TogetherWeOwn/nntunev2', GITHUB_REF: 'refs/heads/main',
+      GITHUB_REF_PROTECTED: 'true', GITHUB_WORKFLOW_SHA: sha, GITHUB_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+      PREPARE_REF: sha, PREPARE_MODE: 'bootstrap', CURRENT_MAIN: sha, IDENTITY_MODE: 'off', CLEANUP_SCOPE: '',
+      TRIAL_UPLOAD_ARM: '', PLAYBACK_ARM: '', JOURNEY_ARM: '', STREAM_ARM: '', OBSERVATION: '',
+    };
+    expect(runShell(script, base)).toEqual({ status: 0, output: 'mode=bootstrap\n' });
+    expect(runShell(script, { ...base, PREPARE_MODE: 'restore' })).toEqual({ status: 0, output: 'mode=restore\n' });
+    for (const override of [
+      { GITHUB_REPOSITORY: 'fork/nntunev2' }, { GITHUB_REF: 'refs/heads/topic' }, { GITHUB_REF_PROTECTED: 'false' },
+      { GITHUB_RUN_ATTEMPT: '2' }, { GITHUB_WORKFLOW_SHA: 'b'.repeat(40) }, { PREPARE_REF: 'a'.repeat(7) },
+      { CURRENT_MAIN: 'b'.repeat(40) }, { PREPARE_MODE: 'off' }, { IDENTITY_MODE: 'app' }, { CLEANUP_SCOPE: 'scope' },
+      { TRIAL_UPLOAD_ARM: 'true' }, { PLAYBACK_ARM: 'true' }, { JOURNEY_ARM: 'true' }, { STREAM_ARM: 'true' },
+      { PREPARE_MODE: 'restore', OBSERVATION: 'selector' },
+    ]) {
+      expect(runShell(script, { ...base, ...override }), JSON.stringify(override)).toEqual({ status: 1, output: '' });
+    }
+    const trusted = "github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1";
+    const deployLanes = [
+      ['staging-api', 'Deploy api to staging'], ['staging-stream', 'Deploy stream to staging'], ['staging-web', 'Deploy to staging'],
+    ] as const;
+    for (const [lane, deploy] of deployLanes) {
+      const condition = jobIf(deployWorkflow, lane)!;
+      const dispatch = condition.split(trusted + ' && ')[1];
+      expect(dispatch?.replace(/^\(\(/, '')).toMatch(/^needs\.gate\.outputs\.private_trial_prepare != ''/);
+      const section = jobSection(deployWorkflow, lane);
+      const recheck = section.split('      - name: Recheck private preparation before deploy\n')[1]!;
+      const [recheckStep, nextStep] = recheck.split('\n      - ');
+      expect(nextStep).toMatch(new RegExp(`^name: ${deploy}\\n`));
+      expect(recheckStep).toContain("if: needs.gate.outputs.private_trial_prepare != ''");
+      const checkedShell = `gh() { printf '%s\\n' "$CURRENT_MAIN"; }\n${recheckStep!.split('        run: |\n')[1]!.replace(/^          /gm, '')}`;
+      expect(runShell(checkedShell, base)).toEqual({ status: 0, output: '' });
+      expect(runShell(checkedShell, { ...base, CURRENT_MAIN: 'b'.repeat(40) })).toEqual({ status: 1, output: '' });
+      expect(runShell(checkedShell, { ...base, GITHUB_RUN_ATTEMPT: '2' })).toEqual({ status: 1, output: '' });
+    }
   });
 
   test('only the evidenced staging steps run a wrangler deploy', () => {
