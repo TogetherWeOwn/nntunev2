@@ -4,7 +4,7 @@ ConditionPathExists=/home/ubuntu/secure-drop/metabrainz.env
 
 [Service]
 Type=oneshot
-User=nntunev2-mb-refresh
+DynamicUser=yes
 EnvironmentFile=/home/ubuntu/secure-drop/metabrainz.env
 StateDirectory=nntunev2-mb-feed-check
 StateDirectoryMode=0700
