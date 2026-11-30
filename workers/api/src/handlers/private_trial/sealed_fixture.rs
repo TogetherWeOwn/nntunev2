@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 use tokio_postgres::Client;
 
+use super::Fixture;
 use super::TrialError::{self, Refused, Unconfirmed};
 
 #[path = "sealed_fixture_storage.rs"]
@@ -47,15 +48,14 @@ pub struct SealedFixture {
 
 impl SealedFixture {
     pub fn new(
+        fixture: Fixture,
         plaintext: &[u8],
         identities: [[u8; 16]; 5],
         map_id: [u8; 16],
         root_version: [u8; 16],
         root: &[u8; 32],
     ) -> Result<Self, TrialError> {
-        if plaintext.len() != super::FIXTURE_BYTES
-            || <[u8; 32]>::from(Sha256::digest(plaintext)) != super::caller::FIXTURE_DIGEST
-        {
+        if !fixture.matches(plaintext) {
             return Err(Refused);
         }
         let plaintext_len = plaintext.len() as u64;
@@ -284,7 +284,7 @@ pub(crate) fn verify_sealed_fixture(input: &[u8]) {
     let map = id(6);
     let root = id(7);
     let ids = [1, 2, 3, 4, 5].map(id);
-    let fixture = SealedFixture::new(input, ids, map, root, &[0xab; 32]).unwrap();
+    let fixture = SealedFixture::new(Fixture::ToneA, input, ids, map, root, &[0xab; 32]).unwrap();
     assert_eq!(fixture.verify_root(&[0xab; 32]), Ok(()));
     assert_eq!(fixture.verify_root(&[0xac; 32]), Err(Refused));
     assert_eq!(fixture.context.identities, [7, 1, 2, 3, 4, 5].map(id));
@@ -312,7 +312,26 @@ pub(crate) fn verify_sealed_fixture(input: &[u8]) {
     let mut changed = input.to_vec();
     changed[0] ^= 1;
     assert!(matches!(
-        SealedFixture::new(&changed, ids, map, root, &[0xab; 32]),
+        SealedFixture::new(Fixture::ToneA, &changed, ids, map, root, &[0xab; 32]),
         Err(Refused)
     ));
+
+    let companion =
+        include_bytes!("../../../../../fixtures/synthetic-flac/private-staging/tone-b.flac");
+    let companion_map = id(8);
+    let companion_ids = [1, 2, 9, 10, 5].map(id);
+    let sealed = SealedFixture::new(
+        Fixture::ToneB,
+        companion,
+        companion_ids,
+        companion_map,
+        root,
+        &[0xab; 32],
+    )
+    .unwrap();
+    assert_eq!(sealed.context.plaintext_len, companion.len() as u64);
+    assert_eq!(
+        sealed.origin().plaintext_sha256(),
+        &<[u8; 32]>::from(Sha256::digest(companion))
+    );
 }

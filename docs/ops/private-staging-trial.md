@@ -125,8 +125,11 @@ starting a fresh preparation dispatch.
 
 Use the normal app routes and the [admin bootstrap procedure](../ops.md#admin-bootstrap-owner-promotion)
 for the isolated synthetic owner, then issue the email-bound invites, prepublish
-the companion and record its versioned receipt. The measured journey and its
-admission receipt run on the protected push in step 5.
+the companion and record its versioned receipt. The bootstrap deploy selects
+the fixed CC0 tone B fixture on the protected upload route. Use a redeemed
+synthetic setup invite for that upload and record the companion's separate
+retirement disposition. The protected push in step 5 selects tone A for the
+measured upload and admission receipt.
 
 For containment after preparation or the journey, clear the arms, cohort and
 read observation selector. Revoke the synthetic owner session and drain armed

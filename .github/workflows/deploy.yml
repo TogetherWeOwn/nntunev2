@@ -442,6 +442,7 @@ jobs:
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/api
         env:
+          PRIVATE_TRIAL_PREPARE_MODE: ${{ needs.gate.outputs.private_trial_prepare }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}

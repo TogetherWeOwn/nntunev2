@@ -13,13 +13,14 @@ use crate::{
 };
 use nntune_ingest::multipart::{session_outcome::CompletionScope, session_upload::begin};
 
-use super::{sealed_fixture::SealedFixture, TrialError};
+use super::{sealed_fixture::SealedFixture, Fixture, TrialError};
 
 pub struct Enrollment<'a> {
     pub session: &'a str,
     pub job: &'a str,
     pub actor: &'a str,
     pub fingerprint: &'a [u8; 32],
+    pub fixture: Fixture,
 }
 
 impl Enrollment<'_> {
@@ -72,8 +73,14 @@ impl Enrollment<'_> {
         }
 
         // Only the reservation insert winner creates key material for this attempt.
-        let mut fixture =
-            SealedFixture::new(plaintext, identities, map_id, root_version, root_key)?;
+        let mut fixture = SealedFixture::new(
+            self.fixture,
+            plaintext,
+            identities,
+            map_id,
+            root_version,
+            root_key,
+        )?;
         let intent = &fixture.intent;
         let map = uuid_text(intent.map_id);
         let root = uuid_text(root_version);
