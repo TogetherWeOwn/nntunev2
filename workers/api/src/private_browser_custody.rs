@@ -5,8 +5,7 @@ use nntune_core::playback_custody::{self, CustodySnapshot, LEASE_PATH, RESOLVE_P
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use worker::{
-    js_sys, wasm_bindgen::JsCast, web_sys, worker_sys::FixedLengthStream, Fetcher, Headers,
-    Response, ResponseBody,
+    js_sys, wasm_bindgen::JsCast, worker_sys::FixedLengthStream, Fetcher, Response, ResponseBody,
 };
 use zeroize::Zeroizing;
 
@@ -60,15 +59,18 @@ pub(super) fn can_open(env: &Env) -> bool {
         && root_secret(env).is_some()
 }
 
-pub(super) fn relay_response(upstream: web_sys::Response) -> WorkerResult<Response> {
-    let status = upstream.status();
-    let headers = Headers(upstream.headers());
-    let Some(length) = headers.get(playback_custody::RELAY_LENGTH_HEADER)? else {
-        return Ok(upstream.into());
+pub(super) fn relay_response(mut upstream: Response) -> WorkerResult<Response> {
+    let Some(length) = upstream
+        .headers()
+        .get(playback_custody::RELAY_LENGTH_HEADER)?
+    else {
+        return Ok(upstream);
     };
-    headers.delete(playback_custody::RELAY_LENGTH_HEADER)?;
-    if !matches!(status, 200 | 206) {
-        return Ok(upstream.into());
+    upstream
+        .headers_mut()
+        .delete(playback_custody::RELAY_LENGTH_HEADER)?;
+    if !matches!(upstream.status_code(), 200 | 206) {
+        return Ok(upstream);
     }
 
     let invalid = || worker::Error::RustError("invalid private media framing".into());
@@ -78,29 +80,29 @@ pub(super) fn relay_response(upstream: web_sys::Response) -> WorkerResult<Respon
         .filter(|size| size.to_string() == length)
         .ok_or_else(invalid)?
         .get();
-    let body = upstream.body().ok_or_else(invalid)?;
+    upstream.headers_mut().set("content-length", &length)?;
+    let (builder, body) = upstream.into_parts();
+    let ResponseBody::Stream(body) = body else {
+        return Err(invalid());
+    };
     let fixed = if let Ok(size) = u32::try_from(size) {
         FixedLengthStream::new(size)
     } else {
         FixedLengthStream::new_big_int(js_sys::BigInt::from(size))
     }
     .map_err(worker::Error::from)?;
-    headers.set("content-length", &length)?;
-    // A service response can lose its fixed length at the Worker boundary.
+    // The SDK's HTTP body adapter discards the fixed-length stream size.
     // The upstream request still carries the browser's abort signal.
-    Ok(Response::from_body(ResponseBody::Stream(
-        body.pipe_through(fixed.unchecked_ref()),
-    ))?
-    .with_status(status)
-    .with_headers(headers))
+    Ok(builder.stream(body.pipe_through(fixed.unchecked_ref())))
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "catalogue-playback-wasm-test"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn browser_media_response_test(
-    upstream: web_sys::Response,
-) -> Result<web_sys::Response, worker::Error> {
-    relay_response(upstream).map(Into::into)
+    upstream: worker::web_sys::Response,
+) -> Result<worker::web_sys::Response, worker::Error> {
+    let upstream = worker::HttpResponse::try_from(Response::from(upstream))?;
+    relay_response(Response::try_from(upstream)?).map(Into::into)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
