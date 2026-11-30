@@ -266,7 +266,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       assert.equal(origin, 'https://nntune-api');
       assert.equal(req.method, 'POST');
       if (pathname === '/internal/v1/play-windows' && this.writeBatch) return this.writeBatch(req);
-      assert.equal(req.redirect, 'error');
+      assert.equal(req.redirect, 'manual');
       assert.equal(await req.text(), this.token);
       assert.equal(req.headers.get('authorization'),
         `PlaybackCustody ${mac(custodyKey, `${pathname}\n${this.token}`).toString('hex')}`);
@@ -361,6 +361,29 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   }
   assert.equal(await status({ PRIVATE_PLAYBACK_ENABLED: 'false' }), 404);
   assert.equal(custody.length, 3);
+
+  await t.test('custody redirects fail closed before storage reads or settlement', async () => {
+    for (const operation of ['resolve', 'lease']) {
+      const paths = [];
+      const API = new (class ServiceStub extends Fetcher {
+        async fetch(req) {
+          assert.equal(req.redirect, 'manual');
+          const path = new URL(req.url).pathname;
+          paths.push(path);
+          if (path === `/internal/v1/private-playback/${operation}`) {
+            return Response.redirect('https://other.invalid/', 307);
+          }
+          return super.fetch(req);
+        }
+      })();
+      assert.equal(await status({ API }), 404);
+      assert.deepEqual(paths, (operation === 'resolve' ? ['resolve'] : ['resolve', 'lease'])
+        .map(path => `/internal/v1/private-playback/${path}`));
+    }
+    assert.deepEqual(fetches, ['media', 'page']);
+    assert.equal(reports.length, 1);
+  });
+
   for (const mismatch of [
     { bearer_sha256: Array(32).fill(0) },
     { catalogue_reference: Array(16).fill(0) },
