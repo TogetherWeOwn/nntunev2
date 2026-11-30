@@ -1170,24 +1170,14 @@ impl DriverErrorCode for tokio_postgres::Error {
 impl PgStore {
     async fn private_library_with_title_limit(
         &self,
+        db: &PgClient,
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
-        Self::bounded(
-            async {
-                crate::private_library::page(
-                    &self.connect().await?,
-                    user_id,
-                    policy,
-                    max_title_bytes,
-                )
-                .await
-                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
+        crate::private_library::page(db, user_id, policy, max_title_bytes)
+            .await
+            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
     }
 
     /// Prepare an exact-target fold and commit it through the owned transaction.
@@ -6003,8 +5993,14 @@ impl Store for PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
     ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
-        self.private_library_with_title_limit(user_id, policy, None)
-            .await
+        Self::bounded(
+            async {
+                self.private_library_with_title_limit(&self.connect().await?, user_id, policy, None)
+                    .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     /// Member-scoped artist collection: the caller's distinct member
@@ -8505,14 +8501,21 @@ pub async fn subsonic_mount(
         }
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
-                store
-                    .private_library_with_title_limit(
-                        principal.user_id(),
-                        policy,
-                        Some(SUBSONIC_ROW_TEXT_BYTES),
-                    )
-                    .await
-                    .map(core::private_catalogue)
+                PgStore::bounded(
+                    async {
+                        store
+                            .private_library_with_title_limit(
+                                &store.connect().await?,
+                                principal.user_id(),
+                                policy,
+                                Some(SUBSONIC_ROW_TEXT_BYTES),
+                            )
+                            .await
+                    },
+                    TOTAL_TIMEOUT_MS,
+                )
+                .await
+                .map(core::private_catalogue)
             })
             .await;
             let (artist_rows, release_rows, track_rows) = match catalogue {
