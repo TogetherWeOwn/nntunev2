@@ -59,6 +59,10 @@ pub(crate) async fn serve(
                             ("cache-control".into(), "private, no-store".into()),
                             ("accept-ranges".into(), "bytes".into()),
                         ];
+                        headers.push((
+                            nntune_core::playback_custody::RELAY_LENGTH_HEADER.into(),
+                            range.len.to_string(),
+                        ));
                         if let Some(value) = range.content_range {
                             headers.push(("content-range".into(), value));
                         }

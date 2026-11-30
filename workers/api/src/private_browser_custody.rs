@@ -1,10 +1,12 @@
 //! Internal Stream service projection of the exact committed browser receipt.
-use std::time::UNIX_EPOCH;
+use std::{num::NonZeroU64, time::UNIX_EPOCH};
 
 use nntune_core::playback_custody::{self, CustodySnapshot, LEASE_PATH, RESOLVE_PATH};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use worker::{js_sys, wasm_bindgen::JsCast, Fetcher, Response};
+use worker::{
+    js_sys, wasm_bindgen::JsCast, worker_sys::FixedLengthStream, Fetcher, Response, ResponseBody,
+};
 use zeroize::Zeroizing;
 
 use super::{
@@ -55,6 +57,52 @@ pub(super) fn can_open(env: &Env) -> bool {
         && stream_service(env).is_ok()
         && custody_secret(env).is_some()
         && root_secret(env).is_some()
+}
+
+pub(super) fn relay_response(mut upstream: Response) -> WorkerResult<Response> {
+    let Some(length) = upstream
+        .headers()
+        .get(playback_custody::RELAY_LENGTH_HEADER)?
+    else {
+        return Ok(upstream);
+    };
+    upstream
+        .headers_mut()
+        .delete(playback_custody::RELAY_LENGTH_HEADER)?;
+    if !matches!(upstream.status_code(), 200 | 206) {
+        return Ok(upstream);
+    }
+
+    let invalid = || worker::Error::RustError("invalid private media framing".into());
+    let size = length
+        .parse::<NonZeroU64>()
+        .ok()
+        .filter(|size| size.to_string() == length)
+        .ok_or_else(invalid)?
+        .get();
+    upstream.headers_mut().set("content-length", &length)?;
+    let (builder, body) = upstream.into_parts();
+    let ResponseBody::Stream(body) = body else {
+        return Err(invalid());
+    };
+    let fixed = if let Ok(size) = u32::try_from(size) {
+        FixedLengthStream::new(size)
+    } else {
+        FixedLengthStream::new_big_int(js_sys::BigInt::from(size))
+    }
+    .map_err(worker::Error::from)?;
+    // The SDK's HTTP body adapter discards the fixed-length stream size.
+    // The upstream request still carries the browser's abort signal.
+    Ok(builder.stream(body.pipe_through(fixed.unchecked_ref())))
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "catalogue-playback-wasm-test"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn browser_media_response_test(
+    upstream: worker::web_sys::Response,
+) -> Result<worker::web_sys::Response, worker::Error> {
+    let upstream = worker::HttpResponse::try_from(Response::from(upstream))?;
+    relay_response(Response::try_from(upstream)?).map(Into::into)
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]

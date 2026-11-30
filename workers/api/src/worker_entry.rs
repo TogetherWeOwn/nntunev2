@@ -8713,7 +8713,7 @@ async fn stream_service_get(
     let upstream = private_browser_custody::stream_service(env)?
         .fetch_request(Request::from(upstream))
         .await?;
-    let mut response = Response::try_from(upstream)?;
+    let mut response = private_browser_custody::relay_response(Response::try_from(upstream)?)?;
     if (300..400).contains(&response.status_code()) {
         return Err(worker::Error::RustError("Stream service redirected".into()));
     }
