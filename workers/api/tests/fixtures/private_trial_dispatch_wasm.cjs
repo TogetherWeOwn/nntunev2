@@ -9,6 +9,8 @@ const {
   private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected,
   programmatic_completion_worker_test: completeProgrammatic,
 } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
+// Register the dispatcher first so it installs the reviewed overlay before
+// the completion cases open their separate fixture writer.
 require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
 require('./programmatic_completion_wasm.cjs')(completeProgrammatic);
 
