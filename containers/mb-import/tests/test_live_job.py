@@ -1,0 +1,94 @@
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import live_alert
+import live_job as job
+from check_feed_access import read_token
+from refresh import RefreshError
+
+
+class JobTest(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_lag_alert_uses_fixed_destination_and_no_mentions(self):
+        credential = self.work / "credential"
+        credential.write_text("https://discord.com/api/webhooks/123/synthetic-only")
+        with patch.object(live_alert.http.client, "HTTPSConnection") as connect:
+            client = connect.return_value
+            client.getresponse.return_value.status = 204
+            self.assertEqual(live_alert.main(io.StringIO('{"event":"lag","lag_seconds":21601}'), credential), 0)
+            connect.assert_called_once_with("discord.com", timeout=5)
+            method, _ = client.request.call_args.args
+            self.assertEqual(method, "POST")
+            body = json.loads(client.request.call_args.kwargs["body"])
+            self.assertEqual(body["allowed_mentions"], {"parse": []})
+            self.assertIn("21601", body["content"])
+
+    def test_cycle_reports_lag_and_mirror_failures_to_alert_command(self):
+        argv = ["--work", str(self.work), "run", "--keyring", "fixture", "--signer", "A" * 40,
+                "--alert-command", "fixture-alert"]
+
+        def stale_cycle(_args, report):
+            report["published_at"] = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+
+        for expected, status, cycle in (
+            ("lag", 0, patch.object(job, "cycle", side_effect=stale_cycle)),
+            ("mirror_replay_failed", 1, patch.object(
+                job, "cycle", side_effect=RefreshError("mirror transaction or connection failed"))),
+        ):
+            with self.subTest(event=expected), cycle, redirect_stdout(io.StringIO()) as output, patch.object(
+                job.subprocess, "run"
+            ) as alert:
+                self.assertEqual(job.main(argv), status)
+                self.assertEqual(json.loads(output.getvalue())["event"], expected)
+                self.assertEqual(alert.call_args.kwargs["input"], output.getvalue())
+                self.assertEqual(alert.call_args.kwargs["env"], {})
+
+    def test_cycle_recovers_checkpoint_and_follows_advancing_feed(self):
+        args = SimpleNamespace(work=self.work, token_file=self.work / "token",
+                               keyring=self.work / "keyring", signer="A" * 40)
+        feed = Mock()
+        feed.latest.side_effect = [190837, 190838, 190838]
+        feed.download.side_effect = ["first", "second"]
+        timestamp = datetime(2026, 11, 28, tzinfo=timezone.utc)
+        published = [(number, timestamp + timedelta(hours=number - 190836))
+                     for number in range(190836, 190839)]
+        report = {}
+        with (
+            patch.dict(sys.modules, {"live_feed": feed}),
+            patch.object(job, "require_verified_transport"),
+            patch.object(job, "read_token", return_value="synthetic-only"),
+            patch.object(job, "connect") as connect,
+            patch.object(job, "publish", side_effect=published) as publish,
+            patch.object(job, "stage_packet") as stage,
+        ):
+            job.cycle(args, report)
+        db = connect.return_value
+        self.assertEqual(publish.call_args_list, [call(db, self.work)] * 3)
+        self.assertEqual(stage.call_args_list, [call(db, "first", self.work), call(db, "second", self.work)])
+        self.assertEqual(feed.download.call_args_list, [
+            call(190837, "synthetic-only", args.keyring, args.signer, self.work),
+            call(190838, "synthetic-only", args.keyring, args.signer, self.work),
+        ])
+        self.assertEqual((report["sequence"], report["applied"]), (190838, 2))
+
+    def test_systemd_read_only_token_credential(self):
+        credential = self.work / "token"
+        credential.write_text("METABRAINZ_TOKEN=synthetic-only\n")
+        credential.chmod(0o400)
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(read_token(credential), "synthetic-only")
+
+
+if __name__ == "__main__":
+    unittest.main()
