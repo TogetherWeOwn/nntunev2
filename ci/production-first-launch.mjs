@@ -177,7 +177,8 @@ async function smokeEdge(env) {
     headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret } };
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      await verifyProductionAccessDenial(base);
+      await Promise.all(['/api/build', '/healthz', '/api/library', '/v1/'].map(path =>
+        verifyProductionAccessDenial(base, path)));
       const [web] = await Promise.all([
         fetch(base + '/api/build', { ...options, signal: AbortSignal.timeout(5000) }), verifyLiveApi(env),
       ]);

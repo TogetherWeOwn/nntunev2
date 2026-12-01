@@ -49,6 +49,8 @@ test('an anonymous success or foreign redirect fails before credentials are sent
     Response.json({ sha }),
     Response.redirect('https://other.example.test/cdn-cgi/access/login/nntune.com'),
     new Response(null, { status: 403 }),
+    new Response(null, { status: 401 }),
+    Response.redirect('https://team.cloudflareaccess.com/cdn-cgi/access/login/nntune.com'),
   ];
   installFetch(t, (_url, init) => {
     assert.equal(init.headers, undefined);
@@ -57,6 +59,8 @@ test('an anonymous success or foreign redirect fails before credentials are sent
   await assert.rejects(verifyProductionAccessDenial(apex), /was not denied/);
   await assert.rejects(smoke(apex, { productionAccess: access }), /was not denied/);
   await verifyProductionAccessDenial(apex);
+  await assert.rejects(verifyProductionAccessDenial(apex, '/api/library'), /was not denied/);
+  await verifyProductionAccessDenial(apex, '/api/library');
 });
 
 test('missing credentials, malformed credentials and other origins fail before a request', async (t) => {
