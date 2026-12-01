@@ -24,6 +24,7 @@
 		dismissToast,
 		onToasts,
 		pushToast,
+		showRequestReference,
 		type Toast
 	} from '#lib/shell/toasts.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
@@ -402,6 +403,7 @@
 			try {
 				await client.logout();
 			} catch (error) {
+				if (error instanceof ApiError && error.status !== 401) showRequestReference(error.requestId);
 				if (!(error instanceof ApiError) || error.status !== 401) throw error;
 				// A 401 means the session is already gone: cross the boundary
 				// exactly like a successful sign-out.

@@ -15,7 +15,7 @@ import { paywallFromResponse, type PaywallModel } from '../billing/planLimit.js'
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
 import { parseErrorBody } from './errors.js';
-import { responseReference, showRequestReference } from './request-reference.js';
+import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
 
 export type FetchFn = typeof fetch;
 
@@ -40,6 +40,7 @@ export class ApiError extends Error {
 	readonly paywall: PaywallModel | null;
 	/** Whether retrying the same request may succeed (envelope flag). */
 	readonly retryable: boolean;
+	requestId?: string;
 
 	constructor(
 		status: number,
@@ -797,6 +798,7 @@ export class ApiClient {
 		callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
 		retirement?.addEventListener('abort', onRetire, { once: true });
 		let timedOut = false;
+		let requestId: string | undefined;
 		const timer = setTimeout(() => {
 			timedOut = true;
 			controller.abort(new DOMException(`request timed out after ${API_REQUEST_TIMEOUT_MS}ms`, 'TimeoutError'));
@@ -824,8 +826,8 @@ export class ApiClient {
 			const response = await Promise.race([aborted, pending]);
 			// A transport may ignore abort; refuse its response before touching the body.
 			assertCurrent();
+			requestId = responseReference(response.headers);
 			if (!response.ok) {
-				showRequestReference(responseReference(response.headers));
 				// A known denial must clear private rows without waiting for its body.
 				if (statusOnly?.(response.status)) {
 					void response.body?.cancel().catch(() => undefined);
@@ -854,7 +856,7 @@ export class ApiClient {
 					/* non-JSON error body: use status-based defaults */
 				}
 				assertCurrent();
-				showRequestReference(responseReference(response.headers, body));
+				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
 				const paywall = paywallFromResponse({ status: response.status, headers: response.headers, body });
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
@@ -866,7 +868,6 @@ export class ApiClient {
 			} catch (error) {
 				if (session) assertCurrent();
 				if (timedOut) throw this.timeoutError();
-				showRequestReference(responseReference(response.headers));
 				// An over-cap 2xx never parses: surface the typed error, never
 				// a bare SyntaxError, never retryable, never a paywall, and
 				// never leaking body bytes (generic status message).
@@ -886,7 +887,11 @@ export class ApiClient {
 				throw new ApiError(response.status, parsed.code, parsed.message, null, false);
 			}
 		} catch (error) {
-			if (error instanceof ApiError) throw error;
+			if (error instanceof ApiError) {
+				error.requestId = requestId;
+				if (error.status >= 500) showRequestReference(requestId);
+				throw error;
+			}
 			// Only the deadline maps to the typed timeout error: caller
 			// aborts and network failures rethrow untouched.
 			if (timedOut) throw this.timeoutError();

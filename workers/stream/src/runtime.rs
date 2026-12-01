@@ -112,7 +112,14 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
             "GET /play/{track_id}",
             play_fetch(req, env, ctx, &track_id, &trace_id).await,
         ),
-        PublicRoute::NotFound => ("unknown", api_error_response(&ApiError::not_found(), None)),
+        PublicRoute::NotFound => {
+            let (status, body) = routes::decide_public_fetch();
+            let reference = nntune_logging::request_reference(&trace_id).unwrap_or_default();
+            (
+                "unknown",
+                Response::error(format!("{body} (reference {reference})"), status),
+            )
+        }
     };
     let response = response.or_else(|_| api_error_response(&ApiError::internal_error(), None))?;
     finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)

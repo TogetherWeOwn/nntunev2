@@ -462,6 +462,7 @@ mod tests {
             .expect("public fetch handler");
         let body = tokens(&public_fetch.block);
         assert!(body.contains("routes :: decide_public_route"));
+        assert!(body.contains("routes :: decide_public_fetch"));
         assert!(body.contains("play_fetch"));
         assert!(body.contains("finish_worker_request"));
         let event_attribute: syn::Attribute = syn::parse_quote!(#[event(fetch)]);

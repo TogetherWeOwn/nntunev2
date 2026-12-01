@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
 import { parseErrorBody } from './errors.js';
-import { responseReference } from './request-reference.js';
+import { responseReference } from '#lib/shell/toasts.js';
 import { onPaywall } from '../billing/planLimit.js';
 
 const HTML_SENTINEL = '<html><body>gateway sentinel UNDECODABLE-BODY-7f3a</body></html>';
@@ -33,7 +33,9 @@ describe('ApiClient non-JSON error bodies', () => {
 	});
 
 	it('retains ApiError for an HTML gateway body without leaking markup', async () => {
-		const fetchFn = vi.fn(async () => htmlResponse(HTML_SENTINEL, 502));
+		const response = htmlResponse(HTML_SENTINEL, 502);
+		response.headers.set('cf-ray', '9abe527c11fdcd10-FRA');
+		const fetchFn = vi.fn(async () => response);
 		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
 
 		const failure = await client.get('/me').catch((error: unknown) => error);
@@ -42,6 +44,7 @@ describe('ApiClient non-JSON error bodies', () => {
 		expect(failure).not.toBeInstanceOf(SyntaxError);
 		const apiError = failure as ApiError;
 		expect(apiError.status).toBe(502);
+		expect(apiError.requestId).toBe('9abe527c11fdcd10');
 		expect(apiError.code).toBe('request_failed');
 		expect(apiError.message).toBe('request failed with status 502');
 		expect(apiError.retryable).toBe(true);

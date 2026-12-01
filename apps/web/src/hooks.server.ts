@@ -1,8 +1,15 @@
 import { SECURITY_HEADERS } from '#lib/security/headers.js';
 import { BUILD_SHA } from '#lib/build.js';
-import { rayReference, REQUEST_ID_HEADER } from '#lib/api/request-reference.js';
+import { rayReference, REQUEST_ID_HEADER } from '#lib/shell/toasts.js';
 
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
+
+declare global {
+	namespace App {
+		interface Error { request_id?: string }
+		interface Locals { traceId?: string }
+	}
+}
 
 export const handleError: HandleServerError = ({ event }) => ({
 	request_id: event.locals.traceId?.slice(0, 16)
@@ -32,7 +39,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const status = response.status;
 	if (status >= 400) response.headers.set('cache-control', 'no-store');
 	const end = Date.now();
-	console.log(JSON.stringify({
+	console.log({
 		ts: new Date(end).toISOString(),
 		level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
 		worker: 'web',
@@ -46,6 +53,6 @@ export const handle: Handle = async ({ event, resolve }) => {
 			duration_ms: end - start,
 			error_class: status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : null
 		}
-	}));
+	});
 	return response;
 };

@@ -101,8 +101,10 @@ macro_rules! finish_worker_request {
             headers.set($crate::REQUEST_ID_HEADER, reference)?;
         }
         let now = ::worker::Date::now().as_millis();
-        if let Some(line) = request.finish($crate::Worker::$worker, status, None, now) {
-            ::worker::console_log!("{line}");
+        if let Some(log) = request.finish($crate::Worker::$worker, status, None, now) {
+            if let Ok(fields) = ::worker::js_sys::JSON::parse(&log) {
+                ::worker::web_sys::console::log_1(&fields);
+            }
         }
         Ok(builder.with_headers(headers).body(body))
     }};
