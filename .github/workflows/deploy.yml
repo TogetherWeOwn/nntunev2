@@ -431,6 +431,27 @@ jobs:
           pin=$(cat "$RUNNER_TEMP/staging-web-pin.json")
           test -n "$pin"
           printf 'pin=%s\n' "$pin" >> "$GITHUB_OUTPUT"
+  staging-restoration-evidence:
+    name: staging-restoration-evidence
+    needs: [gate, staging-web, staging-api, staging-stream]
+    if: needs.gate.outputs.private_trial_prepare == 'restore'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm disarmed private staging restoration
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SUBSONIC_STAGING_WORKERS_READ_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
+        run: timeout -k 2s 90s python3 -I .github/scripts/private_staging_evidence.py confirm-disarmed-restore
 
   # Api Worker staging lane (staging only; stream/repair/transcode are
   # follow-up jobs, each with its own evidence; mb/ingest lanes follow

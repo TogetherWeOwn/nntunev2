@@ -277,7 +277,7 @@ def check_opening_deployments(root, env):
 def check_review(report, summary, run, command, env):
     raw = report.read_bytes()
     sha, run_id, attempt = (env[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
-    draft = admission.parse_json((ROOT / "ci/private-music-journey-contract.draft.json").read_bytes())
+    draft = admission.parse_json((ROOT / "ci/product-journey-contract.json").read_bytes())
     assert draft["journey"] == admission.PRIVATE
     names = list(admission.IDENTITY_PHASES)
     excluded = []

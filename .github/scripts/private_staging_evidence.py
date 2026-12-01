@@ -161,6 +161,34 @@ def observe(pins, read):
     return observed
 
 
+def confirm_disarmed_restore(sha):
+    env = os.environ
+    admission.current_identity(env, sha)
+    token = env["SUBSONIC_STAGING_WORKERS_READ_TOKEN"]
+    read_deployments = provider(token)
+    observed = {}
+    for lane in LANES:
+        worker = f"nntune-{lane}-staging"
+        version = read_deployments(worker)["deployments"][0]["versions"][0]["version_id"]
+        deployment = identity.current_deployment(read_deployments(worker), version)
+        if lane != "web":
+            path = f"/client/v4/accounts/{env['CLOUDFLARE_ACCOUNT_ID']}/workers/scripts/{worker}/versions/{version}"
+            bindings = identity.verify_build(identity.provider_result(path, token), version, sha)
+            private = bindings.get("PRIVATE_PLAYBACK_ENABLED")
+            admission.require(
+                (private is None and lane == "api" or
+                 private is not None and (private.get("type"), private.get("text")) == ("plain_text", "false"))
+                and not any(name.startswith("PRIVATE_TRIAL_") for name in bindings),
+                "private staging restoration still armed",
+            )
+        observed[worker] = {"deployment_id": deployment, "version_id": version}
+    admission.current_identity(env, sha)
+    for worker, pin in observed.items():
+        admission.require(identity.current_deployment(read_deployments(worker), pin["version_id"])
+                          == pin["deployment_id"], "restoration deployment drifted")
+    return {"build_sha": sha, "deployments": observed}
+
+
 def attach_observations(report, deployments):
     xml = read_bounded(report, admission.MAX_XML)
     admission.require(b"<!DOCTYPE" not in xml and b"<!ENTITY" not in xml, "unsafe private staging XML")
@@ -180,6 +208,8 @@ def main(command):
     sha = os.environ["GITHUB_SHA"]
     admission.require(admission.SHA.fullmatch(sha), "invalid private staging SHA")
     runner = Path(os.environ["RUNNER_TEMP"])
+    if command == "confirm-disarmed-restore":
+        return confirm_disarmed_restore(sha)
     if command in LANES:
         return capture(command, sha, runner)
     pins, deployments = deployment_pins(sha)
@@ -204,7 +234,7 @@ if __name__ == "__main__":
             write_review_summary(sha)
         else:
             print(json.dumps(main(command), separators=(",", ":")))
-    except (IndexError, KeyError, OSError, ValueError, RecursionError, ET.ParseError, admission.Refused, identity.Unavailable):
+    except (IndexError, KeyError, OSError, TypeError, ValueError, RecursionError, ET.ParseError, admission.Refused, identity.Unavailable):
         if sys.argv[1:] == ["review"]:
             sys.exit("Private music contract enrollment review evidence unavailable.")
         sys.exit("Private staging deployment evidence unavailable or mismatched.")
