@@ -39,8 +39,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read # Full-suite evidence artifacts and their runs.
-      contents: read
-      pull-requests: read # The PR merged as a main push.
+      contents: read # The tree of each evidence token's signed commit.
     outputs:
       merge_sha: ${{ steps.commits.outputs.merge_sha }}
       base_sha: ${{ steps.commits.outputs.base_sha }}
@@ -59,8 +58,8 @@ jobs:
         id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
       # Full-suite evidence by tree (ci_evidence.py; fails closed to a full run).
-      # A main push attests when its merged PR's final head passed the full
-      # suite on the same tree. The nightly always runs the full suite.
+      # A main push attests when a GitHub-signed run of this tree's own ci.yml
+      # passed the full suite. The nightly always runs the full suite.
       - name: Find full-suite evidence for this tree
         id: evidence
         env:
@@ -2583,6 +2582,7 @@ jobs:
     name: ci-ok
     permissions:
       contents: read
+      id-token: write # Full-suite evidence token (audience nntunev2-ci-evidence; ci_evidence.py).
       pull-requests: read # Live draft state.
     needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
@@ -2644,26 +2644,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_COVERAGE_COMPLETE: ${{ needs.ci-commits.outputs.coverage_complete }}
           CI_SKIP: ${{ needs.ci-commits.outputs.skip }}
-      # A complete first-attempt full pass records evidence for its tested tree
+      # A complete first-attempt full pass records evidence for its tested tree:
+      # a GitHub OIDC token whose signed `sha` is this run's commit
       # (ci_evidence.py). Selective, re-run and reused runs record nothing.
+      # Best effort: without evidence the next main push runs the full suite.
       - name: Record full-suite evidence for this tree
         id: evidence
         if: >-
           github.run_attempt == 1 && needs.ci-commits.outputs.coverage_complete == 'true'
           && needs.ci-commits.outputs.skip == '[]' && needs.ci-commits.outputs.tree != ''
           && contains(fromJSON('["pr", "full"]'), needs.ci-commits.outputs.mode)
-        env:
-          TESTED_SHA: ${{ needs.ci-commits.outputs.merge_sha }}
-          TREE: ${{ needs.ci-commits.outputs.tree }}
-          PR: ${{ github.event.pull_request.number }}
-        run: printf 'tested=%s\ntree=%s\npr=%s\n' "$TESTED_SHA" "$TREE" "$PR" > "$RUNNER_TEMP/ci-evidence.txt"
-      # Best effort: without evidence the next main push runs the full suite.
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          curl -sSf --max-time 20 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=nntunev2-ci-evidence" | jq -je .value > "$RUNNER_TEMP/ci-evidence.jwt"
       - name: Upload full-suite evidence
         if: steps.evidence.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-evidence-${{ needs.ci-commits.outputs.tree }}
-          path: ${{ runner.temp }}/ci-evidence.txt
+          path: ${{ runner.temp }}/ci-evidence.jwt
           retention-days: 7
           if-no-files-found: error

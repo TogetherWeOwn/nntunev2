@@ -47,13 +47,14 @@ review runs the full gate on the same head. On a ready PR, `ci-commits`
 (`.github/scripts/ci_coverage.py`) selects suites from the tested diff: web
 paths and files `apps/web` reaches select the web suites; Rust, worker,
 migration and workflow-script paths select the backend, release and
-migration suites; unknown paths select everything. A `main` push whose tree
-equals the tested tree of its merged PR's final head, when that run passed
-the full suite on its first attempt, attests instead of re-running: `ci-ok`
-records the source head, run and both tree hashes
-(`.github/scripts/ci_evidence.py`). Any mismatch, missing run or lookup
-error runs the full suite. Content, not commit identity, is the evidence
-here. The nightly always runs the full suite on `main`.
+migration suites; unknown paths select everything. A `main` push attests
+instead of re-running when an earlier `ci.yml` run passed the full suite on
+its first attempt for a commit with the same tree, so that run used this
+commit's own workflow. The run proves its commit with a GitHub-signed OIDC
+token. `ci-ok` records the source run, ref, tested commit and tree
+(`.github/scripts/ci_evidence.py`). A bad signature, mismatch, missing run
+or lookup error runs the full suite. Content, not commit identity, is the
+evidence here. The nightly always runs the full suite on `main`.
 
 ### Focused reproduction only
 
