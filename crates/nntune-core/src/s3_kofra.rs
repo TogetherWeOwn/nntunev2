@@ -46,7 +46,7 @@ impl<'a> KofraPin<'a> {
             .filter(|version| *version != "null")
             .unwrap_or_default();
         let pin = format!("kofra:{address}:{etag}:{version}");
-        Self::parse(&pin)?;
+        KofraPin::parse(&pin)?;
         Some(pin)
     }
 
