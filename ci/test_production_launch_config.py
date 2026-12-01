@@ -23,6 +23,8 @@ KOFRA = {
     "KOFRA_S3_BUCKET": "nntune-prod",
     "KOFRA_S3_RO_SECRET_ACCESS_KEY": "synthetic-omitted-secret",
 }
+PLAYBACK = {f"PRIVATE_PLAYBACK_PRODUCTION_{name}": f"00000000-0000-4000-8000-00000000000{index}"
+            for index, name in enumerate(("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION"), 1)}
 
 
 class ProductionLaunchConfig(unittest.TestCase):
@@ -70,10 +72,41 @@ class ProductionLaunchConfig(unittest.TestCase):
                     "endpoint": "https://s3.kofra.app", "region": region,
                     "bucket": "nntune-prod", "force_path_style": True,
                 })
-        env = BASE | KOFRA | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
+        env = BASE | KOFRA
         api = launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
         self.assertNotIn("services", api)
         self.assertEqual(api["vars"]["PRIVATE_PLAYBACK_ENABLED"], "false")
+        self.assertEqual(launch.stream_config(env)["vars"],
+                         {"ENVIRONMENT": "production", "PRIVATE_PLAYBACK_ENABLED": "false"})
+
+    def test_armed_workers_pin_kofra_roles_and_omit_credentials_from_config(self):
+        auth, writer = "d" * 32, "e" * 32
+        env = BASE | KOFRA | PLAYBACK | {
+            "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
+            "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth, "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
+            "KOFRA_S3_RW_ACCESS_KEY_ID": "FIXTUREWRITE", "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-writer",
+            "KOFRA_S3_RO_ACCESS_KEY_ID": "FIXTUREREAD",
+        }
+        with self.assertRaisesRegex(ValueError, "verified target"):
+            launch.api_config(env, verified_hyperdrive_ids=(APP_DB, auth))
+        api = launch.api_config(env, verified_hyperdrive_ids=(APP_DB, auth, writer))
+        stream = launch.stream_config(env)
+        self.assertEqual(api["services"], [{"binding": "STREAM", "service": "nntune-stream"}])
+        self.assertEqual(stream["services"], [{"binding": "API", "service": "nntune-api"}])
+        self.assertEqual(api["vars"]["PROGRAMMATIC_INGEST_S3_BUCKET"], "nntune-prod")
+        self.assertEqual(stream["vars"]["PRIVATE_PLAYBACK_S3_BUCKET"], "nntune-prod")
+        self.assertEqual(launch.kofra_secrets(env, "api", api), {
+            "KOFRA_S3_RW_ACCESS_KEY_ID": "FIXTUREWRITE", "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-writer",
+        })
+        self.assertEqual(launch.kofra_secrets(env, "stream", stream), {
+            "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID": "FIXTUREREAD",
+            "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY": "synthetic-omitted-secret",
+        })
+        self.assertNotIn("FIXTURE", repr((api, stream)))
+        with self.assertRaisesRegex(ValueError, "armed production Worker"):
+            launch.kofra_secrets(env, "api", launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,)))
+        with self.assertRaisesRegex(ValueError, "KOFRA_S3_BUCKET"):
+            launch.stream_config(env | {"KOFRA_S3_BUCKET": "nntune-staging"})
 
     def test_storage_refuses_other_origins_and_buckets(self):
         for key, bad in (

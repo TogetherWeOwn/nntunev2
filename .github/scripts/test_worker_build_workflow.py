@@ -199,7 +199,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         env = legacy | {
             "PRIVATE_PLAYBACK_STAGING_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
             "KOFRA_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
-            "KOFRA_S3_ENDPOINT": "https://kofra.example.test",
+            "KOFRA_S3_ENDPOINT": "https://s3.kofra.app",
             "KOFRA_S3_REGION": "auto",
             "KOFRA_S3_RW_ACCESS_KEY_ID": "TESTWRITE",
             "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-write-key",

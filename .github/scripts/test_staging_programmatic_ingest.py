@@ -52,6 +52,19 @@ class ProgrammaticConfigTest(unittest.TestCase):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 render({**self.armed, **override})
 
+    def test_kofra_arm_pins_the_staging_provider(self):
+        env = self.armed | {
+            "PROGRAMMATIC_INGEST_KOFRA_ENABLED": "true", "KOFRA_S3_BUCKET": "nntune-staging",
+            "KOFRA_S3_ENDPOINT": "https://s3.kofra.app", "KOFRA_S3_REGION": "us-east-1",
+        }
+        variables, _ = render(env)
+        self.assertIn('PROGRAMMATIC_INGEST_S3_BUCKET = "nntune-staging"', variables)
+        self.assertIn('PROGRAMMATIC_INGEST_S3_ORIGIN = "https://s3.kofra.app"', variables)
+        for overrides in ({"KOFRA_S3_BUCKET": "nntune-prod"}, {"KOFRA_S3_ENDPOINT": "https://other.invalid"}):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                render(env | overrides)
+        self.assertEqual(render(env | {"PROGRAMMATIC_INGEST_MODE": "disarm"}), ([], []))
+
     def test_dispatch_requires_exact_protected_main_and_excludes_other_arms(self):
         workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
         step = workflow.read_text().split("        id: programmatic\n", 1)[1].split("\n      - ", 1)[0]
