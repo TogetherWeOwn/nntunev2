@@ -66,10 +66,18 @@ jobs:
         id: provider_probe
         env:
           PRIVATE_TRIAL_PREFLIGHT_PROVIDER_MATCH: >-
-            ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT != '' &&
-                vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT == secrets.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT &&
-                vars.PRIVATE_PLAYBACK_STAGING_S3_REGION != '' &&
-                vars.PRIVATE_PLAYBACK_STAGING_S3_REGION == secrets.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+            ${{ (vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET != 'nntune-staging' &&
+                  vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT != '' &&
+                  vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT == secrets.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT &&
+                  vars.PRIVATE_PLAYBACK_STAGING_S3_REGION != '' &&
+                  vars.PRIVATE_PLAYBACK_STAGING_S3_REGION == secrets.PRIVATE_PLAYBACK_STAGING_S3_REGION) ||
+                (vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' &&
+                  vars.KOFRA_S3_BUCKET == 'nntune-staging' &&
+                  vars.KOFRA_S3_ENDPOINT != '' &&
+                  vars.KOFRA_S3_ENDPOINT == secrets.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT &&
+                  vars.KOFRA_S3_REGION != '' &&
+                  vars.KOFRA_S3_REGION == secrets.PRIVATE_PLAYBACK_STAGING_S3_REGION) }}
+          PRIVATE_TRIAL_PREFLIGHT_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && vars.KOFRA_S3_BUCKET || 'nntunev2-private-fixtures-staging' }}
           PRIVATE_TRIAL_PREFLIGHT_SCOPE_SHA256: ${{ inputs.scope_sha256 }}
           PRIVATE_TRIAL_PREFLIGHT_SCOPE: ${{ secrets.PRIVATE_TRIAL_PREFLIGHT_SCOPE }}
           PRIVATE_TRIAL_PREFLIGHT_S3: ${{ secrets.PRIVATE_TRIAL_PREFLIGHT_S3 }}

@@ -157,6 +157,9 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
           PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
           PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
+          KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+          KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
         run: |
           umask 077
           timeout -k 2s 40s python3 -E -s .github/scripts/staging_trial_cleanup_preflight.py > "$RUNNER_TEMP/trial-cleanup-approval.json"
@@ -306,11 +309,13 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
           PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION }}
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
-          PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE }}
-          PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE != '' && secrets.PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID || '' }}
-          PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE != '' && secrets.PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY || '' }}
-          PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE != '' && secrets.PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID || '' }}
-          PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE != '' && secrets.PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY || '' }}
+          KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
+          KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+          KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
+          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
+          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: |
           python3 -I .github/scripts/staging_stream_config.py --trial-preflight >> "$GITHUB_OUTPUT"
 
@@ -510,8 +515,8 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
-          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
-          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_ENDPOINT || vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
+          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_REGION || vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
           PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
           PRIVATE_TRIAL_IDENTITY_MODE: ${{ contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_identity_mode || '' }}
           PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED: ${{ (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED) || (needs.gate.outputs.private_trial_upload == '1' && 'true' || 'false') }}
@@ -781,8 +786,8 @@ jobs:
         if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && needs.gate.outputs.private_trial_s3_scope != ''
         env:
           PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
-          PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID: ${{ secrets.PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID }}
-          PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY: ${{ secrets.PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY }}
+          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
+          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
         run: python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
       - name: Recheck private preparation before deploy
         if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != ''
@@ -801,7 +806,7 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || '' }}
+          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
             status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
@@ -1489,8 +1494,8 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
-          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
-          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_ENDPOINT || vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
+          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_REGION || vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
           PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION }}
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
           PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
@@ -1501,8 +1506,8 @@ jobs:
         if: needs.gate.outputs.private_trial_s3_scope != ''
         env:
           PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
-          PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID: ${{ secrets.PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID }}
-          PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY: ${{ secrets.PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
         run: python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials stream
       - name: Recheck private preparation before deploy
         if: needs.gate.outputs.private_trial_prepare != ''

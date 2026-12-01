@@ -551,8 +551,10 @@ closeout.
 Before arming, verify upload and playback on the reviewed serving endpoint.
 Also require a passing [cleanup qualification](#protected-cleanup-dispatch)
 on the exact endpoint, region and bucket the cleanup runner will match to
-the trial receipt. Require the pinned `nntunev2-private-fixtures-staging`
-bucket. Stop on a different bucket and resolve the storage configuration
+the trial receipt. Use the exact bucket selected for the trial,
+`nntunev2-private-fixtures-staging` or `nntune-staging`. For Kofra,
+match the probe to the protected `KOFRA_S3_*` settings.
+Stop on a different bucket and resolve the storage configuration
 before attempting qualification. If restoring settings changes the endpoint
 or region, repeat the exact-version HEAD and DELETE qualification on fresh
 disposable versions in the pinned bucket at that target. Qualify its two-key

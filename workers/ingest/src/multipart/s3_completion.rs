@@ -52,7 +52,10 @@ mod programmatic;
 
 #[path = "s3_fixture_retirement.rs"]
 mod fixture_retirement;
-pub use fixture_retirement::{FixtureRetirementError, FixtureVersionRemover};
+pub use fixture_retirement::{
+    FixtureRetirementError, FixtureVersionRemover, PRIVATE_TRIAL_FIXTURE_BUCKET,
+    PRIVATE_TRIAL_KOFRA_BUCKET,
+};
 
 #[path = "s3_reconcile.rs"]
 mod reconcile;

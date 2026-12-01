@@ -8,7 +8,8 @@ use super::{
 #[path = "s3_fixture_preflight.rs"]
 mod preflight;
 
-const BUCKET: &str = "nntunev2-private-fixtures-staging";
+pub const PRIVATE_TRIAL_FIXTURE_BUCKET: &str = "nntunev2-private-fixtures-staging";
+pub const PRIVATE_TRIAL_KOFRA_BUCKET: &str = "nntune-staging";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FixtureRetirementError {
@@ -23,14 +24,21 @@ pub struct FixtureVersionRemover(S3CompletionSender);
 impl FixtureVersionRemover {
     pub fn new(
         configuration: [u8; 16],
+        bucket: &str,
         endpoint: &str,
         region: String,
         access_key: String,
         secret_key: String,
     ) -> Result<Self, FixtureRetirementError> {
+        if !matches!(
+            bucket,
+            PRIVATE_TRIAL_FIXTURE_BUCKET | PRIVATE_TRIAL_KOFRA_BUCKET
+        ) {
+            return Err(FixtureRetirementError::Refused);
+        }
         S3CompletionSender::new(
             configuration,
-            BUCKET.into(),
+            bucket.into(),
             endpoint,
             region,
             access_key,
@@ -42,7 +50,7 @@ impl FixtureVersionRemover {
 
     /// Check the runner's selected bucket before it commits the SQL fence.
     pub fn matches_bucket(&self, bucket: &str) -> bool {
-        bucket == BUCKET
+        self.0.matches_storage(self.0.configuration, bucket)
     }
 
     /// Delete and confirm absence of the same version. Repeating an exact

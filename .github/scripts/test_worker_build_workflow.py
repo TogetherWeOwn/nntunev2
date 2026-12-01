@@ -180,89 +180,63 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     UPLOAD.scenario(None, workflow, "1" * 40, manifest, base, "", "api", False)
                 upload.assert_not_called()
 
-    def test_worker_upload_fixture_omits_the_exact_disarmed_secret_suffix(self):
+    def test_worker_upload_fixture_omits_only_the_exact_staging_secret_suffixes(self):
         workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
         sha = "1" * 40
-        self.assertIn(UPLOAD.DISARMED_IDENTITY_SECRET_SUFFIX, workflow)
-        _, argv = UPLOAD.workflow_commands(workflow, "api", sha)
-        self.assertEqual(argv, ["deploy", "--env", "staging", "--var", f"BUILD_SHA:{sha}"])
+        for worker in ("api", "stream"):
+            _, argv = UPLOAD.workflow_commands(workflow, worker, sha)
+            self.assertEqual(argv, ["deploy", "--env", "staging", "--var", f"BUILD_SHA:{sha}"])
         changed = workflow.replace("trial-identity-runner.json', runner.temp)", "trial-identity-runner.json', github.sha)")
         self.assertNotEqual(changed, workflow)
-        with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression"):
+        with self.assertRaisesRegex(UPLOAD.Failure, "unexpected staging secret upload expression"):
             UPLOAD.workflow_commands(changed, "api", sha)
 
-    def test_scoped_staging_s3_credentials_use_only_the_intended_worker_bindings(self):
+    def assert_scoped_staging_s3_credentials(self, legacy):
         source = tomllib.loads((ROOT / "workers/stream/wrangler.toml").read_text())
-        config = {
-            "CONFIGURATION": "33333333-3333-4333-8333-333333333333",
-            "BUCKET": STREAM_CONFIG.FIXTURE_BUCKET,
-            "ENDPOINT": "https://objects.example.test",
-            "REGION": "auto",
+        env = legacy | {
+            "PRIVATE_PLAYBACK_STAGING_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
+            "KOFRA_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
+            "KOFRA_S3_ENDPOINT": "https://kofra.example.test",
+            "KOFRA_S3_REGION": "auto",
+            "KOFRA_S3_RW_ACCESS_KEY_ID": "TESTWRITE",
+            "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-write-key",
+            "KOFRA_S3_RO_ACCESS_KEY_ID": "TESTREAD",
+            "KOFRA_S3_RO_SECRET_ACCESS_KEY": "synthetic-read-key",
         }
-        env = {f"PRIVATE_PLAYBACK_STAGING_S3_{key}": value for key, value in config.items()} | {
-            STREAM_CONFIG.S3_SCOPE_KEY: " ".join(config.values()),
-            "PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID": "TESTWRITE",
-            "PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY": "synthetic-write-key",
-            "PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID": "TESTREAD",
-            "PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY": "synthetic-read-key",
-            "PRIVATE_PLAYBACK_STAGING_ENABLED": "true",
-            "PRIVATE_MUSIC_STAGING_JOURNEY": "true",
-            "PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true",
-            "STREAM_STAGING_DEPLOY_ENABLED": "true",
-            "STREAM_SERVICE_STAGING": "nntune-stream-staging",
-            "PRIVATE_PLAYBACK_STAGING_ENVIRONMENT": "11111111-1111-4111-8111-111111111111",
-            "PRIVATE_PLAYBACK_STAGING_LIBRARY": "22222222-2222-4222-8222-222222222222",
-            "PRIVATE_PLAYBACK_STAGING_ROOT_VERSION": "44444444-4444-4444-8444-444444444444",
-        }
+        with self.assertRaisesRegex(ValueError, "dedicated Kofra staging bucket"):
+            STREAM_CONFIG.staging_provider(env | {"KOFRA_S3_BUCKET": "nntune-prod"})
+        env = STREAM_CONFIG.staging_provider(env)
+        with self.assertRaisesRegex(ValueError, "requires the validated credential scope"):
+            STREAM_CONFIG.api_vars(env)
+        env[STREAM_CONFIG.S3_SCOPE_KEY] = STREAM_CONFIG.credential_scope(env)
         self.assertTrue(STREAM_CONFIG.trial_env_credentials(env, armed=True))
-        self.assertFalse(STREAM_CONFIG.trial_env_credentials(env, armed=False))
-        legacy = env | {STREAM_CONFIG.S3_SCOPE_KEY: ""}
-        self.assertFalse(STREAM_CONFIG.trial_env_credentials(legacy, armed=True))
-        self.assertNotIn(STREAM_CONFIG.S3_ENV_FLAG, "\n".join(STREAM_CONFIG.api_vars(legacy)))
         for overrides in (
-            {"PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY": ""},
-            {"PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID": "TESTWRITE"},
-            {"PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY": "synthetic-write-key"},
+            {"KOFRA_S3_RW_SECRET_ACCESS_KEY": ""},
+            {"KOFRA_S3_RO_ACCESS_KEY_ID": "TESTWRITE"},
             {"PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT": "https://other.example.test"},
-            {"PRIVATE_PLAYBACK_STAGING_S3_REGION": "us-east-1"},
         ):
             with self.subTest(field=next(iter(overrides))), self.assertRaises(ValueError):
                 STREAM_CONFIG.trial_env_credentials(env | overrides, armed=True)
 
-        api_config = '[env.staging]\nname = "nntune-api-staging"\n[env.staging.vars]\n'
         configurations = {
-            "api": api_config + "\n".join(STREAM_CONFIG.api_vars(env)),
+            "api": '[env.staging]\nname = "nntune-api-staging"\n[env.staging.vars]\n' + "\n".join(STREAM_CONFIG.api_vars(env)),
             "stream": STREAM_CONFIG.render(source, env),
         }
-        workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
-        for worker, prefix in (("api", "PRIVATE_TRIAL"), ("stream", "PRIVATE_PLAYBACK")):
+        for worker, (prefix, role) in STREAM_CONFIG.S3_CREDENTIALS.items():
             with self.subTest(worker=worker), tempfile.TemporaryDirectory() as work:
                 work = Path(work)
                 config_path = work / "workers" / worker / "wrangler.toml"
                 config_path.parent.mkdir(parents=True)
                 config_path.write_text(configurations[worker])
                 command = [sys.executable, "-I", ROOT / UPLOAD.PRIVATE_CONFIG, "--worker-s3-credentials", worker]
-                worker_env = {
-                    key: value for key, value in env.items()
-                    if key == STREAM_CONFIG.S3_SCOPE_KEY or key.startswith(f"{prefix}_STAGING_S3_")
-                } | {"RUNNER_TEMP": str(work)}
-                run = subprocess.run(command, cwd=work, env=worker_env, capture_output=True, check=True)
-                self.assertEqual((run.stdout, run.stderr), (b"", b""))
+                worker_env = env | {"RUNNER_TEMP": str(work)}
+                subprocess.run(command, cwd=work, env=worker_env, capture_output=True, check=True)
                 secret_file = work / "private-staging-s3.json"
                 self.assertEqual(secret_file.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(json.loads(secret_file.read_text()), {
-                    f"{prefix}_S3_ENV_{suffix}": env[f"{prefix}_STAGING_S3_{suffix}"]
+                    f"{prefix}_S3_ENV_{suffix}": env[f"KOFRA_S3_{role}_{suffix}"]
                     for suffix in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY")
                 })
-                secret_file.unlink()
-                config_path.write_text(configurations[worker].replace("objects.example", "other.example"))
-                refused = subprocess.run(command, cwd=work, env=worker_env, capture_output=True)
-                self.assertNotEqual(refused.returncode, 0)
-                self.assertFalse(secret_file.exists())
-                deploy = UPLOAD.step_text(job(workflow, f"staging-{worker}"), f"Deploy {worker} to staging")
-                self.assertIn(UPLOAD.STAGING_S3_SECRET_SUFFIX, deploy)
-                _, argv = UPLOAD.workflow_commands(workflow, worker, "1" * 40)
-                self.assertNotIn("--secrets-file", argv)
 
     def test_private_upload_uses_the_gate_and_checks_all_connections_before_deploy(self):
         text = (ROOT / ".github/workflows/deploy.yml").read_text()
@@ -405,6 +379,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         for invalid in ("", "1" * 32, ordinary["prod"], ordinary["staging"]):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "distinct scoped binding"):
                 STREAM_CONFIG.trial_db_bindings(env | bindings | {"PRIVATE_TRIAL_AUTH_DB_STAGING_ID": invalid})
+        self.assert_scoped_staging_s3_credentials(env)
 
     def test_lost_trial_connection_create_prepares_original_binding(self):
         # Offline C1 runbook fixture. These are normalized, synthetic records

@@ -7,7 +7,12 @@ use nntune_ingest::{
         admin_publish_match::{release_lookup, CompleteReleaseCandidates, FileNumbering},
         MbSearchHit,
     },
-    multipart::{s3_completion::S3CompletionSender, session_outcome::CompletionScope},
+    multipart::{
+        s3_completion::{
+            S3CompletionSender, PRIVATE_TRIAL_FIXTURE_BUCKET, PRIVATE_TRIAL_KOFRA_BUCKET,
+        },
+        session_outcome::CompletionScope,
+    },
 };
 use serde::Deserialize;
 use std::{
@@ -48,8 +53,6 @@ const BINDINGS: [&str; 4] = [
 ];
 pub(crate) const APP_BINDING: &str = "PRIVATE_TRIAL_APP_DB";
 pub(crate) const APP_ROLE: &str = "nntune_trial_app";
-
-const BUCKET: &str = "nntunev2-private-fixtures-staging";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,7 +145,14 @@ impl Selection {
         let library = scope("PRIVATE_PLAYBACK_LIBRARY").ok_or(Unconfirmed)?;
         let configuration = scope("PRIVATE_PLAYBACK_S3_CONFIGURATION").ok_or(Unconfirmed)?;
         let root_version = scope("PRIVATE_PLAYBACK_ROOT_VERSION").ok_or(Unconfirmed)?;
-        if var(env, "PRIVATE_PLAYBACK_S3_BUCKET").as_deref() != Some(BUCKET)
+        let scoped_keys =
+            var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true");
+        let bucket = if scoped_keys {
+            PRIVATE_TRIAL_KOFRA_BUCKET
+        } else {
+            PRIVATE_TRIAL_FIXTURE_BUCKET
+        };
+        if var(env, "PRIVATE_PLAYBACK_S3_BUCKET").as_deref() != Some(bucket)
             || permit
                 .policy
                 .library_scope
@@ -163,21 +173,20 @@ impl Selection {
             version,
             bytes: pepper.as_bytes(),
         }];
-        let (access_key, secret_key) =
-            if var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true") {
-                (
-                    "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
-                    "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
-                )
-            } else {
-                (
-                    "PRIVATE_TRIAL_S3_ACCESS_KEY_ID",
-                    "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY",
-                )
-            };
+        let (access_key, secret_key) = if scoped_keys {
+            (
+                "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
+                "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
+            )
+        } else {
+            (
+                "PRIVATE_TRIAL_S3_ACCESS_KEY_ID",
+                "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY",
+            )
+        };
         let sender = S3CompletionSender::new(
             configuration,
-            BUCKET.into(),
+            bucket.into(),
             &var(env, "PRIVATE_TRIAL_S3_ENDPOINT").ok_or(Unconfirmed)?,
             var(env, "PRIVATE_TRIAL_S3_REGION").ok_or(Unconfirmed)?,
             secret(env, access_key)?.to_string(),
@@ -304,7 +313,7 @@ impl Selection {
             async |id: &str, scope: &CompletionScope<'_>| load_authority(&reader, id, scope).await;
         let Some((fixture, mirror)) = sealed else {
             return permit
-                .replay(&mut publisher, &mut writer, BUCKET, auth, prepared, reload)
+                .replay(&mut publisher, &mut writer, bucket, auth, prepared, reload)
                 .await;
         };
         let lookup = release_lookup(&self.title).map_err(|_| Refused)?;
@@ -330,7 +339,7 @@ impl Selection {
                 auth,
                 prepared,
                 &sender,
-                BUCKET,
+                bucket,
                 &root,
                 until,
                 retain,

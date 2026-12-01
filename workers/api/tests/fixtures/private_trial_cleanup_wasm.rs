@@ -15,6 +15,7 @@ mod postgres;
 fn remover() -> FixtureVersionRemover {
     FixtureVersionRemover::new(
         [7; 16],
+        "nntunev2-private-fixtures-staging",
         "https://fixture.test:8443",
         "fixture-region".into(),
         "FIXTUREACCESS".into(),

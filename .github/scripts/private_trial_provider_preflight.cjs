@@ -96,6 +96,12 @@ async function runProbe(args, env) {
         || createHash('sha256').update(scope, 'utf8').digest('hex') !== expected) {
       return 'refused';
     }
+    try {
+      const bucket = env.PRIVATE_TRIAL_PREFLIGHT_BUCKET ?? 'nntunev2-private-fixtures-staging';
+      if (JSON.parse(scope)?.bucket !== bucket) return 'refused';
+    } catch {
+      return 'refused';
+    }
   }
   return qualify(bundle, env.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT ?? '',
     env.PRIVATE_PLAYBACK_STAGING_S3_REGION ?? '', scope, env.PRIVATE_TRIAL_PREFLIGHT_S3 ?? '');
