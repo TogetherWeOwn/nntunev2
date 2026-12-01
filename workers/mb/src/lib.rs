@@ -2895,6 +2895,13 @@ pub async fn main(
     env: worker::Env,
     _ctx: worker::Context,
 ) -> worker::Result<worker::Response> {
+    // A disarmed version must refuse even a warm edge-cache hit.
+    if env
+        .var("MB_STAGING_DISABLED")
+        .is_ok_and(|value| value.to_string() == "1")
+    {
+        return http_layer::not_found(&req, &env).await;
+    }
     if snapshot_backend_selected(
         env.var(MB_BACKEND_VAR)
             .map(|v| v.to_string())

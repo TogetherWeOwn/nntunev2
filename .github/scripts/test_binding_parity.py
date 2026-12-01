@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -26,10 +27,50 @@ from binding_parity import (
     parse_config,
     parse_ops_inventory,
 )
+from staging_mb_config import render as render_staging_mb
 
 SCRIPTS = Path(__file__).resolve().parent
 FIXTURES = SCRIPTS / "fixtures" / "binding-parity"
 REPO_ROOT = SCRIPTS.parents[1]
+
+
+class TestStagingMbConfig(unittest.TestCase):
+    def setUp(self):
+        self.manifest = tomllib.loads((SCRIPTS / "binding_manifest.toml").read_text())
+        workers = {worker["name"]: worker for worker in self.manifest["worker"]}
+        self.pin = {
+            name: next(item for item in workers[name]["binding"] if item["binding"] == "MB_DB")
+            for name in ("api", "mb")
+        }
+
+    def test_arm_uses_only_the_replacement_staging_pin(self):
+        staging_id = self.pin["mb"]["staging"]
+        self.assertEqual(self.pin["api"]["staging"], staging_id)
+        self.assertNotEqual(self.pin["mb"]["prod"], staging_id)
+        generated = tomllib.loads(render_staging_mb("arm", staging_id, self.manifest))
+        staging = generated["env"]["staging"]
+        self.assertEqual(staging["hyperdrive"], [{"binding": "MB_DB", "id": staging_id}])
+        self.assertFalse(staging["workers_dev"])
+        self.assertFalse(staging["preview_urls"])
+        self.assertNotIn("routes", staging)
+        self.assertNotIn("MB_STAGING_DISABLED", staging["vars"])
+        with self.assertRaises(ValueError):
+            render_staging_mb("arm", self.pin["mb"]["prod"], self.manifest)
+
+    def test_disarm_removes_catalogue_access_even_with_the_arm_variable(self):
+        generated = tomllib.loads(
+            render_staging_mb("disarm", self.pin["mb"]["staging"], self.manifest)
+        )
+        staging = generated["env"]["staging"]
+        self.assertEqual(staging["vars"]["MB_STAGING_DISABLED"], "1")
+        for key in ("hyperdrive", "kv_namespaces", "r2_buckets", "routes"):
+            self.assertNotIn(key, staging)
+        self.assertFalse(staging["workers_dev"])
+        self.assertFalse(staging["preview_urls"])
+        source = (REPO_ROOT / "workers/mb/src/lib.rs").read_text()
+        fetch_entry = source.split("#[worker::event(fetch)]", 1)[1]
+        self.assertLess(fetch_entry.index("MB_STAGING_DISABLED"), fetch_entry.index("Router::new()"))
+
 
 OPS_MD = """# fixture ops
 

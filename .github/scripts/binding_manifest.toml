@@ -45,7 +45,7 @@ prod = "d38a229748f6452bb417c6d33d277a8d"
 [[worker.binding]]
 binding = "MB_DB"
 type = "hyperdrive"
-staging = "1c6460d5112448888031973c87f671bc"
+staging = "f446a99b2ae147549049d6d02298eb48"
 prod = "1c6460d5112448888031973c87f671bc"
 
 [[worker]]
@@ -133,13 +133,12 @@ type = "service"
 name = "mb"
 config = "workers/mb/wrangler.toml"
 
-# The repeated id records the retired mirror. Window 2 pins the verified
-# replacement in both staging entries and Wrangler configs before wiring
-# HYPERDRIVE_ID_MB. Production is gated separately (docs/ops.md).
+# The staging pin is the Phase A replacement. The production pin is
+# historical and can never be reused (docs/ops.md).
 [[worker.binding]]
 binding = "MB_DB"
 type = "hyperdrive"
-staging = "1c6460d5112448888031973c87f671bc"
+staging = "f446a99b2ae147549049d6d02298eb48"
 prod = "1c6460d5112448888031973c87f671bc"
 
 [[worker.binding]]
