@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
+
+const id = kind => kind.repeat(32);
+const version = 'a1111111-1111-1111-1111-111111111111';
+const deployment = 'b1111111-1111-1111-1111-111111111111';
+const sha = 'a'.repeat(40);
+const env = {
+  DEPLOY_SHA: sha, ACCEPTED_SHA: sha, ACCEPTED_MODE: 'cutover', MIGRATED_SHA: sha,
+  DOMAIN: 'nntune.com', GITHUB_RUN_ATTEMPT: '1', CLOUDFLARE_ACCOUNT_ID: id('a'),
+  PRODUCTION_ZONE_ID: id('b'), WORKER_ID: id('c'), PRODUCTION_API_HYPERDRIVE_ID: id('d'),
+  PRODUCTION_DB_HOST: 'launch.postgres.psdb.cloud', PRODUCTION_DB_RUNTIME_LOGIN: 'runtime.branch',
+  PRODUCTION_INVITES_REQUIRED: 'true', PRODUCTION_MAINTENANCE_VERSION: version, PRODUCTION_MAINTENANCE_SHA: 'b'.repeat(40),
+  PRODUCTION_MAINTENANCE_DEPLOYMENT: deployment, PRODUCTION_ACCESS_OWNER_EMAIL: 'owner@example.test',
+  PRODUCTION_ACCESS_OTP_ID: version, PRODUCTION_ACCESS_SERVICE_TOKEN_ID: deployment,
+  PRODUCTION_ACCESS_CLIENT_ID: 'dummy-id', PRODUCTION_ACCESS_CLIENT_SECRET: 'dummy-secret',
+};
+const plain = (name, text) => ({ name, type: 'plain_text', text });
+
+function provider({ database = 'nntunev2_production', module = true, apiSha = sha, references = { domains: [] } } = {}) {
+  const routes = [], records = [], apps = [], policies = [], writes = [];
+  let count = 0;
+  return { writes, routes, records, apps, api: async (url, method = 'GET', body) => {
+    const path = url.split('?')[0];
+    const reply = result => ({ result });
+    if (method !== 'GET') writes.push([method, path]);
+    if (path === '/zones/' + env.PRODUCTION_ZONE_ID) {
+      return reply({ id: env.PRODUCTION_ZONE_ID, name: env.DOMAIN, status: 'active', account: { id: env.CLOUDFLARE_ACCOUNT_ID } });
+    }
+    if (path.includes('/hyperdrive/')) return reply({
+      id: env.PRODUCTION_API_HYPERDRIVE_ID, caching: { disabled: true }, origin: {
+        database, host: env.PRODUCTION_DB_HOST, user: env.PRODUCTION_DB_RUNTIME_LOGIN, port: 5432, scheme: 'postgres',
+      },
+    });
+    if (path.endsWith('/deployments')) return reply({ deployments: [{
+      id: deployment, strategy: 'percentage', versions: [{ version_id: version, percentage: 100 }],
+    }] });
+    if (path.endsWith('/subdomain')) return reply({ enabled: false, previews_enabled: false });
+    if (path.endsWith('/settings')) return reply({ observability: { redact_query_string: true } });
+    if (path.includes('/scripts/nntune-api/versions/')) return reply({ id: version, resources: { bindings: [
+      plain('BUILD_SHA', apiSha), plain('RP_ID', env.DOMAIN), plain('RP_ORIGIN', 'https://' + env.DOMAIN),
+      plain('INVITES_REQUIRED', 'true'), plain('PRIVATE_PLAYBACK_ENABLED', 'false'),
+      plain('HYPERDRIVE_CACHING_DISABLED', '1'), { name: 'HYPERDRIVE', type: 'hyperdrive', id: env.PRODUCTION_API_HYPERDRIVE_ID },
+    ] } });
+    if (path.includes('/workers/workers/') && path.includes('/versions/')) return reply({
+      id: version, bindings: [], annotations: { 'workers/tag': env.PRODUCTION_MAINTENANCE_SHA }, main_module: 'worker.mjs',
+      modules: [{ name: 'worker.mjs', content_base64: module ?
+        readFileSync(new URL('./production-maintenance/worker.mjs', import.meta.url)).toString('base64') : 'wrong' }],
+    });
+    if (path.endsWith('/workers/domains')) return reply([]);
+    if (path.endsWith('/workers/workers')) return reply([{ name: 'nntune-api', references }]);
+    if (path.endsWith('/access/apps/' + version)) return reply(apps[0]);
+    const list = path.endsWith('/policies') ? policies : path.includes('/access/apps') ? apps :
+      path.includes('/workers/routes') ? routes : records;
+    if (method === 'GET') return reply([...list]);
+    if (method === 'DELETE') {
+      const row = list.findIndex(value => path.endsWith('/' + value.id));
+      assert.ok(row >= 0);
+      return reply(list.splice(row, 1)[0]);
+    }
+    const row = { ...body, id: list === apps ? version : (++count).toString(16).padStart(32, '0') };
+    list.push(row);
+    return reply(row);
+  } };
+}
+
+test('a successor can replace the approved private API only before exposure', async () => {
+  const apiSha = 'c'.repeat(40);
+  const state = provider({ apiSha });
+  const approval = { ...env, ACCEPTED_MODE: 'api', PRODUCTION_REPLACED_API_SHA: apiSha };
+  assert.deepEqual(await firstLaunch('api-preflight', approval, state), { deploy: true });
+  await assert.rejects(firstLaunch('api-preflight', { ...approval, PRODUCTION_REPLACED_API_SHA: '' }, state), /candidate/);
+  await assert.rejects(firstLaunch('api-preflight', approval, provider({ apiSha, references: { domains: [{}] } })), /exposure/);
+  state.routes.push({ pattern: 'api.nntune.com/*', script: 'nntune-api' });
+  await assert.rejects(firstLaunch('api-preflight', approval, state), /route or domain/);
+});
+
+test('Web promotion requires the candidate migration and authenticated API build', async () => {
+  const health = build_sha => async () => Response.json({ ok: true, build_sha });
+  await verifyLiveApi(env, health(sha));
+  await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
+  await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
+});
+for (const [label, overrides, fixture, diagnostic] of [
+  ['wrong SHA', { ACCEPTED_SHA: 'b'.repeat(40) }, {}, /Wrong accepted candidate/],
+  ['wrong database', {}, { database: 'postgres' }, /Hyperdrive database/],
+  ['missing Access credential', { PRODUCTION_ACCESS_CLIENT_SECRET: '' }, {}, /Missing or invalid production Access/],
+  ['bad rollback target', {}, { module: false }, /maintenance rollback target/],
+]) {
+  test(label + ' refuses before any provider mutation', async () => {
+    const state = provider(fixture);
+    await assert.rejects(firstLaunch('cutover', { ...env, ...overrides }, state), diagnostic);
+    assert.deepEqual(state.writes, []);
+  });
+}
+
+test('cutover reads back exact apex and refuses recovery with different IDs', async () => {
+  const state = provider();
+  const result = await firstLaunch('cutover', env, { ...state, smoke: async () => {} });
+  assert.equal(state.routes.length, 4);
+  assert.equal(state.apps.length, 1);
+  const recovery = { ...env, ACCEPTED_MODE: 'recover-edge', PRODUCTION_EDGE_RECOVERY:
+    JSON.stringify({ sha, zone: env.PRODUCTION_ZONE_ID, ...result }) };
+  const writes = state.writes.length;
+  await assert.rejects(firstLaunch('recover-edge', { ...recovery,
+    PRODUCTION_EDGE_RECOVERY: JSON.stringify({ sha, zone: env.PRODUCTION_ZONE_ID, dns_id: null, route_ids: [] }),
+  }, state), /recovery identity/);
+  assert.equal(state.writes.length, writes);
+  await firstLaunch('recover-edge', recovery, state);
+  assert.equal(state.routes.length + state.records.length, 0);
+  assert.equal(state.apps.length, 1);
+});
+
+test('failed authenticated smoke withdraws DNS before routes and retains Access', async () => {
+  const state = provider();
+  await assert.rejects(firstLaunch('cutover', env, { ...state, smoke: async () => { throw new Error('injected'); } }),
+    /DNS and routes were withdrawn/);
+  const deletes = state.writes.filter(([method]) => method === 'DELETE');
+  assert.match(deletes[0][1], /dns_records/);
+  assert.equal(state.routes.length + state.records.length, 0);
+  assert.equal(state.apps.length, 1);
+});

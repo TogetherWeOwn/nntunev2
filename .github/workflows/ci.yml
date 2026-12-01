@@ -1629,6 +1629,8 @@ jobs:
         run: node --test ci/test-production-maintenance.mjs ci/test-production-switch-off.mjs
       - name: Validate first-release Worker and edge configuration
         run: python3 -I -B ci/test_production_launch_config.py
+      - name: Rehearse protected first-launch edge cutover and recovery
+        run: node --test ci/test-production-first-launch.mjs
       - name: Rehearse production Access smoke
         run: node --test ci/test-production-access-smoke.mjs
       - name: Unit-test candidate staging admission (offline synthetic evidence only)
