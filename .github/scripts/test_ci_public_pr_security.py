@@ -90,9 +90,9 @@ class PublicPrSecurityTests(unittest.TestCase):
 
     def test_required_repo_workflows_do_not_repeat_on_readiness(self):
         # ci.yml defers its lanes on drafts and fails ci-ok there, so its
-        # verdict depends on readiness and it must run again when marked ready.
+        # verdict depends on readiness and it runs again on each draft transition.
         for workflow, types in {
-            "ci": "opened, synchronize, reopened, ready_for_review",
+            "ci": "opened, synchronize, reopened, ready_for_review, converted_to_draft",
             "codeql": "opened, synchronize, reopened",
             "gitleaks": "opened, synchronize, reopened",
             "migrations-staging": "opened, synchronize, reopened",

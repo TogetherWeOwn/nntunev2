@@ -132,6 +132,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(verdict("schedule", "redundant", skipped), 0)
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "nzb-guard": "failure"}), 1)
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "api": "success"}), 1)
+        self.assertEqual(verdict("schedule", "redundant", {**skipped, "release-checks": "skipped"}), 1)
         self.assertEqual(verdict("push", "redundant", skipped), 1)
         self.assertEqual(verdict("pull_request", "draft", skipped), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, draft="true", skip=[]), 1)

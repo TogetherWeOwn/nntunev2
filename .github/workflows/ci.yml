@@ -6,7 +6,7 @@ name: ci
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   # Merge queue validation: every required check must report on
   # the queue's temporary merge commit, or the queue stalls on "Expected —
   # waiting". merge_group runs are never cancelled (see concurrency below).
@@ -234,6 +234,10 @@ jobs:
             exit 1
           fi
           echo "no tracked *.nzb files — clean"
+      # Merged guards share one checkout: fail if any step changed tracked
+      # files, so a later guard never reads anything but the tested tree.
+      - name: Require the tested tree to stay unmodified
+        run: git diff --exit-code HEAD --
 
   rust-wasm:
     needs: early
@@ -451,11 +455,11 @@ jobs:
       - name: Rehearse synthetic Subsonic recovery after process loss
         run: python3 -I scripts/test-subsonic-actions-cleanup.py rehearse-process-loss
 
-  # Offline guards that each ran well under a minute share one runner, so
-  # checkout and per-job minute rounding are paid once. Keep this job id in
-  # ci-ok's needs.
-  static-checks:
-    name: static-checks
+  # The migration gate and the offline pool and binding guards share one
+  # runner, so checkout and per-job minute rounding are paid once. Keep this
+  # job id in ci-ok's needs.
+  migrations-gate:
+    name: migrations-gate
     needs: ci-commits
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
@@ -567,6 +571,10 @@ jobs:
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
           python3 .github/scripts/test_migrations_gate_root_validity.py
+      # Merged guards share one checkout: fail if any step changed tracked
+      # files, so a later guard never reads anything but the tested tree.
+      - name: Require the tested tree to stay unmodified
+        run: git diff --exit-code HEAD --
 
   test-nntp:
     needs: early
@@ -1290,6 +1298,10 @@ jobs:
         run: python3 .github/scripts/check_dependabot_coverage.py --root .
       - name: Coverage-checker self-tests (match + drifted fixtures)
         run: python3 .github/scripts/test_check_dependabot_coverage.py
+      # Merged guards share one checkout: fail if any step changed tracked
+      # files, so a later guard never reads anything but the tested tree.
+      - name: Require the tested tree to stay unmodified
+        run: git diff --exit-code HEAD --
 
   rust-ingest:
     needs: early
@@ -1721,6 +1733,10 @@ jobs:
             printf '%s\n' "$output" | sed 's/^/| /'
             echo "docs-citations: $fixture fixture correctly failed"
           done
+      # Merged guards share one checkout: fail if any step changed tracked
+      # files, so a later guard never reads anything but the tested tree.
+      - name: Require the tested tree to stay unmodified
+        run: git diff --exit-code HEAD --
 
   # E2E harness static checks: typecheck + spec discovery with no staging
   # needed, so every PR proves the harness still compiles. The live suite
@@ -2564,7 +2580,7 @@ jobs:
   # both shards.
   ci-ok:
     name: ci-ok
-    needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, static-checks, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
@@ -2579,8 +2595,9 @@ jobs:
           # A nightly for a commit that already passed skips every planned suite.
           if [[ "${CI_MODE:-}" == redundant ]]; then
             if [[ "$CI_EVENT_NAME" == schedule && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
-              . as $jobs | .["ci-commits"].result == "success" and ($skip | length > 0) and
-              all($skip[]; $jobs[.].result == "skipped") and all(.[]; .result == "success" or .result == "skipped")
+              .["ci-commits"].result == "success" and ($skip | length > 0) and
+              all(to_entries[]; .key as $job | .value.result == (if ($skip + ["early", "billing-pool-fixture",
+                "public-pr-security"] | index($job)) != null then "skipped" else "success" end))
             ' <<< "$NEEDS_JSON" > /dev/null; then
               echo "ci-ok: nightly skipped; this commit already passed ci-ok within the last day"
               exit 0

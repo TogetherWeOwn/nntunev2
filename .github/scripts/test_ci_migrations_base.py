@@ -23,7 +23,7 @@ GATE = 'python3 .github/scripts/migrations_gate.py --root . --base-ref "$MIGRATI
 class TestMigrationWorkflow(unittest.TestCase):
     def setUp(self):
         self.jobs = split_jobs((ROOT / ".github/workflows/ci.yml").read_text())
-        self.job = self.jobs["static-checks"]
+        self.job = self.jobs["migrations-gate"]
         self.steps = split_steps(self.job)
 
     def test_selector_output_is_required_gate_input(self):
@@ -33,9 +33,9 @@ class TestMigrationWorkflow(unittest.TestCase):
             self.assertEqual([], check_required_step("ci-commits", job, command))
         for command in (GATE, "python3 .github/scripts/test_migrations_base.py",
                         "python3 .github/scripts/test_ci_migrations_base.py"):
-            self.assertEqual([], check_required_step("static-checks", self.job, command))
-        self.assertTrue({"static-checks", "release-checks", "ci-commits"} <= set(job_needs(self.jobs["ci-ok"])))
-        for name in ("release-checks", "static-checks"):
+            self.assertEqual([], check_required_step("migrations-gate", self.job, command))
+        self.assertTrue({"migrations-gate", "release-checks", "ci-commits"} <= set(job_needs(self.jobs["ci-ok"])))
+        for name in ("release-checks", "migrations-gate"):
             self.assertIn("ci-commits", job_needs(self.jobs[name]))
             self.assertIn("${{ needs.ci-commits.outputs.base_sha }}", self.jobs[name])
         steps = split_steps(job)
