@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from unittest import mock
 
-from ci_coverage import BACKEND, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
+from ci_coverage import BACKEND, CI_READERS, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
 from test_ci_pnpm_retry import job_level_field, split_jobs, split_steps, step_field
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +79,8 @@ class CoverageTests(unittest.TestCase):
             git("commit", "-qm", "Base")
             base = git("rev-parse", "HEAD")
             ci = SYNTHETIC_CI.replace
+            # Any ci.yml change also runs the suites whose tests read ci.yml.
+            READ = CI_READERS | {"worker-wasm-budget"}
             for files, includes, excludes, *change in (
                 (["docs/safe.md", "LICENSE"], [], SELECTABLE),
                 (["workers/stream/src/api_error.rs"], ["rust-wasm", "rust-test", "rust-mb"], WEB),
@@ -96,11 +98,12 @@ class CoverageTests(unittest.TestCase):
                 *[([path], WEB, BACKEND) for path in
                   ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json")],
                 (["workers/api/tests/fixtures/contract.json"], SELECTABLE, []),
-                ([".github/workflows/ci.yml"], ["web-e2e", "web-build"],
-                 SELECTABLE - {"web-e2e", "web-build"}, ci("needs: [early, web-build]",
-                                                          "needs: [web-build, early]")),
-                ([".github/workflows/ci.yml"], [], SELECTABLE, ci("  static-checks:\n", "  static-checks:\n    if: true\n")),
-                ([".github/workflows/ci.yml"], ["web-build"], SELECTABLE - {"web-build"},
+                ([".github/workflows/ci.yml"], {"web-e2e", "web-build"} | READ,
+                 SELECTABLE - {"web-e2e", "web-build"} - READ, ci("needs: [early, web-build]",
+                                                                 "needs: [web-build, early]")),
+                ([".github/workflows/ci.yml"], READ, SELECTABLE - READ,
+                 ci("  static-checks:\n", "  static-checks:\n    if: true\n")),
+                ([".github/workflows/ci.yml"], {"web-build"} | READ, SELECTABLE - {"web-build"} - READ,
                  ci("  web-build:\n    runs-on: *runner", "  web-build: # build\n    runs-on: *runner\n    timeout-minutes: 5")),
                 *[([path], SELECTABLE, []) for path in
                   ("apps/web/package.json", "docs/synthetic.json", "fixtures/synthetic.sql",
@@ -112,6 +115,7 @@ class CoverageTests(unittest.TestCase):
                     ci("    runs-on: &runner ubuntu-latest", "    runs-on: &runner ubuntu-24.04"),
                     ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: &own x"),
                     ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: *runner\n    env: {A: [&x 1]}"),
+                    ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: &-shared x"),
                 )],
             ):
                 with self.subTest(files=files, includes=includes):
@@ -174,6 +178,19 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn("early", job_level_field(jobs[job], "needs"))
                 needs = set(re.findall(r"[\w-]+", job_level_field(jobs[job], "needs"))) & SELECTABLE
                 self.assertEqual(needs, NEEDS.get(job, set()))
+
+    def test_ci_readers_cover_suites_that_read_ci_yml(self):
+        jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
+        reads = re.compile(r"workflows/ci\.yml|[\"']ci\.yml[\"']")
+        readers = {path for path in tracked if path.endswith((".py", ".rs", ".mjs", ".cjs", ".ts"))
+                   and reads.search((ROOT / path).read_text(encoding="utf-8", errors="replace"))}
+        expected = {"rust-test"} if any(p.endswith(".rs") for p in readers) else set()
+        for job in SELECTABLE:
+            body = re.sub(r"(?m)^\s*#.*$", "", jobs[job])
+            if any(Path(p).name in body for p in readers if not p.endswith(".rs")):
+                expected.add(job)
+        self.assertEqual(expected, CI_READERS)
 
     def test_web_jobs_name_only_web_inputs(self):
         # Every repository path a web job names is web input, a full-coverage

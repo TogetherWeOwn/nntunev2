@@ -33,6 +33,8 @@ FULL = {
 }
 # Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
 CONTROL = {"ci-commits", "early", "ci-ok"}
+# Suites whose own tests read ci.yml. test_ci_coverage.py pins this set.
+CI_READERS = {"rust-test", "worker-release-builds"}
 # Support files read by web jobs in ci.yml. test_ci_coverage.py pins this list
 # against every repository path those jobs name.
 WEB_SUPPORT = (
@@ -247,13 +249,13 @@ def workflow_jobs(base, tested, root):
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
     # Anchors defined in one job reach other jobs through aliases. Shell
     # operators such as && and 2>&1 are not anchors.
-    anchors = re.compile(r"(?<![&\w>])&[A-Za-z0-9_]")
+    anchors = re.compile(r"(?<![&\w>])&[^\s,\[\]{}&>|;)\"']")
     if "" in changed or changed & CONTROL or any(
         anchors.search(blocks.get(name, "")) for name in changed for blocks in texts
     ):
         return SELECTABLE
     # Other job changes run on every pull request already.
-    return changed & SELECTABLE
+    return changed & SELECTABLE | CI_READERS
 
 
 def plan(event, base, tested, root=None, draft=False, main_green=False):
