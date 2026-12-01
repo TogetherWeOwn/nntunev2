@@ -179,8 +179,10 @@ def web_inputs(tested, root):
         queue = []
         for path in batch:
             for match in LITERAL.finditer(blobs[files[path]]):
-                literal = match["path"].split("?", 1)[0]
-                fixed = re.split(r"[*{\[]", literal, maxsplit=1)[0]
+                # Drop Vite asset queries; any other ? is a glob wildcard.
+                literal = re.sub(r"\?(raw|url|inline|no-inline|worker|sharedworker|import)\b.*$", "",
+                                 match["path"])
+                fixed = re.split(r"[*?{\[]", literal, maxsplit=1)[0]
                 # Globs and templates read a whole directory, never just its index file.
                 whole = bool(match["tpl"]) or fixed != literal
                 if whole:

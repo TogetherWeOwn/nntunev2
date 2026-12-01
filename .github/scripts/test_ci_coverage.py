@@ -68,12 +68,14 @@ class CoverageTests(unittest.TestCase):
                   "import { a } from '../../../../e2e/helpers/journey.js';\n"
                   "import c from '../../../../workers/api/tests/fixtures/contract.json?raw';\n"
                   "const m = `../../../../fixtures/web/${name}/manifest.json`;\n"
-                  "const d = import.meta.glob('../../../../e2e/data/**/*.json');\n")
+                  "const d = import.meta.glob('../../../../e2e/data/**/*.json');\n"
+                  "const q = import.meta.glob('../../../../e2e/one/item?.json');\n")
             write("e2e/helpers/journey.ts", "export { b } from './shared.js';\n")
             write("e2e/helpers/shared.ts")
             write("e2e/tests/staging.spec.ts")
             write("e2e/data/set/a.json")
             write("e2e/data/index.ts")
+            write("e2e/one/item1.json")
             write("workers/api/tests/fixtures/contract.json")
             write(".github/workflows/ci.yml", SYNTHETIC_CI)
             git("add", ".")
@@ -97,7 +99,8 @@ class CoverageTests(unittest.TestCase):
                 ([".github/scripts/check_web_bundle_budget.py"], SELECTABLE, []),
                 (["e2e/tests/staging.spec.ts"], [], SELECTABLE),
                 *[([path], WEB, BACKEND) for path in
-                  ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json")],
+                  ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json",
+                   "e2e/one/item1.json")],
                 (["workers/api/tests/fixtures/contract.json"], SELECTABLE, []),
                 ([".github/workflows/ci.yml"], {"web-e2e", "web-build"} | READ,
                  SELECTABLE - {"web-e2e", "web-build"} - READ, ci("needs: [early, web-build]",
