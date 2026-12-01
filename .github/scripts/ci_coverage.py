@@ -29,7 +29,8 @@ WORKFLOW = ".github/workflows/ci.yml"
 # per job by workflow_jobs.
 FULL = {
     ".github/scripts/ci_coverage.py", ".github/scripts/test_ci_coverage.py",
-    ".github/scripts/migrations_base.py",
+    ".github/scripts/migrations_base.py", ".github/scripts/ci_evidence.py",
+    ".github/scripts/test_ci_evidence.py",
 }
 # Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
 CONTROL = {"ci-commits", "early", "ci-ok"}
@@ -264,11 +265,14 @@ def workflow_jobs(base, tested, root):
     return changed & SELECTABLE | CI_READERS
 
 
-def plan(event, base, tested, root=None, draft=False, main_green=False):
+def plan(event, base, tested, root=None, draft=False, main_green=False, reused=False):
     """Return (complete, areas, skip, mode) for one run."""
     if event == "schedule" and main_green:
         return True, {"redundant nightly (HEAD already passed ci-ok)"}, sorted(SELECTABLE), "redundant"
-    # Push, queue, dispatch and scheduled main runs always cover the full tree.
+    # A main push whose tree passed the full suite on its PR attests instead.
+    if event == "push" and reused:
+        return True, {"reused (same tree passed the full suite)"}, sorted(SELECTABLE), "reused"
+    # Otherwise push, queue, dispatch and scheduled runs cover the full tree.
     if event != "pull_request":
         return True, {"full"}, [], "full"
     if draft:
@@ -305,7 +309,8 @@ def main():
     event, base, tested, head = sys.argv[1:]
     draft = os.environ.get("CI_PR_DRAFT") == "true"
     main_green = os.environ.get("CI_MAIN_GREEN") == "true"
-    complete, areas, skip, mode = plan(event, base, tested, draft=draft, main_green=main_green)
+    complete, areas, skip, mode = plan(event, base, tested, draft=draft, main_green=main_green,
+                                       reused=os.environ.get("CI_REUSED") == "true")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         print("### CI coverage", file=summary)
         print(f"- Head `{head}`, tested `{tested}`, base `{base}`", file=summary)

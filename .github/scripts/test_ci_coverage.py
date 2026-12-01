@@ -161,6 +161,8 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(plan("schedule", base, moved, root, main_green=True)[2:],
                              (sorted(SELECTABLE), "redundant"))
             self.assertEqual(plan("push", base, moved, root, main_green=True)[2:], ([], "full"))
+            self.assertEqual(plan("push", base, moved, root, reused=True)[2:], (sorted(SELECTABLE), "reused"))
+            self.assertEqual(plan("schedule", base, moved, root, reused=True)[2:], ([], "full"))
             for workflow in ("name: ci\njobs:\n  bad\n", SYNTHETIC_CI + "defaults:\n  run:\n    shell: sh\n"):
                 write(".github/workflows/ci.yml", workflow)
                 git("commit", "-qam", "Unreadable or workflow-wide change")
@@ -234,6 +236,9 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "api": "success"}), 1)
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "release-checks": "skipped"}), 1)
         self.assertEqual(verdict("push", "redundant", skipped), 1)
+        self.assertEqual(verdict("push", "reused", skipped), 0)
+        self.assertEqual(verdict("schedule", "reused", skipped), 1)
+        self.assertEqual(verdict("push", "reused", {**skipped, "api": "success"}), 1)
         self.assertEqual(verdict("pull_request", "draft", skipped), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, draft="true", skip=[]), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, skip=[]), 0)
@@ -245,33 +250,6 @@ class CoverageTests(unittest.TestCase):
                 fake.chmod(0o755)
                 self.assertEqual(verdict("pull_request", "pr", {}, skip=[], number="7",
                                          path=directory + ":"), expected, answer)
-
-    def test_nightly_counts_only_recent_push_or_dispatch_passes(self):
-        jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))
-        step = next(s for s in split_steps(jobs["ci-commits"]) if step_field(s, "id") == "nightly")
-        self.assertEqual(step_field(step, "if"), "github.event_name == 'schedule'")
-        script, sha = run_block(step), "a" * 40
-        recent = subprocess.check_output(["date", "-u", "-d", "1 hour ago", "+%Y-%m-%dT%H:%M:%SZ"], text=True)
-        run = {"head_sha": sha, "head_branch": "main", "conclusion": "success", "event": "push",
-               "created_at": recent.strip()}
-        with tempfile.TemporaryDirectory() as directory:
-            fake = Path(directory) / "gh"
-            for runs, expected in (
-                ([run], "true"), ([{**run, "event": "workflow_dispatch"}], "true"),
-                ([{**run, "event": "schedule"}], "false"), ([{**run, "head_sha": "b" * 40}], "false"),
-                ([{**run, "created_at": "2000-01-01T00:00:00Z"}], "false"),
-                ([{**run, "conclusion": "failure"}], "false"), (None, "false"),
-            ):
-                with self.subTest(runs=runs):
-                    body = f"cat <<'EOF'\n{json.dumps({'workflow_runs': runs})}\nEOF" if runs else "exit 1"
-                    fake.write_text(f"#!/bin/bash\n{body}\n")
-                    fake.chmod(0o755)
-                    output = Path(directory) / "out"
-                    output.write_text("")
-                    subprocess.run(["bash", "-c", script], check=True, capture_output=True, timeout=30, env={
-                        "PATH": f"{directory}:{os.environ['PATH']}", "GITHUB_SHA": sha,
-                        "GITHUB_REPOSITORY": "synthetic/repo", "GITHUB_OUTPUT": str(output)})
-                    self.assertEqual(output.read_text(), f"main_green={expected}\n")
 
 
 if __name__ == "__main__":

@@ -38,8 +38,9 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
-      actions: read # Find an earlier passing run of this commit for the nightly.
+      actions: read # Full-suite evidence artifacts and their runs.
       contents: read
+      pull-requests: read # The PR merged as a main push.
     outputs:
       merge_sha: ${{ steps.commits.outputs.merge_sha }}
       base_sha: ${{ steps.commits.outputs.base_sha }}
@@ -47,6 +48,8 @@ jobs:
       coverage_complete: ${{ steps.coverage.outputs.complete }}
       skip: ${{ steps.coverage.outputs.skip }}
       mode: ${{ steps.coverage.outputs.mode }}
+      tree: ${{ steps.evidence.outputs.tree }}
+      reuse: ${{ steps.evidence.outputs.reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,22 +58,24 @@ jobs:
       - name: Resolve tested commit and comparison range
         id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
-      # Skip the nightly when a push or dispatch run passed for this commit
-      # within the last day. Earlier nightlies never count, so skips cannot chain.
-      - name: Find a recent passing run of this commit
-        id: nightly
-        if: github.event_name == 'schedule'
+      # Full-suite evidence by tree (ci_evidence.py; fails closed to a full run).
+      # A main push attests when its merged PR's final head passed the full
+      # suite on the same tree. The nightly is skipped only after a full push
+      # or dispatch run of this commit within the last day, so main still runs
+      # the full suite at least daily.
+      - name: Find full-suite evidence for this tree
+        id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ steps.commits.outputs.merge_sha }}
         run: |
           set -euo pipefail
-          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-          runs=$(timeout 20s gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f head_sha="$GITHUB_SHA" -f branch=main -f status=success -f per_page=50) || runs='{}'
-          green=$(jq -r --arg sha "$GITHUB_SHA" --arg since "$since" 'any(.workflow_runs[]?;
-            .head_sha == $sha and .head_branch == "main" and .conclusion == "success"
-            and (.event == "push" or .event == "workflow_dispatch") and .created_at >= $since)' <<< "$runs") || green=false
-          echo "main_green=$green" | tee -a "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse "$MERGE_SHA^{tree}")" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            python3 -I .github/scripts/ci_evidence.py nightly "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            python3 -I .github/scripts/ci_evidence.py reuse "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+          fi
       - name: Plan test coverage for these exact revisions
         id: coverage
         env:
@@ -78,7 +83,8 @@ jobs:
           MERGE_SHA: ${{ steps.commits.outputs.merge_sha }}
           HEAD_SHA: ${{ steps.commits.outputs.head_sha }}
           CI_PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
-          CI_MAIN_GREEN: ${{ steps.nightly.outputs.main_green == 'true' }}
+          CI_MAIN_GREEN: ${{ steps.evidence.outputs.main_green == 'true' }}
+          CI_REUSED: ${{ steps.evidence.outputs.reuse != '' }}
         run: python3 -I .github/scripts/ci_coverage.py "$GITHUB_EVENT_NAME" "$BASE_SHA" "$MERGE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Install the pinned workflow YAML scanner
         run: |
@@ -95,12 +101,14 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p test_workflow_pr_shas.py
       - name: Test CI coverage selection from Git
         run: python3 -m unittest discover -s .github/scripts -p test_ci_coverage.py
+      - name: Test full-suite evidence reuse
+        run: python3 -m unittest discover -s .github/scripts -p test_ci_evidence.py
 
   early:
     name: early CI checks
     needs: [ci-commits, public-text, nzb-guard]
     # An unavailable comparison still launches full tests. ci-ok rejects it.
-    if: ${{ !cancelled() && needs.public-text.result == 'success' && needs.nzb-guard.result == 'success' && needs.ci-commits.outputs.mode != 'redundant' }}
+    if: ${{ !cancelled() && needs.public-text.result == 'success' && needs.nzb-guard.result == 'success' && needs.ci-commits.outputs.mode != 'redundant' && needs.ci-commits.outputs.mode != 'reused' }}
     outputs:
       skip: ${{ needs.ci-commits.outputs.skip }}
     runs-on: &trusted-pr-runner ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
@@ -601,7 +609,7 @@ jobs:
     name: billing-pool-fixture
     needs: ci-commits
     # Deferred on draft pull requests and redundant nightlies (see ci-commits).
-    if: ${{ !cancelled() && needs.ci-commits.outputs.mode != 'draft' && needs.ci-commits.outputs.mode != 'redundant' }}
+    if: ${{ !cancelled() && needs.ci-commits.outputs.mode != 'draft' && !contains(fromJSON('["redundant","reused"]'), needs.ci-commits.outputs.mode) }}
     permissions: {}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -2601,17 +2609,17 @@ jobs:
               exit 1
             fi
           fi
-          # A nightly for a commit that already passed skips every planned suite.
-          if [[ "${CI_MODE:-}" == redundant ]]; then
-            if [[ "$CI_EVENT_NAME" == schedule && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
+          # A redundant nightly or a reused main push skips every planned suite.
+          if [[ "${CI_MODE:-}" == redundant || "${CI_MODE:-}" == reused ]]; then
+            if [[ "$CI_EVENT_NAME:$CI_MODE" =~ ^(schedule:redundant|push:reused)$ && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
               .["ci-commits"].result == "success" and ($skip | length > 0) and
               all(to_entries[]; .key as $job | .value.result == (if ($skip + ["early", "billing-pool-fixture",
                 "public-pr-security"] | index($job)) != null then "skipped" else "success" end))
             ' <<< "$NEEDS_JSON" > /dev/null; then
-              echo "ci-ok: nightly skipped; this commit already passed ci-ok within the last day"
+              echo "ci-ok: $CI_MODE; suites passed on the same tree: ${CI_REUSE:-a full main run within a day}"
               exit 0
             fi
-            echo "ci-ok: unexpected job result for a redundant nightly"
+            echo "ci-ok: unexpected job result for a $CI_MODE run"
             exit 1
           fi
           # A private PR still fails without the required public security scan.
@@ -2635,7 +2643,28 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           CI_MODE: ${{ needs.ci-commits.outputs.mode }}
+          CI_REUSE: ${{ needs.ci-commits.outputs.reuse }}
           CI_PR_NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
           CI_COVERAGE_COMPLETE: ${{ needs.ci-commits.outputs.coverage_complete }}
           CI_SKIP: ${{ needs.ci-commits.outputs.skip }}
+      # A complete first-attempt full pass records evidence for its tested tree
+      # (ci_evidence.py). Selective, re-run and reused runs record nothing.
+      - name: Record full-suite evidence for this tree
+        id: evidence
+        if: >-
+          github.run_attempt == 1 && needs.ci-commits.outputs.coverage_complete == 'true'
+          && needs.ci-commits.outputs.skip == '[]' && needs.ci-commits.outputs.tree != ''
+          && contains(fromJSON('["pr", "full"]'), needs.ci-commits.outputs.mode)
+        env:
+          TESTED_SHA: ${{ needs.ci-commits.outputs.merge_sha }}
+          TREE: ${{ needs.ci-commits.outputs.tree }}
+        run: printf 'tested=%s\ntree=%s\n' "$TESTED_SHA" "$TREE" > "$RUNNER_TEMP/ci-evidence.txt"
+      - name: Upload full-suite evidence
+        if: steps.evidence.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-evidence-${{ needs.ci-commits.outputs.tree }}
+          path: ${{ runner.temp }}/ci-evidence.txt
+          retention-days: 7
+          if-no-files-found: error
