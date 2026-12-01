@@ -5,6 +5,9 @@
   [0012-compliant-youtube-video-and-brainz-data.md](0012-compliant-youtube-video-and-brainz-data.md)
 - **Date:** 2026-10-13
 
+[ADR 0016](0016-private-musicbrainz-live-data-feed.md) supersedes this record's
+hourly-feed exclusion for the non-commercial personal launch.
+
 ## 2026-11-07 amendment: retirement and conditional bounded replacement
 
 This amendment supersedes conflicting Context, Decision and Consequences text

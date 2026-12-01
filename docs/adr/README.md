@@ -18,6 +18,7 @@
 | 0013 | [Shared popularity cache](0013-shared-popularity-cache.md) |
 | 0014 | [Backend provider account pool](0014-backend-provider-pool.md) |
 | 0015 | [Standard S3 storage boundary](0015-standard-s3-storage-boundary.md) |
+| 0016 | [MusicBrainz Live Data Feed for private personal use](0016-private-musicbrainz-live-data-feed.md) |
 
 ## Numbering and precedence
 
