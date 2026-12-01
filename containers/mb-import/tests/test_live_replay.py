@@ -65,6 +65,16 @@ class ReplayTest(unittest.TestCase):
             self.assertEqual(replay.publish(self.db, self.work)[0], self.packet.sequence)
             sql.assert_not_called()
 
+    def test_unretained_lookup_update_advances_without_expanding_scope(self):
+        unused = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest, (
+            change("artist_type", "u", {"id": "1"}, {"description": "Unretained field"}),
+        ))
+        self.assertTrue(replay.stage_packet(self.db, unused, self.work))
+        checkpoint, _, outbox = replay.local_state(self.db)
+        self.assertEqual(checkpoint[0], unused.sequence)
+        self.assertEqual(self.db.execute("SELECT kind, id FROM dirty").fetchall(), [])
+        self.assertNotIn(b"LOCK TABLE", outbox)
+
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_rollback_retry_and_replay_noop(self):
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
