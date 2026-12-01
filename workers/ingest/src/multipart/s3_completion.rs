@@ -1,6 +1,7 @@
 //! Signed multipart requests against the trusted ingest provider and bucket.
 
 use std::{
+    borrow::Cow,
     fmt::Write as _,
     future::Future,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -10,6 +11,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use nntune_core::{
     media_envelope::EnvelopeContext,
     origin_sealer::MAX_NEW_PLAINTEXT,
+    s3_kofra::KofraPin,
     s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
     s3_signing::{encode_query_value, S3PresignedPart, S3SigningKey},
 };
@@ -59,6 +61,9 @@ pub use fixture_retirement::{
 
 #[path = "s3_reconcile.rs"]
 mod reconcile;
+
+#[path = "s3_kofra.rs"]
+mod kofra;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum HeadConfirmationError {
@@ -418,17 +423,16 @@ impl S3CompletionSender {
         if !metadata.matches_context(context) {
             return Err(InvalidRequest);
         }
-        let S3Binding::VersionId(version) = locator.binding() else {
-            return Err(InvalidRequest);
-        };
+        let binding = locator.binding();
+        let (key, query) = binding.read_request(locator.key()).ok_or(InvalidRequest)?;
         let reply = self
             .signed_request(
                 SignedRequest {
                     configuration: context.identities[5],
                     bucket: locator.bucket(),
-                    key: locator.key(),
+                    key: &key,
                     method: "HEAD",
-                    query: format!("versionId={}", encode_query_value(version)),
+                    query,
                     body: &[],
                     payload_hash: hex::encode(Sha256::digest([])),
                     operation_headers: &[],
@@ -446,29 +450,38 @@ impl S3CompletionSender {
         {
             return Err(InvalidResponse);
         }
-        let observed_locator = reply
+        let version = reply
             .headers
             .get("x-amz-version-id")
-            .map_err(|_| InvalidResponse)?
-            .map(|observed| {
-                if observed.contains(',') {
-                    return Err(InvalidResponse);
-                }
-                S3Locator::new(
-                    self.bucket.clone(),
-                    locator.key().into(),
-                    S3Binding::VersionId(observed),
-                )
-                .map_err(|_| InvalidResponse)
-            })
-            .transpose()?;
+            .map_err(|_| InvalidResponse)?;
+        let observed_locator = if matches!(binding, S3Binding::Kofra(_)) {
+            let etag = reply.headers.get("etag").map_err(|_| InvalidResponse)?;
+            binding
+                .matches_headers(etag.as_deref(), version.as_deref())
+                .then_some(Cow::Borrowed(locator))
+        } else {
+            version
+                .map(|observed| {
+                    if observed.contains(',') {
+                        return Err(InvalidResponse);
+                    }
+                    S3Locator::new(
+                        self.bucket.clone(),
+                        locator.key().into(),
+                        S3Binding::VersionId(observed),
+                    )
+                    .map(Cow::Owned)
+                    .map_err(|_| InvalidResponse)
+                })
+                .transpose()?
+        };
         let content_length = content_length(&reply.headers).map_err(|()| InvalidResponse)?;
         completed
             .verify_head(
                 context,
                 Some(HeadReceipt {
                     configuration: Some(self.configuration),
-                    locator: observed_locator.as_ref(),
+                    locator: observed_locator.as_deref(),
                     content_length,
                 }),
             )
@@ -482,6 +495,9 @@ impl S3CompletionSender {
         put: SidecarPut<'a>,
         usable_until: SystemTime,
     ) -> Result<CompletedSidecar<'a>, SidecarDispatchError> {
+        if KofraPin::bucket(&self.bucket) {
+            return self.put_kofra_sidecar(put, usable_until).await;
+        }
         let (target, body) = put.request();
         let key = target.key.clone();
         let digest: [u8; 32] = Sha256::digest(body).into();
@@ -620,6 +636,7 @@ impl S3CompletionSender {
         if self.configuration != request.configuration
             || self.bucket != request.bucket
             || now() >= until
+            || (request.method == "DELETE" && KofraPin::bucket(&self.bucket))
         {
             return Err(());
         }

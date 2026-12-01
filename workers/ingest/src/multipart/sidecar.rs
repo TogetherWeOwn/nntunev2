@@ -101,6 +101,21 @@ impl<'a> SidecarPut<'a> {
         (&self.target, self.body)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn bind_kofra(
+        self,
+        address: &str,
+        etag: &str,
+        version: Option<&str>,
+    ) -> Result<CompletedSidecar<'a>> {
+        use nntune_core::s3_kofra::KofraPin;
+        if !KofraPin::bucket(self.target.bucket) {
+            return Err(SidecarError::Target);
+        }
+        let pin = KofraPin::encode(address, etag, version).ok_or(SidecarError::Version)?;
+        Ok(self.bind_pin(pin))
+    }
+
     /// Consume the plan and record only the opaque version from its successful
     /// PUT. No HEAD/GET or ETag fallback, and no assumed checksum echo.
     pub fn verify_reply(self, reply: SidecarPutReply<'_>) -> Result<CompletedSidecar<'a>> {
@@ -122,12 +137,16 @@ impl<'a> SidecarPut<'a> {
         {
             return Err(SidecarError::Version);
         }
-        Ok(CompletedSidecar {
+        Ok(self.bind_pin((*version).into()))
+    }
+
+    fn bind_pin(self, version: String) -> CompletedSidecar<'a> {
+        CompletedSidecar {
             target: self.target,
-            version: (*version).into(),
+            version,
             encoded_len: self.body.len(),
             origin_hash: self.origin_hash,
-        })
+        }
     }
 }
 

@@ -237,7 +237,11 @@ async fn run(
     file_selection: Option<(&[u8], &Function)>,
 ) -> Result<String, JsValue> {
     let configuration = id(7);
-    let bucket = "fixture-bucket";
+    let bucket = if mode == "sidecar-kofra" {
+        "nntune-staging"
+    } else {
+        "fixture-bucket"
+    };
     let sender = S3CompletionSender::new(
         if matches!(
             mode,
