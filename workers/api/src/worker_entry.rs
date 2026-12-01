@@ -7812,12 +7812,10 @@ fn render_header_pairs(
             .map(|(name, value)| ((*name).to_string(), value.clone())),
     );
     if let Some(reference) = crate::logging::request_reference(trace_id) {
-        pairs.push((crate::logging::REQUEST_ID_HEADER.into(), reference.into()));
+        let header = crate::logging::REQUEST_ID_HEADER;
+        pairs.push((header.into(), reference.into()));
         if !cors.is_empty() {
-            pairs.push((
-                "access-control-expose-headers".into(),
-                crate::logging::REQUEST_ID_HEADER.into(),
-            ));
+            pairs.push(("access-control-expose-headers".into(), header.into()));
         }
     }
     pairs

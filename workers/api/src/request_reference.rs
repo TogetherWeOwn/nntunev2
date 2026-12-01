@@ -31,20 +31,15 @@ pub(crate) fn finish(
         }
     }
 
-    if let Some(line) = request.finish(Worker::Api, status, error_class, worker_entry::now_millis())
-    {
+    let end_ms = worker_entry::now_millis();
+    if let Some(_line) = request.finish(Worker::Api, status, error_class, end_ms) {
         #[cfg(target_arch = "wasm32")]
-        worker::console_log!("{line}");
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = line;
+        worker::console_log!("{_line}");
     }
     let headers = response.headers_mut();
     headers.set(TRACE_HEADER, request.trace_id)?;
     if let Some(reference) = logging::request_reference(request.trace_id) {
         headers.set(REQUEST_ID_HEADER, reference)?;
-        if headers.has("access-control-allow-origin")? {
-            headers.append("access-control-expose-headers", REQUEST_ID_HEADER)?;
-        }
     }
     Ok(response)
 }
