@@ -82,10 +82,9 @@ non-media metadata caching are unchanged.
   absence of any reported rule, not an assertion of live Cloudflare-side
   state — see TTL section.
 - `nntunev2-art-staging` / `nntunev2-art-prod`: env and `ART_CACHE`
-  consumer per the real `workers/mb/wrangler.toml` (top-level plus
-  `env.staging` staging name; the `env.production` section still names the
-  staging bucket until the MB art-cache activation lands — see the
-  `docs/ops.md` reconciliation table) and the `docs/ops.md` environments matrix plus
+  consumer per `workers/mb/wrangler.toml` (default and `env.production`
+  use the production bucket, `env.staging` the staging bucket) and the
+  `docs/ops.md` environments matrix plus
   worker-bindings row for `mb`. Lookup/search JSON edge headers are wired
   per `workers/mb/src/lib.rs` (`LOOKUP_CACHE_TTL_S = 86400`,
   `SEARCH_CACHE_TTL_S = 300`, `cache_control`, `json_headers`,

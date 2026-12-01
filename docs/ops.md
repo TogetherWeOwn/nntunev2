@@ -41,7 +41,7 @@ integration prerequisites on sibling branches are:
 | [#2](https://github.com/TogetherWeOwn/nntunev2/pull/2), cache ADR | Physical audio/art buckets are separate per environment; prefixes live inside them. |
 | [#14](https://github.com/TogetherWeOwn/nntunev2/pull/14), scaffold | Replace placeholders only when activating the correct consumer bindings. |
 | [#10](https://github.com/TogetherWeOwn/nntunev2/pull/10), ingest | The real `workers/ingest/wrangler.toml` now uses the per-environment queue names with a live `[[queues.consumers]]` stanza in every environment. Do not enable the staging lane until the runbook gate clears (TWO-1660 search intake); see "Operator runbook: enabling staging-mb / staging-ingest" below. |
-| `workers/mb/wrangler.toml`, MB art cache | Staging binds `nntunev2-art-staging`; the prod section still names the staging bucket on purpose — the prod override to `nntunev2-art-prod` is owned by the MB art-cache activation (`[[known_drift]]` in `.github/scripts/binding_manifest.toml`). |
+| `workers/mb/wrangler.toml`, MB art cache | Staging binds `nntunev2-art-staging`. Both production configs bind `nntunev2-art-prod`. |
 | [#11](https://github.com/TogetherWeOwn/nntunev2/pull/11), E2E | Supply the two pending Access client secrets before enabling the staging URL; see the Access section. |
 
 Their owners must coordinate these fixes at the next permitted review round and
@@ -826,6 +826,7 @@ edge. The read never consults the invite ledger or writes audit events.
 | `nntunev2-staging` | `61c87403f119430bbc3a7f571df47002` / `HYPERDRIVE_ID_STAGING` | `nntunev2_staging` on app `main` | staging app, new runtime role (host-reported) |
 | `nntunev2-prod` | `d38a229748f6452bb417c6d33d277a8d` / `HYPERDRIVE_ID_PROD` | `postgres` on app `main` | reserved prod app; clean launch DB deferred |
 | `nntunev2-mb` | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** / `HYPERDRIVE_ID_MB` **unset** | retired origin; replacement unbound | unavailable; no activated replacement |
+| `nntunev2-mb-staging` | `11219d11ea234a0c9cb58c48ce360d9d` | stale origin | retire by exact ID after checking live references |
 
 The three-config GET inventory from 2026-10-13 is historical. The 2026-11-06
 cleanup supersedes its MB entry: deletion was followed by GET 404, and the
@@ -969,7 +970,7 @@ config sources in the Non-storage bindings inventory below.
 |---|---|---|---|---|---|
 | `stream` (`workers/stream/wrangler.toml`) | `AUDIO_CACHE` | R2 | `nntunev2-audio-staging` | `nntunev2-audio-prod` | name-bound, no ID |
 | `ingest` (`workers/ingest/wrangler.toml`) | `AUDIO_PUBLISH` | R2 | `nntunev2-audio-staging` | `nntunev2-audio-prod` | name-bound, no ID; write-only publication binding (same buckets as `AUDIO_CACHE`), bucket name mirrored in the `AUDIO_BUCKET_NAME` var |
-| `mb` (`workers/mb/wrangler.toml`) | `ART_CACHE` | R2 | `nntunev2-art-staging` | `nntunev2-art-prod` | name-bound, no ID; the prod section still names the staging bucket until the MB art-cache activation lands (`[[known_drift]]`) |
+| `mb` (`workers/mb/wrangler.toml`) | `ART_CACHE` | R2 | `nntunev2-art-staging` | `nntunev2-art-prod` | name-bound, no ID |
 | `mb` | `MB_DB` | Hyperdrive | `nntunev2-mb` logical inventory; replacement unbound | intended only, not enabled | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** (stale committed metadata) / `HYPERDRIVE_ID_MB` **unset** |
 | `api` (`workers/api/wrangler.toml.example`) | `HYPERDRIVE` | Hyperdrive | `nntunev2-staging` | reserved: do not enable; clean launch DB deferred | staging `61c87403f119430bbc3a7f571df47002` / `HYPERDRIVE_ID_STAGING`; prod `d38a229748f6452bb417c6d33d277a8d` / `HYPERDRIVE_ID_PROD` |
 | `api` (`workers/api/wrangler.toml.example`) | `MB_DB` | Hyperdrive | `nntunev2-mb` logical inventory; replacement unbound | intended only, not enabled | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** (stale committed metadata) / `HYPERDRIVE_ID_MB` **unset** |
@@ -982,10 +983,7 @@ owning lanes, not here): the ingest queue names are aligned — the real
 `workers/ingest/wrangler.toml` declares the per-environment producer, consumer
 and DLQ names above. Committed declarations do not prove live consumers: the
 2026-11-06 staging receipt reported none on either staging queue, and this
-update makes no production-consumer claim. The remaining tracked config drift
-is the mb prod `ART_CACHE` override (see the `ART_CACHE` row
-above and `[[known_drift]]` in `.github/scripts/binding_manifest.toml`). Do
-not add a nested `[[queues.consumers.dead_letter_queue]]` table: Wrangler
+update makes no production-consumer claim. Do not add a nested `[[queues.consumers.dead_letter_queue]]` table: Wrangler
 rejects that shape, so it will not configure dead-letter routing.
 
 ### Non-storage bindings inventory (DO, Analytics Engine, service)
@@ -1835,14 +1833,30 @@ database URLs, environment values, or personal login identities in them.
 
 ## Operator runbook: enabling staging-mb / staging-ingest
 
-**Unavailable as of 2026-11-07 — do not execute the sequence below.** The
-former MB config is deleted; the conditional replacement is not an imported,
-ready or activated mirror. Keep `HYPERDRIVE_ID_MB` unset and the ingest enable
-gate disabled. See the [dated lifecycle inventory](#planetscale-postgres) and
-[ADR 0007 amendment](adr/0007-mb-mirror.md#2026-11-07-amendment-retirement-and-conditional-bounded-replacement).
+**Rank 157 Phase A.** The 2026-11-28 handoff reports the old mirror absent.
+The Operator provisions PostgreSQL `nntunev2-mb` in `togetherweown` /
+`us-east` on PS-5 single-node with only `main`, no dev branches or extra
+replicas, a 50 GiB auto-grow cap and at most $10/month all-in. Apply the
+ordered mirror migrations and use separate least-privilege loader, observer
+and Hyperdrive roles. Keep `DUMP_SEQ` unset and the Live Data Feed retired.
+Verify the official CC0 archive digest and run `etl.sh` with the archive
+timestamp and `MB_ETL_IMPORT_ONLY=1`. Use guarded Boat offload or keep
+`/home` strictly above 60 GB free throughout. Delete temporary tarballs
+immediately. For COPY, match the direct endpoint and SQL database to the
+receipt over `verify-full`; retain archive and TSV digests, native validator
+source, SHA-256, architecture and ABI, plus security and release acceptance.
+Require ten-table readiness and one to five lookup/search probes.
 
-Before this sequence becomes executable, require validated import/readiness
-and separately accepted activation. After the initial load, the Operator can
+Hold the Phase A merge and `HYPERDRIVE_ID_MB` through Rank 155 Step 5 and
+[C3 disposal](staging-trial-disposal.md). Pushes to `main` redeploy staging.
+The Operator verifies a fresh Hyperdrive ID and retires the stale ID in
+the inventory. In Window 2, align both staging Wrangler and manifest
+`MB_DB` pins before wiring the fresh ID and promoting MB and API through
+the [staging checklist](#staging-promotion-checklist). Record cached and
+uncached p95 and cache-hit ratio. Keep ingest disabled until Rank 158.
+
+**Rank 158 ingest activation.** Begin the sequence below after Window 2
+lookup/search acceptance and the Rank 158 intake gate. After the initial load, the Operator can
 use the [read-only mirror readiness check](../containers/mb-import/README.md#initial-mirror-readiness)
 to attach cursor, row-count and release lookup evidence to the existing import
 handoff. Keep that evidence with the approved source and target, elapsed time

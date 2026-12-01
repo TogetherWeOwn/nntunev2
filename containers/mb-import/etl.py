@@ -146,6 +146,7 @@ def required_int(field: str, context: str) -> int:
 # importer's plain-file contract is unchanged.
 CONSUME_INPUTS = os.environ.get("MB_ETL_CONSUME_INPUTS") == "1"
 GZIP_OUTPUT = os.environ.get("MB_ETL_GZIP_OUTPUT") == "1"
+IMPORT_ONLY = os.environ.get("MB_ETL_IMPORT_ONLY") == "1"
 OUTPUT_SUFFIX = ".tsv.gz" if GZIP_OUTPUT else ".tsv"
 
 
@@ -551,9 +552,10 @@ def main() -> int:
         curated_link = dump_dir / "curated"
         if curated_link.exists() and not curated_link.is_symlink():
             raise ValueError(f"refusing to replace non-symlink output path: {curated_link}")
+        families = () if IMPORT_ONLY else ENTITY_RELATIONS
         if CONSUME_INPUTS:
             # Reject incomplete or ambiguous relationship inputs before rows() can unlink anything.
-            for source, target in (*ENTITY_RELATIONS, ("recording", "recording")):
+            for source, target in (*families, ("recording", "recording")):
                 resolve_input(dump_dir / f"l_{source}_{target}")
 
         with tempfile.TemporaryDirectory(prefix="mb-etl-", dir=dump_dir) as work:
@@ -649,31 +651,32 @@ def main() -> int:
                 counts["area"] = load(db, dump_dir / "area", FIELD_COUNTS["area"], (AREA_ID,), "area", "id", as_ints("area.id", (0,)))
                 counts["iso_3166_1"] = load(db, dump_dir / "iso_3166_1", FIELD_COUNTS["iso_3166_1"], (ISO_AREA_ID, ISO_CODE), "iso_3166_1", "area,code", as_ints("iso_3166_1.area", (0,)))
                 counts["artist"] = load(db, dump_dir / "artist", FIELD_COUNTS["artist"], (ARTIST_ID, ARTIST_GID, ARTIST_NAME, ARTIST_SORT_NAME, ARTIST_TYPE_ID, ARTIST_AREA_ID), "artist", "id,gid,name,sort_name,type_id,area_id,canonical_id", as_ints("artist.id", (0, 4, 5), (4, 5), mark_canonical_id=True))
-                counts["artist_alias"] = load_aliases(db, dump_dir, "artist")
-                counts["work_type"] = load(
-                    db, dump_dir / "work_type", FIELD_COUNTS["work_type"],
-                    (WORK_TYPE_LOOKUP_ID, WORK_TYPE_NAME), "work_type", "id,name", work_type_values,
-                )
-                counts["work"] = load(
-                    db, dump_dir / "work", FIELD_COUNTS["work"],
-                    (WORK_ID, WORK_GID, WORK_NAME, WORK_TYPE_ID), "work", "id,gid,name,type_id", work_values,
-                )
-                counts["work_alias"] = load_aliases(db, dump_dir, "work")
-                load(
-                    db, dump_dir / "label_type", FIELD_COUNTS["label_type"],
-                    (LABEL_TYPE_LOOKUP_ID, LABEL_TYPE_NAME), "label_type", "id,name", label_type_values,
-                )
-                counts["label"] = load(
-                    db, dump_dir / "label", FIELD_COUNTS["label"],
-                    (LABEL_ID, LABEL_GID, LABEL_NAME, LABEL_CODE, LABEL_TYPE_ID),
-                    "label", "id,gid,name,code,type_id", label_values,
-                )
-                counts["label_alias"] = load_aliases(db, dump_dir, "label")
-                load(
-                    db, dump_dir / "release_label", FIELD_COUNTS["release_label"],
-                    (RELEASE_LABEL_ID, RELEASE_LABEL_RELEASE_ID, RELEASE_LABEL_LABEL_ID, RELEASE_LABEL_CATNO),
-                    "release_label", "id,release,label,number_key", release_label_values,
-                )
+                if not IMPORT_ONLY:
+                    counts["artist_alias"] = load_aliases(db, dump_dir, "artist")
+                    counts["work_type"] = load(
+                        db, dump_dir / "work_type", FIELD_COUNTS["work_type"],
+                        (WORK_TYPE_LOOKUP_ID, WORK_TYPE_NAME), "work_type", "id,name", work_type_values,
+                    )
+                    counts["work"] = load(
+                        db, dump_dir / "work", FIELD_COUNTS["work"],
+                        (WORK_ID, WORK_GID, WORK_NAME, WORK_TYPE_ID), "work", "id,gid,name,type_id", work_values,
+                    )
+                    counts["work_alias"] = load_aliases(db, dump_dir, "work")
+                    load(
+                        db, dump_dir / "label_type", FIELD_COUNTS["label_type"],
+                        (LABEL_TYPE_LOOKUP_ID, LABEL_TYPE_NAME), "label_type", "id,name", label_type_values,
+                    )
+                    counts["label"] = load(
+                        db, dump_dir / "label", FIELD_COUNTS["label"],
+                        (LABEL_ID, LABEL_GID, LABEL_NAME, LABEL_CODE, LABEL_TYPE_ID),
+                        "label", "id,gid,name,code,type_id", label_values,
+                    )
+                    counts["label_alias"] = load_aliases(db, dump_dir, "label")
+                    load(
+                        db, dump_dir / "release_label", FIELD_COUNTS["release_label"],
+                        (RELEASE_LABEL_ID, RELEASE_LABEL_RELEASE_ID, RELEASE_LABEL_LABEL_ID, RELEASE_LABEL_CATNO),
+                        "release_label", "id,release,label,number_key", release_label_values,
+                    )
                 counts["artist_credit_name"] = load(
                     db, dump_dir / "artist_credit_name", FIELD_COUNTS["artist_credit_name"],
                     (CREDIT_ID, CREDIT_POSITION, CREDIT_ARTIST_ID, CREDIT_NAME, CREDIT_JOIN_PHRASE),
@@ -685,14 +688,16 @@ def main() -> int:
                 counts["release_country"] = load(db, dump_dir / "release_country", FIELD_COUNTS["release_country"], (RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_YEAR), "release_country", "release,year", as_ints("release_country", (0, 1), (1,)))
                 counts["release_unknown_country"] = load(db, dump_dir / "release_unknown_country", FIELD_COUNTS["release_unknown_country"], (RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, RELEASE_UNKNOWN_COUNTRY_YEAR), "release_unknown_country", "release,year", as_ints("release_unknown_country", (0, 1), (1,)))
                 counts["release"] = load(db, dump_dir / "release", FIELD_COUNTS["release"], (RELEASE_ID, RELEASE_GID, RELEASE_NAME, RELEASE_CREDIT_ID, RELEASE_GROUP_ID), "release", "id,gid,name,credit,group_id,canonical_id", as_ints("release.id", (0, 3, 4), mark_canonical_id=True))
-                counts["release_alias"] = load_aliases(db, dump_dir, "release")
-                counts["release_group_alias"] = load_aliases(db, dump_dir, "release_group")
+                if not IMPORT_ONLY:
+                    counts["release_alias"] = load_aliases(db, dump_dir, "release")
+                    counts["release_group_alias"] = load_aliases(db, dump_dir, "release_group")
                 counts["recording"] = load(
                     db, dump_dir / "recording", FIELD_COUNTS["recording"],
                     (RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_LENGTH),
                     "recording", "id,gid,name,length,canonical_id", as_ints("recording.id", (0, 3), (3,), mark_canonical_id=True),
                 )
-                counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
+                if not IMPORT_ONLY:
+                    counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
                 counts["medium"] = load(db, dump_dir / "medium", FIELD_COUNTS["medium"], (MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION), "medium", "id,release,position", as_ints("medium.id", (0, 1, 2)))
                 counts["track"] = load(db, dump_dir / "track", FIELD_COUNTS["track"], (TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION), "track", "id,recording,medium,position", as_ints("track.id", (0, 1, 2, 3)))
                 # Relationship slice: resolve the allowlisted link-type and
@@ -730,7 +735,7 @@ def main() -> int:
 
                 relation_counts = {
                     (source, target): load_entity_relation(db, dump_dir, source, target)
-                    for source, target in ENTITY_RELATIONS
+                    for source, target in families
                 }
                 counts["l_recording_recording"] = load_entity_relation(db, dump_dir, "recording", "recording")
                 db.execute("CREATE INDEX entity_relation_link_lookup ON entity_relation(link, family)")
@@ -919,6 +924,8 @@ def main() -> int:
                 db.create_function("is_recording_mbid", 1,
                                    lambda gid: gid is not None and mbid_pattern.fullmatch(gid) is not None,
                                    deterministic=True)
+                # Import-only loads only the pinned video relation. Unresolved
+                # link/type rows still fail because their scope is unknown.
                 bad_l_rr = db.execute("""
                     SELECT CASE
                         WHEN r0.id IS NULL OR r1.id IS NULL THEN
@@ -935,14 +942,16 @@ def main() -> int:
                     LEFT JOIN recording r1 ON r1.id=l.entity1
                     LEFT JOIN entity_relation_link k ON k.id=l.link
                     LEFT JOIN link_type lt ON lt.id=k.link_type
-                    WHERE l.family='l_recording_recording' AND (
+                    WHERE l.family='l_recording_recording'
+                    AND (? OR k.id IS NULL OR lt.id IS NULL OR k.link_type=?)
+                    AND (
                         r0.id IS NULL OR r1.id IS NULL OR k.id IS NULL OR lt.id IS NULL
                         OR NOT r0.canonical_id OR NOT r1.canonical_id OR NOT lt.canonical_id
                         OR NOT is_recording_mbid(r0.gid) OR NOT is_recording_mbid(r1.gid)
                         OR lt.entity0 IS NOT 'recording' OR lt.entity1 IS NOT 'recording'
                     )
                     LIMIT 1
-                """).fetchone()
+                """, (not IMPORT_ONLY, music_video_type_id)).fetchone()
                 if bad_l_rr:
                     raise ValueError(f"l_recording_recording: {bad_l_rr[0]}")
                 for type_id, gid, name in db.execute("""
@@ -951,8 +960,8 @@ def main() -> int:
                         SELECT k.link_type FROM entity_relation l
                         JOIN entity_relation_link k ON k.id=l.link
                         WHERE l.family='l_recording_recording'
-                    )
-                """).fetchall():
+                    ) AND (? OR gid=?)
+                """, (not IMPORT_ONLY, MUSIC_VIDEO_LINK_GID)).fetchall():
                     if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", gid):
                         raise ValueError("l_recording_recording: invalid link_type GID")
                     if gid == MUSIC_VIDEO_LINK_GID and type_id != music_video_type_id:
@@ -975,8 +984,9 @@ def main() -> int:
                     ORDER BY a.id
                 """
                 artist_count = insert_select(db, artist_query, output_dir / curated_name("artist"), updated_at)
-                artist_alias_count = project_aliases(db, "artist", output_dir, updated_at)
-                recording_alias_count = project_aliases(db, "recording", output_dir, updated_at)
+                if not IMPORT_ONLY:
+                    artist_alias_count = project_aliases(db, "artist", output_dir, updated_at)
+                    recording_alias_count = project_aliases(db, "recording", output_dir, updated_at)
                 release_group_query = """
                     SELECT g.gid,g.name,a.gid,pt.name
                     FROM release_group g
@@ -987,7 +997,8 @@ def main() -> int:
                     ORDER BY g.id
                 """
                 release_group_count = insert_select(db, release_group_query, output_dir / curated_name("release_group"), updated_at)
-                release_group_alias_count = project_aliases(db, "release_group", output_dir, updated_at)
+                if not IMPORT_ONLY:
+                    release_group_alias_count = project_aliases(db, "release_group", output_dir, updated_at)
                 release_query = """
                     SELECT r.gid,a.gid,r.name,pt.name,
                            (SELECT MIN(year) FROM (SELECT rc.year FROM release_country rc WHERE rc.release=r.id UNION ALL SELECT ruc.year FROM release_unknown_country ruc WHERE ruc.release=r.id) WHERE year IS NOT NULL),
@@ -1007,17 +1018,18 @@ def main() -> int:
                     updated_at,
                     lambda row: (row[0], row[1], row[2], row[3], row[4], f"https://coverartarchive.org/release/{row[0]}/front-250", row[5]),
                 )
-                release_alias_count = project_aliases(db, "release", output_dir, updated_at)
-                # Release-group-only credits do not project here. Preserve
-                # the credited spelling and join phrase as upstream COPY text.
-                release_credit_query = """
-                    SELECT r.gid,c.position,a.gid,c.name,c.join_phrase
-                    FROM release r
-                    JOIN artist_credit_name c ON c.credit=r.credit
-                    JOIN artist a ON a.id=c.artist
-                    ORDER BY r.id,c.position
-                """
-                release_credit_count = insert_select(db, release_credit_query, output_dir / curated_name("release_credit"), updated_at)
+                if not IMPORT_ONLY:
+                    release_alias_count = project_aliases(db, "release", output_dir, updated_at)
+                    # Release-group-only credits do not project here. Preserve
+                    # the credited spelling and join phrase as upstream COPY text.
+                    release_credit_query = """
+                        SELECT r.gid,c.position,a.gid,c.name,c.join_phrase
+                        FROM release r
+                        JOIN artist_credit_name c ON c.credit=r.credit
+                        JOIN artist a ON a.id=c.artist
+                        ORDER BY r.id,c.position
+                    """
+                    release_credit_count = insert_select(db, release_credit_query, output_dir / curated_name("release_credit"), updated_at)
                 recording_query = """
                     WITH ranked_track AS (
                         SELECT t.recording,t.position,m.release,
@@ -1127,23 +1139,24 @@ def main() -> int:
                     SELECT COUNT(*) FROM entity_relation l JOIN entity_relation_link k ON k.id=l.link
                     WHERE l.family='l_recording_recording' AND k.link_type=?
                 """, (music_video_type_id,)).fetchone()[0]
-                # Exclude by type, not endpoints: a pair can have a video and
-                # a separate directed song relation. Keep raw COPY spelling.
-                recording_recording_query = f"""
-                    SELECT r0.gid,r1.gid,MIN(lt.name)
-                    FROM entity_relation l
-                    JOIN entity_relation_link k ON k.id=l.link
-                    JOIN link_type lt ON lt.id=k.link_type
-                    JOIN recording r0 ON r0.id=l.entity0
-                    JOIN recording r1 ON r1.id=l.entity1
-                    WHERE l.family='l_recording_recording' AND k.link_type != {music_video_type_id}
-                    GROUP BY r0.gid,r1.gid,lt.name_key
-                    ORDER BY r0.gid,r1.gid,lt.name_key
-                """
-                recording_recording_count = insert_select(
-                    db, recording_recording_query, output_dir / curated_name("recording_recording"),
-                    updated_at,
-                )
+                if not IMPORT_ONLY:
+                    # Exclude by type, not endpoints: a pair can have a video and
+                    # a separate directed song relation. Keep raw COPY spelling.
+                    recording_recording_query = f"""
+                        SELECT r0.gid,r1.gid,MIN(lt.name)
+                        FROM entity_relation l
+                        JOIN entity_relation_link k ON k.id=l.link
+                        JOIN link_type lt ON lt.id=k.link_type
+                        JOIN recording r0 ON r0.id=l.entity0
+                        JOIN recording r1 ON r1.id=l.entity1
+                        WHERE l.family='l_recording_recording' AND k.link_type != {music_video_type_id}
+                        GROUP BY r0.gid,r1.gid,lt.name_key
+                        ORDER BY r0.gid,r1.gid,lt.name_key
+                    """
+                    recording_recording_count = insert_select(
+                        db, recording_recording_query, output_dir / curated_name("recording_recording"),
+                        updated_at,
+                    )
                 # ISRCs, deduplicated and uppercased (the mirror CHECK
                 # requires the canonical 12-character uppercase form).
                 isrc_query = """
@@ -1154,48 +1167,55 @@ def main() -> int:
                 """
                 isrc_count = insert_select(db, isrc_query, output_dir / curated_name("recording_isrc"), updated_at)
 
-                work_query = """
-                    SELECT w.gid,w.name,t.name
-                    FROM work w LEFT JOIN work_type t ON t.id=w.type_id
-                    ORDER BY w.id
-                """
-                work_count = insert_select(db, work_query, output_dir / curated_name("work"), updated_at)
-                work_alias_count = project_aliases(db, "work", output_dir, updated_at)
+                if not IMPORT_ONLY:
+                    work_query = """
+                        SELECT w.gid,w.name,t.name
+                        FROM work w LEFT JOIN work_type t ON t.id=w.type_id
+                        ORDER BY w.id
+                    """
+                    work_count = insert_select(db, work_query, output_dir / curated_name("work"), updated_at)
+                    work_alias_count = project_aliases(db, "work", output_dir, updated_at)
 
-                relation_outputs = {}
-                for (source, target), input_count in relation_counts.items():
-                    name = f"{source}_{target}"
-                    output_count = project_entity_relation(db, source, target, output_dir, updated_at)
-                    if input_count and not output_count:
-                        raise ValueError(f"{name} input is non-empty but curated output is empty")
-                    relation_outputs[name] = output_count
+                    relation_outputs = {}
+                    for (source, target), input_count in relation_counts.items():
+                        name = f"{source}_{target}"
+                        output_count = project_entity_relation(db, source, target, output_dir, updated_at)
+                        if input_count and not output_count:
+                            raise ValueError(f"{name} input is non-empty but curated output is empty")
+                        relation_outputs[name] = output_count
 
-                label_query = """
-                    SELECT l.gid,l.name,l.code,t.name
-                    FROM label l LEFT JOIN label_type t ON t.id=l.type_id
-                    ORDER BY l.id
-                """
-                label_count = insert_select(db, label_query, output_dir / curated_name("label"), updated_at)
-                label_alias_count = project_aliases(db, "label", output_dir, updated_at)
+                    label_query = """
+                        SELECT l.gid,l.name,l.code,t.name
+                        FROM label l LEFT JOIN label_type t ON t.id=l.type_id
+                        ORDER BY l.id
+                    """
+                    label_count = insert_select(db, label_query, output_dir / curated_name("label"), updated_at)
+                    label_alias_count = project_aliases(db, "label", output_dir, updated_at)
 
-                # An absent label is not an edge. A real label with no number
-                # uses empty text. Sort and deduplicate before re-escaping COPY.
-                release_label_query = """
-                    SELECT DISTINCT LOWER(r.gid),l.gid,rl.number_key
-                    FROM release_label rl
-                    JOIN release r ON r.id=rl.release
-                    JOIN label l ON l.id=rl.label
-                    ORDER BY 1,2,3
-                """
-                release_label_count = insert_select(
-                    db, release_label_query, output_dir / curated_name("release_label"),
-                    updated_at, release_label_output,
-                )
+                    # An absent label is not an edge. A real label with no number
+                    # uses empty text. Sort and deduplicate before re-escaping COPY.
+                    release_label_query = """
+                        SELECT DISTINCT LOWER(r.gid),l.gid,rl.number_key
+                        FROM release_label rl
+                        JOIN release r ON r.id=rl.release
+                        JOIN label l ON l.id=rl.label
+                        ORDER BY 1,2,3
+                    """
+                    release_label_count = insert_select(
+                        db, release_label_query, output_dir / curated_name("release_label"),
+                        updated_at, release_label_output,
+                    )
+
+                else:
+                    # The shared count checks treat omitted sidecars as empty.
+                    work_count = label_count = recording_recording_count = 0
+                    artist_alias_count = release_alias_count = release_group_alias_count = 0
+                    work_alias_count = label_alias_count = recording_alias_count = 0
 
                 for table, input_count, output_count in (
                     ("artist", counts["artist"], artist_count),
-                    ("work", counts["work"], work_count),
-                    ("label", counts["label"], label_count),
+                    ("work", counts.get("work", 0), work_count),
+                    ("label", counts.get("label", 0), label_count),
                     ("release_group", counts["release_group"], release_group_count),
                     ("release", counts["release"], release_count),
                     ("recording", counts["recording"], recording_count),
@@ -1209,16 +1229,16 @@ def main() -> int:
                 # Deduplicated projections: only the empty-output guard
                 # applies (dedup legitimately shrinks the row count).
                 for table, input_count, output_count in (
-                    ("artist_alias", counts["artist_alias"], artist_alias_count),
-                    ("release_alias", counts["release_alias"], release_alias_count),
-                    ("release_group_alias", counts["release_group_alias"], release_group_alias_count),
-                    ("work_alias", counts["work_alias"], work_alias_count),
-                    ("label_alias", counts["label_alias"], label_alias_count),
-                    ("recording_alias", counts["recording_alias"], recording_alias_count),
+                    ("artist_alias", counts.get("artist_alias", 0), artist_alias_count),
+                    ("release_alias", counts.get("release_alias", 0), release_alias_count),
+                    ("release_group_alias", counts.get("release_group_alias", 0), release_group_alias_count),
+                    ("work_alias", counts.get("work_alias", 0), work_alias_count),
+                    ("label_alias", counts.get("label_alias", 0), label_alias_count),
+                    ("recording_alias", counts.get("recording_alias", 0), recording_alias_count),
                     ("artist_url", counts["l_artist_url"], artist_url_count),
                     ("recording_url", counts["l_recording_url"], recording_url_count),
                     ("recording_music_video", music_video_input, music_video_count),
-                    ("recording_recording", counts["l_recording_recording"] - music_video_input, recording_recording_count),
+                    ("recording_recording", 0 if IMPORT_ONLY else counts["l_recording_recording"] - music_video_input, recording_recording_count),
                     ("recording_isrc", counts["isrc"], isrc_count),
                 ):
                     if input_count and output_count == 0:
@@ -1231,7 +1251,7 @@ def main() -> int:
             # Reuse the snapshot for the same dump timestamp only if every output
             # is byte-identical; changed inputs require a new DUMP_TS.
             timestamp_key = hashlib.sha256(updated_at.encode("utf-8")).hexdigest()[:20]
-            snapshot_name = f".curated-{timestamp_key}"
+            snapshot_name = f".curated-{timestamp_key}" + ("-import" if IMPORT_ONLY else "")
             snapshot = dump_dir / snapshot_name
             if snapshot.exists():
                 for output in output_dir.iterdir():
@@ -1244,11 +1264,17 @@ def main() -> int:
             os.symlink(snapshot_name, link_tmp)
             os.replace(link_tmp, curated_link)
 
-        relation_summary = ", ".join(f"{name}={count}" for name, count in relation_outputs.items())
-        print(f"etl: published {snapshot_name} via curated (artist={artist_count}, artist_alias={artist_alias_count}, release_group={release_group_count}, release={release_count}, release_credit={release_credit_count}, recording={recording_count}, track={track_count}, url={url_count}, artist_url={artist_url_count}, recording_url={recording_url_count}, recording_music_video={music_video_count}, recording_isrc={isrc_count}, work={work_count}, "
-              f"recording_alias={recording_alias_count}, release_alias={release_alias_count}, release_group_alias={release_group_alias_count}, "
-              f"work_alias={work_alias_count}, label={label_count}, label_alias={label_alias_count}, release_label={release_label_count}, {relation_summary}, "
-              f"recording_recording={recording_recording_count})")
+        if IMPORT_ONLY:
+            print(f"etl: published {snapshot_name} via curated (artist={artist_count}, release_group={release_group_count}, "
+                  f"release={release_count}, recording={recording_count}, track={track_count}, url={url_count}, "
+                  f"artist_url={artist_url_count}, recording_url={recording_url_count}, "
+                  f"recording_music_video={music_video_count}, recording_isrc={isrc_count})")
+        else:
+            relation_summary = ", ".join(f"{name}={count}" for name, count in relation_outputs.items())
+            print(f"etl: published {snapshot_name} via curated (artist={artist_count}, artist_alias={artist_alias_count}, release_group={release_group_count}, release={release_count}, release_credit={release_credit_count}, recording={recording_count}, track={track_count}, url={url_count}, artist_url={artist_url_count}, recording_url={recording_url_count}, recording_music_video={music_video_count}, recording_isrc={isrc_count}, work={work_count}, "
+                  f"recording_alias={recording_alias_count}, release_alias={release_alias_count}, release_group_alias={release_group_alias_count}, "
+                  f"work_alias={work_alias_count}, label={label_count}, label_alias={label_alias_count}, release_label={release_label_count}, {relation_summary}, "
+                  f"recording_recording={recording_recording_count})")
         return 0
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"etl: {exc}", file=sys.stderr)

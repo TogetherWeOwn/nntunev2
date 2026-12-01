@@ -6,8 +6,9 @@
 #   name this Worker's per-environment service name (`nntune-mb-staging` in
 #   staging, `nntune-mb-production` in production). Pinned by
 #   `tests/wrangler_workers_dev_off.rs`.
-# - The staging MB mirror Hyperdrive id matches the staging API binding.
-#   The ids below still reference the retired mirror (docs/ops.md).
+# - The MB_DB ids below are retired inventory pins. Before wiring
+#   HYPERDRIVE_ID_MB in Staging Window 2, pin the same verified replacement
+#   in this staging config and the staging API inventory (docs/ops.md).
 #   `ENVIRONMENT` is informational only: the worker does not read it yet,
 #   and the per-env `ART_CACHE` binding is what selects the bucket.
 # - KV sharing (stated per decision 6): `MB_CACHE` shares the single reserved
@@ -19,12 +20,8 @@
 #   `ingest:checkpoint:`/`ingest:verify:` (workers/ingest/src/checkpoint.rs)
 #   and `nzb:sha256:` (workers/ingest/src/dispatch.rs:31). Sharing couples
 #   quota/blast radius; accepted for staging. Split later without code change.
-# - Production `ART_CACHE` still names the staging bucket: the prod
-#   override to `nntunev2-art-prod` is owned by the MB art-cache activation
-#   (docs/ops.md R2 reconciliation table; `[[known_drift]]` in
-#   `.github/scripts/binding_manifest.toml`), not by this card. Production
-#   sections are parity shape only — no production deploy lane exists in
-#   this card (production goes through the Release Manager).
+# - ART_CACHE is bound to the bucket for each environment. Production
+#   deployment requires a separate release (docs/ops.md).
 #
 # Top-level target is the default `wrangler deploy` (production). Named
 # environments below restate their own bindings (Cloudflare does not
@@ -65,7 +62,7 @@ id = "9664ceed71464521bb6baae2d9374006"
 # activated; this worker never proxies full images inline.
 [[r2_buckets]]
 binding = "ART_CACHE"
-bucket_name = "nntunev2-art-staging"
+bucket_name = "nntunev2-art-prod"
 
 [env.staging]
 name = "nntune-mb-staging"
@@ -104,9 +101,6 @@ id = "1c6460d5112448888031973c87f671bc"
 binding = "MB_CACHE"
 id = "9664ceed71464521bb6baae2d9374006"
 
-# Still the staging bucket: the prod override to `nntunev2-art-prod` is
-# owned by the MB art-cache activation (see the header). Tracked as
-# `[[known_drift]]` in `.github/scripts/binding_manifest.toml`.
 [[env.production.r2_buckets]]
 binding = "ART_CACHE"
-bucket_name = "nntunev2-art-staging"
+bucket_name = "nntunev2-art-prod"

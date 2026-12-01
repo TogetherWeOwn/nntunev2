@@ -889,6 +889,40 @@ class RecordingRecordingProjectionTest(ProjectionTestCase):
                     else:
                         self.assertEqual((self.curated / self.output).read_bytes(), b"")
 
+    def test_import_only_keeps_ten_tables_despite_non_video_type_mismatch(self):
+        baseline = self.run_etl(self.raw)
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        tables = ("artist", "release_group", "release", "recording", "track", "url",
+                  "artist_url", "recording_url", "recording_music_video", "recording_isrc")
+        expected = {f"mbdump-{table}.tsv": (self.curated / f"mbdump-{table}.tsv").read_bytes()
+                    for table in tables}
+        link = self.raw / "link"
+        for raw in ("recording_alias", "work", "label", "l_recording_work"):
+            (self.raw / raw).unlink()
+        original = link.read_bytes()
+        self.assertIn(b"214\t512", original)
+        link.write_bytes(original.replace(b"214\t512", b"214\t504", 1))
+        result = self.run_etl(self.raw, MB_ETL_IMPORT_ONLY="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in self.curated.iterdir()}, expected)
+
+        cases = (
+            (self.source, b"323\t214", b"323\t999", "references missing link 999"),
+            ("link", b"214\t504", b"214\t999", "references missing link_type 999"),
+            ("link_type", b"recording\trecording\tmusic video", b"recording\turl\tmusic video", "is not recording-to-recording"),
+        )
+        for name, old, new, error in cases:
+            with self.subTest(name=name):
+                path = self.raw / name
+                contents = path.read_bytes()
+                self.assertIn(old, contents)
+                path.write_bytes(contents.replace(old, new, 1))
+                result = self.run_etl(self.raw, MB_ETL_IMPORT_ONLY="1", DUMP_TS="2025-02-04T04:05:06Z")
+                path.write_bytes(contents)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(error, result.stderr)
+                self.assertEqual({p.name: p.read_bytes() for p in self.curated.iterdir()}, expected)
+
     def test_invalid_references_refuse_without_changing_published_snapshot(self):
         # Recording 52 is referenced only by a video edge, never by an alias
         # or a song relation that could mask missing video validation.
