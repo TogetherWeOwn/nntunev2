@@ -85,12 +85,12 @@ SESSION_TTL_SECS = "86400"
 # see MIRROR_HYPERDRIVE_BINDING in src/worker_entry.rs). The catalogue reads
 # reach it with three bounded mirror probes (recordings, tracks, releases);
 # the app binding above stays the only writer. Use the verified inventory
-# staging id from the binding manifest (docs/ops.md Worker bindings). The config MUST
+# id for the environment (docs/ops.md Worker bindings). The mirror config MUST
 # be cache-disabled too (same gate procedure as above); the Worker attests
 # both bindings at startup.
 # [[hyperdrive]]
 # binding = "MB_DB"
-# id = "<staging MB_DB pin from binding_manifest.toml>"
+# id = "<verified mirror id for this environment>"
 
 # Stream Worker service binding (`STREAM`): the Subsonic `/rest/stream`
 # mount proxies the minted play grant privately to

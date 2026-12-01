@@ -839,9 +839,9 @@ A metadata GET is not an ongoing SQL connectivity or privilege test.
 A future shared MB read config would couple staging/prod load, cache behavior
 and outages. Import must use a separately verified least-privilege importer,
 not the read binding, and still competes for the same connection/compute budget.
-Phase A verified the replacement config and a scoped staging read role.
-Independently verify the replacement and inventory before activation.
-The intermediate staging ID `11219d11ea234a0c9cb58c48ce360d9d` also returned GET 404 during Phase A.
+The recreated cluster has no activated read binding. Do not restore the deleted
+ID: a new verified config, tracked binding/manifest alignment and separate
+activation acceptance are required before setting `HYPERDRIVE_ID_MB` again.
 
 The two app pools share one PS-5 single-node cluster, alongside direct
 migrator/admin connections; they do **not** have independent branch allowances.
@@ -1849,25 +1849,26 @@ Require ten-table readiness and one to five lookup/search probes.
 
 Keep `HYPERDRIVE_ID_MB` unset through Rank 155 Step 5 and
 [C3 disposal](staging-trial-disposal.md). Verify the Phase A pin and the
-cache-disabled staging mirror before wiring it. In the combined staging
-window use `mb_staging_mode=arm` and `mb_staging_ref=<full reviewed main SHA>`
-on the first attempt of a protected `deploy.yml` dispatch. That dispatch
-deploys API and MB on the same SHA. Keep the legacy ingest queue off.
-Record uncached and cached p95 and cache-hit ratio. Before releasing the
-writer lock, unset the variable and run a fresh dispatch with
-`mb_staging_mode=disarm` on the same SHA. Read back the API with no `MB_DB`
-and the route-less MB version with no catalogue bindings. Confirm service
-requests return HTTP 404 before reaching either cache or Hyperdrive.
+cache-disabled staging mirror before wiring it. Dispatch protected `deploy.yml`
+with `mb_staging_mode=arm` and `mb_staging_ref=<full reviewed main SHA>`.
+Record cached and uncached p95 and the cache-hit ratio. Unset the variable,
+dispatch `disarm` on the same SHA, then verify both Workers lack catalogue
+bindings and MB refuses warmed requests. Keep the legacy queue off.
 
-**Legacy ingest queue activation.** Use the sequence below only when its
-separate intake gate clears. Rank 158 uses the [encrypted HTTP staging procedure](../progress/nntunev2-rank-158/window-3.md). After the initial load, the Operator can
+**Legacy ingest queue activation.** The sequence below follows its separate intake gate.
+[Rank 158 has its own protected encrypted HTTP procedure](../progress/nntunev2-rank-158/window-3.md). After the initial load, the Operator can
 use the [read-only mirror readiness check](../containers/mb-import/README.md#initial-mirror-readiness)
 to attach cursor, row-count and release lookup evidence to the existing import
 handoff. Keep that evidence with the approved source and target, elapsed time
 and validator provenance described in the [replacement inventory](#planetscale-postgres).
-The protected staging API and MB jobs check the aligned manifest pin before
-deploying. Record the actual replacement and its exact serving version in
-the qualification receipt. All existing security and release gates apply.
+A reviewed, coordinated replacement-ID
+change must align `workers/mb/wrangler.toml`, API MB metadata in
+`workers/api/wrangler.toml.example`, `.github/scripts/binding_manifest.toml`,
+relevant binding/deploy contracts and the Hyperdrive inventory **before any
+variable wiring**. Both API and MB deploy assertions pin the manifest ID;
+a new variable alone fails parity, while the retired ID targets no config.
+Do not invent an ID, restore the retired one or provision a resource from this
+runbook. All existing intake, security and release gates still apply.
 
 Operator-owned actions only. No secrets in the repo or the workflow: Worker
 secrets are operator-set in Cloudflare, and the lanes below only ever read

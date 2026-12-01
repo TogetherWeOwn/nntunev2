@@ -2708,7 +2708,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'assert rp_id != "", \\',
     );
 
-    for (const [name, mutant] of Object.entries({
+    for (const mutant of [
       workerMutant,
       prodMutant,
       bareDeployMutant,
@@ -2756,9 +2756,9 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       droppedHealthzRouteMutant,
       weakenedRegexMutant,
       weakenedExactHostMutant,
-    })) {
-      expect(mutant !== jobsBody, `${name} must change the workflow`).toBe(true);
-      expect(() => assertDeployGuard(mutant), `${name} must violate the deploy guard`).toThrow();
+    ]) {
+      expect(mutant, 'mutation must change the workflow').not.toBe(jobsBody);
+      expect(() => assertDeployGuard(mutant), 'mutant must violate the deploy guard').toThrow();
     }
     // Targeted evidence for which pin each mutant trips.
     expect(() => assertJobSet(workerMutant)).toThrow();
