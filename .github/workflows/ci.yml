@@ -46,7 +46,6 @@ jobs:
       head_sha: ${{ steps.commits.outputs.head_sha }}
       coverage_complete: ${{ steps.coverage.outputs.complete }}
       skip: ${{ steps.coverage.outputs.skip }}
-      # full, pr, draft (lanes deferred, ci-ok fails) or redundant (nightly skip).
       mode: ${{ steps.coverage.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -56,9 +55,8 @@ jobs:
       - name: Resolve tested commit and comparison range
         id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
-      # Skip the nightly when a push or dispatch run of this workflow already
-      # passed for the same commit within the last day. Earlier nightlies
-      # never count, so skipped nightlies cannot chain.
+      # Skip the nightly when a push or dispatch run passed for this commit
+      # within the last day. Earlier nightlies never count, so skips cannot chain.
       - name: Find a recent passing run of this commit
         id: nightly
         if: github.event_name == 'schedule'
@@ -474,6 +472,18 @@ jobs:
           # Full history: the migration gate and mutation verdict compare revisions.
           fetch-depth: 0
           persist-credentials: false
+      # Guards read the fresh checkout before any other repository code runs.
+      - name: Verify Python version
+        run: python3 -c "import sys, tomllib; assert sys.version_info >= (3, 11), sys.version"
+      # Keep the default PR integration checkout. Its first parent pairs
+      # with that exact tree; the payload's base.sha can be stale. Pushes
+      # still compare event.before, including pushes of merge commits.
+      - name: Check migration manifest and drift
+        env:
+          MIGRATIONS_BASE_REF: ${{ needs.ci-commits.outputs.base_sha }}
+        run: python3 .github/scripts/migrations_gate.py --root . --base-ref "$MIGRATIONS_BASE_REF"
+      - name: Parity check on this repo
+        run: python3 .github/scripts/binding_parity.py
   # Bounded local Cargo pool: the offline wrapper suite plus a shape
   # check of the shipped pool policy through the wrapper's own
   # load_policy. No Cargo, network, or host pool needed.
@@ -525,8 +535,6 @@ jobs:
           python3 .github/scripts/test_binding_parity_table_shape.py
           python3 .github/scripts/test_binding_parity_known_drift_guards.py
           python3 .github/scripts/test_binding_parity_absent_in.py
-      - name: Parity check on this repo
-        run: python3 .github/scripts/binding_parity.py
       - name: Parity check passes on the matching fixture
         run: >-
           python3 .github/scripts/binding_parity.py
@@ -541,15 +549,6 @@ jobs:
             fi
             echo "binding-parity: $fixture fixture correctly failed"
           done
-      - name: Verify Python version
-        run: python3 -c "import sys, tomllib; assert sys.version_info >= (3, 11), sys.version"
-      # Keep the default PR integration checkout. Its first parent pairs
-      # with that exact tree; the payload's base.sha can be stale. Pushes
-      # still compare event.before, including pushes of merge commits.
-      - name: Check migration manifest and drift
-        env:
-          MIGRATIONS_BASE_REF: ${{ needs.ci-commits.outputs.base_sha }}
-        run: python3 .github/scripts/migrations_gate.py --root . --base-ref "$MIGRATIONS_BASE_REF"
       - name: Test migration comparison selection and workflow wiring
         run: python3 .github/scripts/test_migrations_base.py
       - name: Test migration comparison workflow
@@ -571,8 +570,6 @@ jobs:
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
           python3 .github/scripts/test_migrations_gate_root_validity.py
-      # Merged guards share one checkout: fail if any step moved HEAD off the
-      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -1298,8 +1295,6 @@ jobs:
         run: python3 .github/scripts/check_dependabot_coverage.py --root .
       - name: Coverage-checker self-tests (match + drifted fixtures)
         run: python3 .github/scripts/test_check_dependabot_coverage.py
-      # Merged guards share one checkout: fail if any step moved HEAD off the
-      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -1733,8 +1728,6 @@ jobs:
             printf '%s\n' "$output" | sed 's/^/| /'
             echo "docs-citations: $fixture fixture correctly failed"
           done
-      # Merged guards share one checkout: fail if any step moved HEAD off the
-      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -2574,10 +2567,9 @@ jobs:
         if: github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: echo 'Mutation skipped because this run has no pull request diff.' | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Aggregate required check: every dependency must succeed, except for
-  # skips explicitly selected by the coverage plan. Drafts always fail.
-  # GitHub's needs names job IDs, not matrix legs: the web-e2e entry covers
-  # both shards.
+  # Aggregate required check: every dependency must succeed, including
+  # except for skips explicitly selected by the coverage plan. GitHub's needs
+  # names job IDs, not matrix legs: the web-e2e entry covers both shards.
   ci-ok:
     name: ci-ok
     permissions:
