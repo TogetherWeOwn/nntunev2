@@ -62,7 +62,7 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
     def test_same_head_refresh_uses_unfiltered_required_reopen(self):
         ci = (WORKFLOWS / "ci.yml").read_text()
         uncommented = "\n".join(line for line in ci.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn("\non:\n  pull_request:\n    types: [opened, synchronize, reopened]\n  merge_group:\n",
+        self.assertIn("\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]\n  merge_group:\n",
                       uncommented)
         jobs = split_jobs(ci)
         self.assertEqual([], check_required_step("ci-commits", jobs["ci-commits"], RESOLVE))

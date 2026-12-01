@@ -80,14 +80,20 @@ def referenced_prose(paths, base, tested, root):
     return matches.returncode == 0
 
 
-def plan(event, base, tested, root=None):
+def plan(event, base, tested, root=None, draft=False, main_green=False):
+    """Return (complete, areas, skip, mode) for one run."""
+    if event == "schedule" and main_green:
+        return True, {"redundant nightly (commit already passed)"}, sorted(SELECTABLE), "redundant"
     # Push, queue, dispatch and scheduled main runs always cover the full tree.
     if event != "pull_request":
-        return True, {"full"}, []
+        return True, {"full"}, [], "full"
+    # Drafts defer every suite. ci-ok fails until the PR is marked ready.
+    if draft:
+        return True, {"draft (suites deferred until ready for review)"}, sorted(SELECTABLE), "draft"
     try:
         paths = changed_paths(base, tested, root)
         if not paths or None in paths:
-            return True, {"full"}, []
+            return True, {"full"}, [], "pr"
         areas, jobs, prose = set(), set(), []
         for path in paths:
             area, applies = consumers(path)
@@ -96,22 +102,25 @@ def plan(event, base, tested, root=None):
             if area == "documentation/metadata":
                 prose.append(path)
         if jobs != SELECTABLE and prose and referenced_prose(prose, base, tested, root):
-            return True, areas | {"referenced documentation (full)"}, []
+            return True, areas | {"referenced documentation (full)"}, [], "pr"
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False, {"incomplete (full coverage required)"}, []
-    return True, areas, sorted(SELECTABLE - jobs)
+        return False, {"incomplete (full coverage required)"}, [], "pr"
+    return True, areas, sorted(SELECTABLE - jobs), "pr"
 
 
 def main():
     event, base, tested, head = sys.argv[1:]
-    complete, areas, skip = plan(event, base, tested)
+    complete, areas, skip, mode = plan(event, base, tested, draft=os.environ.get("CI_PR_DRAFT") == "true",
+                                       main_green=os.environ.get("CI_MAIN_GREEN") == "true")
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         print("### CI coverage", file=summary)
         print(f"- Head `{head}`, tested `{tested}`, base `{base}`", file=summary)
+        print(f"- Mode {mode}", file=summary)
         print(f"- Areas {', '.join(sorted(areas))}", file=summary)
         print(f"- Approved skips {', '.join(skip) or 'none'}", file=summary)
     print(f"complete={str(complete).lower()}")
     print(f"skip={json.dumps(skip, separators=(',', ':'))}")
+    print(f"mode={mode}")
 
 
 if __name__ == "__main__":

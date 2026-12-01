@@ -34,8 +34,8 @@ class TestMigrationWorkflow(unittest.TestCase):
         for command in (GATE, "python3 .github/scripts/test_migrations_base.py",
                         "python3 .github/scripts/test_ci_migrations_base.py"):
             self.assertEqual([], check_required_step("migrations-gate", self.job, command))
-        self.assertTrue({"migrations-gate", "docs-links", "ci-commits"} <= set(job_needs(self.jobs["ci-ok"])))
-        for name in ("docs-links", "migrations-gate"):
+        self.assertTrue({"migrations-gate", "release-checks", "ci-commits"} <= set(job_needs(self.jobs["ci-ok"])))
+        for name in ("release-checks", "migrations-gate"):
             self.assertIn("ci-commits", job_needs(self.jobs[name]))
             self.assertIn("${{ needs.ci-commits.outputs.base_sha }}", self.jobs[name])
         steps = split_steps(job)

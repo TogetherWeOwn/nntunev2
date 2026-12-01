@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 COMMAND = "python3 .github/scripts/test_ci_public_pr_security.py"
 PIN = "bfdaf1532e1605281d366186e4ed9e8cfa0113fc"
-GUARD = "github.event_name == 'pull_request' && github.event.repository.private == false"
+GUARD = ("github.event_name == 'pull_request' && github.event.repository.private == false"
+         " && !github.event.pull_request.draft")
 
 
 class PublicPrSecurityTests(unittest.TestCase):
@@ -88,8 +89,10 @@ class PublicPrSecurityTests(unittest.TestCase):
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read\n")
 
     def test_required_repo_workflows_do_not_repeat_on_readiness(self):
+        # ci.yml defers its lanes on drafts and fails ci-ok there, so its
+        # verdict depends on readiness and it runs again on each draft transition.
         for workflow, types in {
-            "ci": "opened, synchronize, reopened",
+            "ci": "opened, synchronize, reopened, ready_for_review, converted_to_draft",
             "codeql": "opened, synchronize, reopened",
             "gitleaks": "opened, synchronize, reopened",
             "migrations-staging": "opened, synchronize, reopened",

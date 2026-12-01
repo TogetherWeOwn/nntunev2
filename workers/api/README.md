@@ -645,8 +645,8 @@ cargo test -p nntune-subsonic --locked
 python3 scripts/check-subsonic-fixtures.py
 ```
 
-(Mirrors CI jobs `api` (`.github/workflows/ci.yml:719-792`) and
-`fixture-check` (`.github/workflows/ci.yml:183-192`); `fmt` takes no
+(Mirrors CI job `api` (`.github/workflows/ci.yml:726-799`) and the
+fixture step of `nzb-guard` (`.github/workflows/ci.yml:207-216`); `fmt` takes no
 `--locked` (it resolves no dependencies), so the asymmetry is
 intentional. `cargo test -p nntune-subsonic` also runs under
 `rust-test --workspace`.)
