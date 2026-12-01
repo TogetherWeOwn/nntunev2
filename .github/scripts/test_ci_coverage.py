@@ -190,7 +190,9 @@ class CoverageTests(unittest.TestCase):
             for job in heavy:
                 with self.subTest(gate=gate, job=job):
                     self.assertIn(gate, NEEDS[job])
-                    self.assertNotRegex(job_level_field(jobs[job], "if"), r"always\(|cancelled\(|failure\(|success\(")
+                    # Actions matches status functions case-insensitively, with spaces before "(".
+                    self.assertNotRegex(job_level_field(jobs[job], "if"),
+                                        r"(?i)\b(always|cancelled|failure|success)\s*\(")
 
     def test_ci_readers_cover_suites_that_read_ci_yml(self):
         jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))

@@ -50,8 +50,9 @@ migration and workflow-script paths select the backend, release and
 migration suites; unknown paths select everything. The heavy suites wait
 for their domain's fast suite (`FAST_GATED`): the Rust integration, migration,
 container and release suites start after `rust-test` passes, and the browser
-suites start after `web-checks` passes. A fast-suite failure or a superseding
-push therefore stops them before they start. The nightly run is skipped when
+suites start after `web-checks` passes. A fast-suite failure, or a push that
+supersedes the run while it waits on that gate, stops them before they start;
+a later push still cancels them mid-run. The nightly run is skipped when
 the same `main` commit passed a push run within the last day.
 
 ### Focused reproduction only
