@@ -34,9 +34,21 @@ payload omits the token. Confirm page loads and Core Web Vitals appear in Web
 Analytics. Use an Access-authenticated session for protected pages.
 
 Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
-before release and after the traffic soak. The December 2026 Workers Paid
-allowances are account-wide and cover 50 GB of ingestion and 10 GB-month
-of storage per cycle. Measure against both in addition to the launch event budget.
+before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month
+of storage per account per billing cycle. Overage costs $0.25 per GB ingested
+and $0.10 per GB-month stored. NNTune plans for about 6 GB of ingestion per month.
+
+Start production Logs and Traces at head sampling 1.0 once their privacy checks
+pass. Keep application logs to short structured fields such as route label,
+version, status, duration, error class and trace or request ID. Keep bodies,
+header dumps and credentials out. Trim log size first. Consider lower sampling
+only for the high-volume Worker after a full day of measurements. Head sampling
+also drops error invocations, so record error counts in Analytics Engine
+independently of log and trace sampling.
+
+After 24 hours of production telemetry, record measured ingestion in GB/day
+for each Worker in the release thread and NNTune project log. Project the
+combined monthly ingestion and compare it with the 6 GB planning share.
 
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 
