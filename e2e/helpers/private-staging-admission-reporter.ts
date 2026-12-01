@@ -145,6 +145,10 @@ export default class PrivateStagingAdmissionReporter implements Reporter {
   }
 
   private writeFailureTrace() {
-    writeFileSync(`${PRIVATE_STAGING_DIAGNOSTICS}/playwright-trace.json`, JSON.stringify(this.trace), { mode: 0o600 });
+    try {
+      writeFileSync(`${PRIVATE_STAGING_DIAGNOSTICS}/playwright-trace.json`, JSON.stringify(this.trace), { mode: 0o600 });
+    } catch {
+      // An unavailable diagnostic must not interrupt the explicit failure verdict.
+    }
   }
 }

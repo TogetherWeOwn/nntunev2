@@ -80,6 +80,7 @@ const detail = {json.dumps(PRIVATE_DETAIL)};
 test(detail, async ({{}}, info) => {{
   console.log(detail);
   console.error(detail);
+  if (process.env.FIXTURE_OUTCOME === 'no-proof') return;
   if (process.env.FIXTURE_OUTCOME === 'expected') test.fail();
   if (process.env.FIXTURE_OUTCOME === 'timeout') {{
     await test.step('curated selection', async () => {{
@@ -373,6 +374,12 @@ def run_fixture(root):
 
     report = root / "e2e/private-staging-results/admission.xml"
     diagnostic_path = root / "e2e/private-staging-diagnostics"
+    unavailable_trace = diagnostic_path / "playwright-trace.json"
+    unavailable_trace.mkdir(parents=True)
+    incomplete = playwright("no-proof")
+    assert incomplete.returncode != 0 and not report.exists()
+    assert b"Private staging admission evidence is incomplete." in incomplete.stderr
+    unavailable_trace.rmdir()
     assert playwright("timeout").returncode != 0 and not report.exists()
     markers = (diagnostic_path / "phases.log").read_bytes()
     trace = (diagnostic_path / "playwright-trace.json").read_bytes()
