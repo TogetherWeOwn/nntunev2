@@ -327,6 +327,9 @@ with `X-RateLimit-*` headers respected:
 
 ### 5. MetaBrainz licence correction — free, CC0-only (owner decision, 2026-11-03)
 
+[ADR 0016](0016-private-musicbrainz-live-data-feed.md) supersedes this section's
+token and hourly-feed exclusions for the non-commercial personal launch.
+
 Fact: hourly replication packets and
 tags/genre-associations/ratings/annotations are CC BY-NC-SA 3.0;
 core data including URL relationships is CC0. ADR 0007's terms are
