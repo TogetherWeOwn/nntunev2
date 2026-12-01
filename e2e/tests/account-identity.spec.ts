@@ -541,7 +541,7 @@ test.describe('applyAccountToPage browser credential scoping', () => {
       const observed: string[] = [];
       await applyAccountToPage(page, null, BASE, async (request, response) => {
         expect(request).toEqual({ url, method: 'POST' });
-        expect(response).toEqual({ fakeResponse: true });
+        expect(response as unknown).toEqual({ fakeResponse: true });
         expect(record.fulfilled).toBe(false);
         observed.push(request.url);
       });
