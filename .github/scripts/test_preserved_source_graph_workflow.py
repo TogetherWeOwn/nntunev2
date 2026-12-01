@@ -62,11 +62,11 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
     def test_same_head_refresh_uses_unfiltered_required_reopen(self):
         ci = (WORKFLOWS / "ci.yml").read_text()
         uncommented = "\n".join(line for line in ci.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn("\non:\n  pull_request:\n    types: [opened, synchronize, reopened]\n  merge_group:\n",
+        self.assertIn("\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n  merge_group:\n",
                       uncommented)
         jobs = split_jobs(ci)
         self.assertEqual([], check_required_step("ci-commits", jobs["ci-commits"], RESOLVE))
-        for job in (jobs["ci-commits"], jobs["migrations-gate"]):
+        for job in (jobs["ci-commits"], jobs["static-checks"]):
             checkout = split_steps(job)[0]
             self.assertIsNone(step_field(checkout, "ref"), "use the event's integration commit")
             self.assertEqual("0", step_field(checkout, "fetch-depth"))
@@ -74,15 +74,15 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
             self.assertIsNone(job_level_field(job, "if"))
             self.assertIsNone(job_level_field(job, "continue-on-error"))
 
-        controls = next(step for step in split_steps(jobs["migrations-gate"])
+        controls = next(step for step in split_steps(jobs["static-checks"])
                         if step_field(step, "name") == "Run migration gate self-tests")
         self.assertIn("\n          python3 .github/scripts/test_migrations_rename_check.py\n", controls)
         self.assertIn("\n          python3 .github/scripts/test_graph_qualification_context.py && "
                       "python3 .github/scripts/test_graph_control_accounting.py || exit $?\n", controls)
         self.assertIsNone(step_field(controls, "if"))
         self.assertIsNone(step_field(controls, "continue-on-error"))
-        self.assertIn("ci-commits", job_needs(jobs["migrations-gate"]))
-        self.assertTrue({"ci-commits", "migrations-gate"} <= set(job_needs(jobs["ci-ok"])))
+        self.assertIn("ci-commits", job_needs(jobs["static-checks"]))
+        self.assertTrue({"ci-commits", "static-checks"} <= set(job_needs(jobs["ci-ok"])))
 
     def test_identity_uses_actual_merge_parents(self):
         text = (WORKFLOWS / "preserved-source-graph.yml").read_text()

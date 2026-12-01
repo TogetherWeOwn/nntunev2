@@ -6,7 +6,7 @@ name: ci
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   # Merge queue validation: every required check must report on
   # the queue's temporary merge commit, or the queue stalls on "Expected —
   # waiting". merge_group runs are never cancelled (see concurrency below).
@@ -37,12 +37,17 @@ jobs:
     name: ci-commits
     runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
     timeout-minutes: 5
+    permissions:
+      actions: read # Find an earlier passing run of this commit for the nightly.
+      contents: read
     outputs:
       merge_sha: ${{ steps.commits.outputs.merge_sha }}
       base_sha: ${{ steps.commits.outputs.base_sha }}
       head_sha: ${{ steps.commits.outputs.head_sha }}
       coverage_complete: ${{ steps.coverage.outputs.complete }}
       skip: ${{ steps.coverage.outputs.skip }}
+      # full, pr, draft (lanes deferred, ci-ok fails) or redundant (nightly skip).
+      mode: ${{ steps.coverage.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,12 +56,31 @@ jobs:
       - name: Resolve tested commit and comparison range
         id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
+      # Skip the nightly when a push or dispatch run of this workflow already
+      # passed for the same commit within the last day. Earlier nightlies
+      # never count, so skipped nightlies cannot chain.
+      - name: Find a recent passing run of this commit
+        id: nightly
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          runs=$(timeout 20s gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f branch=main -f status=success -f per_page=50) || runs='{}'
+          green=$(jq -r --arg sha "$GITHUB_SHA" --arg since "$since" 'any(.workflow_runs[]?;
+            .head_sha == $sha and .head_branch == "main" and .conclusion == "success"
+            and (.event == "push" or .event == "workflow_dispatch") and .created_at >= $since)' <<< "$runs") || green=false
+          echo "main_green=$green" | tee -a "$GITHUB_OUTPUT"
       - name: Plan test coverage for these exact revisions
         id: coverage
         env:
           BASE_SHA: ${{ steps.commits.outputs.base_sha }}
           MERGE_SHA: ${{ steps.commits.outputs.merge_sha }}
           HEAD_SHA: ${{ steps.commits.outputs.head_sha }}
+          CI_PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          CI_MAIN_GREEN: ${{ steps.nightly.outputs.main_green == 'true' }}
         run: python3 -I .github/scripts/ci_coverage.py "$GITHUB_EVENT_NAME" "$BASE_SHA" "$MERGE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Install the pinned workflow YAML scanner
         run: |
@@ -78,7 +102,7 @@ jobs:
     name: early CI checks
     needs: [ci-commits, public-text, nzb-guard]
     # An unavailable comparison still launches full tests. ci-ok rejects it.
-    if: ${{ !cancelled() && needs.public-text.result == 'success' && needs.nzb-guard.result == 'success' }}
+    if: ${{ !cancelled() && needs.public-text.result == 'success' && needs.nzb-guard.result == 'success' && needs.ci-commits.outputs.mode != 'redundant' }}
     outputs:
       skip: ${{ needs.ci-commits.outputs.skip }}
     runs-on: &trusted-pr-runner ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
@@ -117,7 +141,8 @@ jobs:
   # PR-only public security caller; never scan push/queue/dispatch events.
   # Keep this in the ci-ok dependency graph rather than waiting across workflows.
   public-pr-security:
-    if: github.event_name == 'pull_request' && github.event.repository.private == false
+    # Drafts defer it with the heavy lanes; marking the PR ready runs it.
+    if: github.event_name == 'pull_request' && github.event.repository.private == false && !github.event.pull_request.draft
     # The nested OSV reusable requires this exact permission ceiling: actions
     # reads same-run comparison artifacts, contents reads the PR tree/history,
     # and security-events uploads comparison SARIF. No secrets are passed.
@@ -180,23 +205,7 @@ jobs:
 
   # Validate fixture shape separately; byte-exact handler comparison runs
   # in the nntune-subsonic tests in rust-test.
-  fixture-check:
-    name: fixture-check
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate golden fixtures and exercise synthetic DNS
-        run: python3 scripts/check-subsonic-fixtures.py && python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
-
-  # No checked-in NZB fixtures anywhere (TWO-1169), and no journey NZB at
-  # all since the secret-held staging leg retired under the CC0-only
-  # fixture rule (docs/fixture-audio-licences.md). Owner rule (public
-  # repo): no NZB bytes, message-IDs, subjects, file names or segment lists
-  # in the repo. Fail closed on any tracked *.nzb. Keep this job id in
-  # ci-ok's needs.
+  # Fixture shape and the NZB guard share one runner; early waits on it.
   nzb-guard:
     name: nzb-guard
     runs-on: *trusted-pr-runner
@@ -205,6 +214,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Validate golden fixtures and exercise synthetic DNS
+        run: python3 scripts/check-subsonic-fixtures.py && python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
+  # No checked-in NZB fixtures anywhere (TWO-1169), and no journey NZB at
+  # all since the secret-held staging leg retired under the CC0-only
+  # fixture rule (docs/fixture-audio-licences.md). Owner rule (public
+  # repo): no NZB bytes, message-IDs, subjects, file names or segment lists
+  # in the repo. Fail closed on any tracked *.nzb.
       - name: Fail on any tracked NZB fixture
         run: |
           set -euo pipefail
@@ -435,14 +451,14 @@ jobs:
       - name: Rehearse synthetic Subsonic recovery after process loss
         run: python3 -I scripts/test-subsonic-actions-cleanup.py rehearse-process-loss
 
-  # Bounded local Cargo pool: the offline wrapper suite plus a shape
-  # check of the shipped pool policy through the wrapper's own
-  # load_policy. No Cargo, network, or host pool needed. Keep this job
-  # id in ci-ok's needs.
-  cargo-pool:
-    name: cargo-pool
+  # Offline guards that each ran well under a minute share one runner, so
+  # checkout and per-job minute rounding are paid once. Keep this job id in
+  # ci-ok's needs.
+  static-checks:
+    name: static-checks
+    needs: ci-commits
     runs-on: *trusted-pr-runner
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Fail stalled transfers so checkout's bounded fetch retry can run
@@ -451,8 +467,12 @@ jobs:
           GIT_HTTP_LOW_SPEED_LIMIT: '1'
           GIT_HTTP_LOW_SPEED_TIME: '60'
         with:
-          fetch-depth: 1
+          # Full history: the migration gate and mutation verdict compare revisions.
+          fetch-depth: 0
           persist-credentials: false
+  # Bounded local Cargo pool: the offline wrapper suite plus a shape
+  # check of the shipped pool policy through the wrapper's own
+  # load_policy. No Cargo, network, or host pool needed.
       - name: Run the bounded-pool offline suite
         run: python3 scripts/test_cargo_cache.py
       - name: Run the pool capacity acceptance suite
@@ -486,7 +506,6 @@ jobs:
                     loaded['slot_budget_bytes'], 'bytes, hard limit',
                     loaded['hard_limit_bytes'])
           EOF
-
   # Wrangler binding parity: every worker config's required bindings
   # (R2, KV, Queues, Hyperdrive, Analytics Engine, ...) must be present
   # in both staging and prod and match the docs/ops.md inventory. The
@@ -494,15 +513,6 @@ jobs:
   # `drift-missing` / `drift-skew` must fail.
   # These short Python guard jobs allow bounded runner-finalization headroom:
   # hosted runners can hit a five-minute job limit after all steps pass.
-  binding-parity:
-    name: binding-parity
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
       - name: Unit-test the parity check
         run: |
           python3 .github/scripts/test_binding_parity.py
@@ -527,17 +537,6 @@ jobs:
             fi
             echo "binding-parity: $fixture fixture correctly failed"
           done
-
-  migrations-gate:
-    name: migrations-gate
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 10
-    needs: ci-commits
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Verify Python version
         run: python3 -c "import sys, tomllib; assert sys.version_info >= (3, 11), sys.version"
       # Keep the default PR integration checkout. Its first parent pairs
@@ -595,6 +594,9 @@ jobs:
 
   billing-pool-fixture:
     name: billing-pool-fixture
+    needs: ci-commits
+    # Deferred on draft pull requests and redundant nightlies (see ci-commits).
+    if: ${{ !cancelled() && needs.ci-commits.outputs.mode != 'draft' && needs.ci-commits.outputs.mode != 'redundant' }}
     permissions: {}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -1254,12 +1256,13 @@ jobs:
       # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
 
+  # Config parity and Dependabot coverage share one runner.
   # KV config staging/prod parity: both env fixtures must validate against
   # config/schema.json with identical key sets (values may differ). Also runs
   # the checker's self-tests over matching + drifted fixtures. Keep this job
   # id in ci-ok's needs.
-  config-parity:
-    name: config-parity
+  parity-checks:
+    name: parity-checks
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
     steps:
@@ -1278,22 +1281,11 @@ jobs:
         run: python3 .github/scripts/test_config_diagnostic_truncation.py
       - name: Parity checker environment-IO tests
         run: python3 .github/scripts/test_config_parity_environment_io.py
-
   # Dependabot coverage: every manifest directory (cargo standalone
   # crates, Dockerfiles, package.json dirs, Actions) must have a matching
   # entry in .github/dependabot.yml, and the lockfile header must name
   # every tracked Cargo.lock. Keeps the repair omission from recurring
-  # silently for the next worker or container. Keep this job id in
-  # ci-ok's needs.
-  dependabot-coverage:
-    name: dependabot-coverage
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
+  # silently for the next worker or container.
       - name: Check Dependabot covers every manifest directory
         run: python3 .github/scripts/check_dependabot_coverage.py --root .
       - name: Coverage-checker self-tests (match + drifted fixtures)
@@ -1557,18 +1549,24 @@ jobs:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: python3 -B containers/mb-import/tests/test_refresh.py
 
-  # Cache policy: archive reservation guard (docs/cache-policy.md). Fails
-  # any Worker R2 binding that targets a reserved archive bucket.
-  # Keep this job id in ci-ok's needs.
-  cache-policy:
-    name: cache-policy
+  # Offline release, policy and docs guards share one runner. Keep this job
+  # id in ci-ok's needs.
+  release-checks:
+    name: release-checks
+    needs: ci-commits
     runs-on: *trusted-pr-runner
     timeout-minutes: 10
+    env:
+      DOCS_LINKS_BASE_REF: ${{ needs.ci-commits.outputs.base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # Full history: the verifyPromotion harness resolves origin/main and
+          # the docs lints compare against the tested base.
+          fetch-depth: 0
           persist-credentials: false
+  # Cache policy: archive reservation guard (docs/cache-policy.md). Fails
+  # any Worker R2 binding that targets a reserved archive bucket.
       - name: Archive reservation guard
         run: python3 .github/scripts/check_archive_bindings.py
       - name: Unit-test the guard
@@ -1579,7 +1577,9 @@ jobs:
         run: python3 .github/scripts/test_archive_manifest_byte_paths.py
       - name: Unit-test the guard case folding
         run: python3 .github/scripts/test_archive_binding_casefold.py
-
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
   # Production Worker secret-shape guard (deploy-production.yml upload
   # gate): the checker stays dependency-free, so node --test runs it with
   # no install. The suite pins every refusal spelling (quoted/spaced
@@ -1587,19 +1587,7 @@ jobs:
   # closers, empty headers), the CLI refusal exit code, and the
   # wrangler.json/jsonc shadow refusal, plus acceptance of the committed
   # config, so removing a guard goes red. The run step below executes the
-  # checker itself, so a broken entrypoint goes red too. Keep this job id
-  # in ci-ok's needs.
-  production-secrets-shape:
-    name: production-secrets-shape
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
+  # checker itself, so a broken entrypoint goes red too.
       - name: Unit-test the production secret-shape guard
         run: node --test ci/test-check-production-secrets-shape.mjs
       - name: Run the production secret-shape gate on the committed config
@@ -1608,7 +1596,6 @@ jobs:
         run: |
           node --check ci/check-production-secrets-shape.mjs
           node --check ci/test-check-production-secrets-shape.mjs
-
   # Promotion receipt proof unit tests (release lane): the proof helpers
   # stay dependency-free, so node --test and stdlib unittest run them with
   # no install. The suite pins every receipt refusal (wrong SHA, run,
@@ -1617,21 +1604,6 @@ jobs:
   # receipt archive bounds, so loosening a proof check or dropping the repair
   # path goes red. The parse step executes no network calls but runs each
   # entry point the same way CI does, so a broken entrypoint goes red too.
-  # Keep this job id in ci-ok's needs.
-  release-proof:
-    name: release-proof
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Full history: the verifyPromotion harness resolves origin/main
-          # as the fake run's head SHA, like the release job's own checkout.
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
       - name: Unit-test the promotion receipt proof
         run: node --test ci/test-release-promotion-proof.cjs
       - name: Exercise first-release admission, maintenance seed and rollback (offline)
@@ -1666,7 +1638,6 @@ jobs:
           node --check ci/release-request.cjs
           node --check ci/test-release-promotion-proof.cjs
           python3 -m py_compile ci/read-promotion-receipt.py ci/test_read_promotion_receipt.py
-
   # Docs internal-link lint: broken file links/anchors in changed markdown
   # (roadmap, matrix, ops, ADRs) fail the build. The lint step is scoped to
   # changed files and the self-test step pins the whole tree clean, so only
@@ -1677,19 +1648,6 @@ jobs:
   # `path:N` / `path:N-M` citations must resolve, stay in range, and land
   # on their anchor symbols, with the same changed-file scope, whole-tree
   # pin (so drift from a concurrent merge reds main), and fixture proofs.
-  # Keep this job id in ci-ok's needs.
-  docs-links:
-    name: docs-links
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    needs: ci-commits
-    env:
-      DOCS_LINKS_BASE_REF: ${{ needs.ci-commits.outputs.base_sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Check internal links in changed docs
         run: python3 .github/scripts/docs_link_lint.py --root . --base-ref "$DOCS_LINKS_BASE_REF"
       - name: Run docs-link lint self-tests
@@ -2600,17 +2558,36 @@ jobs:
         if: github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: echo 'Mutation skipped because this run has no pull request diff.' | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Aggregate required check: every dependency must succeed, including
-  # except for skips explicitly selected by the coverage plan. GitHub's needs
-  # names job IDs, not matrix legs: the web-e2e entry covers both shards.
+  # Aggregate required check: every dependency must succeed, except for
+  # skips explicitly selected by the coverage plan. Drafts always fail.
+  # GitHub's needs names job IDs, not matrix legs: the web-e2e entry covers
+  # both shards.
   ci-ok:
     name: ci-ok
-    needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, fixture-check, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, config-parity, dependabot-coverage, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, binding-parity, migrations-gate, cache-policy, docs-links, production-secrets-shape, release-proof, cargo-pool, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, static-checks, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
     steps:
       - run: |
+          # A draft never passes: its lanes were deferred, and marking it ready
+          # for review starts the full run on the same head.
+          if [[ "$CI_EVENT_NAME" == pull_request && ( "${CI_PR_DRAFT:-}" == true || "${CI_MODE:-}" == draft ) ]]; then
+            echo "ci-ok: draft pull request; lanes are deferred. Mark it ready for review to run the full gate."
+            exit 1
+          fi
+          # A nightly for a commit that already passed skips every planned suite.
+          if [[ "${CI_MODE:-}" == redundant ]]; then
+            if [[ "$CI_EVENT_NAME" == schedule && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
+              . as $jobs | .["ci-commits"].result == "success" and ($skip | length > 0) and
+              all($skip[]; $jobs[.].result == "skipped") and all(.[]; .result == "success" or .result == "skipped")
+            ' <<< "$NEEDS_JSON" > /dev/null; then
+              echo "ci-ok: nightly skipped; this commit already passed ci-ok within the last day"
+              exit 0
+            fi
+            echo "ci-ok: unexpected job result for a redundant nightly"
+            exit 1
+          fi
           # A private PR still fails without the required public security scan.
           if [[ "$CI_COVERAGE_COMPLETE" != true ]] || ! jq -e --arg event "$CI_EVENT_NAME" --argjson skip "$CI_SKIP" '
             . as $jobs |
@@ -2630,5 +2607,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           CI_EVENT_NAME: ${{ github.event_name }}
+          CI_PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
+          CI_MODE: ${{ needs.ci-commits.outputs.mode }}
           CI_COVERAGE_COMPLETE: ${{ needs.ci-commits.outputs.coverage_complete }}
           CI_SKIP: ${{ needs.ci-commits.outputs.skip }}

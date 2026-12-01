@@ -41,6 +41,11 @@ The workflow is [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 closed when a required job fails, is cancelled or unexpectedly skips.
 Keep every existing required check, security control and review gate.
 
+A draft PR runs only the planner and the static guards. Its test suites are
+deferred and `ci-ok` fails with a draft notice. Marking the PR ready for
+review runs the full gate on the same head. The nightly run is skipped when
+the same `main` commit passed a push run within the last day.
+
 ### Focused reproduction only
 
 Local test execution is limited to reproducing **one failing test or
