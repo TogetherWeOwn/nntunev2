@@ -1,4 +1,4 @@
-# mb-import — dump import (batch only; hourly replication retired)
+# mb-import — MusicBrainz mirror import and refresh
 
 Container image for the two batch jobs behind `nntunev2-mb`
 (ADR 0007). Interactive traffic never runs here.
@@ -12,6 +12,10 @@ Container image for the two batch jobs behind `nntunev2-mb`
 > that is still in the tree — do not configure schedules or
 > monitoring against them for the CC0 mirror. Retiring/replacing
 > them is part of the follow-on mirror build change, not done here.
+
+[The Rank 164 licence decision](https://github.com/TogetherWeOwn/nntunev2/pull/2442)
+authorizes signed hourly packets for the private non-commercial launch.
+The [Live Data Feed job](#live-data-feed-replay) uses a separate entry point.
 
 ## Jobs
 
@@ -457,4 +461,44 @@ The dormant `nntunev2-mb-feed-check.service` reads `METABRAINZ_TOKEN` from
 `replication-info` via HTTPS with the `?token=` query parameter. The check
 allows one request per hour and logs only fixed status messages. It has
 no timer and runs under a dedicated systemd identity.
-Packet ingestion still requires a recorded licence decision and source baseline.
+## Live Data Feed replay
+
+The replay timer's preset is disabled. Install it only through the mirror
+release procedure after the signed packet reader and its licence ADR are
+merged and the candidate passes exact-head CI and independent review. The
+Worker read binding is part of the separate Window 2 activation.
+
+1. Retrieve the [Rank 157 core export](https://data.metabrainz.org/pub/musicbrainz/data/fullexport/20261128-002205/)
+   and match its SHA-256 to `BASELINE_DIGEST` in `live_source.py`. Use
+   `stream_extract.py` to prepare its 37 source files. Keep scratch on a
+   filesystem with enough room for both the existing snapshot and the new
+   source store while preserving the host's 70 GB preparation reserve.
+   Run `python3 -B live_job.py --work <private-directory> prepare <extracted-dump>`
+   to atomically create `source.sqlite`. This step has no database connection.
+2. Verify the isolated PS-5 mirror against the ten Rank 157 import cursor
+   digests. Apply mirror migration `0064_mb_cc0_refresh_state.sql` and seed
+   its singleton with sequence `190836`, schema `31`, publication UTC
+   timestamp `2026-11-28T00:22:06.607977Z`, and the verified source archive
+   SHA-256. After handoff the replay service is the catalogue writer.
+   It needs direct libpq `verify-full` configuration, schema access, TEMP,
+   catalogue DML and checkpoint SELECT/UPDATE. The extract-diff scheduler
+   must be inactive because it uses the same checkpoint for a different source.
+3. Install the root-owned scripts and MusicBrainz public keyring from the
+   publisher's [signing-key guidance](https://musicbrainz.org/doc/MusicBrainz_Database/Download).
+   Verify the full primary fingerprint in the service before activation.
+   Stage the source store in the private systemd state directory on the
+   provisioned filesystem and configure direct mirror libpq settings and
+   systemd credentials. Use the existing NNTune ops Discord destination
+   for `ops-webhook` pending an n8n mirror route. Forward JSON reports
+   from the service journal to `progress/nntunev2.log`.
+4. Start a catch-up run. The service records one checkpoint per packet
+   with the curated writes in the same PostgreSQL transaction. The local
+   indexed source store can be one packet ahead with a durable SQL outbox.
+   The next run recovers that packet before fetching another. Check
+   active sequence, lag, a replay no-op, and controlled lag alert delivery.
+   Then enable the deterministic timer at :15 UTC and record three
+   scheduled runs. A gap, signature failure or schema change stops replay.
+
+To pause replay, disable and stop its timer. If a rollback requires restoring
+the catalogue, restore the provider backup and the matching local source
+checkpoint together before restarting an applier.
