@@ -60,9 +60,7 @@ jobs:
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
       # Full-suite evidence by tree (ci_evidence.py; fails closed to a full run).
       # A main push attests when its merged PR's final head passed the full
-      # suite on the same tree. The nightly is skipped only after a full push
-      # or dispatch run of this commit within the last day, so main still runs
-      # the full suite at least daily.
+      # suite on the same tree. The nightly always runs the full suite.
       - name: Find full-suite evidence for this tree
         id: evidence
         env:
@@ -71,10 +69,8 @@ jobs:
         run: |
           set -euo pipefail
           echo "tree=$(git rev-parse "$MERGE_SHA^{tree}")" | tee -a "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-            python3 -I .github/scripts/ci_evidence.py nightly "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
-          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            python3 -I .github/scripts/ci_evidence.py reuse "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            python3 -I .github/scripts/ci_evidence.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
           fi
       - name: Plan test coverage for these exact revisions
         id: coverage
@@ -83,7 +79,6 @@ jobs:
           MERGE_SHA: ${{ steps.commits.outputs.merge_sha }}
           HEAD_SHA: ${{ steps.commits.outputs.head_sha }}
           CI_PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
-          CI_MAIN_GREEN: ${{ steps.evidence.outputs.main_green == 'true' }}
           CI_REUSED: ${{ steps.evidence.outputs.reuse != '' }}
         run: python3 -I .github/scripts/ci_coverage.py "$GITHUB_EVENT_NAME" "$BASE_SHA" "$MERGE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Install the pinned workflow YAML scanner
@@ -2611,7 +2606,8 @@ jobs:
           fi
           # A redundant nightly or a reused main push skips every planned suite.
           if [[ "${CI_MODE:-}" == redundant || "${CI_MODE:-}" == reused ]]; then
-            if [[ "$CI_EVENT_NAME:$CI_MODE" =~ ^(schedule:redundant|push:reused)$ && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
+            if [[ "$CI_EVENT_NAME:$CI_MODE" =~ ^(schedule:redundant|push:reused)$ && "$CI_COVERAGE_COMPLETE" == true
+                  && ( "$CI_MODE" == redundant || -n "${CI_REUSE:-}" ) ]] && jq -e --argjson skip "$CI_SKIP" '
               .["ci-commits"].result == "success" and ($skip | length > 0) and
               all(to_entries[]; .key as $job | .value.result == (if ($skip + ["early", "billing-pool-fixture",
                 "public-pr-security"] | index($job)) != null then "skipped" else "success" end))
@@ -2659,9 +2655,12 @@ jobs:
         env:
           TESTED_SHA: ${{ needs.ci-commits.outputs.merge_sha }}
           TREE: ${{ needs.ci-commits.outputs.tree }}
-        run: printf 'tested=%s\ntree=%s\n' "$TESTED_SHA" "$TREE" > "$RUNNER_TEMP/ci-evidence.txt"
+          PR: ${{ github.event.pull_request.number }}
+        run: printf 'tested=%s\ntree=%s\npr=%s\n' "$TESTED_SHA" "$TREE" "$PR" > "$RUNNER_TEMP/ci-evidence.txt"
+      # Best effort: without evidence the next main push runs the full suite.
       - name: Upload full-suite evidence
         if: steps.evidence.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-evidence-${{ needs.ci-commits.outputs.tree }}

@@ -221,8 +221,8 @@ class CoverageTests(unittest.TestCase):
         script = run_block(split_steps(aggregate)[0])
         needs = re.findall(r"[\w-]+", job_level_field(aggregate, "needs"))
 
-        def verdict(event, mode, results, draft="false", skip=sorted(SELECTABLE), number="", path=""):
-            env = {"PATH": path + os.environ["PATH"], "CI_EVENT_NAME": event, "CI_MODE": mode,
+        def verdict(event, mode, results, draft="false", skip=sorted(SELECTABLE), number="", path="", reuse="{}"):
+            env = {"PATH": path + os.environ["PATH"], "CI_EVENT_NAME": event, "CI_MODE": mode, "CI_REUSE": reuse,
                    "CI_PR_NUMBER": number, "GITHUB_REPOSITORY": "synthetic/repo",
                    "CI_PR_DRAFT": draft, "CI_SKIP": json.dumps(skip), "CI_COVERAGE_COMPLETE": "true",
                    "NEEDS_JSON": json.dumps({job: {"result": results.get(job, "success")} for job in needs})}
@@ -237,6 +237,7 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "release-checks": "skipped"}), 1)
         self.assertEqual(verdict("push", "redundant", skipped), 1)
         self.assertEqual(verdict("push", "reused", skipped), 0)
+        self.assertEqual(verdict("push", "reused", skipped, reuse=""), 1)
         self.assertEqual(verdict("schedule", "reused", skipped), 1)
         self.assertEqual(verdict("push", "reused", {**skipped, "api": "success"}), 1)
         self.assertEqual(verdict("pull_request", "draft", skipped), 1)

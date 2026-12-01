@@ -53,8 +53,7 @@ the full suite on its first attempt, attests instead of re-running: `ci-ok`
 records the source head, run and both tree hashes
 (`.github/scripts/ci_evidence.py`). Any mismatch, missing run or lookup
 error runs the full suite. Content, not commit identity, is the evidence
-here. The nightly is skipped only after a full `main` run of the same commit
-within the last day, so `main` runs the full suite at least daily.
+here. The nightly always runs the full suite on `main`.
 
 ### Focused reproduction only
 
