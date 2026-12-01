@@ -853,6 +853,29 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual((await request(stage, '/play/track', bearer, headers)).bytes, plaintext);
     assert.deepEqual(events(), [started, completed]);
 
+    // Workerd copies the pending Fetch read's error across the body adapter.
+    const fetch = globalThis.fetch;
+    let copiedRejection = false;
+    t.mock.method(globalThis, 'fetch', async req => {
+      const reply = await fetch(req);
+      if (req.url !== `https://${host}${path}?${query}`) return reply;
+      const source = reply.body.getReader();
+      const body = new ReadableStream({
+        async pull(controller) {
+          try {
+            const part = await source.read();
+            if (part.done) controller.close();
+            else controller.enqueue(part.value);
+          } catch (error) {
+            const copy = structuredClone(error);
+            assert.notEqual(copy, error);
+            copiedRejection = true;
+            controller.error(copy);
+          }
+        },
+      });
+      return new Response(body, { status: reply.status, headers: reply.headers });
+    });
     const closed = new Promise(resolve => { stallTail = resolve; });
     const { req, response, settled } = await open(stage, '/play/track', bearer, headers);
     assert.equal(response.status, 206);
@@ -869,6 +892,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.equal(await closed, false);
     stallTail = undefined;
     await settled;
+    assert.equal(copiedRejection, true);
     assert.deepEqual(events(), [started, completed, started, aborted]);
     assert.deepEqual(reports.at(-1), {
       user_id: 'member', play_id: play, track_id: 'track', start: 0, end: 65_536, file_bytes: 65_537,
