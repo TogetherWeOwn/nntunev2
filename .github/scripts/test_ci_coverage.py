@@ -120,8 +120,9 @@ class CoverageTests(unittest.TestCase):
         script = run_block(split_steps(aggregate)[0])
         needs = re.findall(r"[\w-]+", job_level_field(aggregate, "needs"))
 
-        def verdict(event, mode, results, draft="false", skip=sorted(SELECTABLE)):
-            env = {"PATH": os.environ["PATH"], "CI_EVENT_NAME": event, "CI_MODE": mode,
+        def verdict(event, mode, results, draft="false", skip=sorted(SELECTABLE), attempt="1", path=""):
+            env = {"PATH": path + os.environ["PATH"], "CI_EVENT_NAME": event, "CI_MODE": mode,
+                   "CI_RUN_ATTEMPT": attempt, "CI_PR_NUMBER": "7", "GITHUB_REPOSITORY": "synthetic/repo",
                    "CI_PR_DRAFT": draft, "CI_SKIP": json.dumps(skip), "CI_COVERAGE_COMPLETE": "true",
                    "NEEDS_JSON": json.dumps({job: {"result": results.get(job, "success")} for job in needs})}
             return subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env,
@@ -137,6 +138,14 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(verdict("pull_request", "draft", skipped), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, draft="true", skip=[]), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, skip=[]), 0)
+        # A re-run checks the live draft state and fails closed when unreadable.
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "gh"
+            for answer, expected in (("echo false", 0), ("echo true", 1), ("exit 1", 1)):
+                fake.write_text(f"#!/bin/bash\n{answer}\n")
+                fake.chmod(0o755)
+                self.assertEqual(verdict("pull_request", "pr", {}, skip=[], attempt="2",
+                                         path=directory + ":"), expected, answer)
 
     def test_nightly_counts_only_recent_push_or_dispatch_passes(self):
         jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))

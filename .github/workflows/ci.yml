@@ -2580,6 +2580,9 @@ jobs:
   # both shards.
   ci-ok:
     name: ci-ok
+    permissions:
+      contents: read
+      pull-requests: read # Live draft state for re-runs.
     needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: *trusted-pr-runner
@@ -2591,6 +2594,14 @@ jobs:
           if [[ "$CI_EVENT_NAME" == pull_request && ( "${CI_PR_DRAFT:-}" == true || "${CI_MODE:-}" == draft ) ]]; then
             echo "ci-ok: draft pull request; lanes are deferred. Mark it ready for review to run the full gate."
             exit 1
+          fi
+          # A re-run replays its original event, so read the live draft state.
+          if [[ "$CI_EVENT_NAME" == pull_request && "${CI_RUN_ATTEMPT:-1}" != 1 ]]; then
+            live=$(timeout 20s gh api "repos/$GITHUB_REPOSITORY/pulls/$CI_PR_NUMBER" --jq .draft) || live=unknown
+            if [[ "$live" != false ]]; then
+              echo "ci-ok: re-run of a draft or unreadable pull request ($live); mark it ready for a full run."
+              exit 1
+            fi
           fi
           # A nightly for a commit that already passed skips every planned suite.
           if [[ "${CI_MODE:-}" == redundant ]]; then
@@ -2626,5 +2637,8 @@ jobs:
           CI_EVENT_NAME: ${{ github.event_name }}
           CI_PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           CI_MODE: ${{ needs.ci-commits.outputs.mode }}
+          CI_RUN_ATTEMPT: ${{ github.run_attempt }}
+          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
           CI_COVERAGE_COMPLETE: ${{ needs.ci-commits.outputs.coverage_complete }}
           CI_SKIP: ${{ needs.ci-commits.outputs.skip }}
