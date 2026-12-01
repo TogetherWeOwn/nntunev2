@@ -16,13 +16,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
-mod request;
-pub use request::{add_error_reference, request_reference, resolve_request_trace, RequestLog};
-
 /// Inbound/outbound trace header name. The same ID travels unchanged in
 /// downstream HTTP requests, queued messages, and consumers.
 pub const TRACE_HEADER: &str = "x-trace-id";
-pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Replacement marker for a value that must be represented for diagnosis but
 /// may contain secret or personal data. Callers substitute before logging;
@@ -597,6 +593,11 @@ fn is_dotted_quad(word: &str) -> bool {
     (0..4).all(|_| octets.next().is_some_and(|part| part.parse::<u8>().is_ok()))
         && octets.next().is_none()
 }
+
+mod request;
+pub use request::{
+    add_error_reference, request_reference, resolve_request_trace, RequestLog, REQUEST_ID_HEADER,
+};
 
 #[cfg(test)]
 mod tests {

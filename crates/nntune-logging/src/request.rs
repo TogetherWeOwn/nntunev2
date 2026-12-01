@@ -1,6 +1,8 @@
 use crate::{is_valid_trace_id, resolve_trace_id, Level, LogRecord, Worker};
 use serde_json::{json, Value};
 
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
+
 /// Keep the 128-bit trace format used by service bindings and queue messages.
 /// At the public edge, the reference is the Ray ID without its colo suffix.
 pub fn resolve_request_trace(ray: Option<&str>, upstream: Option<&str>) -> String {

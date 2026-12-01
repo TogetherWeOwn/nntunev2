@@ -89,11 +89,11 @@ fn method_body(source: &str, signature: &str) -> String {
 fn dispatch_resolves_the_request_trace_exactly_once() {
     let dispatch = slice_from(production_source(), "pub async fn dispatch(");
     assert!(
-        dispatch.contains("resolve_trace_id(incoming_trace.as_deref())"),
+        dispatch.contains("request_trace(&req)"),
         "dispatch must resolve the request trace from the inbound header once"
     );
     assert_eq!(
-        dispatch.matches("resolve_trace_id").count(),
+        dispatch.matches("request_trace(&req)").count(),
         1,
         "dispatch must not root a second trace at any call site; every \
          constructor and render call below must reuse the one resolved value"
