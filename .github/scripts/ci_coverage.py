@@ -23,7 +23,17 @@ BACKEND = {
 } | RELEASE
 SELECTABLE = WEB | BACKEND
 # A selected suite also needs the suites it waits on, or Actions skips it.
+# Heavy suites wait on their domain's fast suite, so a failing fast suite or a
+# superseding push stops them before they start (rust-test ~5 min, web-checks ~1.5 min).
+FAST_GATED = {
+    "rust-test": {"api-migrations", "mb-import", "mb-import-etl", "repair-container",
+                  "transcode-container", "worker-release-builds"},
+    "web-checks": {"web-e2e", "web-a11y", "history-fixture"},
+}
 NEEDS = {"web-e2e": {"web-build"}, "worker-release-builds": {"worker-wasm-budget"}}
+for _gate, _heavy in FAST_GATED.items():
+    for _job in _heavy:
+        NEEDS.setdefault(_job, set()).add(_gate)
 WORKFLOW = ".github/workflows/ci.yml"
 # The planner itself always selects full coverage. ci.yml changes are planned
 # per job by workflow_jobs.

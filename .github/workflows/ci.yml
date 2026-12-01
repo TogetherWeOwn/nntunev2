@@ -801,7 +801,7 @@ jobs:
         run: python3 .github/scripts/worker_span_runtime.py --self-test
 
   mb-import-etl:
-    needs: early
+    needs: [early, rust-test]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'mb-import-etl') }}
     name: mb-import-etl
     runs-on: *trusted-pr-runner
@@ -892,7 +892,7 @@ jobs:
   # workers/api/tests/sql/*.sql against it. The database is an ephemeral
   # service container; its password is a throwaway, not a secret.
   api-migrations:
-    needs: early
+    needs: [early, rust-test]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'api-migrations') }}
     name: api-migrations
     runs-on: ubuntu-latest
@@ -1390,7 +1390,7 @@ jobs:
   # shipped image (pinned par2cmdline-turbo build + server) builds from a
   # clean checkout. Keep this job id in ci-ok's needs.
   repair-container:
-    needs: early
+    needs: [early, rust-test]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'repair-container') }}
     name: repair-container image
     runs-on: ubuntu-latest
@@ -1454,7 +1454,7 @@ jobs:
   # carries libopus, and encodes deterministically. Keep this job id in
   # ci-ok's needs.
   transcode-container:
-    needs: early
+    needs: [early, rust-test]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'transcode-container') }}
     name: transcode-container image
     runs-on: ubuntu-latest
@@ -1497,7 +1497,7 @@ jobs:
   # refusal guards) against an ephemeral postgres service. Trust auth keeps
   # passwords out of the workflow file. Keep this job id in ci-ok's needs.
   mb-import:
-    needs: early
+    needs: [early, rust-test]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'mb-import') }}
     name: mb-import integration
     runs-on: ubuntu-latest
@@ -1954,7 +1954,7 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/test_check_web_bundle_budget.py"
 
   web-e2e:
-    needs: [early, web-build]
+    needs: [early, web-build, web-checks]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-e2e') }}
     name: web-e2e (${{ matrix.shard }}/2)
     strategy:
@@ -2108,7 +2108,7 @@ jobs:
   # also runs inside the full web-e2e suite. Keep this job id in ci-ok's
   # needs; re-pin the container with the web lock.
   history-fixture:
-    needs: early
+    needs: [early, web-checks]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'history-fixture') }}
     name: history-fixture
     runs-on: *trusted-pr-runner
@@ -2156,7 +2156,7 @@ jobs:
           if-no-files-found: error
 
   web-a11y:
-    needs: early
+    needs: [early, web-checks]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-a11y') }}
     name: web-a11y
     runs-on: *trusted-pr-runner
@@ -2243,7 +2243,7 @@ jobs:
         run: node --experimental-vm-modules --test workers/observability/tests/render-health-alert.test.mjs
 
   worker-release-builds:
-    needs: [early, worker-wasm-budget]
+    needs: [early, worker-wasm-budget, rust-test]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'worker-release-builds') }}
     name: worker release builds
     runs-on: ubuntu-latest

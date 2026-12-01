@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from unittest import mock
 
-from ci_coverage import BACKEND, CI_READERS, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
+from ci_coverage import BACKEND, CI_READERS, FAST_GATED, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
 from test_ci_pnpm_retry import job_level_field, split_jobs, split_steps, step_field
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -102,8 +102,9 @@ class CoverageTests(unittest.TestCase):
                   ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json",
                    "e2e/one/item1.json", "e2e/helpers/journey.jsx")],
                 (["workers/api/tests/fixtures/contract.json"], SELECTABLE, []),
-                ([".github/workflows/ci.yml"], {"web-e2e", "web-build"} | READ,
-                 SELECTABLE - {"web-e2e", "web-build"} - READ, ci("needs: [early, web-build]",
+                # A selected heavy suite also selects its fast gate (FAST_GATED).
+                ([".github/workflows/ci.yml"], {"web-e2e", "web-build", "web-checks"} | READ,
+                 SELECTABLE - {"web-e2e", "web-build", "web-checks"} - READ, ci("needs: [early, web-build]",
                                                                  "needs: [web-build, early]")),
                 ([".github/workflows/ci.yml"], READ, SELECTABLE - READ,
                  ci("  static-checks:\n", "  static-checks:\n    if: true\n")),
@@ -182,6 +183,14 @@ class CoverageTests(unittest.TestCase):
                 self.assertIn("early", job_level_field(jobs[job], "needs"))
                 needs = set(re.findall(r"[\w-]+", job_level_field(jobs[job], "needs"))) & SELECTABLE
                 self.assertEqual(needs, NEEDS.get(job, set()))
+        # A heavy suite starts only after its fast gate passed: its `if` keeps the
+        # implicit success() and never overrides it with a status function.
+        self.assertEqual(set().union(*FAST_GATED.values()) & set(FAST_GATED), set())
+        for gate, heavy in FAST_GATED.items():
+            for job in heavy:
+                with self.subTest(gate=gate, job=job):
+                    self.assertIn(gate, NEEDS[job])
+                    self.assertNotRegex(job_level_field(jobs[job], "if"), r"always\(|cancelled\(|failure\(|success\(")
 
     def test_ci_readers_cover_suites_that_read_ci_yml(self):
         jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))
