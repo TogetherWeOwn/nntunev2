@@ -1199,7 +1199,8 @@ staging prerequisites pass. The first internal-only Stream deploy can use
 set `STREAM_SERVICE_STAGING=nntune-stream-staging` on the next staging API
 deploy to complete the service binding in both directions.
 
-Use a dedicated versioned S3 bucket named `nntunev2-private-fixtures-staging`.
+Use the dedicated versioned S3 fixture bucket `nntunev2-private-fixtures-staging`
+or the dedicated Kofra staging bucket described below.
 Set the staging repository variables prefixed `PRIVATE_PLAYBACK_STAGING_`
 for `S3_CONFIGURATION`, `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION` and
 `ROOT_VERSION`. The configuration and root-version IDs are lowercase
@@ -1217,6 +1218,22 @@ Keep the cohort setting, root key, custody secret and play-grant key in
 staging Worker secret custody. The shared gate validates all API and Stream
 settings before either deploy starts. The armed web build waits for both
 Workers to report successful deployments from the same run and commit.
+
+To select Kofra, set `PRIVATE_PLAYBACK_STAGING_S3_BUCKET=nntune-staging` and
+use a new storage configuration ID. The protected GitHub `staging` Environment
+supplies `KOFRA_S3_BUCKET=nntune-staging`, `KOFRA_S3_ENDPOINT` and
+`KOFRA_S3_REGION`. It also supplies `KOFRA_S3_RW_ACCESS_KEY_ID` and
+`KOFRA_S3_RW_SECRET_ACCESS_KEY` for the API, and `KOFRA_S3_RO_ACCESS_KEY_ID`
+and `KOFRA_S3_RO_SECRET_ACCESS_KEY` for Stream. Provision each pair for that
+bucket and keep the settings fixed through the deploy. Follow the
+[provider preflight](ops/private-staging-trial.md#provider-only-preflight)
+and verify access with both roles before arming. Confirm that multipart
+completion and digest-page PUT return version IDs, that the provider returns
+the expected SHA-256 part and composite checksums, and that version-specific
+ranged GET returns the pinned version and exact byte interval.
+On closeout, revoke the serving keys and remove the `*_S3_ENV_*` Worker
+bindings through protected rollout. Retain the separate cleanup keys.
+
 Arm only once the browser API adapter
 and its receipt store, Stream runtime, and Library client are on the candidate.
 Before accepting the trial, verify a browser disconnect through the relay

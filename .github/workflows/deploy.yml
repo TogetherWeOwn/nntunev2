@@ -157,6 +157,9 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
           PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
           PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
+          KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+          KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
         run: |
           umask 077
           timeout -k 2s 40s python3 -E -s .github/scripts/staging_trial_cleanup_preflight.py > "$RUNNER_TEMP/trial-cleanup-approval.json"
@@ -209,6 +212,7 @@ jobs:
       enabled: ${{ steps.check.outputs.enabled }}
       browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}
       private_trial_upload: ${{ steps.trial.outputs.private_trial_upload || '0' }}
+      private_trial_s3_scope: ${{ steps.trial.outputs.private_trial_s3_scope }}
       private_trial_prepare: ${{ steps.prepare.outputs.mode }}
       programmatic_ingest: ${{ steps.programmatic.outputs.mode }}
     steps:
@@ -305,6 +309,13 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
           PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION }}
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
+          KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
+          KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+          KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
+          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
+          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: |
           python3 -I .github/scripts/staging_stream_config.py --trial-preflight >> "$GITHUB_OUTPUT"
 
@@ -504,8 +515,9 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
-          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
-          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_ENDPOINT || vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
+          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_REGION || vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
           PRIVATE_TRIAL_IDENTITY_MODE: ${{ contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_identity_mode || '' }}
           PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED: ${{ (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED) || (needs.gate.outputs.private_trial_upload == '1' && 'true' || 'false') }}
           PRIVATE_TRIAL_UPLOAD_DB_STAGING_ID: ${{ vars.PRIVATE_TRIAL_UPLOAD_DB_STAGING_ID }}
@@ -769,6 +781,14 @@ jobs:
           with target.open('x', encoding='ascii') as output:
               json.dump({'PRIVATE_TRIAL_IDENTITY_RUNNER': f'v1:{now - 60}:{now + 900}:{bearer}'}, output)
           PY
+      - name: Prepare staging S3 upload credentials
+        id: private-s3
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && needs.gate.outputs.private_trial_s3_scope != ''
+        env:
+          PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
+          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
+          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
+        run: python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
       - name: Recheck private preparation before deploy
         if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != ''
         env:
@@ -779,14 +799,14 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy api to staging
         id: deploy
-        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success')
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success') && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success')
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}
+          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
             status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
@@ -797,6 +817,12 @@ jobs:
         run: |
           if [[ -f "$RUNNER_TEMP/trial-identity-runner.json" ]]; then
             rm -- "$RUNNER_TEMP/trial-identity-runner.json"
+          fi
+      - name: Remove staging S3 upload input
+        if: always() && needs.gate.outputs.private_trial_s3_scope != ''
+        run: |
+          if [[ -f "$RUNNER_TEMP/private-staging-s3.json" ]]; then
+            rm -- "$RUNNER_TEMP/private-staging-s3.json"
           fi
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
@@ -1468,12 +1494,21 @@ jobs:
           PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
           PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_CONFIGURATION }}
           PRIVATE_PLAYBACK_STAGING_S3_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET }}
-          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
-          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
+          PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_ENDPOINT || vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT }}
+          PRIVATE_PLAYBACK_STAGING_S3_REGION: ${{ needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_REGION || vars.PRIVATE_PLAYBACK_STAGING_S3_REGION }}
           PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION: ${{ vars.PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION }}
           PRIVATE_PLAYBACK_STAGING_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_STAGING_ROOT_VERSION }}
+          PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
         run: |
           python3 -I ../../.github/scripts/staging_stream_config.py
+      - name: Prepare staging S3 playback credentials
+        id: private-s3
+        if: needs.gate.outputs.private_trial_s3_scope != ''
+        env:
+          PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
+        run: python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials stream
       - name: Recheck private preparation before deploy
         if: needs.gate.outputs.private_trial_prepare != ''
         env:
@@ -1484,6 +1519,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy stream to staging
         id: deploy
+        if: needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
@@ -1492,10 +1528,16 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/stream
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }}
+          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || '' }}
           postCommands: >-
             receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py --stream-staging 2>/dev/null) &&
             printf '%s\n' "$receipt" > "$RUNNER_TEMP/staging-stream-identity.json"
+      - name: Remove staging S3 playback input
+        if: always() && needs.gate.outputs.private_trial_s3_scope != ''
+        run: |
+          if [[ -f "$RUNNER_TEMP/private-staging-s3.json" ]]; then
+            rm -- "$RUNNER_TEMP/private-staging-s3.json"
+          fi
       - name: Record served Stream deployment identity
         id: identity
         run: |

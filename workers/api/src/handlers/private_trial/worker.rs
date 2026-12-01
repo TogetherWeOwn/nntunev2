@@ -7,7 +7,12 @@ use nntune_ingest::{
         admin_publish_match::{release_lookup, CompleteReleaseCandidates, FileNumbering},
         MbSearchHit,
     },
-    multipart::{s3_completion::S3CompletionSender, session_outcome::CompletionScope},
+    multipart::{
+        s3_completion::{
+            S3CompletionSender, PRIVATE_TRIAL_FIXTURE_BUCKET, PRIVATE_TRIAL_KOFRA_BUCKET,
+        },
+        session_outcome::CompletionScope,
+    },
 };
 use serde::Deserialize;
 use std::{
@@ -49,8 +54,6 @@ const BINDINGS: [&str; 4] = [
 pub(crate) const APP_BINDING: &str = "PRIVATE_TRIAL_APP_DB";
 pub(crate) const APP_ROLE: &str = "nntune_trial_app";
 
-const BUCKET: &str = "nntunev2-private-fixtures-staging";
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
@@ -75,6 +78,29 @@ fn secret(env: &Env, name: &str) -> Result<Zeroizing<String>, TrialError> {
     env.secret(name)
         .map(|value| Zeroizing::new(value.to_string()))
         .map_err(|_| Unconfirmed)
+}
+
+pub(crate) fn upload_storage(
+    env: &Env,
+) -> Result<(&'static str, [Zeroizing<String>; 2]), TrialError> {
+    let (bucket, access_key, secret_key) =
+        if var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true") {
+            (
+                PRIVATE_TRIAL_KOFRA_BUCKET,
+                "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
+                "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
+            )
+        } else {
+            (
+                PRIVATE_TRIAL_FIXTURE_BUCKET,
+                "PRIVATE_TRIAL_S3_ACCESS_KEY_ID",
+                "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY",
+            )
+        };
+    if var(env, "PRIVATE_PLAYBACK_S3_BUCKET").as_deref() != Some(bucket) {
+        return Err(Refused);
+    }
+    Ok((bucket, [secret(env, access_key)?, secret(env, secret_key)?]))
 }
 
 fn uuid(raw: &str) -> Option<[u8; 16]> {
@@ -142,15 +168,15 @@ impl Selection {
         let library = scope("PRIVATE_PLAYBACK_LIBRARY").ok_or(Unconfirmed)?;
         let configuration = scope("PRIVATE_PLAYBACK_S3_CONFIGURATION").ok_or(Unconfirmed)?;
         let root_version = scope("PRIVATE_PLAYBACK_ROOT_VERSION").ok_or(Unconfirmed)?;
-        if var(env, "PRIVATE_PLAYBACK_S3_BUCKET").as_deref() != Some(BUCKET)
-            || permit
-                .policy
-                .library_scope
-                .as_ref()
-                .is_none_or(|scope| !scope.matches(environment, library))
+        if permit
+            .policy
+            .library_scope
+            .as_ref()
+            .is_none_or(|scope| !scope.matches(environment, library))
         {
             return Err(Refused);
         }
+        let (bucket, [access_key, secret_key]) = upload_storage(env)?;
         let root = secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?;
         let root = Zeroizing::new(hex::<32>(&root).ok_or(Unconfirmed)?);
         let bearer = secret(env, "PRIVATE_TRIAL_UPLOAD_BEARER")?;
@@ -165,11 +191,11 @@ impl Selection {
         }];
         let sender = S3CompletionSender::new(
             configuration,
-            BUCKET.into(),
+            bucket.into(),
             &var(env, "PRIVATE_TRIAL_S3_ENDPOINT").ok_or(Unconfirmed)?,
             var(env, "PRIVATE_TRIAL_S3_REGION").ok_or(Unconfirmed)?,
-            secret(env, "PRIVATE_TRIAL_S3_ACCESS_KEY_ID")?.to_string(),
-            secret(env, "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY")?.to_string(),
+            access_key.to_string(),
+            secret_key.to_string(),
         )
         .map_err(|_| Unconfirmed)?;
         let bindings = BINDINGS;
@@ -292,7 +318,7 @@ impl Selection {
             async |id: &str, scope: &CompletionScope<'_>| load_authority(&reader, id, scope).await;
         let Some((fixture, mirror)) = sealed else {
             return permit
-                .replay(&mut publisher, &mut writer, BUCKET, auth, prepared, reload)
+                .replay(&mut publisher, &mut writer, bucket, auth, prepared, reload)
                 .await;
         };
         let lookup = release_lookup(&self.title).map_err(|_| Refused)?;
@@ -318,7 +344,7 @@ impl Selection {
                 auth,
                 prepared,
                 &sender,
-                BUCKET,
+                bucket,
                 &root,
                 until,
                 retain,

@@ -885,8 +885,11 @@ test.describe('fail-closed artifact publication gate', () => {
 // and the journey job additionally requires the caller-only
 // `inputs.post_deploy`. Scheduled/manual runs stay synthetic monitoring.
 const deployWorkflow = readFileSync(new URL('deploy.yml', workflowDir), 'utf8');
-const stagingApiDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }} '
-  + "${{ steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}";
+const stagingWorkerDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }}';
+const stagingS3SecretOption = "steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp)";
+const stagingStreamDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption + " || '' }}";
+const stagingApiDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption
+  + " || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}";
 const PRIVATE_TRIAL_CLEANUP_JOB = 'staging-private-trial-cleanup';
 
 function jobSection(workflow: string, job: string): string {
@@ -1974,9 +1977,9 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       `wrangler commands stay exactly the evidenced lanes (got ${JSON.stringify(commands)})`,
     ).toEqual([
       'deploy --env staging',
-      'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
-      'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
-      'deploy --env staging --var BUILD_SHA:${{ github.sha }}',
+      stagingWorkerDeployCommand,
+      stagingWorkerDeployCommand,
+      stagingStreamDeployCommand,
       stagingApiDeployCommand,
     ]);
     // Raw-CLI pin: no `run:` step may invoke a wrangler deploy, even split

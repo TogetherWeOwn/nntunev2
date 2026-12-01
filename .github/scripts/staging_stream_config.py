@@ -8,11 +8,12 @@ import tomllib
 from pathlib import Path
 
 FIXTURE_BUCKET = "nntunev2-private-fixtures-staging"
+KOFRA_STAGING_BUCKET = "nntune-staging"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 HTTPS_ORIGIN = r"https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+"
 PRIVATE_SETTINGS = {
     "S3_CONFIGURATION": UUID_V4,
-    "S3_BUCKET": FIXTURE_BUCKET,
+    "S3_BUCKET": rf"(?:{FIXTURE_BUCKET}|{KOFRA_STAGING_BUCKET})",
     "S3_ENDPOINT": HTTPS_ORIGIN,
     "S3_REGION": r"[a-z0-9][a-z0-9-]{0,62}",
     "ROOT_VERSION": UUID_V4,
@@ -23,6 +24,69 @@ API_SETTINGS = {"ENVIRONMENT": UUID_V4, "LIBRARY": UUID_V4, **{
 TRIAL_DATABASES = ("UPLOAD", "AUTH", "PUBLISH", "ENROLL")
 ARMED_TRIAL_DATABASES = (*TRIAL_DATABASES, "APP")
 TRIAL_IDENTITY_MODES = {"upload": TRIAL_DATABASES[:1], "all": TRIAL_DATABASES, "app": ("APP",)}
+S3_SCOPE_FIELDS = ("CONFIGURATION", "BUCKET", "ENDPOINT", "REGION")
+S3_SCOPE_KEY = "PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE"
+S3_ENV_FLAG = "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS"
+S3_CREDENTIALS = {"api": ("PRIVATE_TRIAL", "RW"), "stream": ("PRIVATE_PLAYBACK", "RO")}
+
+
+def staging_provider(env):
+    """Resolve the selected staging bucket without allowing a production target."""
+    if env.get("PRIVATE_PLAYBACK_STAGING_S3_BUCKET") != KOFRA_STAGING_BUCKET:
+        return env
+    if env.get("KOFRA_S3_BUCKET") != KOFRA_STAGING_BUCKET:
+        raise ValueError("KOFRA_S3_BUCKET must name the dedicated Kofra staging bucket")
+    return {
+        **env,
+        "PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT": env.get("KOFRA_S3_ENDPOINT", ""),
+        "PRIVATE_PLAYBACK_STAGING_S3_REGION": env.get("KOFRA_S3_REGION", ""),
+    }
+
+
+def credential_scope(env):
+    return " ".join(env.get(f"PRIVATE_PLAYBACK_STAGING_S3_{name}", "") for name in S3_SCOPE_FIELDS)
+
+
+def require_credential_scope(env):
+    if env.get(S3_SCOPE_KEY) != credential_scope(env):
+        raise ValueError("Kofra staging requires the validated credential scope")
+
+
+def worker_credentials(env, worker):
+    _, role = S3_CREDENTIALS[worker]
+    key_id = env.get(f"KOFRA_S3_{role}_ACCESS_KEY_ID", "")
+    secret = env.get(f"KOFRA_S3_{role}_SECRET_ACCESS_KEY", "")
+    if not re.fullmatch(r"[a-zA-Z0-9]{1,128}", key_id) or not re.fullmatch(r"[!-~]{1,256}", secret):
+        raise ValueError(f"Missing or invalid private staging S3 credentials for {worker}")
+    return key_id, secret
+
+
+def trial_env_credentials(env, armed):
+    if not armed or env.get("PRIVATE_PLAYBACK_STAGING_S3_BUCKET") != KOFRA_STAGING_BUCKET:
+        return False
+    require_credential_scope(env)
+    api, stream = (worker_credentials(env, worker) for worker in ("api", "stream"))
+    if api[0] == stream[0] or api[1] == stream[1]:
+        raise ValueError("Private staging S3 upload and playback require distinct credentials")
+    return True
+
+
+def write_worker_credentials(env, worker):
+    stage = tomllib.loads(Path(f"workers/{worker}/wrangler.toml").read_text())["env"]["staging"]
+    settings = stage["vars"]
+    prefix, _ = S3_CREDENTIALS[worker]
+    expected = " ".join((
+        settings["PRIVATE_PLAYBACK_S3_CONFIGURATION"], settings["PRIVATE_PLAYBACK_S3_BUCKET"],
+        settings[f"{prefix}_S3_ENDPOINT"], settings[f"{prefix}_S3_REGION"],
+    ))
+    if (stage["name"] != f"nntune-{worker}-staging" or settings.get("PRIVATE_PLAYBACK_ENABLED") != "true"
+            or settings.get(S3_ENV_FLAG) != "true" or env.get(S3_SCOPE_KEY) != expected):
+        raise ValueError("Private staging S3 credentials do not match the rendered Worker config")
+    key_id, secret = worker_credentials(env, worker)
+    os.umask(0o077)
+    with (Path(env["RUNNER_TEMP"]) / "private-staging-s3.json").open("x", encoding="ascii") as output:
+        json.dump({f"{prefix}_S3_ENV_ACCESS_KEY_ID": key_id,
+                   f"{prefix}_S3_ENV_SECRET_ACCESS_KEY": secret}, output)
 
 
 def private_vars(env, settings):
@@ -40,6 +104,9 @@ def private_vars(env, settings):
         if len(value) > 253 or not re.fullmatch(pattern, value):
             raise ValueError(f"{key} must name the dedicated staging setting")
         lines.append(f"PRIVATE_PLAYBACK_{name} = {json.dumps(value)}")
+    if env.get("PRIVATE_PLAYBACK_STAGING_S3_BUCKET") == KOFRA_STAGING_BUCKET:
+        require_credential_scope(env)
+        lines.append(f'{S3_ENV_FLAG} = "true"')
     return lines
 
 
@@ -182,7 +249,18 @@ if __name__ == "__main__":
         case ["--trial-db-bindings"]:
             print("\n".join(trial_db_bindings(os.environ)))
         case ["--trial-preflight"]:
-            print(f"browser_playback={int(trial_preflight(os.environ))}")
+            env = dict(os.environ)
+            if (env.get("PRIVATE_PLAYBACK_STAGING_ENABLED") == "true"
+                    and env.get("PRIVATE_PLAYBACK_STAGING_S3_BUCKET") == KOFRA_STAGING_BUCKET):
+                env = staging_provider(env)
+                env[S3_SCOPE_KEY] = credential_scope(env)
+            armed = trial_preflight(env)
+            env_credentials = trial_env_credentials(env, armed)
+            print(f"browser_playback={int(armed)}")
             print(f"private_trial_upload={int(trial_upload(os.environ))}")
+            if env_credentials:
+                print(f"private_trial_s3_scope={env[S3_SCOPE_KEY]}")
+        case ["--worker-s3-credentials", "api" | "stream" as worker]:
+            write_worker_credentials(os.environ, worker)
         case _:
             raise SystemExit(2)

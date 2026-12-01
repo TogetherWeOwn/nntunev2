@@ -13,7 +13,7 @@ const bucket = 'nntunev2-private-fixtures-staging';
 const mediaVersion = 'media-fixture+/=?';
 const pageVersion = 'page-fixture+/=?';
 
-test('reconfirms the same media and page versions after interrupted page confirmation', async (t) => {
+const reconfirm = (bucket) => async (t) => {
   const mediaVersions = new Set([mediaVersion, 'media-other-version']);
   const pageVersions = new Set([pageVersion, 'page-other-version']);
   const planned = [
@@ -57,7 +57,10 @@ test('reconfirms the same media and page versions after interrupted page confirm
   assert.equal(verified, 8);
   assert.deepEqual([...mediaVersions], ['media-other-version']);
   assert.deepEqual([...pageVersions], ['page-other-version']);
-});
+};
+for (const name of [bucket, 'nntune-staging']) {
+  test(`reconfirms exact versions after interrupted cleanup of ${name}`, reconfirm(name));
+}
 
 test('requires a fresh exact-version HEAD after the first absence read fails', async (t) => {
   const media = `https://fixture.test:8443/${bucket}/${mediaKey}?versionId=${encodeURIComponent(mediaVersion)}`;

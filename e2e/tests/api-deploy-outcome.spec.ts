@@ -95,7 +95,7 @@ function assertWiring(source: string) {
     ['Prepare the disarmed trial runner secret', 'trial-identity-secret',
       `steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && ${trialProbeMode}`],
     ['Deploy api to staging', 'deploy',
-      `steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (!${trialProbeMode} || steps.trial-identity-secret.outcome == 'success')`],
+      `steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success') && (!${trialProbeMode} || steps.trial-identity-secret.outcome == 'success')`],
   ]) {
     const section = step(name!, source);
     expect(section).toContain(`        id: ${id}\n`);

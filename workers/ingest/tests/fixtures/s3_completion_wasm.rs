@@ -191,6 +191,7 @@ pub async fn s3_fixture_retirement_test(
 ) -> Result<(), JsValue> {
     let remover = FixtureVersionRemover::new(
         id(7),
+        "nntunev2-private-fixtures-staging",
         "https://fixture.test:8443",
         "fixture-region".into(),
         "FIXTUREACCESS".into(),

@@ -21,3 +21,14 @@ pub async fn private_trial_dispatch_test(
 pub async fn private_trial_store_test(env: JsValue, owned_billing: bool) -> bool {
     crate::worker_entry::private_trial_store_connected(env.unchecked_into(), owned_billing).await
 }
+
+#[wasm_bindgen]
+pub fn private_trial_upload_storage_test(env: JsValue, bucket: &str) -> bool {
+    crate::handlers::private_trial::worker::upload_storage(&env.unchecked_into()).is_ok_and(
+        |(selected, [key, secret])| {
+            selected == bucket
+                && key.as_str() == "FixtureWriter"
+                && secret.as_str() == "synthetic-writer-key"
+        },
+    )
+}

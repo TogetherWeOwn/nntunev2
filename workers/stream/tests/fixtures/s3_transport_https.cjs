@@ -6,6 +6,7 @@ const { readFileSync } = require('node:fs');
 const { createServer } = require('node:https');
 const { test } = require('node:test');
 const { setImmediate } = require('node:timers/promises');
+const scopedStorageKeys = require('../../../ingest/tests/fixtures/staging_s3_credentials.cjs');
 const { make_s3_fixture, fetch: streamFetch, NntpPool } = require('./s3_stream_wasm.cjs');
 
 const path = '/fixture-media/media/00000000000040008000000000000003/00000000000040008000000000000004';
@@ -17,8 +18,8 @@ const pageQuery = 'versionId=page%2B%2F%25%3F%3D%26';
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const mac = (key, value) => createHmac('sha256', key).update(value).digest();
 
-function verifyGet(req, host, page = false, range = 'bytes=65600-65616') {
-  const objectPath = page ? pagePath : path;
+function verifyGet(req, host, page = false, range = 'bytes=65600-65616', bucket = 'fixture-media') {
+  const objectPath = (page ? pagePath : path).replace('/fixture-media/', `/${bucket}/`);
   const versionQuery = page ? pageQuery : query;
   assert.equal(req.method, 'GET');
   assert.equal(req.url, `${objectPath}?${versionQuery}`);
@@ -210,12 +211,13 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   let truncateTail;
   const fetches = [];
   const reports = [];
+  let bucket = 'fixture-media';
   const server = createServer({
     key: readFileSync(process.env.S3_FIXTURE_KEY),
     cert: readFileSync(process.env.NODE_EXTRA_CA_CERTS),
   }, (req, res) => {
-    const page = req.url.startsWith(pagePath);
-    verifyGet(req, host, page, fullRange ? `bytes=0-${fullRangeEnd}` : undefined);
+    const page = req.url.includes('/media-digests/');
+    verifyGet(req, host, page, fullRange ? `bytes=0-${fullRangeEnd}` : undefined, bucket);
     fetches.push(page ? 'page' : 'media');
     if (!page && mediaUnavailableOnce) {
       mediaUnavailableOnce = false;
@@ -932,4 +934,24 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     assert.deepEqual(reports.slice(firstReport), [prefix, tail]);
   });
 
+  await t.test('armed Kofra playback requires its scoped reader bindings', async (t) => {
+    bucket = 'nntune-staging';
+    snapshot = { ...original, bucket };
+    const firstFetch = fetches.length;
+    const scoped = {
+      PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS: 'true',
+      PRIVATE_PLAYBACK_S3_BUCKET: bucket,
+    };
+    assert.equal(await status(scoped), 404);
+    assert.equal(fetches.length, firstFetch);
+    const played = await request({
+      ...scoped,
+      PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID: undefined,
+      PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY: undefined,
+      ...scopedStorageKeys(t, 'stream', 'FixtureAccess', 'fixture-reader-signing-material'),
+    });
+    assert.equal(played.response.status, 206);
+    assert.deepEqual(played.bytes, Buffer.from('Z'));
+    assert.deepEqual(fetches.slice(firstFetch), ['media', 'page']);
+  });
 });

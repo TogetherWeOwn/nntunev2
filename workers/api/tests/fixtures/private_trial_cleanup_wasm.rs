@@ -12,15 +12,16 @@ use super::{
 #[path = "../../../ingest/tests/fixtures/catalogue_postgres_wasm.rs"]
 mod postgres;
 
-fn remover() -> FixtureVersionRemover {
+fn remover(bucket: &str) -> Result<FixtureVersionRemover, JsValue> {
     FixtureVersionRemover::new(
         [7; 16],
+        bucket,
         "https://fixture.test:8443",
         "fixture-region".into(),
         "FIXTUREACCESS".into(),
         "fixture-secret".into(),
     )
-    .unwrap()
+    .map_err(|error| JsValue::from_str(&format!("{error:?}")))
 }
 
 fn deadline() -> SystemTime {
@@ -39,7 +40,7 @@ pub async fn private_trial_cleanup_test(
     page_key: String,
     page_version: String,
 ) -> Result<(), JsValue> {
-    let remover = remover();
+    let remover = remover(&bucket)?;
     let pins = RetiredFixture {
         media: S3Locator::new(bucket, media_key, S3Binding::VersionId(media_version)).unwrap(),
         page_key,
@@ -70,7 +71,7 @@ pub async fn private_trial_cleanup_foreign_bucket_test() -> Result<bool, JsValue
         bucket: "fixture-bucket",
         cutoff: 0,
     };
-    let remover = remover();
+    let remover = remover("nntunev2-private-fixtures-staging")?;
     let supported_bucket = Fixture {
         bucket: "nntunev2-private-fixtures-staging",
         ..fixture

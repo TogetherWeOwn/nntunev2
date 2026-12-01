@@ -24,7 +24,6 @@ use crate::{
     worker_entry::{now_millis, private_browser_worker::hex, with_deadline},
 };
 
-const BUCKET: &str = "nntunev2-private-fixtures-staging";
 const DATABASE: &str = "nntunev2_staging";
 
 #[derive(Deserialize)]
@@ -232,7 +231,6 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
     let scope: Scope = parse(&raw)?;
     let provider = approval.provider;
     if scope.provider != provider
-        || provider.bucket != BUCKET
         || scope.invite <= 0
         || scope.cutoff <= 0
         || scope.cutoff as u64 > now_millis() / 1_000
@@ -258,7 +256,7 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
         job: &scope.job,
         issuer: &scope.issuer,
         invite: scope.invite,
-        bucket: BUCKET,
+        bucket: &provider.bucket,
         cutoff: scope.cutoff,
     };
     let key = format!(
@@ -268,7 +266,7 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
     );
     for version in [&scope.media_version, &scope.page_version] {
         S3Locator::new(
-            BUCKET.into(),
+            provider.bucket.clone(),
             key.clone(),
             S3Binding::VersionId(version.clone()),
         )
@@ -280,6 +278,7 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
     match_sha256(&keys.access_key, &approval.s3_access_key_sha256)?;
     let remover = FixtureVersionRemover::new(
         uuid(&provider.configuration)?,
+        &provider.bucket,
         &provider.endpoint,
         provider.region.clone(),
         keys.access_key,
@@ -311,7 +310,7 @@ async fn run(env: &Env) -> Result<bool, TrialError> {
             (&scope.job, Type::TEXT),
             (&scope.issuer, Type::TEXT),
             (&scope.invite, Type::INT8),
-            (&BUCKET, Type::TEXT),
+            (&provider.bucket, Type::TEXT),
             (&FIXTURE_DIGEST.as_slice(), Type::BYTEA),
         ],
     )

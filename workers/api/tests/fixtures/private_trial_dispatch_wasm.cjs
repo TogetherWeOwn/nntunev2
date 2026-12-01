@@ -3,10 +3,12 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
+const scopedStorageKeys = require('../../../ingest/tests/fixtures/staging_s3_credentials.cjs');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const loadWorker = require('../../../ingest/tests/fixtures/worker_fixture_wasm.cjs');
 const {
   private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected,
+  private_trial_upload_storage_test: uploadStorage,
   programmatic_completion_worker_test: completeProgrammatic,
 } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
 // Register the dispatcher first so it installs the reviewed overlay before
@@ -25,6 +27,18 @@ const identityUrl = origin + '/v1/admin/private-trial/db-identity';
 const identityToken = Buffer.alloc(32, 45).toString('base64url');
 const identityRequest = (method = 'POST', bearer = identityToken, url = identityUrl) =>
   new Request(url, { method, headers: { authorization: `Bearer ${bearer}` } });
+
+test('armed Kofra upload requires its scoped writer bindings and bucket', (t) => {
+  const bucket = 'nntune-staging';
+  const env = {
+    PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS: 'true', PRIVATE_PLAYBACK_S3_BUCKET: bucket,
+  };
+  const keys = scopedStorageKeys(t, 'api', 'FixtureWriter', 'synthetic-writer-key');
+  assert.equal(uploadStorage({ ...env, ...keys }, bucket), true);
+  assert.equal(uploadStorage({ ...env, PRIVATE_TRIAL_S3_ACCESS_KEY_ID: 'FixtureWriter',
+    PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY: 'synthetic-writer-key' }, bucket), false);
+  assert.equal(uploadStorage({ ...env, ...keys, PRIVATE_PLAYBACK_S3_BUCKET: 'nntunev2-private-fixtures-staging' }, bucket), false);
+});
 
 function identityEnv(mode) {
   const now = Math.floor(Date.now() / 1000);

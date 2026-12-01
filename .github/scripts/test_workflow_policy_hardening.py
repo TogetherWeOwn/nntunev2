@@ -389,10 +389,18 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertIn('"$WASM_BINDGEN_BIN" --target nodejs', setup)
         match, settings = probe.split("          PRIVATE_TRIAL_PREFLIGHT_SCOPE_SHA256:", 1)
         self.assertEqual(" ".join(match.split()), "id: provider_probe env: PRIVATE_TRIAL_PREFLIGHT_PROVIDER_MATCH: >- "
-                         "${{ vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT != '' && "
+                         "${{ (vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET != 'nntune-staging' && "
+                         "vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT != '' && "
                          "vars.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT == secrets.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT && "
                          "vars.PRIVATE_PLAYBACK_STAGING_S3_REGION != '' && "
-                         "vars.PRIVATE_PLAYBACK_STAGING_S3_REGION == secrets.PRIVATE_PLAYBACK_STAGING_S3_REGION }}")
+                         "vars.PRIVATE_PLAYBACK_STAGING_S3_REGION == secrets.PRIVATE_PLAYBACK_STAGING_S3_REGION) || "
+                         "(vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == 'nntune-staging' && "
+                         "vars.KOFRA_S3_BUCKET == 'nntune-staging' && vars.KOFRA_S3_ENDPOINT != '' && "
+                         "vars.KOFRA_S3_ENDPOINT == secrets.PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT && "
+                         "vars.KOFRA_S3_REGION != '' && "
+                         "vars.KOFRA_S3_REGION == secrets.PRIVATE_PLAYBACK_STAGING_S3_REGION) }} "
+                         "PRIVATE_TRIAL_PREFLIGHT_BUCKET: ${{ vars.PRIVATE_PLAYBACK_STAGING_S3_BUCKET == "
+                         "'nntune-staging' && vars.KOFRA_S3_BUCKET || 'nntunev2-private-fixtures-staging' }}")
         self.assertNotIn("vars.", settings)
         self.assertEqual(re.findall(r"secrets\.(\w+)", settings), [
             "PRIVATE_TRIAL_PREFLIGHT_SCOPE", "PRIVATE_TRIAL_PREFLIGHT_S3",

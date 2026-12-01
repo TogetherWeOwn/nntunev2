@@ -6,7 +6,7 @@ import re
 import sys
 
 import staging_api_identity as identity
-from staging_stream_config import API_SETTINGS, ARMED_TRIAL_DATABASES, PRIVATE_SETTINGS
+from staging_stream_config import API_SETTINGS, ARMED_TRIAL_DATABASES, PRIVATE_SETTINGS, staging_provider
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -50,6 +50,7 @@ def preflight(env, read):
                     "upload-not-disabled")
         require(deployment() == pin["deployment_id"], "disable-deployment-drift")
 
+    env = staging_provider(env)
     provider = {}
     for field, setting in {
         "environment": "ENVIRONMENT", "library": "LIBRARY", "configuration": "S3_CONFIGURATION",

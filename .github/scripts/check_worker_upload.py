@@ -48,10 +48,16 @@ PRIVATE_CONFIG = ".github/scripts/staging_stream_config.py"
 PROGRAMMATIC_CONFIG = ".github/scripts/staging_programmatic_ingest.py"
 OBSERVATION = "1" * 32 + ":" + "2" * 64
 STAGING_API_WORKER = "nntune-api-staging"
-DISARMED_IDENTITY_SECRET_SUFFIX = (
-    " ${{ steps.trial-identity-secret.outcome == 'success' && "
-    "format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}"
+DISARMED_IDENTITY_SECRET_OPTION = (
+    "steps.trial-identity-secret.outcome == 'success' && "
+    "format('--secrets-file {0}/trial-identity-runner.json', runner.temp)"
 )
+STAGING_S3_SECRET_OPTION = (
+    "steps.private-s3.outcome == 'success' && "
+    "format('--secrets-file {0}/private-staging-s3.json', runner.temp)"
+)
+API_SECRET_SUFFIX = " ${{ " + STAGING_S3_SECRET_OPTION + " || " + DISARMED_IDENTITY_SECRET_OPTION + " || '' }}"
+STREAM_SECRET_SUFFIX = " ${{ " + STAGING_S3_SECRET_OPTION + " || '' }}"
 SYNTHETIC_INVOCATION_URL = "https://staging.example.test/v1/plans"
 INVOCATION_RECORD_MAX_BYTES = 4096
 BUILD_CMD = "worker-build --release -- --locked"
@@ -59,6 +65,10 @@ TIMEOUT = 600
 PREPARE_MODE = "needs.gate.outputs.private_trial_prepare"
 PREPARE_PLAYBACK = f"{PREPARE_MODE} == 'bootstrap' && 'true' || {PREPARE_MODE} == 'restore' && 'false' || "
 PLAYBACK_ARMS = ("PRIVATE_MUSIC_STAGING_JOURNEY", "PRIVATE_PLAYBACK_STAGING_ENABLED")
+KOFRA_MAPPINGS = {
+    f"PRIVATE_PLAYBACK_STAGING_S3_{key}": f"needs.gate.outputs.private_trial_s3_scope != '' && vars.KOFRA_S3_{key} || "
+    for key in ("ENDPOINT", "REGION")
+}
 
 
 class Failure(Exception):
@@ -104,10 +114,11 @@ def workflow_commands(text, worker, sha):
     m = re.search(r"^          command: (deploy .*)$", deploy, re.M)
     check(m, f"missing upload command for {worker}")
     command = m.group(1).replace("${{ github.sha }}", sha)
-    # The credential-free fixtures model push deploys, where the disarmed
-    # dispatcher has no runner secret. Do not evaluate any other expression.
-    if worker == "api":
-        command = command.removesuffix(DISARMED_IDENTITY_SECRET_SUFFIX)
+    # The credential-free fixtures omit both optional staging secret files.
+    # Do not evaluate any other expression.
+    if suffix := {"api": API_SECRET_SUFFIX, "stream": STREAM_SECRET_SUFFIX}.get(worker):
+        check(command.endswith(suffix), f"{worker}: unexpected staging secret upload expression")
+        command = command.removesuffix(suffix)
     check("${{" not in command, f"unsubstituted expression in upload command: {command}")
     argv = shlex.split(command)
     check("--no-build" not in argv, f"{worker}: upload still passes unsupported --no-build: {command}")
@@ -349,7 +360,8 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             PRIVATE_PLAYBACK_STAGING_ROOT_VERSION="22222222-2222-4222-8222-222222222222",
         )
         generator = step_text(job_text(wf_text, "staging-stream"), "Generate staging wrangler.toml")
-        check_variable_mappings(generator, (key for key in summary_env if key.startswith("PRIVATE_")), playback_mappings)
+        check_variable_mappings(generator, (key for key in summary_env if key.startswith("PRIVATE_")),
+                                playback_mappings | KOFRA_MAPPINGS)
     if api_private:
         summary_env.update(
             STREAM_SERVICE_STAGING="nntune-stream-staging", STREAM_STAGING_DEPLOY_ENABLED="true",
@@ -379,7 +391,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         generator = step_text(job_text(wf_text, "staging-api"), "Generate staging wrangler.toml")
         check("          PRIVATE_TRIAL_PREPARE_MODE: ${{ needs.gate.outputs.private_trial_prepare }}" in generator.splitlines(),
               "companion upload selection must come from the protected preparation gate")
-        check_variable_mappings(generator, trial | storage | trial_ids, playback_mappings | {
+        check_variable_mappings(generator, trial | storage | trial_ids, playback_mappings | KOFRA_MAPPINGS | {
             "STREAM_STAGING_DEPLOY_ENABLED": f"{PREPARE_MODE} != '' && 'true' || ",
         })
         trial.update(storage, PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION)
