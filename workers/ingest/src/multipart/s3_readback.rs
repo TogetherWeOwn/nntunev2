@@ -110,6 +110,11 @@ impl S3CompletionSender {
         let response = deadline.run(fetch_response(&request)).await?;
         let headers = response.headers();
         let version = headers.get("x-amz-version-id").map_err(|_| ())?;
+        if version.as_deref().is_some_and(|id| {
+            !(valid_version(id) || id == "null" && matches!(binding, S3Binding::Kofra(_)))
+        }) {
+            return Err(());
+        }
         let etag = headers.get("etag").map_err(|_| ())?;
         let observed = binding.matches_headers(etag.as_deref(), version.as_deref());
         let reader = response
