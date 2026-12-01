@@ -28,6 +28,8 @@ Web, API, Stream, ingest and MusicBrainz return the first 16 hex characters of `
 
 ## Privacy and redaction
 
+The shared Workers Logs and Traces allowance is 50 GB ingested and 10 GB-month stored per billing cycle. NNTune's planning share is about 6 GB a month. Keep request completion fields compact. The request-error Analytics Engine dataset still needs wiring. Its counters should group by Worker, route template, and error class, independently of Logs and Traces sampling.
+
 `fields` MUST contain only operational facts needed to diagnose the event. Opaque internal identifiers (for example, a generated job ID) are allowed; direct personal identifiers are not. Do not log passwords, secrets, tokens, API keys, cookies, authorization values, private keys, mnemonics, email addresses, IP addresses, names, postal addresses, payment details, session identifiers, request/response bodies, credentials, raw query strings, NZB contents, or complete headers. Do not add fields whose keys imply these values (including variants such as `api_key`, `grant_token`, or `cookie`).
 
 If a value may contain a secret or personal data, omit it; if it must be represented for diagnosis, replace it with the fixed marker `[REDACTED]` before logging. Never serialize an untrusted value and rely on the log sink to redact it later. Golden fixtures must use synthetic, non-sensitive values only.

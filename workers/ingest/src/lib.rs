@@ -1920,11 +1920,12 @@ mod tests {
     /// next `async fn` or the end of that source), as
     /// `search_route_denial_short_circuits_before_dispatch`.
     fn production_route(signature: &str) -> &'static str {
+        let opening = signature.find('(').expect("missing route parameter list");
         let rest = include_str!("lib.rs")
             .split_once("#[cfg(test)]")
             .expect("test module must exist")
             .0
-            .split_once(signature)
+            .split_once(&signature[..=opening])
             .unwrap_or_else(|| panic!("route {signature} must exist"))
             .1;
         rest.split_once("\nasync fn ")
