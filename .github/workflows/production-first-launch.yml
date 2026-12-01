@@ -116,6 +116,8 @@ jobs:
           sed -e 's/^name = "nntune-web"$/name = "nntune-maintenance-staging"/' \
               -e 's/^workers_dev = false$/workers_dev = true/' \
               ci/production-maintenance/wrangler.toml > ci/production-maintenance/staging.toml
+          grep -Fxq 'name = "nntune-maintenance-staging"' ci/production-maintenance/staging.toml
+          grep -Fxq 'workers_dev = true' ci/production-maintenance/staging.toml
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.7

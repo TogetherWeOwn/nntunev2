@@ -46,6 +46,8 @@ after release approval. Dispatch attempt one from protected main with
    Supply `PRODUCTION_REPLACED_API_SHA` to replace the previous unrouted API. Recover Web
    with its sealed intent. Recover the edge with the protected `sha`, `zone`, `dns_id`
    and sorted `route_ids` record. Keep Access in force through withdrawal.
+   After a partial withdrawal, reconcile the remaining routes and use `dns_id: null`
+   when DNS is already gone.
 
 ## Build and validate the Worker configuration
 
