@@ -825,8 +825,8 @@ edge. The read never consults the invite ledger or writes audit events.
 |---|---|---|---|
 | `nntunev2-staging` | `61c87403f119430bbc3a7f571df47002` / `HYPERDRIVE_ID_STAGING` | `nntunev2_staging` on app `main` | staging app, new runtime role (host-reported) |
 | `nntunev2-prod` | `d38a229748f6452bb417c6d33d277a8d` / `HYPERDRIVE_ID_PROD` | `postgres` on app `main` | reserved prod app; clean launch DB deferred |
-| `nntunev2-mb` | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** / `HYPERDRIVE_ID_MB` **unset** | retired origin; replacement unbound | unavailable; no activated replacement |
-| `nntunev2-mb-staging` | `11219d11ea234a0c9cb58c48ce360d9d` | stale origin | retire by exact ID after checking live references |
+| `nntunev2-mb` (retired) | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** | retired origin | unavailable |
+| `nntunev2-mb-staging` | `f446a99b2ae147549049d6d02298eb48` / `HYPERDRIVE_ID_MB` **unset by default** | Phase A staging mirror | staging catalogue read role only |
 
 The three-config GET inventory from 2026-10-13 is historical. The 2026-11-06
 cleanup supersedes its MB entry: deletion was followed by GET 404, and the
@@ -971,9 +971,9 @@ config sources in the Non-storage bindings inventory below.
 | `stream` (`workers/stream/wrangler.toml`) | `AUDIO_CACHE` | R2 | `nntunev2-audio-staging` | `nntunev2-audio-prod` | name-bound, no ID |
 | `ingest` (`workers/ingest/wrangler.toml`) | `AUDIO_PUBLISH` | R2 | `nntunev2-audio-staging` | `nntunev2-audio-prod` | name-bound, no ID; write-only publication binding (same buckets as `AUDIO_CACHE`), bucket name mirrored in the `AUDIO_BUCKET_NAME` var |
 | `mb` (`workers/mb/wrangler.toml`) | `ART_CACHE` | R2 | `nntunev2-art-staging` | `nntunev2-art-prod` | name-bound, no ID |
-| `mb` | `MB_DB` | Hyperdrive | `nntunev2-mb` logical inventory; replacement unbound | intended only, not enabled | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** (stale committed metadata) / `HYPERDRIVE_ID_MB` **unset** |
+| `mb` | `MB_DB` | Hyperdrive | Phase A mirror, off by default | retired | staging `f446a99b2ae147549049d6d02298eb48` / `HYPERDRIVE_ID_MB`; historical prod `1c6460d5112448888031973c87f671bc` **deleted, never reuse** |
 | `api` (`workers/api/wrangler.toml.example`) | `HYPERDRIVE` | Hyperdrive | `nntunev2-staging` | reserved: do not enable; clean launch DB deferred | staging `61c87403f119430bbc3a7f571df47002` / `HYPERDRIVE_ID_STAGING`; prod `d38a229748f6452bb417c6d33d277a8d` / `HYPERDRIVE_ID_PROD` |
-| `api` (`workers/api/wrangler.toml.example`) | `MB_DB` | Hyperdrive | `nntunev2-mb` logical inventory; replacement unbound | intended only, not enabled | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** (stale committed metadata) / `HYPERDRIVE_ID_MB` **unset** |
+| `api` (`workers/api/wrangler.toml.example`) | `MB_DB` | Hyperdrive | Phase A mirror, off by default | retired | staging `f446a99b2ae147549049d6d02298eb48` / `HYPERDRIVE_ID_MB`; historical prod `1c6460d5112448888031973c87f671bc` **deleted, never reuse** |
 | `ingest` (`workers/ingest/wrangler.toml`) | `LIBRARY_DB` | Hyperdrive | intended app `nntunev2-staging` | reserved: do not enable; clean launch DB deferred | same IDs / variables as `api`; prod must remain disabled until the clean launch DB is ready |
 | `ingest` | `INGEST_QUEUE` (producer) | Queue | `nntunev2-ingest-staging` | `nntunev2-ingest-prod` | staging `c9e6afdea0ca487c8d20f799a052b045`; prod `2bf7e1a0edd347c9aada2afbc0c24ae5` |
 | `mb` / `ingest` (shared reserved namespace) | `MB_CACHE` / `INGEST_STATE` / `INGEST_PAYLOADS` | KV | reserved `nntunev2-config-staging` | reserved `nntunev2-config-prod` | staging `1d4f21508a214ebfa8ff7b594989d6f6`; prod `9664ceed71464521bb6baae2d9374006`; all three bindings share the single reserved namespace per env (dedicated namespaces not provisioned). Keys disjoint by prefix: `ingest:checkpoint:`/`ingest:verify:` (`workers/ingest/src/checkpoint.rs`), `nzb:sha256:` (`workers/ingest/src/dispatch.rs:31`), `mb:lookup:`/`mb:release-recordings:` (`workers/mb/src/lib.rs`). Sharing couples quota/blast radius; accepted for staging; split later without code change |
@@ -1847,16 +1847,16 @@ receipt over `verify-full`; retain archive and TSV digests, native validator
 source, SHA-256, architecture and ABI, plus security and release acceptance.
 Require ten-table readiness and one to five lookup/search probes.
 
-Hold the Phase A merge and `HYPERDRIVE_ID_MB` through Rank 155 Step 5 and
-[C3 disposal](staging-trial-disposal.md). Pushes to `main` redeploy staging.
-The Operator verifies a fresh Hyperdrive ID and retires the stale ID in
-the inventory. In Window 2, align both staging Wrangler and manifest
-`MB_DB` pins before wiring the fresh ID and promoting MB and API through
-the [staging checklist](#staging-promotion-checklist). Record cached and
-uncached p95 and cache-hit ratio. Keep ingest disabled until Rank 158.
+Keep `HYPERDRIVE_ID_MB` unset through Rank 155 Step 5 and
+[C3 disposal](staging-trial-disposal.md). Verify the Phase A pin and the
+cache-disabled staging mirror before wiring it. Dispatch protected `deploy.yml`
+with `mb_staging_mode=arm` and `mb_staging_ref=<full reviewed main SHA>`.
+Record cached and uncached p95 and the cache-hit ratio. Unset the variable,
+dispatch `disarm` on the same SHA, then verify both Workers lack catalogue
+bindings and MB refuses warmed requests. Keep the legacy queue off.
 
-**Rank 158 ingest activation.** Begin the sequence below after Window 2
-lookup/search acceptance and the Rank 158 intake gate. After the initial load, the Operator can
+**Legacy ingest queue activation.** The sequence below follows its separate intake gate.
+[Rank 158 has its own protected encrypted HTTP procedure](../progress/nntunev2-rank-158/window-3.md). After the initial load, the Operator can
 use the [read-only mirror readiness check](../containers/mb-import/README.md#initial-mirror-readiness)
 to attach cursor, row-count and release lookup evidence to the existing import
 handoff. Keep that evidence with the approved source and target, elapsed time
@@ -1868,8 +1868,7 @@ relevant binding/deploy contracts and the Hyperdrive inventory **before any
 variable wiring**. Both API and MB deploy assertions pin the manifest ID;
 a new variable alone fails parity, while the retired ID targets no config.
 Do not invent an ID, restore the retired one or provision a resource from this
-runbook. This documentation change neither updates bindings nor accepts
-activation. All existing intake, security and release gates still apply.
+runbook. All existing intake, security and release gates still apply.
 
 Operator-owned actions only. No secrets in the repo or the workflow: Worker
 secrets are operator-set in Cloudflare, and the lanes below only ever read

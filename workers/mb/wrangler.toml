@@ -6,9 +6,9 @@
 #   name this Worker's per-environment service name (`nntune-mb-staging` in
 #   staging, `nntune-mb-production` in production). Pinned by
 #   `tests/wrangler_workers_dev_off.rs`.
-# - The MB_DB ids below are retired inventory pins. Before wiring
-#   HYPERDRIVE_ID_MB in Staging Window 2, pin the same verified replacement
-#   in this staging config and the staging API inventory (docs/ops.md).
+# - The MB_DB staging id pins the Phase A replacement. The retired default
+#   and production inventory ids must never be wired. The staging API uses
+#   the same staging pin (docs/ops.md).
 #   `ENVIRONMENT` is informational only: the worker does not read it yet,
 #   and the per-env `ART_CACHE` binding is what selects the bucket.
 # - KV sharing (stated per decision 6): `MB_CACHE` shares the single reserved
@@ -73,7 +73,7 @@ ENVIRONMENT = "staging"
 
 [[env.staging.hyperdrive]]
 binding = "MB_DB"
-id = "1c6460d5112448888031973c87f671bc"
+id = "f446a99b2ae147549049d6d02298eb48"
 
 [[env.staging.kv_namespaces]]
 binding = "MB_CACHE"

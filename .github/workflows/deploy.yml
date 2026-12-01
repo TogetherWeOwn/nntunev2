@@ -78,6 +78,15 @@ on:
         description: Full reviewed protected-main commit for the Window 3 API Worker
         type: string
         default: ''
+      mb_staging_mode:
+        description: Arm or disarm the staging MusicBrainz mirror
+        type: choice
+        options: ['off', arm, disarm]
+        default: 'off'
+      mb_staging_ref:
+        description: Full reviewed protected-main commit for the staging mirror
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -88,7 +97,7 @@ permissions:
 # Empty-scope dispatches only run the gate. Queue those by ref using the
 # existing gate group, including dispatches still using the old job-level lock.
 concurrency:
-  group: ${{ (github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref) }}
+  group: ${{ (github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 != '' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_ref != '' || inputs.mb_staging_ref != '' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)) && 'deploy-staging-main' || format('{0}-gate-{1}', github.workflow, github.ref) }}
   cancel-in-progress: false
   queue: max
 
@@ -107,7 +116,8 @@ jobs:
           github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
           github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != '' && inputs.private_trial_identity_mode == 'off' &&
           inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' &&
-          inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' }}
+          inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' &&
+          inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -202,7 +212,7 @@ jobs:
 
   gate:
     name: gate
-    if: ${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_mode != 'off' || inputs.programmatic_ingest_ref != '' }}
+    if: ${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_mode != 'off' || inputs.programmatic_ingest_ref != '' || inputs.mb_staging_mode != 'off' || inputs.mb_staging_ref != '' }}
     environment:
       name: staging
       deployment: false
@@ -215,6 +225,7 @@ jobs:
       private_trial_s3_scope: ${{ steps.trial.outputs.private_trial_s3_scope }}
       private_trial_prepare: ${{ steps.prepare.outputs.mode }}
       programmatic_ingest: ${{ steps.programmatic.outputs.mode }}
+      mb_staging: ${{ steps.mb.outputs.mode }}
     steps:
       - name: Admit private trial preparation on protected main
         id: prepare
@@ -263,6 +274,30 @@ jobs:
           done
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$PINNED_REF" ]]
           printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
+      - name: Admit MusicBrainz staging operation on protected main
+        id: mb
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.mb_staging_mode != 'off' || inputs.mb_staging_ref != '') }}
+        env:
+          MODE: ${{ inputs.mb_staging_mode }}
+          PINNED_REF: ${{ inputs.mb_staging_ref }}
+          OTHER_MODES_OFF: ${{ inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_identity_mode == 'off' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' && inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' }}
+          TRIAL_UPLOAD_ARM: ${{ vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED }}
+          PLAYBACK_ARM: ${{ vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
+          JOURNEY_ARM: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
+          STREAM_ARM: ${{ vars.STREAM_STAGING_DEPLOY_ENABLED }}
+          LEGACY_INGEST_ARM: ${{ vars.INGEST_STAGING_ENABLED }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == TogetherWeOwn/nntunev2 && "$GITHUB_REF" == refs/heads/main &&
+             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$PINNED_REF" =~ ^[0-9a-f]{40}$ && "$PINNED_REF" == "$GITHUB_SHA" && "$OTHER_MODES_OFF" == true ]]
+          [[ "$MODE" == arm || "$MODE" == disarm ]]
+          for setting in "$TRIAL_UPLOAD_ARM" "$PLAYBACK_ARM" "$JOURNEY_ARM" "$STREAM_ARM" "$LEGACY_INGEST_ARM"; do
+            [[ -z "$setting" || "$setting" == false ]]
+          done
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" == "$PINNED_REF" ]]
+          printf 'mode=%s\n' "$MODE" >> "$GITHUB_OUTPUT"
       - id: check
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -270,11 +305,12 @@ jobs:
           PRIVATE_JOURNEY_ARM: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
           PREPARE_MODE: ${{ steps.prepare.outputs.mode }}
           PROGRAMMATIC_MODE: ${{ steps.programmatic.outputs.mode }}
+          MB_STAGING_MODE: ${{ steps.mb.outputs.mode }}
         run: |
           set -euo pipefail
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [[ -n "$PREPARE_MODE$PROGRAMMATIC_MODE" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
+          elif [[ -n "$PREPARE_MODE$PROGRAMMATIC_MODE$MB_STAGING_MODE" || ( "$GITHUB_EVENT_NAME" == push && ( "${STREAM_ARM,,}" == true || "${PRIVATE_JOURNEY_ARM,,}" == true ) ) ]]; then
             echo '::error::The requested staging operation requires the deploy credential.'
             exit 1
           else
@@ -412,7 +448,7 @@ jobs:
   staging-api:
     name: staging-api
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && (((needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '') && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))) }}
+    if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && (((needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != '') && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment. Deploy uses repository credentials;
@@ -436,7 +472,9 @@ jobs:
         working-directory: workers/api
         env:
           PROGRAMMATIC_MODE: ${{ needs.gate.outputs.programmatic_ingest }}
+          MB_STAGING_MODE: ${{ needs.gate.outputs.mb_staging }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
+          HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
           API_RP_ID_STAGING: ${{ vars.API_RP_ID_STAGING }}
           API_RP_ORIGIN_STAGING: ${{ vars.API_RP_ORIGIN_STAGING }}
         run: |
@@ -445,9 +483,12 @@ jobs:
           [ -n "${HYPERDRIVE_ID_STAGING:-}" ] || missing="$missing HYPERDRIVE_ID_STAGING"
           [ -n "${API_RP_ID_STAGING:-}" ] || missing="$missing API_RP_ID_STAGING"
           [ -n "${API_RP_ORIGIN_STAGING:-}" ] || missing="$missing API_RP_ORIGIN_STAGING"
+          if [[ "${MB_STAGING_MODE:-}" == arm && -z "${HYPERDRIVE_ID_MB:-}" ]]; then
+            missing="$missing HYPERDRIVE_ID_MB"
+          fi
           if [ -n "$missing" ]; then
-            if [[ -n "${PROGRAMMATIC_MODE:-}" ]]; then
-              echo '::error::Window 3 requires the ordinary staging API configuration.'
+            if [[ -n "${PROGRAMMATIC_MODE:-}${MB_STAGING_MODE:-}" ]]; then
+              echo '::error::The requested operation requires the staging API configuration.'
               exit 1
             fi
             echo "configured=false" >> "$GITHUB_OUTPUT"
@@ -479,9 +520,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
+          HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}
         run: |
           set -euo pipefail
           ./check_hyperdrive_cache.sh --config-id "$HYPERDRIVE_ID_STAGING"
+          if [[ -n "$HYPERDRIVE_ID_MB" ]]; then
+            ./check_hyperdrive_cache.sh --config-id "$HYPERDRIVE_ID_MB"
+          fi
       - name: Check Window 3 Hyperdrive caching
         if: steps.config.outputs.configured == 'true' && needs.gate.outputs.programmatic_ingest == 'arm'
         working-directory: workers/api
@@ -505,7 +550,7 @@ jobs:
           PROGRAMMATIC_INGEST_S3_ORIGIN: ${{ vars.PROGRAMMATIC_INGEST_S3_ORIGIN }}
           PROGRAMMATIC_INGEST_S3_REGION: ${{ vars.PROGRAMMATIC_INGEST_S3_REGION }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
-          HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
+          HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
           STREAM_STAGING_DEPLOY_ENABLED: ${{ needs.gate.outputs.private_trial_prepare != '' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
           PRIVATE_MUSIC_STAGING_JOURNEY: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
@@ -789,8 +834,8 @@ jobs:
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
         run: python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
-      - name: Recheck private preparation before deploy
-        if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != ''
+      - name: Recheck staging operation before API deploy
+        if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -976,13 +1021,14 @@ jobs:
   # Cloudflare and are never written here. The MB mirror Hyperdrive config is
   # a read-only mirror and may stay cached, so there is no cache-disabled
   # gate here (unlike the app Hyperdrive lanes). Skips with a notice until
-  # the Operator wires HYPERDRIVE_ID_MB (a skip is not evidence). Production
+  # the Operator wires HYPERDRIVE_ID_MB (a skip is not evidence). A protected
+  # disarm deploy intentionally removes the catalogue bindings. Production
   # is never touched: the generated config has no production env table and
   # the job deploys `--env staging` only.
   staging-mb:
     name: staging-mb
     needs: [gate]
-    if: ${{ github.event_name == 'push' && needs.gate.outputs.enabled == 'true' }}
+    if: ${{ needs.gate.outputs.enabled == 'true' && (github.event_name == 'push' || needs.gate.outputs.mb_staging != '') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment; deployment uses repository credentials.
@@ -1004,11 +1050,16 @@ jobs:
         working-directory: workers/mb
         env:
           HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
+          MB_STAGING_MODE: ${{ needs.gate.outputs.mb_staging }}
         run: |
           set -euo pipefail
           missing=""
-          [ -n "${HYPERDRIVE_ID_MB:-}" ] || missing="$missing HYPERDRIVE_ID_MB"
-          if [ -n "$missing" ]; then
+          if [[ -z "$HYPERDRIVE_ID_MB" && "$MB_STAGING_MODE" != disarm ]]; then
+            missing="HYPERDRIVE_ID_MB"
+            if [[ "$MB_STAGING_MODE" == arm ]]; then
+              echo '::error::MusicBrainz arm requires the staging mirror inventory variable.'
+              exit 1
+            fi
             echo "configured=false" >> "$GITHUB_OUTPUT"
             {
               echo "### staging-mb skipped: staging not configured"
@@ -1035,71 +1086,18 @@ jobs:
         working-directory: workers/mb
         env:
           HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
+          MB_STAGING_MODE: ${{ needs.gate.outputs.mb_staging }}
         run: |
           set -euo pipefail
-          # The generated config is derived from the parity manifest
-          # (.github/scripts/binding_manifest.toml), which binding-parity
-          # already diffs against the committed wrangler.toml and docs/ops.md:
-          # values here cannot drift from the committed staging section
-          # without failing the pin below. Secrets are never written here;
-          # they live only in Cloudflare.
-          python3 - <<'PY'
-          import os, textwrap, tomllib
-          with open("../../.github/scripts/binding_manifest.toml", "rb") as f:
-              manifest = tomllib.load(f)
-          mb = next(w for w in manifest["worker"] if w["name"] == "mb")
-          def staged(binding):
-              return next(b for b in mb["binding"] if b["binding"] == binding)["staging"]
-          # Parity pin: the generated config binds HYPERDRIVE_ID_MB directly.
-          # Fail unless it equals the committed staging inventory id for MB_DB.
-          hyperdrive_id = os.environ["HYPERDRIVE_ID_MB"]
-          assert hyperdrive_id == staged("MB_DB"), \
-              "HYPERDRIVE_ID_MB must equal the mb MB_DB staging inventory id"
-          kv_id = staged("MB_CACHE")
-          art_bucket = staged("ART_CACHE")
-          toml = textwrap.dedent(f"""\
-          # GENERATED by deploy.yml staging-mb from public repo variables,
-          # pinned to .github/scripts/binding_manifest.toml. Do not edit or
-          # commit: secrets live in Cloudflare, ids in vars.
-          name = "nntune-mb-production"
-          main = "build/worker/shim.mjs"
-          compatibility_date = "2026-10-01"
-          workers_dev = false
-
-          # Upload the verified prebuilt bundle; no custom build command.
-
-          [env.staging]
-          name = "nntune-mb-staging"
-          workers_dev = false
-
-          [env.staging.vars]
-          ENVIRONMENT = "staging"
-
-          # Workers Logs persistence for the structured mb records (the
-          # build_sha evidence is read there). Without this block the
-          # deployed Worker has observability=null and persists nothing.
-          [env.staging.observability]
-          enabled = true
-          head_sampling_rate = 1
-
-          [[env.staging.tail_consumers]]
-          service = "nntune-alerts-staging"
-
-          [[env.staging.hyperdrive]]
-          binding = "MB_DB"
-          id = "{hyperdrive_id}"
-
-          [[env.staging.kv_namespaces]]
-          binding = "MB_CACHE"
-          id = "{kv_id}"
-
-          [[env.staging.r2_buckets]]
-          binding = "ART_CACHE"
-          bucket_name = "{art_bucket}"
-          """)
-          with open("wrangler.toml", "w") as f:
-              f.write(toml)
-          PY
+          python3 -I ../../.github/scripts/staging_mb_config.py > wrangler.toml
+      - name: Recheck staging operation before MB deploy
+        if: needs.gate.outputs.mb_staging != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy mb to staging
         id: deploy
         if: steps.config.outputs.configured == 'true'

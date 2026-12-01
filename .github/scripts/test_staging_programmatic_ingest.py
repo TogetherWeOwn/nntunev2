@@ -54,8 +54,8 @@ class ProgrammaticConfigTest(unittest.TestCase):
 
     def test_dispatch_requires_exact_protected_main_and_excludes_other_arms(self):
         workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
-        gate = workflow.read_text().split("        id: programmatic\n", 1)[1]
-        script = textwrap.dedent(gate.split("        run: |\n", 1)[1].split("      - id: check", 1)[0])
+        step = workflow.read_text().split("        id: programmatic\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
         stub = 'gh() { printf "%s\\n" "$CURRENT_MAIN"; }\n'
         sha = "a" * 40
         with tempfile.TemporaryDirectory() as directory:
@@ -77,7 +77,7 @@ class ProgrammaticConfigTest(unittest.TestCase):
                     result = subprocess.run(["bash", "-c", stub + script], timeout=5,
                                             env=env | override, capture_output=True)
                     expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
-                    self.assertEqual(result.returncode, 0 if expected else 1)
+                    self.assertEqual(result.returncode, 0 if expected else 1, result.stderr.decode())
                     self.assertEqual(output.read_text(), expected)
 
 
