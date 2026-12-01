@@ -85,7 +85,7 @@ pub async fn select<'a>(
                 (&uuid_text(selection.library), Type::TEXT),
                 (&locator.bucket(), Type::TEXT),
                 (&locator.key(), Type::TEXT),
-                (version, Type::TEXT),
+                (&version, Type::TEXT),
                 (&object.plaintext_sha256.as_slice(), Type::BYTEA),
                 (&bytes, Type::INT8),
             ],
