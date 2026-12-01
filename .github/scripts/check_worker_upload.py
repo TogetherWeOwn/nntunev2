@@ -215,6 +215,8 @@ def fixture(base, worker, label):
         shutil.copy(ROOT / PRIVATE_CONFIG, tree / PRIVATE_CONFIG)
     if worker == "api":
         shutil.copy(ROOT / PROGRAMMATIC_CONFIG, tree / PROGRAMMATIC_CONFIG)
+    if worker == "mb":
+        shutil.copy(ROOT / ".github/scripts/staging_mb_config.py", tree / ".github/scripts")
     return tree, wdir
 
 
