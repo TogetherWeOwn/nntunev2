@@ -234,10 +234,10 @@ jobs:
             exit 1
           fi
           echo "no tracked *.nzb files — clean"
-      # Merged guards share one checkout: fail if any step changed tracked
-      # files, so a later guard never reads anything but the tested tree.
+      # Merged guards share one checkout: fail if any step moved HEAD off the
+      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
-        run: git diff --exit-code HEAD --
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   rust-wasm:
     needs: early
@@ -571,10 +571,10 @@ jobs:
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
           python3 .github/scripts/test_migrations_gate_root_validity.py
-      # Merged guards share one checkout: fail if any step changed tracked
-      # files, so a later guard never reads anything but the tested tree.
+      # Merged guards share one checkout: fail if any step moved HEAD off the
+      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
-        run: git diff --exit-code HEAD --
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   test-nntp:
     needs: early
@@ -1298,10 +1298,10 @@ jobs:
         run: python3 .github/scripts/check_dependabot_coverage.py --root .
       - name: Coverage-checker self-tests (match + drifted fixtures)
         run: python3 .github/scripts/test_check_dependabot_coverage.py
-      # Merged guards share one checkout: fail if any step changed tracked
-      # files, so a later guard never reads anything but the tested tree.
+      # Merged guards share one checkout: fail if any step moved HEAD off the
+      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
-        run: git diff --exit-code HEAD --
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   rust-ingest:
     needs: early
@@ -1733,10 +1733,10 @@ jobs:
             printf '%s\n' "$output" | sed 's/^/| /'
             echo "docs-citations: $fixture fixture correctly failed"
           done
-      # Merged guards share one checkout: fail if any step changed tracked
-      # files, so a later guard never reads anything but the tested tree.
+      # Merged guards share one checkout: fail if any step moved HEAD off the
+      # tested commit or changed tracked files under a later guard.
       - name: Require the tested tree to stay unmodified
-        run: git diff --exit-code HEAD --
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   # E2E harness static checks: typecheck + spec discovery with no staging
   # needed, so every PR proves the harness still compiles. The live suite
