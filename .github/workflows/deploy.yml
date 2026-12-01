@@ -1635,6 +1635,7 @@ jobs:
           SUBSONIC_STAGING_WORKERS_READ_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
         run: timeout -k 2s 30s python3 -I .github/scripts/private_staging_evidence.py observe > "$RUNNER_TEMP/build-identity.json"
       - name: Qualify private listening
+        id: qualify-private-listening
         working-directory: e2e
         env:
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
@@ -1645,7 +1646,12 @@ jobs:
           EXPECTED_BUILD_SHA: ${{ github.sha }}
           API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
         run: |
-          if ! npx playwright test --config=playwright.private-staging.config.ts > /dev/null 2>&1; then
+          status=0
+          npx playwright test --config=playwright.private-staging.config.ts > /dev/null 2>&1 || status=$?
+          if [ -f private-staging-diagnostics/phases.log ]; then
+            cat private-staging-diagnostics/phases.log
+          fi
+          if [ "$status" -ne 0 ]; then
             echo '::error::Private staging qualification failed.'
             exit 1
           fi
@@ -1657,6 +1663,17 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SUBSONIC_STAGING_WORKERS_READ_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
         run: timeout -k 2s 30s python3 -I .github/scripts/private_staging_evidence.py observe > "$RUNNER_TEMP/build-identity-final.json"
+      - name: Upload redacted private journey diagnostics
+        if: failure() && steps.qualify-private-listening.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: private-music-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            e2e/private-staging-diagnostics/phases.log
+            e2e/private-staging-diagnostics/playwright-trace.json
+            e2e/private-staging-diagnostics/screenshot.png
+            e2e/private-staging-diagnostics/network-summary.json
+          retention-days: 7
       - name: Record candidate admission receipt
         env:
           API_DEPLOYED: ${{ needs.staging-api.outputs.deployed }}

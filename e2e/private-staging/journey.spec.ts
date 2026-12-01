@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
-import { expect, request as playwrightRequest, test, type Locator, type Response } from '@playwright/test';
+import { expect, request as playwrightRequest, test, type Locator, type Page, type Response } from '@playwright/test';
 import { accessHeaders, qaAuthHeader, readApiBody } from '../helpers/access.js';
 import {
   apiGet, apiPost, applyAccountToPage, enableVirtualAuthenticator, retrieveStagedSignupCode,
@@ -17,6 +17,7 @@ import {
 import {
   parsePrivateStagingFixture, privateStagingAudio, PRIVATE_TRIAL_UPLOAD, SESSION_COOKIE,
 } from '../helpers/private-staging-fixture.js';
+import { observePrivateBrowser, privateStepTimeout, type PrivatePhase } from '../helpers/private-staging-diagnostics.js';
 import { privateCutoffObservation, privateRunIdentity, privateTrackObservation } from './track-evidence.js';
 import { uploadToLibrary } from './upload-to-library.js';
 
@@ -30,15 +31,27 @@ const CUTOFF_LEAD_MS = 25_000;
 
 // Suppress underlying browser and API diagnostics, which can include a URL,
 // request headers or the value typed into a form. The step name is fixed.
-async function check<T>(name: string, run: () => Promise<T>): Promise<T> {
+async function check<T>(name: PrivatePhase, run: () => Promise<T>): Promise<T> {
   return test.step(name, async () => {
     try {
       return await run();
     } catch {
       throw new Error(`Private staging failed at ${name}`);
     }
-  });
+  }, { timeout: privateStepTimeout[name] });
 }
+
+const diagnostics = new WeakMap<Page, ReturnType<typeof observePrivateBrowser>>();
+test.beforeEach(({ page, context }) => { diagnostics.set(page, observePrivateBrowser(context)); });
+test.afterEach(async ({ page, browser }, info) => {
+  const capture = diagnostics.get(page);
+  if (!capture) return;
+  // The reporter can still fail a passing test when its admission proof is missing.
+  await Promise.race([
+    capture(page, browser, info).catch(() => {}),
+    delay(8_000, undefined, { ref: false }),
+  ]);
+});
 
 async function startSampling(audio: Locator) {
   await audio.evaluate((element) => {
@@ -233,11 +246,13 @@ test('private staging invite serves curated audio and refuses access at cutoff',
   const idsOf = (items: Locator, attr: string) => items.evaluateAll((elements, name) =>
     elements.flatMap((element) => element.getAttribute(name) ?? []), attr);
   const order = await check('curated selection', async () => {
-    assertCuratedLibrary(digests, publications, await idsOf(rows, PRIVATE_MUSIC.library.id));
+    const rendered = assertCuratedLibrary(digests, publications, await idsOf(rows, PRIVATE_MUSIC.library.id));
+    test.info().annotations.push({ type: 'private-rendered-order',
+      description: rendered[0] === fresh.trackId ? 'upload-first' : 'companion-first' });
     // Exercise the new upload first, then verify Next plays the companion.
-    const order = [fresh.trackId, fixture.companion.trackId];
-    for (const id of order) await rowFor(id).locator(PRIVATE_MUSIC.library.select).click();
-    return order;
+    await check('select uploaded track', () => rowFor(fresh.trackId).locator(PRIVATE_MUSIC.library.select).click());
+    await check('select companion track', () => rowFor(fixture.companion.trackId).locator(PRIVATE_MUSIC.library.select).click());
+    return [fresh.trackId, fixture.companion.trackId];
   });
   const rangeHeaders = { ...access, Range: 'bytes=65536-69631', 'Sec-Fetch-Site': 'same-origin' };
   const verifyRange = async (source: URL, original: Buffer) => {
@@ -256,13 +271,14 @@ test('private staging invite serves curated audio and refuses access at cutoff',
     await waitForPaused(audio, true, 5_000, 'Player did not pause');
   };
   const playSelected = async (trackId: string) => {
-    await expect(current).toHaveAttribute(PRIVATE_MUSIC.player.queueId, trackId);
-    const [start] = await Promise.all([
+    await check('wait for current queue item', () => expect(current).toHaveAttribute(PRIVATE_MUSIC.player.queueId, trackId));
+    const [start] = await check('start browser playback', () => Promise.all([
       page.waitForResponse((response) => response.url() === `${ORIGIN}${PRIVATE_MUSIC.player.plays}` &&
-        response.request().method() === 'POST' && response.request().headers()[BROWSER_SELECTOR] === '1'),
+        response.request().method() === 'POST' && response.request().headers()[BROWSER_SELECTOR] === '1',
+      { timeout: 20_000 }),
       play.click(),
-    ]);
-    await samplePlaying(audio, 0);
+    ]));
+    await check('wait for audio advancement', () => samplePlaying(audio, 0));
     await pause();
     return { start, media: await currentMedia(audio, trackId) };
   };
