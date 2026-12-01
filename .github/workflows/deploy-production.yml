@@ -156,6 +156,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check production Access credential custody
+        env:
+          UNPROTECTED_ACCESS_CONFIG: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID != '' || secrets.PRODUCTION_ACCESS_CLIENT_SECRET != '' }}
+        run: test "$UNPROTECTED_ACCESS_CONFIG" = false
       - name: Check secret isolation and maintenance staging prerequisites
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -331,6 +335,17 @@ jobs:
           # Observability is Worker-level metadata and versions upload omits it.
           npx wrangler deploy --dry-run --env production --outdir dist-production --outfile "$upload_body"
           python3 -I ../../.github/scripts/check_worker_upload.py --redacted-upload "$upload_body"
+      - name: Require production apex Access before uploading
+        env:
+          DOMAIN: ${{ needs.preflight.outputs.domain }}
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
+        run: |
+          node --input-type=module - <<'JS'
+          import { productionSmokeAccess, verifyProductionAccessDenial } from './bin/smoke.mjs';
+          productionSmokeAccess(process.env);
+          await verifyProductionAccessDenial(`https://${process.env.DOMAIN}`);
+          JS
       - name: Require verified private rollback target before upload
         env: &rollback-env
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
@@ -340,6 +355,9 @@ jobs:
           INTENT_KEY: ${{ secrets.PRODUCTION_ROLLBACK_INTENT_KEY }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DOMAIN: ${{ needs.preflight.outputs.domain }}
+          SMOKE_PRODUCTION_ACCESS: "1"
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: node ci/production-maintenance/final-smoke-rollback.mjs check-seed
       - name: Require effective production query redaction before upload
         if: inputs.mode == 'promote'
@@ -425,6 +443,10 @@ jobs:
         if: inputs.mode == 'promote'
         id: gradual
         uses: TogetherWeOwn/.github/actions/gradual-promote@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
+        env:
+          SMOKE_PRODUCTION_ACCESS: "1"
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         with:
           worker-name: ${{ env.PRODUCTION_WORKER_NAME }}
           version-tag: ${{ needs.preflight.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -451,6 +473,9 @@ jobs:
         env:
           DOMAIN: ${{ needs.preflight.outputs.domain }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+          SMOKE_PRODUCTION_ACCESS: "1"
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           for i in 1 2 3 4 5 6; do

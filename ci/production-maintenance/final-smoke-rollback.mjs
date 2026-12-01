@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { smoke } from '../../bin/smoke.mjs';
+import { productionSmokeAccess, smoke } from '../../bin/smoke.mjs';
 import { cloudflare, requireCompletePage } from './seed.mjs';
 import { admitRecovery, intentFile, recoveryContext, workflow } from './recovery-evidence.mjs';
 import proof from '../release-promotion-proof.cjs';
@@ -149,8 +149,12 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     if (list.length > 100 || candidates.length !== 1 || !uuid(candidate) || candidate === target.version) {
       throw new Error('Candidate tag did not resolve uniquely on the pinned Worker');
     }
-    if (previous && await probe(`https://${domain}`, { expectedSha: previous.sha, log: () => {} }) !== 0) {
-      throw new Error('Previous build health or identity was not verified');
+    if (previous) {
+      const options = { expectedSha: previous.sha, log: () => {} };
+      if (env.SMOKE_PRODUCTION_ACCESS === '1') options.productionAccess = productionSmokeAccess(env);
+      if (await probe(`https://${domain}`, options) !== 0) {
+        throw new Error('Previous build health or identity was not verified');
+      }
     }
     requireFreshCustody();
     seal(intentPath, { ...context, maintenance, previous, tag, candidate, nonce: randomBytes(16).toString('hex') });

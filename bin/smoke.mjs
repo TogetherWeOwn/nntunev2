@@ -17,12 +17,47 @@
 //                          GET /api/build must return exactly this SHA.
 //                          An "unknown" build identity never satisfies it.
 //
-// Probes are GET-only public routes: no auth, no writes, no secrets.
+// Probes are GET-only. The protected production workflow may supply
+// Cloudflare Access service credentials for the invite-only apex.
 
 const VERSION_OVERRIDE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}="[0-9a-f-]{36}"$/;
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const VERSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PRODUCTION_ORIGIN = "https://nntune.com";
+const validAccessValue = (value) => typeof value === "string" &&
+  value.length >= 1 && value.length <= 512 && !/[^!-~]/.test(value);
+
+export function productionSmokeAccess(env) {
+  const { PRODUCTION_ACCESS_CLIENT_ID: id, PRODUCTION_ACCESS_CLIENT_SECRET: secret } = env;
+  if (!validAccessValue(id) || !validAccessValue(secret)) {
+    throw new Error("Missing or invalid production Access credentials");
+  }
+  return { id, secret };
+}
+
+export async function verifyProductionAccessDenial(baseUrl) {
+  const base = assertBaseUrl(baseUrl);
+  if (base.origin !== PRODUCTION_ORIGIN) {
+    throw new Error("Production Access preflight requires the production apex");
+  }
+  try {
+    const res = await fetch(new URL("/api/build", base), {
+      cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5_000),
+    });
+    cancelBody(res.body);
+    if (res.status === 401 || res.status === 403) return;
+    if (res.status === 302) {
+      const location = new URL(res.headers.get("location") ?? "");
+      if (location.protocol === "https:" &&
+          location.hostname.endsWith(".cloudflareaccess.com") &&
+          location.pathname.startsWith("/cdn-cgi/access/login/")) return;
+    }
+  } catch {
+    // Keep redirect locations, request details and provider errors out of logs.
+  }
+  throw new Error("Anonymous access to the production apex was not denied");
+}
 
 export function assertVersionOverride(value) {
   if (typeof value !== "string" || !VERSION_OVERRIDE_PATTERN.test(value)) {
@@ -205,7 +240,7 @@ function probeDiagnostic(error) {
 
 export async function smoke(
   baseUrl,
-  { timeoutMs = 5_000, log = console.log, versionOverride, expectedSha } = {},
+  { timeoutMs = 5_000, log = console.log, versionOverride, expectedSha, productionAccess } = {},
 ) {
   const base = assertBaseUrl(baseUrl);
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
@@ -214,6 +249,18 @@ export async function smoke(
   if (versionOverride !== undefined) assertVersionOverride(versionOverride);
   if (expectedSha !== undefined) assertExpectedSha(expectedSha);
   const headers = versionOverride === undefined ? {} : { "Cloudflare-Workers-Version-Overrides": versionOverride };
+  if (productionAccess !== undefined) {
+    if (base.origin !== PRODUCTION_ORIGIN) {
+      throw new Error("Production Access credentials require the production apex");
+    }
+    const { id, secret } = productionSmokeAccess({
+      PRODUCTION_ACCESS_CLIENT_ID: productionAccess.id,
+      PRODUCTION_ACCESS_CLIENT_SECRET: productionAccess.secret,
+    });
+    headers["CF-Access-Client-Id"] = id;
+    headers["CF-Access-Client-Secret"] = secret;
+    await verifyProductionAccessDenial(base.href);
+  }
   let failures = 0;
   const check = (valid, path, category) => {
     if (!valid) {
@@ -269,7 +316,7 @@ function printHelp() {
       "usage: node bin/smoke.mjs <base-url> [--allow-indexable] [--version-override worker=\"uuid\"] [--expected-sha <40hex>]",
       "",
       "Single-attempt production smoke for the web frontend. Exits 0 when every",
-      "public probe passes, 1 when any probe fails, 2 on usage errors.",
+      "probe passes, 1 when any probe fails, 2 on usage or Access config errors.",
     ].join("\n"),
   );
 }
@@ -289,18 +336,17 @@ async function main() {
     return;
   }
   try {
-    assertBaseUrl(args.baseUrl);
+    const failures = await smoke(args.baseUrl, {
+      versionOverride: args.versionOverride,
+      expectedSha: args.expectedSha,
+      productionAccess: process.env.SMOKE_PRODUCTION_ACCESS === "1"
+        ? productionSmokeAccess(process.env) : undefined,
+    });
+    process.exitCode = failures === 0 ? 0 : 1;
   } catch {
-    console.error("invalid smoke usage");
-    printHelp();
+    console.error("invalid smoke URL or Access configuration");
     process.exitCode = 2;
-    return;
   }
-  const failures = await smoke(args.baseUrl, {
-    versionOverride: args.versionOverride,
-    expectedSha: args.expectedSha,
-  });
-  process.exitCode = failures === 0 ? 0 : 1;
 }
 
 const invokedDirectly =
