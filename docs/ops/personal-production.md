@@ -1,7 +1,8 @@
 # Personal production release
 
-The personal launch at `https://nntune.com` covers owner sign-in, Library
-and Subsonic authentication. The production database and Worker bindings stay
+The personal launch at `https://nntune.com` covers owner sign-in and Library.
+Enable Subsonic authentication after its staging checks and release review.
+The production database and Worker bindings stay
 separate from staging. Private media playback, including Subsonic streaming,
 and programmatic ingest require their own storage and staging evidence.
 
@@ -74,20 +75,25 @@ can authenticate directly to NNTune. Cover the rest of the apex, including
 `false` until the [Subsonic launch checks](../subsonic-client-smoke.md)
 pass on staging and the production release review accepts the mount.
 With `true`, the API mounts Subsonic and the edge plan includes its route
-and Bypass. Verify missing,
-invalid and revoked credentials are refused and that encoded and normalized
-paths cannot bypass Access on browser API routes. Use a separate scoped service
-token if the protected workflow needs health probes behind Access.
+and Bypass. Verify missing, invalid and revoked credentials are refused
+and that encoded and normalized paths cannot bypass Access on browser API routes.
+
+Give the production Access application a Service Auth policy for a dedicated
+smoke-only token. Store the pair as `PRODUCTION_ACCESS_CLIENT_ID` and
+`PRODUCTION_ACCESS_CLIENT_SECRET` in the protected `production` Environment.
+The Web workflow checks anonymous denial before upload. Its canary and final
+probes check denial again, authenticate with the token and verify Web health.
+The final smoke also requires the serving build SHA.
 
 Keep the owner as the sole allowed human while creating the first app account.
 Set `PRODUCTION_INVITES_REQUIRED=false` for this bounded owner bootstrap.
 Promote that account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion),
 then require invites and read back the final production configuration.
 
-Pin Web and API build IDs, sign in as the owner and load Library. For the
-Subsonic smoke, configure the dedicated pepper and the owner's private-listening
-entitlement, provision a Subsonic credential and verify an authenticated
-`/rest/ping.view` with a native client. Verify direct Worker and anonymous
+Pin Web and API build IDs, sign in as the owner and load Library. When
+`PRODUCTION_SUBSONIC_ENABLED=true`, configure the dedicated pepper and the
+owner's private-listening entitlement. Provision a Subsonic credential and
+verify an authenticated `/rest/ping.view` with a native client. Verify direct Worker and anonymous
 browser requests are denied.
 The switch-off removes the production API routes and native bypass and restores
 the maintenance allocation under the protected release procedure. Preserve
