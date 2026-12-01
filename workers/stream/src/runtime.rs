@@ -49,6 +49,7 @@ use crate::api_error::ApiError;
 use crate::body::{parse_body_request, run_body, BodyReply, MAX_BODY_REQUEST_BYTES};
 use crate::delivered::{parse_delivered_report, DeliveredInterval, MAX_DELIVERED_REQUEST_BYTES};
 use crate::meter_sink::{self, MeterBook};
+use crate::observability::finish_worker_request;
 use crate::play_route::{self, MeteredBody, TRACK_MANIFEST_SUFFIX};
 use crate::pool::Pool;
 use crate::probe::{
@@ -93,19 +94,39 @@ const MAX_POINTER_BYTES: u64 = 256;
 /// 404 (the Durable Object routes have no public path).
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let start_ms = Date::now().as_millis();
+    let header = |name| req.headers().get(name).ok().flatten();
+    let internal = req
+        .url()
+        .is_ok_and(|url| url.host_str() == Some("nntune-stream"));
+    let trace_id = if internal {
+        nntune_logging::resolve_trace_id(header(nntune_logging::TRACE_HEADER).as_deref())
+    } else {
+        nntune_logging::resolve_request_trace(header("cf-ray").as_deref(), None)
+    };
+    let build_sha = env.var("BUILD_SHA").ok().map(|value| value.to_string());
+    let build_sha = nntune_logging::parse_build_sha(build_sha.as_deref());
     // The SDK's Method conversion defaults unknown verbs to GET.
-    match routes::decide_public_route(&req.inner().method(), &req.path()) {
-        PublicRoute::Play { track_id } => play_fetch(req, env, ctx, &track_id).await,
-        PublicRoute::NotFound => {
-            let (status, body) = routes::decide_public_fetch();
-            Response::error(body, status)
-        }
-    }
+    let (route, response) = match routes::decide_public_route(&req.inner().method(), &req.path()) {
+        PublicRoute::Play { track_id } => (
+            "GET /play/{track_id}",
+            play_fetch(req, env, ctx, &track_id, &trace_id).await,
+        ),
+        PublicRoute::NotFound => ("unknown", api_error_response(&ApiError::not_found(), None)),
+    };
+    let response = response.or_else(|_| api_error_response(&ApiError::internal_error(), None))?;
+    finish_worker_request!(response, Stream, &trace_id, route, &build_sha, start_ms)
 }
 
 /// Authorize one `GET /play/{track_id}`, select the source for its grant,
 /// and settle the interval accepted by the response writer.
-async fn play_fetch(req: Request, env: Env, ctx: Context, track_id: &str) -> Result<Response> {
+async fn play_fetch(
+    req: Request,
+    env: Env,
+    ctx: Context,
+    track_id: &str,
+    trace_id: &str,
+) -> Result<Response> {
     let Ok(secret) = env.secret(PLAY_GRANT_SECRET_BINDING) else {
         return api_error_response(&ApiError::internal_error(), None);
     };
@@ -120,7 +141,7 @@ async fn play_fetch(req: Request, env: Env, ctx: Context, track_id: &str) -> Res
             track_id: track_id.into(),
             token: Some(token.into()),
             range: req.headers().get("range")?,
-            trace_id: None,
+            trace_id: Some(trace_id.to_owned()),
         };
         return crate::enrolled_playback::route::worker::serve(req, env, ctx, request, secret)
             .await;

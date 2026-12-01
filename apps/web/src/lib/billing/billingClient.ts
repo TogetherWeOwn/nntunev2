@@ -19,6 +19,7 @@ import { paywallFromResponse, type PaywallModel } from './planLimit.js';
 import type { AccountSession } from '../auth-fence.js';
 import { isJsonBodyTooLarge, readCappedJson } from '../api/cappedJson.js';
 import { parseErrorBody } from '../api/errors.js';
+import { responseReference, showRequestReference } from '../api/request-reference.js';
 import { isValidPlanRow, parseBillingDate, type PlanDTO } from './plans';
 import { isNonNegativeFiniteNumber, isUsagePeriod, type UsageSnapshot } from './usage';
 
@@ -255,6 +256,7 @@ async function requestJson<T>(
 		const res = await Promise.race([headers, deadline]);
 		assertCurrent();
 		if (!res.ok) {
+			showRequestReference(responseReference(res.headers));
 			let body: unknown = null;
 			try {
 				// Time bounds the read; the byte cap bounds how much is
@@ -277,6 +279,7 @@ async function requestJson<T>(
 				if (!(error instanceof SyntaxError)) throw error;
 			}
 			assertCurrent();
+			showRequestReference(responseReference(res.headers, body));
 			const parsed = parseErrorBody(body, res.status);
 			// Client-side calls surface 402/429 through the layout listener; if it
 			// has not registered yet, the pending model replays on subscription.
@@ -293,6 +296,7 @@ async function requestJson<T>(
 		} catch (error) {
 			assertCurrent();
 			if (timedOut) throw timeoutError();
+			showRequestReference(responseReference(res.headers));
 			// An over-cap 2xx never parses: surface the typed error, never a bare
 			// SyntaxError, never retryable, never a paywall, and never leaking
 			// body bytes (generic status message).

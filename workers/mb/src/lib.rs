@@ -34,7 +34,7 @@
 //! over the [`MbRepo`] and [`SuccessCache`] traits. The HTTP layer at the bottom wires them to a per-request
 //! `tokio-postgres` client over the Hyperdrive socket and to the KV binding.
 
-use nntune_logging::{Level, LogRecord, Worker as LogWorker};
+use nntune_logging::{finish_worker_request, Level, LogRecord, Worker as LogWorker};
 use serde::Serialize;
 use std::future::Future;
 
@@ -1911,7 +1911,14 @@ mod http_layer {
     /// Resolve the request trace from the inbound `x-trace-id` header: a
     /// valid 128-bit ID is kept, anything else is replaced with a fresh
     /// random ID. The invalid value is never logged.
-    fn inbound_trace_id(req: &Request) -> String {
+    pub(super) fn inbound_trace_id(req: &Request) -> String {
+        if !req
+            .url()
+            .is_ok_and(|url| url.host_str() == Some("mb-api.invalid"))
+        {
+            let ray = req.headers().get("cf-ray").ok().flatten();
+            return nntune_logging::resolve_request_trace(ray.as_deref(), None);
+        }
         let header = req
             .headers()
             .get(nntune_logging::TRACE_HEADER)
@@ -1939,7 +1946,7 @@ mod http_layer {
     /// unwired lane). Normalized through the shared validator, never logged
     /// raw; never fail-closed, so a missing identity degrades the line instead
     /// of the request.
-    fn build_sha_from_env(env: &Env) -> String {
+    pub(super) fn build_sha_from_env(env: &Env) -> String {
         nntune_logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
     }
 
@@ -2461,7 +2468,7 @@ mod http_layer {
         Ok(headers)
     }
 
-    fn render(api: &ApiResponse) -> WorkerResult<Response> {
+    pub(super) fn render(api: &ApiResponse) -> WorkerResult<Response> {
         Ok(
             Response::from_body(ResponseBody::Body(api.body.clone().into_bytes()))?
                 .with_status(api.status)
@@ -2502,12 +2509,12 @@ mod http_layer {
     pub async fn lookup_route(
         kind: Kind,
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Resolve before the edge lookup: cache hits are the hot path, and
         // they still echo the trace and log one line. The cached copy itself
         // stays untraced (wrapping only mutates the served clone).
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         // Build identity rides every line (mirrors the api worker): the deploy
         // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
         let build_sha = build_sha_from_env(&ctx.env);
@@ -2544,11 +2551,11 @@ mod http_layer {
 
     pub async fn release_recordings_route(
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Same trace contract as the other routes: resolve before the edge
         // lookup so cache hits still echo the trace and log one line.
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         // Build identity rides every line (mirrors the api worker): the deploy
         // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
         let build_sha = build_sha_from_env(&ctx.env);
@@ -2585,11 +2592,11 @@ mod http_layer {
 
     pub async fn release_group_route(
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Same trace contract as the lookup routes: resolve before the
         // edge lookup so cache hits still echo the trace and log one line.
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2624,11 +2631,11 @@ mod http_layer {
 
     pub async fn group_releases_route(
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Same trace contract as the other routes: resolve before the edge
         // lookup so cache hits still echo the trace and log one line.
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2663,11 +2670,11 @@ mod http_layer {
 
     pub async fn artist_urls_route(
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Same trace contract as the other routes: resolve before the edge
         // lookup so cache hits still echo the trace and log one line.
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2702,11 +2709,11 @@ mod http_layer {
 
     pub async fn recording_videos_route(
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Same trace contract as the other routes: resolve before the edge
         // lookup so cache hits still echo the trace and log one line.
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2741,11 +2748,11 @@ mod http_layer {
 
     pub async fn recording_isrcs_route(
         req: &Request,
-        ctx: &RouteContext<()>,
+        ctx: &RouteContext<String>,
     ) -> WorkerResult<Response> {
         // Same trace contract as the other routes: resolve before the edge
         // lookup so cache hits still echo the trace and log one line.
-        let trace_id = inbound_trace_id(req);
+        let trace_id = ctx.data.clone();
         let build_sha = build_sha_from_env(&ctx.env);
         let mbid = ctx.param("mbid").map(String::as_str).unwrap_or("");
         if let Some(hit) = edge_hit(req, |body| {
@@ -2789,8 +2796,8 @@ mod http_layer {
             .with_headers(headers))
     }
 
-    pub async fn search_route(req: &Request, ctx: &RouteContext<()>) -> WorkerResult<Response> {
-        let trace_id = inbound_trace_id(req);
+    pub async fn search_route(req: &Request, ctx: &RouteContext<String>) -> WorkerResult<Response> {
+        let trace_id = ctx.data.clone();
         // Build identity rides every line (mirrors the api worker): the deploy
         // lane's public BUILD_SHA var, or explicit "unknown" when unwired.
         let build_sha = build_sha_from_env(&ctx.env);
@@ -2871,20 +2878,19 @@ mod http_layer {
         serve(url.to_string(), api, &trace_id).await
     }
 
-    pub async fn not_found(req: &Request, env: &Env) -> WorkerResult<Response> {
-        let trace_id = inbound_trace_id(req);
+    pub async fn not_found(trace_id: &str, env: &Env) -> WorkerResult<Response> {
         // The catch-all still carries build identity: the router passes the
         // request env so scanner-noise 404s stay attributable to a release.
         let build_sha = build_sha_from_env(env);
         emit(
             Level::Warn,
-            &trace_id,
+            trace_id,
             "mb.request.not_found",
             serde_json::json!({"status_code": 404, "build_sha": build_sha}),
         );
         Ok(with_trace(
             render(&error_response(ApiError::not_found("not found")))?,
-            &trace_id,
+            trace_id,
         ))
     }
 }
@@ -2895,12 +2901,32 @@ pub async fn main(
     env: worker::Env,
     _ctx: worker::Context,
 ) -> worker::Result<worker::Response> {
+    let start_ms = worker::Date::now().as_millis();
+    let trace_id = http_layer::inbound_trace_id(&req);
+    let build_sha = http_layer::build_sha_from_env(&env);
+    let path = req.path();
+    let tail = path.strip_prefix("/v1/mb/").unwrap_or_default();
+    let route = match tail.split('/').next().unwrap_or_default() {
+        route @ ("search" | "artist" | "release" | "recording" | "release-group") => route,
+        _ => "unknown",
+    };
+    let response = dispatch(req, env, &trace_id)
+        .await
+        .or_else(|_| http_layer::render(&error_response(ApiError::internal_error())))?;
+    finish_worker_request!(response, Mb, &trace_id, route, &build_sha, start_ms)
+}
+
+async fn dispatch(
+    req: worker::Request,
+    env: worker::Env,
+    trace_id: &str,
+) -> worker::Result<worker::Response> {
     // A disarmed version must refuse even a warm edge-cache hit.
     if env
         .var("MB_STAGING_DISABLED")
         .is_ok_and(|value| value.to_string() == "1")
     {
-        return http_layer::not_found(&req, &env).await;
+        return http_layer::not_found(trace_id, &env).await;
     }
     if snapshot_backend_selected(
         env.var(MB_BACKEND_VAR)
@@ -2910,7 +2936,7 @@ pub async fn main(
     ) {
         return snapshot::spike_fetch(req, env).await;
     }
-    worker::Router::new()
+    worker::Router::with_data(trace_id.to_owned())
         .get_async("/healthz", |_, _| async { http_layer::healthz_route() })
         .get_async("/v1/mb/artist/:mbid", |req, ctx| async move {
             http_layer::lookup_route(Kind::Artist, &req, &ctx).await
@@ -2943,8 +2969,8 @@ pub async fn main(
         .get_async("/v1/mb/search", |req, ctx| async move {
             http_layer::search_route(&req, &ctx).await
         })
-        .or_else_any_method_async("/*catchall", |req, ctx| async move {
-            http_layer::not_found(&req, &ctx.env).await
+        .or_else_any_method_async("/*catchall", |_, ctx| async move {
+            http_layer::not_found(&ctx.data, &ctx.env).await
         })
         .run(req, env)
         .await
@@ -3265,7 +3291,7 @@ mod tests {
             .find("return snapshot::spike_fetch(req, env).await;")
             .expect("main must dispatch to the snapshot spike");
         let router = entry
-            .find("worker::Router::new()")
+            .find("worker::Router::with_data(")
             .expect("main must build the default router");
         assert!(entry[select..spike].contains("env.var(MB_BACKEND_VAR)"));
         assert!(select < spike && spike < router);

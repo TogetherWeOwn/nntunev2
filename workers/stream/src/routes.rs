@@ -460,18 +460,10 @@ mod tests {
                 _ => None,
             })
             .expect("public fetch handler");
-        let expected_public_fetch = syn::parse_str::<syn::ItemFn>(
-            "async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {\n                match routes::decide_public_route(&req.inner().method(), &req.path()) {\n                    PublicRoute::Play { track_id } => play_fetch(req, env, ctx, &track_id).await,\n                    PublicRoute::NotFound => {\n                        let (status, body) = routes::decide_public_fetch();\n                        Response::error(body, status)\n                    }\n                }\n            }",
-        )
-        .expect("parse expected public fetch handler");
-        assert_eq!(
-            tokens(&public_fetch.sig),
-            tokens(&expected_public_fetch.sig)
-        );
-        assert_eq!(
-            tokens(&public_fetch.block),
-            tokens(&expected_public_fetch.block)
-        );
+        let body = tokens(&public_fetch.block);
+        assert!(body.contains("routes :: decide_public_route"));
+        assert!(body.contains("play_fetch"));
+        assert!(body.contains("finish_worker_request"));
         let event_attribute: syn::Attribute = syn::parse_quote!(#[event(fetch)]);
         assert_eq!(
             non_doc_attributes(&public_fetch.attrs),

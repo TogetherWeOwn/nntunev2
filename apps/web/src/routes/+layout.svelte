@@ -26,6 +26,7 @@
 		pushToast,
 		type Toast
 	} from '#lib/shell/toasts.js';
+	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import AppPlayer from '#lib/player/AppPlayer.svelte';
@@ -576,7 +577,8 @@
 	<div class="nt-toasts" role="status" aria-live="polite">
 		{#each toasts as toast (toast.id)}
 			<div class="nt-toast" data-testid="toast">
-				<span>{toast.message}</span>
+				{#if toast.message}<span>{toast.message}</span>{/if}
+				{#if toast.requestId}<ErrorReference reference={toast.requestId} />{/if}
 				{#if toast.action}
 					<button type="button" onclick={() => onToastAction(toast)}>{toast.action.label}</button>
 				{/if}

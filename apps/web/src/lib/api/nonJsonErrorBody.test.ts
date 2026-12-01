@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ApiClient, ApiError } from './client.js';
 import { parseErrorBody } from './errors.js';
+import { responseReference } from './request-reference.js';
 import { onPaywall } from '../billing/planLimit.js';
 
 const HTML_SENTINEL = '<html><body>gateway sentinel UNDECODABLE-BODY-7f3a</body></html>';
@@ -25,6 +26,12 @@ function rejectingResponse(status: number, reason: string): Response {
 }
 
 describe('ApiClient non-JSON error bodies', () => {
+	it('accepts a Ray reference from gateway headers and drops invalid values', () => {
+		const headers = new Headers({ 'cf-ray': '9abe527c11fdcd10-FRA', 'x-request-id': 'token=invalid' });
+		expect(responseReference(headers)).toBe('9abe527c11fdcd10');
+		expect(responseReference(new Headers(), { request_id: 'raw input' })).toBeUndefined();
+	});
+
 	it('retains ApiError for an HTML gateway body without leaking markup', async () => {
 		const fetchFn = vi.fn(async () => htmlResponse(HTML_SENTINEL, 502));
 		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });

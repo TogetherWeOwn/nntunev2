@@ -2,8 +2,12 @@
 // for information about these interfaces
 declare global {
 	namespace App {
-		// interface Error {}
-		// interface Locals {}
+		interface Error {
+			request_id?: string;
+		}
+		interface Locals {
+			traceId?: string;
+		}
 		// interface PageData {}
 		interface PageState {
 			libraryShareOwner?: string;

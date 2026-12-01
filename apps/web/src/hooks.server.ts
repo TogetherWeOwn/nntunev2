@@ -1,6 +1,12 @@
 import { SECURITY_HEADERS } from '#lib/security/headers.js';
+import { BUILD_SHA } from '#lib/build.js';
+import { rayReference, REQUEST_ID_HEADER } from '#lib/api/request-reference.js';
 
-import type { Handle } from '@sveltejs/kit/hooks';
+import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
+
+export const handleError: HandleServerError = ({ event }) => ({
+	request_id: event.locals.traceId?.slice(0, 16)
+});
 
 /**
  * Apply the security headers to every response — pages, `+server` endpoints
@@ -13,9 +19,33 @@ import type { Handle } from '@sveltejs/kit/hooks';
  * left untouched.
  */
 export const handle: Handle = async ({ event, resolve }) => {
+	const start = Date.now();
+	const ray = rayReference(event.request.headers.get('cf-ray'));
+	const traceId = ray ? ray + '0000000000000000' : crypto.randomUUID().replaceAll('-', '');
+	const requestId = traceId.slice(0, 16);
+	event.locals.traceId = traceId;
 	const response = await resolve(event);
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
 		response.headers.set(name, value);
 	}
+	response.headers.set(REQUEST_ID_HEADER, requestId);
+	const status = response.status;
+	if (status >= 400) response.headers.set('cache-control', 'no-store');
+	const end = Date.now();
+	console.log(JSON.stringify({
+		ts: new Date(end).toISOString(),
+		level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+		worker: 'web',
+		trace_id: traceId,
+		event: 'web.request.served',
+		fields: {
+			request_id: requestId,
+			route: event.route.id ?? 'unknown',
+			build_sha: BUILD_SHA,
+			status_code: status,
+			duration_ms: end - start,
+			error_class: status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : null
+		}
+	}));
 	return response;
 };

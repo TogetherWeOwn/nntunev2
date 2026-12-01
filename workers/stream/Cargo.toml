@@ -18,6 +18,7 @@ crate-type = ["cdylib", "rlib"]
 # Pool probe (src/probe.rs): STAT over the shared transport-generic NNTP
 # client; the JSON envelope is the ingest crate's probe contract.
 nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", default-features = false }
+nntune-logging = { version = "0.1.0", path = "../../crates/nntune-logging" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -40,9 +41,6 @@ futures-util = "0.3"
 # include_str! (no crate dep): workers/api is dockerignored out of the
 # container build contexts, so a path dep here breaks clean-checkout builds.
 nntune-core = { version = "0.1.0", path = "../../crates/nntune-core", features = ["native-tls"] }
-# Agreement pin only: lets the BUILD_SHA_UNKNOWN acceptance test import both
-# crates without touching the runtime dependency set above.
-nntune-logging = { version = "0.1.0", path = "../../crates/nntune-logging" }
 nntune-test-nntp = { version = "0.1.0", path = "../../crates/nntune-test-nntp" }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 quote = "1"
