@@ -126,3 +126,11 @@ test('failed authenticated smoke withdraws DNS before routes and retains Access'
   assert.equal(state.routes.length + state.records.length, 0);
   assert.equal(state.apps.length, 1);
 });
+
+test('Web upload follows the live API and migration gate', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
+  const gate = workflow.indexOf('await verifyLiveApi(process.env);');
+  const upload = workflow.indexOf('name: Upload reviewed production version');
+  assert.ok(gate >= 0 && upload > gate);
+  assert.match(workflow.slice(0, gate), /MIGRATED_SHA: \$\{\{ vars\.PRODUCTION_MIGRATED_SHA \}\}/);
+});
