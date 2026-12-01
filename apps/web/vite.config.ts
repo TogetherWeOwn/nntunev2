@@ -120,7 +120,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
 							'self',
 							CLOUDFLARE_BEACON,
 							`${CLOUDFLARE_BEACON}/`,
-							...(videoFixtures ? [YOUTUBE_API_ORIGIN] : [])
+							...(videoFixtures ? [YOUTUBE_API_ORIGIN] as const : [])
 						],
 						...(videoFixtures ? { 'frame-src': [YOUTUBE_EMBED_ORIGIN] } : {}),
 						'script-src-attr': [
