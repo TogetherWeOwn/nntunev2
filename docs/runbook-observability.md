@@ -13,8 +13,13 @@ the request span. Record the Worker and time window with the result, without
 copying raw log records. Container stdout is configured separately from Workers
 Logs because subprocess failures can include file and album details.
 
-Automatic fetch spans can include outbound URL paths. Before enabling production
-API traces, verify that the launch mail endpoint keeps its credential in the
+Web observability belongs to the `nntune-web` script, including while its
+maintenance version serves traffic. Apply the reviewed settings as part of
+the protected release and verify them on the script. Wrangler version uploads
+omit these settings.
+
+Automatic fetch spans can include outbound URL paths. Before enabling
+API traces, verify that each environment's mail endpoint keeps its credential in the
 authorization header. Legacy ingest accepts provider-supplied NZB and indexer
 URLs, which can carry credentials in their paths. Its Worker uses invocation
 logs with query redaction while that outbound path exists. The staging alert

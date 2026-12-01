@@ -127,7 +127,8 @@ SESSION_TTL_SECS = "86400"
 # head_sampling_rate = 1.0
 # redact_query_string = true
 # logs = { enabled = true, invocation_logs = true }
-# traces = { enabled = true }
+# Keep traces off until the mail webhook path is verified credential-free.
+# traces = { enabled = false }
 
 # Same-host staging routes. The `staging-api` lane in
 # `.github/workflows/deploy.yml` generates these into its staging config

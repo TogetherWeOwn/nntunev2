@@ -713,7 +713,8 @@ jobs:
           head_sampling_rate = 1.0
           redact_query_string = true
           logs = { enabled = true, invocation_logs = true }
-          traces = { enabled = true }
+          # Enable only after verifying the mail webhook path carries no credential.
+          traces = { enabled = false }
 
           [[env.staging.tail_consumers]]
           service = "nntune-alerts-staging"

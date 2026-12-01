@@ -2106,7 +2106,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     // persists no records (or a sampled subset) and the build_sha log
     // evidence can never be read back reliably.
     expect(section).toMatch(
-      /^[ \t]*\[env\.staging\.observability\]\n[ \t]+enabled = true\n[ \t]+head_sampling_rate = 1\n/m,
+      /^[ \t]*\[env\.staging\.observability\]\n[ \t]+enabled = true\n[ \t]+head_sampling_rate = 1\.0\n/m,
     );
     // Public vars parity: the generated staging config must carry all four
     // public [env.staging.vars] lines (RP pair from repo vars, session TTL
@@ -2196,7 +2196,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(section).toContain('python3 -I ../../.github/scripts/staging_mb_config.py > wrangler.toml');
     expect(config).toContain('HYPERDRIVE_ID_MB must equal the mb MB_DB staging inventory id');
     expect(config).toContain('name = "nntune-mb-staging"');
-    expect(config).toMatch(/^\[env\.staging\.observability\]\nenabled = true\nhead_sampling_rate = 1\n/m);
+    expect(config).toMatch(/^\[env\.staging\.observability\]\nenabled = true\nhead_sampling_rate = 1\.0\n/m);
     expect(config).toContain('service = "nntune-alerts-staging"');
   };
 
@@ -2238,7 +2238,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(section).toContain('binding = "MB_API"');
     expect(section).toContain('service = "nntune-mb-staging"');
     expect(section).toMatch(
-      /^[ \t]*\[env\.staging\.observability\]\n[ \t]+enabled = true\n[ \t]+head_sampling_rate = 1\n/m,
+      /^[ \t]*\[env\.staging\.observability\]\n[ \t]+enabled = true\n[ \t]+head_sampling_rate = 1\.0\n/m,
     );
     expect(section).toContain('service = "nntune-alerts-staging"');
     // Disabled-by-default enable gate: the deploy path must read the
@@ -2585,7 +2585,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     const ingestZeroSamplingMutant = jobsBody.replace(
       jobSection(jobsBody, 'staging-ingest'),
       jobSection(jobsBody, 'staging-ingest').replace(
-        'head_sampling_rate = 1',
+        'head_sampling_rate = 1.0',
         'head_sampling_rate = 0',
       ),
     );
@@ -2594,10 +2594,10 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     const noObservabilityMutant = jobsBody.replace('enabled = true', 'enabled = false');
     // Api lane whose generated config zeroes head sampling: the Worker keeps
     // the block but persists no records, so the build_sha evidence is unread.
-    const zeroSamplingMutant = jobsBody.replace('head_sampling_rate = 1', 'head_sampling_rate = 0');
+    const zeroSamplingMutant = jobsBody.replace('head_sampling_rate = 1.0', 'head_sampling_rate = 0');
     // Api lane whose generated config drops the sampling line: the default
     // rate applies instead of the evidenced full sampling.
-    const droppedSamplingMutant = jobsBody.replace('          head_sampling_rate = 1\n', '');
+    const droppedSamplingMutant = jobsBody.replace('          head_sampling_rate = 1.0\n', '');
     // Api lane whose generated config comments out the observability header:
     // the TOML then defines no env.staging.observability table at all (the
     // two keys fall into env.staging.vars), and an unanchored pin would keep
