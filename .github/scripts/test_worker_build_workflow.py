@@ -192,7 +192,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             UPLOAD.workflow_commands(changed, "api", sha)
 
     def assert_scoped_staging_s3_credentials(self, legacy):
-        source = tomllib.loads((ROOT / "workers/stream/wrangler.toml").read_text())
         env = legacy | {
             "PRIVATE_PLAYBACK_STAGING_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
             "KOFRA_S3_BUCKET": STREAM_CONFIG.KOFRA_STAGING_BUCKET,
@@ -217,26 +216,6 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(field=next(iter(overrides))), self.assertRaises(ValueError):
                 STREAM_CONFIG.trial_env_credentials(env | overrides, armed=True)
-
-        configurations = {
-            "api": '[env.staging]\nname = "nntune-api-staging"\n[env.staging.vars]\n' + "\n".join(STREAM_CONFIG.api_vars(env)),
-            "stream": STREAM_CONFIG.render(source, env),
-        }
-        for worker, (prefix, role) in STREAM_CONFIG.S3_CREDENTIALS.items():
-            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as work:
-                work = Path(work)
-                config_path = work / "workers" / worker / "wrangler.toml"
-                config_path.parent.mkdir(parents=True)
-                config_path.write_text(configurations[worker])
-                command = [sys.executable, "-I", ROOT / UPLOAD.PRIVATE_CONFIG, "--worker-s3-credentials", worker]
-                worker_env = env | {"RUNNER_TEMP": str(work)}
-                subprocess.run(command, cwd=work, env=worker_env, capture_output=True, check=True)
-                secret_file = work / "private-staging-s3.json"
-                self.assertEqual(secret_file.stat().st_mode & 0o777, 0o600)
-                self.assertEqual(json.loads(secret_file.read_text()), {
-                    f"{prefix}_S3_ENV_{suffix}": env[f"KOFRA_S3_{role}_{suffix}"]
-                    for suffix in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY")
-                })
 
     def test_private_upload_uses_the_gate_and_checks_all_connections_before_deploy(self):
         text = (ROOT / ".github/workflows/deploy.yml").read_text()

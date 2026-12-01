@@ -80,6 +80,29 @@ fn secret(env: &Env, name: &str) -> Result<Zeroizing<String>, TrialError> {
         .map_err(|_| Unconfirmed)
 }
 
+pub(crate) fn upload_storage(
+    env: &Env,
+) -> Result<(&'static str, [Zeroizing<String>; 2]), TrialError> {
+    let (bucket, access_key, secret_key) =
+        if var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true") {
+            (
+                PRIVATE_TRIAL_KOFRA_BUCKET,
+                "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
+                "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
+            )
+        } else {
+            (
+                PRIVATE_TRIAL_FIXTURE_BUCKET,
+                "PRIVATE_TRIAL_S3_ACCESS_KEY_ID",
+                "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY",
+            )
+        };
+    if var(env, "PRIVATE_PLAYBACK_S3_BUCKET").as_deref() != Some(bucket) {
+        return Err(Refused);
+    }
+    Ok((bucket, [secret(env, access_key)?, secret(env, secret_key)?]))
+}
+
 fn uuid(raw: &str) -> Option<[u8; 16]> {
     if !crate::meter_sink::is_uuid_shaped(raw) {
         return None;
@@ -145,22 +168,15 @@ impl Selection {
         let library = scope("PRIVATE_PLAYBACK_LIBRARY").ok_or(Unconfirmed)?;
         let configuration = scope("PRIVATE_PLAYBACK_S3_CONFIGURATION").ok_or(Unconfirmed)?;
         let root_version = scope("PRIVATE_PLAYBACK_ROOT_VERSION").ok_or(Unconfirmed)?;
-        let scoped_keys =
-            var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true");
-        let bucket = if scoped_keys {
-            PRIVATE_TRIAL_KOFRA_BUCKET
-        } else {
-            PRIVATE_TRIAL_FIXTURE_BUCKET
-        };
-        if var(env, "PRIVATE_PLAYBACK_S3_BUCKET").as_deref() != Some(bucket)
-            || permit
-                .policy
-                .library_scope
-                .as_ref()
-                .is_none_or(|scope| !scope.matches(environment, library))
+        if permit
+            .policy
+            .library_scope
+            .as_ref()
+            .is_none_or(|scope| !scope.matches(environment, library))
         {
             return Err(Refused);
         }
+        let (bucket, [access_key, secret_key]) = upload_storage(env)?;
         let root = secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?;
         let root = Zeroizing::new(hex::<32>(&root).ok_or(Unconfirmed)?);
         let bearer = secret(env, "PRIVATE_TRIAL_UPLOAD_BEARER")?;
@@ -173,24 +189,13 @@ impl Selection {
             version,
             bytes: pepper.as_bytes(),
         }];
-        let (access_key, secret_key) = if scoped_keys {
-            (
-                "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
-                "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
-            )
-        } else {
-            (
-                "PRIVATE_TRIAL_S3_ACCESS_KEY_ID",
-                "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY",
-            )
-        };
         let sender = S3CompletionSender::new(
             configuration,
             bucket.into(),
             &var(env, "PRIVATE_TRIAL_S3_ENDPOINT").ok_or(Unconfirmed)?,
             var(env, "PRIVATE_TRIAL_S3_REGION").ok_or(Unconfirmed)?,
-            secret(env, access_key)?.to_string(),
-            secret(env, secret_key)?.to_string(),
+            access_key.to_string(),
+            secret_key.to_string(),
         )
         .map_err(|_| Unconfirmed)?;
         let bindings = BINDINGS;
