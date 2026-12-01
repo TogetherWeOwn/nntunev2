@@ -258,7 +258,8 @@ if __name__ == "__main__":
             env_credentials = trial_env_credentials(env, armed)
             print(f"browser_playback={int(armed)}")
             print(f"private_trial_upload={int(trial_upload(os.environ))}")
-            print(f"private_trial_s3_scope={env[S3_SCOPE_KEY] if env_credentials else ''}")
+            if env_credentials:
+                print(f"private_trial_s3_scope={env[S3_SCOPE_KEY]}")
         case ["--worker-s3-credentials", "api" | "stream" as worker]:
             write_worker_credentials(os.environ, worker)
         case _:
