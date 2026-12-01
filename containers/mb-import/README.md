@@ -468,13 +468,13 @@ release procedure after the signed packet reader and its licence ADR are
 merged and the candidate passes exact-head CI and independent review. The
 Worker read binding is part of the separate Window 2 activation.
 
-1. Retrieve the [Rank 157 core export](https://data.metabrainz.org/pub/musicbrainz/data/fullexport/20261128-002205/)
-   and match its SHA-256 to `BASELINE_DIGEST` in `live_source.py`. Use
-   `stream_extract.py` to prepare its 37 source files. Keep scratch on a
-   filesystem with enough room for both the existing snapshot and the new
-   source store while preserving the host's 70 GB preparation reserve.
-   Run `python3 -B live_job.py --work <private-directory> prepare <extracted-dump>`
-   to atomically create `source.sqlite`. This step has no database connection.
+1. Retrieve the [Rank 157 core export](https://data.metabrainz.org/pub/musicbrainz/data/fullexport/20261128-002205/).
+   Keep scratch on a filesystem with room for the archive, its extracted
+   source files and the new source store while preserving the host's 70 GB
+   preparation reserve. Run
+   `python3 -B live_job.py --work <private-directory> prepare <mbdump.tar.bz2>`.
+   The command verifies the archive SHA-256, extracts the 37 source files
+   and atomically creates `source.sqlite`. It has no database connection.
 2. Verify the isolated PS-5 mirror against the ten Rank 157 import cursor
    digests. Apply mirror migration `0064_mb_cc0_refresh_state.sql` and seed
    its singleton with sequence `190836`, schema `31`, publication UTC
@@ -498,6 +498,9 @@ Worker read binding is part of the separate Window 2 activation.
    active sequence, lag, a replay no-op, and controlled lag alert delivery.
    Then enable the deterministic timer at :15 UTC and record three
    scheduled runs. A gap, signature failure or schema change stops replay.
+   If a real lookup edit exceeds the projection bound, keep the checkpoint
+   at the last committed packet and qualify a larger bounded replay or a
+   freshly verified source and mirror baseline before resuming.
 
 To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and the matching local source
