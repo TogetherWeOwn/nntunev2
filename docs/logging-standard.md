@@ -19,10 +19,12 @@ Scope: `workers/repair` (crate `nntune-repair`, called by ingest) is out of scop
 
 ## Trace ID propagation
 
-1. At an inbound HTTP boundary, accept `x-trace-id` only if it is exactly 32 lowercase hexadecimal characters. If absent or invalid, generate a new cryptographically random 128-bit ID and encode it as 32 lowercase hexadecimal characters. Never trust or log an invalid value.
+1. At the public HTTP boundary, use the validated 16-hex Cloudflare Ray ID without its data center suffix and append 16 zeroes to fit the trace ID format. Preserve a valid `x-trace-id` on internal binding calls. When neither ID is available, generate a random trace ID. Drop invalid header values.
 2. Use that ID as the request's `trace_id` in every log line. Pass it unchanged to downstream HTTP requests in the `x-trace-id` header.
 3. Put the same ID in queued work messages and preserve it through each consumer and any subsequent worker call. A worker receiving a valid ID MUST NOT replace it.
 4. Do not use a trace ID as an authorization or user-identity value.
+
+The API returns the first 16 hex characters of `trace_id` as `x-request-id` and as `request_id` in JSON error objects. Subsonic displays the same reference in its protocol error message. Look up the reference with an exact `fields.request_id` filter on `api.request.served`, then use that record's full `trace_id` as the exact filter for related application log lines. The completion record also carries `fields.route`, `fields.build_sha`, `fields.duration_ms`, `fields.status_code` and `fields.error_class`. The latter marks Subsonic protocol errors even when the HTTP status is 200.
 
 ## Privacy and redaction
 

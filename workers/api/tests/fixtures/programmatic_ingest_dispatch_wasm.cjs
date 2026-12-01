@@ -108,7 +108,14 @@ module.exports = (dispatch) => {
       }), env);
       assert.equal(response.status, expected);
       assert.equal(response.headers.get('cache-control'), 'no-store');
-      return response.json();
+      const payload = await response.json();
+      if (expected >= 400) {
+        assert.match(payload.request_id, /^[0-9a-f]{16}$/);
+        assert.equal(payload.request_id, response.headers.get('x-request-id'));
+        assert.ok(response.headers.get('x-trace-id').startsWith(payload.request_id));
+        delete payload.request_id;
+      }
+      return payload;
     };
     const source = { library_id: library, plaintext_bytes: 1,
       plaintext_sha256: '14'.repeat(32), title: 'fixture', artist: 'fixture' };
@@ -120,7 +127,10 @@ module.exports = (dispatch) => {
       const response = await dispatch(req, { ...env, PROGRAMMATIC_INGEST_DATABASE_OID: oid });
       assert.equal(response.status, 503);
       assert.equal(req.bodyUsed, false);
-      assert.deepEqual(await response.json(), { error: 'unavailable' });
+      const { request_id, ...error } = await response.json();
+      assert.match(request_id, /^[0-9a-f]{16}$/);
+      assert.equal(request_id, response.headers.get('x-request-id'));
+      assert.deepEqual(error, { error: 'unavailable' });
     }
     const otherLibrary = 'f45d15d0-18e3-4007-9056-ac48395310f8';
     assert.deepEqual(await call('POST', '', 403, { ...source, library_id: otherLibrary }), { error: 'forbidden' });

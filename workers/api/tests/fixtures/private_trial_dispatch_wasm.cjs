@@ -49,6 +49,13 @@ function identityEnv(mode) {
   };
 }
 
+async function errorPayload(response) {
+  const { request_id, ...body } = await response.json();
+  assert.match(request_id, /^[0-9a-f]{16}$/);
+  assert.equal(request_id, response.headers.get('x-request-id'));
+  return body;
+}
+
 test('programmatic ingest routes are dormant until staging and the explicit flag agree', async () => {
   const base = origin + '/v1/ingest/sessions';
   const id = '12345678-1234-4123-8123-123456789abc';
@@ -63,7 +70,7 @@ test('programmatic ingest routes are dormant until staging and the explicit flag
       const response = await call(method, url, env);
       assert.equal(response.status, 404);
       assert.equal(response.headers.get('cache-control'), 'no-store');
-      assert.deepEqual(await response.json(), { error: 'not_found' });
+      assert.deepEqual(await errorPayload(response), { error: 'not_found' });
     }
   }
   const armed = { SUBSONIC_MEASUREMENT_STAGE: 'staging', INGEST_STAGING_ENABLED: 'true' };
@@ -71,7 +78,7 @@ test('programmatic ingest routes are dormant until staging and the explicit flag
     const response = await call(method, url, armed);
     assert.equal(response.status, 401);
     assert.equal(response.headers.get('cache-control'), 'no-store');
-    assert.deepEqual(await response.json(), { error: 'unauthenticated' });
+    assert.deepEqual(await errorPayload(response), { error: 'unauthenticated' });
   }
   assert.equal((await call('POST', base + '?unexpected=1', armed)).status, 400);
   const missingPolicy = await dispatch(new Request(base, {
@@ -79,7 +86,7 @@ test('programmatic ingest routes are dormant until staging and the explicit flag
   }), armed);
   assert.equal(missingPolicy.status, 503);
   assert.equal(missingPolicy.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await missingPolicy.json(), { error: 'unavailable' });
+  assert.deepEqual(await errorPayload(missingPolicy), { error: 'unavailable' });
 });
 
 test('private trial requires every staging arm before reading its bounded body', async () => {
@@ -150,13 +157,15 @@ test('the protected upload probe diagnoses the native Hyperdrive socket and star
     const response = await dispatch(identityRequest(), env);
     assert.equal(response.status, 503);
     const diagnostic = { binding, phase, error_class, sqlstate };
-    assert.deepEqual(await response.json(), {
+    assert.deepEqual(await errorPayload(response), {
       code: 'service_unavailable', message: 'service unavailable', retryable: true,
       build_sha: sha, diagnostic,
     });
-    const line = JSON.parse(logs.mock.calls.at(-1).arguments[0]);
+    const records = logs.mock.calls.map(({ arguments: args }) => JSON.parse(args[0]));
+    const line = records.findLast(({ event }) => event === 'api.private_trial.identity_failed');
     assert.equal(line.event, 'api.private_trial.identity_failed');
     assert.deepEqual(line.fields, { ...diagnostic, build_sha: sha });
+    assert.equal(records.at(-1).trace_id, line.trace_id);
   };
 
   await call('role_env', 'missing_or_invalid_binding');
@@ -276,7 +285,7 @@ test('the native Hyperdrive socket returns the disposable PostgreSQL identity', 
     await t.test(name, async (subtest) => {
       const response = await call(subtest, originDatabase, originUser, pinnedUser);
       assert.equal(response.status, 503);
-      assert.deepEqual(await response.json(), {
+      assert.deepEqual(await errorPayload(response), {
         code: 'service_unavailable', message: 'service unavailable', retryable: true,
         build_sha: sha,
         diagnostic: { binding, phase: 'role_query', error_class: errorClass, sqlstate: null },

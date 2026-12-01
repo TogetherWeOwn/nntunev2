@@ -16,9 +16,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
+mod request;
+pub use request::{add_error_reference, request_reference, resolve_request_trace, RequestLog};
+
 /// Inbound/outbound trace header name. The same ID travels unchanged in
 /// downstream HTTP requests, queued messages, and consumers.
 pub const TRACE_HEADER: &str = "x-trace-id";
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// Replacement marker for a value that must be represented for diagnosis but
 /// may contain secret or personal data. Callers substitute before logging;

@@ -249,7 +249,7 @@ fn rendering_preserves_existing_security_and_cors_headers() {
         "the tested CORS decision must still feed rendering"
     );
     assert!(
-        dispatch.matches("\"build_sha\": build_sha").count() >= 2,
+        dispatch.contains("build_sha: &build_sha") && dispatch.contains("\"build_sha\": build_sha"),
         "served and misconfigured lines must keep normalized build_sha"
     );
 }
