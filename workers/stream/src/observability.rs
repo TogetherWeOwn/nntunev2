@@ -53,9 +53,6 @@
 use crate::grant::sha256;
 use crate::play::PlayError;
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) use nntune_logging::finish_worker_request;
-
 /// Whether the play was served from the R2 cache. Stale is its own value:
 /// a stale serve carries `Cache-Status: STALE` on the wire, so the row must
 /// say `stale` too — projecting it as `hit` makes the header and the row

@@ -91,6 +91,7 @@ async function openStickyQueue(page: Page) {
 	const title = bar.getByTestId('library-now-playing');
 	await expect(title).toContainText(track.title);
 	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
+	await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
 	return { bar, title, next };
 }
 

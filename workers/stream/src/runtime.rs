@@ -49,7 +49,6 @@ use crate::api_error::ApiError;
 use crate::body::{parse_body_request, run_body, BodyReply, MAX_BODY_REQUEST_BYTES};
 use crate::delivered::{parse_delivered_report, DeliveredInterval, MAX_DELIVERED_REQUEST_BYTES};
 use crate::meter_sink::{self, MeterBook};
-use crate::observability::finish_worker_request;
 use crate::play_route::{self, MeteredBody, TRACK_MANIFEST_SUFFIX};
 use crate::pool::Pool;
 use crate::probe::{
@@ -58,6 +57,7 @@ use crate::probe::{
 use crate::r2_play;
 use crate::range::{self, RangeOutcome};
 use crate::routes::{self, PoolAction, ProbeDecision, PublicRoute};
+use nntune_logging::finish_worker_request;
 
 /// Durable Object route for one probe batch.
 pub const PROBE_PATH: &str = routes::PROBE_PATH;
