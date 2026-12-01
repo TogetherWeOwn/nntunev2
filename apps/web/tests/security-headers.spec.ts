@@ -47,6 +47,12 @@ test('public pages send the expected security headers without CSP violations', a
 		expect(directives.get('form-action')).toContain("'self'");
 		expect(directives.get('frame-ancestors')).toContain("'none'");
 		expect(directives.get('script-src')).toBeDefined();
+		expect(directives.get('script-src')).toEqual(expect.arrayContaining([
+			'https://static.cloudflareinsights.com/beacon.min.js',
+			'https://static.cloudflareinsights.com/beacon.min.js/'
+		]));
+		expect(directives.get('script-src')).not.toContain('https://static.cloudflareinsights.com');
+		expect(directives.get('connect-src')).toContain("'self'");
 		expect(directives.get('script-src')).not.toContain("'unsafe-inline'");
 		expect(directives.get('script-src')).not.toContain("'unsafe-eval'");
 
