@@ -821,6 +821,8 @@ jobs:
         run: bash containers/mb-import/tests/test_runtime_user.sh --self-test
       - name: Run mb-import stream-extract and disk-bounded ETL tests
         run: python3 containers/mb-import/tests/test_stream_extract.py
+      - name: Run offline MusicBrainz source projection tests
+        run: python3 -B containers/mb-import/tests/test_live_source.py
       - name: Run offline CC0 refresh planner tests
         run: python3 -B containers/mb-import/tests/test_refresh_delta.py
       - name: Run synthetic MetaBrainz feed access tests
