@@ -42,7 +42,8 @@ def write(root, name, contents):
 
 def setup(root, env):
     for name in ("e2e/package.json", "e2e/playwright.private-staging.config.ts", "e2e/helpers/private-staging-admission-reporter.ts",
-                 "e2e/helpers/private-staging-fixture.ts", "e2e/private-staging/track-evidence.ts",
+                 "e2e/helpers/private-staging-fixture.ts", "e2e/helpers/private-staging-diagnostics.ts",
+                 "e2e/private-staging/track-evidence.ts",
                  TRACK_FILE, f"{AUDIO_DIR}/tone-b.flac", f"{AUDIO_DIR}/manifest.json",
                  "ci/staging_admission.py", ".github/scripts/private_staging_evidence.py",
                  ".github/scripts/staging_api_identity.py"):
@@ -80,6 +81,11 @@ test(detail, async ({{}}, info) => {{
   console.log(detail);
   console.error(detail);
   if (process.env.FIXTURE_OUTCOME === 'expected') test.fail();
+  if (process.env.FIXTURE_OUTCOME === 'timeout') {{
+    await test.step('curated selection', async () => {{
+      await test.step(detail, () => new Promise(resolve => setTimeout(resolve, 300)));
+    }}, {{ timeout: 20 }});
+  }}
   if (['failure', 'expected'].includes(process.env.FIXTURE_OUTCOME ?? '')) throw new Error(detail);
   if (process.env.FIXTURE_OUTCOME === 'retry' && info.retry === 0) throw new Error(detail);
   info.annotations.push({{ type: 'ignored', description: detail }});
@@ -174,6 +180,14 @@ def protected_steps():
     ) in opening.splitlines()
     assert not re.search(r"^        (if|continue-on-error):", opening, re.M)
     assert not re.search(r"^        if:", listening, re.M)
+    assert "> /dev/null 2>&1 || status=$?" in listening and "cat private-staging-diagnostics/phases.log" in listening
+    diagnostics = qualify.split("\n      - name: Upload redacted private journey diagnostics\n", 1)[1]
+    diagnostics = diagnostics.split("\n      - name: Record candidate admission receipt\n", 1)[0]
+    assert "if: failure() && steps.qualify-private-listening.outcome == 'failure'" in diagnostics
+    assert re.findall(r"^            (e2e/private-staging-\S+)$", diagnostics, re.M) == [
+        f"e2e/private-staging-diagnostics/{name}" for name in
+        ("phases.log", "playwright-trace.json", "screenshot.png", "network-summary.json")
+    ]
     review = qualify.split("\n      - name: Summarize private music contract enrollment review evidence\n", 1)[1]
     review, _ = review.split("\n      - name: Observe closing private staging deployments\n", 1)
     assert qualify.index("      - name: Qualify private listening\n") < qualify.index(
@@ -358,6 +372,13 @@ def run_fixture(root):
         return run(args, {"FIXTURE_OUTCOME": kind})
 
     report = root / "e2e/private-staging-results/admission.xml"
+    diagnostic_path = root / "e2e/private-staging-diagnostics"
+    assert playwright("timeout").returncode != 0 and not report.exists()
+    markers = (diagnostic_path / "phases.log").read_bytes()
+    trace = (diagnostic_path / "playwright-trace.json").read_bytes()
+    assert b"started curated selection" in markers and b"failed curated selection" in markers
+    assert any(event["phase"] == "curated selection" and event["event"] == "failed" for event in json.loads(trace))
+    assert all(marker not in markers + trace for marker in PRIVATE_MARKERS)
     for refusal in ("failure", "skip", "expected", "retry", "other-track", "switched-session"):
         assert playwright(refusal).returncode != 0 and not report.exists()
     result = playwright("pass")
