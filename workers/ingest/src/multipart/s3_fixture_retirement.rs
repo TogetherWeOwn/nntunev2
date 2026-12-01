@@ -30,10 +30,7 @@ impl FixtureVersionRemover {
         access_key: String,
         secret_key: String,
     ) -> Result<Self, FixtureRetirementError> {
-        if !matches!(
-            bucket,
-            PRIVATE_TRIAL_FIXTURE_BUCKET | PRIVATE_TRIAL_KOFRA_BUCKET
-        ) {
+        if bucket != PRIVATE_TRIAL_FIXTURE_BUCKET {
             return Err(FixtureRetirementError::Refused);
         }
         S3CompletionSender::new(

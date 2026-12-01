@@ -36,6 +36,8 @@ def staging_provider(env):
         return env
     if env.get("KOFRA_S3_BUCKET") != KOFRA_STAGING_BUCKET:
         raise ValueError("KOFRA_S3_BUCKET must name the dedicated Kofra staging bucket")
+    if env.get("KOFRA_S3_ENDPOINT") != "https://s3.kofra.app" or env.get("KOFRA_S3_REGION") not in ("auto", "us-east-1"):
+        raise ValueError("Kofra staging requires the reviewed endpoint and region")
     return {
         **env,
         "PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT": env.get("KOFRA_S3_ENDPOINT", ""),
@@ -82,6 +84,10 @@ def write_worker_credentials(env, worker):
     if (stage["name"] != f"nntune-{worker}-staging" or settings.get("PRIVATE_PLAYBACK_ENABLED") != "true"
             or settings.get(S3_ENV_FLAG) != "true" or env.get(S3_SCOPE_KEY) != expected):
         raise ValueError("Private staging S3 credentials do not match the rendered Worker config")
+    if (settings["PRIVATE_PLAYBACK_S3_BUCKET"] != KOFRA_STAGING_BUCKET
+            or settings[f"{prefix}_S3_ENDPOINT"] != "https://s3.kofra.app"
+            or settings[f"{prefix}_S3_REGION"] not in ("auto", "us-east-1")):
+        raise ValueError("Kofra staging credentials require the reviewed target")
     key_id, secret = worker_credentials(env, worker)
     os.umask(0o077)
     with (Path(env["RUNNER_TEMP"]) / "private-staging-s3.json").open("x", encoding="ascii") as output:

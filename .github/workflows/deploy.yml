@@ -549,6 +549,10 @@ jobs:
           PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_WRITER_DB_ID }}
           PROGRAMMATIC_INGEST_S3_ORIGIN: ${{ vars.PROGRAMMATIC_INGEST_S3_ORIGIN }}
           PROGRAMMATIC_INGEST_S3_REGION: ${{ vars.PROGRAMMATIC_INGEST_S3_REGION }}
+          PROGRAMMATIC_INGEST_KOFRA_ENABLED: ${{ vars.PROGRAMMATIC_INGEST_KOFRA_ENABLED }}
+          KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
+          KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+          KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
@@ -828,12 +832,18 @@ jobs:
           PY
       - name: Prepare staging S3 upload credentials
         id: private-s3
-        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && needs.gate.outputs.private_trial_s3_scope != ''
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope != '' || (needs.gate.outputs.programmatic_ingest == 'arm' && vars.PROGRAMMATIC_INGEST_KOFRA_ENABLED == 'true'))
         env:
+          WINDOW3_MODE: ${{ needs.gate.outputs.programmatic_ingest }}
           PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE: ${{ needs.gate.outputs.private_trial_s3_scope }}
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
-        run: python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
+        run: |
+          if [[ "$WINDOW3_MODE" == arm ]]; then
+            python3 -I .github/scripts/staging_programmatic_ingest.py kofra-secrets
+          else
+            python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
+          fi
       - name: Recheck staging operation before API deploy
         if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != ''
         env:
@@ -864,7 +874,7 @@ jobs:
             rm -- "$RUNNER_TEMP/trial-identity-runner.json"
           fi
       - name: Remove staging S3 upload input
-        if: always() && needs.gate.outputs.private_trial_s3_scope != ''
+        if: always() && (needs.gate.outputs.private_trial_s3_scope != '' || (needs.gate.outputs.programmatic_ingest == 'arm' && vars.PROGRAMMATIC_INGEST_KOFRA_ENABLED == 'true'))
         run: |
           if [[ -f "$RUNNER_TEMP/private-staging-s3.json" ]]; then
             rm -- "$RUNNER_TEMP/private-staging-s3.json"

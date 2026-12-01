@@ -27,7 +27,7 @@ fn body(marker: u32, count: u32, next: Option<u32>) -> String {
 
 #[test]
 fn list_receipts_bind_target_pagination_and_exact_part() {
-    let parse = |body: &str, marker| PartPage::parse(body.as_bytes(), TARGET, marker);
+    let parse = |body: &str, marker| PartPage::parse(body.as_bytes(), TARGET, marker, false);
     let first = parse(&body(0, PAGE_SIZE, Some(PAGE_SIZE)), 0).unwrap();
     assert_eq!(first.parts.len(), PAGE_SIZE as usize);
     assert_eq!(first.next, Some(PAGE_SIZE));

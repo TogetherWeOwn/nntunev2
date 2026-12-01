@@ -79,6 +79,18 @@ pub fn staging_enabled(stage: Option<&str>, flag: Option<&str>) -> bool {
     stage == Some("staging") && flag == Some("true")
 }
 
+pub fn production_enabled(
+    stage: Option<&str>,
+    origin: Option<&str>,
+    bucket: Option<&str>,
+    flag: Option<&str>,
+) -> bool {
+    stage.is_none()
+        && origin == Some("https://nntune.com")
+        && bucket == Some("nntune-prod")
+        && flag == Some("true")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum WireError {
     Invalid,

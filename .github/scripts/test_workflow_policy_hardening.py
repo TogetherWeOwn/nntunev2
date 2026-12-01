@@ -364,14 +364,14 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         text = (WORKFLOWS / "staging-trial-provider-preflight.yml").read_text()
         triggers = re.search(r"^on:\n(.*?)(?=^\S)", text, re.M | re.S).group(1)
         self.assertEqual(re.findall(r"^  (\w+):", triggers, re.M), ["workflow_dispatch"])
-        for field in ("ref", "scope_sha256"):
-            self.assertRegex(triggers, rf"(?m)^      {field}:\n[^\n]+\n        type: string\n        required: true$")
+        self.assertRegex(triggers, r"(?m)^      ref:\n[^\n]+\n        type: string\n        required: true$")
+        self.assertRegex(triggers, r"(?m)^      scope_sha256:\n[^\n]+\n        type: string\n        required: false$")
         self.assertEqual(re.findall(r"^permissions:\n((?:  [^\n]+\n)+)", text, re.M), ["  contents: read\n"])
-        self.assertEqual(re.findall(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], re.M), ["preflight"])
+        self.assertEqual(re.findall(r"^  ([\w-]+):\n", text.split("\njobs:\n", 1)[1], re.M), ["preflight", "kofra"])
         preflight = job(text, "preflight")
         admission = re.search(r"    if: >-\n(.*?)\n    runs-on:", preflight, re.S).group(1)
         self.assertEqual(" ".join(admission.split()),
-                         "${{ github.event_name == 'workflow_dispatch' && "
+                         "${{ inputs.mode == 'versioned' && github.event_name == 'workflow_dispatch' && "
                          "github.repository == 'TogetherWeOwn/nntunev2' && "
                          "github.ref == 'refs/heads/main' && github.ref_protected && "
                          "github.workflow_sha == github.sha && github.run_attempt == 1 }}")
@@ -416,6 +416,14 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
                          "          PROBE_OUTCOME: ${{ steps.provider_probe.outcome }}\n")
         self.assertNotRegex(probe + report, r"(?m)^      - ")
         self.assertNotIn("continue-on-error", before_probe + probe)
+        kofra = job(text, "kofra")
+        self.assertIn("inputs.mode == 'kofra'", kofra)
+        self.assertIn("github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1", kofra)
+        self.assertIn("group: deploy-staging-main", kofra)
+        self.assertIn("--if-none-match '*'", kofra)
+        self.assertIn("(PreconditionFailed)", kofra)
+        self.assertIn('sha256sum "$probe_dir/readback"', kofra)
+        self.assertNotIn("delete-object", kofra)
         self.assertNotRegex(text, r"upload-artifact|\b(?:wrangler|psql)\b")
 
     def test_codeql_reports_on_every_pull_request(self):

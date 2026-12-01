@@ -40,7 +40,16 @@ pub(crate) async fn dispatch(mut req: Request, env: &Env) -> worker::Result<Resp
     let var = |name| env.var(name).ok().map(|v| v.to_string());
     let stage = var("SUBSONIC_MEASUREMENT_STAGE");
     let enabled = var("INGEST_STAGING_ENABLED");
-    let result = if staging_enabled(stage.as_deref(), enabled.as_deref()) {
+    let production = crate::ingest_session_http::production_enabled(
+        stage.as_deref(),
+        var("RP_ORIGIN").as_deref(),
+        var("PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
+        var("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
+    ) && req
+        .url()
+        .ok()
+        .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com");
+    let result = if staging_enabled(stage.as_deref(), enabled.as_deref()) || production {
         handle(&mut req, env).await
     } else {
         Err(NOT_FOUND)
@@ -221,6 +230,7 @@ async fn operate(
             let intent = load_upload(writer, auth, &scoped, id, &reload)
                 .await
                 .map_err(part_error)?;
+            let sender = sender.with_media_address(&intent.record, &intent.plaintext_sha256);
             let [_, _, _, object, generation, _] = intent.context.identities;
             let key = format!("media/{}/{}", uuid_text(object), uuid_text(generation));
             let cutoff = UNIX_EPOCH
@@ -279,6 +289,7 @@ async fn operate(
                 .await
                 .map_err(part_error)?;
             let (sender, bucket) = runtime.sender(env).ok_or(UNAVAILABLE)?;
+            let sender = sender.with_media_address(&intent.record, &intent.plaintext_sha256);
             let root = StageRuntime::root(env).ok_or(UNAVAILABLE)?;
             let retain_until =
                 i64::try_from(now_millis() / 1000 + 86_400).map_err(|_| UNAVAILABLE)?;

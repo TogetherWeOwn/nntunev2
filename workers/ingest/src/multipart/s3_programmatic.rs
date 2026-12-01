@@ -24,6 +24,11 @@ impl S3CompletionSender {
         {
             return Err(DispatchError::InvalidRequest);
         }
+        if KofraPin::bucket(&self.bucket) {
+            return self
+                .recover_kofra(upload, &composite_checksum(part_checksums))
+                .await;
+        }
         let observed = self
             .read_completion_head(
                 CompletionReadRequest {
@@ -51,15 +56,7 @@ pub(super) fn recovered_media(
     let context = upload.context();
     let expected_len = nntune_core::media::ciphertext_size(context.plaintext_len)
         .ok_or(DispatchError::InvalidRequest)?;
-    let mut composite = Sha256::new();
-    for checksum in part_checksums {
-        composite.update(checksum);
-    }
-    let expected_sum = format!(
-        "{}-{}",
-        STANDARD.encode(composite.finalize()),
-        part_checksums.len()
-    );
+    let expected_sum = composite_checksum(part_checksums);
     if observed.configuration != context.identities[5]
         || observed.content_length != Some(expected_len)
         || observed.composite_sha256.as_deref() != Some(expected_sum.as_str())
@@ -70,4 +67,16 @@ pub(super) fn recovered_media(
     let version = observed.version.as_deref().ok_or_else(unconfirmed)?;
     completed_media(upload.target(), expected_len, context, version)
         .map_err(|error| DispatchError::Unconfirmed(Some(error)))
+}
+
+fn composite_checksum(part_checksums: &[[u8; 32]]) -> String {
+    let mut composite = Sha256::new();
+    for checksum in part_checksums {
+        composite.update(checksum);
+    }
+    format!(
+        "{}-{}",
+        STANDARD.encode(composite.finalize()),
+        part_checksums.len()
+    )
 }

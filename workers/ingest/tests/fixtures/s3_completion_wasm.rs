@@ -237,7 +237,12 @@ async fn run(
     file_selection: Option<(&[u8], &Function)>,
 ) -> Result<String, JsValue> {
     let configuration = id(7);
-    let bucket = "fixture-bucket";
+    let kofra = mode == "readback-kofra";
+    let bucket = if kofra {
+        "nntune-staging"
+    } else {
+        "fixture-bucket"
+    };
     let sender = S3CompletionSender::new(
         if matches!(
             mode,
@@ -330,6 +335,11 @@ async fn run(
     let root = [17; 32];
     let record =
         readback.then(|| wrap_scheme2(&root, &context, enrollment.key().expose_secret()).unwrap());
+    let sender = if kofra {
+        sender.with_media_address(record.as_ref().unwrap(), &Sha256::digest(plaintext).into())
+    } else {
+        sender
+    };
     let chunks: Vec<_> = plaintext
         .chunks(PLAIN_CHUNK_SIZE as usize)
         .map(|chunk| enrollment.seal_chunk(chunk).unwrap())
@@ -615,10 +625,10 @@ async fn run(
             return Ok(catalogue::publish(pending, &verified, context.identities[0], object).await);
         }
     }
-    let S3Binding::VersionId(version) = completed.metadata().locator().binding() else {
+    let Some(version) = completed.metadata().locator().binding().storage_pin() else {
         return Err(JsValue::from_str("missing fixture version"));
     };
-    Ok(version.clone())
+    Ok(version.into())
 }
 
 async fn resume_multipart<'a>(

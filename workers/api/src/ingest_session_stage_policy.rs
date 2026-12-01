@@ -92,6 +92,7 @@ mod tests;
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub mod worker {
+    use nntune_core::s3_kofra::KofraPin;
     use nntune_ingest::multipart::s3_completion::S3CompletionSender;
     use tokio_postgres::{types::Type, Client};
     use worker::Env;
@@ -222,13 +223,18 @@ pub mod worker {
 
         pub fn sender(&self, env: &Env) -> Option<(S3CompletionSender, String)> {
             let bucket = var(env, "PROGRAMMATIC_INGEST_S3_BUCKET")?;
+            let prefix = if KofraPin::bucket(&bucket) {
+                "KOFRA_S3_RW"
+            } else {
+                "PROGRAMMATIC_INGEST_S3"
+            };
             let sender = S3CompletionSender::new(
                 self.policy.configuration,
                 bucket.clone(),
                 &var(env, "PROGRAMMATIC_INGEST_S3_ORIGIN")?,
                 var(env, "PROGRAMMATIC_INGEST_S3_REGION")?,
-                secret(env, "PROGRAMMATIC_INGEST_S3_ACCESS_KEY_ID")?.to_string(),
-                secret(env, "PROGRAMMATIC_INGEST_S3_SECRET_ACCESS_KEY")?.to_string(),
+                secret(env, &format!("{prefix}_ACCESS_KEY_ID"))?.to_string(),
+                secret(env, &format!("{prefix}_SECRET_ACCESS_KEY"))?.to_string(),
             )
             .ok()?;
             Some((sender, bucket))

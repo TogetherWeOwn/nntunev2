@@ -83,6 +83,75 @@ async function verifySignedRequest(request, method, query, operationHeaders, obj
 
 const retirementBucket = 'nntunev2-private-fixtures-staging';
 
+for (const mode of ['unversioned', 'versioned', 'corrupt']) {
+  test(`Kofra conditionally writes and verifies ${mode} media and pages`, async (t) => {
+    const targetBucket = 'nntune-staging';
+    const namespace = 'http://s3.amazonaws.com/doc/2006-03-01/';
+    const providerVersion = mode === 'versioned' ? 'new-version' : null;
+    const objectHeaders = (body, etag) => ({ etag, 'content-length': String(body.length),
+      ...(providerVersion ? { 'x-amz-version-id': providerVersion } : {}) });
+    let mediaPath;
+    let pagePath;
+    let ciphertext;
+    let page;
+    let conditionalCompletions = 0;
+    t.mock.method(globalThis, 'fetch', async (request) => {
+      const { pathname, search } = new URL(request.url);
+      const key = pathname.slice(`/${targetBucket}/`.length);
+      assert.match(key.split('/').at(-1), /^[0-9a-f]{64}$/);
+      if (search === '?uploads=') {
+        mediaPath = key;
+        assert.ok(key.startsWith(`${mediaKey}/`));
+        const headers = { 'x-amz-checksum-algorithm': 'SHA256', [completionMarker]: initiationHeaders[completionMarker] };
+        await verifySignedRequest(request, 'POST', 'uploads=', headers, mediaPath, targetBucket);
+        return new Response(initiationReceipt(targetBucket, mediaPath));
+      }
+      if (request.method === 'PUT' && search.startsWith('?partNumber=')) {
+        ciphertext = await verifySignedRequest(request, 'PUT', search.slice(1), undefined, mediaPath, targetBucket);
+        return new Response(null, { headers: { etag: '"part"' } });
+      }
+      if (request.method === 'POST') {
+        const composite = conditionalCompletions++ === 0;
+        const headers = { 'content-type': 'application/xml', 'if-none-match': '*',
+          ...(composite ? { 'x-amz-checksum-type': 'COMPOSITE' } : {}) };
+        const body = await verifySignedRequest(request, 'POST', initiatedQuery, headers, mediaPath, targetBucket);
+        assert.equal(body.toString().includes('<ChecksumSHA256>'), composite);
+        if (composite && !providerVersion) return new Response('<Error><Code>NotImplemented</Code></Error>', { status: 501 });
+        const sum = `${checksum(Buffer.from(checksum(ciphertext), 'base64'))}-1`;
+        return new Response(`<CompleteMultipartUploadResult xmlns="${namespace}"><Bucket>${targetBucket}</Bucket>`
+          + `<Key>${mediaPath}</Key><ETag>&quot;media&quot;</ETag>`
+          + `${composite ? `<ChecksumSHA256>${sum}</ChecksumSHA256>` : ''}</CompleteMultipartUploadResult>`,
+          { headers: providerVersion ? { 'x-amz-version-id': providerVersion } : {} });
+      }
+      if (request.method === 'PUT') {
+        pagePath = key;
+        const bytes = Buffer.from(await request.clone().arrayBuffer());
+        assert.equal(key, `${sidecarKey}/${sha256(bytes)}`);
+        page = await verifySignedRequest(request, 'PUT', '', { 'if-none-match': '*',
+          'x-amz-checksum-sha256': checksum(bytes) }, pagePath, targetBucket);
+        return new Response(null, { headers: { etag: '"page"',
+          ...(providerVersion ? { 'x-amz-version-id': providerVersion } : {}) } });
+      }
+      const isMedia = key === mediaPath;
+      const bytes = isMedia ? ciphertext : page;
+      const query = providerVersion ? `versionId=${providerVersion}` : '';
+      await verifySignedRequest(request, request.method, query, {}, isMedia ? mediaPath : pagePath, targetBucket);
+      const headers = objectHeaders(bytes, isMedia ? '"media"' : '"page"');
+      if (request.method === 'HEAD') return new Response(null, { headers });
+      if (mode === 'corrupt' && isMedia) {
+        const changed = Buffer.from(bytes);
+        changed[changed.length - 1] ^= 1;
+        return new Response(changed, { headers });
+      }
+      return new Response(bytes, { headers });
+    });
+    if (mode === 'corrupt') await assert.rejects(complete('readback-kofra'));
+    else assert.match(await complete('readback-kofra'), /^kofra:[0-9a-f]{64}:"media":/);
+    assert.equal(conditionalCompletions, providerVersion ? 1 : 2);
+    assert.ok(page, 'must publish the synthetic page before verifying the complete inventory');
+  });
+}
+
 function listedParts(marker, numbers, next) {
   const parts = numbers.map((number) => `<Part><PartNumber>${number}</PartNumber>`
     + `<Size>${number === 13 ? 65 : 5_244_160}</Size><ETag>&quot;part-${number}&quot;</ETag>`
