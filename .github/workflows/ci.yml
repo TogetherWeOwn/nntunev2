@@ -38,8 +38,9 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
-      actions: read # Full-suite evidence artifacts and their runs.
-      contents: read # The tree of each evidence token's signed commit.
+      actions: read # The runs behind full-suite evidence.
+      attestations: read # Full-suite evidence (ci_evidence.py).
+      contents: read # The tree of each attested commit.
     outputs:
       merge_sha: ${{ steps.commits.outputs.merge_sha }}
       base_sha: ${{ steps.commits.outputs.base_sha }}
@@ -59,7 +60,8 @@ jobs:
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
       # Full-suite evidence by tree (ci_evidence.py; fails closed to a full run).
       # A main push attests when a GitHub-signed run of this tree's own ci.yml
-      # passed the full suite. The nightly always runs the full suite.
+      # passed the full suite. The nightly always runs the full suite. A failed
+      # lookup means no evidence, never a failed planner.
       - name: Find full-suite evidence for this tree
         id: evidence
         env:
@@ -69,7 +71,9 @@ jobs:
           set -euo pipefail
           echo "tree=$(git rev-parse "$MERGE_SHA^{tree}")" | tee -a "$GITHUB_OUTPUT"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
-            python3 -I .github/scripts/ci_evidence.py "$GITHUB_REPOSITORY" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+            reuse=$(python3 -I .github/scripts/ci_evidence.py "$GITHUB_REPOSITORY" "$GITHUB_SHA") || reuse=reuse=
+            [[ "$reuse" == reuse=* && "$reuse" != *$'\n'* ]] || reuse=reuse=
+            echo "$reuse" | tee -a "$GITHUB_OUTPUT"
           fi
       - name: Plan test coverage for these exact revisions
         id: coverage
@@ -2582,7 +2586,8 @@ jobs:
     name: ci-ok
     permissions:
       contents: read
-      id-token: write # Full-suite evidence token (audience nntunev2-ci-evidence; ci_evidence.py).
+      attestations: write # Full-suite evidence (ci_evidence.py).
+      id-token: write # Signs that attestation; no token is stored or uploaded.
       pull-requests: read # Live draft state.
     needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
@@ -2644,10 +2649,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_COVERAGE_COMPLETE: ${{ needs.ci-commits.outputs.coverage_complete }}
           CI_SKIP: ${{ needs.ci-commits.outputs.skip }}
-      # A complete first-attempt full pass records evidence for its tested tree:
-      # a GitHub OIDC token whose signed `sha` is this run's commit
-      # (ci_evidence.py). Selective, re-run and reused runs record nothing.
-      # Best effort: without evidence the next main push runs the full suite.
+      # A complete first-attempt full pass attests its tested tree. The Sigstore
+      # certificate binds this run and its commit (ci_evidence.py). Selective,
+      # re-run and reused runs record nothing. Best effort: without evidence the
+      # next main push runs the full suite.
       - name: Record full-suite evidence for this tree
         id: evidence
         if: >-
@@ -2655,16 +2660,12 @@ jobs:
           && needs.ci-commits.outputs.skip == '[]' && needs.ci-commits.outputs.tree != ''
           && contains(fromJSON('["pr", "full"]'), needs.ci-commits.outputs.mode)
         continue-on-error: true
-        run: |
-          set -euo pipefail
-          curl -sSf --max-time 20 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=nntunev2-ci-evidence" | jq -je .value > "$RUNNER_TEMP/ci-evidence.jwt"
-      - name: Upload full-suite evidence
+        env:
+          TREE: ${{ needs.ci-commits.outputs.tree }}
+        run: printf 'nntunev2 ci-evidence tree=%s\n' "$TREE" > "$RUNNER_TEMP/ci-evidence.txt"
+      - name: Attest full-suite evidence
         if: steps.evidence.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          name: ci-evidence-${{ needs.ci-commits.outputs.tree }}
-          path: ${{ runner.temp }}/ci-evidence.jwt
-          retention-days: 7
-          if-no-files-found: error
+          subject-path: ${{ runner.temp }}/ci-evidence.txt

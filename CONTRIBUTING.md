@@ -50,10 +50,11 @@ migration and workflow-script paths select the backend, release and
 migration suites; unknown paths select everything. A `main` push attests
 instead of re-running when an earlier `ci.yml` run passed the full suite on
 its first attempt for a commit with the same tree, so that run used this
-commit's own workflow. The run proves its commit with a GitHub-signed OIDC
-token. `ci-ok` records the source run, ref, tested commit and tree
-(`.github/scripts/ci_evidence.py`). A bad signature, mismatch, missing run
-or lookup error runs the full suite. Content, not commit identity, is the
+commit's own workflow. The run proves its commit with a GitHub artifact
+attestation, whose certificate GitHub issues from the run's identity; no
+token is stored. `ci-ok` records the source run, ref, tested commit and
+tree (`.github/scripts/ci_evidence.py`). A failed verification, mismatch,
+missing run or lookup error runs the full suite. Content, not commit identity, is the
 evidence here. The nightly always runs the full suite on `main`.
 
 ### Focused reproduction only
