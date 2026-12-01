@@ -73,6 +73,7 @@ class CoverageTests(unittest.TestCase):
             write("e2e/helpers/shared.ts")
             write("e2e/tests/staging.spec.ts")
             write("e2e/data/set/a.json")
+            write("e2e/data/index.ts")
             write("workers/api/tests/fixtures/contract.json")
             write(".github/workflows/ci.yml", SYNTHETIC_CI)
             git("add", ".")

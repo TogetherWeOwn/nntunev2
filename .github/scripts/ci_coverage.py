@@ -181,14 +181,16 @@ def web_inputs(tested, root):
             for match in LITERAL.finditer(blobs[files[path]]):
                 literal = match["path"].split("?", 1)[0]
                 fixed = re.split(r"[*{\[]", literal, maxsplit=1)[0]
-                if match["tpl"] or fixed != literal:
-                    literal = fixed.rsplit("/", 1)[0] or "."  # Directory before any wildcard.
+                # Globs and templates read a whole directory, never just its index file.
+                whole = bool(match["tpl"]) or fixed != literal
+                if whole:
+                    literal = fixed.rsplit("/", 1)[0] or "."
                 target = os.path.normpath(os.path.join(os.path.dirname(path), literal))
                 if target.startswith("..") or target in {".", "apps/web"} or target.startswith("apps/web/"):
                     continue
                 stem = target[:-3] if target.endswith((".js", ".ts")) else target
                 found = [c for c in (target, stem + ".ts", stem + ".js", stem + ".mts", stem + ".svelte",
-                                     target + "/index.ts", target + "/index.js") if c in files]
+                                     target + "/index.ts", target + "/index.js") if c in files and not whole]
                 if found:
                     reached.update(found)
                     queue.extend(found)
