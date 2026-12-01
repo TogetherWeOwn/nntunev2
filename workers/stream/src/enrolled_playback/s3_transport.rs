@@ -88,9 +88,8 @@ impl S3Reader {
     }
 
     pub async fn open(&self, get: S3Get<'_>) -> io::Result<S3GetReply<S3Body>> {
-        let S3Binding::VersionId(version) = get.locator.binding() else {
-            return Err(refused());
-        };
+        let binding = get.locator.binding();
+        let pin = binding.storage_pin().ok_or_else(refused)?;
         if !self.matches(get.configuration, get.locator.bucket())
             || get.range.start >= get.range.end
             || get.range.end > get.sealed_len
@@ -100,16 +99,13 @@ impl S3Reader {
 
         let range = format!("bytes={}-{}", get.range.start, get.range.end - 1);
         let (response, abort) = self
-            .fetch(get.locator.key(), version, Some(&range), get.usable_until)
+            .fetch(get.locator.key(), binding, Some(&range), get.usable_until)
             .await?;
         let status = response.status();
         let headers = response.headers();
         let content_range = headers.get("content-range").map_err(|_| refused())?;
         let content_length = length(&headers)?;
-        let observed = headers
-            .get("x-amz-version-id")
-            .map_err(|_| refused())?
-            .map(S3Binding::VersionId);
+        let observed = matches_binding(&headers, binding)?.then_some(binding);
         let remaining = validate_s3_range_metadata(
             get.sealed_len,
             get.range,
@@ -118,16 +114,13 @@ impl S3Reader {
                 status,
                 content_range: content_range.as_deref(),
                 content_length,
-                binding: observed.as_ref(),
+                binding: observed,
             },
         )
         .map_err(|_| refused())?;
-        let Some(S3Binding::VersionId(version)) = observed else {
-            return Err(refused());
-        };
         Ok(S3GetReply {
             status,
-            version: Some(version),
+            version: Some(pin.into()),
             content_range,
             content_length,
             has_content_encoding: false,
@@ -159,12 +152,12 @@ impl S3Reader {
             return Err(refused());
         }
         let version = pin.version.ok_or_else(refused)?;
+        let binding = S3Binding::from_pin(bucket, version.into());
         // The route builds this key from validated object, map and page IDs.
-        let (response, abort) = self.fetch(pin.object_key, version, None, until).await?;
+        let (response, abort) = self.fetch(pin.object_key, &binding, None, until).await?;
         let headers = response.headers();
-        let observed = headers.get("x-amz-version-id").map_err(|_| refused())?;
         if response.status() != 200
-            || observed.as_deref() != Some(version)
+            || !matches_binding(&headers, &binding)?
             || headers
                 .get("content-range")
                 .map_err(|_| refused())?
@@ -181,22 +174,19 @@ impl S3Reader {
         require_eof(&mut body, &mut live)
             .await
             .map_err(|_| refused())?;
-        Ok((observed.ok_or_else(refused)?, bytes))
+        Ok((version.into(), bytes))
     }
 
     async fn fetch(
         &self,
         key: &str,
-        version: &str,
+        binding: &S3Binding,
         range: Option<&str>,
         until: SystemTime,
     ) -> io::Result<(Response, Deadline)> {
-        if !valid_version(version) {
-            return Err(refused());
-        }
+        let (key, query) = binding.read_request(key).ok_or_else(refused)?;
         let abort = Deadline::new(until)?;
         let path = format!("/{}/{key}", self.bucket);
-        let query = format!("versionId={}", uri_component(version));
         let host = &self.endpoint[url::Position::BeforeHost..url::Position::AfterPort];
         let date = DateTime::from_timestamp((Date::now().as_millis() / 1000) as i64, 0)
             .ok_or_else(refused)?
@@ -232,10 +222,10 @@ impl S3Reader {
         {
             return Err(refused());
         }
-        let url = format!(
-            "{}{path}?{query}",
-            self.endpoint.origin().ascii_serialization()
-        );
+        let mut url = format!("{}{path}", self.endpoint.origin().ascii_serialization());
+        if !query.is_empty() {
+            write!(url, "?{query}").map_err(|_| refused())?;
+        }
         let request = Request::new_with_str_and_init(&url, &init).map_err(|_| refused())?;
         abort.check()?;
         let response: Response = JsFuture::from(abort.scope.fetch_with_request(&request))
@@ -327,16 +317,10 @@ fn body(
     })))
 }
 
-fn uri_component(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
+fn matches_binding(headers: &Headers, binding: &S3Binding) -> io::Result<bool> {
+    let version = headers.get("x-amz-version-id").map_err(|_| refused())?;
+    let etag = headers.get("etag").map_err(|_| refused())?;
+    Ok(binding.matches_headers(etag.as_deref(), version.as_deref()))
 }
 
 fn refused() -> io::Error {

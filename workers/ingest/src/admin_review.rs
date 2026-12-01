@@ -1,6 +1,6 @@
 //! Unmounted review operations for owner-scoped, app-proxied FLAC jobs.
 
-use nntune_core::s3_locator::{S3Binding, S3MediaMetadata};
+use nntune_core::s3_locator::S3MediaMetadata;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -182,7 +182,7 @@ fn retry_input(auth: &Authorization<'_>, body: &[u8]) -> Result<(Caller, RetryRe
 fn versioned_object(job: &ReviewJob) -> Result<&ObjectRef, BoundaryError> {
     job.object
         .as_ref()
-        .filter(|object| matches!(object.media.locator().binding(), S3Binding::VersionId(_)))
+        .filter(|object| object.media.locator().binding().storage_pin().is_some())
         .ok_or(BoundaryError::Conflict)
 }
 

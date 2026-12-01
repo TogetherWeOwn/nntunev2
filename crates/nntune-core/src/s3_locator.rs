@@ -4,7 +4,10 @@ use std::fmt::{self, Write as _};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{media::ciphertext_size, media_envelope::EnvelopeContext};
+use crate::{
+    media::ciphertext_size, media_envelope::EnvelopeContext, s3_kofra::KofraPin,
+    s3_signing::encode_query_value,
+};
 
 const MAX_LOCATOR_JSON: usize = 8 * 1024;
 const MAX_BINDING_BYTES: usize = 1024;
@@ -16,6 +19,49 @@ pub enum S3Binding {
     VersionId(String),
     /// One opaque, strong entity-tag for a nonversioned object. Not a digest.
     Etag(String),
+    /// NNTune content address and observed provider identity, encoded for custody.
+    Kofra(String),
+}
+
+impl S3Binding {
+    /// Hydrate a persisted pin in the context of its independently pinned bucket.
+    pub fn from_pin(bucket: &str, pin: String) -> Self {
+        if KofraPin::bucket(bucket) && pin.starts_with("kofra:") {
+            Self::Kofra(pin)
+        } else {
+            Self::VersionId(pin)
+        }
+    }
+
+    pub fn storage_pin(&self) -> Option<&str> {
+        match self {
+            Self::VersionId(pin) | Self::Kofra(pin) => Some(pin),
+            Self::Etag(_) => None,
+        }
+    }
+
+    pub fn read_request(&self, logical_key: &str) -> Option<(String, String)> {
+        match self {
+            Self::VersionId(version)
+                if version != "null" && opaque_token(version) && !version.contains(',') =>
+            {
+                Some((
+                    logical_key.into(),
+                    format!("versionId={}", encode_query_value(version)),
+                ))
+            }
+            Self::Kofra(pin) => Some(KofraPin::parse(pin)?.request(logical_key)),
+            _ => None,
+        }
+    }
+
+    pub fn matches_headers(&self, etag: Option<&str>, version: Option<&str>) -> bool {
+        match self {
+            Self::VersionId(id) => version == Some(id),
+            Self::Kofra(pin) => KofraPin::parse(pin).is_some_and(|pin| pin.matches(etag, version)),
+            Self::Etag(_) => false,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -48,11 +94,16 @@ impl S3Locator {
             return Err(S3LocatorError::Key);
         }
         let valid_binding = match &binding {
-            S3Binding::VersionId(id) => id != "null" && opaque_token(id),
+            S3Binding::VersionId(id) => {
+                id != "null"
+                    && opaque_token(id)
+                    && !(KofraPin::bucket(&bucket) && id.starts_with("kofra:"))
+            }
             S3Binding::Etag(tag) => tag
                 .strip_prefix('"')
                 .and_then(|tag| tag.strip_suffix('"'))
                 .is_some_and(|tag| opaque_token(tag) && !tag.contains('"')),
+            S3Binding::Kofra(pin) => KofraPin::bucket(&bucket) && KofraPin::parse(pin).is_some(),
         };
         if !valid_binding {
             return Err(S3LocatorError::Binding);

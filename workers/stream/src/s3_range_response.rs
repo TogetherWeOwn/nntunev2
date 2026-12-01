@@ -151,7 +151,7 @@ pub(super) fn validate_s3_range_metadata(
     if response.content_range != Some(expected_range.as_str()) {
         return Err(ContentRange);
     }
-    if !matches!(expected_binding, S3Binding::VersionId(version) if valid_version(version))
+    if !expected_binding.storage_pin().is_some_and(valid_version)
         || response.binding != Some(expected_binding)
     {
         return Err(ObjectIdentity);

@@ -9,7 +9,7 @@ use nntune_core::{
     digest_read_snapshot::DigestReadSnapshot,
     digest_readback::ReadbackBody,
     media_envelope::EnvelopeContext,
-    s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
+    s3_locator::{S3Locator, S3MediaMetadata},
 };
 
 use crate::{
@@ -81,7 +81,7 @@ impl<'a> EnrolledPlayback<'a> {
             || pins.plaintext_len != len
             || !input.media.matches_context(input.context)
             || input.media.ciphertext_len() != geometry.sealed_len()
-            || !matches!(locator.binding(), S3Binding::VersionId(v) if v == pins.media_version)
+            || locator.binding().storage_pin() != Some(pins.media_version)
             || pins.page_versions.len() != geometry.pages() as usize
             || !input.manifest.matches(&pins, input.context)
         {

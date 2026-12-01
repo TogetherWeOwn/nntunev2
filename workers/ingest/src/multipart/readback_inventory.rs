@@ -14,7 +14,7 @@ use nntune_core::{
         ReadbackResponse,
     },
     media_envelope::EnvelopeContext,
-    s3_locator::{S3Binding, S3MediaMetadata},
+    s3_locator::S3MediaMetadata,
 };
 use std::ops::{AsyncFnMut, Range};
 
@@ -159,7 +159,7 @@ impl<'a> CompletedReadbackInventory<'a> {
 
         let metadata = media.metadata();
         let locator = metadata.locator();
-        let S3Binding::VersionId(version) = locator.binding() else {
+        let Some(version) = locator.binding().storage_pin() else {
             return Err(InventoryError::Media);
         };
         if locator.bucket() != bucket
