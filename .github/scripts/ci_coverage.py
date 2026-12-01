@@ -191,10 +191,12 @@ def web_inputs(tested, root):
                 if target.startswith("..") or target in {".", "apps/web"} or target.startswith("apps/web/"):
                     continue
                 stem = target[:-3] if target.endswith((".js", ".ts")) else target
-                found = [c for c in (target, stem + ".ts", stem + ".js", stem + ".mts", stem + ".svelte",
+                found = [c for c in (target, *(stem + e for e in (".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs",
+                                                                  ".cts", ".cjs", ".svelte")),
                                      target + "/index.ts", target + "/index.js") if c in files and not whole]
                 if found:
-                    reached.update(found)
+                    # The stem also covers a new sibling a resolver may prefer (.jsx before .ts).
+                    reached.update(found + [stem])
                     queue.extend(found)
                 elif target in dirs:
                     reached.add(target + "/")

@@ -100,7 +100,7 @@ class CoverageTests(unittest.TestCase):
                 (["e2e/tests/staging.spec.ts"], [], SELECTABLE),
                 *[([path], WEB, BACKEND) for path in
                   ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json",
-                   "e2e/one/item1.json")],
+                   "e2e/one/item1.json", "e2e/helpers/journey.jsx")],
                 (["workers/api/tests/fixtures/contract.json"], SELECTABLE, []),
                 ([".github/workflows/ci.yml"], {"web-e2e", "web-build"} | READ,
                  SELECTABLE - {"web-e2e", "web-build"} - READ, ci("needs: [early, web-build]",
