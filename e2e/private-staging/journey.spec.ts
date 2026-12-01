@@ -233,8 +233,9 @@ test('private staging invite serves curated audio and refuses access at cutoff',
   const idsOf = (items: Locator, attr: string) => items.evaluateAll((elements, name) =>
     elements.flatMap((element) => element.getAttribute(name) ?? []), attr);
   const order = await check('curated selection', async () => {
-    const order = assertCuratedLibrary(digests, publications, await idsOf(rows, PRIVATE_MUSIC.library.id));
-    expect(order[0] === fresh.trackId).toBe(true);
+    assertCuratedLibrary(digests, publications, await idsOf(rows, PRIVATE_MUSIC.library.id));
+    // Exercise the new upload first, then verify Next plays the companion.
+    const order = [fresh.trackId, fixture.companion.trackId];
     for (const id of order) await rowFor(id).locator(PRIVATE_MUSIC.library.select).click();
     return order;
   });

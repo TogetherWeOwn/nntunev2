@@ -210,8 +210,8 @@ from the post-deploy staging journey:
    returned canonical ID was absent before upload and becomes visible on
    Refresh. Use the returned ID first for playback and seek, then the
    prepublished `tone-b.flac` companion for Next.
-4. Select the curated rows in rendered order, capture browser playback
-   advancement before seeking, and drive a paused seek using
+4. Select the fresh upload and then the companion by their published IDs.
+   Capture browser playback advancement before seeking, and drive a paused seek using
    [the player UI driver](helpers/player-ui.ts). Observe `seeked` and start
    a fresh playback sampler before resuming. Record the minimum position
    across time updates and polling to catch a restart. Verify media delivery
