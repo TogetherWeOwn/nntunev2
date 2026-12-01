@@ -2,6 +2,37 @@
 
 This runbook covers the Cloudflare-hosted NNTune v2 app. It does not cover the legacy service or use an external uptime monitor. **The escape-detection kit is not live yet.** The current repository does not configure Discord alert rules, a two-minute health alert, five-minute user-flow synthetics, production synthetics, release-tagged error tracking, or an error-rate rollback action. Do not treat this runbook or a green CI run as proof of deployed monitoring.
 
+## Launch telemetry
+
+For each deployed Worker, read back its effective settings after deployment.
+Require `redact_query_string`, invocation logs and full sampling. Where tracing
+is enabled, send a safe request with a unique synthetic query marker and confirm
+that a log and trace arrive without the marker. For a service-only Worker, use
+its existing authorized caller. Inspect automatic subrequest spans as well as
+the request span. Record the Worker and time window with the result, without
+copying raw log records. Container stdout is configured separately from Workers
+Logs because subprocess failures can include file and album details.
+
+Automatic fetch spans can include outbound URL paths. Before enabling production
+API traces, verify that the launch mail endpoint keeps its credential in the
+authorization header. Legacy ingest accepts provider-supplied NZB and indexer
+URLs, which can carry credentials in their paths. Its Worker uses invocation
+logs with query redaction while that outbound path exists. The staging alert
+consumer has a credential-bearing Discord webhook path. The retired YouTube
+spike has no serving deployment.
+
+For `nntune.com`, enable automatic Cloudflare Web Analytics on the proxied
+hostname. Check the injected beacon and same-origin collector after the
+production apex cutover using public, signed-in, member and admin page loads.
+Also check a magic-link page with a synthetic token and verify its beacon
+payload omits the token. Confirm page loads and Core Web Vitals appear in Web
+Analytics. Use an Access-authenticated session for protected pages.
+
+Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
+before release and after the traffic soak. The December 2026 Workers Paid
+allowances are account-wide and cover 50 GB of ingestion and 10 GB-month
+of storage per cycle. Measure against both in addition to the launch event budget.
+
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 
 [`workers/observability/runtime.mjs`](../workers/observability/runtime.mjs)

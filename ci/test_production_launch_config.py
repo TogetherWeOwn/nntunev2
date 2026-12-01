@@ -31,7 +31,13 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(config["name"], "nntune-api")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
-        self.assertTrue(config["observability"]["redact_query_string"])
+        self.assertEqual(config["observability"], {
+            "enabled": True,
+            "head_sampling_rate": 1.0,
+            "redact_query_string": True,
+            "logs": {"enabled": True, "invocation_logs": True},
+            "traces": {"enabled": False},
+        })
         self.assertTrue({"build", "routes", "services", "r2_buckets"}.isdisjoint(config))
         self.assertEqual(config["vars"], {
             "RP_ID": "nntune.com",

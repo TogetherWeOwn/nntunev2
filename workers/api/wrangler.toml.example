@@ -6,9 +6,13 @@ compatibility_date = "2026-10-01"
 
 # The production deployment workflow serves the web Worker today. A future
 # API deploy lane must also verify this effective Worker setting.
-# [env.production.observability]
-# enabled = false
+# [observability]
+# enabled = true
+# head_sampling_rate = 1.0
 # redact_query_string = true
+# logs = { enabled = true, invocation_logs = true }
+# Keep traces off until the mail webhook path is verified credential-free.
+# traces = { enabled = false }
 
 [build]
 # `--locked` (after `--`, forwarded to `cargo build`) builds exactly the
@@ -120,8 +124,10 @@ SESSION_TTL_SECS = "86400"
 # hand staging deploy (`wrangler deploy --env staging`):
 # [env.staging.observability]
 # enabled = true
-# head_sampling_rate = 1
+# head_sampling_rate = 1.0
 # redact_query_string = true
+# logs = { enabled = true, invocation_logs = true }
+# traces = { enabled = true }
 
 # Same-host staging routes. The `staging-api` lane in
 # `.github/workflows/deploy.yml` generates these into its staging config

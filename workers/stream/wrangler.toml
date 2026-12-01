@@ -28,6 +28,13 @@ name = "nntune-stream"
 main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
 
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+redact_query_string = true
+logs = { enabled = true, invocation_logs = true }
+traces = { enabled = true }
+
 [build]
 # Use the tools for the workspace Cargo.lock. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"

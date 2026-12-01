@@ -55,6 +55,9 @@ describe("assertProductionSecretsShape", () => {
   it("refuses unreviewed production observability options", () => {
     for (const config of [
       '[env.production.observability]\nlogs.enabled = true\n',
+      '[env.production.observability]\nlogs = { enabled = true, destinations = ["external"] }\n',
+      '[env.production.observability]\ntraces = { enabled = { extra = true } }\n',
+      '[env.production.observability]\nlogs = true\n',
       '[env]\nproduction = { observability = { enabled = { extra = true } } }\n',
       '[[env.production.observability]]\nenabled = false\n',
     ]) {

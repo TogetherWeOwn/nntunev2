@@ -34,6 +34,13 @@ compatibility_date = "2026-10-01"
 # Pinned by tests/wrangler_workers_dev_off.rs.
 workers_dev = false
 
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+redact_query_string = true
+logs = { enabled = true, invocation_logs = true }
+traces = { enabled = true }
+
 [build]
 # Use the tools for this Worker's Cargo.lock. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"

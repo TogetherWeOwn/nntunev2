@@ -8,6 +8,13 @@ main = ".svelte-kit/cloudflare/_worker.js"
 compatibility_date = "2026-10-01"
 compatibility_flags = ["nodejs_als"]
 
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+redact_query_string = true
+logs = { enabled = true, invocation_logs = true }
+traces = { enabled = true }
+
 [assets]
 binding = "ASSETS"
 directory = ".svelte-kit/cloudflare"
@@ -32,5 +39,8 @@ zone_name = "nntune.com"
 name = "nntune-web"
 
 [env.production.observability]
-enabled = false
+enabled = true
+head_sampling_rate = 1.0
 redact_query_string = true
+logs = { enabled = true, invocation_logs = true }
+traces = { enabled = true }

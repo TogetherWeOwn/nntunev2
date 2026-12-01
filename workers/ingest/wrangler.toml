@@ -46,6 +46,14 @@ compatibility_date = "2026-10-01"
 # tests/wrangler_workers_dev_off.rs.
 workers_dev = false
 
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+redact_query_string = true
+logs = { enabled = true, invocation_logs = true }
+# Legacy indexer and NZB providers can put credentials in outbound URL paths.
+traces = { enabled = false }
+
 [build]
 # Use the tools for this Worker's Cargo.lock. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"
