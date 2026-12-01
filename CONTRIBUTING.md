@@ -43,8 +43,12 @@ Keep every existing required check, security control and review gate.
 
 A draft PR runs only the planner and the static guards. Its test suites are
 deferred and `ci-ok` fails with a draft notice. Marking the PR ready for
-review runs the full gate on the same head. The nightly run is skipped when
-the same `main` commit passed a push run within the last day.
+review runs the full gate on the same head. On a ready PR, `ci-commits`
+(`.github/scripts/ci_coverage.py`) selects suites from the tested diff:
+web paths and files `apps/web` reaches select the web suites; Rust, worker,
+migration and workflow-script paths select the backend, release and
+migration suites; unknown paths select everything. The nightly run is
+skipped when the same `main` commit passed a push run within the last day.
 
 ### Focused reproduction only
 
