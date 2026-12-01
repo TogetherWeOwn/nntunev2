@@ -827,6 +827,8 @@ jobs:
         run: python3 -B containers/mb-import/tests/test_feed_access.py
       - name: Run offline MusicBrainz packet tests
         run: python3 -B containers/mb-import/tests/test_live_feed.py
+      - name: Run offline MusicBrainz packet replay tests
+        run: python3 -B containers/mb-import/tests/test_live_replay.py
       - name: Run offline CC0 genre-extract contract tests
         run: python3 -I containers/genre-extract/tests/test_extract.py
       - name: Run offline genre extract receipt tests
@@ -1554,6 +1556,10 @@ jobs:
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: python3 -B containers/mb-import/tests/test_refresh.py
+      - name: Prove Live Data Feed replay on a disposable mirror
+        env:
+          MB_REFRESH_TEST_POSTGRES: disposable-ci
+        run: python3 -B containers/mb-import/tests/test_live_replay.py ReplayTest.test_postgres_rollback_retry_and_replay_noop
 
   # Cache policy: archive reservation guard (docs/cache-policy.md). Fails
   # any Worker R2 binding that targets a reserved archive bucket.

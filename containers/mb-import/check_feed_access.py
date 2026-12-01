@@ -21,7 +21,7 @@ def read_token(path):
     token = os.environ.get(TOKEN_VAR)
     if token is None:
         with path.open() as source:
-            if os.fstat(source.fileno()).st_mode & 0o777 != 0o600:
+            if os.fstat(source.fileno()).st_mode & 0o777 not in (0o400, 0o600):
                 raise ValueError("private token file required")
             fields = [shlex.split(line.partition("=")[2], comments=True)
                       for line in source if line.partition("=")[0].strip() == TOKEN_VAR]
