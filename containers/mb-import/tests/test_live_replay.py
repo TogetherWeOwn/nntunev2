@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,6 +103,26 @@ class ReplayTest(unittest.TestCase):
             body = json.loads(client.request.call_args.kwargs["body"])
             self.assertEqual(body["allowed_mentions"], {"parse": []})
             self.assertIn("21601", body["content"])
+
+    def test_cycle_reports_lag_and_mirror_failures_to_alert_command(self):
+        argv = ["--work", str(self.work), "run", "--keyring", "fixture", "--signer", "A" * 40,
+                "--alert-command", "fixture-alert"]
+
+        def stale_cycle(_args, report):
+            report["published_at"] = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+
+        for expected, status, cycle in (
+            ("lag", 0, patch.object(replay, "cycle", side_effect=stale_cycle)),
+            ("mirror_replay_failed", 1, patch.object(
+                replay, "cycle", side_effect=RefreshError("mirror transaction or connection failed"))),
+        ):
+            with self.subTest(event=expected), cycle, redirect_stdout(io.StringIO()) as output, patch.object(
+                replay.subprocess, "run"
+            ) as alert:
+                self.assertEqual(replay.main(argv), status)
+                self.assertEqual(json.loads(output.getvalue())["event"], expected)
+                self.assertEqual(alert.call_args.kwargs["input"], output.getvalue())
+                self.assertEqual(alert.call_args.kwargs["env"], {})
 
     @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
     def test_postgres_rollback_retry_and_replay_noop(self):

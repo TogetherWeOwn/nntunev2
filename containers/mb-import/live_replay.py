@@ -178,7 +178,9 @@ def main(argv=None):
             else:
                 cycle(args, report)
     except RefreshError as error:
-        report["event"], status = str(error), 1
+        reason = str(error)
+        report["event"] = reason if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", reason) else "mirror_replay_failed"
+        status = 1
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         report["event"], status = "replay_failed", 1
     if "published_at" in report:
