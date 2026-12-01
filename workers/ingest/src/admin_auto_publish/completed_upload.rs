@@ -1,6 +1,5 @@
 //! Unmounted caller from a scoped upload outcome to catalogue publication.
 
-use nntune_core::s3_locator::S3Binding;
 use tokio_postgres::Transaction;
 
 use super::{stage, AuthorizedRelease, CommittedFlac, StageOutcome};
@@ -66,7 +65,7 @@ pub async fn stage_completed_release(
                 &outcome.root_version,
             ]
             .map(String::as_str)
-            || !matches!(receipt.locator.binding(), S3Binding::VersionId(pin) if pin == &outcome.media_version)
+            || receipt.locator.binding().storage_pin() != Some(outcome.media_version.as_str())
             || receipt
                 .page_versions
                 .iter()

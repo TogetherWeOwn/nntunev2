@@ -172,7 +172,7 @@ pub(crate) async fn lookup_scoped(
     let locator = S3Locator::new(
         scope.bucket.into(),
         row.try_get("s3_key").map_err(|_| StoreError)?,
-        S3Binding::VersionId(version.into()),
+        S3Binding::from_pin(scope.bucket, version.into()),
     )
     .map_err(|_| StoreError)?;
     let digest: &[u8] = row.try_get("plaintext_sha256").map_err(|_| StoreError)?;

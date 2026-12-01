@@ -1,10 +1,7 @@
 //! Unmounted transaction for one verified occurrence in the shared catalogue.
 //! The S3 source table and the locator schema are currently rehearsal-only.
 
-use nntune_core::{
-    digest_geometry::DigestGeometry,
-    s3_locator::{S3Binding, S3Locator},
-};
+use nntune_core::{digest_geometry::DigestGeometry, s3_locator::S3Locator};
 use tokio_postgres::{
     types::{ToSql, Type},
     Transaction,
@@ -41,7 +38,7 @@ pub struct PublishedObject<'a> {
 impl PublishedObject<'_> {
     /// Validate receipt shape before SQL checks the durable pins and custody.
     pub fn version_pin(&self) -> Result<&str, PublicationError> {
-        let S3Binding::VersionId(version) = self.locator.binding() else {
+        let Some(version) = self.locator.binding().storage_pin() else {
             return Err(PublicationError::Refused);
         };
         let length = self.intent.plaintext_len;

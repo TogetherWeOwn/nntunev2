@@ -1,6 +1,6 @@
 //! Unmounted selection of the current published source for a review job.
 
-use nntune_core::s3_locator::{S3Binding, S3Locator};
+use nntune_core::s3_locator::S3Locator;
 use tokio_postgres::{types::Type, Client, IsolationLevel, Transaction};
 
 use super::{load, not_found, Authorization, BoundaryError, ReviewJob, ReviewStatus, READ_SCOPE};
@@ -69,7 +69,7 @@ pub async fn select<'a>(
         return Ok(None);
     };
     let locator = object.media.locator();
-    let S3Binding::VersionId(version) = locator.binding() else {
+    let Some(version) = locator.binding().storage_pin() else {
         return Ok(None);
     };
     let bytes =

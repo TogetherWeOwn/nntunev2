@@ -6,7 +6,6 @@ use nntune_core::digest_readback::{
     enroll_programmatic, BodyReadbackError, EnrolledEnvelope, EnrolledReadbackError,
     ProgrammaticOrigin, ProgrammaticReadback, ReadbackBody, ReadbackPin, ReadbackResponse,
 };
-use nntune_core::s3_signing::encode_query_value;
 use sha2::{Digest, Sha256};
 use worker::{js_sys::Uint8Array, web_sys::ReadableStreamDefaultReader};
 
@@ -37,7 +36,7 @@ impl S3CompletionSender {
         {
             return Err(BodyReadbackError::Inventory.into());
         }
-        let S3Binding::VersionId(version) = locator.binding() else {
+        let Some(version) = locator.binding().storage_pin() else {
             return Err(BodyReadbackError::Inventory.into());
         };
         enroll_programmatic(
@@ -92,14 +91,16 @@ impl S3CompletionSender {
         pin: ReadbackPin<'_>,
         until: SystemTime,
     ) -> Result<BucketReadbackResponse<WorkerReadbackBody>, ()> {
-        let version = pin.version.filter(|id| valid_version(id)).ok_or(())?;
+        let storage_pin = pin.version.ok_or(())?;
+        let binding = S3Binding::from_pin(bucket, storage_pin.to_owned());
+        let (key, query) = binding.read_request(pin.object_key).ok_or(())?;
         let (request, mut deadline) = self.prepare_request(
             SignedRequest {
                 configuration: pin.configuration,
                 bucket,
-                key: pin.object_key,
+                key: &key,
                 method: "GET",
-                query: format!("versionId={}", encode_query_value(version)),
+                query,
                 body: &[],
                 payload_hash: hex::encode(Sha256::digest([])),
                 operation_headers: &[],
@@ -109,9 +110,8 @@ impl S3CompletionSender {
         let response = deadline.run(fetch_response(&request)).await?;
         let headers = response.headers();
         let version = headers.get("x-amz-version-id").map_err(|_| ())?;
-        if version.as_deref().is_some_and(|id| !valid_version(id)) {
-            return Err(());
-        }
+        let etag = headers.get("etag").map_err(|_| ())?;
+        let observed = binding.matches_headers(etag.as_deref(), version.as_deref());
         let reader = response
             .body()
             .map(|stream| ReadableStreamDefaultReader::new(&stream))
@@ -122,7 +122,7 @@ impl S3CompletionSender {
             response: ReadbackResponse {
                 configuration: self.configuration,
                 object_key: pin.object_key.into(),
-                version,
+                version: observed.then(|| storage_pin.to_owned()),
                 status: response.status(),
                 content_length: content_length(&headers)?,
                 has_content_range: headers.has("content-range").map_err(|_| ())?,

@@ -3,7 +3,7 @@ use std::time::SystemTime;
 use nntune_core::{
     digest_enrollment::StoredManifest,
     media_envelope::EnvelopeContext,
-    s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
+    s3_locator::{S3Locator, S3MediaMetadata},
 };
 use tokio_postgres::types::Type;
 
@@ -44,7 +44,7 @@ pub async fn resolve_custody(
         let pins = read.playback_snapshot()?;
         if now() >= pins.usable_until
             || root.version != pins.root_version_id
-            || !matches!(locator.binding(), S3Binding::VersionId(version) if version == pins.media_version)
+            || locator.binding().storage_pin() != Some(pins.media_version)
         {
             return Ok(None);
         }

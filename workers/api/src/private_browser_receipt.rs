@@ -457,7 +457,7 @@ impl PrivatePlayback<'_> {
                 let Some(duration_ms) = duration(&row)? else {
                     return Ok(None);
                 };
-                let S3Binding::VersionId(version) = music.locator.binding() else {
+                let Some(version) = music.locator.binding().storage_pin() else {
                     return Ok(None);
                 };
                 let mut play = random_id::<16>().map_err(|_| StoreError)?;

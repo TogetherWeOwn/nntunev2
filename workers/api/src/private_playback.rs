@@ -7,7 +7,6 @@ use std::{
 };
 
 use hmac::{Hmac, KeyInit, Mac};
-use nntune_core::s3_locator::S3Binding;
 use subtle::ConstantTimeEq;
 use tokio_postgres::types::Type;
 
@@ -290,7 +289,7 @@ impl PrivatePlayback<'_> {
             {
                 return Ok(None);
             }
-            let S3Binding::VersionId(version) = stored.locator.binding() else {
+            let Some(version) = stored.locator.binding().storage_pin() else {
                 return Ok(None);
             };
             let pins = PublicationPins {

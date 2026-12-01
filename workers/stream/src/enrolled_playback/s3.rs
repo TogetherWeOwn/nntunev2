@@ -85,7 +85,9 @@ impl<'a> EnrolledPlayback<'a> {
         if reply.has_content_encoding {
             return Err(PlaybackError::Binding);
         }
-        let binding = reply.version.map(S3Binding::VersionId);
+        let binding = reply
+            .version
+            .map(|pin| S3Binding::from_pin(locator.bucket(), pin));
         validate_s3_range_metadata(
             self.plan.sealed_len(),
             range,

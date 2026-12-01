@@ -251,7 +251,7 @@ impl Permit<'_> {
         let locator = S3Locator::new(
             inventory.bucket().into(),
             pin.object_key.into(),
-            S3Binding::VersionId(version.into()),
+            S3Binding::from_pin(inventory.bucket(), version.into()),
         )
         .map_err(|_| Refused)?;
         let page_versions = inventory

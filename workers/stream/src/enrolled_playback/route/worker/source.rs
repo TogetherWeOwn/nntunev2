@@ -159,7 +159,7 @@ impl<'a> WorkerSource<'a> {
         let locator = S3Locator::new(
             snapshot.bucket.clone(),
             snapshot.key.clone(),
-            S3Binding::VersionId(snapshot.media_version.clone()),
+            S3Binding::from_pin(&snapshot.bucket, snapshot.media_version.clone()),
         )
         .ok()?;
         let media = S3MediaMetadata::from_trusted_context(locator, &context)?;
