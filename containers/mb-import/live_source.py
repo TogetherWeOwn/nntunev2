@@ -6,6 +6,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from etl import FIELD_COUNTS, decode_copy_text, rows, value
@@ -82,7 +83,7 @@ def seed(dump, output):
         raise RefreshError("source_store_already_exists")
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         candidate = Path(directory) / "source.sqlite"
-        with sqlite3.connect(candidate) as db:
+        with closing(sqlite3.connect(candidate)) as db, db:
             db.execute("PRAGMA temp_store=FILE")
             db.execute(f"PRAGMA user_version={SOURCE_FORMAT}")
             db.execute("CREATE TABLE state (seq INTEGER NOT NULL, digest TEXT NOT NULL, timestamp TEXT NOT NULL, "
@@ -150,7 +151,9 @@ def mutate(db, change):
         raise RefreshError("source_row_missing")
     if change.operation == "d":
         db.execute(f"DELETE FROM {table} WHERE {condition}", args)
-    elif values:
+    elif not values:
+        return
+    else:
         assignment = ",".join(f"{column}=?" for column in values)
         db.execute(f"UPDATE {table} SET {assignment} WHERE {condition}", (*values.values(), *args))
         db.execute("INSERT OR IGNORE INTO dirty VALUES (?,?)", (table, values.get(owner, row[0])))
