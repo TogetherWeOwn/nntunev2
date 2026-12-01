@@ -1,3 +1,5 @@
+import bz2
+import hashlib
 import io
 import json
 import sys
@@ -19,6 +21,25 @@ from refresh import RefreshError
 class JobTest(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_prepare_requires_exact_archive_digest_before_extracting(self):
+        archive = self.work / "rank157.tar.bz2"
+        packed = bz2.compress(b"synthetic archive")
+        archive.write_bytes(packed)
+        with patch.object(job, "extract") as extract, patch.object(job, "seed") as seed:
+            with self.assertRaisesRegex(RefreshError, "source_archive_digest_mismatch"):
+                job.prepare_source(archive, self.work)
+            extract.assert_not_called()
+            seed.assert_not_called()
+
+            def read_archive(source, _output, _cleanup):
+                self.assertEqual(source.read(), b"synthetic archive")
+                return 0
+
+            extract.side_effect = read_archive
+            with patch.object(job, "BASELINE_DIGEST", hashlib.sha256(packed).hexdigest()):
+                job.prepare_source(archive, self.work)
+            self.assertEqual(seed.call_args.args[1], self.work / "source.sqlite")
 
     def test_lag_alert_uses_fixed_destination_and_no_mentions(self):
         credential = self.work / "credential"

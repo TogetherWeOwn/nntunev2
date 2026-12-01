@@ -2,22 +2,39 @@
 """Check the signed MusicBrainz packet sequence and publish pending changes."""
 
 import argparse
+import bz2
 import fcntl
+import hashlib
 import json
 import re
 import sqlite3
 import subprocess
+import tempfile
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 from check_feed_access import TOKEN_FILE, read_token
 from live_replay import publish, stage_packet
-from live_source import BASELINE, connect, seed
+from live_source import BASELINE, BASELINE_DIGEST, connect, seed
 from refresh import RefreshError, require_verified_transport
+from stream_extract import extract
 
 LAG_LIMIT = 6 * 60 * 60
+
+
+def prepare_source(archive, work):
+    with archive.open("rb") as packed:
+        if hashlib.file_digest(packed, "sha256").hexdigest() != BASELINE_DIGEST:
+            raise RefreshError("source_archive_digest_mismatch")
+        packed.seek(0)
+        with tempfile.TemporaryDirectory(dir=work) as directory, ExitStack() as cleanup:
+            dump = Path(directory)
+            with bz2.BZ2File(packed) as source:
+                if extract(source, dump, cleanup):
+                    raise RefreshError("source_archive_incomplete")
+            seed(dump, work / "source.sqlite")
 
 
 def cycle(args, report):
@@ -44,7 +61,7 @@ def main(argv=None):
     cli.add_argument("--work", type=Path, required=True)
     commands = cli.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare")
-    prepare.add_argument("dump", type=Path)
+    prepare.add_argument("archive", type=Path)
     run = commands.add_parser("run")
     run.add_argument("--keyring", type=Path, required=True)
     run.add_argument("--signer", required=True)
@@ -61,7 +78,7 @@ def main(argv=None):
             except BlockingIOError:
                 return 0
             if args.command == "prepare":
-                seed(args.dump, args.work / "source.sqlite")
+                prepare_source(args.archive, args.work)
                 report.update(sequence=BASELINE)
             else:
                 cycle(args, report)
