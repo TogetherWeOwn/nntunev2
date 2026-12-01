@@ -1,9 +1,9 @@
 # Personal production release
 
-The personal launch at `https://nntune.com` starts with owner sign-in, Library
+The personal launch at `https://nntune.com` covers owner sign-in, Library
 and Subsonic authentication. The production database and Worker bindings stay
-separate from staging. Private media playback and programmatic ingest require
-their own storage and staging evidence.
+separate from staging. Private media playback, including Subsonic streaming,
+and programmatic ingest require their own storage and staging evidence.
 
 Use the [first private release handoff](../first-private-music-launch.md) for
 the candidate SHA, exact-build staging checks, reviewed journey admission,
@@ -41,17 +41,26 @@ secrets. Use the names and formats in the
 [API configuration reference](../../workers/api/wrangler.toml.example).
 Validate delivery with a real owner sign-in before accepting the smoke.
 
-Set `PRIVATE_PLAYBACK_PRODUCTION_ENABLED=false` for the owner sign-in launch.
-To arm it after storage qualification, set it to `true` and provide
-`PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT`, `PRIVATE_PLAYBACK_PRODUCTION_LIBRARY`,
-`PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION`, `PRIVATE_PLAYBACK_PRODUCTION_S3_BUCKET`,
-`PRIVATE_PLAYBACK_PRODUCTION_S3_ENDPOINT`, `PRIVATE_PLAYBACK_PRODUCTION_S3_REGION`
-and `PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION`. The API binds
-`nntune-stream` when armed. Merge the output of the
-`stream-playback-vars` renderer into the reviewed production Stream variables.
-Set the storage reader credentials and media keys through the protected
-Worker secret inputs. Prove exact object versions, custody and range playback
-against the production storage configuration before enabling a music journey.
+### Storage
+
+The `kofra-storage` renderer reads `KOFRA_S3_ENDPOINT`, `KOFRA_S3_REGION`
+and `KOFRA_S3_BUCKET` from the protected `production` Environment. It expects
+`https://s3.kofra.app`, region `auto` or `us-east-1`, and bucket `nntune-prod`.
+Use path-style addressing for every request. Staging uses its own Environment
+and the `nntune-staging` bucket.
+
+Supply `KOFRA_S3_RO_ACCESS_KEY_ID` and `KOFRA_S3_RO_SECRET_ACCESS_KEY`
+to the storage reader through the protected Worker secret inputs. Confirm the
+key's effective scope before arming reads. Ingest uses the separate
+`KOFRA_S3_RW_ACCESS_KEY_ID` and `KOFRA_S3_RW_SECRET_ACCESS_KEY` against the
+production bucket. The renderer emits connection settings only.
+
+The API renders private playback disabled. Current Stream custody requires
+version IDs for both encrypted media and digest pages, and Kofra rejects
+`versionId` requests. Before enabling playback or ingest, qualify the
+nonversioned object identity path against Kofra, including custody,
+authenticated digest pages and range playback. The eventual Stream
+configuration also needs the reviewed subrequest limit for that journey.
 
 ## Cut over and smoke the apex
 
@@ -60,8 +69,12 @@ read back the apex Access application with an exact owner-email Allow rule
 before attaching routes or publishing the proxied apex record. Use a separate,
 more-specific Access application for `/rest/*` with Bypass so Subsonic clients
 can authenticate directly to NNTune. Cover the rest of the apex, including
-`/v1/*`, with the owner Access application. The Subsonic bypass requires a
-passing staging check of Subsonic authentication and denials. Verify missing,
+`/v1/*`, with the owner Access application. Supply the same explicit
+`PRODUCTION_SUBSONIC_ENABLED` to the API and edge renderers. Set it to
+`false` until the [Subsonic launch checks](../subsonic-client-smoke.md)
+pass on staging and the production release review accepts the mount.
+With `true`, the API mounts Subsonic and the edge plan includes its route
+and Bypass. Verify missing,
 invalid and revoked credentials are refused and that encoded and normalized
 paths cannot bypass Access on browser API routes. Use a separate scoped service
 token if the protected workflow needs health probes behind Access.
@@ -71,9 +84,11 @@ Set `PRODUCTION_INVITES_REQUIRED=false` for this bounded owner bootstrap.
 Promote that account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion),
 then require invites and read back the final production configuration.
 
-Pin Web and API build IDs, sign in as the owner, load Library, provision a
-Subsonic credential and verify an authenticated `/rest/ping.view` with a native
-client. Verify direct worker and anonymous browser requests are denied.
+Pin Web and API build IDs, sign in as the owner and load Library. For the
+Subsonic smoke, configure the dedicated pepper and the owner's private-listening
+entitlement, provision a Subsonic credential and verify an authenticated
+`/rest/ping.view` with a native client. Verify direct Worker and anonymous
+browser requests are denied.
 The switch-off removes the production API routes and native bypass and restores
 the maintenance allocation under the protected release procedure. Preserve
 the database and snapshot. Admission, Worker publication and DNS/Access

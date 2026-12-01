@@ -15,17 +15,13 @@ BASE = {
     "DEPLOY_SHA": "c" * 40,
     "PRODUCTION_API_HYPERDRIVE_ID": APP_DB,
     "PRODUCTION_INVITES_REQUIRED": "true",
-    "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "false",
+    "PRODUCTION_SUBSONIC_ENABLED": "false",
 }
-MEDIA = {
-    "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true",
-    "PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT": "00000000-0000-4000-8000-000000000001",
-    "PRIVATE_PLAYBACK_PRODUCTION_LIBRARY": "00000000-0000-4000-8000-000000000002",
-    "PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION": "00000000-0000-4000-8000-000000000003",
-    "PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION": "00000000-0000-4000-8000-000000000004",
-    "PRIVATE_PLAYBACK_PRODUCTION_S3_BUCKET": "library-production",
-    "PRIVATE_PLAYBACK_PRODUCTION_S3_ENDPOINT": "https://objects.example.test",
-    "PRIVATE_PLAYBACK_PRODUCTION_S3_REGION": "us-east-1",
+KOFRA = {
+    "KOFRA_S3_ENDPOINT": "https://s3.kofra.app",
+    "KOFRA_S3_REGION": "auto",
+    "KOFRA_S3_BUCKET": "nntune-prod",
+    "KOFRA_S3_RO_SECRET_ACCESS_KEY": "synthetic-omitted-secret",
 }
 
 
@@ -60,37 +56,49 @@ class ProductionLaunchConfig(unittest.TestCase):
             {"binding": "HYPERDRIVE", "id": APP_DB}, {"binding": "MB_DB", "id": MB_DB},
         ])
 
-    def test_armed_api_and_stream_share_storage_scope(self):
-        env = BASE | MEDIA | {"PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY": "synthetic-omitted-secret"}
+    def test_kofra_connection_is_path_style_and_independent_of_playback(self):
+        for region in ("auto", "us-east-1"):
+            env = KOFRA | {"KOFRA_S3_REGION": region}
+            with self.subTest(region=region):
+                self.assertEqual(launch.kofra_storage(env), {
+                    "endpoint": "https://s3.kofra.app", "region": region,
+                    "bucket": "nntune-prod", "force_path_style": True,
+                })
+        env = BASE | KOFRA | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
         api = launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
-        stream = launch.playback(env, launch.S3_SETTINGS)
-        self.assertEqual(api["services"], [{"binding": "STREAM", "service": "nntune-stream"}])
-        for key in ("ENABLED", "S3_CONFIGURATION", "S3_BUCKET", "ROOT_VERSION"):
-            binding = f"PRIVATE_PLAYBACK_{key}"
-            self.assertEqual(api["vars"][binding], stream[binding])
-        self.assertEqual(stream["PRIVATE_PLAYBACK_S3_ENDPOINT"], MEDIA["PRIVATE_PLAYBACK_PRODUCTION_S3_ENDPOINT"])
-        for variables in (api["vars"], stream):
-            self.assertNotIn("PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY", variables)
+        self.assertNotIn("services", api)
+        self.assertEqual(api["vars"]["PRIVATE_PLAYBACK_ENABLED"], "false")
 
-    def test_arming_refuses_missing_or_unsafe_storage_settings(self):
+    def test_storage_refuses_other_origins_and_buckets(self):
         for key, bad in (
-            ("S3_ENDPOINT", ""),
-            ("S3_ENDPOINT", "https://objects.example.test/path"),
-            ("S3_ENDPOINT", "https://user:password@objects.example.test"),
-            ("S3_BUCKET", "nntunev2-private-fixtures-staging"),
+            ("KOFRA_S3_ENDPOINT", ""),
+            ("KOFRA_S3_ENDPOINT", "https://s3.kofra.app/path"),
+            ("KOFRA_S3_ENDPOINT", "https://s3.kofra.app.example.test"),
+            ("KOFRA_S3_BUCKET", "nntune-staging"),
+            ("KOFRA_S3_REGION", "us-west-1"),
         ):
             with self.subTest(key=key):
-                env = BASE | MEDIA | {f"PRIVATE_PLAYBACK_PRODUCTION_{key}": bad}
-                with self.assertRaises(ValueError):
-                    launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
-        for missing in ("PRODUCTION_INVITES_REQUIRED", "PRIVATE_PLAYBACK_PRODUCTION_ENABLED"):
+                with self.assertRaisesRegex(ValueError, key):
+                    launch.kofra_storage(KOFRA | {key: bad})
+
+    def test_first_release_switches_are_explicit(self):
+        for missing in ("PRODUCTION_INVITES_REQUIRED", "PRODUCTION_SUBSONIC_ENABLED"):
             with self.subTest(missing=missing):
                 env = {key: value for key, value in BASE.items() if key != missing}
                 with self.assertRaisesRegex(ValueError, missing):
                     launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_SUBSONIC_ENABLED"):
+            launch.edge_plan({"PRODUCTION_SUBSONIC_ENABLED": "1"})
 
-    def test_edge_match_is_scoped_to_native_subsonic(self):
-        plan = launch.edge_plan()
+    def test_edge_bypass_matches_api_subsonic_mount(self):
+        disarmed = launch.edge_plan(BASE)
+        self.assertEqual(disarmed["access"], {"owner": {"domain": "nntune.com", "decision": "allow"}})
+        self.assertNotIn("nntune.com/rest/*", {route["pattern"] for route in disarmed["routes"]})
+        env = BASE | {"PRODUCTION_SUBSONIC_ENABLED": "true"}
+        plan = launch.edge_plan(env)
+        self.assertEqual(
+            launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))["vars"]["SUBSONIC_REST_ENABLED"], "1",
+        )
         self.assertEqual(plan["access"], {
             "owner": {"domain": "nntune.com", "decision": "allow"},
             "subsonic": {"domain": "nntune.com/rest/*", "decision": "bypass"},

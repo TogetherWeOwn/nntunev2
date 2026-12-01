@@ -10,17 +10,9 @@ import sys
 DOMAIN = "nntune.com"
 API = "nntune-api"
 WEB = "nntune-web"
-STREAM = "nntune-stream"
-API_PATHS = ("/v1/*", "/healthz", "/api/library", "/rest/*")
+API_PATHS = ("/v1/*", "/healthz", "/api/library")
+SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
-UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-S3_SETTINGS = {
-    "S3_CONFIGURATION": UUID,
-    "S3_BUCKET": r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]",
-    "S3_ENDPOINT": r"https://[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+",
-    "S3_REGION": r"[a-z0-9][a-z0-9-]{0,62}",
-    "ROOT_VERSION": UUID,
-}
 
 
 def checked(env, key, pattern):
@@ -34,15 +26,13 @@ def switch(env, key):
     return checked(env, key, "true|false") == "true"
 
 
-def playback(env, settings):
-    enabled = switch(env, "PRIVATE_PLAYBACK_PRODUCTION_ENABLED")
-    result = {"PRIVATE_PLAYBACK_ENABLED": str(enabled).lower()}
-    if enabled:
-        for key, pattern in settings.items():
-            result[f"PRIVATE_PLAYBACK_{key}"] = checked(env, f"PRIVATE_PLAYBACK_PRODUCTION_{key}", pattern)
-        if any(tag in result["PRIVATE_PLAYBACK_S3_BUCKET"] for tag in ("staging", "fixture")):
-            raise ValueError("Production playback requires a production media bucket")
-    return result
+def kofra_storage(env):
+    return {
+        "endpoint": checked(env, "KOFRA_S3_ENDPOINT", r"https://s3\.kofra\.app"),
+        "region": checked(env, "KOFRA_S3_REGION", "auto|us-east-1"),
+        "bucket": checked(env, "KOFRA_S3_BUCKET", "nntune-prod"),
+        "force_path_style": True,
+    }
 
 
 def api_config(env, *, verified_hyperdrive_ids):
@@ -60,14 +50,12 @@ def api_config(env, *, verified_hyperdrive_ids):
         "SESSION_TTL_SECS": "86400",
         "HYPERDRIVE_CACHING_DISABLED": "1",
         "INVITES_REQUIRED": str(switch(env, "PRODUCTION_INVITES_REQUIRED")).lower(),
+        # The current custody path requires versioned media and digest pages.
+        "PRIVATE_PLAYBACK_ENABLED": "false",
     }
-    scope = {
-        "ENVIRONMENT": UUID,
-        "LIBRARY": UUID,
-        **{key: S3_SETTINGS[key] for key in ("S3_CONFIGURATION", "S3_BUCKET", "ROOT_VERSION")},
-    }
-    variables.update(playback(env, scope))
-    config = {
+    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
+        variables["SUBSONIC_REST_ENABLED"] = "1"
+    return {
         "name": API,
         "main": "build/worker/shim.mjs",
         "compatibility_date": "2026-10-01",
@@ -78,39 +66,35 @@ def api_config(env, *, verified_hyperdrive_ids):
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
     }
-    if variables["PRIVATE_PLAYBACK_ENABLED"] == "true":
-        # Also validate the private Stream settings before arming the API.
-        playback(env, S3_SETTINGS)
-        config["services"] = [{"binding": "STREAM", "service": STREAM}]
-    return config
 
 
-def edge_plan():
+def edge_plan(env):
+    access = {"owner": {"domain": DOMAIN, "decision": "allow"}}
+    api_paths = API_PATHS
+    if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
+        api_paths = (*api_paths, SUBSONIC_PATH)
+        access["subsonic"] = {"domain": f"{DOMAIN}{SUBSONIC_PATH}", "decision": "bypass"}
     return {
         "dns": {"name": DOMAIN, "type": "AAAA", "content": "100::", "ttl": 1, "proxied": True},
         "routes": [
             {"pattern": f"{DOMAIN}/*", "script": WEB},
-            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in API_PATHS),
+            *({"pattern": f"{DOMAIN}{path}", "script": API} for path in api_paths),
         ],
-        "access": {
-            "owner": {"domain": DOMAIN, "decision": "allow"},
-            "subsonic": {"domain": f"{DOMAIN}/rest/*", "decision": "bypass"},
-        },
+        "access": access,
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("api", "stream-playback-vars", "edge"))
+    parser.add_argument("target", choices=("api", "kofra-storage", "edge"))
     parser.add_argument("--verified-hyperdrive-id", action="append", default=[])
     args = parser.parse_args()
+    targets = {"kofra-storage": kofra_storage, "edge": edge_plan}
     try:
         if args.target == "api":
             result = api_config(os.environ, verified_hyperdrive_ids=args.verified_hyperdrive_id)
-        elif args.target == "stream-playback-vars":
-            result = playback(os.environ, S3_SETTINGS)
         else:
-            result = edge_plan()
+            result = targets[args.target](os.environ)
     except ValueError as error:
         sys.exit(str(error))
     print(json.dumps(result, indent=2))
