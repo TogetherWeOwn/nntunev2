@@ -122,7 +122,13 @@ test('private staging invite serves curated audio and refuses access at cutoff',
   });
 
   const invitedBinding = await check('invite redemption and Library arrival', async () => {
-    await applyAccountToPage(page, null, ORIGIN);
+    const finishUrl = `${ORIGIN}${REGISTER}/finish`;
+    let privateListening = false;
+    await applyAccountToPage(page, null, ORIGIN, async ({ url, method }, response) => {
+      if (url === finishUrl && method === 'POST') {
+        privateListening = response.ok() && (await response.json()).private_listening === true;
+      }
+    });
     await page.goto(`${ORIGIN}${PRIVATE_MUSIC.signup.path}`);
     await waitForHydration(page, 'private-signup');
     await page.evaluate((code) => { window.location.hash = `invite=${code}`; }, fixture.inviteCode);
@@ -135,15 +141,14 @@ test('private staging invite serves curated audio and refuses access at cutoff',
     if (!code) throw new Error('Missing staged email code');
     await enableVirtualAuthenticator(page);
     await input.fill(code);
-    const [finish] = await Promise.all([
-      page.waitForResponse((response) => response.url() === `${ORIGIN}${REGISTER}/finish` && response.request().method() === 'POST'),
+    await Promise.all([
+      page.waitForResponse((response) => response.url() === finishUrl && response.request().method() === 'POST'),
       page.getByRole('button', { name: PRIVATE_MUSIC.signup.finish, exact: true }).click(),
     ]);
-    const body = await finish.json();
     await expect(page).toHaveURL(`${ORIGIN}${PRIVATE_MUSIC.library.path}`);
     const library = await getLibrary();
     assertPrivateInvite({
-      privateListening: finish.ok() && body.private_listening === true,
+      privateListening,
       destination: new URL(page.url()).pathname, inviteFragmentCleared: !new URL(page.url()).hash,
       libraryStatus: library.status,
     });

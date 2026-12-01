@@ -428,6 +428,7 @@ export async function applyAccountToPage(
   page: Page,
   account: TestAccount | null,
   baseURL: string,
+  beforeFulfill?: (request: { url: string; method: string }, response: APIResponse) => Promise<void>,
 ): Promise<void> {
   // A non-null account is an account-specific identity: without its own
   // nonblank session it must fail before any routing, never silently become
@@ -461,9 +462,11 @@ export async function applyAccountToPage(
   if (Object.keys(stagingHeaders).length === 0 && Object.keys(startHeaders).length === 0) return;
   const stagingOrigin = new URL(baseURL).origin;
   await context.route('**/*', async (route) => {
-    const url = route.request().url();
+    const request = route.request();
+    const url = request.url();
     if (isStagingOrigin(url, stagingOrigin)) {
-      const extra = isAuthStartRequest(route.request().method(), url)
+      const method = request.method();
+      const extra = isAuthStartRequest(method, url)
         ? { ...stagingHeaders, ...startHeaders }
         : stagingHeaders;
       // No-redirect fetch: route.continue({ headers }) would keep the headers
@@ -475,9 +478,11 @@ export async function applyAccountToPage(
       // failed request, so a mid-test transport failure still fails closed.
       try {
         const response = await route.fetch({
-          headers: { ...route.request().headers(), ...extra },
+          headers: { ...request.headers(), ...extra },
           maxRedirects: 0,
         });
+        // Inspect the network response while its body is independent of page navigation.
+        if (beforeFulfill) await beforeFulfill({ url, method }, response);
         await route.fulfill({ response });
       } catch {
         await route.abort().catch(() => {});

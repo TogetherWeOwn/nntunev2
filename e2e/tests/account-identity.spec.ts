@@ -533,6 +533,26 @@ test.describe('applyAccountToPage browser credential scoping', () => {
     });
   });
 
+  test('staging fetch can be inspected before fulfilling the browser response', async () => {
+    await withEnvAsync(pageEnv, async () => {
+      const { page, handler } = fakePage();
+      const url = `${BASE}/v1/auth/passkey/register/finish`;
+      const { route, record } = fakeRoute(url, 'POST');
+      const observed: string[] = [];
+      await applyAccountToPage(page, null, BASE, async (request, response) => {
+        expect(request).toEqual({ url, method: 'POST' });
+        expect(response).toEqual({ fakeResponse: true });
+        expect(record.fulfilled).toBe(false);
+        observed.push(request.url);
+      });
+
+      await handler()!(route);
+      await handler()!(fakeRoute('https://foreign.example/asset').route);
+      expect(observed).toEqual([url]);
+      expect(record.fulfilled).toBe(true);
+    });
+  });
+
   test('a non-null sessionless account throws before any route is registered', async () => {
     await withEnvAsync(pageEnv, async () => {
       const { page, handler, cookies } = fakePage();
