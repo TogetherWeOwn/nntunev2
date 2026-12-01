@@ -885,6 +885,7 @@ test.describe('fail-closed artifact publication gate', () => {
 // and the journey job additionally requires the caller-only
 // `inputs.post_deploy`. Scheduled/manual runs stay synthetic monitoring.
 const deployWorkflow = readFileSync(new URL('deploy.yml', workflowDir), 'utf8');
+const mbStagingConfig = readFileSync(new URL('../../.github/scripts/staging_mb_config.py', import.meta.url), 'utf8');
 const stagingWorkerDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }}';
 const stagingS3SecretOption = "steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp)";
 const stagingStreamDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption + " || '' }}";
@@ -1083,18 +1084,19 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const lockPattern = /^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: false\n  queue: max$/m;
     const assertDeployLock = (body: string) => {
       const header = body.split('\njobs:\n')[0]!;
-      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
+      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
       const lock = header.match(lockPattern);
       expect(lock, 'queued workflow-level lock').not.toBeNull();
       expect(lock![1], 'dispatch key must use the workflow and ref').toContain(dispatchFormat);
       const workflowName = header.match(/^name: ([\w-]+)$/m)?.[1];
       expect(workflowName).toBe('deploy');
-      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false): string => {
+      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false): string => {
         const expression = lock![1]!
           .replace("github.event_name == 'push'", String(event === 'push'))
           .replace("inputs.private_trial_cleanup_scope_sha256 != ''", String(hasScope))
           .replace("inputs.private_trial_prepare_ref != ''", String(prepare))
           .replace("inputs.programmatic_ingest_ref != ''", String(programmatic))
+          .replace("inputs.mb_staging_ref != ''", String(mb))
           .replace(identityWriter, String(identityModes.includes(identity)))
           .replace(dispatchFormat, "'diagnostic'");
         expect(expression, 'supported staging lock expression').toMatch(
@@ -1107,13 +1109,14 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       expect(groupFor('workflow_dispatch', true), 'scoped cleanup waits for writers').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', true), 'preparation waits for writers').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, true), 'Window 3 waits for writers').toBe(olderWriterGroup);
+      expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, false, true), 'MB waits for writers').toBe(olderWriterGroup);
       for (const mode of identityModes) {
         expect(groupFor('workflow_dispatch', false, mainRef, mode), mode).toBe(olderWriterGroup);
       }
       expect(groupFor('workflow_dispatch', false)).toBe('deploy-gate-refs/heads/main');
       expect(groupFor('workflow_dispatch', false, 'refs/heads/topic')).toBe('deploy-gate-refs/heads/topic');
 
-      expect(jobIf(body, 'gate')).toBe("${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_mode != 'off' || inputs.programmatic_ingest_ref != '' }}");
+      expect(jobIf(body, 'gate')).toBe("${{ github.event_name == 'push' || inputs.private_trial_cleanup_scope_sha256 == '' || inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '' || inputs.programmatic_ingest_mode != 'off' || inputs.programmatic_ingest_ref != '' || inputs.mb_staging_mode != 'off' || inputs.mb_staging_ref != '' }}");
       for (const lane of lanes) {
         expect(jobIf(body, lane)).toContain("github.event_name == 'push'");
       }
@@ -1125,6 +1128,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       expect(cleanup).toContain("github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&");
       expect(cleanup).toContain("github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != ''");
       expect(cleanup).toContain("inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''");
+      expect(cleanup).toContain("inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == ''");
     };
     assertDeployLock(deployWorkflow);
     const lock = deployWorkflow.match(lockPattern)![0];
@@ -1138,6 +1142,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_cleanup_scope_sha256 != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_prepare_ref != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.programmatic_ingest_ref != ''", '')),
+      deployWorkflow.replace(lock, lock.replace(" || inputs.mb_staging_ref != ''", '')),
       deployWorkflow.replace(lock, lock.replace(` || ${identityWriter}`, '')),
       ...['gate', ...lanes, PRIVATE_TRIAL_CLEANUP_JOB].map(name =>
         deployWorkflow.replace(
@@ -2021,7 +2026,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(cleanup).not.toContain('CLOUDFLARE_API_TOKEN');
   };
 
-  const assertNoBackendPath = (body: string) => {
+  const assertNoBackendPath = (body: string, mbConfig = mbStagingConfig) => {
     // Header comments (above `jobs:`) legitimately name workers/ and the
     // Hyperdrive gate; outside the evidenced backend lanes the jobs body
     // itself stays web-only with no production path. Case-sensitive: a
@@ -2043,18 +2048,18 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     );
     expect(rest).not.toContain('workers/');
     expect(codeLines(rest).toLowerCase()).not.toContain('production');
-    for (const lane of ['staging-api', 'staging-ingest', 'staging-stream']) {
+    for (const lane of BACKEND_LANES) {
       expect(
         codeLines(jobSection(body, lane)).toLowerCase(),
         `${lane} stays staging-only`,
       ).not.toContain('production');
     }
-    const mbCode = codeLines(jobSection(body, 'staging-mb')).toLowerCase();
+    const mbCode = codeLines(mbConfig).toLowerCase();
     expect(
       mbCode.split('production').length - 1,
       'staging-mb names production exactly once (the parity-shape top-level worker name)',
     ).toBe(1);
-    expect(jobSection(body, 'staging-mb')).toContain('name = "nntune-mb-production"');
+    expect(mbConfig).toContain('name = "nntune-mb-production"');
   };
 
   // The push-to-main deploy lanes bind the `staging` GitHub Environment
@@ -2170,7 +2175,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
   // head sampling (the build_sha evidence is read there). The MB mirror
   // Hyperdrive config is a read-only mirror and may stay cached, so this
   // lane carries no cache-disabled gate (unlike the app Hyperdrive lanes).
-  const assertStagingMb = (body: string) => {
+  const assertStagingMb = (body: string, config = mbStagingConfig) => {
     const section = jobSection(body, 'staging-mb');
     expect(section).toContain('needs: [gate]');
     const condition = jobIf(body, 'staging-mb');
@@ -2188,14 +2193,11 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'real deploys must not pass --allow-skip',
     ).not.toContain('--allow-skip');
     expect(section).toContain('command: deploy --env staging --var BUILD_SHA:${{ github.sha }}');
-    expect(section).toContain(
-      'HYPERDRIVE_ID_MB must equal the mb MB_DB staging inventory id',
-    );
-    expect(section).toContain('name = "nntune-mb-staging"');
-    expect(section).toMatch(
-      /^[ \t]*\[env\.staging\.observability\]\n[ \t]+enabled = true\n[ \t]+head_sampling_rate = 1\n/m,
-    );
-    expect(section).toContain('service = "nntune-alerts-staging"');
+    expect(section).toContain('python3 -I ../../.github/scripts/staging_mb_config.py > wrangler.toml');
+    expect(config).toContain('HYPERDRIVE_ID_MB must equal the mb MB_DB staging inventory id');
+    expect(config).toContain('name = "nntune-mb-staging"');
+    expect(config).toMatch(/^\[env\.staging\.observability\]\nenabled = true\nhead_sampling_rate = 1\n/m);
+    expect(config).toContain('service = "nntune-alerts-staging"');
   };
 
   // Evidence the ingest staging lane must keep: push-only + token gate,
@@ -2325,7 +2327,8 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       const dispatch = condition.split(trusted + ' && ')[1];
       expect(dispatch?.replace(/^\(+/, '')).toMatch(/^needs\.gate\.outputs\.private_trial_prepare != ''/);
       const section = jobSection(deployWorkflow, lane);
-      const recheck = section.split('      - name: Recheck private preparation before deploy\n')[1]!;
+      const recheckName = lane === 'staging-api' ? 'Recheck staging operation before API deploy' : 'Recheck private preparation before deploy';
+      const recheck = section.split(`      - name: ${recheckName}\n`)[1]!;
       const [recheckStep, nextStep] = recheck.split('\n      - ');
       expect(nextStep).toMatch(new RegExp(`^name: ${deploy}\\n`));
       expect(recheckStep).toContain("if: needs.gate.outputs.private_trial_prepare != ''");
@@ -2470,11 +2473,11 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     // Flag-first raw-CLI deploy: a flag before the subcommand evades a
     // `wrangler deploy` adjacency check.
     const flagFirstMutant = `${jobsBody}\n      - run: pnpm exec wrangler --config wrangler.toml deploy\n`;
-    // Production GitHub environment mapping form on a PR-triggered job:
-    // resolves production-scoped secrets and protection rules.
+    // A gate pointed at the production environment would resolve its secrets
+    // and protection rules.
     const envMappingMutant = jobsBody.replace(
-      '    needs: [gate]\n    if: ${{ github.event_name == ',
-      '    needs: [gate]\n    environment:\n      name: production\n    if: ${{ github.event_name == ',
+      '      name: staging\n      deployment: false',
+      '      name: production\n      deployment: false',
     );
     // Dropped staging environment mapping on exactly one lane: that lane's
     // deployment record would land unscoped instead of in `staging`. The
@@ -2511,7 +2514,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     // Mb lane without the generated-config parity pin: a mis-set
     // HYPERDRIVE_ID_MB (e.g. the prod value) deploys staging against the
     // wrong database with no CI failure.
-    const noMbParityMutant = jobsBody.replace(
+    const noMbParityMutant = mbStagingConfig.replace(
       'HYPERDRIVE_ID_MB must equal the mb MB_DB staging inventory id',
       'HYPERDRIVE_ID_MB looks fine',
     );
@@ -2562,7 +2565,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     // Mb lane whose generated config renames the top-level worker: the
     // parity-shape name must stay exact, and the single allowed
     // `production` must stay exactly one.
-    const mbRenamedMutant = jobsBody.replace(
+    const mbRenamedMutant = mbStagingConfig.replace(
       'name = "nntune-mb-production"',
       'name = "nntune-mb"',
     );
@@ -2575,10 +2578,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     // Mb lane whose generated config disables observability: the Worker
     // deploys with observability=null and persists no Workers Logs.
     // (Section-scoped: the api lane carries the identical block first.)
-    const noMbObservabilityMutant = jobsBody.replace(
-      jobSection(jobsBody, 'staging-mb'),
-      jobSection(jobsBody, 'staging-mb').replace('enabled = true', 'enabled = false'),
-    );
+    const noMbObservabilityMutant = mbStagingConfig.replace('enabled = true', 'enabled = false');
     // Ingest lane whose generated config zeroes head sampling: the Worker
     // keeps the block but persists no records, so the build_sha evidence
     // is unread. (Section-scoped: the api lane carries the line first.)
@@ -2708,7 +2708,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'assert rp_id != "", \\',
     );
 
-    for (const mutant of [
+    for (const [name, mutant] of Object.entries({
       workerMutant,
       prodMutant,
       bareDeployMutant,
@@ -2725,7 +2725,6 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       allowSkipMutant,
       noBuildShaMutant,
       noParityMutant,
-      noMbParityMutant,
       noIngestParityMutant,
       noMbBuildShaMutant,
       noIngestBuildShaMutant,
@@ -2733,9 +2732,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       ingestNoEnableGateMutant,
       ingestNoMbDeployedMutant,
       ingestNoDlqMutant,
-      mbRenamedMutant,
       ingestNntpMutant,
-      noMbObservabilityMutant,
       ingestZeroSamplingMutant,
       noObservabilityMutant,
       zeroSamplingMutant,
@@ -2759,9 +2756,9 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       droppedHealthzRouteMutant,
       weakenedRegexMutant,
       weakenedExactHostMutant,
-    ]) {
-      expect(mutant, 'mutation must change the workflow').not.toBe(jobsBody);
-      expect(() => assertDeployGuard(mutant), 'mutant must violate the deploy guard').toThrow();
+    })) {
+      expect(mutant !== jobsBody, `${name} must change the workflow`).toBe(true);
+      expect(() => assertDeployGuard(mutant), `${name} must violate the deploy guard`).toThrow();
     }
     // Targeted evidence for which pin each mutant trips.
     expect(() => assertJobSet(workerMutant)).toThrow();
@@ -2782,7 +2779,8 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(() => assertStagingMb(noMbStagingEnvMutant)).toThrow();
     expect(() => assertDeployBody(noIngestStagingEnvMutant)).toThrow();
     expect(() => assertStagingIngest(noIngestStagingEnvMutant)).toThrow();
-    expect(() => assertStagingMb(noMbParityMutant)).toThrow();
+    expect(noMbParityMutant).not.toBe(mbStagingConfig);
+    expect(() => assertStagingMb(jobsBody, noMbParityMutant)).toThrow();
     expect(() => assertStagingIngest(noIngestParityMutant)).toThrow();
     expect(() => assertDeployBody(noMbBuildShaMutant)).toThrow();
     expect(() => assertStagingMb(noMbBuildShaMutant)).toThrow();
@@ -2792,9 +2790,11 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(() => assertStagingIngest(ingestNoMbDeployedMutant)).toThrow();
     expect(() => assertStagingIngest(ingestUnorderedMutant)).toThrow();
     expect(() => assertStagingIngest(ingestNoDlqMutant)).toThrow();
-    expect(() => assertNoBackendPath(mbRenamedMutant)).toThrow();
+    expect(mbRenamedMutant).not.toBe(mbStagingConfig);
+    expect(() => assertNoBackendPath(jobsBody, mbRenamedMutant)).toThrow();
     expect(() => assertStagingIngest(ingestNntpMutant)).toThrow();
-    expect(() => assertStagingMb(noMbObservabilityMutant)).toThrow();
+    expect(noMbObservabilityMutant).not.toBe(mbStagingConfig);
+    expect(() => assertStagingMb(jobsBody, noMbObservabilityMutant)).toThrow();
     expect(() => assertStagingIngest(ingestZeroSamplingMutant)).toThrow();
     expect(() => assertStagingApi(allowSkipMutant)).toThrow();
     expect(() => assertStagingApi(noBuildShaMutant)).toThrow();

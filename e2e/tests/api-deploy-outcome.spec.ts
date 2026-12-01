@@ -224,9 +224,16 @@ test.describe('API deployment outcome (offline workflow contract)', () => {
     expect(result.summary).toContain('not health, rollback or full staging acceptance evidence');
   });
 
-  test('config step no longer requires or reads HYPERDRIVE_ID_MB', () => {
-    const section = step('Check api staging configuration');
-    expect(section).not.toContain('HYPERDRIVE_ID_MB');
+  test('only an explicit MB arm requires the mirror variable', () => {
+    const config = shell(step('Check api staging configuration'));
+    expect(runShell(config, { ...dummyVars, MB_STAGING_MODE: 'arm' }, 1).output).toBe('');
+    expect(runShell(config, { ...dummyVars, MB_STAGING_MODE: 'disarm' }).output).toBe('configured=true\n');
+    expect(runShell(config, {
+      ...dummyVars, MB_STAGING_MODE: 'arm', HYPERDRIVE_ID_MB: 'dummy-mirror-value',
+    }).output).toBe('configured=true\n');
+    expect(step('Generate staging wrangler.toml')).toContain(
+      "HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}",
+    );
   });
 
   // Extracted generation shell, run offline against a dummy manifest. No

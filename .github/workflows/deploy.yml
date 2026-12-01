@@ -483,11 +483,11 @@ jobs:
           [ -n "${HYPERDRIVE_ID_STAGING:-}" ] || missing="$missing HYPERDRIVE_ID_STAGING"
           [ -n "${API_RP_ID_STAGING:-}" ] || missing="$missing API_RP_ID_STAGING"
           [ -n "${API_RP_ORIGIN_STAGING:-}" ] || missing="$missing API_RP_ORIGIN_STAGING"
-          if [[ "$MB_STAGING_MODE" == arm && -z "$HYPERDRIVE_ID_MB" ]]; then
+          if [[ "${MB_STAGING_MODE:-}" == arm && -z "${HYPERDRIVE_ID_MB:-}" ]]; then
             missing="$missing HYPERDRIVE_ID_MB"
           fi
           if [ -n "$missing" ]; then
-            if [[ -n "$PROGRAMMATIC_MODE$MB_STAGING_MODE" ]]; then
+            if [[ -n "${PROGRAMMATIC_MODE:-}${MB_STAGING_MODE:-}" ]]; then
               echo '::error::The requested operation requires the staging API configuration.'
               exit 1
             fi
