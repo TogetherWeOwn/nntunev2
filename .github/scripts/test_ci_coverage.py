@@ -67,10 +67,12 @@ class CoverageTests(unittest.TestCase):
             write("apps/web/src/lib/x.test.ts",
                   "import { a } from '../../../../e2e/helpers/journey.js';\n"
                   "import c from '../../../../workers/api/tests/fixtures/contract.json?raw';\n"
-                  "const m = `../../../../fixtures/web/${name}/manifest.json`;\n")
+                  "const m = `../../../../fixtures/web/${name}/manifest.json`;\n"
+                  "const d = import.meta.glob('../../../../e2e/data/**/*.json');\n")
             write("e2e/helpers/journey.ts", "export { b } from './shared.js';\n")
             write("e2e/helpers/shared.ts")
             write("e2e/tests/staging.spec.ts")
+            write("e2e/data/set/a.json")
             write("workers/api/tests/fixtures/contract.json")
             write(".github/workflows/ci.yml", SYNTHETIC_CI)
             git("add", ".")
@@ -90,13 +92,16 @@ class CoverageTests(unittest.TestCase):
                   (".github/workflows/new.yml", ".github/scripts/new.py", "Cargo.lock", "ops/new.sh",
                    "workers/api/Cargo.toml", "crates/shared/src/lib.rs", "config/new.json")],
                 ([".github/scripts/check_web_bundle_budget.py"], SELECTABLE, []),
-                (["e2e/tests/staging.spec.ts", "e2e/package.json"], [], SELECTABLE),
-                (["e2e/helpers/shared.ts"], WEB, BACKEND),
+                (["e2e/tests/staging.spec.ts"], [], SELECTABLE),
+                *[([path], WEB, BACKEND) for path in
+                  ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json")],
                 (["workers/api/tests/fixtures/contract.json"], SELECTABLE, []),
                 ([".github/workflows/ci.yml"], ["web-e2e", "web-build"],
                  SELECTABLE - {"web-e2e", "web-build"}, ci("needs: [early, web-build]",
                                                           "needs: [web-build, early]")),
                 ([".github/workflows/ci.yml"], [], SELECTABLE, ci("  static-checks:\n", "  static-checks:\n    if: true\n")),
+                ([".github/workflows/ci.yml"], ["web-build"], SELECTABLE - {"web-build"},
+                 ci("  web-build:\n    runs-on: *runner", "  web-build: # build\n    runs-on: *runner\n    timeout-minutes: 5")),
                 *[([path], SELECTABLE, []) for path in
                   ("apps/web/package.json", "docs/synthetic.json", "fixtures/synthetic.sql",
                    "docs/nested/pnpm-lock.yaml", "new-area/code.ts", ".github/scripts/ci_coverage.py",
@@ -106,6 +111,7 @@ class CoverageTests(unittest.TestCase):
                     ci("  ci-ok:\n    needs: [early, web-e2e]", "  ci-ok:\n    needs: [web-e2e]"),
                     ci("    runs-on: &runner ubuntu-latest", "    runs-on: &runner ubuntu-24.04"),
                     ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: &own x"),
+                    ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: *runner\n    env: {A: [&x 1]}"),
                 )],
             ):
                 with self.subTest(files=files, includes=includes):
@@ -147,9 +153,10 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(plan("schedule", base, moved, root, main_green=True)[2:],
                              (sorted(SELECTABLE), "redundant"))
             self.assertEqual(plan("push", base, moved, root, main_green=True)[2:], ([], "full"))
-            write(".github/workflows/ci.yml", "name: ci\njobs:\n  bad\n")
-            git("commit", "-qam", "Unreadable workflow")
-            self.assertFalse(plan("pull_request", base, git("rev-parse", "HEAD"), root)[0])
+            for workflow in ("name: ci\njobs:\n  bad\n", SYNTHETIC_CI + "defaults:\n  run:\n    shell: sh\n"):
+                write(".github/workflows/ci.yml", workflow)
+                git("commit", "-qam", "Unreadable or workflow-wide change")
+                self.assertFalse(plan("pull_request", base, git("rev-parse", "HEAD"), root)[0])
             write("docs/tool.md")
             git("add", "--chmod=+x", "docs/tool.md")
             git("commit", "-qm", "Add executable docs path")

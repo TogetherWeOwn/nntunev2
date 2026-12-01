@@ -178,8 +178,9 @@ def web_inputs(tested, root):
         for path in batch:
             for match in LITERAL.finditer(blobs[files[path]]):
                 literal = match["path"].split("?", 1)[0]
-                if match["tpl"] or any(c in literal for c in "*{["):
-                    literal = literal.rsplit("/", 1)[0] or "."  # Template or glob prefix.
+                fixed = re.split(r"[*{\[]", literal, maxsplit=1)[0]
+                if match["tpl"] or fixed != literal:
+                    literal = fixed.rsplit("/", 1)[0] or "."  # Directory before any wildcard.
                 target = os.path.normpath(os.path.join(os.path.dirname(path), literal))
                 if target.startswith("..") or target in {".", "apps/web"} or target.startswith("apps/web/"):
                     continue
@@ -198,8 +199,12 @@ def web_inputs(tested, root):
 
 
 def reaches(path, reach):
-    return bool({path, os.path.splitext(path)[0]} & reach) or any(
-        path.startswith(d) for d in reach if d.endswith("/"))
+    """True when path is reached, or configures how a reached file loads."""
+    directory, name = os.path.split(path)
+    config = re.fullmatch(r"package\.json|[jt]sconfig(\..+)?\.json", name) and any(
+        r.startswith(directory + "/") if directory else True for r in reach)
+    return bool(config or {path, os.path.splitext(path)[0]} & reach or any(
+        path.startswith(d) for d in reach if d.endswith("/")))
 
 
 def workflow_blocks(text):
@@ -209,7 +214,10 @@ def workflow_blocks(text):
         raise ValueError("ci.yml has no jobs mapping")
     blocks, name = {"": header}, None
     for line in body.splitlines(keepends=True):
-        job = re.fullmatch(r"  ([A-Za-z0-9_-]+):[ \t]*\n?", line)
+        job = re.fullmatch(r"  ([A-Za-z0-9_-]+):[ \t]*(?:#[^\n]*)?\n?", line)
+        # Only job keys and comments may sit at or below two spaces after jobs:.
+        if not job and line.strip() and not line.lstrip().startswith("#") and not line.startswith("   "):
+            raise ValueError("unexpected ci.yml jobs content")
         if job:
             name = job[1]
             if name in blocks:
@@ -237,8 +245,9 @@ def workflow_jobs(base, tested, root):
         return SELECTABLE
     before, after = texts
     changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-    # Anchors defined in one job reach other jobs through aliases.
-    anchors = re.compile(r"(?m)(?::|^\s*-)[ \t]+&[A-Za-z0-9_-]")
+    # Anchors defined in one job reach other jobs through aliases. Shell
+    # operators such as && and 2>&1 are not anchors.
+    anchors = re.compile(r"(?<![&\w>])&[A-Za-z0-9_]")
     if "" in changed or changed & CONTROL or any(
         anchors.search(blocks.get(name, "")) for name in changed for blocks in texts
     ):
