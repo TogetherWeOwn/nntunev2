@@ -66,12 +66,15 @@ class JobTest(unittest.TestCase):
             ("lag", 0, patch.object(job, "cycle", side_effect=stale_cycle)),
             ("mirror_replay_failed", 1, patch.object(
                 job, "cycle", side_effect=RefreshError("mirror transaction or connection failed"))),
+            ("replay_failed", 1, patch.object(
+                job, "cycle", side_effect=RuntimeError("private diagnostic"))),
         ):
             with self.subTest(event=expected), cycle, redirect_stdout(io.StringIO()) as output, patch.object(
                 job.subprocess, "run"
             ) as alert:
                 self.assertEqual(job.main(argv), status)
                 self.assertEqual(json.loads(output.getvalue())["event"], expected)
+                self.assertNotIn("private diagnostic", output.getvalue())
                 self.assertEqual(alert.call_args.kwargs["input"], output.getvalue())
                 self.assertEqual(alert.call_args.kwargs["env"], {})
 
@@ -85,6 +88,7 @@ class JobTest(unittest.TestCase):
         published = [(number, timestamp + timedelta(hours=number - 190836))
                      for number in range(190836, 190839)]
         report = {}
+        order = Mock()
         with (
             patch.dict(sys.modules, {"live_feed": feed}),
             patch.object(job, "require_verified_transport"),
@@ -93,13 +97,19 @@ class JobTest(unittest.TestCase):
             patch.object(job, "publish", side_effect=published) as publish,
             patch.object(job, "stage_packet") as stage,
         ):
+            order.attach_mock(publish, "publish")
+            order.attach_mock(stage, "stage")
+            order.attach_mock(feed.download, "download")
             job.cycle(args, report)
         db = connect.return_value
-        self.assertEqual(publish.call_args_list, [call(db, self.work)] * 3)
-        self.assertEqual(stage.call_args_list, [call(db, "first", self.work), call(db, "second", self.work)])
-        self.assertEqual(feed.download.call_args_list, [
-            call(190837, "synthetic-only", args.keyring, args.signer, self.work),
-            call(190838, "synthetic-only", args.keyring, args.signer, self.work),
+        self.assertEqual(order.mock_calls, [
+            call.publish(db, self.work),
+            call.download(190837, "synthetic-only", args.keyring, args.signer, self.work),
+            call.stage(db, "first", self.work),
+            call.publish(db, self.work),
+            call.download(190838, "synthetic-only", args.keyring, args.signer, self.work),
+            call.stage(db, "second", self.work),
+            call.publish(db, self.work),
         ])
         self.assertEqual((report["sequence"], report["applied"]), (190838, 2))
 

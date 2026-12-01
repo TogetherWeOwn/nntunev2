@@ -7,7 +7,6 @@ import fcntl
 import hashlib
 import json
 import re
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -86,7 +85,7 @@ def main(argv=None):
         reason = str(error)
         report["event"] = reason if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", reason) else "mirror_replay_failed"
         status = 1
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except Exception:
         report["event"], status = "replay_failed", 1
     if "published_at" in report:
         stamp = datetime.fromisoformat(report["published_at"])
