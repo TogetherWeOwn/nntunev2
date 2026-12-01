@@ -191,6 +191,79 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression"):
             UPLOAD.workflow_commands(changed, "api", sha)
 
+    def test_scoped_staging_s3_credentials_use_only_the_intended_worker_bindings(self):
+        source = tomllib.loads((ROOT / "workers/stream/wrangler.toml").read_text())
+        config = {
+            "CONFIGURATION": "33333333-3333-4333-8333-333333333333",
+            "BUCKET": STREAM_CONFIG.FIXTURE_BUCKET,
+            "ENDPOINT": "https://objects.example.test",
+            "REGION": "auto",
+        }
+        env = {f"PRIVATE_PLAYBACK_STAGING_S3_{key}": value for key, value in config.items()} | {
+            STREAM_CONFIG.S3_SCOPE_KEY: " ".join(config.values()),
+            "PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID": "TESTWRITE",
+            "PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY": "synthetic-write-key",
+            "PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID": "TESTREAD",
+            "PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY": "synthetic-read-key",
+            "PRIVATE_PLAYBACK_STAGING_ENABLED": "true",
+            "PRIVATE_MUSIC_STAGING_JOURNEY": "true",
+            "PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED": "true",
+            "STREAM_STAGING_DEPLOY_ENABLED": "true",
+            "STREAM_SERVICE_STAGING": "nntune-stream-staging",
+            "PRIVATE_PLAYBACK_STAGING_ENVIRONMENT": "11111111-1111-4111-8111-111111111111",
+            "PRIVATE_PLAYBACK_STAGING_LIBRARY": "22222222-2222-4222-8222-222222222222",
+            "PRIVATE_PLAYBACK_STAGING_ROOT_VERSION": "44444444-4444-4444-8444-444444444444",
+        }
+        self.assertTrue(STREAM_CONFIG.trial_env_credentials(env, armed=True))
+        self.assertFalse(STREAM_CONFIG.trial_env_credentials(env, armed=False))
+        legacy = env | {STREAM_CONFIG.S3_SCOPE_KEY: ""}
+        self.assertFalse(STREAM_CONFIG.trial_env_credentials(legacy, armed=True))
+        self.assertNotIn(STREAM_CONFIG.S3_ENV_FLAG, "\n".join(STREAM_CONFIG.api_vars(legacy)))
+        for overrides in (
+            {"PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY": ""},
+            {"PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID": "TESTWRITE"},
+            {"PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY": "synthetic-write-key"},
+            {"PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT": "https://other.example.test"},
+            {"PRIVATE_PLAYBACK_STAGING_S3_REGION": "us-east-1"},
+        ):
+            with self.subTest(field=next(iter(overrides))), self.assertRaises(ValueError):
+                STREAM_CONFIG.trial_env_credentials(env | overrides, armed=True)
+
+        api_config = '[env.staging]\nname = "nntune-api-staging"\n[env.staging.vars]\n'
+        configurations = {
+            "api": api_config + "\n".join(STREAM_CONFIG.api_vars(env)),
+            "stream": STREAM_CONFIG.render(source, env),
+        }
+        workflow = (ROOT / UPLOAD.WORKFLOW).read_text()
+        for worker, prefix in (("api", "PRIVATE_TRIAL"), ("stream", "PRIVATE_PLAYBACK")):
+            with self.subTest(worker=worker), tempfile.TemporaryDirectory() as work:
+                work = Path(work)
+                config_path = work / "workers" / worker / "wrangler.toml"
+                config_path.parent.mkdir(parents=True)
+                config_path.write_text(configurations[worker])
+                command = [sys.executable, "-I", ROOT / UPLOAD.PRIVATE_CONFIG, "--worker-s3-credentials", worker]
+                worker_env = {
+                    key: value for key, value in env.items()
+                    if key == STREAM_CONFIG.S3_SCOPE_KEY or key.startswith(f"{prefix}_STAGING_S3_")
+                } | {"RUNNER_TEMP": str(work)}
+                run = subprocess.run(command, cwd=work, env=worker_env, capture_output=True, check=True)
+                self.assertEqual((run.stdout, run.stderr), (b"", b""))
+                secret_file = work / "private-staging-s3.json"
+                self.assertEqual(secret_file.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(json.loads(secret_file.read_text()), {
+                    f"{prefix}_S3_ENV_{suffix}": env[f"{prefix}_STAGING_S3_{suffix}"]
+                    for suffix in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY")
+                })
+                secret_file.unlink()
+                config_path.write_text(configurations[worker].replace("objects.example", "other.example"))
+                refused = subprocess.run(command, cwd=work, env=worker_env, capture_output=True)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertFalse(secret_file.exists())
+                deploy = UPLOAD.step_text(job(workflow, f"staging-{worker}"), f"Deploy {worker} to staging")
+                self.assertIn(UPLOAD.STAGING_S3_SECRET_SUFFIX, deploy)
+                _, argv = UPLOAD.workflow_commands(workflow, worker, "1" * 40)
+                self.assertNotIn("--secrets-file", argv)
+
     def test_private_upload_uses_the_gate_and_checks_all_connections_before_deploy(self):
         text = (ROOT / ".github/workflows/deploy.yml").read_text()
         gate = job(text, "gate")

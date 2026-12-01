@@ -55,13 +55,25 @@ impl<'a> WorkerSource<'a> {
         if custody_secret.len() < 32 {
             return None;
         }
+        let (access_key, secret_key) =
+            if var("PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true") {
+                (
+                    "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID",
+                    "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY",
+                )
+            } else {
+                (
+                    "PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID",
+                    "PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY",
+                )
+            };
         let mut reader = S3Reader::new(
             uuid(&var("PRIVATE_PLAYBACK_S3_CONFIGURATION")?)?,
             var("PRIVATE_PLAYBACK_S3_BUCKET")?,
             &var("PRIVATE_PLAYBACK_S3_ENDPOINT")?,
             var("PRIVATE_PLAYBACK_S3_REGION")?,
-            secret("PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID")?.to_string(),
-            secret("PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY")?,
+            secret(access_key)?.to_string(),
+            secret(secret_key)?,
         )
         .ok()?;
         reader.observation = observation;

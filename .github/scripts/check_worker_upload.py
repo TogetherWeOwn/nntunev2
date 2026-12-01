@@ -52,6 +52,10 @@ DISARMED_IDENTITY_SECRET_SUFFIX = (
     " ${{ steps.trial-identity-secret.outcome == 'success' && "
     "format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}"
 )
+STAGING_S3_SECRET_SUFFIX = (
+    " ${{ steps.private-s3.outcome == 'success' && "
+    "format('--secrets-file {0}/private-staging-s3.json', runner.temp) || '' }}"
+)
 SYNTHETIC_INVOCATION_URL = "https://staging.example.test/v1/plans"
 INVOCATION_RECORD_MAX_BYTES = 4096
 BUILD_CMD = "worker-build --release -- --locked"
@@ -104,8 +108,9 @@ def workflow_commands(text, worker, sha):
     m = re.search(r"^          command: (deploy .*)$", deploy, re.M)
     check(m, f"missing upload command for {worker}")
     command = m.group(1).replace("${{ github.sha }}", sha)
-    # The credential-free fixtures model push deploys, where the disarmed
-    # dispatcher has no runner secret. Do not evaluate any other expression.
+    # The credential-free fixtures omit both optional staging secret files.
+    # Do not evaluate any other expression.
+    command = command.removesuffix(STAGING_S3_SECRET_SUFFIX)
     if worker == "api":
         command = command.removesuffix(DISARMED_IDENTITY_SECRET_SUFFIX)
     check("${{" not in command, f"unsubstituted expression in upload command: {command}")

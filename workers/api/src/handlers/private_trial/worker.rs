@@ -163,13 +163,25 @@ impl Selection {
             version,
             bytes: pepper.as_bytes(),
         }];
+        let (access_key, secret_key) =
+            if var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true") {
+                (
+                    "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
+                    "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
+                )
+            } else {
+                (
+                    "PRIVATE_TRIAL_S3_ACCESS_KEY_ID",
+                    "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY",
+                )
+            };
         let sender = S3CompletionSender::new(
             configuration,
             BUCKET.into(),
             &var(env, "PRIVATE_TRIAL_S3_ENDPOINT").ok_or(Unconfirmed)?,
             var(env, "PRIVATE_TRIAL_S3_REGION").ok_or(Unconfirmed)?,
-            secret(env, "PRIVATE_TRIAL_S3_ACCESS_KEY_ID")?.to_string(),
-            secret(env, "PRIVATE_TRIAL_S3_SECRET_ACCESS_KEY")?.to_string(),
+            secret(env, access_key)?.to_string(),
+            secret(env, secret_key)?.to_string(),
         )
         .map_err(|_| Unconfirmed)?;
         let bindings = BINDINGS;

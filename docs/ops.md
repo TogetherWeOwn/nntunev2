@@ -1217,6 +1217,24 @@ Keep the cohort setting, root key, custody secret and play-grant key in
 staging Worker secret custody. The shared gate validates all API and Stream
 settings before either deploy starts. The armed web build waits for both
 Workers to report successful deployments from the same run and commit.
+
+To supply the S3 keys through the protected GitHub `staging` Environment,
+set `PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE` there to the configuration ID,
+fixture bucket, HTTPS origin and signing region in that order, separated by
+single spaces. In that Environment, store the bucket-scoped read-write key as
+`PRIVATE_TRIAL_STAGING_S3_ACCESS_KEY_ID` and
+`PRIVATE_TRIAL_STAGING_S3_SECRET_ACCESS_KEY`, and the read-only key as
+`PRIVATE_PLAYBACK_STAGING_S3_ACCESS_KEY_ID` and
+`PRIVATE_PLAYBACK_STAGING_S3_SECRET_ACCESS_KEY`. Place these settings before
+arming and keep them fixed through the deploy. The armed deploy checks the
+scope and sends each pair to its own Worker version. A cleared scope on a
+fresh deploy selects the existing Worker-managed key bindings. Follow the
+[provider preflight](ops/private-staging-trial.md#provider-only-preflight)
+and verify access with both roles before arming. Confirm that multipart
+completion and digest-page PUT return version IDs, that the provider returns
+the expected SHA-256 part and composite checksums, and that version-specific
+ranged GET returns the pinned version and exact byte interval.
+
 Arm only once the browser API adapter
 and its receipt store, Stream runtime, and Library client are on the candidate.
 Before accepting the trial, verify a browser disconnect through the relay

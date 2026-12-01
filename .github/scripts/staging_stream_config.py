@@ -23,6 +23,56 @@ API_SETTINGS = {"ENVIRONMENT": UUID_V4, "LIBRARY": UUID_V4, **{
 TRIAL_DATABASES = ("UPLOAD", "AUTH", "PUBLISH", "ENROLL")
 ARMED_TRIAL_DATABASES = (*TRIAL_DATABASES, "APP")
 TRIAL_IDENTITY_MODES = {"upload": TRIAL_DATABASES[:1], "all": TRIAL_DATABASES, "app": ("APP",)}
+S3_SCOPE_FIELDS = ("CONFIGURATION", "BUCKET", "ENDPOINT", "REGION")
+S3_SCOPE_KEY = "PRIVATE_PLAYBACK_STAGING_S3_CREDENTIAL_SCOPE"
+S3_ENV_FLAG = "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS"
+S3_CREDENTIAL_PREFIX = {"api": "PRIVATE_TRIAL", "stream": "PRIVATE_PLAYBACK"}
+
+
+def uses_env_credentials(env):
+    scope = env.get(S3_SCOPE_KEY, "")
+    if not scope:
+        return False
+    expected = " ".join(env.get(f"PRIVATE_PLAYBACK_STAGING_S3_{name}", "") for name in S3_SCOPE_FIELDS)
+    if scope != expected:
+        raise ValueError(f"{S3_SCOPE_KEY} must match the staging S3 configuration")
+    return True
+
+
+def worker_credentials(env, worker):
+    prefix = S3_CREDENTIAL_PREFIX[worker]
+    key_id = env.get(f"{prefix}_STAGING_S3_ACCESS_KEY_ID", "")
+    secret = env.get(f"{prefix}_STAGING_S3_SECRET_ACCESS_KEY", "")
+    if not re.fullmatch(r"[a-zA-Z0-9]{1,128}", key_id) or not re.fullmatch(r"[!-~]{1,256}", secret):
+        raise ValueError(f"Missing or invalid private staging S3 credentials for {worker}")
+    return key_id, secret
+
+
+def trial_env_credentials(env, armed):
+    if not armed or not uses_env_credentials(env):
+        return False
+    api, stream = (worker_credentials(env, worker) for worker in ("api", "stream"))
+    if api[0] == stream[0] or api[1] == stream[1]:
+        raise ValueError("Private staging S3 upload and playback require distinct credentials")
+    return True
+
+
+def write_worker_credentials(env, worker):
+    stage = tomllib.loads(Path(f"workers/{worker}/wrangler.toml").read_text())["env"]["staging"]
+    settings = stage["vars"]
+    prefix = S3_CREDENTIAL_PREFIX[worker]
+    expected = " ".join((
+        settings["PRIVATE_PLAYBACK_S3_CONFIGURATION"], settings["PRIVATE_PLAYBACK_S3_BUCKET"],
+        settings[f"{prefix}_S3_ENDPOINT"], settings[f"{prefix}_S3_REGION"],
+    ))
+    if (stage["name"] != f"nntune-{worker}-staging" or settings.get("PRIVATE_PLAYBACK_ENABLED") != "true"
+            or settings.get(S3_ENV_FLAG) != "true" or env.get(S3_SCOPE_KEY) != expected):
+        raise ValueError("Private staging S3 credentials do not match the rendered Worker config")
+    key_id, secret = worker_credentials(env, worker)
+    os.umask(0o077)
+    with (Path(env["RUNNER_TEMP"]) / "private-staging-s3.json").open("x", encoding="ascii") as output:
+        json.dump({f"{prefix}_S3_ENV_ACCESS_KEY_ID": key_id,
+                   f"{prefix}_S3_ENV_SECRET_ACCESS_KEY": secret}, output)
 
 
 def private_vars(env, settings):
@@ -40,6 +90,8 @@ def private_vars(env, settings):
         if len(value) > 253 or not re.fullmatch(pattern, value):
             raise ValueError(f"{key} must name the dedicated staging setting")
         lines.append(f"PRIVATE_PLAYBACK_{name} = {json.dumps(value)}")
+    if uses_env_credentials(env):
+        lines.append(f'{S3_ENV_FLAG} = "true"')
     return lines
 
 
@@ -182,7 +234,12 @@ if __name__ == "__main__":
         case ["--trial-db-bindings"]:
             print("\n".join(trial_db_bindings(os.environ)))
         case ["--trial-preflight"]:
-            print(f"browser_playback={int(trial_preflight(os.environ))}")
+            armed = trial_preflight(os.environ)
+            env_credentials = trial_env_credentials(os.environ, armed)
+            print(f"browser_playback={int(armed)}")
             print(f"private_trial_upload={int(trial_upload(os.environ))}")
+            print(f"private_trial_s3_scope={os.environ[S3_SCOPE_KEY] if env_credentials else ''}")
+        case ["--worker-s3-credentials", "api" | "stream" as worker]:
+            write_worker_credentials(os.environ, worker)
         case _:
             raise SystemExit(2)
