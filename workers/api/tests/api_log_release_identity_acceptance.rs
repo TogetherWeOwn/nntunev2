@@ -205,10 +205,16 @@ fn every_api_emission_site_carries_release_mirroring_build_sha() {
     );
 
     let dispatch_body = slice_between(&production, "pub async fn dispatch(", "\nfn ");
-    assert!(dispatch_body.contains("crate::request_reference::finish("));
-    assert!(dispatch_body.contains("build_sha: &build_sha"));
-    assert!(dispatch_body.contains("api.start.misconfigured"));
-    assert!(dispatch_body.contains("\"build_sha\": build_sha"));
+    for event in ["api.request.served", "api.start.misconfigured"] {
+        assert!(dispatch_body.contains(event), "dispatch must emit {event}");
+    }
+    // `dispatch` emits ordinary, media and misconfiguration records; the
+    // existing build_sha wiring is the shape `release` must mirror.
+    assert_eq!(
+        dispatch_body.matches("\"build_sha\": build_sha").count(),
+        3,
+        "served and misconfigured must each carry the build_sha key"
+    );
 
     let store_body = slice_between(&production, "impl PgStore", "\nfn user_from_row");
     assert!(
@@ -227,8 +233,9 @@ fn every_api_emission_site_carries_release_mirroring_build_sha() {
     }
     assert_eq!(
         count_release_mirrors(dispatch_body, &production),
-        1,
-        "misconfigured must carry release == build_sha"
+        3,
+        "served and misconfigured must each carry release == build_sha \
+         (missing or mismatched release at a dispatch site)"
     );
     assert_eq!(
         count_release_mirrors(store_body, &production),
@@ -318,15 +325,17 @@ fn assert_envelope_and_release(record: &serde_json::Value, event: &str, identity
 #[test]
 fn rendered_records_for_every_event_carry_release_equal_to_build_sha() {
     for identity in [VALID_SHA, nntune_logging::BUILD_SHA_UNKNOWN] {
-        let line = nntune_logging::RequestLog {
-            trace_id: TRACE_ID,
-            route: "GET /healthz",
-            build_sha: identity,
-            start_ms: TS_MILLIS - 3,
-        }
-        .finish(nntune_logging::Worker::Api, 200, None, TS_MILLIS)
-        .unwrap();
-        let served = serde_json::from_str(&line).unwrap();
+        let served = rendered(
+            nntune_logging::Level::Info,
+            "api.request.served",
+            serde_json::json!({
+                "route": "GET /healthz",
+                "status_code": 200,
+                "duration_ms": 3,
+                "build_sha": identity,
+                "release": identity,
+            }),
+        );
         assert_envelope_and_release(&served, "api.request.served", identity);
         assert_eq!(served["fields"]["route"], "GET /healthz");
 

@@ -16,12 +16,9 @@ pub(crate) fn finish(
     if let ResponseBody::Body(bytes) = response.body() {
         let annotated = if subsonic {
             subsonic_error(bytes, request.trace_id).inspect(|_| {
-                error_class = Some("subsonic_error".to_string());
+                error_class = Some("subsonic_error");
             })
         } else if status >= 400 {
-            if let Ok(body) = std::str::from_utf8(bytes) {
-                error_class = worker_entry::response_error_code(status, body);
-            }
             logging::add_error_reference(bytes, request.trace_id)
         } else {
             None
@@ -33,12 +30,8 @@ pub(crate) fn finish(
         }
     }
 
-    if let Some(line) = request.finish(
-        Worker::Api,
-        status,
-        error_class.as_deref(),
-        worker_entry::now_millis(),
-    ) {
+    if let Some(line) = request.finish(Worker::Api, status, error_class, worker_entry::now_millis())
+    {
         #[cfg(target_arch = "wasm32")]
         worker::console_log!("{line}");
         #[cfg(not(target_arch = "wasm32"))]

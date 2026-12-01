@@ -7811,6 +7811,15 @@ fn render_header_pairs(
         cors.iter()
             .map(|(name, value)| ((*name).to_string(), value.clone())),
     );
+    if let Some(reference) = crate::logging::request_reference(trace_id) {
+        pairs.push((crate::logging::REQUEST_ID_HEADER.into(), reference.into()));
+        if !cors.is_empty() {
+            pairs.push((
+                "access-control-expose-headers".into(),
+                crate::logging::REQUEST_ID_HEADER.into(),
+            ));
+        }
+    }
     pairs
 }
 
@@ -7823,11 +7832,13 @@ fn render(
     for (name, value) in render_header_pairs(response, cors, trace_id) {
         headers.append(&name, &value)?;
     }
-    Ok(
-        Response::from_body(ResponseBody::Body(response.body.clone().into_bytes()))?
-            .with_status(response.status)
-            .with_headers(headers),
-    )
+    let body = (response.status >= 400)
+        .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
+        .flatten()
+        .unwrap_or_else(|| response.body.clone().into_bytes());
+    Ok(Response::from_body(ResponseBody::Body(body))?
+        .with_status(response.status)
+        .with_headers(headers))
 }
 
 fn internal_response() -> handlers::Response {
@@ -8094,7 +8105,7 @@ where
 /// api-owned registry code and 401/403 each map to several codes, so
 /// guessing would mislabel the group. Success bodies are never inspected:
 /// callers only ask for 4xx/5xx responses.
-pub(crate) fn response_error_code(status: u16, body: &str) -> Option<String> {
+fn response_error_code(status: u16, body: &str) -> Option<String> {
     let from_body = serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|value| value.get("code")?.as_str().map(str::to_string));
@@ -8722,6 +8733,9 @@ async fn stream_service_get(
     headers.set("x-content-type-options", "nosniff")?;
     headers.delete("set-cookie")?;
     headers.set(crate::logging::TRACE_HEADER, trace_id)?;
+    if let Some(reference) = crate::logging::request_reference(trace_id) {
+        headers.set(crate::logging::REQUEST_ID_HEADER, reference)?;
+    }
     Ok(response)
 }
 
@@ -8836,70 +8850,47 @@ pub(crate) async fn collect_worker_body(req: &mut Request, body_cap: usize) -> C
 }
 
 pub(crate) fn request_trace(req: &Request) -> String {
-    let incoming_trace = req
-        .headers()
-        .get(crate::logging::TRACE_HEADER)
-        .ok()
-        .flatten();
-    // The Stream binding constructs a request against this synthetic host.
-    // A public caller goes through the edge and gets its own Ray ID.
-    let internal = incoming_trace.is_some()
-        && req.path().starts_with("/internal/")
+    let header = |name| req.headers().get(name).ok().flatten();
+    if req.path().starts_with("/internal/")
         && req
             .url()
-            .is_ok_and(|url| url.host_str() == Some("nntune-api"));
-    let ray = (!internal)
-        .then(|| req.headers().get("cf-ray").ok().flatten())
-        .flatten();
-    crate::logging::resolve_request_trace(ray.as_deref(), incoming_trace.as_deref())
+            .is_ok_and(|url| url.host_str() == Some("nntune-api"))
+    {
+        return crate::logging::resolve_trace_id(header(crate::logging::TRACE_HEADER).as_deref());
+    }
+    crate::logging::resolve_request_trace(header("cf-ray").as_deref(), None)
 }
 
-pub async fn dispatch(req: Request, env: Env) -> WorkerResult<Response> {
-    let start_ms = now_millis();
+pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
+    let start_ms = now_millis();
+    // Build identity first: every record below carries it, including the
+    // fail-closed paths. An absent or invalid var becomes explicit
+    // `"unknown"`, never a missing key.
     let build_sha = build_sha_from_env(&env);
-    let path = req.path();
-    let path = if crate::ingest_session_http::Route::claims(&path) {
-        "/v1/ingest/sessions/{action}".to_owned()
-    } else if path.starts_with(handlers::browser_playback_relay::MEDIA_PREFIX) {
-        "/v1/plays/media/{track}/{tab}/{play}".to_owned()
-    } else if matches!(
-        path.as_str(),
-        nntune_core::playback_custody::LEASE_PATH | nntune_core::playback_custody::RESOLVE_PATH
-    ) {
-        path
-    } else {
-        served_display_path(&path)
+    let finish_early = |result, route: &str| {
+        crate::request_reference::finish(
+            result,
+            crate::logging::RequestLog {
+                trace_id: &trace_id,
+                route,
+                build_sha: &build_sha,
+                start_ms,
+            },
+            false,
+        )
     };
-    let route = format!("{} {path}", req.method());
-    let result = dispatch_request(req, env, &trace_id, &build_sha).await;
-    crate::request_reference::finish(
-        result,
-        crate::logging::RequestLog {
-            trace_id: &trace_id,
-            route: &route,
-            build_sha: &build_sha,
-            start_ms,
-        },
-        false,
-    )
-}
-
-async fn dispatch_request(
-    mut req: Request,
-    env: Env,
-    trace_id: &str,
-    build_sha: &str,
-) -> WorkerResult<Response> {
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if crate::ingest_session_http::Route::claims(&req.path()) {
-        return crate::ingest_session_worker::dispatch(req, &env).await;
+        let result = crate::ingest_session_worker::dispatch(req, &env).await;
+        return finish_early(result, "/v1/ingest/sessions/{action}");
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if req.path() == handlers::private_trial::worker::IDENTITY_PATH {
         let response =
-            handlers::private_trial::worker::probe_identity(&req, &env, build_sha, trace_id).await;
-        return render(&response, &[], trace_id);
+            handlers::private_trial::worker::probe_identity(&req, &env, &build_sha, &trace_id)
+                .await;
+        return finish_early(render(&response, &[], &trace_id), "private_trial_identity");
     }
     let Some(config) = config_from_env(&env) else {
         // Misconfiguration is an operator problem; clients only ever see
@@ -8907,17 +8898,23 @@ async fn dispatch_request(
         let _ = emit_record(
             crate::logging::Level::Error,
             "api.start.misconfigured",
-            trace_id,
+            &trace_id,
             serde_json::json!({"error_class": "internal_error", "build_sha": build_sha, "release": build_sha}),
         );
-        return internal_render(trace_id);
+        return finish_early(
+            internal_render(&trace_id),
+            &served_display_path(&req.path()),
+        );
     };
     // `GET /healthz` reports the same normalized identity the log lines carry.
-    let config = config.with_build_sha(Some(build_sha));
+    let config = config.with_build_sha(Some(build_sha.as_str()));
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let trial = if req.method() == Method::Post && req.path() == handlers::private_trial::PATH {
         let Some(selection) = handlers::private_trial::worker::selected(&env) else {
-            return render(&handlers::not_found(), &[], trace_id);
+            return finish_early(
+                render(&handlers::not_found(), &[], &trace_id),
+                "private_trial",
+            );
         };
         Some(selection)
     } else {
@@ -8977,7 +8974,7 @@ async fn dispatch_request(
         cfg: &config,
         store: &PgStore {
             env: Some(env.clone()),
-            trace_id: trace_id.to_owned(),
+            trace_id: trace_id.clone(),
             mirror_binding: MirrorBinding::from_env(&env),
             #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
             work_deadline_observer: None,
@@ -8993,7 +8990,7 @@ async fn dispatch_request(
         mailer: &WebhookMailer {
             origin: config.origin.clone(),
             env: env.clone(),
-            trace_id: trace_id.to_owned(),
+            trace_id: trace_id.clone(),
         },
         dialer: &SocketDialer,
         dns: &DohDns,
@@ -9001,20 +8998,49 @@ async fn dispatch_request(
         now: worker::Date::now().as_millis() / 1000,
         source_ip: client_source_ip(&headers_map),
     };
+    let served_method = request.method.clone();
+    let served_path = served_display_path(&request.path);
     let stream_get = async |get: handlers::browser_playback_relay::StreamGet<'_>| {
-        stream_service_get(&env, &req, trace_id, get).await
+        stream_service_get(&env, &req, &trace_id, get).await
     };
     let playback_response =
         match private_browser_custody::dispatch(&env, ctx.store, &config, &request, &collected)
             .await
         {
-            Some(response) => Some(Ok(response)),
-            None => relay_media(&ctx, &request, &collected, &headers_map, stream_get).await,
+            // Custody dispatch only matches two static paths.
+            Some(response) => Some((format!("POST {}", request.path), Ok(response))),
+            None => relay_media(&ctx, &request, &collected, &headers_map, stream_get)
+                .await
+                .map(|response| ("GET /v1/plays/media/{track}/{tab}/{play}".into(), response)),
         };
-    if let Some(result) = playback_response {
-        return result
-            .and_then(|response| response.map_err(|_| handlers::unavailable()))
-            .or_else(|refusal| render(&refusal, &[], trace_id));
+    if let Some((route, result)) = playback_response {
+        let result = result.and_then(|response| response.map_err(|_| handlers::unavailable()));
+        let mut error_class = None;
+        let response = result.or_else(|refusal| {
+            error_class = response_error_code(refusal.status, &refusal.body);
+            render(&refusal, &[], &trace_id)
+        })?;
+        let status = response.status_code();
+        let level = if status >= 500 {
+            crate::logging::Level::Error
+        } else {
+            crate::logging::Level::Info
+        };
+        let _ = emit_record(
+            level,
+            "api.request.served",
+            &trace_id,
+            serde_json::json!({
+                "request_id": crate::logging::request_reference(&trace_id),
+                "route": route,
+                "status_code": status,
+                "error_class": error_class.or_else(|| served_error_class(status, "")),
+                "duration_ms": now_millis().saturating_sub(start_ms),
+                "build_sha": build_sha,
+                "release": build_sha,
+            }),
+        );
+        return Ok(response);
     }
     let response = dispatch_collected(collected, request, async |collected_request| {
         #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
@@ -9030,6 +9056,27 @@ async fn dispatch_request(
         handle_with_transport_headers(&ctx, collected_request, &headers_map).await
     })
     .await;
+    // One structured line per served request: route, status, latency, and
+    // the error registry code when the response maps to one.
+    let level = if response.status >= 500 {
+        crate::logging::Level::Error
+    } else {
+        crate::logging::Level::Info
+    };
+    let mut fields = serde_json::json!({
+        "request_id": crate::logging::request_reference(&trace_id),
+        "route": format!("{served_method} {served_path}"),
+        "status_code": response.status,
+        "duration_ms": now_millis().saturating_sub(start_ms),
+        "build_sha": build_sha,
+        "release": build_sha,
+    });
+    if response.status >= 400 {
+        if let Some(code) = served_error_class(response.status, &response.body) {
+            fields["error_class"] = serde_json::Value::String(code);
+        }
+    }
+    let _ = emit_record(level, "api.request.served", &trace_id, fields);
     // Exact match only: the configured origin is the one frontend origin
     // this Worker trusts with credentialed cross-origin calls. The raw
     // request Origin goes into the tested `cors_headers` decision — never
@@ -9039,7 +9086,15 @@ async fn dispatch_request(
         headers_map.get("origin").map(String::as_str),
         &config.origin,
     );
-    render(&response, &cors, trace_id)
+    render(&response, &cors, &trace_id)
+}
+
+fn served_error_class(status: u16, body: &str) -> Option<String> {
+    response_error_code(status, body).or(match status {
+        500.. => Some("server_error".to_owned()),
+        400.. => Some("client_error".to_owned()),
+        _ => None,
+    })
 }
 
 /// Client address for audit rows and rate-limit keys. Header data is not
@@ -10222,6 +10277,9 @@ mod tests {
             production.contains("crate::logging::parse_build_sha"),
             "the reader must normalize through the shared validator"
         );
+        // The served `build_sha` key is set on the `fields` value built
+        // before the `emit_record` call, so a forward window from the event
+        // name would miss it: pin the enclosing function bodies instead.
         let dispatch_body = production
             .split_once("pub async fn dispatch(")
             .expect("dispatch must exist")
@@ -10229,9 +10287,17 @@ mod tests {
             .split_once("\nfn ")
             .expect("a following fn must bound dispatch")
             .0;
-        assert!(dispatch_body.contains("build_sha: &build_sha"));
-        assert!(dispatch_body.contains("api.start.misconfigured"));
-        assert!(dispatch_body.contains("\"build_sha\": build_sha"));
+        for event in ["api.request.served", "api.start.misconfigured"] {
+            assert!(dispatch_body.contains(event), "dispatch must emit {event}");
+        }
+        // Match the key literal inside the `json!` fields, not the bare
+        // substring: `let build_sha = …` alone must never satisfy this.
+        // `dispatch` emits ordinary, media and misconfiguration records.
+        assert_eq!(
+            dispatch_body.matches("\"build_sha\": build_sha").count(),
+            3,
+            "each dispatch log must carry the build_sha key"
+        );
         let store_body = production
             .split_once("impl PgStore")
             .expect("PgStore impl must exist")

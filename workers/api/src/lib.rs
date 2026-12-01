@@ -503,6 +503,13 @@ fn subsonic_rest_enabled(value: Option<&str>) -> bool {
     value == Some("1")
 }
 
+// The fetch macro logs returned errors. A runtime error may carry request
+// input, so expose only a fixed diagnostic for either Subsonic branch.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn opaque_subsonic_result<T>(result: worker::Result<T>) -> worker::Result<T> {
+    result.map_err(|_| worker::Error::RustError("Subsonic request failed".into()))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn finish_subsonic(
     result: Result<Response>,
@@ -511,7 +518,7 @@ fn finish_subsonic(
     env: &Env,
     start_ms: u64,
 ) -> Result<Response> {
-    let response = result.or_else(|_| {
+    let response = opaque_subsonic_result(result).or_else(|_| {
         use nntune_subsonic::staging_rejection::{RejectionFormat, StagingRejection};
         subsonic_staging_response::respond_fixed_rejection(
             StagingRejection::Unavailable,
@@ -532,7 +539,30 @@ fn finish_subsonic(
 
 #[cfg(test)]
 mod subsonic_routing_tests {
-    use super::{is_subsonic_path, subsonic_rest_enabled};
+    use super::{is_subsonic_path, opaque_subsonic_result, subsonic_rest_enabled};
+
+    #[test]
+    fn subsonic_fetch_errors_are_opaque() {
+        let raw_error = worker::Error::RustError(
+            "/rest/ping?p=canary1&t=canary2&s=canary3&u=canary4&apiKey=canary5&password=canary6&token=canary7"
+                .into(),
+        );
+        let safe = opaque_subsonic_result::<()>(Err(raw_error)).unwrap_err();
+        assert_eq!(safe.to_string(), "Subsonic request failed");
+        assert_eq!(opaque_subsonic_result(Ok(42)).unwrap(), 42);
+
+        // The native test can't run the wasm-only fetch branches. Pin each
+        // return so bypassing the error mapping fails here too.
+        let fetch = include_str!("lib.rs")
+            .split_once("pub async fn main(")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert_eq!(fetch.matches("return finish_subsonic(response,").count(), 2);
+        assert!(include_str!("lib.rs").contains("let response = opaque_subsonic_result(result)"));
+    }
 
     #[test]
     fn authenticated_mount_requires_explicit_arming() {
