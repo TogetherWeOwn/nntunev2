@@ -12,7 +12,7 @@ use nntune_core::{
     media_envelope::EnvelopeContext,
     origin_sealer::MAX_NEW_PLAINTEXT,
     s3_kofra::KofraPin,
-    s3_locator::{S3Binding, S3MediaMetadata},
+    s3_locator::{S3Binding, S3Locator, S3MediaMetadata},
     s3_signing::{encode_query_value, S3PresignedPart, S3SigningKey},
 };
 use sha2::{Digest, Sha256};
@@ -485,17 +485,34 @@ impl S3CompletionSender {
             .headers
             .get("x-amz-version-id")
             .map_err(|_| InvalidResponse)?;
-        let etag = reply.headers.get("etag").map_err(|_| InvalidResponse)?;
-        let observed_locator = binding
-            .matches_headers(etag.as_deref(), version.as_deref())
-            .then_some(locator);
+        let observed_locator = if matches!(binding, S3Binding::Kofra(_)) {
+            let etag = reply.headers.get("etag").map_err(|_| InvalidResponse)?;
+            binding
+                .matches_headers(etag.as_deref(), version.as_deref())
+                .then_some(Cow::Borrowed(locator))
+        } else {
+            version
+                .map(|observed| {
+                    if observed.contains(',') {
+                        return Err(InvalidResponse);
+                    }
+                    S3Locator::new(
+                        self.bucket.clone(),
+                        locator.key().into(),
+                        S3Binding::VersionId(observed),
+                    )
+                    .map(Cow::Owned)
+                    .map_err(|_| InvalidResponse)
+                })
+                .transpose()?
+        };
         let content_length = content_length(&reply.headers).map_err(|()| InvalidResponse)?;
         completed
             .verify_head(
                 context,
                 Some(HeadReceipt {
                     configuration: Some(self.configuration),
-                    locator: observed_locator,
+                    locator: observed_locator.as_deref(),
                     content_length,
                 }),
             )
