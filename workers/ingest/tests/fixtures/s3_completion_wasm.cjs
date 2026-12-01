@@ -83,7 +83,7 @@ async function verifySignedRequest(request, method, query, operationHeaders, obj
 
 const retirementBucket = 'nntunev2-private-fixtures-staging';
 
-for (const mode of ['unversioned', 'versioned', 'corrupt']) {
+for (const mode of ['unversioned', 'versioned', 'corrupt', 'existing-page', 'corrupt-existing-page']) {
   test(`Kofra conditionally writes and verifies ${mode} media and pages`, async (t) => {
     const targetBucket = 'nntune-staging';
     const namespace = 'http://s3.amazonaws.com/doc/2006-03-01/';
@@ -95,6 +95,8 @@ for (const mode of ['unversioned', 'versioned', 'corrupt']) {
     let ciphertext;
     let page;
     let conditionalCompletions = 0;
+    let inspectedExistingPage = false;
+    const existingPage = mode.endsWith('existing-page');
     t.mock.method(globalThis, 'fetch', async (request) => {
       const { pathname, search } = new URL(request.url);
       const key = pathname.slice(`/${targetBucket}/`.length);
@@ -129,28 +131,61 @@ for (const mode of ['unversioned', 'versioned', 'corrupt']) {
         assert.equal(key, `${sidecarKey}/${sha256(bytes)}`);
         page = await verifySignedRequest(request, 'PUT', '', { 'if-none-match': '*',
           'x-amz-checksum-sha256': checksum(bytes) }, pagePath, targetBucket);
+        if (existingPage) return new Response(null, { status: 412 });
         return new Response(null, { headers: { etag: '"page"',
           ...(providerVersion ? { 'x-amz-version-id': providerVersion } : {}) } });
       }
       const isMedia = key === mediaPath;
       const bytes = isMedia ? ciphertext : page;
       const query = providerVersion ? `versionId=${providerVersion}` : '';
-      await verifySignedRequest(request, request.method, query, {}, isMedia ? mediaPath : pagePath, targetBucket);
       const headers = objectHeaders(bytes, isMedia ? '"media"' : '"page"');
+      if (!isMedia && request.method === 'HEAD') {
+        assert.ok(existingPage);
+        assert.equal(inspectedExistingPage, false);
+        inspectedExistingPage = true;
+        await verifySignedRequest(request, 'HEAD', '', { 'x-amz-checksum-mode': 'ENABLED' }, pagePath, targetBucket);
+        return new Response(null, { headers });
+      }
+      await verifySignedRequest(request, request.method, query, {}, isMedia ? mediaPath : pagePath, targetBucket);
       if (request.method === 'HEAD') return new Response(null, { headers });
-      if (mode === 'corrupt' && isMedia) {
+      if ((mode === 'corrupt' && isMedia) || (mode === 'corrupt-existing-page' && !isMedia)) {
         const changed = Buffer.from(bytes);
         changed[changed.length - 1] ^= 1;
         return new Response(changed, { headers });
       }
       return new Response(bytes, { headers });
     });
-    if (mode === 'corrupt') await assert.rejects(complete('readback-kofra'));
+    if (mode.startsWith('corrupt')) await assert.rejects(complete('readback-kofra'));
     else assert.match(await complete('readback-kofra'), /^kofra:[0-9a-f]{64}:"media":/);
     assert.equal(conditionalCompletions, providerVersion ? 1 : 2);
+    assert.equal(inspectedExistingPage, existingPage);
     assert.ok(page, 'must publish the synthetic page before verifying the complete inventory');
   });
 }
+
+test('Kofra programmatic recovery checks the durable marker and observed identity with read-only HEAD', async (t) => {
+  const address = sha256(Buffer.concat([Buffer.from('nntune-kofra-media-v1\0'), Buffer.alloc(230, 3), Buffer.alloc(32, 4)]));
+  const valid = { 'content-length': String(5_244_160 + 65), etag: '"recovered"',
+    [completionMarker]: initiationHeaders[completionMarker] };
+  let headers = valid;
+  const fetch = t.mock.method(globalThis, 'fetch', async (request) => {
+    const body = await verifySignedRequest(request, 'HEAD', '', { 'x-amz-checksum-mode': 'ENABLED' },
+      `${mediaKey}/${address}`, 'nntune-staging');
+    assert.equal(body.length, 0);
+    return new Response(null, { headers });
+  });
+  assert.equal(await recoverProgrammaticAtProvider('kofra'), `kofra:${address}:"recovered":`);
+  headers = { ...valid, 'x-amz-version-id': 'retained' };
+  assert.equal(await recoverProgrammaticAtProvider('kofra'), `kofra:${address}:"recovered":retained`);
+  for (const [field, value] of [[completionMarker, 'different'], [completionMarker, undefined],
+    ['etag', undefined], ['content-length', '65'], ['x-amz-checksum-sha256', 'incorrect']]) {
+    headers = { ...valid };
+    if (value === undefined) delete headers[field];
+    else headers[field] = value;
+    await assert.rejects(recoverProgrammaticAtProvider('kofra'), rejectedWith(transportFailure));
+  }
+  assert.equal(fetch.mock.callCount(), 7);
+});
 
 function listedParts(marker, numbers, next) {
   const parts = numbers.map((number) => `<Part><PartNumber>${number}</PartNumber>`
