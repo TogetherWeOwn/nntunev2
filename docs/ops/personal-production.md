@@ -18,12 +18,34 @@ protected dispatch and 30-minute production watch.
 | Workers | Production Web, API and Stream have no deployed scripts. Staging and the Drop Box have their own Workers. | Seed the binding-free production maintenance Worker first. Bootstrap the API without routes or preview URLs. |
 | App Postgres | The existing PS-5 cluster has the staging logical database. The reserved production Hyperdrive points at `postgres` with caching enabled. | Create an isolated logical database on the existing cluster through the protected database lane. Verify its empty baseline and provider snapshot before applying the reviewed schema. Point production Hyperdrive at the launch database with a scoped runtime role and caching disabled. |
 | MusicBrainz | The replacement PS-5 has a read identity and a staging Hyperdrive. The direct TLS reader can select the ten mirror tables with no write privileges on them. | Reuse the CC0 origin through a dedicated verified read-only production Hyperdrive. Enable the optional API `MB_DB` binding only after checking split pool capacity, origin privileges and cache settings. |
-| GitHub | The `production` Environment restricts dispatches to `main` and has no secrets. | Use distinct production credentials. Scope Cloudflare permissions to each protected writer and store exact release acceptance in the Environment. |
+| GitHub | The `production` Environment restricts dispatches to `main`. | Use distinct production credentials. Scope Cloudflare permissions to each protected writer and store exact release acceptance in the Environment. |
 
 This topology uses the existing Cloudflare account and PlanetScale clusters.
 Keep the reserved app database and the retired MusicBrainz Hyperdrive ID out
 of deploy inputs. See the [database bootstrap procedure](../production-database-bootstrap.md)
 and [binding inventory](../ops.md#hyperdrive-bindings).
+
+## Protected first-launch phases
+
+Use the [manual first-launch workflow](../../.github/workflows/production-first-launch.yml)
+after release approval. Dispatch attempt one from protected main with
+`PRODUCTION_DEPLOY_ENABLED=true` and the approved SHA and phase in the production Environment.
+
+1. Qualify the isolated `nntune-maintenance-staging` Worker via its configured
+   workers.dev URL. [Seed production](../ops.md#production-seed-precondition-one-time)
+   and pin its SHA, version and deployment. Keep the module bytes stable through cutover.
+2. Bootstrap `nntunev2_production` and verify the empty baseline and pre-schema snapshot.
+   The protected database admission binds the SHA, manifest, host, login, OID and snapshot.
+   Keep the one-use owner invitation in private custody. If it expires, reconcile and
+   replace it through an approved database operation before proceeding.
+3. Record the successful migration SHA. Provision Hyperdrive with the scoped runtime
+   role and zone, DNS, Workers route and domain read permissions. Publish the unrouted API.
+4. Verify Access and record the edge cutover IDs. Clear `PRODUCTION_FIRST_LAUNCH_MODE`
+   before opening Web promotion. Promotion checks the migration and live API SHA.
+5. For a successor, withdraw cutover first and repeat admission and migration verification.
+   Supply `PRODUCTION_REPLACED_API_SHA` to replace the previous unrouted API. Recover Web
+   with its sealed intent. Recover the edge with the protected `sha`, `zone`, `dns_id`
+   and sorted `route_ids` record. Keep Access in force through withdrawal.
 
 ## Build and validate the Worker configuration
 
@@ -86,16 +108,16 @@ probes check denial again, authenticate with the token and verify Web health.
 The final smoke also requires the serving build SHA.
 
 Keep the owner as the sole allowed human while creating the first app account.
-Set `PRODUCTION_INVITES_REQUIRED=false` for this bounded owner bootstrap.
-Promote that account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion),
-then require invites and read back the final production configuration.
+The first-launch workflow keeps `PRODUCTION_INVITES_REQUIRED=true` and issues
+the bound owner invitation during the protected schema phase. Promote that
+account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion)
+under its own release admission.
 
 Pin Web and API build IDs, sign in as the owner and load Library. When
 `PRODUCTION_SUBSONIC_ENABLED=true`, configure the dedicated pepper and the
 owner's private-listening entitlement. Provision a Subsonic credential and
 verify an authenticated `/rest/ping.view` with a native client. Verify direct Worker and anonymous
 browser requests are denied.
-The switch-off removes the production API routes and native bypass and restores
-the maintenance allocation under the protected release procedure. Preserve
-the database and snapshot. Admission, Worker publication and DNS/Access
-cutover need protected workflows before this procedure can run.
+First-launch recovery withdraws the apex address, restores the maintenance
+allocation under the protected release procedure, and preserves the database
+and snapshot. Native bypass belongs to the later Subsonic arm.

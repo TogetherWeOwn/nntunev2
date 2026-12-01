@@ -51,7 +51,7 @@ on:
         type: string
         default: ""
       mode:
-        description: "Seed unexposed maintenance or recover a recorded rollout (app promotion is disabled)"
+        description: "Promote an admitted app, seed unexposed maintenance, or recover a recorded rollout"
         type: choice
         options: [promote, bootstrap-maintenance, recover-worker]
         default: promote
@@ -102,6 +102,7 @@ jobs:
           DEPLOY_MODE: ${{ inputs.mode }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           PRODUCTION_DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
+          PRODUCTION_APP_PROMOTION_ENABLED: ${{ vars.PRODUCTION_APP_PROMOTION_ENABLED }}
           PRODUCTION_DOMAIN: ${{ vars.PRODUCTION_DOMAIN }}
           UNPROTECTED_ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
           UNPROTECTED_WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
@@ -133,11 +134,16 @@ jobs:
           if [ "$DEPLOY_MODE" = recover-worker ]; then
             [[ "${RECOVERY_RUN_ID:-}" =~ ^[1-9][0-9]{0,15}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]] ||
               { echo '::error::Recovery requires an original run ID and a fresh dispatch'; exit 1; }
-          else
-            [ "$DEPLOY_MODE" = bootstrap-maintenance ] ||
+          elif [ "$DEPLOY_MODE" = promote ]; then
+            [[ "${PRODUCTION_APP_PROMOTION_ENABLED:-}" == true && "$domain" == nntune.com ]] ||
               { echo '::error::Application promotion is disabled'; exit 1; }
+            [[ "$INPUT_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]] ||
+              { echo '::error::Use a fresh dispatch at the exact candidate main commit'; exit 1; }
+          elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
               { echo '::error::Bootstrap SHA must match the dispatched main commit'; exit 1; }
+          else
+            exit 1
           fi
           echo "sha=$INPUT_SHA" >> "$GITHUB_OUTPUT"
           echo "domain=$domain" >> "$GITHUB_OUTPUT"
@@ -289,8 +295,10 @@ jobs:
         env:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
+          FIRST_LAUNCH_MODE: ${{ vars.PRODUCTION_FIRST_LAUNCH_MODE }}
         run: |
           set -euo pipefail
+          test -z "${FIRST_LAUNCH_MODE:-}"
           if [ -z "$ACCEPTED_SHA" ] || [ "$DEPLOY_SHA" != "$ACCEPTED_SHA" ]; then
             echo '::error::Dispatch SHA must match PRODUCTION_ACCEPTED_SHA in the production Environment'
             exit 1
@@ -343,13 +351,16 @@ jobs:
       - name: Require production apex Access before uploading
         env:
           DOMAIN: ${{ needs.preflight.outputs.domain }}
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+          MIGRATED_SHA: ${{ vars.PRODUCTION_MIGRATED_SHA }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           node --input-type=module - <<'JS'
-          import { productionSmokeAccess, verifyProductionAccessDenial } from './bin/smoke.mjs';
-          productionSmokeAccess(process.env);
+          import { verifyProductionAccessDenial } from './bin/smoke.mjs';
+          import { verifyLiveApi } from './ci/production-first-launch.mjs';
           await verifyProductionAccessDenial(`https://${process.env.DOMAIN}`);
+          await verifyLiveApi(process.env);
           JS
       - name: Require verified private rollback target before upload
         env: &rollback-env
