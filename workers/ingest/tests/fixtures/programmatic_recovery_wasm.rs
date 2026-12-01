@@ -27,6 +27,11 @@ fn media_key(identities: &[[u8; 16]; 6]) -> String {
 
 #[wasm_bindgen]
 pub async fn s3_programmatic_recovery_entry_test(mode: &str) -> Result<String, JsValue> {
+    let target_bucket = if mode == "kofra" {
+        "nntune-staging"
+    } else {
+        BUCKET
+    };
     let context = EnvelopeContext {
         identities: [id(1), id(2), id(3), id(0xab), id(0xcd), id(7)],
         plaintext_len: 80 * PLAIN_CHUNK_SIZE + 1,
@@ -34,7 +39,7 @@ pub async fn s3_programmatic_recovery_entry_test(mode: &str) -> Result<String, J
     };
     let key = media_key(&context.identities);
     let target = UploadTarget {
-        bucket: BUCKET,
+        bucket: target_bucket,
         key: &key,
         upload_id: "fixture+/=?",
     };
@@ -43,14 +48,14 @@ pub async fn s3_programmatic_recovery_entry_test(mode: &str) -> Result<String, J
     let bucket = if mode == "wrong-bucket" {
         "other-fixture-bucket"
     } else {
-        BUCKET
+        target_bucket
     };
     let provider = if mode == "wrong-provider" {
         id(8)
     } else {
         id(7)
     };
-    let sender = sender(provider, bucket);
+    let sender = sender(provider, bucket).with_media_address(&[3; 230], &[4; 32]);
     let parts = [[1; 32], [2; 32]];
     let parts = if mode == "wrong-count" {
         &parts[..1]
@@ -61,10 +66,13 @@ pub async fn s3_programmatic_recovery_entry_test(mode: &str) -> Result<String, J
         .recover_programmatic_completion(&upload, parts)
         .await
         .map_err(|error| JsValue::from_str(&format!("{error:?}")))?;
-    let S3Binding::VersionId(version) = completed.metadata().locator().binding() else {
-        unreachable!("recovery always binds a version")
-    };
-    Ok(version.clone())
+    Ok(completed
+        .metadata()
+        .locator()
+        .binding()
+        .storage_pin()
+        .unwrap()
+        .into())
 }
 
 #[wasm_bindgen]

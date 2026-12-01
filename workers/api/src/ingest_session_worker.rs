@@ -221,6 +221,7 @@ async fn operate(
             let intent = load_upload(writer, auth, &scoped, id, &reload)
                 .await
                 .map_err(part_error)?;
+            let sender = sender.with_media_address(&intent.record, &intent.plaintext_sha256);
             let [_, _, _, object, generation, _] = intent.context.identities;
             let key = format!("media/{}/{}", uuid_text(object), uuid_text(generation));
             let cutoff = UNIX_EPOCH
@@ -279,6 +280,7 @@ async fn operate(
                 .await
                 .map_err(part_error)?;
             let (sender, bucket) = runtime.sender(env).ok_or(UNAVAILABLE)?;
+            let sender = sender.with_media_address(&intent.record, &intent.plaintext_sha256);
             let root = StageRuntime::root(env).ok_or(UNAVAILABLE)?;
             let retain_until =
                 i64::try_from(now_millis() / 1000 + 86_400).map_err(|_| UNAVAILABLE)?;

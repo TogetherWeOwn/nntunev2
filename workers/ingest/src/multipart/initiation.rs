@@ -35,6 +35,17 @@ impl<'a> InitiatedUpload<'a> {
         status: u16,
         body: &[u8],
     ) -> Result<Self> {
+        Self::verify_at(configuration, bucket, key, key, status, body)
+    }
+
+    pub(super) fn verify_at(
+        configuration: [u8; 16],
+        bucket: &'a str,
+        key: &'a str,
+        physical_key: &str,
+        status: u16,
+        body: &[u8],
+    ) -> Result<Self> {
         if status != 200 {
             return Err(InitiationReceipt);
         }
@@ -75,7 +86,7 @@ impl<'a> InitiatedUpload<'a> {
             }
             match field.as_str() {
                 "Bucket" if !saw_bucket && value == bucket => saw_bucket = true,
-                "Key" if !saw_key && value == key => saw_key = true,
+                "Key" if !saw_key && value == physical_key => saw_key = true,
                 "UploadId" if upload_id.is_none() && valid_upload_id(&value) => {
                     upload_id = Some(value)
                 }
