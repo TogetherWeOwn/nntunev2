@@ -23,6 +23,7 @@ ARCHIVE_LIMIT = 32 << 20
 MEMBER_LIMIT = 48 << 20
 METADATA = {"TIMESTAMP", "SCHEMA_SEQUENCE", "REPLICATION_SEQUENCE"}
 PENDING = {"dbmirror_pending", "dbmirror_pendingdata"}
+PENDING_PATHS = {f"mbdump/{name}": name for name in PENDING}
 TABLE = re.compile(r'"musicbrainz"\."([a-z0-9_]+)"')
 FIELD = re.compile(r'''"([a-zA-Z0-9_]+)"=(?:'((?:''|\\['\\]|\\(?!['\\])|[^'\\])*)')? ''')
 ESCAPE = re.compile(r"''|\\['\\]")
@@ -80,16 +81,19 @@ def latest(token):
 def verify(archive, signature, keyring, fingerprint, work):
     if not re.fullmatch(r"[A-F0-9]{40}|[A-F0-9]{64}", fingerprint):
         raise RefreshError("invalid_feed_signer")
-    keyring = keyring.resolve(strict=True)
-    with tempfile.TemporaryDirectory(dir=work) as directory:
-        path = Path(directory)
-        (path / "packet").write_bytes(archive)
-        (path / "signature").write_bytes(signature)
-        result = subprocess.run(
-            ["gpgv", "--homedir", directory, "--keyring", str(keyring), "--status-fd", "1",
-             str(path / "signature"), str(path / "packet")],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, timeout=20,
-        )
+    try:
+        keyring = keyring.resolve(strict=True)
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            path = Path(directory)
+            (path / "packet").write_bytes(archive)
+            (path / "signature").write_bytes(signature)
+            result = subprocess.run(
+                ["gpgv", "--homedir", directory, "--keyring", str(keyring), "--status-fd", "1",
+                 str(path / "signature"), str(path / "packet")],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={}, timeout=20,
+            )
+    except (OSError, subprocess.SubprocessError):
+        raise RefreshError("signature_verifier_failed") from None
     valid = [line.split() for line in result.stdout.splitlines() if line.startswith(b"[GNUPG:] VALIDSIG ")]
     if result.returncode or len(valid) != 1 or valid[0][-1] != fingerprint.encode():
         raise RefreshError("signature_mismatch")
@@ -114,7 +118,7 @@ def packet_members(archive):
     found = {}
     with bz2.BZ2File(io.BytesIO(archive)) as source:
         for member in members(source):
-            name = member.name.removeprefix("mbdump/") if member.name in {f"mbdump/{item}" for item in PENDING} else member.name
+            name = PENDING_PATHS.get(member.name, member.name)
             if member.isdir() or name in found or name not in METADATA | PENDING | {"COPYING", "README"}:
                 raise ValueError("unexpected replication archive member")
             limit = MEMBER_LIMIT if name in PENDING else 64 << 10

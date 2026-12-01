@@ -243,7 +243,8 @@ Do not extend the spike, and do not copy its approach into new code.
   annotations, and the hourly Live Data Feed replication packets.
   NC-licensed data never ships in this paid product and must not be
   ingested into the product mirror; keep the mirror CC0-only unless
-  a licence decision says otherwise.
+  a licence decision says otherwise. [ADR 0016](docs/adr/0016-private-musicbrainz-live-data-feed.md)
+  permits filtered hourly packets for the private non-commercial launch.
 - CritiqueBrainz: use only **CC BY-SA** reviews, with attribution.
   Skip any review under an NC variant.
 - **MLHD+ is never used** — not in the product, not in tooling.
