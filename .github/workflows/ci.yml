@@ -1632,6 +1632,8 @@ jobs:
         run: node --test ci/test-release-promotion-proof.cjs
       - name: Exercise first-release admission, maintenance seed and rollback (offline)
         run: node --test ci/test-production-maintenance.mjs ci/test-production-switch-off.mjs
+      - name: Validate first-release Worker and edge configuration
+        run: python3 -I -B ci/test_production_launch_config.py
       - name: Unit-test candidate staging admission (offline synthetic evidence only)
         run: python3 ci/test_staging_admission.py
       - name: Test ordinary API build artifact verification offline
