@@ -279,6 +279,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             MEMBER,
             "req-b",
+            RequestStatus::Open,
             RequestStatus::Declined,
             "198.51.100.9",
             NOW
@@ -292,6 +293,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             ADMIN,
             "nope",
+            RequestStatus::Open,
             RequestStatus::Declined,
             "198.51.100.9",
             NOW
@@ -300,11 +302,29 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap(),
         StatusOutcome::NotFound
     );
+    // A stale expected status writes and audits nothing.
     assert_eq!(
         admin_set_status_on(
             &mut client,
             ADMIN,
             "req-b",
+            RequestStatus::Fulfilled,
+            RequestStatus::Declined,
+            "198.51.100.9",
+            NOW
+        )
+        .await
+        .unwrap(),
+        StatusOutcome::Stale {
+            current: RequestStatus::Open
+        }
+    );
+    assert_eq!(
+        admin_set_status_on(
+            &mut client,
+            ADMIN,
+            "req-b",
+            RequestStatus::Open,
             RequestStatus::Declined,
             "198.51.100.9",
             NOW
@@ -345,6 +365,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             ADMIN,
             "req-b",
+            RequestStatus::Declined,
             RequestStatus::Open,
             "198.51.100.9",
             NOW
@@ -601,6 +622,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             ADMIN,
             "req-b2",
+            RequestStatus::Open,
             RequestStatus::Declined,
             "198.51.100.9",
             NOW
