@@ -86,10 +86,10 @@ ADR 0006; default issuance is `library:read` only:
   library, playlist reads, cover art.
 - `playlists:write` — playlist create/edit/delete (dormant-tombstone and
   restore rules in ADR 0006 apply unchanged).
-- `plays:write` — scrobble / play events, plus play grants, heartbeats and
-  ends (see the play-grant boundary below).
+- `plays:write` — scrobble / play events.
 - `stream:read` — playback via the signed-grant transport in the threat
-  model §5 (cost-bearing: drives provider egress and metering like any other grant).
+  model §5 (cost-bearing: drives provider egress and metering like any other grant),
+  including play grants, heartbeats and ends (see the play-grant boundary below).
 - `ingest:submit` — ingest job submission (cost-bearing: plan-capped per
   ADR 0004).
 
@@ -98,7 +98,7 @@ for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 `/v1/releases`, `/v1/tracks`, `/v1/search`, and read operations on
 `/v1/playlists` require `library:read`; playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
-`POST /v1/plays/{play_id}/end` require `plays:write` (see below);
+`POST /v1/plays/{play_id}/end` require `stream:read` (see below);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires
 `ingest:submit`. Every other operation, including an unlisted method on a
 listed route, is denied to bearer keys and must use session auth. In
@@ -126,16 +126,20 @@ inside every path (threat-model §6 defense in depth).
 
 ### Play-grant boundary (amended 2026-12-02)
 
-`plays:write` covers play-event writes and the play lifecycle on
-`POST /v1/plays`, `POST /v1/plays/heartbeat` and
+Play grants are cost-bearing playback, so `stream:read` covers the play
+lifecycle on `POST /v1/plays`, `POST /v1/plays/heartbeat` and
 `POST /v1/plays/{play_id}/end`. A headless client (any API client without
 a browser) can then hold a lease for as long as it plays and free it at
-once between tracks.
+once between tracks. `plays:write` stays scoped to play events. Before
+this amendment the `/v1/plays` scope-map entry named `plays:write`, but no
+bearer could mint a grant, so a key minted for play events never gains
+playback authority: the owner must mint a `stream:read` key.
 
 On these three routes a valid in-scope bearer is the only auth mode. The
 handler reads no cookie, Origin or session binding, and runs the same
 subscription, monthly-hour, concurrency, lease and account-deletion gates
-as a session caller for the key's own account. A valid bearer with the
+as a session caller for the key's own account, plus a per-key playback
+request budget across every source IP. A valid bearer with the
 wrong scope receives 403 before dispatch. Invalid, revoked, expired or
 unknown presented bearers receive the uniform plain 404 before dispatch,
 even alongside a valid session cookie and Origin: cookies never rescue an

@@ -11,13 +11,21 @@ play grant is minted.
 Each route below accepts either:
 
 - a session cookie with the exact configured `Origin`, or
-- an `ntk_` API key with the `plays:write` scope, sent as
+- an `ntk_` API key with the `stream:read` scope, sent as
   `Authorization: Bearer ntk_...`. No cookie or `Origin` is needed. The
   key acts only for its own account.
 
 A presented bearer is the only auth mode for that request. A wrong scope
-gets 403. An invalid, revoked or expired key gets a plain 404, even when a
-valid cookie is also sent.
+gets 403, including a `plays:write` key, which covers play events only.
+An invalid, revoked or expired key gets a plain 404, even when a valid
+cookie is also sent. Each key may make 300 playback calls a minute across
+all addresses. Past that, calls get `429` with `Retry-After`.
+
+Grants from `POST /v1/plays` stream through the stream Worker's
+`GET /play/{track_id}` route. Tracks that are only in opt-in private
+music storage play only in the web player today. If a start succeeds but
+the stream request cannot serve the track, end the play to free its
+lease.
 
 ## Lifecycle
 

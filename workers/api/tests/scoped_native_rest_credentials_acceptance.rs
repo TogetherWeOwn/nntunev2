@@ -105,10 +105,9 @@
 //!   uppercase (`"get"` is `Deny` — fail closed); paths match the listed
 //!   collection roots plus subpaths (the HTTP layer passes the path
 //!   without the query string). Reads on the six catalog roots need
-//!   `library:read`; playlist writes need `playlists:write`; `/v1/plays`
-//!   writes need `plays:write` at the scope gate (play events and grants
-//!   are distinct; this map is not native feature acceptance);
-//!   `/v1/stream` reads need `stream:read`;
+//!   `library:read`; playlist writes need `playlists:write`; play grants,
+//!   heartbeats and ends on `/v1/plays` and `/v1/stream` reads need
+//!   `stream:read`;
 //!   `/v1/ingest` submission needs `ingest:submit`. Session-only (never
 //!   reachable by bearer, enforced by the auth layer): `/v1/me`,
 //!   `/v1/indexers`, `/v1/operations` reads, library membership writes
@@ -558,13 +557,15 @@ fn recovery_revoke_all() {
 // --- 6. Scope matrix: scope A cannot reach scope B ------------------------------
 
 /// Canonical (method, path) per scope, all `Bearer` per the route map.
-fn canonical_route(scope: Scope) -> (&'static str, &'static str) {
+/// `plays:write` (play events) has no mapped bearer route yet: grant
+/// issuance moved to `stream:read` (ADR 0010 play-grant boundary).
+fn canonical_route(scope: Scope) -> Option<(&'static str, &'static str)> {
     match scope {
-        Scope::LibraryRead => ("GET", "/v1/search"),
-        Scope::PlaylistsWrite => ("POST", "/v1/playlists"),
-        Scope::PlaysWrite => ("POST", "/v1/plays"),
-        Scope::StreamRead => ("GET", "/v1/stream"),
-        Scope::IngestSubmit => ("POST", "/v1/ingest"),
+        Scope::LibraryRead => Some(("GET", "/v1/search")),
+        Scope::PlaylistsWrite => Some(("POST", "/v1/playlists")),
+        Scope::PlaysWrite => None,
+        Scope::StreamRead => Some(("POST", "/v1/plays")),
+        Scope::IngestSubmit => Some(("POST", "/v1/ingest")),
     }
 }
 
@@ -580,14 +581,15 @@ fn scope_matrix_scope_a_cannot_reach_scope_b() {
     for held in scopes {
         let cred = issued(&[held], 3600, NOW);
         for target in scopes {
-            let (method, path) = canonical_route(target);
             // The map itself must agree the canonical route needs `target`.
-            assert_eq!(
-                scope_for_operation(method, path),
-                RouteDecision::Bearer(target),
-                "canonical route for {} must require itself",
-                target.as_str()
-            );
+            if let Some((method, path)) = canonical_route(target) {
+                assert_eq!(
+                    scope_for_operation(method, path),
+                    RouteDecision::Bearer(target),
+                    "canonical route for {} must require itself",
+                    target.as_str()
+                );
+            }
             let got = authorize(
                 &cred.record,
                 &cred.display_once,
@@ -677,8 +679,10 @@ fn route_map_is_exhaustive_and_default_deny() {
             "/v1/playlists/pl_1",
             Bearer(Scope::PlaylistsWrite),
         ),
-        // Play events → plays:write; playback → stream:read; ingest → submit.
-        ("POST", "/v1/plays", Bearer(Scope::PlaysWrite)),
+        // Playback grants, heartbeats and ends → stream:read; ingest → submit.
+        ("POST", "/v1/plays", Bearer(Scope::StreamRead)),
+        ("POST", "/v1/plays/heartbeat", Bearer(Scope::StreamRead)),
+        ("POST", "/v1/plays/p_1/end", Bearer(Scope::StreamRead)),
         ("GET", "/v1/stream", Bearer(Scope::StreamRead)),
         ("GET", "/v1/stream/tr_1", Bearer(Scope::StreamRead)),
         ("POST", "/v1/ingest", Bearer(Scope::IngestSubmit)),

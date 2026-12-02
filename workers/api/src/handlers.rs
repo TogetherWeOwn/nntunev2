@@ -6809,12 +6809,19 @@ where
 // one-concurrent-stream lease are all evaluated here before a grant is
 // minted (`crate::playback` documents the gate order and lease rules).
 // Issue, heartbeat and end accept a cookie session (exact Origin) or an
-// in-scope `plays:write` bearer admitted by the gate in `handle()`
+// in-scope `stream:read` bearer admitted by the gate in `handle()`
 // (invalid keys plain-404 before dispatch, never rescued by a cookie).
 // The client contract is `docs/playback-leases.md`.
 
 // Distinguishes private leases from paid leases when the cohort is disabled.
 pub(crate) const PRIVATE_PLAY_PREFIX: &str = "private_";
+
+/// Per-key budget for bearer playback calls (start, renewal, heartbeat,
+/// end), across every source IP. One play needs about six a minute (a
+/// heartbeat every 15 s plus renewals), so this admits dozens of
+/// concurrent plays while bounding one key's lease and grant work.
+pub(crate) const BEARER_PLAYBACK_REQUESTS_PER_MIN: u64 = 300;
+const BEARER_PLAYBACK_WINDOW_SECS: u64 = 60;
 
 fn is_private_play_id(play_id: &str) -> bool {
     // Standard play ids encode 16 bytes in 22 unpadded base64url characters.
@@ -9068,7 +9075,7 @@ pub(crate) fn preflight_response() -> Response {
 /// closed here with that same plain 404 — uniform posture, never a distinct
 /// 401 that would disclose route existence — and is never rescued by a cookie.
 /// `POST /v1/plays`, its heartbeat and `/v1/plays/{play_id}/end` are the
-/// other landed exception: a gate-passing `plays:write` bearer is served as
+/// other landed exception: a gate-passing `stream:read` bearer is served as
 /// its own account, and a header-absent call uses the session cookie.
 pub async fn handle<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
@@ -9096,6 +9103,7 @@ where
     Box::pin(dispatch_request(ctx, req, expected_session_binding)).await
 }
 
+#[cfg(test)]
 async fn dispatch_browser_session<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -9116,7 +9124,7 @@ async fn dispatch_browser_route<S, M, D, N>(
     req: &Request,
     route: crate::native_rest::BrowserSessionRoute<'_>,
     expected: Option<&str>,
-    bearer_user: Option<&str>,
+    bearer: Option<(&str, &str)>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -9127,11 +9135,27 @@ where
     use crate::native_rest::BrowserSessionRoute::*;
 
     let playback = matches!(route, PlayIssue | PlayHeartbeat | PlayEnd(_));
-    // The bearer gate already admitted an in-scope `plays:write` key for
+    // The bearer gate already admitted an in-scope `stream:read` key for
     // this exact operation. Select that auth mode alone: no cookie, Origin
     // or session binding is read, and a presented bearer is never rescued
-    // by a cookie (an invalid one was answered before dispatch).
-    if let (true, Some(user_id)) = (playback, bearer_user) {
+    // by a cookie (an invalid one was answered before dispatch). Each key
+    // also spends its own playback request budget, whatever its source IP.
+    if let (true, Some((user_id, credential_id))) = (playback, bearer) {
+        match ctx
+            .store
+            .reserve_rate_limit(
+                credential_id,
+                "native_rest.playback_credential_min",
+                BEARER_PLAYBACK_REQUESTS_PER_MIN,
+                ctx.now,
+                BEARER_PLAYBACK_WINDOW_SECS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
+            Err(_) => return unavailable(),
+        }
         return match route {
             // Strict continuation: a renewal naming a play that is no
             // longer live answers 409 instead of starting a new play, so a
@@ -9219,6 +9243,7 @@ where
     // lookup budgets, so the arms reuse this row — never a second
     // `authorize_bearer` call, which would double-spend rate-limit budgets.
     let mut bearer_user: Option<String> = None;
+    let mut bearer_credential: Option<String> = None;
     let (bare_path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     if let crate::native_rest::RouteDecision::Bearer(required) =
         crate::native_rest::scope_for_operation(&req.method, bare_path)
@@ -9228,7 +9253,10 @@ where
         // to the dispatch below.
         if req.authorization.is_some() {
             match authorize_bearer(ctx, req.authorization.as_deref(), required).await {
-                Ok(row) => bearer_user = Some(row.record.user_id.clone()),
+                Ok(row) => {
+                    bearer_user = Some(row.record.user_id.clone());
+                    bearer_credential = Some(row.record.id.clone());
+                }
                 Err(resp) => return resp,
             }
         }
@@ -9243,7 +9271,7 @@ where
             req,
             route,
             expected_session_binding,
-            bearer_user.as_deref(),
+            bearer_user.as_deref().zip(bearer_credential.as_deref()),
         )
         .await;
     }
@@ -23256,11 +23284,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn bearer_plays_write_issues_heartbeats_and_ends_without_cookie_or_origin() {
+    fn bearer_stream_read_issues_heartbeats_and_ends_without_cookie_or_origin() {
         // Any presented cookie or Origin is ignored once the bearer gate
         // admitted the key: the bearer is the only auth mode.
         for (with_cookie, origin) in [(false, None), (true, Some("https://wrong-origin.example"))] {
-            let (h, cookie, secret) = play_bearer_harness("plays:write", false);
+            let (h, cookie, secret) = play_bearer_harness("stream:read", false);
             let cookie = with_cookie.then_some(cookie.as_str());
             let call = |now, path: &str, body| {
                 bearer_play_at(&h, now, &secret, path, body, cookie, origin)
@@ -23325,7 +23353,7 @@ pub(crate) mod tests {
 
     #[test]
     fn play_end_is_exact_idempotent_and_fenced() {
-        let (h, _, secret) = play_bearer_harness("plays:write", false);
+        let (h, _, secret) = play_bearer_harness("stream:read", false);
         let call = |now, path: &str, body| bearer_play_at(&h, now, &secret, path, body, None, None);
         let (_, issued) = call(
             NOW,
@@ -23509,13 +23537,13 @@ pub(crate) mod tests {
 
     #[test]
     fn bearer_playback_is_scoped_to_its_own_account() {
-        let (h, _, owner_secret) = play_bearer_harness("plays:write", false);
+        let (h, _, owner_secret) = play_bearer_harness("stream:read", false);
         seed_user(&h, "user-plays-2", "plays2@example.com");
         let other_cookie = magic_login(&h, "plays2@example.com");
         let minted = mint_call(
             &h,
             &other_cookie,
-            serde_json::json!({"scopes": ["plays:write"], "ttl_secs": 3600}),
+            serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
         );
         let other_secret = mint_secret(&serde_json::from_str(&minted.body).unwrap());
         let (_, issued) = bearer_play_at(
@@ -23559,8 +23587,15 @@ pub(crate) mod tests {
 
     #[test]
     fn heartbeat_and_end_bearers_pass_the_scope_gate_first() {
-        for path in ["/v1/plays/heartbeat", "/v1/plays/someplay/end"] {
-            let (h, cookie, secret) = play_bearer_harness("library:read", true);
+        // A scrobble-only `plays:write` key never gains playback authority.
+        for (scope, path) in [
+            ("library:read", "/v1/plays/heartbeat"),
+            ("library:read", "/v1/plays/someplay/end"),
+            ("plays:write", "/v1/plays"),
+            ("plays:write", "/v1/plays/heartbeat"),
+            ("plays:write", "/v1/plays/someplay/end"),
+        ] {
+            let (h, cookie, secret) = play_bearer_harness(scope, true);
             let leases = h.store.playback_leases.borrow().clone();
             let (status, _) = bearer_play_at(
                 &h,
@@ -23592,12 +23627,44 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bearer_playback_spends_a_per_key_budget_across_ips() {
+        let (h, _, secret) = play_bearer_harness("stream:read", false);
+        let beat = |ip: &str| {
+            let mut ctx = h.ctx();
+            ctx.source_ip = ip.to_string();
+            let req = Request {
+                method: "POST".into(),
+                path: "/v1/plays/heartbeat".into(),
+                cookie: None,
+                origin: None,
+                authorization: Some(format!("Bearer {secret}")),
+                stripe_signature: None,
+                body: serde_json::json!({
+                    "session_id": "player-1", "play_id": "noPlay", "lease_epoch": 1,
+                })
+                .to_string()
+                .into_bytes(),
+            };
+            block_on(handle(&ctx, &req))
+        };
+        // Spread across addresses so only the per-key budget can bind.
+        for n in 0..BEARER_PLAYBACK_REQUESTS_PER_MIN {
+            let resp = beat(&format!("198.51.100.{}", n % 4 + 1));
+            assert_eq!(resp.status, 200, "call {n}: {}", resp.body);
+        }
+        let refused = beat("203.0.113.7");
+        assert_eq!(refused.status, crate::rate_limit::RATE_LIMIT_STATUS);
+        assert_eq!(refused.retry_after, Some(BEARER_PLAYBACK_WINDOW_SECS));
+        assert!(h.store.playback_leases.borrow().is_empty());
+    }
+
+    #[test]
     fn play_end_route_shape_and_scope() {
         use crate::native_rest::{scope_for_operation, RouteDecision, Scope};
         for path in ["/v1/plays", "/v1/plays/heartbeat", "/v1/plays/p1/end"] {
             assert_eq!(
                 scope_for_operation("POST", path),
-                RouteDecision::Bearer(Scope::PlaysWrite),
+                RouteDecision::Bearer(Scope::StreamRead),
                 "{path}"
             );
         }

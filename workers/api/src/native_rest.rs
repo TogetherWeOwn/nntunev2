@@ -536,7 +536,7 @@ pub fn scope_for_operation(method: &str, path: &str) -> RouteDecision {
         return match route {
             BrowserSessionRoute::PlayIssue
             | BrowserSessionRoute::PlayHeartbeat
-            | BrowserSessionRoute::PlayEnd(_) => Bearer(Scope::PlaysWrite),
+            | BrowserSessionRoute::PlayEnd(_) => Bearer(Scope::StreamRead),
             _ => SessionOnly,
         };
     }
