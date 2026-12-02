@@ -31,12 +31,13 @@ class StagingTest(unittest.TestCase):
             envs = [{"PGUSER": "migrator"}, {"PGUSER": "replay"}]
             with (
                 patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
-                patch.object(deploy, "revision"), patch.object(deploy, "unit_off", return_value=True),
+                patch.object(deploy, "revision") as revision, patch.object(deploy, "unit_off", return_value=True),
                 patch.object(deploy, "check_credentials"),
                 patch.object(deploy, "connection", side_effect=envs * 2),
                 patch.object(deploy, "mirror_state", return_value="absent"),
                 patch.object(deploy, "source_state", return_value=deploy.BASELINE),
                 patch.object(deploy, "runtime_role", return_value="replay"),
+                patch.object(deploy, "sql", return_value="migrator"),
                 patch.object(deploy, "migrate") as migrate, patch.object(deploy, "install") as install,
                 patch.object(deploy, "stop") as stop,
             ):
@@ -46,6 +47,7 @@ class StagingTest(unittest.TestCase):
                     deploy.run(f"apply {'a' * 40} {'b' * 64}")
                 deploy.run(f"rollback {'a' * 40}")
                 stop.assert_called_once_with()
+                self.assertEqual(revision.call_count, 2)
                 migrate.assert_not_called()
                 install.assert_not_called()
 

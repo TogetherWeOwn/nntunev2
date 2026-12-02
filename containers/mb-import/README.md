@@ -508,25 +508,18 @@ checkpoint together before restarting an applier.
 
 ### Protected staging dispatch
 
-On the timer host, bootstrap a root-owned bare Git cache at
-`/var/lib/nntunev2-mb-staging` (0700) and install the reviewed
-`staging_replay_deploy.py` as root-owned executable
-`/usr/local/libexec/nntunev2-mb-staging`. Stage the verified baseline file
-under the replay account's private state directory, and place the keyring
-and feed and ops credentials at the paths named by the service.
-Store the pinned direct host and separate `migrator` and `replay` objects
-with `user` and `password` in root-only `/etc/nntunev2/mb-replay-deploy.json`.
+Bootstrap a root-owned bare Git cache at `/var/lib/nntunev2-mb-staging` (0700).
+Install the reviewed host script as root-owned `/usr/local/libexec/nntunev2-mb-staging` (0755).
+Stage the verified source store, keyring and credentials at the service paths.
+Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
+`host` and separate `migrator` and `replay` objects with `user` and `password`.
 
-Give a dedicated `nntunev2-mb-deploy` SSH account a restricted key with
-`restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"`.
-Its sudo rule permits that executable with no arguments and retains only
-`SSH_ORIGINAL_COMMAND` for this account. Keep its authorized keys root-owned.
-Set `MB_REPLAY_STAGING_SSH_HOST` and the matching
-`MB_REPLAY_STAGING_SSH_KEY` and `MB_REPLAY_STAGING_KNOWN_HOSTS` in GitHub's
-protected staging environment. Use the timer host's verified SSH host key.
+For `nntunev2-mb-deploy`, use a root-owned authorized key with
+`restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
+that executable with no arguments in sudoers, retaining `SSH_ORIGINAL_COMMAND`.
+Set `MB_REPLAY_STAGING_SSH_HOST`, `MB_REPLAY_STAGING_SSH_KEY` and the verified
+`MB_REPLAY_STAGING_KNOWN_HOSTS` pin in protected staging.
 
-Dispatch `mb-replay-staging.yml` in `plan` mode on the exact current main
-SHA. Apply in a fresh dispatch with that SHA and the resulting plan digest
-after qualifying the change. The workflow enables the timer only after a
-first committed cycle. The `rollback` dispatch stops both units and disables
-the timer while retaining the mirror and source checkpoints for recovery.
+Dispatch `mb-replay-staging.yml` in `plan` mode on current main. Apply with that
+SHA and digest after qualification. The first committed cycle enables the
+timer. `rollback` stops both units and retains both checkpoints.

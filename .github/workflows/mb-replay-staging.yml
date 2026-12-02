@@ -17,8 +17,7 @@ on:
         type: string
         default: ''
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: mb-replay-staging
@@ -27,6 +26,7 @@ concurrency:
 
 jobs:
   mirror:
+    name: Apply or inspect the isolated staging mirror
     if: >-
       github.repository == 'TogetherWeOwn/nntunev2' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&

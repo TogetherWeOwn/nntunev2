@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """Root-owned forced SSH command for the isolated staging mirror."""
 
 import fcntl
@@ -116,7 +116,7 @@ def source_state(remote):
     return local
 
 
-def runtime_role(env, check_grants=False):
+def runtime_role(env, migrator, check_grants=False):
     privileges = "true"
     if check_grants:
         names = ",".join(f"'public.mb_{name}'" for name in TABLES)
@@ -126,9 +126,16 @@ def runtime_role(env, check_grants=False):
         SELECT current_user,
             has_database_privilege(current_database(),'TEMP') AND
             has_schema_privilege('public','USAGE') AND
-            NOT (SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_catalog.pg_roles WHERE rolname=current_user)
+            NOT has_database_privilege(current_database(),'CREATE') AND
+            NOT has_schema_privilege('public','CREATE') AND
+            NOT pg_has_role(current_user, :'migrator', 'MEMBER') AND
+            NOT (SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication
+                 FROM pg_catalog.pg_roles WHERE rolname=current_user) AND
+            NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace='public'::regnamespace
+                        AND left(relname,3)='mb_'
+                        AND relowner=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=current_user))
             AND {privileges};
-        ROLLBACK;""")
+        ROLLBACK;""", variables=("-v", f"migrator={migrator}"))
     role, _, ready = result.partition("|")
     require(role and ready == "t", "replay_role_not_scoped")
     return role
@@ -140,7 +147,6 @@ def migrate(env, remote, role, read):
     create = migration.decode() if remote == "absent" else ""
     seed = f"""INSERT INTO {CHECKPOINT} VALUES
         (true,190836,31,'2026-11-28T00:22:06.607977Z','{BASELINE.split('|')[2]}');""" if create else ""
-    require(sql(env, "SELECT current_user;") != role, "shared_database_identity")
     tables = ",".join(f"public.mb_{name}" for name in TABLES)
     sql(env, f"""BEGIN; SET LOCAL lock_timeout='10s'; SET LOCAL statement_timeout='15s';
         LOCK TABLE public.mb_import_cursor IN SHARE MODE;
@@ -205,11 +211,11 @@ def run(request):
     mode, ref, proof = parse(request)
     with (DEPLOY / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        read = revision(ref)
         if mode == "rollback":
             stop()
             print("staging timer disabled; checkpoints preserved")
             return
+        read = revision(ref)
         stat = CONFIG.lstat()
         require(stat.st_uid == 0 and stat.st_mode & 0o777 == 0o600 and not CONFIG.is_symlink(), "invalid_custody")
         config = json.loads(CONFIG.read_bytes())
@@ -220,8 +226,9 @@ def run(request):
         check_credentials()
         remote = mirror_state(migrator)
         local = source_state(remote)
-        role = runtime_role(runtime)
-        plan = hashlib.sha256(f"{ref}|{remote}|{local}|{role}".encode()).hexdigest()
+        owner = sql(migrator, "SELECT current_user;")
+        role = runtime_role(runtime, owner)
+        plan = hashlib.sha256(json.dumps([ref, remote, local, owner, role]).encode()).hexdigest()
         receipt = DEPLOY / "plan.sha256"
         if mode == "plan":
             publish(receipt, plan.encode(), 0o600)
@@ -229,7 +236,7 @@ def run(request):
             return
         require(proof == plan == receipt.read_text(), "stale_plan")
         migrate(migrator, remote, role, read)
-        require(runtime_role(runtime, check_grants=True) == role, "replay_role_changed")
+        require(runtime_role(runtime, owner, check_grants=True) == role, "replay_role_changed")
         try:
             install(read, runtime)
             caught_up = mirror_state(migrator)
