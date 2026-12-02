@@ -4,7 +4,9 @@ CREATE TABLE public.ingest_session_completion_claims (
     session_id UUID PRIMARY KEY REFERENCES public.ingest_session_reservations(id),
     request_sha256 BYTEA NOT NULL CHECK (octet_length(request_sha256) = 32),
     map_id UUID NOT NULL UNIQUE CHECK (public.storage_is_uuid_v4(map_id)),
-    validation_started BOOLEAN NOT NULL DEFAULT false
+    validation_started BOOLEAN NOT NULL DEFAULT false,
+    verification_state TEXT NOT NULL DEFAULT 'available'
+        CHECK (verification_state IN ('available', 'reserved', 'quarantined'))
 );
 
 DO $$

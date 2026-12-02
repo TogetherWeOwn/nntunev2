@@ -247,6 +247,72 @@ pub async fn start_validation(
     commit(tx, &intent.session, expiry).await
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn reserve_verification(
+    writer: &mut Client,
+    auth: Authorization<'_>,
+    intent: &UploadIntent,
+    claim: &CompletionClaim,
+    request: &CompleteRequest<'_>,
+    reload: impl AsyncFnOnce(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
+) -> Result<(), UploadError> {
+    let tx = begin(writer).await.map_err(|_| Unconfirmed)?;
+    let expiry = lock_authorized(&tx, auth, intent, reload).await?;
+    if tx
+        .execute_typed(
+            "UPDATE public.ingest_session_completion_claims SET verification_state = 'reserved'
+         WHERE session_id = $1::text::uuid AND request_sha256 = $2 AND map_id = $3::text::uuid
+           AND verification_state = 'available' AND NOT validation_started",
+            &[
+                (&intent.session, Type::TEXT),
+                (&request.hash.as_slice(), Type::BYTEA),
+                (&uuid_text(claim.map_id), Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        != 1
+    {
+        return Err(Refused);
+    }
+    // A lost acknowledgement leaves the reservation occupied. Only the
+    // request that confirmed this commit may open the envelope or media.
+    commit(tx, &intent.session, expiry).await
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn settle_verification(
+    writer: &Client,
+    intent: &UploadIntent,
+    claim: &CompletionClaim,
+    request: &CompleteRequest<'_>,
+    invalid_media: bool,
+    authentication_failed: bool,
+) -> Result<(), UploadError> {
+    // Settle the already authorized claim, even when its credential was
+    // revoked during readback. This statement can only retire that session.
+    let settled: bool = writer
+        .query_typed_one(
+            include_str!("ingest_session_verification_settle.sql"),
+            &[
+                (&intent.session, Type::TEXT),
+                (&request.hash.as_slice(), Type::BYTEA),
+                (&uuid_text(claim.map_id), Type::TEXT),
+                (&invalid_media, Type::BOOL),
+                (&authentication_failed, Type::BOOL),
+            ],
+        )
+        .await
+        .map_err(|_| Unconfirmed)?
+        .try_get(0)
+        .map_err(|_| Unconfirmed)?;
+    if settled {
+        Ok(())
+    } else {
+        Err(Unconfirmed)
+    }
+}
+
 /// Use the caller's locked transaction so digest contention leaves this
 /// sidecar-write fence available for a later, read-only recovery attempt.
 pub(crate) async fn mark_validation(

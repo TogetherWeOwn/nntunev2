@@ -15,7 +15,8 @@ const bucket = 'completion-fixture-staging';
 const mediaVersion = 'fixture-media-version';
 const pageVersion = 'fixture-page-version';
 const sha = (bytes) => createHash('sha256').update(bytes).digest();
-const modes = ['unopened', 'invalid', 'late-revoke', 'busy'];
+const modes = ['unopened', 'provider-integrity', 'authentication', 'envelope-authentication',
+  'invalid-media', 'wire-header', 'reserved', 'late-revoke', 'busy'];
 
 function id(fill) {
   const raw = Buffer.alloc(16, fill);
@@ -47,7 +48,7 @@ function seed() {
       GRANT INSERT ON public.storage_object_envelope_intents TO ${writer};
       GRANT SELECT, INSERT ON public.storage_plaintext_digest_claim_intents TO ${writer};
       GRANT SELECT, INSERT ON public.ingest_session_part_checksums TO ${writer};
-      GRANT SELECT, INSERT, UPDATE (validation_started) ON public.ingest_session_completion_claims TO ${writer};
+      GRANT SELECT, INSERT, UPDATE (validation_started, verification_state) ON public.ingest_session_completion_claims TO ${writer};
       GRANT INSERT, UPDATE (object_id, generation, expires_at) ON public.storage_digest_reservations TO ${writer};
       GRANT INSERT ON public.storage_digest_map_intents, public.storage_digest_map_page_intents TO ${writer};
       GRANT EXECUTE ON FUNCTION public.store_storage_digest_candidate(uuid, uuid, uuid, uuid, bigint, bytea[]) TO ${writer};
@@ -115,7 +116,7 @@ module.exports = (complete) => {
           if (request.method === 'HEAD') {
             assert.equal(object, mediaKey);
             if (!query.has('versionId')) {
-              assert.equal(mode, 'busy');
+              assert.ok(['busy', 'reserved'].includes(mode));
               return new Response(null, { headers: { ...resultHeaders, 'x-amz-checksum-sha256': composite,
                 'x-amz-checksum-type': 'COMPOSITE', 'x-amz-meta-nntune-completion': marker } });
             }
@@ -125,12 +126,12 @@ module.exports = (complete) => {
           if (request.method === 'GET' && object === mediaKey) {
             assert.equal(query.get('versionId'), mediaVersion);
             const body = Buffer.from(wire);
-            if (mode === 'invalid') body[48] ^= 1;
+            if (mode === 'provider-integrity') body[48] ^= 1;
             return new Response(body, { headers: resultHeaders });
           }
           assert.match(object, /^media-digests\/[a-f0-9]{32}\/[a-f0-9]{32}\/[a-f0-9]{32}\/00000000$/);
           if (request.method === 'PUT') {
-            assert.notEqual(mode, 'invalid');
+            assert.ok(['busy', 'late-revoke'].includes(mode));
             sidecar = Buffer.from(await request.arrayBuffer());
             return new Response(null, { headers: { 'x-amz-version-id': pageVersion } });
           }
@@ -147,8 +148,14 @@ module.exports = (complete) => {
           wire = Buffer.from(bytes);
         }, () => revocationVisible);
         if (mode === 'unopened') assert.equal(fetch.mock.callCount(), 0);
-        else assert.equal(calls.filter(([method, query]) => method === 'POST' && query === '?uploadId=fixture-id').length, 1);
-        assert.equal(calls.filter(([method, query]) => method === 'HEAD' && query === '').length, mode === 'busy' ? 1 : 0);
+        const recover = ['busy', 'reserved'].includes(mode);
+        assert.equal(calls.filter(([method, query]) => method === 'POST' && query === '?uploadId=fixture-id').length,
+          ['unopened', 'reserved'].includes(mode) ? 0 : 1);
+        assert.equal(calls.filter(([method, query]) => method === 'HEAD' && query === '').length, recover ? 1 : 0);
+        if (mode === 'reserved') assert.ok(calls.every(([method]) => method !== 'GET'));
+        if (mode === 'envelope-authentication') {
+          assert.ok(calls.every(([method, query]) => method !== 'GET' || query.includes('part-number-marker')));
+        }
       });
     }
   });

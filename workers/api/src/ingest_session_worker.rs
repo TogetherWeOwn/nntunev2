@@ -303,7 +303,9 @@ async fn operate(
                 .await
                 .map_err(|error| match error {
                     CompletionError::Upload(error) => upload(error),
-                    CompletionError::InvalidMedia => INVALID_MEDIA,
+                    CompletionError::Authentication | CompletionError::InvalidMedia => {
+                        INVALID_MEDIA
+                    }
                 })?;
             Ok((200, status_json(id, status_of(writer, id).await?)))
         }

@@ -4,6 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use nntune_core::{
     digest_enrollment::OriginManifest,
+    digest_range::RangeError,
     digest_readback::{BodyReadbackError, EnrolledEnvelope, EnrolledReadbackError, ReadbackError},
     media::Header,
 };
@@ -44,8 +45,9 @@ pub struct CompleteStorage<'a> {
 pub enum CompletionError {
     Upload(UploadError),
     InvalidMedia,
+    Authentication,
 }
-use CompletionError::{InvalidMedia, Upload};
+use CompletionError::{Authentication, InvalidMedia, Upload};
 use UploadError::{Refused, Unconfirmed};
 
 impl From<UploadError> for CompletionError {
@@ -126,98 +128,121 @@ pub async fn complete_active(
         .confirm_head(&completed, &intent.context, until)
         .await
         .map_err(|_| Unconfirmed)?;
-    let envelope = || EnrolledEnvelope {
-        authorized_root: storage.root,
-        context: &intent.context,
-        trusted_record: &intent.record,
-        retained_record: &intent.record,
-    };
-    let origin = sender
-        .enroll_programmatic(
-            &completed,
-            envelope(),
-            claim.map_id,
-            &intent.plaintext_sha256,
-            &sums,
-            until,
-        )
-        .await
-        .map_err(|error| match error {
-            EnrolledReadbackError::Body(BodyReadbackError::Content(
-                ReadbackError::MediaValidation
-                | ReadbackError::PlaintextDigest
-                | ReadbackError::Failed,
-            )) => InvalidMedia,
-            _ => Upload(Unconfirmed),
-        })?;
-    let candidate = store_candidate(
-        writer,
-        auth,
-        intent,
-        &origin.manifest,
-        &claim,
-        receipts,
-        &reload,
-    )
-    .await
-    .map_err(|_| Unconfirmed)?;
-    let mut sidecars = Vec::with_capacity(origin.pages.len());
-    for (index, page) in origin.pages.iter().enumerate() {
-        let put = SidecarPut::new(
-            storage.bucket,
-            &intent.context,
-            &origin.manifest,
-            claim.map_id,
-            index as u32,
-            page,
-        )
-        .map_err(|_| Unconfirmed)?;
-        sidecars.push(
-            sender
-                .put_sidecar(put, until)
-                .await
-                .map_err(|_| Unconfirmed)?,
-        );
-    }
-    let inventory = CompletedReadbackInventory::assemble(
-        storage.bucket,
-        identities[4],
-        &intent.context,
-        claim.map_id,
-        &origin.manifest,
-        &completed,
-        &sidecars,
-    )
-    .map_err(|_| Unconfirmed)?;
-    let verified = sender
-        .verify_readback(&inventory, envelope(), until)
-        .await
-        .map_err(|_| Unconfirmed)?;
-    let job = Job {
-        id: scope.session,
-        owner_id: scope.principal,
-        environment: &environment,
-        library_id: &library,
-    };
-    let prepared = PreparedUpload {
-        scope,
-        job: &job,
-        request,
-        context: &intent.context,
-        intent: &candidate,
-    };
-    let opened = OpenedUpload::from_programmatic(prepared, intent.lease.clone(), upload);
-    opened
-        .commit_programmatic(
+    ingest_session_complete::reserve_verification(writer, auth, intent, &claim, receipts, &reload)
+        .await?;
+    let result = async {
+        let envelope = || EnrolledEnvelope {
+            authorized_root: storage.root,
+            context: &intent.context,
+            trusted_record: &intent.record,
+            retained_record: &intent.record,
+        };
+        let origin = sender
+            .enroll_programmatic(
+                &completed,
+                envelope(),
+                claim.map_id,
+                &intent.plaintext_sha256,
+                &sums,
+                until,
+            )
+            .await
+            .map_err(readback_error)?;
+        let candidate = store_candidate(
             writer,
             auth,
-            &verified,
-            storage.retain_until,
-            async |id: &str, _: &CompletionScope<'_>| reload(id).await,
+            intent,
+            &origin.manifest,
+            &claim,
+            receipts,
+            &reload,
         )
         .await
         .map_err(|_| Unconfirmed)?;
-    Ok(())
+        let mut sidecars = Vec::with_capacity(origin.pages.len());
+        for (index, page) in origin.pages.iter().enumerate() {
+            let put = SidecarPut::new(
+                storage.bucket,
+                &intent.context,
+                &origin.manifest,
+                claim.map_id,
+                index as u32,
+                page,
+            )
+            .map_err(|_| Unconfirmed)?;
+            sidecars.push(
+                sender
+                    .put_sidecar(put, until)
+                    .await
+                    .map_err(|_| Unconfirmed)?,
+            );
+        }
+        let inventory = CompletedReadbackInventory::assemble(
+            storage.bucket,
+            identities[4],
+            &intent.context,
+            claim.map_id,
+            &origin.manifest,
+            &completed,
+            &sidecars,
+        )
+        .map_err(|_| Unconfirmed)?;
+        let verified = sender
+            .verify_readback(&inventory, envelope(), until)
+            .await
+            .map_err(readback_error)?;
+        let job = Job {
+            id: scope.session,
+            owner_id: scope.principal,
+            environment: &environment,
+            library_id: &library,
+        };
+        let prepared = PreparedUpload {
+            scope,
+            job: &job,
+            request,
+            context: &intent.context,
+            intent: &candidate,
+        };
+        let opened = OpenedUpload::from_programmatic(prepared, intent.lease.clone(), upload);
+        opened
+            .commit_programmatic(
+                writer,
+                auth,
+                &verified,
+                storage.retain_until,
+                async |id: &str, _: &CompletionScope<'_>| reload(id).await,
+            )
+            .await
+            .map_err(|_| Unconfirmed)?;
+        Ok(())
+    }
+    .await;
+    ingest_session_complete::settle_verification(
+        writer,
+        intent,
+        &claim,
+        receipts,
+        result == Err(InvalidMedia),
+        result == Err(Authentication),
+    )
+    .await?;
+    result
+}
+
+fn readback_error(error: EnrolledReadbackError) -> CompletionError {
+    use BodyReadbackError::Content;
+    use EnrolledReadbackError::Body;
+    match error {
+        EnrolledReadbackError::Authentication
+        | Body(Content(ReadbackError::Frame(RangeError::Authentication))) => Authentication,
+        Body(Content(
+            ReadbackError::MediaValidation
+            | ReadbackError::PlaintextDigest
+            | ReadbackError::Frame(RangeError::Header),
+        )) => InvalidMedia,
+        _ => Upload(Unconfirmed),
+    }
 }
 
 async fn store_candidate(

@@ -56,8 +56,12 @@ pub async fn enroll_programmatic<'a, B: ReadbackBody>(
     if envelope.retained_record != envelope.trusted_record {
         return Err(EnrolledReadbackError::Envelope);
     }
-    let key = unwrap_scheme2(envelope.authorized_root, context, envelope.retained_record)
-        .map_err(|_| EnrolledReadbackError::Envelope)?;
+    let key = unwrap_scheme2(envelope.authorized_root, context, envelope.retained_record).map_err(
+        |error| match error {
+            EnvelopeError::Authentication => EnrolledReadbackError::Authentication,
+            _ => EnrolledReadbackError::Envelope,
+        },
+    )?;
     let key = FileKey::from_bytes(*key);
     let header = Header::from_bytes(&context.header);
     let verified = VerifiedHeader::verify(&Profile::nntune(), KeyMode::Random, &key, &header)
@@ -77,7 +81,7 @@ pub async fn enroll_programmatic<'a, B: ReadbackBody>(
     parts.fill(&mut wire_header).await?;
     reader
         .check_wire_header(&wire_header)
-        .map_err(|_| Content(ReadbackError::Failed))?;
+        .map_err(|_| Content(ReadbackError::Frame(RangeError::Header)))?;
     let mut media = FlacStream::default();
     let mut pages = Vec::with_capacity(geometry.pages() as usize);
     for index in 0..geometry.chunks() {
@@ -87,7 +91,7 @@ pub async fn enroll_programmatic<'a, B: ReadbackBody>(
         let digest = Sha256::digest(&sealed).into();
         let plaintext = reader
             .open_chunk_with_precheck(u64::from(index), sealed, |_| Ok(()))
-            .map_err(|_| Content(ReadbackError::Failed))?;
+            .map_err(|_| EnrolledReadbackError::Authentication)?;
         media
             .push(&plaintext)
             .map_err(|_| Content(ReadbackError::MediaValidation))?;
