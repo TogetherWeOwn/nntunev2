@@ -835,13 +835,14 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   await t.test('canceling a v4 response stops a pending read at the HTTPS origin', { timeout: 5_000 }, async (t) => {
     const logs = t.mock.method(console, 'log', () => {});
     const trace = '0123456789abcdef0123456789abcdef';
-    const setting = `${trace}:${hash('track')}`;
+    const observationId = 'fedcba9876543210fedcba9876543210';
+    const setting = `${observationId}:${hash('track')}`;
     const stage = { ENVIRONMENT: 'staging', PRIVATE_PLAYBACK_READ_OBSERVATION: setting };
     const headers = { range: 'bytes=0-65536', 'x-trace-id': trace };
     for (const [overrides, inbound] of [
       [{ ENVIRONMENT: 'staging' }, headers],
       [{ ...stage, ENVIRONMENT: 'production' }, headers],
-      [{ ...stage, PRIVATE_PLAYBACK_READ_OBSERVATION: `${trace}:${hash('other-track')}` }, headers],
+      [{ ...stage, PRIVATE_PLAYBACK_READ_OBSERVATION: `${observationId}:${hash('other-track')}` }, headers],
       [stage, { range: headers.range }],
     ]) assert.deepEqual((await request(overrides, '/play/track', bearer, inbound)).bytes, plaintext);
     const records = () => logs.mock.calls.map(({ arguments: args }) =>
@@ -851,7 +852,9 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
 
     const events = () => records().map(({ ts, event, ...fields }) => {
       assert.ok(Number.isFinite(Date.parse(ts)));
-      assert.deepEqual(fields, { worker: 'stream', level: 'info', trace_id: trace, fields: {} });
+      assert.deepEqual(fields, {
+        worker: 'stream', level: 'info', trace_id: trace, fields: { observation_id: observationId },
+      });
       return event;
     });
     const started = 'private_storage_read_started';

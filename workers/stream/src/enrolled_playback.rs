@@ -21,7 +21,7 @@ use crate::{
 pub mod route;
 mod s3;
 pub use s3::{S3EnrolledPlayback, S3Get, S3GetReply};
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod read_observation;
 #[cfg(target_arch = "wasm32")]
 pub mod s3_transport;
