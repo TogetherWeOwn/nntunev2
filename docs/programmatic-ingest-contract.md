@@ -59,6 +59,13 @@ or cookies to S3.
   CompleteMultipartUpload, verifying the provider part sizes, checksums and
   ETags and the exact completed version and ciphertext length. A success
   status carrying an S3 error or an unconfirmed write is insufficient.
+  Completion reserves exclusive verification before opening the envelope.
+  Confirmed authentication failure quarantines the candidate and aborts the
+  session with a durable reconciliation intent before the API returns
+  `422 invalid_media`. Other confirmed invalid plaintext also aborts the
+  session. A lost verification outcome leaves the reservation occupied.
+  If completion conflicts with that reservation, the client can query status
+  or abort and create a fresh session with a new FileKey.
 - `POST /v1/ingest/sessions/{session_id}/abort` takes no body. `200` returns the
   GET response for `aborted`, including repeat requests. Abort and completion
   serialize under the same session fence. Abort tombstones the reservation and
@@ -144,3 +151,32 @@ least-privilege upload writer, separate current authorization reader and
 schema additions. Keep catalogue publication and the automatic cleanup runner
 separately gated. Qualify signed lengths and checksums, version readback and
 abort reconciliation, including lifecycle expiry for unrecorded uploads.
+
+## Verification budget
+
+The completion claim belongs to one object and key lifecycle. A confirmed
+reservation permits one verifier at a time, including both enrollment and
+the final inventory readback. A known result settles that reservation.
+An AEAD failure stops verification, retires the session and leaves the claim
+quarantined. A process loss before settlement leaves the reservation
+occupied. Successful opens and failures before AEAD spend no failure
+allowance. This bounds concurrent overshoot at zero and the possible
+authentication failures at one per lifecycle.
+
+At the ADR's `2^20`-object planning scale, a five-year issuance count of at
+most `2^20` lifecycles gives `v <= 2^21` including the extra trial per key.
+A 64 KiB payload has 4,096 Poly1305 blocks. Applying the published single-key
+construction term across independent payload keys gives
+`2^21 * (4096 + 1) / 2^103 < 2^-69` before the primitive-security terms.
+Scheme 2 uses one AES-GCM encryption per derived key and at most one failed
+open. The specialist assessment must include both primitive-security terms,
+the independent-key assumptions and the full issuance count, including
+retired and failed lifecycles. [AEAD usage limits](https://www.ietf.org/archive/id/draft-irtf-cfrg-aead-limits-13.html#section-6.3)
+
+Before any database restore, disarm and drain ingest. Before rearming, issue
+a fresh wrapping root and root-version ID with the new admission policy.
+The upload lookup requires that exact root version, so a restored reservation
+under the previous version cannot obtain a new verification attempt.
+Keep retired roots under the existing custody rules for retained envelopes.
+This recovery sequence contributes zero additional attempts to a retired
+ingest key. Playback and its own verification budget have separate gates.

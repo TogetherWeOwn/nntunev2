@@ -14,7 +14,7 @@ use crate::{
     handlers::private_trial::registration::connect_stage_role,
     ingest_session_auth::{Action, Grant},
     ingest_session_caller::{Authorization, CurrentAuthorization, UploadError},
-    ingest_session_complete::CompleteRequest,
+    ingest_session_complete::{claim, reserve_verification, CompleteRequest},
     ingest_session_complete_worker::{complete_active, CompleteStorage, CompletionError},
     ingest_session_http::{Operation, Route},
     ingest_session_key::{create, CreateResult, CreateScope},
@@ -100,9 +100,13 @@ pub async fn programmatic_completion_worker_test(
         )
     };
     let root = [3; 32];
+    let mut audio = FLAC.to_vec();
+    if mode == "invalid-media" {
+        audio[0] ^= 1;
+    }
     let request = Request {
-        file_bytes: FLAC.len() as u64,
-        content_sha256: Sha256::digest(FLAC).into(),
+        file_bytes: audio.len() as u64,
+        content_sha256: Sha256::digest(&audio).into(),
         title: "fixture",
         artist: "fixture",
         album: None,
@@ -152,8 +156,11 @@ pub async fn programmatic_completion_worker_test(
     let mut sealer =
         OriginSealer::from_session(request.file_bytes, created.into_file_key(), header).unwrap();
     let mut wire = header.to_bytes().to_vec();
-    for chunk in FLAC.chunks(65_536) {
+    for chunk in audio.chunks(65_536) {
         wire.extend(sealer.seal_chunk(chunk).unwrap().bytes);
+    }
+    if mode == "authentication" {
+        *wire.last_mut().unwrap() ^= 1;
     }
     let sum: [u8; 32] = Sha256::digest(&wire).into();
     let key = format!("media/{}/{}", uuid_text(session), uuid_text(generation));
@@ -209,6 +216,14 @@ pub async fn programmatic_completion_worker_test(
     let intent = load_upload(&mut writer, auth, &scope, session, &reload)
         .await
         .unwrap();
+    if mode == "reserved" {
+        let held = claim(&mut writer, auth, &intent, &receipts, &reload)
+            .await
+            .unwrap();
+        reserve_verification(&mut writer, auth, &intent, &held, &receipts, &reload)
+            .await
+            .unwrap();
+    }
     if mode == "unopened" {
         assert_eq!(
             complete_active(
@@ -250,8 +265,10 @@ pub async fn programmatic_completion_worker_test(
     )
     .await;
     match mode {
-        "invalid" => assert_eq!(first, Err(CompletionError::InvalidMedia)),
-        "busy" | "late-revoke" => assert_eq!(
+        "invalid-media" => assert_eq!(first, Err(CompletionError::InvalidMedia)),
+        "authentication" => assert_eq!(first, Err(CompletionError::Authentication)),
+        "reserved" => assert_eq!(first, Err(CompletionError::Upload(UploadError::Refused))),
+        "busy" | "late-revoke" | "provider-integrity" => assert_eq!(
             first,
             Err(CompletionError::Upload(UploadError::Unconfirmed))
         ),
@@ -263,11 +280,25 @@ pub async fn programmatic_completion_worker_test(
                 EXISTS (SELECT FROM public.storage_digest_map_intents WHERE object_id = s.id),
                 EXISTS (SELECT FROM public.storage_digest_inventory_intents v
                         JOIN public.storage_digest_map_intents m ON m.map_id = v.map_id WHERE m.object_id = s.id),
-                EXISTS (SELECT FROM public.storage_validated_digest_winners WHERE object_id = s.id)
+                EXISTS (SELECT FROM public.storage_validated_digest_winners WHERE object_id = s.id),
+                c.verification_state,
+                EXISTS (SELECT FROM public.ingest_session_cleanup_intents
+                        WHERE session_id = s.id AND kind = 'terminal_reconcile')
          FROM public.ingest_session_reservations s JOIN public.ingest_session_completion_claims c ON c.session_id = s.id
          WHERE s.id = $1::text::uuid", &[(&identity, Type::TEXT)],
     ).await.unwrap();
-    assert_eq!(state.get::<_, Option<String>>(0), None);
+    let terminal = matches!(mode, "authentication" | "invalid-media");
+    assert_eq!(
+        state.get::<_, Option<String>>(0).as_deref(),
+        terminal.then_some("aborted")
+    );
+    let verification = match mode {
+        "authentication" => "quarantined",
+        "reserved" => "reserved",
+        _ => "available",
+    };
+    assert_eq!(state.get::<_, String>(5), verification);
+    assert_eq!(state.get::<_, bool>(6), terminal);
     assert!(!state.get::<_, bool>(3));
     assert!(!state.get::<_, bool>(4));
     assert_eq!(state.get::<_, bool>(1), mode == "late-revoke");

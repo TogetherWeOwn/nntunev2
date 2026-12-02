@@ -17,7 +17,7 @@ GRANT SELECT (session_id, kind), INSERT (session_id, kind, due_at)
     ON public.ingest_session_cleanup_intents
     TO nntune_ingest_session_writer;
 GRANT SELECT, INSERT ON public.ingest_session_part_checksums TO nntune_ingest_session_writer;
-GRANT SELECT, INSERT (session_id, request_sha256, map_id), UPDATE (validation_started)
+GRANT SELECT, INSERT (session_id, request_sha256, map_id), UPDATE (validation_started, verification_state)
     ON public.ingest_session_completion_claims TO nntune_ingest_session_writer;
 GRANT SELECT, INSERT, UPDATE (object_id, generation, expires_at, environment_id)
     ON public.storage_digest_reservations TO nntune_ingest_session_writer;

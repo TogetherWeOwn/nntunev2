@@ -9,7 +9,9 @@ use crate::digest_range::{DigestRange, RangeError};
 pub use crate::flac_prepare::FlacSeekIndex;
 use crate::flac_stream::FlacStream;
 use crate::media::FileKey;
-use crate::media_envelope::{enrolled_scheme2_key, EnvelopeContext};
+use crate::media_envelope::{
+    enrolled_scheme2_key, EnrolledEnvelopeError, EnvelopeContext, EnvelopeError,
+};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, future::Future, ops::AsyncFnMut};
 
@@ -254,6 +256,7 @@ pub struct CompletedInventory<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum EnrolledReadbackError {
     Envelope,
+    Authentication,
     Body(BodyReadbackError),
 }
 
@@ -309,7 +312,12 @@ pub async fn verify_enrolled_readback_with_seek<'a, B: ReadbackBody>(
         envelope.retained_record,
         manifest,
     )
-    .map_err(|_| EnrolledReadbackError::Envelope)?;
+    .map_err(|error| match error {
+        EnrolledEnvelopeError::Envelope(EnvelopeError::Authentication) => {
+            EnrolledReadbackError::Authentication
+        }
+        _ => EnrolledReadbackError::Envelope,
+    })?;
     let [_, environment, library, object, generation, provider] = envelope.context.identities;
     let identities = [environment, library, object, generation, provider];
     let lifecycle = format!("{}/{}", compact_uuid(&object), compact_uuid(&generation));
@@ -579,12 +587,13 @@ mod tests {
         let bad_map = PAGE.replacen("/02", "/03", 1);
         let bad_index = PAGE.replacen("/00000000", "/00000001", 1);
         let envelope = || Err(EnrolledReadbackError::Envelope);
+        let authentication = || Err(EnrolledReadbackError::Authentication);
         let inventory = || Err(EnrolledReadbackError::Body(BodyReadbackError::Inventory));
         for (root, trusted, retained, media, page, expected) in [
             (&ROOT, &record, &record, MEDIA, PAGE, Ok(())),
             (&ROOT, &record, &altered, MEDIA, PAGE, envelope()),
-            (&ROOT, &altered, &altered, MEDIA, PAGE, envelope()),
-            (&[3; 32], &record, &record, MEDIA, PAGE, envelope()),
+            (&ROOT, &altered, &altered, MEDIA, PAGE, authentication()),
+            (&[3; 32], &record, &record, MEDIA, PAGE, authentication()),
             (
                 &ROOT,
                 &record,
