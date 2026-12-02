@@ -63,6 +63,9 @@ on:
         description: "Same-SHA protected staging restoration run after the private receipt, if restored"
         required: false
         type: string
+      production_smoke_run_id:
+        description: Same-SHA first-launch production smoke receipt
+        type: string
 
 permissions:
   contents: read
@@ -265,10 +268,18 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-        run: python3 -I ci/staging_admission.py verify
+        run: |
+          set -euo pipefail
+          if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
+            test "$DEPLOY_MODE" = promote
+            python3 -EsB ci/production_smoke_admission.py verify
+          else
+            python3 -I ci/staging_admission.py verify
+          fi
 
   deploy-production:
     name: deploy-production

@@ -1,0 +1,43 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cloudflare, HEX, requireMatch } from './production-first-launch-provider.mjs';
+import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
+import { measureProductionSmoke } from './production-smoke-measure.mjs';
+import { retireProductionSmoke } from './production-smoke-cleanup.mjs';
+
+const env = process.env;
+const signal = new AbortController();
+process.on('SIGINT', () => signal.abort());
+process.on('SIGTERM', () => signal.abort());
+try {
+  const raw = env.PRODUCTION_SMOKE_CUSTODY ?? '';
+  requireMatch(raw.length > 0 && raw.length <= 16000, 'Missing protected smoke custody');
+  const plan = JSON.parse(raw);
+  const now = Math.floor(Date.now() / 1000);
+  requireMatch(env.GITHUB_REPOSITORY === 'TogetherWeOwn/nntunev2' && env.GITHUB_REF === 'refs/heads/main' &&
+    env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_SHA === env.DEPLOY_SHA && plan.sha === env.DEPLOY_SHA &&
+    plan.account === env.CLOUDFLARE_ACCOUNT_ID && HEX.test(plan.account) &&
+    HEX.test(plan.scope) && plan.scope === env.SMOKE_SCOPE &&
+    Number.isSafeInteger(plan.expiresAt), 'Protected production smoke identity differs');
+  const api = cloudflare(env.CLOUDFLARE_API_TOKEN);
+  const cleanup = () => retireProductionSmoke(plan, env);
+  if (process.argv[2] === 'recover') {
+    await recoverSmokePair(api, plan);
+    cleanup();
+  } else {
+    requireMatch(plan.expiresAt > now + 60 && plan.expiresAt <= now + 1800 &&
+      [plan.ownerSession, plan.listenerSession, plan.outsiderSession].every(
+        session => /^[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{43}$/.test(session)) &&
+      new Set([plan.ownerSession, plan.listenerSession, plan.outsiderSession]).size === 3,
+    'Invalid active synthetic smoke custody');
+    await runSmokePair(api, plan, {
+      record: pins => writeFileSync(join(env.RUNNER_TEMP, 'production-smoke-intent.json'),
+        JSON.stringify(pins), { flag: 'wx', mode: 0o600 }),
+      measure: ({ signal }) => measureProductionSmoke(api, plan, env, signal),
+      cleanup,
+    }, AbortSignal.any([signal.signal, AbortSignal.timeout((plan.expiresAt - now) * 1000 - 20_000)]));
+  }
+} catch {
+  console.error('::error::Protected production smoke or recovery refused. Reconcile synthetic custody and both Worker allocations.');
+  process.exitCode = 1;
+}

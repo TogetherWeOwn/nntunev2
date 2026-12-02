@@ -380,12 +380,21 @@ pub(crate) async fn connect_stage_role_with_phase(
                 let _ = connection.await;
             });
             phase.set("role_query");
+            let expected_database = if super::production_smoke_deadline(env).is_some() {
+                "nntunev2_production_smoke"
+            } else {
+                "nntunev2_staging"
+            };
             let identity = client
                 .query_typed_one(
-                    "SELECT datname::text = 'nntunev2_staging' AND ($2 IS NULL OR oid = $2),
+                    "SELECT datname::text = $3 AND ($2 IS NULL OR oid = $2),
                             session_user::text = $1 AND current_user::text = $1
                        FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()",
-                    &[(&role, Type::TEXT), (&database_oid, Type::OID)],
+                    &[
+                        (&role, Type::TEXT),
+                        (&database_oid, Type::OID),
+                        (&expected_database, Type::TEXT),
+                    ],
                 )
                 .await?;
             if !identity.try_get::<_, bool>(0)? {

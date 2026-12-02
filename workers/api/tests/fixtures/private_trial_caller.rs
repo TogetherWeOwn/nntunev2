@@ -337,6 +337,7 @@ pub(crate) async fn verify_publication(
         ..request.clone()
     };
     let target = Some(Target {
+        origin: "https://staging.nntune.com",
         invite_id: 931,
         job_id: JOB,
         fixture: Fixture::ToneA,
@@ -1085,6 +1086,7 @@ pub(crate) async fn verify_publication(
         "before failed replacement"
     );
     let replacement = Some(Target {
+        origin: "https://staging.nntune.com",
         invite_id: 931,
         job_id: storage_failure::JOB,
         fixture: Fixture::ToneA,

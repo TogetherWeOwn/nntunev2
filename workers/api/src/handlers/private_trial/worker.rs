@@ -34,6 +34,9 @@ use crate::{
 };
 
 use super::super::{
+    production_smoke_deadline, PRODUCTION_ORIGIN, PRODUCTION_SMOKE_BUCKET, STAGING_ORIGIN,
+};
+use super::super::{
     registered::registered_header,
     registration::{
         authorize_enrollment, connect_stage_role, connect_stage_role_with_phase, load_authority,
@@ -68,6 +71,8 @@ pub(crate) struct Selection {
     release_mbid: String,
     #[serde(skip)]
     fixture: Fixture,
+    #[serde(skip)]
+    origin: &'static str,
 }
 
 fn var(env: &Env, name: &str) -> Option<String> {
@@ -86,7 +91,11 @@ pub(crate) fn upload_storage(
     let (bucket, access_key, secret_key) =
         if var(env, "PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS").as_deref() == Some("true") {
             (
-                PRIVATE_TRIAL_KOFRA_BUCKET,
+                if production_smoke_deadline(env).is_some() {
+                    PRODUCTION_SMOKE_BUCKET
+                } else {
+                    PRIVATE_TRIAL_KOFRA_BUCKET
+                },
                 "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID",
                 "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY",
             )
@@ -112,8 +121,14 @@ fn uuid(raw: &str) -> Option<[u8; 16]> {
 }
 
 pub(crate) fn selected(env: &Env) -> Option<Selection> {
-    if var(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref() != Some("staging")
-        || var(env, "PRIVATE_TRIAL_UPLOAD_ENABLED").as_deref() != Some("true")
+    let origin = if production_smoke_deadline(env).is_some() {
+        PRODUCTION_ORIGIN
+    } else if var(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref() == Some("staging") {
+        STAGING_ORIGIN
+    } else {
+        return None;
+    };
+    if var(env, "PRIVATE_TRIAL_UPLOAD_ENABLED").as_deref() != Some("true")
         || var(env, "PRIVATE_PLAYBACK_ENABLED").as_deref() != Some("true")
     {
         return None;
@@ -131,6 +146,7 @@ pub(crate) fn selected(env: &Env) -> Option<Selection> {
         .filter(|target| (1..=64).contains(&target.credential_id.len()))
         .map(|mut target| {
             target.fixture = fixture;
+            target.origin = origin;
             target
         })
 }
@@ -141,6 +157,7 @@ impl Selection {
             invite_id: self.invite_id,
             job_id: &self.job_id,
             fixture: self.fixture,
+            origin: self.origin,
         }
     }
 
