@@ -1470,6 +1470,50 @@ where
     test_connect_store(connect, crate::postgres::AppClientSlot::unpooled())
 }
 
+/// Test-only: backend PIDs seen by a finished loan, the next call, and the
+/// call after a loan whose statement a 100 ms `bounded` budget cut off, plus
+/// whether that expired call failed. Reuse keeps the first PID; the expired
+/// loan must be discarded, so the third call needs a fresh connection.
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+pub async fn pooled_loan_expiry_for_postgres_test<F, Fut>(connect: F) -> (i32, i32, i32, bool)
+where
+    F: Fn() -> Fut + 'static,
+    Fut: Future<Output = Result<tokio_postgres::Client, StoreError>> + 'static,
+{
+    let store = test_connect_store(connect, Default::default());
+    let pid = async || {
+        PgStore::bounded(
+            async {
+                let row = store
+                    .connect()
+                    .await?
+                    .query_typed_one("SELECT pg_backend_pid()", &[])
+                    .await
+                    .map_err(|_| StoreError)?;
+                Ok(row.get::<_, i32>(0))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+        .expect("backend pid")
+    };
+    let first = pid().await;
+    let reused = pid().await;
+    let expired = PgStore::bounded(
+        async {
+            let client = store.connect().await?;
+            client
+                .query_typed("SELECT pg_sleep(5)", &[])
+                .await
+                .map_err(|_| StoreError)?;
+            Ok(())
+        },
+        100,
+    )
+    .await;
+    (first, reused, pid().await, expired.is_err())
+}
+
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 fn test_connect_store<F, Fut>(connect: F, app_client: crate::postgres::AppClientSlot) -> PgStore
 where

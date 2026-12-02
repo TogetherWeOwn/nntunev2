@@ -71,7 +71,7 @@ fn store(production: &str) -> &str {
         .split_once("fnuser_from_row(")
         .expect("following function bounds PgStore")
         .0;
-    function_body(implementation, "asyncfnconnect(&self)")
+    function_body(implementation, "asyncfnconnect_owned(&self)")
 }
 
 fn pgstore_impl(production: &str) -> &str {
