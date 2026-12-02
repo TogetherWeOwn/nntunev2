@@ -444,6 +444,14 @@ pub fn playback_lease_slots_seal_statement() -> &'static str {
     "UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1 AND expires_at > 0 AND (expires_at <= $2 OR continuation_deadline <= $2)"
 }
 
+/// Parameters: user_id, now. The slot 0 twin of
+/// [`playback_lease_slots_seal_statement`]: a lapsed `playback_leases` row
+/// (idle expiry or per-play deadline) becomes terminal so no delayed touch
+/// can revive it beside a lease admitted under the same lock.
+pub fn playback_lease_seal_statement() -> &'static str {
+    "UPDATE playback_leases SET expires_at = 0 WHERE user_id = $1 AND expires_at > 0 AND (expires_at <= $2 OR (continuation_epoch = epoch AND continuation_deadline <= $2))"
+}
+
 /// Parameters: as [`playback_lease_touch_statement`], on extra slots.
 pub fn playback_lease_slot_touch_statement() -> &'static str {
     "UPDATE playback_lease_slots SET expires_at = LEAST(GREATEST(playback_lease_slots.expires_at, $5), playback_lease_slots.continuation_deadline), updated_at = GREATEST(playback_lease_slots.updated_at, $6) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_lease_slots.expires_at > $6 AND playback_lease_slots.continuation_deadline > $6 RETURNING expires_at"
@@ -751,6 +759,8 @@ mod tests {
             .starts_with("UPDATE playback_lease_slots SET expires_at = 0,"));
         assert!(playback_lease_slots_seal_statement()
             .starts_with("UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1"));
+        assert!(playback_lease_seal_statement()
+            .starts_with("UPDATE playback_leases SET expires_at = 0 WHERE user_id = $1"));
         for statement in [
             playback_lease_slot_acquire_statement(),
             playback_lease_slot_touch_statement(),

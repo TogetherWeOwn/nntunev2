@@ -669,6 +669,96 @@ pub(crate) async fn acquire_playback_lease_with_expiry(
     }
 }
 
+/// Under the account lock, make every lapsed lease row terminal (expiry 0)
+/// in both tables before admission counts leases, so a touch carrying an
+/// earlier timestamp cannot revive one beside the lease admitted here.
+/// Rolled back with the transaction when nothing is admitted.
+pub(crate) async fn seal_lapsed_leases(
+    client: &impl PgQuery,
+    user_id: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    for statement in [
+        crate::playback::playback_lease_seal_statement(),
+        crate::playback::playback_lease_slots_seal_statement(),
+    ] {
+        client
+            .execute_typed(
+                statement,
+                &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+    }
+    Ok(())
+}
+
+/// The account's concurrent-stream cap read inside the locked admission
+/// transaction: the live subscription's effective plan, then its `plans`
+/// row. A missing row or an unentitled account reads as the `free` caps.
+async fn locked_concurrency_cap(
+    client: &impl PgQuery,
+    user_id: &str,
+    now: u64,
+) -> Result<u32, StoreError> {
+    let rows = client
+        .query_typed(
+            crate::billing::subscription_live_select_statement(),
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if rows.len() > 1 {
+        return Err(StoreError);
+    }
+    let subscription = rows
+        .first()
+        .map(|row| {
+            Ok::<_, StoreError>(crate::playback::SubscriptionRow {
+                plan_id: row.try_get("plan_id").map_err(|_| StoreError)?,
+                status: row.try_get("status").map_err(|_| StoreError)?,
+                cancel_at_period_end: row
+                    .try_get("cancel_at_period_end")
+                    .map_err(|_| StoreError)?,
+                paid_through_at_unix: row
+                    .try_get("paid_through_at_unix")
+                    .map_err(|_| StoreError)?,
+                grace_until_unix: row.try_get("grace_until_unix").map_err(|_| StoreError)?,
+                current_period_end_unix: row
+                    .try_get("current_period_end_unix")
+                    .map_err(|_| StoreError)?,
+            })
+        })
+        .transpose()?;
+    let effective = crate::billing::resolve_effective_plan(
+        subscription.as_ref().map(|row| row.as_view()),
+        i64::try_from(now).unwrap_or(i64::MAX),
+    );
+    if !effective.entitled {
+        return Ok(crate::plan_limits::PlanId::Free
+            .caps()
+            .max_concurrent_streams);
+    }
+    let rows = client
+        .query_typed(
+            crate::plan_limits::plan_caps_select_statement(),
+            &[(&effective.plan.as_str(), Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    match rows.as_slice() {
+        [] => Ok(crate::plan_limits::PlanId::Free
+            .caps()
+            .max_concurrent_streams),
+        [row] => u32::try_from(
+            row.try_get::<_, i32>("max_concurrent_streams")
+                .map_err(|_| StoreError)?,
+        )
+        .map_err(|_| StoreError),
+        _ => Err(StoreError),
+    }
+}
+
 /// One-lease acquisition (private listening, browser and Subsonic
 /// playback) on slot 0. Call under the account lock: while any extra slot
 /// is still live from an ordinary multi-stream plan, the account already
@@ -685,6 +775,7 @@ pub(crate) async fn acquire_sole_playback_lease_with_expiry(
     expires_at: u64,
     takeover: bool,
 ) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    seal_lapsed_leases(client, user_id, now).await?;
     let lapse: Option<i64> = client
         .query_typed_one(
             crate::playback::playback_lease_slots_live_statement(),
@@ -1726,12 +1817,15 @@ impl PgStore {
                 // The account lock serializes slot choice with every other
                 // acquisition for this user, so two new plays cannot pick
                 // the same free slot or exceed the cap.
-                tx.execute_typed(
-                    crate::playback::playback_lease_slots_seal_statement(),
-                    &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
-                )
-                .await
-                .map_err(|_| StoreError)?;
+                seal_lapsed_leases(&tx, user_id, now).await?;
+                // The caller read the plan before the lock; a newer request
+                // may have committed under a lowered cap since. Never widen
+                // past the plan the account holds now.
+                let max_streams = if max_streams > 1 {
+                    max_streams.min(locked_concurrency_cap(&tx, user_id, now).await?)
+                } else {
+                    max_streams
+                };
                 let slots = query_playback_lease_slots(&tx, user_id).await?;
                 let result = match crate::playback::choose_lease_slot(
                     &slots,

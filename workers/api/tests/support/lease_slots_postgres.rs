@@ -20,7 +20,9 @@ async fn start(user: &str, session: &str, play: &str, now: u64) -> LeaseAcquire 
         play,
         now,
         false,
-        2,
+        // A stale, wider cap from before the lock: admission must still
+        // honour the plan the account holds now (two streams below).
+        3,
     )
     .await
     .unwrap()
@@ -49,6 +51,20 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .unwrap()
         .get(0);
     let now = now as u64;
+    // Only this test uses the `max` plan; give it two streams and an
+    // active subscription for the account.
+    raw.execute(
+        "UPDATE public.plans SET max_concurrent_streams = 2 WHERE id = 'max'",
+        &[],
+    )
+    .await
+    .unwrap();
+    raw.execute(
+        "INSERT INTO public.subscriptions (user_id,stripe_subscription_id,stripe_customer_id,stripe_subscription_item_id,stripe_price_id,plan_id,status,paid_through_at) VALUES ($1,$1,$1,$1,'synthetic-price','max','active',now() + interval '1 hour')",
+        &[&user],
+    )
+    .await
+    .unwrap();
     assert_eq!(
         start(&user, "a", "play-a", now).await,
         LeaseAcquire::Acquired { epoch: 1 }
@@ -138,6 +154,18 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .touch_playback_lease(&user, "c", "play-c", 2, now + 49, now + 94)
         .await
         .unwrap());
+    raw.execute(
+        "UPDATE public.plans SET max_concurrent_streams = 1 WHERE id = 'max'",
+        &[],
+    )
+    .await
+    .unwrap();
+    raw.execute(
+        "DELETE FROM public.subscriptions WHERE user_id = $1",
+        &[&user],
+    )
+    .await
+    .unwrap();
     accounts.cleanup().await;
     let left: i64 = disposable_accounts::connect()
         .await
