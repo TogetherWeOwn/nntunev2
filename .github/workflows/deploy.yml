@@ -1692,7 +1692,11 @@ jobs:
           set -euo pipefail
           npm ci
           npx playwright install chromium
-          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())" || npx playwright install-deps chromium
+          probe="require('@playwright/test').chromium.launch().then((b) => b.close())"
+          if ! node -e "$probe"; then
+            npx playwright install-deps chromium
+            node -e "$probe"
+          fi
       - name: Observe opening private staging deployments
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

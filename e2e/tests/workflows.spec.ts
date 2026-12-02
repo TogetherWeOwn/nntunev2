@@ -1014,6 +1014,8 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     expect(stagingWorkflow.match(/run: npm ci\n/g)).toHaveLength(1);
     expect(stagingWorkflow.match(/\n {10}npx playwright install --only-shell chromium\n/g)).toHaveLength(1);
     expect(stagingWorkflow).not.toContain('--with-deps');
+    // A dependency install must be followed by a second real launch.
+    expect(stagingWorkflow).toMatch(/if ! node -e "\$probe"; then\n {12}npx playwright install-deps chromium\n {12}node -e "\$probe"\n {10}fi\n/);
   });
 
   test('deploy calls e2e-staging only after successful push staging-web and staging-api (evaluated)', () => {

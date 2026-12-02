@@ -152,7 +152,11 @@ jobs:
         run: |
           set -euo pipefail
           npx playwright install --only-shell chromium
-          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())" || npx playwright install-deps chromium
+          probe="require('@playwright/test').chromium.launch().then((b) => b.close())"
+          if ! node -e "$probe"; then
+            npx playwright install-deps chromium
+            node -e "$probe"
+          fi
 
       - name: Run synthetic smoke
         id: smoke
