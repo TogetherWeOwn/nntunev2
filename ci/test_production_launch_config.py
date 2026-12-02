@@ -46,6 +46,7 @@ class ProductionLaunchConfig(unittest.TestCase):
             "RP_ORIGIN": "https://nntune.com",
             "BUILD_SHA": BASE["DEPLOY_SHA"],
             "SESSION_TTL_SECS": "86400",
+            "VAULT_KEK_VERSION": "1",
             "HYPERDRIVE_CACHING_DISABLED": "1",
             "INVITES_REQUIRED": "true",
             "PRIVATE_PLAYBACK_ENABLED": "false",

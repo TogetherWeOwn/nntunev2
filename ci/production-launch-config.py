@@ -75,6 +75,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         "RP_ORIGIN": f"https://{DOMAIN}",
         "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}"),
         "SESSION_TTL_SECS": "86400",
+        "VAULT_KEK_VERSION": "1",
         "HYPERDRIVE_CACHING_DISABLED": "1",
         "INVITES_REQUIRED": str(switch(env, "PRODUCTION_INVITES_REQUIRED")).lower(),
         **private_playback(env),
