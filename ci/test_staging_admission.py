@@ -2561,6 +2561,55 @@ class TransportTests(Base):
 
 
 class WiringTests(Base):
+    def test_production_companion_render_uses_distinct_targets_and_shared_database_scope(self):
+        import production_smoke_config as config
+        from staging_admission import Refused
+
+        target = {key: f"measured-{key}" for key in
+                  ("job_id", "session_id", "object_id", "generation_id", "map_id", "credential_id")}
+        companion_target = {key: f"companion-{key}" for key in target}
+        ids = {name: f"{index:032x}" for index, name in enumerate(config.TRIAL_DATABASES, 1)}
+        roles = {f"PRIVATE_TRIAL_{name}_DB_ROLE": f"synthetic-{name}" for name in ids}
+        users = {ident: roles[f"PRIVATE_TRIAL_{name}_DB_ROLE"] for name, ident in ids.items()}
+        fixture_uuid = "00000000-0000-4000-8000-000000000001"
+        plan = dict(sha="a" * 40, account="b" * 32, scope="c" * 32, expiresAt=1_000,
+                    databaseOid=42, hyperdrive=ids, observation="d" * 32 + ":" + "f" * 64,
+                    **{name: fixture_uuid for name in ("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION")})
+        plan["apiSecrets"] = {key: "synthetic" for key in (*config.PLAY_SECRETS, *config.TRIAL_SECRETS)}
+        plan["apiSecrets"] |= roles | {"PRIVATE_TRIAL_UPLOAD_TARGET": json.dumps(target)}
+        plan["companionApiSecrets"] = {
+            "PRIVATE_TRIAL_UPLOAD_TARGET": json.dumps(companion_target),
+            "PRIVATE_TRIAL_UPLOAD_BEARER": "synthetic-companion",
+            "PRIVATE_TRIAL_MIRROR_EVIDENCE": "synthetic-companion-evidence",
+        }
+        plan["streamSecrets"] = {key: "synthetic" for key in (*config.PLAY_SECRETS,
+            "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID", "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY")}
+        env = dict(DEPLOY_SHA=plan["sha"], CLOUDFLARE_ACCOUNT_ID=plan["account"], CLOUDFLARE_API_TOKEN="synthetic",
+                   PRODUCTION_API_HYPERDRIVE_ID="e" * 32, PRODUCTION_DB_CA_CERTIFICATE_ID="fixture-ca",
+                   PRODUCTION_INVITES_REQUIRED="true", PRODUCTION_SUBSONIC_ENABLED="false",
+                   **{key: "synthetic" for key in config.APP_SECRETS})
+
+        def hyperdrive(request, timeout):
+            ident = request.full_url.rsplit("/", 1)[1]
+            row = {"id": ident, "origin": {"database": "nntunev2_production_smoke", "port": 5432,
+                   "host": "synthetic.psdb.cloud", "user": users[ident]}, "caching": {"disabled": True},
+                   "mtls": {"sslmode": "verify-full", "ca_certificate_id": "fixture-ca"}}
+            return io.BytesIO(json.dumps({"result": row}).encode())
+
+        with tempfile.TemporaryDirectory() as output, patch.object(config.time, "time", return_value=100), \
+                patch.object(config.urllib.request, "urlopen", side_effect=hyperdrive):
+            env |= {"RUNNER_TEMP": output, "PRODUCTION_SMOKE_PREPARATION": json.dumps(plan)}
+            config.main(env)
+            load = lambda name: json.loads((Path(output) / f"smoke-{name}.json").read_bytes())
+            measured, companion = load("api"), load("api-companion")
+            self.assertEqual(companion["hyperdrive"], measured["hyperdrive"])
+            self.assertNotIn("PRIVATE_TRIAL_COMPANION_UPLOAD", measured["vars"])
+            self.assertEqual(companion["vars"], measured["vars"] | {"PRIVATE_TRIAL_COMPANION_UPLOAD": "true"})
+            self.assertEqual(load("api-companion-secrets"), load("api-secrets") | plan["companionApiSecrets"])
+            plan["companionApiSecrets"]["PRIVATE_TRIAL_UPLOAD_TARGET"] = json.dumps(target)
+            with self.assertRaisesRegex(Refused, "Synthetic upload targets overlap"):
+                config.main(env | {"PRODUCTION_SMOKE_PREPARATION": json.dumps(plan)})
+
     def test_production_smoke_enrollment_requires_reviewed_exact_basis_and_source(self):
         import production_smoke_enrollment as smoke
         from staging_admission import Refused

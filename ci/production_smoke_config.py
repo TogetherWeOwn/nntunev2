@@ -17,6 +17,7 @@ PLAY_SECRETS = ("PRIVATE_PLAYBACK_ROOT_KEY", "PRIVATE_PLAYBACK_CUSTODY_SECRET", 
 TRIAL_SECRETS = ("PRIVATE_TRIAL_UPLOAD_TARGET", "PRIVATE_LISTENING_COHORT", "PRIVATE_TRIAL_UPLOAD_BEARER",
                  "PRIVATE_TRIAL_UPLOAD_PEPPER", "PRIVATE_TRIAL_UPLOAD_PEPPER_VERSION", "PRIVATE_TRIAL_MIRROR_EVIDENCE",
                  "PRIVATE_TRIAL_S3_ENV_ACCESS_KEY_ID", "PRIVATE_TRIAL_S3_ENV_SECRET_ACCESS_KEY")
+COMPANION_KEYS = {"PRIVATE_TRIAL_UPLOAD_TARGET", "PRIVATE_TRIAL_UPLOAD_BEARER", "PRIVATE_TRIAL_MIRROR_EVIDENCE"}
 
 
 def main(env):
@@ -61,13 +62,26 @@ def main(env):
     api_secrets = {**{name: env[name] for name in APP_SECRETS},
                    **{name: plan["apiSecrets"][name] for name in api_keys}, **deadline,
                    "PRIVATE_TRIAL_DATABASE_OID": str(plan["databaseOid"])}
+    companion_overrides = plan["companionApiSecrets"]
+    require(isinstance(companion_overrides, dict) and companion_overrides.keys() == COMPANION_KEYS
+            and all(isinstance(value, str) and value for value in companion_overrides.values()),
+            "Invalid companion upload custody")
+    measured_target = json.loads(api_secrets["PRIVATE_TRIAL_UPLOAD_TARGET"])
+    companion_target = json.loads(companion_overrides["PRIVATE_TRIAL_UPLOAD_TARGET"])
+    require(all(isinstance(measured_target[key], str) and measured_target[key]
+                and isinstance(companion_target[key], str) and companion_target[key]
+                and measured_target[key] != companion_target[key]
+                for key in ("job_id", "session_id", "object_id", "generation_id", "map_id", "credential_id")),
+            "Synthetic upload targets overlap")
+    companion = {**api, "vars": {**api["vars"], "PRIVATE_TRIAL_COMPANION_UPLOAD": "true"}}
     stream_secrets = {name: plan["streamSecrets"][name] for name in
                       (*PLAY_SECRETS, "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID", "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY")}
     require(all(api_secrets[name] == stream_secrets[name] for name in PLAY_SECRETS), "Smoke playback keys differ")
-    for name, config in (("api", api), ("stream", stream), ("stream-off", off)):
+    for name, config in (("api", api), ("api-companion", companion), ("stream", stream), ("stream-off", off)):
         config["main"] = str(Path.cwd() / "workers" / name.split("-")[0] / "build/worker/shim.mjs")
         (Path(env["RUNNER_TEMP"]) / f"smoke-{name}.json").write_text(json.dumps(config))
-    for name, secrets in (("api", api_secrets), ("stream", {**stream_secrets, **deadline})):
+    for name, secrets in (("api", api_secrets), ("api-companion", {**api_secrets, **companion_overrides}),
+                          ("stream", {**stream_secrets, **deadline})):
         require(all(isinstance(value, str) and value for value in secrets.values()), "Missing smoke version secret")
         (Path(env["RUNNER_TEMP"]) / f"smoke-{name}-secrets.json").write_text(json.dumps(secrets))
 

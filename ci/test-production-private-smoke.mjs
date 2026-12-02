@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runSmokePair } from './production-private-smoke.mjs';
+import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
+import { publishProductionCompanion } from './production-smoke-measure.mjs';
 
 const id = value => `${value.repeat(8)}-1111-4111-8111-111111111111`;
 const account = '1'.repeat(32);
@@ -8,6 +11,7 @@ const sha = '2'.repeat(40);
 const scope = '3'.repeat(32);
 const apiVersion = id('a'), streamVersion = id('b');
 const apiBase = id('c'), streamBase = id('d');
+const companionApiVersion = id('e');
 const plain = (name, text) => ({ name, text, type: 'plain_text' });
 const secret = name => ({ name, type: 'secret_text' });
 const service = (name, value) => ({ name, service: value, type: 'service' });
@@ -20,18 +24,24 @@ function provider() {
   const arm = [plain('PRIVATE_PLAYBACK_ENABLED', 'true'), plain('ENVIRONMENT', 'production'),
     secret('PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT'), plain('PRIVATE_PLAYBACK_S3_BUCKET', 'nntune-prod-smoke'),
     plain('PRIVATE_PRODUCTION_SMOKE_SCOPE', scope), plain('BUILD_SHA', sha)];
+  const dbBindings = ['APP', 'UPLOAD', 'AUTH', 'PUBLISH', 'ENROLL'].flatMap((name, index) => {
+    const binding = `PRIVATE_TRIAL_${name}_DB`;
+    return [secret(binding + '_ROLE'), { name: binding, type: 'hyperdrive', id: String(index).repeat(32) }];
+  });
+  const apiArm = [...arm, service('STREAM', stream), plain('INVITES_REQUIRED', 'true'),
+    plain('PRIVATE_TRIAL_UPLOAD_ENABLED', 'true'), secret('PRIVATE_TRIAL_UPLOAD_TARGET'), secret('PRIVATE_LISTENING_COHORT'),
+    ...dbBindings];
   const bindings = {
     [apiBase]: off, [streamBase]: off,
-    [apiVersion]: [...arm, service('STREAM', stream), plain('INVITES_REQUIRED', 'true'),
-      plain('PRIVATE_TRIAL_UPLOAD_ENABLED', 'true'), secret('PRIVATE_TRIAL_UPLOAD_TARGET'), secret('PRIVATE_LISTENING_COHORT'),
-      secret('PRIVATE_TRIAL_APP_DB_ROLE'), { name: 'PRIVATE_TRIAL_APP_DB', type: 'hyperdrive' }],
+    [apiVersion]: apiArm,
+    [companionApiVersion]: [...apiArm, plain('PRIVATE_TRIAL_COMPANION_UPLOAD', 'true')],
     [streamVersion]: [...arm, service('API', api), plain('PRIVATE_PLAYBACK_READ_OBSERVATION', 'synthetic')],
   };
   const readback = name => ({
     id: live[name], strategy: 'percentage', versions: [{ version_id: live[name], percentage: 100 }],
   });
   const retired = new Set();
-  return { changes, mock: async (path, method, body) => {
+  return { bindings, changes, retired, mock: async (path, method, body) => {
     if (path.includes('/workers/workers?')) return { result: [{ name: api, id: account }, { name: stream, id: account }] };
     if (path.includes('/workers/workers/')) {
       const version = path.split('/').at(-1);
@@ -51,19 +61,84 @@ function provider() {
 }
 
 test('production smoke disarms API and Stream before cleanup on success, failure and cancellation', async () => {
-  for (const result of ['success', 'failure', 'cancel']) {
-    const { mock, changes } = provider();
+  for (const result of ['success', 'failure', 'cancel', 'companion-failure']) {
+    const { mock, changes, retired } = provider();
     const cancel = new AbortController();
-    const action = runSmokePair(mock, { account, sha, scope, apiVersion, streamVersion, apiBaseline: apiBase, streamBaseline: streamBase }, {
+    const armed = result === 'companion-failure' ? [streamVersion, companionApiVersion] :
+      [streamVersion, companionApiVersion, apiVersion];
+    const action = runSmokePair(mock, { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+      apiBaseline: apiBase, streamBaseline: streamBase }, {
+      publishCompanion: async () => {
+        assert.deepEqual(changes, [streamVersion, companionApiVersion]);
+        if (result === 'companion-failure') throw new Error('injected companion failure');
+      },
       measure: async ({ signal }) => {
-        assert.deepEqual(changes, [streamVersion, apiVersion]);
+        assert.deepEqual(changes, armed);
         if (result === 'failure') throw new Error('injected smoke failure');
         if (result === 'cancel') cancel.abort();
         signal.throwIfAborted();
       },
-      cleanup: async () => { assert.deepEqual(changes, [streamVersion, apiVersion, apiBase, streamBase]); },
+      cleanup: async () => {
+        assert.deepEqual(changes, [...armed, apiBase, streamBase]);
+        assert.deepEqual(retired, new Set([apiVersion, companionApiVersion, streamVersion]));
+      },
     }, cancel.signal);
     if (result === 'success') await action;
-    else await assert.rejects(action, result === 'cancel' ? /aborted/ : /injected smoke failure/);
+    else await assert.rejects(action, result === 'cancel' ? /aborted/ : /injected (smoke|companion) failure/);
+  }
+});
+
+test('production smoke refuses a shared version pin or different companion database before allocation', async () => {
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  const callback = () => assert.fail('Unexpected smoke effect');
+  const actions = { publishCompanion: callback, measure: callback, cleanup: callback };
+  const signal = new AbortController().signal;
+  const fixture = provider();
+  await assert.rejects(runSmokePair(fixture.mock, { ...plan, companionApiVersion: apiBase }, actions, signal),
+    /Invalid shared smoke rollback pins/);
+  fixture.bindings[companionApiVersion] = fixture.bindings[companionApiVersion].map(binding =>
+    binding.name === 'PRIVATE_TRIAL_UPLOAD_DB' ? { ...binding, id: 'f'.repeat(32) } : binding);
+  await assert.rejects(runSmokePair(fixture.mock, plan, actions, signal),
+    /Synthetic arm or resting binding readback differs/);
+  assert.deepEqual(fixture.changes, []);
+  assert.deepEqual(fixture.retired, new Set());
+});
+
+test('recovery after refused arming does not retire an unrelated inactive version', async () => {
+  const fixture = provider();
+  const foreign = id('f');
+  fixture.bindings[foreign] = fixture.bindings[apiBase];
+  const plan = { account, sha, scope, apiVersion, companionApiVersion: foreign, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  const callback = () => assert.fail('Unexpected smoke effect');
+  await assert.rejects(runSmokePair(fixture.mock, plan, {
+    publishCompanion: callback, measure: callback, cleanup: callback,
+  }, new AbortController().signal), /Synthetic arm or resting binding readback differs/);
+  await assert.rejects(recoverSmokePair(fixture.mock, plan), /Retirement target does not belong to this smoke/);
+  assert.deepEqual(fixture.changes, []);
+  assert.deepEqual(fixture.retired, new Set());
+});
+
+test('companion publication sends Tone B once and requires the reserved track and digest', async t => {
+  const audio = readFileSync(new URL('../fixtures/synthetic-flac/private-staging/tone-b.flac', import.meta.url));
+  const digest = createHash('sha256').update(audio).digest('hex');
+  const plan = { companion: id('a'), ownerSession: 'synthetic-cookie' };
+  const env = { PRODUCTION_ACCESS_CLIENT_ID: 'dummy-id', PRODUCTION_ACCESS_CLIENT_SECRET: 'dummy-secret' };
+  for (const result of [{ trackId: plan.companion, sha256: digest },
+    { trackId: id('b'), sha256: digest }, { trackId: plan.companion, sha256: '0'.repeat(64) }]) {
+    const fetch = t.mock.method(globalThis, 'fetch', async (url, request) => {
+      assert.equal(url, 'https://nntune.com/v1/admin/private-trial/upload');
+      assert.equal(request.method, 'POST');
+      assert.equal(request.redirect, 'manual');
+      assert.deepEqual(request.body, audio);
+      assert.equal(request.headers.Cookie, '__Host-nntune-session=synthetic-cookie');
+      return Response.json(result);
+    });
+    const action = publishProductionCompanion(plan, env, new AbortController().signal);
+    if (result.trackId === plan.companion && result.sha256 === digest) await action;
+    else await assert.rejects(action, /Synthetic companion publication differs/);
+    assert.equal(fetch.mock.callCount(), 1);
+    fetch.mock.restore();
   }
 });

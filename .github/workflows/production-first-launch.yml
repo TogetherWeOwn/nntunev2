@@ -380,10 +380,11 @@ jobs:
           if grep -Fxq seed "$RUNNER_TEMP/smoke-stream-state"; then
             ci/locked-wrangler/npx wrangler deploy --config "$RUNNER_TEMP/smoke-stream-off.json" > "$RUNNER_TEMP/smoke-stream-seed.log" 2>&1
           fi
-          for worker in api stream; do
+          for worker in api api-companion stream; do
             ci/locked-wrangler/npx wrangler versions upload --config "$RUNNER_TEMP/smoke-$worker.json" \
-              --secrets-file "$RUNNER_TEMP/smoke-$worker-secrets.json" --tag "$DEPLOY_SHA-$GITHUB_RUN_ID-smoke" \
+              --secrets-file "$RUNNER_TEMP/smoke-$worker-secrets.json" --tag "$DEPLOY_SHA-$GITHUB_RUN_ID-smoke-$worker" \
               > "$RUNNER_TEMP/smoke-$worker-upload.log" 2>&1
+            printf 'smoke-%s-version=' "$worker"
             awk '/^Worker Version ID: [0-9a-f-]+$/ {print $NF; found++} END {if (found != 1) exit 1}' "$RUNNER_TEMP/smoke-$worker-upload.log"
           done
       - name: Run paired production smoke
