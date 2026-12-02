@@ -1,5 +1,4 @@
-# Review floors. A change takes the highest floor across all affected paths.
-# Sensitive wins on overlap. Unmatched paths are sensitive.
+# Use the highest floor across the diff. Sensitive wins on overlap and by default.
 # Globs are repo-relative and case-sensitive. * stays within a segment;
 # ** as a segment spans zero or more segments. Sensitive names match whole
 # words in any segment, including snake_case, kebab-case and CamelCase.
@@ -23,13 +22,13 @@ sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reau
 tiers:
   # API and Stream mix access control with product code. List ordinary source files explicitly.
   ordinary: [
-    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "Cargo.toml", "Cargo.lock",
+    "README.md", "ROADMAP.md", "LICENSE", ".gitignore",
     "docs/**", "apps/web/**", "crates/**", "containers/**",
     "workers/api/tests/**", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
     "workers/stream/tests/**", "workers/stream/README.md", "workers/stream/src/choose.rs",
     "workers/stream/src/range.rs", "workers/stream/src/yenc.rs", "workers/ingest/**", "workers/mb/**",
     "workers/observability/**", "workers/repair/**", "workers/transcode/**", "workers/youtube/**",
-    "fixtures/**", "scripts/**", ".github/dependabot.yml",
+    "fixtures/**", "scripts/**",
   ]
   sensitive:
     # Review gates and their controlling policy.
@@ -37,6 +36,7 @@ tiers:
     - ".github/workflows/**"
     - ".github/scripts/**"
     - ".github/pull_request_template.md"
+    - ".github/dependabot.yml"
     - ".github/worker-toolchain.json"
     - ".github/fixtures/**"
     - "scripts/post_pr_evidence.py"
@@ -45,6 +45,15 @@ tiers:
     - "CONTRIBUTING.md"
     - "REVIEW.md"
     - ".claude/**"
+    # Dependency manifests, lockfiles (incl. dev deps) and install/build scripts.
+    - "**/Cargo.toml"
+    - "**/Cargo.lock"
+    - "**/package.json"
+    - "**/package-lock.json"
+    - "**/pnpm-lock.yaml"
+    - "**/pnpm-workspace.yaml"
+    - "**/.npmrc"
+    - "**/requirements*.txt"
     - ".gitleaks.toml"
     # DB migrations and schema management.
     - "**/*schema.sql"
@@ -73,6 +82,10 @@ tiers:
     - "crates/nntune-ssrf-guard/**"
     - "crates/nntune-logging/**"
     - "workers/mb/src/snapshot.rs"
+    - "workers/ingest/src/*_fetch.rs"
+    - "workers/ingest/src/newznab.rs"
+    - "workers/ingest/src/multipart/s3_completion.rs"
+    - "workers/ingest/src/multipart/s3_fixture_*.rs"
     - "crates/nntune-core/src/origin_sealer.rs"
     - "scripts/private_trial_publication_locks.sql"
     - "**/tokens.ts"

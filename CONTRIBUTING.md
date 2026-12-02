@@ -199,10 +199,10 @@ target's classifier from the repo root with
 `git show origin/main:.github/scripts/review_tier.py | python3 -I -`.
 Missing output or an error requires T0. Review the diff for
 auth/session and authorization, payments, secrets/key handling, database
-migrations, workflows/rulesets, release/deploy/infra, and privacy or member
-export/deletion changes. Any of those behaviors, changes to review policy,
-or uncertainty about a classification require T0. Declare the resulting
-tier in the Attestation.
+migrations, workflows/rulesets, release/deploy/infra (including dependency
+installation), and privacy or member export/deletion. Critical behavior,
+review policy changes, and uncertain classifications require T0. Declare
+the resulting tier in the Attestation.
 
 | Review tier | Independent read-only review before merge |
 | --- | --- |
