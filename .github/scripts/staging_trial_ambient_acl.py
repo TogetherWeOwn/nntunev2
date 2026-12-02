@@ -109,7 +109,8 @@ def after_plan(original, consumers, database_oid):
     return dbs, after, sorted(public), sorted(added), sorted(identities)
 
 
-def compose(action, original, consumers, database_oid, login, *, fixture=False, owner_guard="", catalog=CATALOG):
+def compose(action, original, consumers, database_oid, login, *, fixture=False, owner_guard="", catalog=CATALOG,
+            allow_provider_hypopg=False):
     dbs, after, public, added, identities = after_plan(original, consumers, database_oid)
     owner = dbs[database_oid][1]
     affected = sorted({row[0] for row in public})
@@ -154,7 +155,8 @@ def compose(action, original, consumers, database_oid, login, *, fixture=False, 
         sql += require(f"pg_has_role({grantor}::oid, 'SET') AND "
                        f"has_database_privilege({grantor}::oid, {dbid}::oid, '{priv} WITH GRANT OPTION')")
     if action != "restore-ambient":
-        sql += isolated_extensions() + audit([], exact=False, database_preparation=True)
+        sql += isolated_extensions(allow_provider_hypopg=allow_provider_hypopg)
+        sql += audit([], exact=False, database_preparation=True, allow_provider_hypopg=allow_provider_hypopg)
         connect = ",".join(f"({d}::oid,{r}::oid)" for d, r, _, p, _ in after["acl"] if p == "CONNECT")
         connect = connect or "(NULL::oid,NULL::oid)"
         if affected:
@@ -166,7 +168,8 @@ def compose(action, original, consumers, database_oid, login, *, fixture=False, 
     if action == "restrict-ambient":
         sql += f"SELECT {before} AS change_needed \\gset\n\\if :change_needed\n"
         sql += ddl(added, True) + ddl(public, False) + "\\endif\n"
-        sql += require(restricted) + "SELECT pg_stat_clear_snapshot();\n" + gate_sessions() + audit([], exact=False)
+        sql += require(restricted) + "SELECT pg_stat_clear_snapshot();\n" + gate_sessions()
+        sql += audit([], exact=False, allow_provider_hypopg=allow_provider_hypopg)
     if action == "restore-ambient":
         sql += f"SELECT {restricted} AS change_needed \\gset\n\\if :change_needed\n"
         sql += ddl(public, True) + ddl(added, False) + "\\endif\n" + require(before)
@@ -204,7 +207,7 @@ def main():
             raise ValueError
         verify_branch(plan["branch_id"], os.environ["ISOLATED_TRIAL_BRANCH_READ"])
         child.update(PGGSSENCMODE="disable", PGPASSFILE="/dev/null")
-        sql = compose(action, plan["baseline"], plan["consumers"], DATABASE_OID, login)
+        sql = compose(action, plan["baseline"], plan["consumers"], DATABASE_OID, login, allow_provider_hypopg=True)
         psql(child, sql, f"isolated staging {action}")
     except (ApplyError, StagingApplyError, AttributeError, KeyError, TypeError, ValueError, OSError,
             http.client.HTTPException, subprocess.TimeoutExpired):
