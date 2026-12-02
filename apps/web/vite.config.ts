@@ -7,6 +7,8 @@ import { minify } from 'terser';
 import { cspSources } from './src/lib/security/headers.js';
 import { YOUTUBE_API_ORIGIN, YOUTUBE_EMBED_ORIGIN } from './src/lib/player/musicVideo.js';
 
+const CLOUDFLARE_BEACON = 'https://static.cloudflareinsights.com/beacon.min.js';
+
 // Build-time commit SHA for the deployed-build identity surface
 // (`src/lib/build.ts` -> `GET /api/build`). GitHub Actions always sets
 // `GITHUB_SHA`, so staging builds bake the exact head with no workflow
@@ -112,7 +114,14 @@ export default defineConfig(({ command, mode, isPreview }) => {
 					mode: 'nonce',
 					directives: {
 						'default-src': ['self'],
-						'script-src': videoFixtures ? ['self', YOUTUBE_API_ORIGIN] : ['self'],
+						// Cloudflare injects its integrity-tagged beacon at the edge.
+						// Its same-origin collector is already covered by connect-src.
+						'script-src': [
+							'self',
+							CLOUDFLARE_BEACON,
+							`${CLOUDFLARE_BEACON}/`,
+							...(videoFixtures ? [YOUTUBE_API_ORIGIN] as const : [])
+						],
 						...(videoFixtures ? { 'frame-src': [YOUTUBE_EMBED_ORIGIN] } : {}),
 						'script-src-attr': [
 							'unsafe-hashes',
