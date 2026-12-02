@@ -113,8 +113,9 @@ pub struct PlanFeatureRow {
 pub enum Allowance {
     /// Admins: no quota.
     Unlimited,
-    /// Paid tiers: the plan's monthly quota (0 means exhausted). The
-    /// spend transaction re-reads the plan's row, so an admin edit that
+    /// Paid tiers: the plan's monthly quota (0 means exhausted), for
+    /// display. The spend transaction re-resolves the live plan and
+    /// re-reads its feature row, so a downgrade, lapse or admin edit that
     /// lands after this read still governs the spend.
     Monthly { plan_id: &'static str, limit: u32 },
 }
@@ -483,11 +484,14 @@ const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('track_request:' || $1 || ':' || $2))";
 
 /// Create a request or join the open one, spending one quota unit, in one
-/// transaction. Lock order: the caller's `users` row (serializes the
-/// caller's quota), then the per-target advisory lock, then the open
-/// request row, then (members) the plan's feature row. Availability is
-/// read after the target locks, so a sweep that fulfilled the open row
-/// concurrently is matched by the ledger row that caused it.
+/// transaction. Lock order: (members) the billing reconcile's per-user
+/// advisory lock, shared, so the live plan read below cannot interleave
+/// with a reconcile write; the caller's `users` row (serializes the
+/// caller's quota); the per-target advisory lock; the open request row;
+/// (members) the plan's feature row. Availability is read after the
+/// target locks, so a sweep that fulfilled the open row concurrently is
+/// matched by the ledger row that caused it, and before any repeat
+/// answer, so playable audio always answers `AlreadyAvailable`.
 pub async fn create_on(
     client: &mut impl PgConnect,
     user_id: &str,
@@ -499,6 +503,14 @@ pub async fn create_on(
 ) -> Result<CreateOutcome, StoreError> {
     let kind = target.kind.as_str();
     let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if allowance != Allowance::Unlimited {
+        tx.query_typed(
+            "SELECT pg_advisory_xact_lock_shared(hashtext($1))",
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    }
     let user = tx
         .query_typed_opt(
             "SELECT deleting_at IS NOT NULL AS deleting, role FROM users WHERE id = $1 \
@@ -526,7 +538,9 @@ pub async fn create_on(
     let open = tx
         .query_typed_opt(
             "SELECT id, EXISTS (SELECT 1 FROM track_request_supporters s \
-               WHERE s.request_id = r.id AND s.user_id = $3) AS supporting \
+               WHERE s.request_id = r.id AND s.user_id = $3) AS supporting, \
+             EXISTS (SELECT 1 FROM track_request_supporters s WHERE s.request_id = r.id) \
+               AS supported \
              FROM track_requests r WHERE r.target_kind = $1 AND r.target_mbid = $2 \
                AND r.status = 'open' FOR UPDATE",
             &[
@@ -538,12 +552,22 @@ pub async fn create_on(
         .await
         .map_err(|_| StoreError)?;
     let open = match open {
+        // Account deletion can erase every supporter of an open row; it
+        // is retired (it holds no member data) so the next asker starts
+        // a fresh request instead of inheriting its id and history.
+        Some(row) if !get::<bool>(&row, "supported")? => {
+            let id: String = get(&row, "id")?;
+            tx.execute_typed(
+                "DELETE FROM track_requests WHERE id = $1",
+                &[(&id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+            None
+        }
         Some(row) => Some((get::<String>(&row, "id")?, get::<bool>(&row, "supporting")?)),
         None => None,
     };
-    if let Some((id, true)) = &open {
-        return Ok(CreateOutcome::AlreadySupporting(id.clone()));
-    }
     let available = tx
         .query_typed_one(
             AVAILABLE_SQL,
@@ -558,7 +582,43 @@ pub async fn create_on(
     if get::<bool>(&available, "available")? {
         return Ok(CreateOutcome::AlreadyAvailable);
     }
-    if let Allowance::Monthly { plan_id, .. } = allowance {
+    if let Some((id, true)) = &open {
+        return Ok(CreateOutcome::AlreadySupporting(id.clone()));
+    }
+    if let Allowance::Monthly { .. } = allowance {
+        // Resolve the live plan again under the billing lock: a downgrade
+        // or lapse that committed after the handler read governs here.
+        let rows = tx
+            .query_typed(
+                crate::billing::subscription_live_select_statement(),
+                &[(&user_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if rows.len() > 1 {
+            return Err(StoreError);
+        }
+        let live = rows
+            .first()
+            .map(|row| {
+                Ok::<_, StoreError>(crate::playback::SubscriptionRow {
+                    plan_id: get(row, "plan_id")?,
+                    status: get(row, "status")?,
+                    cancel_at_period_end: get(row, "cancel_at_period_end")?,
+                    paid_through_at_unix: get(row, "paid_through_at_unix")?,
+                    grace_until_unix: get(row, "grace_until_unix")?,
+                    current_period_end_unix: get(row, "current_period_end_unix")?,
+                })
+            })
+            .transpose()?;
+        let effective = crate::billing::resolve_effective_plan(
+            live.as_ref().map(|row| row.as_view()),
+            i64::try_from(now).unwrap_or(i64::MAX),
+        );
+        if !effective.entitled || effective.plan == PlanId::Free {
+            return Ok(CreateOutcome::NotEligible);
+        }
+        let plan_id = effective.plan.as_str();
         // Admin plan edits take this row FOR UPDATE: the spend sees the
         // committed switch and quota, never the handler's earlier read.
         let feature = tx

@@ -34,10 +34,12 @@ CREATE TABLE IF NOT EXISTS public.plan_features (
     PRIMARY KEY (plan_id, feature)
 );
 
--- Paid-tier defaults. The reserved `free` row gets no row (absent means
--- disabled). Existing rows are never overwritten on replay.
+-- Paid-tier quota defaults, seeded DISABLED: even with the API flag on,
+-- no member can request until an admin enables a tier (the MusicBrainz
+-- licence gate in docs/track-requests.md). The reserved `free` row gets
+-- no row (absent means disabled). Existing rows are never overwritten.
 INSERT INTO public.plan_features (plan_id, feature, enabled, monthly_quota, updated_at, updated_by)
-SELECT seed.plan_id, 'track_requests', TRUE, seed.monthly_quota, 0, NULL
+SELECT seed.plan_id, 'track_requests', FALSE, seed.monthly_quota, 0, NULL
 FROM (VALUES ('plus', 5), ('pro', 15), ('max', 40)) AS seed (plan_id, monthly_quota)
 WHERE EXISTS (SELECT 1 FROM public.plans p WHERE p.id = seed.plan_id)
 ON CONFLICT (plan_id, feature) DO NOTHING;
