@@ -157,7 +157,20 @@ function edge(api, { zone, account }) {
       throw new Error('Edge cutover refused and DNS and routes were withdrawn');
     }
   }
-  return { inventory, privateAccess, publish, withdraw };
+  return { inventory, privateAccess, publish, withdraw, assertExpected };
+}
+
+export async function assertSmokeWindow(api, env, account) {
+  const { PRODUCTION_ZONE_ID: zone, WORKER_ID: worker } = env;
+  requireMatch(HEX.test(zone) && HEX.test(worker), 'Missing smoke maintenance and edge pins');
+  const { result } = await api('/zones/' + zone);
+  requireMatch(result?.id === zone && result.name === DOMAIN && result.account?.id === account &&
+    result.status === 'active', 'Production zone or account differs');
+  const topology = edge(api, { zone, account });
+  topology.assertExpected(await topology.inventory(), true);
+  await topology.privateAccess(env, false);
+  await checkMaintenance(api, { account, worker }, env);
+  await verifyProductionAccessDenial('https://' + DOMAIN, '/v1/');
 }
 
 export async function verifyLiveApi(env, request = fetch) {
