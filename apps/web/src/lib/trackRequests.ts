@@ -1,0 +1,67 @@
+/**
+ * Pure presentation helpers for missing-track requests
+ * (`docs/track-requests.md`). The page owns network and focus; these map
+ * the Worker's state fields to what a member sees.
+ */
+
+import type { TrackRequestQuota, TrackRequestState, TrackRequestStatus } from './api/client.js';
+import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
+
+/**
+ * - `available`: playable now, no action.
+ * - `requested`: the caller backs an open request.
+ * - `vote`: someone else's open request the caller can join.
+ * - `request`: nothing open; the caller can start a request.
+ */
+export type TrackRequestAction = 'available' | 'requested' | 'vote' | 'request';
+
+export function trackRequestAction(state: TrackRequestState): TrackRequestAction {
+	if (state.available) return 'available';
+	if (state.supporting) return 'requested';
+	return state.open_request ? 'vote' : 'request';
+}
+
+/** Context shown beside a Request button; empty when there is none. */
+export function trackRequestHint(state: TrackRequestState): string {
+	const action = trackRequestAction(state);
+	if (action === 'vote') return 'Requested by others — add your vote';
+	if (action !== 'request' || state.request_status === null) return '';
+	return `Your last request was ${TRACK_REQUEST_STATUS_LABELS[state.request_status].toLowerCase()}`;
+}
+
+/** Whether a new request or vote would be refused for quota. Admins never are. */
+export function quotaSpent(quota: TrackRequestQuota | null): boolean {
+	return quota !== null && quota.remaining !== null && quota.remaining <= 0;
+}
+
+/** Quota line: "3 of 5 requests left this month, resets 1 December 2026." */
+export function quotaSummary(quota: TrackRequestQuota): string {
+	if (quota.limit === null || quota.remaining === null) return 'Unlimited requests (admin).';
+	const noun = quota.limit === 1 ? 'request' : 'requests';
+	return `${quota.remaining} of ${quota.limit} ${noun} left this month, resets ${formatUtcDate(resetDate(quota))}.`;
+}
+
+export function resetDate(quota: Pick<TrackRequestQuota, 'resets_at'>): Date {
+	return new Date(quota.resets_at * 1000);
+}
+
+/** The spent-quota sentence, dated from the quota when one is known. */
+export function spentMessage(quota: TrackRequestQuota | null, fallback: Date): string {
+	return trackRequestsSpentMessage(quota ? resetDate(quota) : fallback);
+}
+
+export const TRACK_REQUEST_STATUS_LABELS: Record<TrackRequestStatus, string> = {
+	open: 'Open',
+	fulfilled: 'Fulfilled',
+	declined: 'Declined'
+};
+
+/** "3:07" (or "1:02:03"); empty when the mirror has no length. */
+export function formatTrackDuration(ms: number | null): string {
+	if (ms === null || !Number.isFinite(ms) || ms < 0) return '';
+	const total = Math.round(ms / 1000);
+	const hours = Math.floor(total / 3600);
+	const minutes = Math.floor((total % 3600) / 60);
+	const seconds = String(total % 60).padStart(2, '0');
+	return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
+}

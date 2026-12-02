@@ -1,0 +1,165 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ApiClient, ApiError, isTrackRequestQuery } from './client.js';
+import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
+
+const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
+const RECORDING = 'a1b2c3d4-e5f6-4789-8abc-def012345678';
+const ID = 'AbCdEfGhIjKlMnOpQrStUv';
+
+type Call = { url: string; init: RequestInit };
+
+function client(status: number, body: unknown, headers: Record<string, string> = {}) {
+	const calls: Call[] = [];
+	const fetchFn = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+		calls.push({ url: String(url), init: init ?? {} });
+		return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+	});
+	return { api: new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }), calls, fetchFn };
+}
+
+const signal = () => new AbortController().signal;
+const row = (over: Record<string, unknown> = {}) => ({
+	id: ID, kind: 'release', mbid: RELEASE, title: 'Album', artist_name: 'Artist', status: 'open',
+	created_at: 1_790_000_000, resolved_at: null, supporters: 2, ...over
+});
+const expectInvalid = async (promise: Promise<unknown>, status: number) => {
+	const error = await promise.catch((cause: unknown) => cause);
+	expect(error).toBeInstanceOf(ApiError);
+	expect(error).toMatchObject({ status, code: 'request_failed', retryable: false, paywall: null });
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('readTrackRequests', () => {
+	const quota = { limit: 5, used: 2, remaining: 3, resets_at: 1_796_083_200 };
+
+	it('returns eligibility, quota and rows from a GET', async () => {
+		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1 })] });
+		const summary = await api.readTrackRequests(signal());
+		expect(summary).toEqual({ eligible: true, quota, requests: [row()] });
+		expect(calls[0].url).toBe('https://api.example.com/v1/me/track-requests');
+		expect(calls[0].init.method).toBe('GET');
+	});
+
+	it('accepts the admin unlimited quota and the ineligible null quota', async () => {
+		const unlimited = { limit: null, used: 9, remaining: null, resets_at: 1_796_083_200 };
+		await expect(client(200, { eligible: true, quota: unlimited, requests: [] }).api.readTrackRequests(signal()))
+			.resolves.toMatchObject({ quota: unlimited });
+		await expect(client(200, { eligible: false, quota: null, requests: [] }).api.readTrackRequests(signal()))
+			.resolves.toEqual({ eligible: false, quota: null, requests: [] });
+	});
+
+	it.each([
+		['eligible without quota', { eligible: true, quota: null, requests: [] }],
+		['ineligible with quota', { eligible: false, quota, requests: [] }],
+		['remaining above limit', { eligible: true, quota: { ...quota, remaining: 6 }, requests: [] }],
+		['half-null quota', { eligible: true, quota: { ...quota, limit: null }, requests: [] }],
+		['unknown status', { eligible: true, quota, requests: [row({ status: 'pending' })] }],
+		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
+		['duplicate ids', { eligible: true, quota, requests: [row(), row()] }],
+		['missing requests', { eligible: true, quota }]
+	])('rejects %s', async (_name, body) => {
+		await expectInvalid(client(200, body).api.readTrackRequests(signal()), 200);
+	});
+
+	it('surfaces the switched-off 404 as a typed error', async () => {
+		const error = await client(404, { code: 'not_found', message: 'not found' }).api.readTrackRequests(signal())
+			.catch((cause: unknown) => cause);
+		expect(error).toMatchObject({ status: 404 });
+	});
+});
+
+describe('search and release reads', () => {
+	it('posts a trimmed query and validates hits', async () => {
+		const hit = { mbid: RELEASE, title: 'Album', artist_name: null, year: 1999 };
+		const { api, calls } = client(200, { releases: [hit] });
+		await expect(api.searchTrackRequestReleases('  album ', signal())).resolves.toEqual([hit]);
+		expect(calls[0].url).toBe('https://api.example.com/v1/track-requests/search');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ query: 'album' });
+		await expectInvalid(client(200, { releases: [{ ...hit, year: '1999' }] }).api.searchTrackRequestReleases('abc', signal()), 200);
+	});
+
+	it('mirrors the Worker query rule before any request', () => {
+		for (const ok of ['abc', ' Björk ', 'a 123', '東京事変', 'x'.repeat(100)]) expect(isTrackRequestQuery(ok)).toBe(true);
+		for (const bad of [' ab ', 'a b c d', 'a-b-c', '...', 'ab\u0007c', 'x'.repeat(101)]) expect(isTrackRequestQuery(bad)).toBe(false);
+	});
+
+	it('refuses invalid queries before any request', async () => {
+		const { api, fetchFn } = client(200, { releases: [] });
+		await expect(api.searchTrackRequestReleases(' ab ', signal())).rejects.toThrow(TypeError);
+		await expect(api.searchTrackRequestReleases('a b c', signal())).rejects.toThrow(TypeError);
+		expect(fetchFn).not.toHaveBeenCalled();
+	});
+
+	it('fills omitted state fields and validates tracks', async () => {
+		const body = {
+			release: { mbid: RELEASE, title: 'Album', artist_name: 'Artist', year: null, available: false },
+			tracks: [{ recording_mbid: RECORDING, title: 'Song', duration_ms: 187_000, medium_no: 1, track_no: 1,
+				available: false, request_id: ID, request_status: 'open', supporting: true, open_request: true }]
+		};
+		const { api, calls } = client(200, body);
+		const result = await api.readTrackRequestRelease(RELEASE, signal());
+		expect(result.release).toEqual({ mbid: RELEASE, title: 'Album', artist_name: 'Artist', year: null,
+			available: false, request_id: null, request_status: null, supporting: false, open_request: false });
+		expect(result.tracks[0]).toMatchObject({ request_status: 'open', supporting: true, open_request: true });
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ mbid: RELEASE });
+
+		await expectInvalid(client(200, { ...body, release: { ...body.release, mbid: RECORDING } })
+			.api.readTrackRequestRelease(RELEASE, signal()), 200);
+		await expect(client(200, { ...body, release: { ...body.release, open_request: true } })
+			.api.readTrackRequestRelease(RELEASE, signal())).resolves.toMatchObject({ release: { open_request: true } });
+		for (const bad of [{ available: 'no' }, { open_request: false }, { supporting: false },
+			{ request_status: 'declined' }, { request_id: null }, { open_request: 1 }]) {
+			await expectInvalid(client(200, { ...body, tracks: [{ ...body.tracks[0], ...bad }] })
+				.api.readTrackRequestRelease(RELEASE, signal()), 200);
+		}
+		await expect(client(200, { ...body, tracks: [{ ...body.tracks[0], request_status: 'declined', supporting: false,
+			open_request: false }] }).api.readTrackRequestRelease(RELEASE, signal()))
+			.resolves.toMatchObject({ tracks: [{ request_status: 'declined', supporting: false }] });
+		await expect(api.readTrackRequestRelease('not-an-mbid', signal())).rejects.toThrow(TypeError);
+	});
+});
+
+describe('createTrackRequest', () => {
+	const created = { id: ID, outcome: 'created', kind: 'recording', mbid: RECORDING, title: 'Song', artist_name: null };
+
+	it('accepts 201 created and 200 joined, sending exactly {kind, mbid}', async () => {
+		const { api, calls } = client(201, created);
+		await expect(api.createTrackRequest('recording', RECORDING.toUpperCase(), signal())).resolves.toEqual(created);
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'recording', mbid: RECORDING.toUpperCase() });
+		expect(calls[0].init.method).toBe('POST');
+		await expect(client(200, { ...created, outcome: 'joined' }).api.createTrackRequest('recording', RECORDING, signal()))
+			.resolves.toMatchObject({ outcome: 'joined' });
+	});
+
+	it.each([
+		['201 joined', 201, { ...created, outcome: 'joined' }],
+		['200 created', 200, created],
+		['other kind', 201, { ...created, kind: 'release' }],
+		['other mbid', 201, { ...created, mbid: RELEASE }]
+	])('rejects %s', async (_name, status, body) => {
+		await expectInvalid(client(status, body).api.createTrackRequest('recording', RECORDING, signal()), status);
+	});
+
+	it('surfaces a mid-session ineligible plan as 403 forbidden', async () => {
+		const error = await client(403, { code: 'forbidden', message: 'track requests need a paid plan', retryable: false })
+			.api.createTrackRequest('release', RELEASE, signal()).catch((cause: unknown) => cause);
+		expect(error).toMatchObject({ status: 403, code: 'forbidden', paywall: null });
+	});
+
+	it('maps the spent quota to the track-request paywall and sends once', async () => {
+		const shown: PaywallModel[] = [];
+		const stop = onPaywall((model) => { shown.push(model); });
+		try {
+			const { api, fetchFn } = client(402, { code: 'plan_limit_exceeded', message: 'limit', retryable: false },
+				{ 'x-plan-limit': 'track_requests_month=5', 'x-plan-reset': 'next-utc-month' });
+			const error = await api.createTrackRequest('release', RELEASE, signal()).catch((cause: unknown) => cause);
+			expect(error).toMatchObject({ status: 402, code: 'plan_limit_exceeded' });
+			expect((error as ApiError).paywall?.headline).toBe("You've used this month's track requests");
+			expect(fetchFn).toHaveBeenCalledTimes(1);
+		} finally {
+			stop();
+		}
+	});
+});

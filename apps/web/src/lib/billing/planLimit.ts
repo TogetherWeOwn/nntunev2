@@ -21,7 +21,8 @@ import { formatResetInstant, isNonNegativeFiniteNumber } from './usage';
  *   `ingest_today=5`), and those get the generic plan-limit copy rather
  *   than exhausted-listening-hours wording. `x-plan-reset` carries the
  *   server's static `next-utc-month` hint, rendered as the next UTC
- *   month start.
+ *   month start. `track_requests_month` names the spent monthly
+ *   missing-track request quota and gets its own copy.
  * - 429 -> retryable: the same paywall, plus a retry countdown parsed from
  *   the `Retry-After` header (delta-seconds or HTTP-date). The user can wait
  *   out the countdown or upgrade immediately. `x-plan-limit:
@@ -178,6 +179,24 @@ function atCapDetail(headers: Headers, now: Date = new Date()): string {
 	);
 }
 
+/** `x-plan-limit` dimension of the monthly missing-track request quota. */
+export const TRACK_REQUESTS_DIMENSION = 'track_requests_month';
+
+/** First instant of the next UTC calendar month after `now`. */
+export function nextUtcMonthStart(now: Date = new Date()): Date {
+	return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+/** UTC calendar date, e.g. "1 December 2026" (quota windows are UTC months). */
+export function formatUtcDate(at: Date): string {
+	return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(at);
+}
+
+/** Shared copy for a spent monthly track-request quota. */
+export function trackRequestsSpentMessage(resetsAt: Date): string {
+	return `You've used this month's requests. They reset on ${formatUtcDate(resetsAt)}.`;
+}
+
 /**
  * Other-device detail (spec §3.4, two-level truth — never promise an
  * instant stop): the web player on the other device pauses itself within
@@ -327,6 +346,16 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 			ctaHref: PRICING_HREF,
 			headline: "You've used all your listening hours",
 			detail: atCapDetail(res.headers)
+		};
+	}
+
+	if (terminal && code === 'plan_limit_exceeded' && dimension === TRACK_REQUESTS_DIMENSION) {
+		return {
+			...base,
+			ctaHref: PRICING_HREF,
+			ctaLabel: 'See plans',
+			headline: "You've used this month's track requests",
+			detail: trackRequestsSpentMessage(nextUtcMonthStart())
 		};
 	}
 
