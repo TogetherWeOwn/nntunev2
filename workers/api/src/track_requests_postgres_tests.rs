@@ -701,3 +701,133 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap();
     assert_eq!(a.supporters, 1);
 }
+
+/// Spawn one `create_on` on its own connection.
+fn spawn_create(
+    user: &'static str,
+    mbid: &'static str,
+    allowance: Allowance,
+    new_id: &'static str,
+) -> tokio::task::JoinHandle<CreateOutcome> {
+    tokio::spawn(async move {
+        let mut client = connect().await;
+        create_on(
+            &mut client,
+            user,
+            &target(TargetKind::Recording, mbid),
+            allowance,
+            month_window(NOW),
+            NOW,
+            new_id,
+        )
+        .await
+        .unwrap()
+    })
+}
+
+/// Hold `lock_sql` in an open transaction, start two creates that must
+/// queue behind it, then release it and collect both outcomes.
+async fn race(
+    lock_sql: &str,
+    first: (&'static str, &'static str, Allowance, &'static str),
+    second: (&'static str, &'static str, Allowance, &'static str),
+) -> Vec<CreateOutcome> {
+    let holder = connect().await;
+    holder
+        .batch_execute(&format!("BEGIN; {lock_sql};"))
+        .await
+        .unwrap();
+    let a = spawn_create(first.0, first.1, first.2, first.3);
+    let b = spawn_create(second.0, second.1, second.2, second.3);
+    // Release only once Postgres reports both writers waiting on a lock,
+    // so the race always exercises the contested lock.
+    let mut blocked = 0;
+    for _ in 0..200 {
+        blocked = holder
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                   AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0);
+        if blocked >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(blocked, 2, "both creates must queue on the lock");
+    assert!(!a.is_finished() && !b.is_finished());
+    holder.batch_execute("COMMIT").await.unwrap();
+    let mut outcomes = vec![a.await.unwrap(), b.await.unwrap()];
+    outcomes.sort_by_key(|outcome| format!("{outcome:?}"));
+    outcomes
+}
+
+#[tokio::test]
+async fn concurrent_spends_serialize_on_user_and_target_locks() {
+    const C1: &str = "tr-race-1";
+    const C2: &str = "tr-race-2";
+    const C3: &str = "tr-race-3";
+    const X: &str = "7a1c0e1e-0000-4000-8000-0000000000d1";
+    const Y: &str = "7a1c0e1e-0000-4000-8000-0000000000d2";
+    const Z: &str = "7a1c0e1e-0000-4000-8000-0000000000d3";
+    let client = connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES ('{C1}', 'r1@example.test', 1), \
+               ('{C2}', 'r2@example.test', 1), ('{C3}', 'r3@example.test', 1);
+             UPDATE plan_features SET enabled = TRUE, monthly_quota = 1 WHERE plan_id = 'pro';
+             {subs}
+             UPDATE users SET role = 'admin' WHERE id IN ('{C2}', '{C3}');",
+            subs = subscriptions("pro", &[C1]),
+        ))
+        .await
+        .unwrap();
+    let pro = Allowance::Monthly {
+        plan_id: "pro",
+        limit: 1,
+    };
+
+    // Two targets compete for one member's last unit: the user-row lock
+    // makes the second spend see the first.
+    let outcomes = race(
+        &format!("SELECT 1 FROM users WHERE id = '{C1}' FOR UPDATE"),
+        (C1, X, pro, "race-x"),
+        (C1, Y, pro, "race-y"),
+    )
+    .await;
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.contains(&CreateOutcome::QuotaExhausted { used: 1, limit: 1 }));
+    assert!(outcomes
+        .iter()
+        .any(|o| matches!(o, CreateOutcome::Created(id) if id.starts_with("race-"))));
+
+    // Two members ask for one target at once: the target lock makes the
+    // second join the first's open row.
+    let lock = format!("SELECT pg_advisory_xact_lock(hashtext('track_request:recording:{Z}'))");
+    let outcomes = race(
+        &lock,
+        (C2, Z, Allowance::Unlimited, "race-z2"),
+        (C3, Z, Allowance::Unlimited, "race-z3"),
+    )
+    .await;
+    let created = outcomes
+        .iter()
+        .find_map(|o| match o {
+            CreateOutcome::Created(id) => Some(id.clone()),
+            _ => None,
+        })
+        .expect("one create");
+    assert!(outcomes.contains(&CreateOutcome::Joined(created.clone())));
+    let supporters: i64 = client
+        .query_one(
+            "SELECT count(*) FROM track_request_supporters WHERE request_id = $1",
+            &[&created],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(supporters, 2);
+}

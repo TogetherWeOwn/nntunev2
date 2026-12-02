@@ -1033,11 +1033,12 @@ jobs:
           prefix='track_requests::postgres_tests::'
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
           inventory="$(cargo test "${args[@]}" -- --list)"
-          for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio; do
+          for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio \
+            concurrent_spends_serialize_on_user_and_target_locks; do
             printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
