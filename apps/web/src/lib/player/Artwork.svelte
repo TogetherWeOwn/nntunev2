@@ -13,14 +13,13 @@
 		class?: string;
 		width?: number;
 		loading?: 'lazy' | 'eager';
-		priority?: 'high' | 'low';
 	}
 
 	let {
 		src = null,
 		alt = '',
 		fallbackSrc = ARTWORK_PLACEHOLDER_SRC,
-		class: className = '', width, loading, priority
+		class: className = '', width, loading
 	}: Props = $props();
 
 	let resolved = $derived(resolveArtwork(src, { fallbackSrc, alt }));
@@ -57,7 +56,6 @@
 		{width}
 		height={width}
 		{loading}
-		fetchpriority={priority}
 		alt={resolved.alt}
 		class={className}
 		data-fallback={shownSrc === fallbackSrc ? 'true' : 'false'}

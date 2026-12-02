@@ -8,6 +8,7 @@ import { clearFavoritesAtAuthBoundary, favoritesKey, loadFavorites, selectFavori
 import { clearRecentFindsAtAuthBoundary, loadRecentFinds } from '#lib/library/recent-finds.js';
 import { clearSignedInEmail } from '#lib/signed-in-email.js';
 import { displayArtist, displayTitle, orderLibraryItems, shortTitle } from '#lib/library/order.js';
+import { libraryArt } from '#lib/library/art.js';
 import { createSelection, pruneSelection } from '#lib/library/selection.js';
 import { resolveStreamUrl } from '#lib/library/stream-url.js';
 import { resolveShareTarget } from '#lib/player/shareTimestamp.js';
@@ -64,7 +65,7 @@ function pageScript(search: string, tick = () => Promise.resolve()) {
 		selectQueueIndex: queueFunctions.selectTrack,
 		insertTracks: queueFunctions.insertTracks, survivingInteractionIds,
 		createLibraryRefresher, favoritesKey, loadFavorites, selectFavoriteItems, loadRecentFinds,
-		displayArtist, displayTitle, orderLibraryItems, createSelection, pruneSelection,
+		displayArtist, displayTitle, libraryArt, orderLibraryItems, createSelection, pruneSelection,
 		clearSignedInEmail, clearFavoritesAtAuthBoundary, clearRecentFindsAtAuthBoundary,
 		resolveStreamUrl, resolveShareTarget, endTrackDrag,
 		browserStorage: () => null,
