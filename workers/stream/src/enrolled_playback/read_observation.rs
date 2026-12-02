@@ -1,4 +1,4 @@
-//! Protected staging evidence for one authorized synthetic media request.
+//! Protected evidence for one authorized synthetic media request.
 
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, pin::pin, time::Duration};
@@ -20,14 +20,14 @@ use super::s3_transport::hex;
 use crate::grant::sha256;
 use crate::trace;
 
-fn staging_observation_id<'a>(
-    environment: &str,
+fn observation_id<'a>(
+    selected_environment: bool,
     selector: &'a str,
     request_trace: &str,
     track_digest: &str,
 ) -> Option<&'a str> {
     let (observation_id, expected_track) = selector.split_once(':')?;
-    (environment == "staging"
+    (selected_environment
         && trace::is_valid_trace_id(observation_id)
         && trace::is_valid_trace_id(request_trace)
         && expected_track == track_digest)
@@ -42,6 +42,17 @@ pub(super) struct ReadObservation {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub(super) fn production_smoke_enabled(env: &Env) -> Option<bool> {
+    let deadline = env.secret("PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT").ok()?;
+    let deadline = deadline.to_string().parse::<u64>().ok();
+    let now = Date::now() as u64 / 1_000;
+    Some(
+        env.var("ENVIRONMENT").ok()?.to_string() == "production"
+            && deadline.is_some_and(|deadline| deadline > now && deadline - now <= 1_800),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
 impl ReadObservation {
     /// A protected selector identifies the observation and the synthetic track.
     /// The caller supplies the track from the authenticated grant.
@@ -52,8 +63,8 @@ impl ReadObservation {
             .ok()?
             .to_string();
         let inbound = req.headers().get("x-trace-id").ok()??;
-        let observation_id = staging_observation_id(
-            &environment,
+        let observation_id = observation_id(
+            environment == "staging" || production_smoke_enabled(env) == Some(true),
             &selector,
             &inbound,
             &hex(&sha256(track.as_bytes())),
@@ -103,7 +114,19 @@ impl ReadObservation {
     }
 
     fn log(&self, event: &str) {
+        self.log_fields(event, trace::LogFields::new());
+    }
+
+    pub(super) fn delivered(&self, start: u64, end: u64) {
         let mut fields = trace::LogFields::new();
+        if fields.insert_uint("range_start", start).is_ok()
+            && fields.insert_uint("range_end", end).is_ok()
+        {
+            self.log_fields("private_storage_delivery_acknowledged", fields);
+        }
+    }
+
+    fn log_fields(&self, event: &str, mut fields: trace::LogFields) {
         if fields
             .insert_str("observation_id", &self.observation_id)
             .is_err()
@@ -124,7 +147,7 @@ impl ReadObservation {
 
 #[cfg(test)]
 mod tests {
-    use super::staging_observation_id;
+    use super::observation_id;
 
     #[test]
     fn protected_observation_is_separate_from_the_request_trace() {
@@ -134,24 +157,15 @@ mod tests {
         let selector = format!("{observation}:{digest}");
 
         assert_eq!(
-            staging_observation_id("staging", &selector, edge_trace, &digest),
+            observation_id(true, &selector, edge_trace, &digest),
             Some(observation),
         );
+        assert_eq!(observation_id(false, &selector, edge_trace, &digest), None);
+        assert_eq!(observation_id(true, &selector, "trace", &digest), None);
         assert_eq!(
-            staging_observation_id("prod", &selector, edge_trace, &digest),
+            observation_id(true, &selector, edge_trace, &"1".repeat(64)),
             None
         );
-        assert_eq!(
-            staging_observation_id("staging", &selector, "trace", &digest),
-            None
-        );
-        assert_eq!(
-            staging_observation_id("staging", &selector, edge_trace, &"1".repeat(64)),
-            None
-        );
-        assert_eq!(
-            staging_observation_id("staging", &digest, edge_trace, &digest),
-            None
-        );
+        assert_eq!(observation_id(true, &digest, edge_trace, &digest), None);
     }
 }

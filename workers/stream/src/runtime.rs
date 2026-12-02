@@ -302,8 +302,12 @@ impl<F: FnOnce(u64) + Unpin> Stream for MeteredStream<F> {
 /// retries: a duplicate report is safe (the meter merges unions per
 /// play), and a lost one only under-meters.
 pub(crate) async fn report_delivered(env: Env, interval: DeliveredInterval) {
+    let _ = report_delivered_ack(env, interval).await;
+}
+
+pub(crate) async fn report_delivered_ack(env: Env, interval: DeliveredInterval) -> bool {
     let Ok(body) = serde_json::to_string(&interval) else {
-        return;
+        return false;
     };
     for attempt in 0..3 {
         if attempt > 0 {
@@ -311,9 +315,10 @@ pub(crate) async fn report_delivered(env: Env, interval: DeliveredInterval) {
             Delay::from(Duration::from_millis(backoff)).await;
         }
         if post_delivered(&env, &interval.user_id, &body).await.is_ok() {
-            return;
+            return true;
         }
     }
+    false
 }
 
 async fn post_delivered(env: &Env, user_id: &str, body: &str) -> core::result::Result<(), ()> {
