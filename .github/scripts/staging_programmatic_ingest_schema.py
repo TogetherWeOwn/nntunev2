@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 
 import apply_migration as migrator
+from staging_trial_ambient_acl import DATABASE_OID as ISOLATED_DATABASE_OID
 from staging_trial_schema import BASELINE, read_source
 
 SOURCES = (
@@ -34,6 +35,10 @@ DECLARE
     reader constant text := 'nntune_ingest_session_auth';
     writer constant text := 'nntune_ingest_session_writer';
 BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_database
+                   WHERE datname = pg_catalog.current_database() AND oid = {ISOLATED_DATABASE_OID}) THEN
+        RAISE EXCEPTION '{migrator.WRONG_DATABASE}';
+    END IF;
     IF NOT EXISTS (SELECT FROM public.schema_migrations
                    WHERE file = '{BASELINE}' AND sha256 = '{baseline['sha256']}') THEN
         RAISE EXCEPTION '{migrator.MISSING_PRIOR}';

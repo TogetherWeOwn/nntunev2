@@ -16,6 +16,9 @@ This is the protected staging rehearsal for the [v1 encrypted ingest API](../../
 
 - Use the isolated staging bucket `nntunev2-programmatic-ingest-staging` at that origin. Record the provider qualification for TLS, versioning, SHA-256 UploadPart and ListParts, composite completion and HEAD, version-pinned GET and sidecar PUT, and lifecycle removal of incomplete multipart uploads. Verify private access, separate from R2 and the Window 1 fixture bucket. Restrict the API's S3 credential to the session media and sidecar prefixes, with no object deletion authority. Keep any custodial cleanup credential separate.
 - Install the overlay with the [protected staging apply procedure](../../docs/ops.md#staging-migrations). This is additive and outside the app migration ledger. The two session tables and [exact API grants](../../scripts/programmatic_ingest_grants.sql) are applied together, with the overlay digest in the run summary. Record the schema approval and read back the two new relations and grants. Confirm the reader has no write access and the writer has no native credential, catalogue publishing or erasure role. Fail closed if an existing overlay receipt differs.
+  Supply the verified isolated branch migrator URL to the staging Environment as
+  `PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING`. The overlay checks the
+  isolated database OID in its transaction before applying grants or DDL.
 
   ```bash
   repo=TogetherWeOwn/nntunev2

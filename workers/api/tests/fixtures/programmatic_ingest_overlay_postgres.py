@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / ".github/scripts"))
 
 import staging_apply
+import staging_programmatic_ingest_schema as overlay
 from staging_programmatic_ingest_schema import BASELINE, SOURCES, TABLE, compose, migrator
 
 DATABASE = "nntunev2_staging"
@@ -25,10 +26,15 @@ MANIFEST = "migrations/manifest.toml"
 
 
 class ProgrammaticOverlay(unittest.TestCase):
-    def dispatch(self, summary, *, trusted=ROOT, data=ROOT, mode="single", connects=True):
+    database_oid = overlay.ISOLATED_DATABASE_OID
+
+    def dispatch(self, summary, *, trusted=ROOT, data=ROOT, mode="single", connects=True,
+                 dedicated_url=URL):
         errors = io.StringIO()
-        env = {staging_apply.SECRET_ENV: URL, "GITHUB_STEP_SUMMARY": str(summary)}
+        env = {staging_apply.SECRET_ENV: URL, staging_apply.PROGRAMMATIC_SECRET_ENV: dedicated_url,
+               "GITHUB_STEP_SUMMARY": str(summary)}
         with patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(errors), \
+                patch.object(overlay, "ISOLATED_DATABASE_OID", self.database_oid), \
                 patch.object(migrator, "connection_env", return_value=self.db) as connect:
             code = staging_apply.main([
                 "apply", "--file", "programmatic-ingest", "--mode", mode, "--expect-database", DATABASE,
@@ -67,6 +73,12 @@ class ProgrammaticOverlay(unittest.TestCase):
 
             self.refuse(summary, "differs from protected main", data=data, connects=False)
             self.refuse(summary, "single protected staging apply", mode="all-pending", connects=False)
+            self.refuse(summary, "staging migrator secret is missing", dedicated_url="", connects=False)
+            self.refuse(summary, "connected database does not match")
+            self.assertEqual(self.sql(f"SELECT to_regclass('{TABLE}') IS NULL"), "t")
+            self.database_oid = int(self.sql("""
+                SELECT oid FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database();
+            """))
             self.refuse(summary, "earlier same-target migration")
             baseline = next(entry for entry in migrator.load_manifest(ROOT / MANIFEST)
                             if entry["file"] == BASELINE)

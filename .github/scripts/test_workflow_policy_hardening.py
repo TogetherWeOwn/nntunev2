@@ -295,6 +295,15 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
             " && inputs.file != 'programmatic-ingest'",
             apply,
         )
+        self.assertIn(
+            "inputs.file != 'programmatic-ingest' && secrets.PLANETSCALE_MIGRATOR_URL_STAGING || ''",
+            apply,
+        )
+        self.assertIn(
+            "inputs.file == 'programmatic-ingest'"
+            " && secrets.PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING || ''",
+            apply,
+        )
         for name in ("deploy.yml", "deploy-production.yml"):
             deploy = (WORKFLOWS / name).read_text()
             self.assertNotIn("staging_trial_schema", deploy)
