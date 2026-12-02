@@ -216,14 +216,6 @@ pub async fn programmatic_completion_worker_test(
     let intent = load_upload(&mut writer, auth, &scope, session, &reload)
         .await
         .unwrap();
-    if mode == "reserved" {
-        let held = claim(&mut writer, auth, &intent, &receipts, &reload)
-            .await
-            .unwrap();
-        reserve_verification(&mut writer, auth, &intent, &held, &receipts, &reload)
-            .await
-            .unwrap();
-    }
     if mode == "unopened" {
         assert_eq!(
             complete_active(
@@ -254,6 +246,14 @@ pub async fn programmatic_completion_worker_test(
     let intent = load_upload(&mut writer, auth, &scope, session, &reload)
         .await
         .unwrap();
+    if mode == "reserved" {
+        let held = claim(&mut writer, auth, &intent, &receipts, &reload)
+            .await
+            .unwrap();
+        reserve_verification(&mut writer, auth, &intent, &held, &receipts, &reload)
+            .await
+            .unwrap();
+    }
     let first = complete_active(
         &mut writer,
         auth,
