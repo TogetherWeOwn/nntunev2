@@ -21,8 +21,9 @@ const env = {
 };
 const plain = (name, text) => ({ name, type: 'plain_text', text });
 
-test('paginated Worker inventory accepts explicit null errors only on successful Beta list GETs', async () => {
+test('Worker and custom-domain inventories accept explicit null errors only on successful list GETs', async () => {
   const path = `/accounts/${id('a')}/workers/workers`;
+  const domains = `/accounts/${id('a')}/workers/domains`;
   const pages = [];
   const api = cloudflare('fixture-only', async input => {
     const page = Number(new URL(input).searchParams.get('page'));
@@ -32,6 +33,11 @@ test('paginated Worker inventory accepts explicit null errors only on successful
   });
   assert.deepEqual(await listing(api, path), Array.from({ length: 52 }, (_, index) => index));
   assert.deepEqual(pages, [1, 2]);
+  const domainApi = cloudflare('fixture-only', async () => Response.json({
+    success: true, errors: null, result: [{ hostname: 'other.example.test' }],
+    result_info: { page: 1, total_count: 1 },
+  }));
+  assert.deepEqual(await listing(domainApi, domains), [{ hostname: 'other.example.test' }]);
   for (const [endpoint, method, envelope] of [
     [path, 'GET', { success: false, errors: null }],
     [path, 'GET', { success: true }],
@@ -39,6 +45,10 @@ test('paginated Worker inventory accepts explicit null errors only on successful
     [path, 'POST', { success: true, errors: null }],
     [path + '/' + id('b'), 'GET', { success: true, errors: null }],
     [path.replace('/workers/workers', '/workers/scripts/nntune-web/deployments'), 'GET', { success: true, errors: null }],
+    [domains, 'POST', { success: true, errors: null }],
+    [domains + '/' + id('b'), 'GET', { success: true, errors: null }],
+    [domains, 'GET', { success: false, errors: null }],
+    [domains, 'GET', { success: true, errors: [{ code: 1 }] }],
   ]) {
     const refused = cloudflare('fixture-only', async () => Response.json({ result: [], ...envelope }));
     await assert.rejects(refused(endpoint, method), /Cloudflare result unavailable/);

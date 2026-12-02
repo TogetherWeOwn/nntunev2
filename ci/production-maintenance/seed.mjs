@@ -8,10 +8,13 @@ const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const empty = (value) => Array.isArray(value) && value.length === 0;
 const page = '?page=1&per_page=2';
 const workerInventory = /^(?:\/accounts\/[0-9a-f]{32}\/workers)?\/workers(?:\/[0-9a-f]{32}\/versions)?$/;
+const workerDomainInventory = /^\/accounts\/[0-9a-f]{32}\/workers\/domains$/;
 
 export function workerRequestHasNoErrors(path, method, errors) {
-  // The Beta Worker and version lists can return an explicit null on success.
-  return empty(errors) || (errors === null && method === 'GET' && workerInventory.test(path.split('?')[0]));
+  // Cloudflare can return an explicit null on these inventory lists.
+  const endpoint = path.split('?')[0];
+  return empty(errors) || (errors === null && method === 'GET' &&
+    (workerInventory.test(endpoint) || workerDomainInventory.test(endpoint)));
 }
 
 export async function bindingFreeVersion(version, readBindings) {
