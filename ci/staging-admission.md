@@ -347,6 +347,23 @@ After both decisions, give the isolated Markdown section to
 Adopt it through protected review. `reviewed_evidence` indexes enrollment.
 The successor still needs its own receipt. First-attempt means browser retry zero.
 
+### First-launch hard-stop enrollment
+
+The [production smoke basis](production-smoke-enrollment.json) records the
+three completed Rank 155 legs. It maps every original criterion to a smoke
+assertion, an explicit exclusion, or both. The protected production smoke
+supplies candidate execution evidence after approval. The hard-stop legs
+supply only the staging closure evidence they name.
+
+Product and QA approve the exact proposal head independently and record
+their decisions in the same PR conversation under `pr-<number>-product`
+and `pr-<number>-qa`. An approval-only follow-up enrolls the basis digest,
+approved commit, PR number, and both decisions under `production_smoke`.
+The verifier resolves the reviewed commit through the PR and matches the
+basis, contract, runner and workflow sources. Ordinary staging proof and
+the production smoke and cleanup receipt remain required. The private
+staging receipt path still uses its separate policy entries.
+
 ## Offline verification
 
 `python3 -I ci/test_staging_admission.py DraftPrivateContractTests` runs the

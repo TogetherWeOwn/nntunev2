@@ -2561,6 +2561,34 @@ class TransportTests(Base):
 
 
 class WiringTests(Base):
+    def test_production_smoke_enrollment_requires_reviewed_exact_basis_and_source(self):
+        import production_smoke_enrollment as smoke
+        from staging_admission import Refused
+
+        basis = (smoke.ROOT / smoke.ENROLLMENT).read_bytes()
+        contract = (smoke.ROOT / smoke.CONTRACT).read_bytes()
+        approval = {"basis_sha256": smoke.digest(basis), "reviewed_sha": SHA, "pr": 100}
+        for role, model in (("product", "claude-opus-5-5"), ("qa", "gpt-6.2-sol")):
+            approval[role] = {"model": model, "verdict": "approve", "sha": SHA, "reference": f"pr-100-{role}"}
+        policy = {"schema": 1, "evaluator": "junit-map-v1", "approvals": [], "production_smoke": approval}
+        self.assertEqual(smoke.enrolled_smoke(policy, basis, contract), approval)
+        with self.assertRaisesRegex(Refused, "mismatched"):
+            smoke.enrolled_smoke(policy, basis + b"\n", contract)
+        with self.assertRaisesRegex(Refused, "mismatched"):
+            smoke.enrolled_smoke({**policy, "production_smoke": None}, basis, contract)
+        with self.assertRaisesRegex(Refused, "reviewer decision"):
+            smoke.enrolled_smoke({**policy, "production_smoke": {**approval, "qa": approval["product"]}}, basis, contract)
+        changed = json.loads(basis)
+        changed["criteria"]["queue"] = {"assertion": "queue-passed", "exclusion": None}
+        changed_bytes = json.dumps(changed).encode()
+        with self.assertRaisesRegex(Refused, "Unknown production smoke assertion"):
+            smoke.enrolled_smoke({**policy, "production_smoke": {**approval, "basis_sha256": smoke.digest(changed_bytes)}},
+                                 changed_bytes, contract)
+        with patch.object(smoke, "git") as git, patch.object(smoke, "git_file", return_value=b"changed"):
+            with self.assertRaisesRegex(Refused, "source drift"):
+                smoke.verify_enrollment(policy)
+            git.assert_any_call("merge-base", "--is-ancestor", SHA, "FETCH_HEAD")
+
     def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
         from production_smoke_admission import first_launch_only
         from staging_admission import Refused
