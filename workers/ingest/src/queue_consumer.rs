@@ -1393,6 +1393,7 @@ trait MatchWriteRuntime {
     async fn resolve(&self, msg: &QueueMsg) -> Result<crate::queue::LibraryWrite, JobError>;
     async fn meter(&self, msg: &QueueMsg, stage: &'static str) -> Result<(), ()>;
     async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<(), JobError>;
+    async fn prewarm(&self, _release: &str) {}
 }
 
 /// Edge [`MatchWriteRuntime`]: MB resolution, Analytics Engine meter, and
@@ -1409,6 +1410,23 @@ impl MatchWriteRuntime for EdgeMatchWrite<'_> {
 
     async fn meter(&self, msg: &QueueMsg, stage: &'static str) -> Result<(), ()> {
         crate::try_meter(self.env, msg, stage, crate::metering::MeterOutcome::Ok).map_err(|_| ())
+    }
+
+    async fn prewarm(&self, id: &str) {
+        if self
+            .env
+            .var("ART_ENABLED")
+            .is_ok_and(|value| value.to_string() == "1")
+        {
+            if let Ok(mirror) = self.env.service(crate::matching::MB_API_BINDING) {
+                let warm = mirror.fetch(
+                    format!("https://nntune-mb/internal/art/release/{id}?warm=1"),
+                    None,
+                );
+                let timeout = worker::Delay::from(std::time::Duration::from_secs(2));
+                let _ = futures_util::future::select(Box::pin(warm), timeout).await;
+            }
+        }
     }
 
     async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<(), JobError> {
@@ -1532,7 +1550,15 @@ async fn run_match_write_with<R: MatchWriteRuntime>(
             "transcoding pending",
         ));
     }
-    execute_write_with(runtime, msg, cp, &write).await
+    execute_write_with(runtime, msg, cp, &write).await?;
+    if let Some(id) = write
+        .release_mbid
+        .as_deref()
+        .filter(|id| crate::queue::validate_mbid(id))
+    {
+        runtime.prewarm(id).await;
+    }
+    Ok(())
 }
 
 async fn run_match_write(
