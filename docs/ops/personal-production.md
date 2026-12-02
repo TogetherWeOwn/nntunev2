@@ -27,27 +27,14 @@ and [binding inventory](../ops.md#hyperdrive-bindings).
 
 ## Protected first-launch phases
 
-Use the [manual first-launch workflow](../../.github/workflows/production-first-launch.yml)
-after release approval. Dispatch attempt one from protected main with
-`PRODUCTION_DEPLOY_ENABLED=true` and the approved SHA and phase in the production Environment.
+Use the [manual workflow](../../.github/workflows/production-first-launch.yml)
+after release approval. Dispatch from protected main with the approved SHA and production phase.
 
-1. Qualify the isolated `nntune-maintenance-staging` Worker via its configured
-   workers.dev URL. [Seed production](../ops.md#production-seed-precondition-one-time)
-   and pin its SHA, version and deployment. Keep the module bytes stable through cutover.
-2. Bootstrap `nntunev2_production` and verify the empty baseline and pre-schema snapshot.
-   The protected database admission binds the SHA, manifest, host, login, OID and snapshot.
-   Keep the one-use owner invitation in private custody. If it expires, reconcile and
-   replace it through an approved database operation before proceeding.
-3. Record the successful migration SHA. Provision Hyperdrive with the scoped runtime
-   role and zone, DNS, Workers route and domain read permissions. Publish the unrouted API.
-4. Verify Access and record the edge cutover IDs. Clear `PRODUCTION_FIRST_LAUNCH_MODE`
-   before opening Web promotion. Promotion checks the migration and live API SHA.
-5. For a successor, withdraw cutover first and repeat admission and migration verification.
-   Supply `PRODUCTION_REPLACED_API_SHA` to replace the previous unrouted API. Recover Web
-   with its sealed intent. Recover the edge with the protected `sha`, `zone`, `dns_id`
-   and sorted `route_ids` record. Keep Access in force through withdrawal.
-   After a partial withdrawal, reconcile the remaining routes and use `dns_id: null`
-   when DNS is already gone.
+1. Qualify the isolated staging maintenance Worker. [Seed production](../ops.md#production-seed-precondition-one-time) and pin its SHA, version, deployment and module bytes.
+2. Bootstrap `nntunev2_production`. Verify the empty baseline and pre-schema snapshot. Keep the one-use owner invitation in private custody.
+3. Record the migration SHA, provision scoped Hyperdrive and publish the unrouted API.
+4. Verify Access and record edge IDs. Clear `PRODUCTION_FIRST_LAUNCH_MODE` before Web promotion.
+5. For a successor, withdraw the edge, requalify and pin `PRODUCTION_REPLACED_API_SHA`. Recover Web with the sealed intent and keep Access in force. After partial withdrawal, record the remaining route IDs and use `dns_id: null` if DNS is gone.
 
 ## Build and validate the Worker configuration
 
