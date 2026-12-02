@@ -6,20 +6,7 @@ const USER: &str = "subsonic-test-owner";
 const ID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 async fn database() -> Client {
-    let config: Config = std::env::var("NNTUNE_TEST_DATABASE_URL")
-        .expect("CI disposable database required; never silently skip")
-        .parse()
-        .unwrap();
-    assert_eq!(config.get_dbname(), Some("nntune_ci"));
-    assert!(config.get_hostaddrs().is_empty());
-    assert!(
-        matches!(config.get_hosts(), [tokio_postgres::config::Host::Tcp(host)]
-        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"))
-    );
-    let (client, connection) = config.connect(NoTls).await.unwrap();
-    tokio::spawn(async move {
-        connection.await.unwrap();
-    });
+    let client = connect().await;
     client
         .batch_execute(
             "SET search_path = pg_temp;
@@ -45,6 +32,24 @@ async fn database() -> Client {
         .unwrap();
     client.execute("INSERT INTO subsonic_credentials (id,user_id,subsonic_username,api_key_hmac,pepper_version)
         VALUES ($1::text::uuid,$2,'generated-client',repeat('a',64),1)", &[&ID,&USER]).await.unwrap();
+    client
+}
+
+async fn connect() -> Client {
+    let config: Config = std::env::var("NNTUNE_TEST_DATABASE_URL")
+        .expect("CI disposable database required; never silently skip")
+        .parse()
+        .unwrap();
+    assert_eq!(config.get_dbname(), Some("nntune_ci"));
+    assert!(config.get_hostaddrs().is_empty());
+    assert!(
+        matches!(config.get_hosts(), [tokio_postgres::config::Host::Tcp(host)]
+        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"))
+    );
+    let (client, connection) = config.connect(NoTls).await.unwrap();
+    tokio::spawn(async move {
+        connection.await.unwrap();
+    });
     client
 }
 
@@ -770,4 +775,180 @@ async fn schema_refuses_partial_extra_and_unscoped_material() {
             "{change}"
         );
     }
+}
+
+const APP_ROLE: &str = "nntune_ci_subsonic_app";
+const ACL_USER: &str = "subsonic-acl-owner";
+
+fn failed<E>(step: &'static str) -> impl FnOnce(E) -> String {
+    move |_| format!("{step} failed")
+}
+
+/// Mint, verify (admit and complete), list, /rest stream access and revoke,
+/// through the production statements on a client that runs as `APP_ROLE`.
+async fn app_role_flow(admin: &Client, app: &mut Client) -> Result<(), String> {
+    admin
+        .batch_execute(&format!(
+            "DELETE FROM public.subsonic_credentials WHERE user_id = '{ACL_USER}';
+             DELETE FROM public.sessions WHERE user_id = '{ACL_USER}';
+             DELETE FROM public.users WHERE id = '{ACL_USER}';
+             INSERT INTO public.users (id,email,created_at) VALUES ('{ACL_USER}','acl@example.invalid',100);
+             INSERT INTO public.sessions (id,user_id,created_at,expires_at,rotation_counter,revoked)
+             VALUES ('acl-session','{ACL_USER}',100,1000,0,false);"
+        ))
+        .await
+        .unwrap();
+    let pepper = crate::native_rest::Pepper {
+        version: 1,
+        bytes: &[7; 32],
+    };
+    let issued = crate::subsonic_lifecycle::issue(
+        ACL_USER,
+        "acl client",
+        AuthMode::Both,
+        120,
+        &pepper,
+        1,
+        &[8; 32],
+    )
+    .unwrap();
+    let s = &issued.prepared.record;
+    let claims = crate::session::SessionClaims {
+        session_id: "acl-session".into(),
+        user_id: ACL_USER.into(),
+        created_at: 100,
+        issued_at: 100,
+        expires_at: 1000,
+        rotation_counter: 0,
+    };
+    if !insert(&mut *app, &issued.prepared, &claims)
+        .await
+        .map_err(failed("mint"))?
+    {
+        return Err("mint refused".into());
+    }
+    let digest = s.api_key_hmac.as_deref().unwrap();
+    lookup(&mut *app, Some(1), digest)
+        .await
+        .map_err(failed("key lookup"))?
+        .ok_or("key not found")?;
+    let selected = lookup(&mut *app, None, &s.username)
+        .await
+        .map_err(failed("lookup"))?
+        .ok_or("not found")?;
+    if !mutate(&mut *app, &selected, None, 130)
+        .await
+        .map_err(failed("admit"))?
+    {
+        return Err("admission refused".into());
+    }
+    if !mutate(&mut *app, &selected, Some(None), 130)
+        .await
+        .map_err(failed("complete"))?
+    {
+        return Err("completion refused".into());
+    }
+    let listing = list(&mut *app, ACL_USER).await.map_err(failed("list"))?;
+    if listing.len() != 1 || listing[0].id != s.id || listing[0].last_used_at != Some(130) {
+        return Err("listing mismatch".into());
+    }
+    let policy = crate::private_listening::PrivateListening::parse(&format!(
+        r#"{{"owner_user_id":"{ACL_USER}","invite_ids":[1],"expires_at":9999999999,
+        "library_scope":{{"environment_id":"{ID}","library_id":"{ID}"}}}}"#
+    ))
+    .unwrap();
+    crate::private_library::subsonic_access(&*app, ACL_USER, &s.id, ID, &policy)
+        .await
+        .map_err(failed("stream access"))?;
+    if revoke(&mut *app, Some(&s.id), ACL_USER, 140)
+        .await
+        .map_err(failed("revoke"))?
+        != 1
+    {
+        return Err("revocation missed".into());
+    }
+    if lookup(&mut *app, None, &s.username)
+        .await
+        .map_err(failed("revoked lookup"))?
+        .is_some()
+    {
+        return Err("revoked credential still verifies".into());
+    }
+    Ok(())
+}
+
+/// The trial app ACL (.github/scripts/staging_trial_selfhost_app_acl.py,
+/// rendered by CI) covers every Subsonic statement, and each of its
+/// subsonic_credentials column grants is used by at least one of them.
+#[tokio::test]
+async fn app_role_grants_are_exactly_what_subsonic_paths_use() {
+    let grants = std::env::var("NNTUNE_TEST_APP_GRANTS_SQL")
+        .expect("CI renders the app grants; never silently skip");
+    assert!(grants.contains("ON TABLE public.subsonic_credentials"));
+    let admin = connect().await;
+    admin
+        .batch_execute(&format!(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{APP_ROLE}')
+             THEN CREATE ROLE {APP_ROLE} NOLOGIN NOINHERIT; END IF; END $$;
+             REVOKE ALL ON public.subsonic_credentials FROM {APP_ROLE};"
+        ))
+        .await
+        .unwrap();
+    admin.batch_execute(&grants).await.unwrap();
+    let table_level = admin
+        .query_one(
+            "SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a
+             WHERE c.oid = 'public.subsonic_credentials'::regclass AND a.grantee = $1::text::regrole",
+            &[&APP_ROLE],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        table_level.get::<_, i64>(0),
+        0,
+        "no table-wide (DELETE, TRUNCATE...) grant"
+    );
+    let granted: Vec<(String, String)> = admin
+        .query(
+            "SELECT a.privilege_type, c.attname::text FROM pg_attribute c, aclexplode(c.attacl) a
+             WHERE c.attrelid = 'public.subsonic_credentials'::regclass AND a.grantee = $1::text::regrole
+             ORDER BY 1, 2",
+            &[&APP_ROLE],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(granted.len(), 20 + 16 + 6, "{granted:?}");
+    let mut app = connect().await;
+    app.batch_execute(&format!("SET ROLE {APP_ROLE}"))
+        .await
+        .unwrap();
+    app_role_flow(&admin, &mut app).await.unwrap();
+    for (privilege, column) in &granted {
+        let on = format!("{privilege} ({column}) ON public.subsonic_credentials");
+        admin
+            .batch_execute(&format!("REVOKE {on} FROM {APP_ROLE}"))
+            .await
+            .unwrap();
+        let outcome = app_role_flow(&admin, &mut app).await;
+        admin
+            .batch_execute(&format!("GRANT {on} TO {APP_ROLE}"))
+            .await
+            .unwrap();
+        assert!(
+            outcome.is_err_and(|e| e.ends_with("failed")),
+            "unused grant: {on}"
+        );
+    }
+    app_role_flow(&admin, &mut app).await.unwrap();
+    admin
+        .batch_execute(&format!(
+            "DELETE FROM public.subsonic_credentials WHERE user_id = '{ACL_USER}';
+             DELETE FROM public.sessions WHERE user_id = '{ACL_USER}';
+             DELETE FROM public.users WHERE id = '{ACL_USER}';"
+        ))
+        .await
+        .unwrap();
 }
