@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    private_library::{page, stage_admission, subsonic_access, Admission},
+    private_library::{art_releases, page, stage_admission, subsonic_access, Admission},
     worker_entry::playback_store_for_postgres_test,
 };
 use nntune_ingest::catalogue_publication::{stage, PublicationError::Refused, PublishedObject};
@@ -156,6 +156,14 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     assert_eq!(ids(handle(&ctx, &request).await), [track.clone()]);
     assert_ne!(track, MBID);
     assert!(ids(handle(&ctx, &unrelated).await).is_empty());
+    assert_eq!(
+        art_releases(&writer, RECIPIENT, policy).await.unwrap(),
+        [MBID]
+    );
+    assert!(art_releases(&writer, OTHER_MEMBER, policy)
+        .await
+        .unwrap()
+        .is_empty());
     let credential: String = writer
         .query_one(
             "INSERT INTO public.subsonic_credentials
@@ -354,6 +362,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .await
         .unwrap();
     assert_eq!(handle(&ctx, &request).await.status, 403);
+    assert!(art_releases(&writer, RECIPIENT, policy).await.unwrap().is_empty());
     assert!(page(&writer, RECIPIENT, policy, None).await.unwrap().is_empty());
     playlist_membership::assert_denied(
         private_playlists::route(

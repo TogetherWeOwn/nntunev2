@@ -29,6 +29,62 @@ const identityToken = Buffer.alloc(32, 45).toString('base64url');
 const identityRequest = (method = 'POST', bearer = identityToken, url = identityUrl) =>
   new Request(url, { method, headers: { authorization: `Bearer ${bearer}` } });
 
+test('public artwork URLs use only the cache and return the shared placeholder on a miss', async () => {
+  const hits = [];
+  class Fetcher {
+    async fetch(url, init) {
+      assert.equal(init, undefined);
+      const request = new URL(url);
+      assert.equal(request.search, '?size=500&cached=1');
+      hits.push(request.pathname);
+      return hits.length === 1
+        ? new Response('cached cover bytes', { headers: { 'content-type': 'image/jpeg' } })
+        : new Response(null, { status: 404 });
+    }
+  }
+  const root = 'https://art-staging.nntune.com';
+  const env = { ART_ENABLED: '1', ART_PUBLIC_ORIGIN: root, ART_MB: new Fetcher() };
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const image = (path, method) => new Request(`${root}/v1/art/${path}`, { method });
+  assert.equal((await dispatch(image(`release/${id}/500`), {})).status, 404);
+  const hit = await dispatch(image(`release/${id}/500`), env);
+  assert.deepEqual([hit.status, hit.headers.get('content-type')], [200, 'image/jpeg']);
+  assert.equal(await hit.text(), 'cached cover bytes');
+  const miss = await dispatch(image(`artist/${id}/500?warm=1`), env);
+  const placeholderUrl = `${root}/v1/art/placeholder`;
+  const placeholder = await dispatch(new Request(placeholderUrl), env);
+  assert.deepEqual([miss.status, miss.headers.get('content-type')], [200, 'image/png']);
+  assert.equal(miss.headers.get('content-location'), placeholderUrl);
+  assert.deepEqual(await miss.arrayBuffer(), await placeholder.arrayBuffer());
+  const head = await dispatch(image('placeholder', 'HEAD'), env);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.deepEqual(hits, [`/internal/art/release/${id}`, `/internal/art/artist/${id}`]);
+});
+
+test('member artwork requires the flag and authentication before a fill', async () => {
+  const key = Buffer.alloc(32, 31).toString('base64url');
+  class Fetcher {
+    async fetch() { assert.fail('an unauthorized request must not reach the artwork service'); }
+  }
+  const env = {
+    HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
+    SESSION_SECRET_BASE64: key, VAULT_KEK_BASE64: key, VAULT_KEK_VERSION: '1',
+    ART_PUBLIC_ORIGIN: 'https://art-staging.nntune.com', ART_MB: new Fetcher(),
+  };
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const release = `${origin}/v1/releases/${id}/art`;
+  const artist = `${origin}/v1/artists/${id}/image`;
+  const enabled = { ...env, ART_ENABLED: '1' };
+  assert.equal((await dispatch(new Request(release), env)).status, 404);
+  const preflight = await dispatch(new Request(release, { method: 'OPTIONS', headers: { origin } }), enabled);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+  assert.equal((await dispatch(new Request(release), enabled)).status, 401);
+  assert.equal((await dispatch(new Request(release, { headers: { authorization: 'Bearer invalid' } }), enabled)).status, 404);
+  assert.equal((await dispatch(new Request(`${release}?credit=1`), enabled)).status, 400);
+  assert.equal((await dispatch(new Request(`${artist}?credit=1`), enabled)).status, 401);
+});
+
 test('production programmatic routes require the arm, production bucket and both exact origins', async () => {
   const apex = 'https://nntune.com';
   const armed = { RP_ORIGIN: apex, PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',

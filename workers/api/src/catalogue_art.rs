@@ -182,7 +182,9 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         };
         let hit = fetch(env, target, size, "&cached=1").await.ok();
         match hit.and_then(|image| image_type(&image).map(|mime| (image, mime))) {
-            Some((image, mime)) => image_response(image.into_parts().1, &mime, IMMUTABLE)?,
+            Some((image, mime)) => {
+                image_response(image.into_parts().1, &mime, "public, max-age=3600")?
+            }
             None => {
                 let mut response = placeholder("public, max-age=60")?;
                 response
@@ -270,17 +272,4 @@ where
         response.headers_mut().set(name, &value)?;
     }
     Ok(response)
-}
-
-#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn artwork_public_test(
-    request: worker::web_sys::Request,
-    env: wasm_bindgen::JsValue,
-) -> Result<worker::web_sys::Response, wasm_bindgen::JsValue> {
-    use wasm_bindgen::JsCast;
-    let req = Request::from(request);
-    Ok(public(&env.unchecked_into(), &req.path(), req.method())
-        .await?
-        .into())
 }
