@@ -35,7 +35,7 @@ jobs:
     environment:
       name: staging
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - name: Run the restricted staging mirror command
         env:

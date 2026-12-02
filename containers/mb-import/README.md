@@ -520,6 +520,6 @@ that executable with no arguments in sudoers, retaining `SSH_ORIGINAL_COMMAND`.
 Set `MB_REPLAY_STAGING_SSH_HOST`, `MB_REPLAY_STAGING_SSH_KEY` and the verified
 `MB_REPLAY_STAGING_KNOWN_HOSTS` pin in protected staging.
 
-Dispatch `mb-replay-staging.yml` in `plan` mode on current main. Apply with that
-SHA and digest after qualification. The first committed cycle enables the
-timer. `rollback` stops both units and retains both checkpoints.
+After #2466 lands, dispatch `mb-replay-staging.yml` in `plan` mode on current
+main. Apply with that SHA and digest after qualification. Enablement requires
+a committed first cycle. `rollback` stops both units and retains both checkpoints.
