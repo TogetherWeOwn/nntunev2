@@ -9,7 +9,7 @@ on:
         type: string
 
 permissions:
-  actions: read
+  actions: read # Verify the exact candidate's CI run and staged journey jobs.
   contents: read
 
 concurrency:
@@ -108,7 +108,7 @@ jobs:
           PRODUCTION_MAIL_SENDER_ID: ${{ vars.PRODUCTION_MAIL_SENDER_ID }}
         run: |
           set -euo pipefail
-          [[ "$APPROVED_SHA" == "$DEPLOY_SHA" && "$ENABLED" == true ]]
+          [[ "$APPROVED_SHA" == "$DEPLOY_SHA" && "$ENABLED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$DEPLOY_SHA" ]]
           env -u CLOUDFLARE_API_TOKEN -u MAIL_RELAY_BEARER -u MAIL_RELAY_RECIPIENT pnpm install --frozen-lockfile
           helper="$GITHUB_WORKSPACE/ci/production-mail/release.mjs"

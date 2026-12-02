@@ -104,7 +104,7 @@ async function verify(env, production, api) {
     });
     requireMatch(denied.status === 503, 'Staging mail relay did not refuse delivery');
   }
-  console.log(`Verified mail relay ${live.id} version ${live.version} at ${endpoint}/send`);
+  console.log(`Verified mail relay ${live.id} version ${live.version}`);
 }
 
 if (import.meta.main) {
