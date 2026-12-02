@@ -163,32 +163,17 @@ impl_pg_connect!(Client);
 impl_pg_query!(Transaction<'_>);
 
 thread_local! {
-    static EXPIRED_DROPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static EXPIRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Marks the drop of a future `with_deadline` cut off: its loan is discarded.
-#[derive(Default)]
-pub(crate) struct ExpiryDrop(bool);
-
-impl ExpiryDrop {
-    pub(crate) fn arm(&mut self) {
-        if !self.0 {
-            self.0 = true;
-            EXPIRED_DROPS.with(|count| count.set(count.get() + 1));
-        }
-    }
-
-    pub(crate) fn active() -> bool {
-        EXPIRED_DROPS.with(|count| count.get() > 0)
-    }
+/// Counts `with_deadline` expiries in this isolate. A loan that was out during
+/// any expiry is discarded: a cut-off statement may still be in flight on it.
+pub(crate) fn note_expiry() {
+    EXPIRIES.with(|count| count.set(count.get() + 1));
 }
 
-impl Drop for ExpiryDrop {
-    fn drop(&mut self) {
-        if self.0 {
-            EXPIRED_DROPS.with(|count| count.set(count.get() - 1));
-        }
-    }
+pub(crate) fn expiries() -> u64 {
+    EXPIRIES.with(std::cell::Cell::get)
 }
 
 /// One request's idle app connection, reused by its later Store calls.
@@ -212,8 +197,8 @@ impl AppClientSlot {
         self.idle.take().filter(|client| !client.is_closed())
     }
 
-    fn put(&self, client: PgClient) {
-        if self.unpooled || client.is_closed() || ExpiryDrop::active() {
+    fn put(&self, client: PgClient, loaned_at: u64) {
+        if self.unpooled || client.is_closed() || expiries() != loaned_at {
             return;
         }
         let mut slot = self.idle.borrow_mut();
@@ -228,6 +213,7 @@ impl AppClientSlot {
 pub(crate) struct PooledClient<'a> {
     client: Option<PgClient>,
     slot: &'a AppClientSlot,
+    loaned_at: u64,
 }
 
 impl<'a> PooledClient<'a> {
@@ -235,6 +221,7 @@ impl<'a> PooledClient<'a> {
         Self {
             client: Some(client),
             slot,
+            loaned_at: expiries(),
         }
     }
 }
@@ -256,7 +243,7 @@ impl std::ops::DerefMut for PooledClient<'_> {
 impl Drop for PooledClient<'_> {
     fn drop(&mut self) {
         if let Some(client) = self.client.take() {
-            self.slot.put(client);
+            self.slot.put(client, self.loaned_at);
         }
     }
 }

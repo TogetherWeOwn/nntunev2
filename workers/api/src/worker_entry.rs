@@ -1190,8 +1190,6 @@ pub async fn with_deadline<T, E>(
     timeout_ms: u64,
     error: E,
 ) -> Result<T, E> {
-    // Declared before `future` so it is still armed while `future` drops.
-    let mut expiry = crate::postgres::ExpiryDrop::default();
     let duration = Duration::from_millis(timeout_ms);
     #[cfg(target_arch = "wasm32")]
     let deadline = Delay::from(duration);
@@ -1204,7 +1202,7 @@ pub async fn with_deadline<T, E>(
         // Worker Delay arms on first poll, so poll it before starting I/O.
         // Expiry wins if both become ready together; there is no late retry.
         if deadline.as_mut().poll(cx).is_ready() {
-            expiry.arm();
+            crate::postgres::note_expiry();
             let error = error.take().expect("deadline fires once");
             return std::task::Poll::Ready(Err(error));
         }
@@ -12684,20 +12682,25 @@ mod tests {
         );
     }
 
-    /// Records whether a pooled client dropped with this probe would be
-    /// discarded (a deadline cut its operation off) or kept for reuse.
-    struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>);
+    /// Records whether a loan dropped with this probe would be discarded:
+    /// whether any deadline expired while it was out.
+    struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>, u64);
 
     impl Drop for ExpiryProbe {
         fn drop(&mut self) {
-            self.0.set(Some(crate::postgres::ExpiryDrop::active()));
+            self.0.set(Some(crate::postgres::expiries() != self.1));
         }
     }
 
-    #[test]
-    fn deadline_expiry_marks_the_cut_off_drop_so_its_connection_is_discarded() {
+    fn probe() -> (ExpiryProbe, std::rc::Rc<std::cell::Cell<Option<bool>>>) {
         let seen = std::rc::Rc::new(std::cell::Cell::new(None));
-        let probe = ExpiryProbe(std::rc::Rc::clone(&seen));
+        let probe = ExpiryProbe(std::rc::Rc::clone(&seen), crate::postgres::expiries());
+        (probe, seen)
+    }
+
+    #[test]
+    fn deadline_expiry_discards_the_cut_off_loan() {
+        let (probe, seen) = probe();
         let mut bounded = Box::pin(PgStore::bounded(
             async move {
                 let _probe = probe;
@@ -12706,11 +12709,30 @@ mod tests {
             25,
         ));
         assert!(poll_bounded_to_ready(bounded.as_mut()).is_err());
-        assert_eq!(seen.get(), Some(true), "the cut-off drop must be marked");
-        assert!(
-            !crate::postgres::ExpiryDrop::active(),
-            "the mark ends with the expired operation"
-        );
+        assert_eq!(seen.get(), Some(true), "the cut-off loan must be discarded");
+    }
+
+    #[test]
+    fn an_inner_expiry_discards_a_loan_the_outer_call_holds() {
+        let (probe, seen) = probe();
+        let mut outer = Box::pin(PgStore::bounded(
+            async move {
+                let _held = probe;
+                let inner = PgStore::bounded(std::future::pending::<Result<u8, StoreError>>(), 25);
+                assert!(inner.await.is_err());
+                Ok::<_, StoreError>(1u8)
+            },
+            5_000,
+        ));
+        assert_eq!(poll_bounded_to_ready(outer.as_mut()).unwrap(), 1);
+        assert_eq!(seen.get(), Some(true), "the held loan saw an expiry");
+    }
+
+    #[test]
+    fn a_loan_with_no_expiry_is_kept_for_reuse() {
+        let (probe, seen) = probe();
+        drop(probe);
+        assert_eq!(seen.get(), Some(false));
     }
 
     #[test]
