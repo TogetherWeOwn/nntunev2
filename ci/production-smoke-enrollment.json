@@ -11,7 +11,7 @@
   "criteria": {
     "invite-acceptance": {
       "assertion": "listener-library",
-      "exclusion": "The synthetic listener starts with an admitted session. The smoke checks access to the companion in Library. Live invite redemption, email verification, and the signup redirect are outside this first-launch proof."
+      "exclusion": "The synthetic listener starts with an admitted session. The smoke checks access to the companion in Library. Live invite redemption, email verification, passkey enrollment, invite-fragment clearing, and the signup redirect are outside this first-launch proof."
     },
     "upload-to-library": {
       "assertion": "fresh-publication-library",
@@ -19,7 +19,7 @@
     },
     "play": {
       "assertion": "play-grant-and-companion-eof",
-      "exclusion": "The smoke proves grant identity and exact companion bytes through EOF. Browser audio advancement and a response from the media element are outside this HTTP proof."
+      "exclusion": "The smoke proves grant identity and exact companion bytes through EOF. Browser selection of the fresh publication as the first curated track, audio advancement, and media-element response are outside this HTTP proof."
     },
     "seek": {
       "assertion": "fresh-publication-byte-range",

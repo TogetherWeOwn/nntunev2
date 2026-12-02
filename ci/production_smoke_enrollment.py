@@ -15,7 +15,8 @@ REVIEWED_FILES = (
     "ci/production-maintenance/worker.mjs", "workers/stream/wrangler.toml",
     "fixtures/synthetic-flac/private-staging/tone-a.flac", "fixtures/synthetic-flac/private-staging/tone-b.flac",
     ".github/workflows/production-first-launch.yml", ".github/workflows/deploy-production.yml",
-    ".github/workflows/deploy.yml", ".github/workflows/e2e-staging.yml", "e2e/package.json",
+    ".github/workflows/deploy.yml", ".github/workflows/e2e-staging.yml", "e2e/package.json", "e2e/package-lock.json",
+    "e2e/scripts/enforce-journey-evidence.mjs", "e2e/helpers/accounts.ts", "e2e/helpers/contract.ts",
     "e2e/playwright.config.ts", "e2e/helpers/access.ts", "e2e/helpers/build-identity.ts",
     "e2e/helpers/build-identity-live.ts", "e2e/tests/build-identity.spec.ts", "e2e/tests/zz-build-identity-final.spec.ts",
 )

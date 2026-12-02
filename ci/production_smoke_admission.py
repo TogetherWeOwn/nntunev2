@@ -38,7 +38,9 @@ def closure_staging(actions, sha):
         "staging-api": ("Deploy api to staging", "Record API deployment outcome"),
         "staging-web": ("Deploy to staging",),
         "post-deploy-e2e / full journey (signup → library → meter → limits)": (
-            "Check staging configuration", "Run full journey", "Enforce journey evidence gate (all-skipped must fail)"),
+            # The pinned workflow makes staging configuration a prerequisite
+            # of both executed steps. Actions can mask the prerequisite's name.
+            "Run full journey", "Enforce journey evidence gate (all-skipped must fail)"),
     }
     for name, steps in required.items():
         matches = [job for job in jobs if job.get("name") == name]

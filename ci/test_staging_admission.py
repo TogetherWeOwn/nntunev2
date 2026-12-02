@@ -2593,22 +2593,35 @@ class WiringTests(Base):
             with self.assertRaisesRegex(Refused, "only its approval commit"):
                 smoke.verify_enrollment(policy)
 
-    def test_production_smoke_refuses_green_staging_when_api_deployment_skipped(self):
+    def test_production_smoke_requires_executed_same_attempt_staging_steps(self):
         import production_smoke_admission as smoke
         from staging_admission import Refused
 
         class FakeStaging:
+            def __init__(self, api_outcome):
+                self.api_outcome = api_outcome
+
             def runs(self, _route):
                 return [{"id": 5}]
 
             def attempt_jobs(self, _run_id, _attempt):
-                return [{"name": "staging-api", "head_sha": SHA, "status": "completed", "conclusion": "success",
-                         "steps": [{"name": "Deploy api to staging", "status": "completed", "conclusion": "skipped",
-                                    "number": 17}]}]
+                jobs = {
+                    "staging-api": [("Deploy api to staging", self.api_outcome), ("Record API deployment outcome", "success")],
+                    "staging-web": [("Deploy to staging", "success")],
+                    "post-deploy-e2e / full journey (signup → library → meter → limits)": [
+                        ("Check staging c***figurati***", "success"), ("Run full journey", "success"),
+                        ("Enforce journey evidence gate (all-skipped must fail)", "success"),
+                    ],
+                }
+                return [{"name": name, "head_sha": SHA, "status": "completed", "conclusion": "success",
+                         "steps": [{"name": step, "status": "completed", "conclusion": outcome, "number": i}
+                                   for i, (step, outcome) in enumerate(steps, 1)]}
+                        for name, steps in jobs.items()]
 
         with patch.object(smoke, "trusted_run"):
             with self.assertRaisesRegex(Refused, "deployment or journey step skipped"):
-                smoke.closure_staging(FakeStaging(), SHA)
+                smoke.closure_staging(FakeStaging("skipped"), SHA)
+            self.assertEqual(smoke.closure_staging(FakeStaging("success"), SHA), "5")
 
     def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
         from production_smoke_admission import first_launch_only
