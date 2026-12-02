@@ -6889,6 +6889,222 @@ impl Store for PgStore {
         .await
     }
 
+    async fn track_request_plan_features(
+        &self,
+    ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::plan_features_on(&client).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn admin_set_track_request_plan_feature(
+        &self,
+        actor_user_id: &str,
+        plan_id: &str,
+        enabled: bool,
+        monthly_quota: Option<u32>,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<crate::track_requests::PlanFeatureOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::track_requests::admin_set_plan_feature_on(
+                    &mut client,
+                    actor_user_id,
+                    plan_id,
+                    enabled,
+                    monthly_quota,
+                    source_ip,
+                    now,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_usage(
+        &self,
+        user_id: &str,
+        month: (u64, u64),
+    ) -> Result<u32, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::usage_on(&client, user_id, month).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn member_track_requests(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<crate::track_requests::TrackRequestRow>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::member_requests_on(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn create_track_request(
+        &self,
+        user_id: &str,
+        target: &crate::track_requests::RequestTarget,
+        allowance: crate::track_requests::Allowance,
+        month: (u64, u64),
+        now: u64,
+        new_id: &str,
+    ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::track_requests::create_on(
+                    &mut client,
+                    user_id,
+                    target,
+                    allowance,
+                    month,
+                    now,
+                    new_id,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn sweep_track_requests(
+        &self,
+        now: u64,
+        supporter: Option<&str>,
+    ) -> Result<u64, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::sweep_fulfilled_on(&client, now, supporter).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn admin_track_requests(
+        &self,
+    ) -> Result<Vec<crate::track_requests::TrackRequestRow>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::admin_requests_on(&client).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn admin_set_track_request_status(
+        &self,
+        actor_user_id: &str,
+        request_id: &str,
+        status: crate::track_requests::RequestStatus,
+        source_ip: &str,
+        now: u64,
+    ) -> Result<crate::track_requests::StatusOutcome, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::track_requests::admin_set_status_on(
+                    &mut client,
+                    actor_user_id,
+                    request_id,
+                    status,
+                    source_ip,
+                    now,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_states(
+        &self,
+        user_id: &str,
+        targets: &[(crate::track_requests::TargetKind, String)],
+    ) -> Result<Vec<crate::track_requests::TargetState>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::target_states_on(&client, user_id, targets).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_search(
+        &self,
+        query: &str,
+    ) -> Result<Vec<crate::track_requests::ReleaseHit>, StoreError> {
+        Self::bounded(
+            async {
+                let mut mirror = self.connect_mirror().await?;
+                crate::track_requests::search_releases_on(&mut mirror, query).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_release(
+        &self,
+        mbid: &str,
+    ) -> Result<
+        Option<(
+            crate::track_requests::ReleaseHit,
+            Vec<crate::track_requests::ReleaseTrackHit>,
+        )>,
+        StoreError,
+    > {
+        Self::bounded(
+            async {
+                let mirror = self.connect_mirror().await?;
+                crate::track_requests::release_on(&mirror, mbid).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_target(
+        &self,
+        kind: crate::track_requests::TargetKind,
+        mbid: &str,
+    ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
+        Self::bounded(
+            async {
+                let mirror = self.connect_mirror().await?;
+                crate::track_requests::resolve_target_on(&mirror, kind, mbid).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn admin_ingest_upload(
         &self,
         attempt: &AdminIngestAttempt,

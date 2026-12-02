@@ -1022,6 +1022,23 @@ jobs:
           inventory="$(cargo test "${args[@]}" -- --list --exact)"
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact
+      - name: Exercise missing-track requests on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_track_requests_ci
+        run: |
+          set -euo pipefail
+          psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci'
+          prefix='track_requests::postgres_tests::'
+          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
+          inventory="$(cargo test "${args[@]}" -- --list)"
+          for test_name in requests_dedupe_spend_quota_and_fulfil_on_shared_audio \
+            concurrent_spends_serialize_on_user_and_target_locks; do
+            printf '%s\n' "$inventory" | grep -Fx "$prefix$test_name: test"
+          done
+          cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
+          grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

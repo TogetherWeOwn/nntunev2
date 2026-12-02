@@ -1206,6 +1206,10 @@ pub async fn resolve_target_on(
     }))
 }
 
+#[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[path = "track_requests_postgres_tests.rs"]
+mod postgres_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
