@@ -2561,6 +2561,68 @@ class TransportTests(Base):
 
 
 class WiringTests(Base):
+    def test_production_smoke_enrollment_requires_reviewed_exact_basis_and_source(self):
+        import production_smoke_enrollment as smoke
+        from staging_admission import Refused
+
+        basis = (smoke.ROOT / smoke.ENROLLMENT).read_bytes()
+        contract = (smoke.ROOT / smoke.CONTRACT).read_bytes()
+        approval = {"basis_sha256": smoke.digest(basis), "reviewed_sha": SHA, "pr": 100}
+        for role, model in (("product", "claude-opus-5-5"), ("qa", "gpt-6.2-sol")):
+            approval[role] = {"model": model, "verdict": "approve", "sha": SHA, "reference": f"pr-100-{role}"}
+        policy = {"schema": 1, "evaluator": "junit-map-v1", "approvals": [], "production_smoke": approval}
+        self.assertEqual(smoke.enrolled_smoke(policy, basis, contract), approval)
+        with self.assertRaisesRegex(Refused, "mismatched"):
+            smoke.enrolled_smoke(policy, basis + b"\n", contract)
+        with self.assertRaisesRegex(Refused, "mismatched"):
+            smoke.enrolled_smoke({**policy, "production_smoke": None}, basis, contract)
+        with self.assertRaisesRegex(Refused, "reviewer decision"):
+            smoke.enrolled_smoke({**policy, "production_smoke": {**approval, "qa": approval["product"]}}, basis, contract)
+        changed = json.loads(basis)
+        changed["criteria"]["queue"] = {"assertion": "queue-passed", "exclusion": None}
+        changed_bytes = json.dumps(changed).encode()
+        with self.assertRaisesRegex(Refused, "Unknown production smoke assertion"):
+            smoke.enrolled_smoke({**policy, "production_smoke": {**approval, "basis_sha256": smoke.digest(changed_bytes)}},
+                                 changed_bytes, contract)
+        with patch.object(smoke, "git", side_effect=[b"", (SHA + "\n").encode(), b"ci/staging-admission-policy.json\n"]) as git, \
+                patch.object(smoke, "git_file", return_value=b"changed"):
+            with self.assertRaisesRegex(Refused, "source drift"):
+                smoke.verify_enrollment(policy)
+            git.assert_any_call("rev-parse", "FETCH_HEAD^")
+        with patch.object(smoke, "git", side_effect=[b"", (OTHER_SHA + "\n").encode()]):
+            with self.assertRaisesRegex(Refused, "only its approval commit"):
+                smoke.verify_enrollment(policy)
+
+    def test_production_smoke_requires_executed_same_attempt_staging_steps(self):
+        import production_smoke_admission as smoke
+        from staging_admission import Refused
+
+        class FakeStaging:
+            def __init__(self, api_outcome):
+                self.api_outcome = api_outcome
+
+            def runs(self, _route):
+                return [{"id": 5}]
+
+            def attempt_jobs(self, _run_id, _attempt):
+                jobs = {
+                    "staging-api": [("Deploy api to staging", self.api_outcome), ("Record API deployment outcome", "success")],
+                    "staging-web": [("Deploy to staging", "success")],
+                    "post-deploy-e2e / full journey (signup → library → meter → limits)": [
+                        ("Check staging c***figurati***", "success"), ("Run full journey", "success"),
+                        ("Enforce journey evidence gate (all-skipped must fail)", "success"),
+                    ],
+                }
+                return [{"name": name, "head_sha": SHA, "status": "completed", "conclusion": "success",
+                         "steps": [{"name": step, "status": "completed", "conclusion": outcome, "number": i}
+                                   for i, (step, outcome) in enumerate(steps, 1)]}
+                        for name, steps in jobs.items()]
+
+        with patch.object(smoke, "trusted_run"):
+            with self.assertRaisesRegex(Refused, "deployment or journey step skipped"):
+                smoke.closure_staging(FakeStaging("skipped"), SHA)
+            self.assertEqual(smoke.closure_staging(FakeStaging("success"), SHA), "5")
+
     def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
         from production_smoke_admission import first_launch_only
         from staging_admission import Refused

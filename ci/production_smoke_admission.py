@@ -4,12 +4,12 @@ import re
 import sys
 from pathlib import Path
 
+from production_smoke_enrollment import BOOTSTRAP_RUN, CLOSURE_SHA, ENROLLMENT, verify_enrollment
 from staging_admission import (
-    Actions, CONTRACT, MAX_ARCHIVE, POLICY, PRIVATE, ROOT, SHA, approved_contract,
+    Actions, CONTRACT, MAX_ARCHIVE, POLICY, ROOT, SHA,
     current_identity, current_main, digest, git, parse_json, read_archive, require, require_steps,
 )
 
-CLOSURE_SHA = "db9431adc52f3857e35083f553a9476bd6da7f6c"
 PRODUCER = ".github/workflows/production-first-launch.yml"
 REPO = "TogetherWeOwn/nntunev2"
 RUN = re.compile(r"[1-9][0-9]{0,15}")
@@ -28,17 +28,28 @@ def trusted_run(actions, run_id, workflow, sha, event):
 
 
 def closure_staging(actions, sha):
-    trusted_run(actions, "46805994787", ".github/workflows/deploy.yml", CLOSURE_SHA, "workflow_dispatch")
+    trusted_run(actions, BOOTSTRAP_RUN, ".github/workflows/deploy.yml", CLOSURE_SHA, "workflow_dispatch")
     runs = actions.runs(f"workflows/deploy.yml/runs?head_sha={sha}&branch=main&event=push")
     require(len(runs) == 1, "Missing or ambiguous same-build staging run")
     run_id = str(runs[0]["id"])
     trusted_run(actions, run_id, ".github/workflows/deploy.yml", sha, "push")
     jobs = actions.attempt_jobs(run_id, "1")
-    for name in ("staging-api", "staging-web", "post-deploy-e2e / full journey (signup → library → meter → limits)"):
+    required = {
+        "staging-api": ("Deploy api to staging", "Record API deployment outcome"),
+        "staging-web": ("Deploy to staging",),
+        "post-deploy-e2e / full journey (signup → library → meter → limits)": (
+            # The pinned workflow makes staging configuration a prerequisite
+            # of both executed steps. Actions can mask the prerequisite's name.
+            "Run full journey", "Enforce journey evidence gate (all-skipped must fail)"),
+    }
+    for name, steps in required.items():
         matches = [job for job in jobs if job.get("name") == name]
         require(len(matches) == 1 and matches[0].get("head_sha") == sha
                 and matches[0].get("status") == "completed" and matches[0].get("conclusion") == "success",
                 "Exact-build staging deployment or smoke failed")
+        # A real API deployment sets the journey's strict opening and closing
+        # identity assertions. A green unconfigured API job is insufficient.
+        require_steps(matches[0], steps, "Exact-build staging deployment or journey step skipped")
     return run_id
 
 
@@ -81,6 +92,7 @@ def receipt(sha, run_id, staging_id, deployments):
             "closure_sha": CLOSURE_SHA, "staging_run_id": staging_id, "upload": "passed",
             "stream_terminal": "passed", "settlement": "passed", "disarm": "verified", "cleanup": "absent",
             "deployments": deployments, "contract_sha256": digest((ROOT / CONTRACT).read_bytes()),
+            "enrollment_sha256": digest((ROOT / ENROLLMENT).read_bytes()),
             "migration_sha256": digest((ROOT / "migrations/manifest.toml").read_bytes())}
 
 
@@ -89,9 +101,9 @@ if __name__ == "__main__":
     require(SHA.fullmatch(sha) and os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong production smoke repository or candidate")
     actions = Actions(REPO, os.environ["GITHUB_TOKEN"])
-    contract = approved_contract(parse_json((ROOT / POLICY).read_bytes()), (ROOT / CONTRACT).read_bytes())
-    require(contract.get("journey") == PRIVATE and sha == git("rev-parse", "HEAD").decode().strip()
-            and sha == current_main(sha), "Production smoke requires the approved private contract and current candidate")
+    require(sha == git("rev-parse", "HEAD").decode().strip() and sha == current_main(sha),
+            "Production smoke requires the current candidate")
+    verify_enrollment(parse_json((ROOT / POLICY).read_bytes()))
     if mode in ("prepare", "verify"):
         first_launch_only(actions)
         current_identity(os.environ, sha)

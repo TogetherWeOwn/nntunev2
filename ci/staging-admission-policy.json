@@ -1,5 +1,22 @@
 {
   "schema": 1,
   "evaluator": "junit-map-v1",
-  "approvals": []
+  "approvals": [],
+  "production_smoke": {
+    "basis_sha256": "2e096d83dcc76593735a783e7c53ef3fa845ce5336150bb2f3db66b626b95a96",
+    "reviewed_sha": "a54085ea25cf1ef09f833dabe8831f91b28c67a4",
+    "pr": 2492,
+    "product": {
+      "model": "claude-opus-5-5",
+      "verdict": "approve",
+      "sha": "a54085ea25cf1ef09f833dabe8831f91b28c67a4",
+      "reference": "pr-2492-product"
+    },
+    "qa": {
+      "model": "gpt-6.2-sol",
+      "verdict": "approve",
+      "sha": "a54085ea25cf1ef09f833dabe8831f91b28c67a4",
+      "reference": "pr-2492-qa"
+    }
+  }
 }
