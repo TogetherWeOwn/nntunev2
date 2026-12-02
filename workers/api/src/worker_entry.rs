@@ -8859,6 +8859,9 @@ pub(crate) fn request_trace(req: &Request) -> String {
     crate::logging::resolve_request_trace(header("cf-ray").as_deref(), None)
 }
 
+#[path = "catalogue_art.rs"]
+mod catalogue_art;
+
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
@@ -8878,6 +8881,10 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             false,
         )
     };
+    if req.path().starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
+        let result = catalogue_art::public(&env, &req.path(), req.method()).await;
+        return finish_early(result, "/v1/art/{image}");
+    }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if crate::ingest_session_http::Route::claims(&req.path()) {
         let result = crate::ingest_session_worker::dispatch(req, &env).await;
@@ -8996,6 +9003,11 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         now: worker::Date::now().as_millis() / 1000,
         source_ip: client_source_ip(&headers_map),
     };
+    if let Some(target) = catalogue_art::Target::path(&request.path) {
+        let result =
+            catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
+        return finish_early(result, target.log_path());
+    }
     let served_method = request.method.clone();
     let served_path = served_display_path(&request.path);
     let stream_get = async |get: handlers::browser_playback_relay::StreamGet<'_>| {

@@ -4809,6 +4809,30 @@ where
     Ok(user_id)
 }
 
+pub(crate) async fn catalogue_art_caller<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+) -> Result<String, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let bearer = match req.authorization.as_deref() {
+        Some(value) => {
+            Some(authorize_bearer(ctx, Some(value), crate::native_rest::Scope::LibraryRead).await?)
+        }
+        None => None,
+    };
+    catalogue_caller(
+        ctx,
+        req,
+        bearer.as_ref().map(|row| row.record.user_id.as_str()),
+    )
+    .await
+}
+
 /// Serialize a catalogue page, failing closed on the (in practice
 /// unreachable) encoding error rather than panicking.
 fn catalogue_response<T: serde::Serialize>(entries: &T) -> Response {
@@ -8859,9 +8883,7 @@ fn options_preflight_served(path: &str) -> bool {
     }
     // Release subpaths preflight only as single items for the same reason:
     // the detail reader serves exactly one segment, and deeper shapes
-    // (including the reserved `/v1/releases/{mbid}/art` path, whose reader
-    // has not landed) 404 in dispatch. The art card revisits this when its
-    // reader lands.
+    // are handled by their own Worker routes when mounted.
     if let Some(rest) = path.strip_prefix("/v1/releases/") {
         if rest.is_empty() || rest.contains('/') {
             return false;
