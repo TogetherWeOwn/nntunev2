@@ -2465,6 +2465,8 @@ jobs:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
           set -euo pipefail
+          # This leg's own service: migrate it before seeding the Subsonic cohort.
+          bash workers/api/tests/run_migration_tests.sh --migrate-only
           cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features catalogue-playback-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/catalogue-playback-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           # The stream and ingest lockfiles pin different wasm-bindgen versions.
@@ -2495,6 +2497,15 @@ jobs:
       - name: Install locked upload CLI without lifecycle scripts
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
+      # Reads the cohort the catalogue step seeded, so it runs in that leg
+      # against its own release API bundle.
+      - name: Exercise the Subsonic playback relay through the release Worker
+        if: matrix.leg == 's3'
+        run: |
+          set -euo pipefail
+          (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-api-relay.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api-relay.log"
+          node --test workers/ingest/tests/fixtures/subsonic_playback_fetch.cjs
       - name: Check the private trial cleanup report with synthetic receipts
         if: matrix.leg == 'trial'
         run: node --test workers/api/tests/fixtures/private_trial_cleanup_report.cjs .github/scripts/test_staging_trial_cleanup_transport.cjs
@@ -2548,7 +2559,6 @@ jobs:
           python3 -I workers/api/tests/test_pg_close_observer.py
           python3 -I workers/api/tests/test_commit_relay_fragmentation.py
           python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture
-          node --test workers/ingest/tests/fixtures/subsonic_playback_fetch.cjs
         env:
           NNTUNE_SMOKE_PG_PASSWORD: ci-throwaway
       - name: Exercise owned transport in a separate test Worker
