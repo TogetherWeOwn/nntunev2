@@ -127,6 +127,17 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .unwrap()
         .get(0);
     assert_eq!(expiry, now as i64 + 50);
+    // Once a later acquisition counts slot 1 as lapsed, a heartbeat stamped
+    // before its lapse cannot revive it beside the new lease.
+    assert_eq!(
+        start(&user, "e", "play-e", now + 60).await,
+        LeaseAcquire::Acquired { epoch: 3 }
+    );
+    assert!(!store()
+        .await
+        .touch_playback_lease(&user, "c", "play-c", 2, now + 49, now + 94)
+        .await
+        .unwrap());
     accounts.cleanup().await;
     let left: i64 = disposable_accounts::connect()
         .await

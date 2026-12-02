@@ -435,6 +435,15 @@ pub fn playback_lease_slot_acquire_statement() -> &'static str {
     "INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline) SELECT $1, $9, $2, $3, $4, 1, LEAST($5, $8), $6, $8 FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id, slot) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_lease_slots.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline WHERE playback_lease_slots.expires_at <= $6 OR playback_lease_slots.continuation_deadline <= $6 OR playback_lease_slots.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
 }
 
+/// Parameters: user_id, now. Seals the user's lapsed extra slots (expiry
+/// 0, terminal like a release) under the account lock before a slot is
+/// chosen. A heartbeat that waited on that lock with an earlier timestamp
+/// then cannot revive a slot the acquisition counted as free and push the
+/// account over its cap.
+pub fn playback_lease_slots_seal_statement() -> &'static str {
+    "UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1 AND expires_at > 0 AND (expires_at <= $2 OR continuation_deadline <= $2)"
+}
+
 /// Parameters: as [`playback_lease_touch_statement`], on extra slots.
 pub fn playback_lease_slot_touch_statement() -> &'static str {
     "UPDATE playback_lease_slots SET expires_at = LEAST(GREATEST(playback_lease_slots.expires_at, $5), playback_lease_slots.continuation_deadline), updated_at = GREATEST(playback_lease_slots.updated_at, $6) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_lease_slots.expires_at > $6 AND playback_lease_slots.continuation_deadline > $6 RETURNING expires_at"
@@ -740,6 +749,8 @@ mod tests {
             .contains("ON CONFLICT (user_id, slot) DO UPDATE"));
         assert!(playback_lease_slot_release_statement()
             .starts_with("UPDATE playback_lease_slots SET expires_at = 0,"));
+        assert!(playback_lease_slots_seal_statement()
+            .starts_with("UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1"));
         for statement in [
             playback_lease_slot_acquire_statement(),
             playback_lease_slot_touch_statement(),

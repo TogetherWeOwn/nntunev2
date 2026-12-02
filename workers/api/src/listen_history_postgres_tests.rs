@@ -353,6 +353,23 @@ async fn extra_slot_lease_admits_only_its_own_live_play() {
         .await
         .unwrap();
     assert_eq!(write(&mut client, &owner, event(7, Start)).await, Written);
+    // Another account's live extra-slot play is never admitted for it.
+    let stranger = format!("{owner}-other");
+    seed_owner(&client, &stranger).await;
+    let (sql, play, expires) = slot(9, 1045);
+    client
+        .execute(sql, &[&stranger, &play, &expires])
+        .await
+        .unwrap();
+    assert_eq!(write(&mut client, &owner, event(9, Start)).await, Conflict);
+    assert_eq!(
+        write(&mut client, &stranger, event(9, Start)).await,
+        Written
+    );
+    client
+        .execute("DELETE FROM public.users WHERE id = $1", &[&stranger])
+        .await
+        .unwrap();
     // Released (expiry 0): no first event is admitted for playback 8.
     let (sql, play, expires) = slot(8, 0);
     client

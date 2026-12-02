@@ -1726,6 +1726,12 @@ impl PgStore {
                 // The account lock serializes slot choice with every other
                 // acquisition for this user, so two new plays cannot pick
                 // the same free slot or exceed the cap.
+                tx.execute_typed(
+                    crate::playback::playback_lease_slots_seal_statement(),
+                    &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
                 let slots = query_playback_lease_slots(&tx, user_id).await?;
                 let result = match crate::playback::choose_lease_slot(
                     &slots,
