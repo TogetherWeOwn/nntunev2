@@ -1689,7 +1689,9 @@ jobs:
         # The hosted image already carries Chromium's libraries; fall back to
         # an apt install only if a real launch fails.
         run: |
-          npm ci && npx playwright install chromium
+          set -euo pipefail
+          npm ci
+          npx playwright install chromium
           node -e "require('@playwright/test').chromium.launch().then((b) => b.close())" || npx playwright install-deps chromium
       - name: Observe opening private staging deployments
         env:
