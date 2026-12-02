@@ -103,7 +103,7 @@
 			<ul role="list" data-view={layout}>
 				{#each visible as row (`${row.kind}:${row.id}`)}
 					<li data-kind={row.kind}>
-						<img alt="" src={row.artPath ?? ARTWORK_PLACEHOLDER_SRC} loading="lazy" referrerpolicy="no-referrer"
+						<img width="40" height="40" alt="" src={row.artAvailable && row.artPath ? `${row.artPath}?size=250` : ARTWORK_PLACEHOLDER_SRC} loading="lazy" referrerpolicy="no-referrer"
 							onerror={({ currentTarget }) => {
 								if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) {
 									currentTarget.setAttribute('src', ARTWORK_PLACEHOLDER_SRC);
@@ -112,6 +112,9 @@
 						<div>
 							<strong>{row.title}</strong>
 							<p>{row.kind}{row.creator ? ` · ${row.creator}` : ''}</p>
+							{#if row.kind === 'Artist' && row.artPath}
+								<a href={`${row.artPath}?size=250&credit=1`} aria-label={`Image credit for ${row.title}`}>Image credit</a>
+							{/if}
 						</div>
 					</li>
 				{/each}

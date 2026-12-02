@@ -132,7 +132,7 @@
 		<PlaybackView {track}>
 			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
 				<div class="artwork">
-					<Artwork />
+					<Artwork src={track.artworkUrl} width={500} priority={track.artworkUrl ? 'high' : undefined} />
 				</div>
 				<div class="track-details">
 					<div class="track-heading">

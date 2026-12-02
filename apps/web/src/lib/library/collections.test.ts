@@ -45,3 +45,13 @@ describe('member collections', () => {
 		expect(rows[0].title).toBe('Café Radio');
 	});
 });
+
+it('accepts enabled member artwork only at the matching catalogue path', async () => {
+	const artistPath = `/v1/artists/${id}/image`;
+	const rows = await loadCollections(clientFor(
+		[{ ...release, art_url: `https://art.nntune.com/v1/art/release/${id}/500`, art_available: true }],
+		[{ mbid: id, name: 'North', image_url: `https://art.nntune.com/v1/art/artist/${id}/500` }]
+	), 'all');
+	expect(rows.map(({ artAvailable, artPath }) => [artAvailable, artPath]))
+		.toEqual([[true, path], [true, artistPath]]);
+});

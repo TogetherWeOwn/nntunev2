@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { libraryArt } from '#lib/library/art.js';
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
 	import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
@@ -593,12 +594,14 @@
 		// Library display fields only: the bulk append and the favorites
 		// export snapshot never carry a stream URL.
 		const album = typeof item.release === 'string' ? item.release.trim() : '';
+		const artworkUrl = item.art_available === true ? libraryArt(item, 500) : null;
 		return {
 			id: item.id,
 			title: displayTitle(item),
 			...(typeof item.title !== 'string' || !item.title.trim() ? { titleIsFallback: true } : {}),
 			artist: displayArtist(item) ?? '',
 			...(album ? { album } : {}),
+			...(artworkUrl ? { artworkUrl } : {}),
 			streamUrl: ''
 		};
 	}

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import Artwork from '#lib/player/Artwork.svelte';
+	import { libraryArt } from '#lib/library/art.js';
 	import { libraryItemKey, type LibraryItem } from '#lib/library/cache.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
 	import { contextMenu } from '#lib/interactions/context-menu.js';
@@ -45,6 +47,7 @@
 		{@const favorite = favoriteIds.has(track.id)}
 		{@const title = displayTitle(track)}
 		{@const artist = displayArtist(track)}
+		{@const art = libraryArt(track, 250)}
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex: programmatic menu-return target only. -->
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions: modifier clicks extend the checkbox selection; keyboard equivalents are list-scoped on the Library page. -->
 		<li class="nt-library-item" data-testid="library-item" data-id={track.id}
@@ -79,6 +82,7 @@
 				aria-pressed={queued ? true : undefined}
 				onclick={() => ontrackplay(track)}
 			>
+				{#if art}<Artwork src={art} width={32} loading="lazy" class="track-thumbnail" />{/if}
 				{title}
 				{#if artist}
 					<span> — {artist}</span>
@@ -119,6 +123,7 @@
 </ul>
 
 <style>
+	.nt-library-row :global(.track-thumbnail) { object-fit: cover; vertical-align: middle; margin-inline-end: var(--nt-space-2); }
 	.nt-library-item[data-selected] { background: var(--nt-bg-raised); outline: 1px solid var(--nt-accent); }
 	.nt-track-list { padding: 0; list-style: none; }
 	.nt-library-more { flex: 0 0 2.75rem; min-height: 40px; padding: 0.25rem; font: inherit; }
