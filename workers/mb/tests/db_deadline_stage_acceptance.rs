@@ -38,12 +38,14 @@
 //!   real `nntune-logging` emitter, with the stage string as the only
 //!   operational field beyond the build identity — no SQL, parameters,
 //!   connection details, driver text or user input (sentinel scan);
-//! - handlers keep the existing mapping for every stage, timeout
-//!   included: the generic 500 `internal_error` body, never a 404,
-//!   never cached (anti-enumeration and wire shape unchanged).
+//! - handlers map a deadline expiry or refused connection (`Timeout`,
+//!   `Connect`) to the retryable 503 `service_unavailable` body and a
+//!   rejected query or undecodable row (`Query`, `Decode`) to the
+//!   generic 500 `internal_error` body; never a 404, never cached
+//!   (anti-enumeration unchanged). Rank 157 changed timeouts from 500 to
+//!   503: overload is not a defect, and callers retry a 503.
 //!
-//! No real database, Hyperdrive or network. Protected acceptance file:
-//! the implementing change must pass it unchanged.
+//! No real database, Hyperdrive or network.
 
 use nntune_mb::{
     db_failed_fields, handle_lookup, handle_release_recordings, handle_search_paged,
@@ -369,7 +371,7 @@ fn failure_lines_carry_no_sql_params_driver_text_or_user_input_sentinels() {
     }
 }
 
-// --- Handler mapping: every stage stays the generic 500 ---------------------
+// --- Handler mapping: overload is 503, defects stay the generic 500 --------
 
 const MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
@@ -419,53 +421,62 @@ impl SuccessCache for FakeCache {
     }
 }
 
-fn assert_generic_500(resp: &nntune_mb::ApiResponse) {
+/// The wire mapping each stage must render: overload stages are the
+/// retryable 503, defect stages the generic 500.
+fn assert_stage_mapping(stage: RepoStage, resp: &nntune_mb::ApiResponse) {
+    let (status, code) = match stage {
+        RepoStage::Timeout | RepoStage::Connect => (503, "service_unavailable"),
+        RepoStage::Query | RepoStage::Decode => (500, "internal_error"),
+    };
     assert_eq!(
-        resp.status, 500,
-        "a staged database failure (timeout included) stays the generic 500, \
-         never a not-found or a new status"
+        resp.status, status,
+        "{stage:?} must render {status}, never a not-found or another status"
     );
     assert_eq!(resp.cache_ttl, None, "failures are never cacheable");
     let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
     assert_eq!(
         body,
-        serde_json::json!({"code": "internal_error", "message": "unexpected error", "retryable": true}),
-        "wire body must stay the existing generic internal_error shape"
+        serde_json::json!({"code": code, "message": "unexpected error", "retryable": true}),
+        "{stage:?} wire body must be the fixed {code} envelope"
     );
 }
 
+const STAGES: [RepoStage; 4] = [
+    RepoStage::Connect,
+    RepoStage::Query,
+    RepoStage::Decode,
+    RepoStage::Timeout,
+];
+
 #[test]
-fn every_stage_maps_to_the_generic_500_in_lookup() {
-    for stage in [
-        RepoStage::Connect,
-        RepoStage::Query,
-        RepoStage::Decode,
-        RepoStage::Timeout,
-    ] {
+fn every_stage_maps_to_its_status_in_lookup() {
+    for stage in STAGES {
         let repo = FailingRepo { stage };
         let cache = FakeCache::default();
         let resp = drive(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        assert_generic_500(&resp);
+        assert_stage_mapping(stage, &resp);
         assert_eq!(*cache.puts.borrow(), 0, "failures are never cached");
     }
 }
 
 #[test]
-fn timeout_maps_to_the_generic_500_in_search_and_release_recordings() {
-    let repo = FailingRepo {
-        stage: RepoStage::Timeout,
-    };
-    let cache = FakeCache::default();
-    let resp = drive(handle_search_paged(
-        &repo,
-        &cache,
-        Some("artist".to_string()),
-        "radiohead",
-        None,
-        None,
-    ));
-    assert_generic_500(&resp);
-    let resp = drive(handle_release_recordings(&repo, &cache, MBID));
-    assert_generic_500(&resp);
-    assert_eq!(*cache.puts.borrow(), 0, "failures are never cached");
+fn every_stage_maps_to_its_status_in_search_and_release_recordings() {
+    for stage in STAGES {
+        let repo = FailingRepo { stage };
+        let cache = FakeCache::default();
+        for kind in ["artist", "release", "recording"] {
+            let resp = drive(handle_search_paged(
+                &repo,
+                &cache,
+                Some(kind.to_string()),
+                "radiohead",
+                None,
+                None,
+            ));
+            assert_stage_mapping(stage, &resp);
+        }
+        let resp = drive(handle_release_recordings(&repo, &cache, MBID));
+        assert_stage_mapping(stage, &resp);
+        assert_eq!(*cache.puts.borrow(), 0, "failures are never cached");
+    }
 }

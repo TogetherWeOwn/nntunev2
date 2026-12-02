@@ -2,8 +2,10 @@
 //! The registry test checks that this worker's declared codes stay in sync.
 //!
 //! Wire shape: `{"code": "...", "message": "...", "retryable": bool}` with
-//! the registry HTTP status. Repository failures stay a generic
-//! `internal_error`: no query or driver detail reaches `message`.
+//! the registry HTTP status. Repository failures carry no query or driver
+//! detail in `message`: a deadline expiry or refused connection is the
+//! retryable `service_unavailable` (503), any other failure the generic
+//! `internal_error` (500).
 
 /// One registry row: the HTTP status and retry policy for a `code`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +38,14 @@ pub const REGISTRY: &[CodeSpec] = &[
     CodeSpec {
         code: "internal_error",
         status: 500,
+        retryable: true,
+    },
+    // The mirror did not answer in budget (deadline expiry) or refused
+    // the connection: overload, not a defect, so callers back off and
+    // retry instead of treating the read as failed.
+    CodeSpec {
+        code: "service_unavailable",
+        status: 503,
         retryable: true,
     },
 ];
@@ -96,6 +106,9 @@ impl ApiError {
     }
     pub fn internal_error() -> Self {
         Self::by_code("internal_error", SERVER_ERROR_MESSAGE)
+    }
+    pub fn service_unavailable() -> Self {
+        Self::by_code("service_unavailable", SERVER_ERROR_MESSAGE)
     }
 
     /// Serialized envelope body. Infallible: the shape is three scalars.

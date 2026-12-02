@@ -295,11 +295,16 @@ const RECORDING_ISRCS_SQL: &str =
 
 /// Trigram search statement per kind. `$1` is the normalized query; `%` is
 /// the `pg_trgm` similarity predicate (GIN index in migration 0001),
-/// ordered by score with a deterministic tiebreak. Release hits also carry
+/// ordered by score with a deterministic tiebreak. `%` admits rows at or
+/// above the transaction's `pg_trgm.similarity_threshold`, which
+/// [`search_by_tiers`] sets per tier. Release hits also carry
 /// the release's artist (`artist_mbid` / `artist_name`, NULL when the
 /// release has none) so callers can verify an "Artist - Album" query
 /// against the artist instead of trusting a title-only score; other kinds
-/// select NULLs for the same columns. `LIMIT`/`OFFSET` are interpolated
+/// select NULLs for the same columns. The release artist is a scalar
+/// subquery rather than a join: Postgres evaluates it after the top-N
+/// sort, so it costs one primary-key probe per returned hit instead of one
+/// per trigram match. `LIMIT`/`OFFSET` are interpolated
 /// from `u32` values already resolved by [`handle_search_paged`] (an
 /// effective limit in `1..=MAX_PAGE_SIZE` and an offset in
 /// `0..=MAX_SEARCH_OFFSET`): plain
@@ -322,6 +327,53 @@ fn search_sql(kind: Kind, limit: u32, offset: u32) -> String {
         }
     };
     format!("{base} LIMIT {limit} OFFSET {offset}")
+}
+
+/// `pg_trgm.similarity_threshold` floors the search repository tries, in
+/// order. The last is the `pg_trgm` default the endpoint has always used,
+/// so the final tier is the original query.
+///
+/// Iterative deepening is exact. A tier returns the rows scoring at or
+/// above its floor, in the endpoint's order (`score DESC, label, mbid`),
+/// with the requested `LIMIT`/`OFFSET`. Every row below the floor scores
+/// lower than every row the tier can return, so once a tier fills the
+/// whole page (`limit` rows after `offset`), that page is exactly the
+/// page the final tier would return. Higher floors let the trigram index
+/// discard most candidates before any heap visit: on the PS-5 mirror a
+/// common word such as "the" otherwise sends hundreds of thousands of
+/// rows to the similarity recheck.
+pub const SEARCH_SIMILARITY_TIERS: [&str; 4] = ["0.7", "0.5", "0.4", "0.3"];
+
+/// One search tier: run the kind's [`search_sql`] page with `%` floored
+/// at `floor` (a [`SEARCH_SIMILARITY_TIERS`] entry).
+#[allow(async_fn_in_trait)]
+pub trait SearchTier {
+    async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError>;
+}
+
+/// Run [`SEARCH_SIMILARITY_TIERS`] in order and return the first page that
+/// is provably final: a full page from any tier, or whatever the last tier
+/// returns. A failure ends the search with that failure.
+pub async fn search_by_tiers<T: SearchTier>(
+    tier: &mut T,
+    limit: u32,
+) -> Result<Vec<SearchHit>, RepoError> {
+    let (last, higher) = SEARCH_SIMILARITY_TIERS
+        .split_last()
+        .expect("SEARCH_SIMILARITY_TIERS is non-empty");
+    for floor in higher {
+        let hits = tier.page_at(floor).await?;
+        if hits.len() >= limit as usize {
+            return Ok(hits);
+        }
+    }
+    tier.page_at(last).await
+}
+
+/// The transaction-local statement that floors `%` for one tier. `floor`
+/// is always a [`SEARCH_SIMILARITY_TIERS`] literal, never request input.
+fn search_floor_sql(floor: &'static str) -> String {
+    format!("SET LOCAL pg_trgm.similarity_threshold = {floor}")
 }
 
 /// Validate an MBID string (UUID shape `8-4-4-4-12` hex). Keeps malformed
@@ -1088,6 +1140,18 @@ fn error_response(err: ApiError) -> ApiResponse {
     }
 }
 
+/// Public response for a failed repository call. Deadline expiry and a
+/// refused connection mean the mirror is overloaded or unreachable, so
+/// they are the retryable `service_unavailable` (503); a rejected query or
+/// an undecodable row is a defect and stays the generic `internal_error`
+/// (500). Neither body carries the stage or any driver detail.
+fn repo_error_response(err: RepoError) -> ApiResponse {
+    match err.stage() {
+        RepoStage::Timeout | RepoStage::Connect => error_response(ApiError::service_unavailable()),
+        RepoStage::Query | RepoStage::Decode => error_response(ApiError::internal_error()),
+    }
+}
+
 fn success_response(body: String, ttl_s: u32) -> ApiResponse {
     ApiResponse {
         status: 200,
@@ -1174,7 +1238,7 @@ pub async fn handle_lookup<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1505,7 +1569,7 @@ pub async fn handle_release_recordings<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1542,7 +1606,7 @@ pub async fn handle_release_group<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1579,7 +1643,7 @@ pub async fn handle_group_releases<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1616,7 +1680,7 @@ pub async fn handle_artist_urls<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1653,7 +1717,7 @@ pub async fn handle_recording_videos<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1690,7 +1754,7 @@ pub async fn handle_recording_isrcs<R: MbRepo, C: SuccessCache>(
             success_response(body, LOOKUP_CACHE_TTL_S)
         }
         Ok(None) => error_response(ApiError::not_found("not found")),
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -1892,7 +1956,7 @@ pub async fn handle_search_paged<R: MbRepo, C: SuccessCache>(
             cache.put(&key, &body, SEARCH_CACHE_TTL_S).await;
             success_response(body, SEARCH_CACHE_TTL_S)
         }
-        Err(_) => error_response(ApiError::internal_error()),
+        Err(err) => repo_error_response(err),
     }
 }
 
@@ -2129,17 +2193,58 @@ mod http_layer {
             limit: u32,
             offset: u32,
         ) -> Result<Vec<SearchHit>, RepoError> {
-            let outcome: Result<Vec<SearchHit>, RepoError> = async {
-                let client = self.connect().await?;
-                let sql = search_sql(kind, limit, offset);
-                let rows = with_db_deadline(Self::db_budget(), async {
-                    client
-                        .query(sql.as_str(), &[&normalized_q])
+            /// One floor of [`search_by_tiers`] inside the search's
+            /// read-only transaction: `SET LOCAL` the `%` floor, then run
+            /// the page statement prepared once for every tier.
+            struct PgSearchTier<'a, 'c> {
+                tx: &'a tokio_postgres::Transaction<'c>,
+                statement: &'a tokio_postgres::Statement,
+                normalized_q: &'a str,
+            }
+
+            impl SearchTier for PgSearchTier<'_, '_> {
+                async fn page_at(
+                    &mut self,
+                    floor: &'static str,
+                ) -> Result<Vec<SearchHit>, RepoError> {
+                    self.tx
+                        .batch_execute(&search_floor_sql(floor))
                         .await
-                        .map_err(|_| RepoError::new(RepoStage::Query))
+                        .map_err(query_failed)?;
+                    let rows = self
+                        .tx
+                        .query(self.statement, &[&self.normalized_q])
+                        .await
+                        .map_err(|_| RepoError::new(RepoStage::Query))?;
+                    rows.iter().map(hit_from_row).collect()
+                }
+            }
+
+            let outcome: Result<Vec<SearchHit>, RepoError> = async {
+                let mut client = self.connect().await?;
+                let sql = search_sql(kind, limit, offset);
+                // Every tier runs under this one budget, so deepening never
+                // extends the deadline the single query had. `SET LOCAL`
+                // needs the transaction; it ends with the transaction, so
+                // no floor outlives this request on a pooled connection.
+                with_db_deadline(Self::db_budget(), async {
+                    let tx = client
+                        .build_transaction()
+                        .read_only(true)
+                        .start()
+                        .await
+                        .map_err(query_failed)?;
+                    let statement = tx.prepare(sql.as_str()).await.map_err(query_failed)?;
+                    let mut tier = PgSearchTier {
+                        tx: &tx,
+                        statement: &statement,
+                        normalized_q,
+                    };
+                    let hits = search_by_tiers(&mut tier, limit).await?;
+                    tx.commit().await.map_err(query_failed)?;
+                    Ok(hits)
                 })
-                .await?;
-                rows.iter().map(hit_from_row).collect()
+                .await
             }
             .await;
             if let Err(err) = &outcome {
@@ -3401,17 +3506,109 @@ mod tests {
             assert!(sql.contains("AS artist_name"), "{sql}");
         }
         assert_eq!(MAX_PAGE_SIZE, 25);
-        // Release search is artist-aware: the artist comes from the
-        // joined mb_artist row, not from the title score.
+        // Release search is artist-aware: the artist comes from its
+        // mb_artist row, not from the title score. It is a scalar
+        // subquery (evaluated after the top-N sort, one probe per hit),
+        // never a join that probes mb_artist for every trigram match.
         let release_sql = search_sql(Kind::Release, MAX_PAGE_SIZE as u32, 0);
         assert!(
-            release_sql.contains("LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid"),
+            release_sql.contains(
+                "(SELECT a.name FROM mb_artist a WHERE a.mbid = r.artist_mbid) AS artist_name"
+            ),
             "{release_sql}"
         );
-        assert!(
-            release_sql.contains("a.name AS artist_name"),
-            "{release_sql}"
+        assert!(!release_sql.contains("JOIN"), "{release_sql}");
+    }
+
+    /// Scripted [`SearchTier`]: `full_from` is the first tier index whose
+    /// page is full; earlier tiers return one hit short of the limit.
+    struct ScriptedTiers {
+        limit: usize,
+        full_from: usize,
+        fail_at: Option<usize>,
+        floors: Vec<&'static str>,
+    }
+
+    impl SearchTier for ScriptedTiers {
+        async fn page_at(&mut self, floor: &'static str) -> Result<Vec<SearchHit>, RepoError> {
+            let index = self.floors.len();
+            self.floors.push(floor);
+            if self.fail_at == Some(index) {
+                return Err(RepoError::new(RepoStage::Timeout));
+            }
+            let len = if index >= self.full_from {
+                self.limit
+            } else {
+                self.limit - 1
+            };
+            Ok((0..len)
+                .map(|i| SearchHit {
+                    mbid: format!("hit-{index}-{i}"),
+                    label: "x".to_string(),
+                    score: 0.9,
+                    artist_mbid: None,
+                    artist_name: None,
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn search_tiers_end_on_the_pg_trgm_default_and_strictly_descend() {
+        assert_eq!(SEARCH_SIMILARITY_TIERS.last(), Some(&"0.3"));
+        let floors: Vec<f64> = SEARCH_SIMILARITY_TIERS
+            .iter()
+            .map(|f| f.parse().expect("floor is a decimal literal"))
+            .collect();
+        assert!(floors.windows(2).all(|w| w[0] > w[1]), "{floors:?}");
+        assert!(floors.iter().all(|f| (0.0..=1.0).contains(f)));
+        assert_eq!(
+            search_floor_sql("0.7"),
+            "SET LOCAL pg_trgm.similarity_threshold = 0.7"
         );
+    }
+
+    #[test]
+    fn search_tiers_stop_at_the_first_full_page() {
+        let mut tiers = ScriptedTiers {
+            limit: 25,
+            full_from: 1,
+            fail_at: None,
+            floors: Vec::new(),
+        };
+        let hits = block_on(search_by_tiers(&mut tiers, 25)).unwrap();
+        assert_eq!(hits.len(), 25);
+        assert_eq!(hits[0].mbid, "hit-1-0");
+        assert_eq!(tiers.floors, ["0.7", "0.5"]);
+    }
+
+    #[test]
+    fn search_tiers_fall_through_to_the_default_floor_and_return_it() {
+        let mut tiers = ScriptedTiers {
+            limit: 25,
+            full_from: usize::MAX,
+            fail_at: None,
+            floors: Vec::new(),
+        };
+        let hits = block_on(search_by_tiers(&mut tiers, 25)).unwrap();
+        // The last tier is returned even when it is short: it is the
+        // original query, so a short page there is the true page.
+        assert_eq!(hits.len(), 24);
+        assert_eq!(hits[0].mbid, "hit-3-0");
+        assert_eq!(tiers.floors, SEARCH_SIMILARITY_TIERS);
+    }
+
+    #[test]
+    fn search_tiers_stop_on_the_first_failure() {
+        let mut tiers = ScriptedTiers {
+            limit: 25,
+            full_from: usize::MAX,
+            fail_at: Some(1),
+            floors: Vec::new(),
+        };
+        let err = block_on(search_by_tiers(&mut tiers, 25)).unwrap_err();
+        assert_eq!(err.stage(), RepoStage::Timeout);
+        assert_eq!(tiers.floors, ["0.7", "0.5"]);
     }
 
     #[test]
