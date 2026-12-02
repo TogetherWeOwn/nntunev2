@@ -359,6 +359,11 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     // string bytes, never base64-decoded (see the helper). Absent (or
     // the minter's minimum length not met at issue time) fails the
     // play routes closed per-request; every other route keeps serving.
+    // Public stream origin advertised in play responses; anything but a
+    // reviewed NNTune stream host leaves `stream_url` null.
+    let config = config.with_stream_public_origin(
+        stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),
+    );
     let config = match play_grant_secret_from_lookup(|name| env_string(env, name)) {
         Some(secret) => config.with_play_grant_secret(secret),
         None => config,
@@ -408,6 +413,12 @@ const RATE_LIMIT_VAR_NAMES: [&str; 5] = [
 /// decoding would silently desynchronize the two sides and refuse
 /// every grant stream-side. Pure over a lookup so the no-decode rule
 /// is unit-pinned below.
+/// The `STREAM_PUBLIC_ORIGIN` var, admitted only when it names a reviewed
+/// stream origin (`handlers::STREAM_PUBLIC_ORIGINS`).
+fn stream_origin_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    handlers::admitted_stream_origin(get("STREAM_PUBLIC_ORIGIN").as_deref())
+}
+
 fn play_grant_secret_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
     get(crate::play_grant::PLAY_GRANT_SECRET_VAR).map(String::into_bytes)
 }
@@ -11020,6 +11031,27 @@ mod tests {
             assert!(cors_headers(200, origin, cfg).is_empty(), "{origin:?}");
             assert!(cors_headers(204, origin, cfg).is_empty(), "{origin:?}");
         }
+    }
+
+    #[test]
+    fn stream_origin_reads_only_the_reviewed_var_values() {
+        let lookup = |value: &'static str| {
+            move |name: &str| (name == "STREAM_PUBLIC_ORIGIN").then(|| value.to_string())
+        };
+        for origin in handlers::STREAM_PUBLIC_ORIGINS {
+            assert_eq!(
+                stream_origin_from_lookup(lookup(origin)).as_deref(),
+                Some(origin)
+            );
+        }
+        for rejected in ["", "https://stream.example", "http://stream.nntune.com"] {
+            assert_eq!(
+                stream_origin_from_lookup(lookup(rejected)),
+                None,
+                "{rejected}"
+            );
+        }
+        assert_eq!(stream_origin_from_lookup(|_| None), None);
     }
 
     #[test]

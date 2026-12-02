@@ -306,6 +306,27 @@ pub struct Config {
     /// public `BUILD_SHA` var via [`Config::with_build_sha`], which
     /// normalizes through the shared validator so nothing else can leak.
     pub build_sha: String,
+    /// Public https origin of this environment's stream Worker, from the
+    /// `STREAM_PUBLIC_ORIGIN` var. `POST /v1/plays` advertises
+    /// `stream_url = {origin}/play/{track_id}` only when this is set, and
+    /// [`Config::with_stream_public_origin`] admits only the reviewed
+    /// NNTune stream hosts, so a grant is never pointed at another host.
+    pub stream_public_origin: Option<String>,
+}
+
+/// The only origins a play response may name as its stream location:
+/// production, then staging. Each must be the stream Worker's custom
+/// domain in that environment before the var is set there.
+pub const STREAM_PUBLIC_ORIGINS: [&str; 2] = [
+    "https://stream.nntune.com",
+    "https://stream-staging.nntune.com",
+];
+
+/// Exactly one of [`STREAM_PUBLIC_ORIGINS`], or `None`.
+pub(crate) fn admitted_stream_origin(origin: Option<&str>) -> Option<String> {
+    origin
+        .filter(|origin| STREAM_PUBLIC_ORIGINS.contains(origin))
+        .map(str::to_string)
 }
 
 impl Config {
@@ -362,6 +383,7 @@ impl Config {
             qa_code_seam: false,
             qa_auth_token: None,
             build_sha: crate::logging::BUILD_SHA_UNKNOWN.to_string(),
+            stream_public_origin: None,
         })
     }
 
@@ -449,6 +471,21 @@ impl Config {
     /// enforced by the minter per request (fail closed), so this
     /// setter accepts whatever the entry staged; native tests pass
     /// synthetic secrets directly.
+    pub fn with_stream_public_origin(mut self, origin: Option<&str>) -> Self {
+        self.stream_public_origin = admitted_stream_origin(origin);
+        self
+    }
+
+    /// Absolute stream location for one issued play, when configured.
+    /// Issued track ids already pass the ledger key rule
+    /// (`[A-Za-z0-9_-]`), the same rule the stream route parses, so the
+    /// id needs no escaping.
+    pub(crate) fn stream_url(&self, track_id: &str) -> Option<String> {
+        self.stream_public_origin
+            .as_deref()
+            .map(|origin| format!("{origin}/play/{track_id}"))
+    }
+
     pub fn with_play_grant_secret(mut self, secret: Vec<u8>) -> Self {
         self.play_grant_secret = Some(secret);
         self
@@ -6865,13 +6902,18 @@ fn subscription_refusal(refusal: crate::playback::SubscriptionRefusal) -> Respon
 /// forward the grant privately without parsing or exposing a JSON response.
 pub(crate) struct IssuedPlay {
     pub(crate) grant: crate::play_grant::IssuedGrant,
+    pub(crate) track_id: String,
     pub(crate) play_id: String,
     pub(crate) lease_epoch: u64,
     pub(crate) lease_expires_at: u64,
 }
 
 impl IssuedPlay {
-    fn into_response(self) -> Response {
+    /// The native wire. `stream_url` is the absolute `GET /play/{track_id}`
+    /// location on the configured stream origin (send the grant there as
+    /// `Authorization: Bearer`), or null where no public stream origin is
+    /// configured.
+    fn into_response(self, cfg: &Config) -> Response {
         json_response(
             200,
             serde_json::json!({
@@ -6881,6 +6923,7 @@ impl IssuedPlay {
                 "expires_at": self.grant.exp_unix,
                 "lease_expires_at": self.lease_expires_at,
                 "heartbeat_interval_secs": crate::playback::HEARTBEAT_INTERVAL_SECS,
+                "stream_url": cfg.stream_url(&self.track_id),
             }),
         )
     }
@@ -6906,6 +6949,7 @@ fn mint_play(
     ) {
         Ok(grant) => Ok(IssuedPlay {
             grant,
+            track_id: track_id.to_string(),
             play_id: play_id.to_string(),
             lease_epoch: epoch,
             lease_expires_at: crate::playback::lease_expiry(now, continuation_deadline),
@@ -7012,7 +7056,7 @@ where
         issue_play_for_user(ctx, &claims.user_id, body).await
     };
     match issued {
-        Ok(issued) => issued.into_response(),
+        Ok(issued) => issued.into_response(ctx.cfg),
         Err(response) => response,
     }
 }
@@ -22218,7 +22262,7 @@ pub(crate) mod tests {
         assert_eq!(issued.grant, expected);
         assert_eq!(issued.lease_epoch, 1);
         assert_eq!(issued.lease_expires_at, NOW + 45);
-        let native_wire = issued.into_response();
+        let native_wire = issued.into_response(&h.config);
         assert_eq!(native_wire.status, 200);
         assert!(native_wire.set_cookie.is_none());
         assert!(h.store.sessions.borrow().is_empty());
@@ -22366,6 +22410,39 @@ pub(crate) mod tests {
         assert_eq!(lease.track_id, "track-9");
         assert_eq!(lease.play_id, play_id);
         assert_eq!(lease.continuation_deadline, NOW + 900);
+    }
+
+    #[test]
+    fn play_issue_advertises_an_absolute_stream_url_only_for_reviewed_origins() {
+        for (configured, want) in [
+            (None, None),
+            (
+                Some("https://stream.nntune.com"),
+                Some("https://stream.nntune.com/play/track-9"),
+            ),
+            (
+                Some("https://stream-staging.nntune.com"),
+                Some("https://stream-staging.nntune.com/play/track-9"),
+            ),
+            (Some("http://stream.nntune.com"), None),
+            (Some("https://stream.nntune.com/"), None),
+            (Some("https://stream.example"), None),
+            (Some(""), None),
+        ] {
+            let mut h = play_harness();
+            h.config.stream_public_origin = admitted_stream_origin(configured);
+            let cookie = play_user(&h);
+            seed_entitled(&h, "user-plays-1", "plus", 100);
+            let resp = play_call(
+                &h,
+                &cookie,
+                serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+            );
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            assert_eq!(body["stream_url"].as_str(), want, "{configured:?}");
+            assert!(body.as_object().unwrap().contains_key("stream_url"));
+        }
     }
 
     #[test]
