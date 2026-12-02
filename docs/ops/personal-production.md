@@ -49,6 +49,14 @@ after release approval. Dispatch from protected main with the approved SHA and p
 4. Verify Access and record edge IDs. Clear `PRODUCTION_FIRST_LAUNCH_MODE` before Web promotion.
 5. For a successor, withdraw the edge, requalify and pin `PRODUCTION_REPLACED_API_SHA`. Recover Web with the sealed intent and keep Access in force. After partial withdrawal, record the remaining route IDs and use `dns_id: null` if DNS is gone.
 
+### First-launch smoke after staging closure
+
+For a green exact candidate with enrolled Product and QA approval, use the protected `qualify-<phase>` acceptance mode and `qualify_first_launch=true`. Keep the apex on Access-protected Web maintenance. Prepare the separate `nntunev2_production_smoke` database, synthetic identities, five verified Hyperdrives and the companion admission. Use only the dedicated versioned `nntune-prod-smoke` bucket behind the paced origin.
+
+Set `PRODUCTION_SMOKE_PREPARATION` and run `smoke-prepare` with the protected qualification mode. Pin the candidate, account, scope, cutoff, resting and uploaded versions, synthetic sessions, companion and observation IDs, database OID and four object keys in `PRODUCTION_SMOKE_CUSTODY`. Use the same cutoff in the private cohort and both arms. Issue the prepared activation promptly within 30 minutes and supply the matching `smoke_scope`.
+
+Both Workers are restored and their armed versions retired before removing fixtures and proving absence. Use the same-SHA successful run ID as `production_smoke_run_id` for promotion. Preserve recovery custody until cleanup is verified.
+
 ## Build and validate the Worker configuration
 
 `python3 -I ci/production-launch-config.py api` renders the prebuilt API's

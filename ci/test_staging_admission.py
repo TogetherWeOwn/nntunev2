@@ -2561,6 +2561,22 @@ class TransportTests(Base):
 
 
 class WiringTests(Base):
+    def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
+        from production_smoke_admission import first_launch_only
+        from staging_admission import Refused
+
+        class FailedRelease:
+            def runs(_, route):
+                self.assertNotIn("status=success", route)
+                return [{"id": 5, "run_attempt": 1, "conclusion": "failure"}]
+
+            def attempt_jobs(_, run_id, attempt):
+                self.assertEqual((run_id, attempt), ("5", "1"))
+                return [{"name": "deploy-production", "conclusion": "success"}]
+
+        with self.assertRaisesRegex(Refused, "already has a promoted application"):
+            first_launch_only(FailedRelease())
+
     def test_production_requires_receipt_in_addition_to_green_jobs(self):
         workflow = (HERE.parent / ".github/workflows/deploy-production.yml").read_text()
         evidence = workflow.split("  staging-evidence:\n", 1)[1].split("\n  deploy-production:", 1)[0]

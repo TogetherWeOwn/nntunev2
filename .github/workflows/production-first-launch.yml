@@ -7,7 +7,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [maintenance, migrate, hyperdrive, api, cutover, recover-edge]
+        options: [maintenance, migrate, hyperdrive, api, cutover, smoke-prepare, smoke, recover-edge]
       sha:
         description: Full release SHA
         required: true
@@ -15,6 +15,16 @@ on:
       staging_restoration_run_id:
         description: Same-SHA protected staging restoration run after the private receipt, if restored
         required: false
+        type: string
+      production_smoke_run_id:
+        description: First-attempt production smoke receipt for this exact SHA
+        type: string
+      qualify_first_launch:
+        description: Prepare the invite-only maintenance deployment for its one-time production smoke
+        type: boolean
+        default: false
+      smoke_scope:
+        description: Synthetic scope ID from protected production custody
         type: string
 
 permissions:
@@ -65,7 +75,7 @@ jobs:
           INHERITED: >-
             ${{ vars.PRODUCTION_FIRST_LAUNCH_MODE != '' || vars.PRODUCTION_ACCEPTED_SHA != '' ||
                 vars.PRODUCTION_MIGRATED_SHA != '' || vars.PRODUCTION_DB_CA_CERTIFICATE_ID != '' ||
-                secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' ||
+                secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_SMOKE_CUSTODY != '' ||
                 vars.PRODUCTION_REPLACED_API_SHA != '' || vars.PRODUCTION_MAINTENANCE_SHA != '' ||
                 secrets.PRODUCTION_API_DEPLOY_TOKEN != '' || secrets.PRODUCTION_EDGE_API_TOKEN != '' ||
                 secrets.PRODUCTION_HYPERDRIVE_API_TOKEN != '' ||
@@ -88,6 +98,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
           DEPLOY_MODE: promote
+          PHASE: ${{ inputs.phase }}
+          QUALIFY: ${{ inputs.qualify_first_launch }}
+          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
@@ -97,7 +110,16 @@ jobs:
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
-          python3 -I ci/staging_admission.py verify
+          if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
+            test "$QUALIFY" = false
+            [[ "$PHASE" != smoke && "$PHASE" != smoke-prepare ]]
+            python3 -EsB ci/production_smoke_admission.py verify
+          elif [[ "$QUALIFY" == true ]]; then
+            python3 -EsB ci/production_smoke_admission.py prepare
+          else
+            [[ "$PHASE" != smoke && "$PHASE" != smoke-prepare ]]
+            python3 -I ci/staging_admission.py verify
+          fi
 
   staging-maintenance:
     name: Qualify the isolated maintenance Worker
@@ -155,7 +177,7 @@ jobs:
   production:
     name: Run the authorized production phase
     needs: [staging-evidence, staging-maintenance]
-    if: ${{ !cancelled() && needs.staging-evidence.result == 'success' && (inputs.phase != 'maintenance' || needs.staging-maintenance.result == 'success') }}
+    if: ${{ (!cancelled() || inputs.phase == 'smoke') && needs.staging-evidence.result == 'success' && (inputs.phase != 'maintenance' || needs.staging-maintenance.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: production
@@ -168,9 +190,14 @@ jobs:
       - name: Recheck protected authorization under the mutation lock
         env:
           PHASE: ${{ inputs.phase }}
+          QUALIFY: ${{ inputs.qualify_first_launch }}
+          REPLACED_API_SHA: ${{ vars.PRODUCTION_REPLACED_API_SHA }}
         run: |
           set -euo pipefail
-          [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$DOMAIN" == nntune.com && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          mode="$PHASE"
+          if [[ "$QUALIFY" == true ]]; then test -z "$REPLACED_API_SHA"; mode="qualify-$PHASE"; fi
+          [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$mode" && "$DOMAIN" == nntune.com && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          printf 'ACCEPTED_MODE=%s\n' "$PHASE" >> "$GITHUB_ENV"
       - name: Ensure the PostgreSQL client for database phases
         if: inputs.phase == 'migrate' || inputs.phase == 'hyperdrive'
         run: |
@@ -232,25 +259,30 @@ jobs:
           python3 -EsB .github/scripts/production_migrate.py verify-runtime
           node ci/production-first-launch.mjs hyperdrive
       - name: Install pinned Worker Rust
-        if: inputs.phase == 'api'
+        if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
       - name: Prepare canonical Worker tools
-        if: inputs.phase == 'api'
+        if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
         run: python3 -I .github/scripts/worker_tools.py install
-      - name: Build the release API with the staging feature set and canonical tools
-        if: inputs.phase == 'api'
+      - name: Build the candidate Workers with canonical tools
+        if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
+        env:
+          BUILD_STREAM: ${{ inputs.phase == 'smoke-prepare' }}
         run: |
           set -euo pipefail
-          cd workers/api
-          worker-build --release -- --locked --features encrypted-upload-caller 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
-          python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
+          (cd workers/api && worker-build --release -- --locked --features encrypted-upload-caller) 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
+          if [[ "$BUILD_STREAM" == true ]]; then
+            (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/smoke-stream-build.log"
+            python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/smoke-stream-build.log"
+          fi
           git diff --exit-code -- Cargo.lock
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: inputs.phase == 'api'
+        if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
         with:
           version: 10.34.7
       - name: Install locked Wrangler
-        if: inputs.phase == 'api'
+        if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
         working-directory: apps/web
         run: pnpm install --frozen-lockfile
       - name: Verify cutover pins and publish the unrouted API
@@ -319,3 +351,79 @@ jobs:
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
           PRODUCTION_EDGE_RECOVERY: ${{ secrets.PRODUCTION_EDGE_RECOVERY }}
         run: node ci/production-first-launch.mjs "$PHASE"
+      - name: Build and upload the private smoke versions without arming them
+        if: inputs.phase == 'smoke-prepare'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_SMOKE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_SMOKE_PREPARATION: ${{ secrets.PRODUCTION_SMOKE_PREPARATION }}
+          PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
+          PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
+          PRODUCTION_INVITES_REQUIRED: "true"
+          PRODUCTION_SUBSONIC_ENABLED: "false"
+          SESSION_SECRET_BASE64: ${{ secrets.PRODUCTION_SESSION_SECRET_BASE64 }}
+          VAULT_KEK_BASE64: ${{ secrets.PRODUCTION_VAULT_KEK_BASE64 }}
+          EMAIL_API_KEY: ${{ secrets.PRODUCTION_EMAIL_API_KEY }}
+          EMAIL_WEBHOOK_URL: ${{ secrets.PRODUCTION_EMAIL_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'for file in "$RUNNER_TEMP"/smoke-*-secrets.json; do if test -f "$file"; then rm -- "$file"; fi; done' EXIT
+          python3 -EsB ci/production_smoke_config.py
+          unset PRODUCTION_SMOKE_PREPARATION SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
+          export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-smoke-wrangler.log"
+          node --input-type=module -e '
+            import {cloudflare} from "./ci/production-first-launch-provider.mjs";
+            const api=cloudflare(process.env.CLOUDFLARE_API_TOKEN), account=process.env.CLOUDFLARE_ACCOUNT_ID;
+            const script = await api("/accounts/"+account+"/workers/scripts/nntune-stream/settings","GET",undefined,true);
+            console.log(script ? "present" : "seed");' > "$RUNNER_TEMP/smoke-stream-state"
+          if grep -Fxq seed "$RUNNER_TEMP/smoke-stream-state"; then
+            ci/locked-wrangler/npx wrangler deploy --config "$RUNNER_TEMP/smoke-stream-off.json" > "$RUNNER_TEMP/smoke-stream-seed.log" 2>&1
+          fi
+          for worker in api stream; do
+            ci/locked-wrangler/npx wrangler versions upload --config "$RUNNER_TEMP/smoke-$worker.json" \
+              --secrets-file "$RUNNER_TEMP/smoke-$worker-secrets.json" --tag "$DEPLOY_SHA-$GITHUB_RUN_ID-smoke" \
+              > "$RUNNER_TEMP/smoke-$worker-upload.log" 2>&1
+            awk '/^Worker Version ID: [0-9a-f-]+$/ {print $NF; found++} END {if (found != 1) exit 1}' "$RUNNER_TEMP/smoke-$worker-upload.log"
+          done
+      - name: Run paired production smoke
+        id: smoke
+        if: inputs.phase == 'smoke'
+        timeout-minutes: 18
+        env: &smoke-env
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_SMOKE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_SMOKE_CUSTODY: ${{ secrets.PRODUCTION_SMOKE_CUSTODY }}
+          SMOKE_SCOPE: ${{ inputs.smoke_scope }}
+          PRODUCTION_SMOKE_CLEANUP_URL: ${{ secrets.PRODUCTION_SMOKE_CLEANUP_URL }}
+          PRODUCTION_SMOKE_CLEANUP_S3_ACCESS_KEY_ID: ${{ secrets.PRODUCTION_SMOKE_CLEANUP_S3_ACCESS_KEY_ID }}
+          PRODUCTION_SMOKE_CLEANUP_S3_SECRET_ACCESS_KEY: ${{ secrets.PRODUCTION_SMOKE_CLEANUP_S3_SECRET_ACCESS_KEY }}
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
+          PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+          PRODUCTION_MAINTENANCE_SHA: ${{ vars.PRODUCTION_MAINTENANCE_SHA }}
+          PRODUCTION_MAINTENANCE_DEPLOYMENT: ${{ vars.PRODUCTION_MAINTENANCE_DEPLOYMENT }}
+          PRODUCTION_MAINTENANCE_VERSION: ${{ vars.PRODUCTION_MAINTENANCE_VERSION }}
+          PRODUCTION_ACCESS_OWNER_EMAIL: ${{ secrets.PRODUCTION_ACCESS_OWNER_EMAIL }}
+          PRODUCTION_ACCESS_OTP_ID: ${{ vars.PRODUCTION_ACCESS_OTP_ID }}
+          PRODUCTION_ACCESS_SERVICE_TOKEN_ID: ${{ vars.PRODUCTION_ACCESS_SERVICE_TOKEN_ID }}
+        run: exec node ci/production-smoke-run.mjs
+      - name: Confirm disarm and fixture absence after failed or cancelled smoke
+        if: ${{ always() && inputs.phase == 'smoke' && (steps.smoke.outcome == 'failure' || steps.smoke.outcome == 'cancelled') }}
+        timeout-minutes: 8
+        env: *smoke-env
+        run: exec node ci/production-smoke-run.mjs recover
+      - name: Record production smoke receipt
+        if: inputs.phase == 'smoke' && steps.smoke.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -EsB ci/production_smoke_admission.py record
+      - name: Upload production smoke receipt
+        if: inputs.phase == 'smoke' && steps.smoke.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: production-smoke-${{ inputs.sha }}-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/staging-admission.json
+          if-no-files-found: error
+          retention-days: 7
