@@ -33,29 +33,11 @@ Otherwise delete this section. -->
 ## Attestation
 
 <!-- SHADOW / WARN only. Fill every field; retain the exact heading/field/bullet syntax.
-T0 = critical paths, T1 = standard changes, T2 = docs-only. Declaring a higher risk is OK.
-T0 directories at any depth: migrations, sql, db, database, drizzle.
-T0 directory/module words: auth, authn, authz, authentication, authorization, oauth,
-session, sessions, billing, payment, payments, permission, permissions,
-gateway, voice, crypto, vault, secret, secrets,
-backup, backups, dump, dumps, grant, grants, role, roles, erasure, ingest.
-Words are case-insensitive and split at punctuation, snake_case, kebab-case, and CamelCase
-boundaries (auth.rs, gateway_backoff.rs, member-erasure.ts, SessionController.php).
-The words also match directory names/descendants. Prose filenames ending .md/.rst/.txt
-are not modules, but still inherit any critical directory floor. Substrings such as
-names in authors.py, voices/, and roleplay.ts do not match those critical words.
-Also T0: .github/workflows/deploy*, crates/cutover/**, and wrangler .toml/.json/.jsonc
-configs at any depth (including wrangler.production.toml); prose like docs/wrangler.md
-is not a config. Deploy scripts outside these paths still require a declared T0 when critical.
-Renames inspect both old and new paths; deleting a T0 file is still T0.
-T2 requires only root or docs/ .md/.rst files or explicitly allowlisted text basenames:
-README.txt, LICENSE.txt, NOTICE.txt, CHANGELOG.txt, CONTRIBUTING.txt, CODE_OF_CONDUCT.txt,
-SECURITY.txt, SUPPORT.txt, AUTHORS.txt (case-insensitive). Critical directory floors win.
-Never T2: .github/ files, code, arbitrary .txt, CMakeLists.txt, or requirements/constraints
-manifests (including requirements.txt, requirements-dev.txt, and docs/requirements.txt).
-Path names are only a risk floor, not proof that other code is non-critical; declare T0
-for critical behavior even when its path does not match. Ingest is conservatively T0
-because filenames cannot prove whether a body route requires authentication.
+Use .github/review-tiers.yml and CONTRIBUTING.md to choose the tier.
+T0 covers sensitive or unclassified paths and critical behavior.
+T1 covers classified ordinary paths, including docs.
+Review both sides of renames and all deletions. The highest floor applies.
+Declare T0 if the diff changes a critical boundary even in an ordinary path.
 
 Claims: one behavior claim per C-number. For docs, state the documentation-only claim.
 Tests: one line per claim/test mapping; repository-relative path, optional ::test_name.
@@ -64,7 +46,7 @@ elsewhere in the repository. Inline tests in source files are allowed. Existing 
 belong in Verification, not this field. Duplicate mapping lines for multiple tests/claims.
 failed_before=yes|no|not-run describes what you actually observed. No invented red-before proof.
 proof= names the command/result/mutant or other evidence; never executes from this text.
-Only T2 may replace all test lines with: - none | reason=Documentation-only; no behavior changed.
+For documentation-only changes, state the verification performed in How tested.
 The validator checks shape and changed-file references, NOT test execution or truth of claims.
 
 High-risk checklist: keep D1-D8. Replace each placeholder with evidence or
@@ -72,7 +54,7 @@ not-applicable plus a concrete reason. For T0 all boxes must be checked; never b
 Use plain one-line text (no | delimiter inside test fields). Keep attestation unfenced and visible.
 -->
 
-risk_tier: <T0|T1|T2>
+risk_tier: <T0|T1>
 
 ### Claims
 
