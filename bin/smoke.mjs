@@ -36,17 +36,18 @@ export function productionSmokeAccess(env) {
   return { id, secret };
 }
 
-export async function verifyProductionAccessDenial(baseUrl) {
+export async function verifyProductionAccessDenial(baseUrl, path = "/api/build") {
   const base = assertBaseUrl(baseUrl);
-  if (base.origin !== PRODUCTION_ORIGIN) {
+  const target = new URL(path, base);
+  if (base.origin !== PRODUCTION_ORIGIN || target.origin !== PRODUCTION_ORIGIN) {
     throw new Error("Production Access preflight requires the production apex");
   }
   try {
-    const res = await fetch(new URL("/api/build", base), {
+    const res = await fetch(target, {
       cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(5_000),
     });
     cancelBody(res.body);
-    if (res.status === 401 || res.status === 403) return;
+    if (path === "/api/build" && (res.status === 401 || res.status === 403)) return;
     if (res.status === 302) {
       const location = new URL(res.headers.get("location") ?? "");
       if (location.protocol === "https:" &&
