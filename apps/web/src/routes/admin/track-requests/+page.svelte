@@ -205,8 +205,9 @@
 							<legend id={`plan-${plan.plan_id}-legend`}>{plan.plan_id}</legend>
 							{#if isFree(plan)}<p id={`plan-${plan.plan_id}-help`}>The free plan can’t request tracks.</p>{/if}
 							<div class="check">
+								<!-- Locked while this plan saves, so the response can't overwrite a newer edit. -->
 								<input id={`plan-${plan.plan_id}-enabled`} type="checkbox" bind:checked={plan.draftEnabled}
-									onchange={() => { plan.saved = false; }} />
+									disabled={busy === `plan:${plan.plan_id}`} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>
 							</div>
 							<label for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
