@@ -8,7 +8,7 @@ pub(crate) const PRODUCTION_ORIGIN: &str = "https://nntune.com";
 pub(crate) const PRODUCTION_SMOKE_BUCKET: &str = "nntune-prod-smoke";
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn production_smoke_deadline(env: &worker::Env) -> Option<u64> {
+pub(crate) fn production_smoke_deadline(env: &::worker::Env) -> Option<u64> {
     smoke_deadline(
         &env.var("RP_ORIGIN").ok()?.to_string(),
         &env.var("ENVIRONMENT").ok()?.to_string(),

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import json
 import os
 import re
@@ -44,7 +43,7 @@ def closure_staging(actions, sha):
 
 
 def first_launch_only(actions):
-    for row in actions.runs("workflows/deploy-production.yml/runs?branch=main&status=success"):
+    for row in actions.runs("workflows/deploy-production.yml/runs?branch=main"):
         require(not any(job.get("name") == "deploy-production" and job.get("conclusion") == "success"
                         for job in actions.attempt_jobs(str(row["id"]), str(row["run_attempt"]))),
                 "Production already has a promoted application")

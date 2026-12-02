@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Render arm versions for the disposable first-launch canary."""
 
 import json

@@ -1847,16 +1847,11 @@ impl PgStore {
                     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
                     {
                         reached.set("api.db.connect_failed.trial_identity");
-                        let smoke_role =
-                            if handlers::private_trial::production_smoke_deadline(env).is_some() {
-                                Some(
-                                    env.secret("PRIVATE_TRIAL_APP_DB_ROLE")
-                                        .map_err(|_| StoreError)?
-                                        .to_string(),
-                                )
-                            } else {
-                                None
-                            };
+                        let smoke_role = handlers::private_trial::production_smoke_deadline(env)
+                            .map(|_| {
+                                env_string_raw(env, "PRIVATE_TRIAL_APP_DB_ROLE").ok_or(StoreError)
+                            })
+                            .transpose()?;
                         handlers::private_trial::registration::connect_stage_role(
                             env,
                             handlers::private_trial::worker::APP_BINDING,

@@ -7,7 +7,7 @@ use nntune_core::original_source::reader::AsyncReadControl;
 
 use super::*;
 use crate::{
-    enrolled_playback::read_observation::ReadObservation,
+    enrolled_playback::read_observation::{production_smoke_enabled, ReadObservation},
     original_play::worker::{channel, WorkerOriginalControl},
     play_route::PLAY_CONTENT_TYPE,
     runtime::{api_error_response, report_delivered_ack},
@@ -93,7 +93,8 @@ pub(crate) async fn serve(
             async {
                 if let Some(interval) = delivered {
                     let (start, end) = (interval.start, interval.end);
-                    if report_delivered_ack(env, interval).await {
+                    let production = production_smoke_enabled(&env) == Some(true);
+                    if report_delivered_ack(env, interval).await && production {
                         if let Some(observer) = &observation {
                             observer.delivered(start, end);
                         }
