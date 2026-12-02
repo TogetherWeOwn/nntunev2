@@ -34,6 +34,8 @@ WORKFLOW = ".github/workflows/deploy.yml"
 JOURNEY = "post-deploy-e2e / full journey (signup → library → meter → limits)"
 PRIVATE = "private-music"
 PRIVATE_JOURNEY = "post-deploy private music journey"
+RESTORE_STEP = "Confirm disarmed private staging restoration"
+RESTORE_JOB = "staging-restoration-evidence"
 PRIVATE_CRITERIA = frozenset({"upload-to-library", "play", "seek", "queue", "anonymous-refused",
                               "unlisted-refused", "revoked-or-expired-refused", "video-off"})
 PRIVATE_TRACK_FILE = "fixtures/synthetic-flac/private-staging/tone-a.flac"
@@ -749,12 +751,47 @@ def diagnose_pending_push(sha, evidence):
             f"Next read: GET {api}/jobs/{job_id}")
 
 
+def verified_restore(actions, restore_id, *, workflow_id, repo, repository_id, sha, recorded_at):
+    """Authenticate an explicit teardown of the selected build's staging window."""
+    run = actions.api(f"runs/{restore_id}")
+    require(decimal(run.get("id")) == restore_id and decimal(run.get("workflow_id")) == workflow_id
+            and run.get("path") == WORKFLOW and run.get("head_branch") == "main"
+            and run.get("head_sha") == sha and run.get("event") == "workflow_dispatch"
+            and decimal(run.get("run_attempt")) == "1"
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and recorded_at <= timestamp(run.get("created_at")), "wrong protected restoration run")
+    for key in ("repository", "head_repository"):
+        row = run.get(key, {})
+        require(row.get("full_name") == repo and decimal(row.get("id")) == repository_id,
+                "foreign restoration repository")
+    jobs = actions.attempt_jobs(restore_id, "1")
+    restore_jobs = {}
+    for name, step in {**PRIVATE_DEPLOY_STEPS, RESTORE_JOB: RESTORE_STEP}.items():
+        matches = [job for job in jobs if job.get("name") == name]
+        require(len(matches) == 1, "missing or ambiguous restoration job")
+        (job,) = matches
+        require(decimal(job.get("run_id")) == restore_id and decimal(job.get("run_attempt")) == "1"
+                and job.get("head_sha") == sha and job.get("status") == "completed"
+                and job.get("conclusion") == "success", "restoration job did not pass")
+        require_steps(job, (step,), "protected disarmed restoration did not run")
+        require(recorded_at <= timestamp(job.get("started_at")) <= timestamp(job.get("completed_at")),
+                "restoration timing mismatch")
+        restore_jobs[name] = job
+    witness = restore_jobs.pop(RESTORE_JOB)
+    started, finished = (timestamp(witness.get(key)) for key in ("started_at", "completed_at"))
+    require(all(timestamp(job.get("completed_at")) <= started for job in restore_jobs.values())
+            and finished <= timestamp(run.get("updated_at")), "restoration jobs completed out of order")
+    return run, finished
+
+
 def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifest_hash,
-           producer_source_ok, private_track_sha256=None):
+           producer_source_ok, private_track_sha256=None, restoration_run=None):
     require(isinstance(sha, str) and SHA.fullmatch(sha), "invalid selected candidate")
     # Approval absence is a refusal even when every legacy job is green.
     contract_journey = approved_contract(policy, contract_bytes).get("journey")
     private = contract_journey == PRIVATE
+    require(restoration_run is None or private and isinstance(restoration_run, str)
+            and re.fullmatch(r"[1-9][0-9]{0,15}", restoration_run), "invalid restoration run pin")
     deploy_steps = PRIVATE_DEPLOY_STEPS if private else DEPLOY_STEPS
     journey_job = PRIVATE_JOURNEY if private else JOURNEY
     workflow = actions.api("workflows/deploy.yml")
@@ -847,12 +884,18 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
                                policy=policy, contract_bytes=contract_bytes, private_track_sha256=private_track_sha256)
     opening = timestamp(receipt["identities"]["build-identity"]["observed_at"])
     closing = timestamp(receipt["identities"]["build-identity-final"]["observed_at"])
+    recorded_at = timestamp(receipt["recorded_at"])
     require(timestamp(journey.get("started_at")) <= opening < closing
-            <= timestamp(receipt["recorded_at"]) <= timestamp(journey.get("completed_at")),
+            <= recorded_at <= timestamp(journey.get("completed_at")),
             "journey timing mismatch")
     for name in deploy_steps:
         require(timestamp(selected_jobs[name].get("completed_at")) <= opening,
                 "journey preceded candidate deployment")
+    restored = None
+    if restoration_run is not None:
+        restored, restored_at = verified_restore(actions, restoration_run, workflow_id=workflow_id,
+            repo=repo, repository_id=repository_id, sha=sha,
+            recorded_at=timestamp(journey.get("completed_at")))
     # Per-lane locks are not a reservation. Discover recent/rerunnable runs
     # and every unresolved run, not the workflow's entire lifetime history.
     for other in actions.conflicts(workflow_id, opening):
@@ -861,6 +904,14 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         # attempt is checked again below after reading the other writers.
         if other_id == run_id:
             continue
+        if restored is not None:
+            if other_id == restoration_run:
+                require(other.get("run_attempt") == restored.get("run_attempt")
+                        and other.get("updated_at") == restored.get("updated_at"),
+                        "restoration changed during conflict discovery")
+                continue
+            if timestamp(other.get("created_at")) > restored_at:
+                continue
         require(other.get("status") in (*PENDING_RUN_STATES, "completed"),
                 "unclassified conflicting staging run")
         if other["status"] == "completed":
@@ -885,11 +936,15 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
                     "missing current-attempt conflicting staging jobs; fresh journey required")
         for job in other_jobs:
             if job.get("name") in deploy_steps:
+                if restored is not None and job.get("started_at") and timestamp(job["started_at"]) > restored_at:
+                    continue
                 unchanged_by_job(job, opening, other.get("head_sha"), producer_source_ok, deploy_steps[job["name"]])
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
     run_identity(latest)
     require(run_succeeded(latest), wrong_attempt)
+    if restored is not None:
+        require(actions.api(f"runs/{restoration_run}") == restored, "restoration changed during verification")
     return receipt
 
 
@@ -943,6 +998,8 @@ def main():
     main_tip = current_main(trusted)
     git("merge-base", "--is-ancestor", sha, main_tip)
     private = contract.get("journey") == PRIVATE
+    restoration_run = env.get("STAGING_RESTORATION_RUN_ID") or None
+    require(restoration_run is None or mode == "promote", "restoration is only for private app admission")
     trees = TRUSTED_TREES + (("fixtures/synthetic-flac/private-staging",) if private else ())
     def source_binding(source):
         records = git("ls-tree", "-z", source, "--", *trees, *TRUSTED_FILES)
@@ -962,9 +1019,13 @@ def main():
     receipt = verify(actions, repo=env["GITHUB_REPOSITORY"],
                      repository_id=decimal(env["GITHUB_REPOSITORY_ID"]), sha=sha, policy=policy,
                      contract_bytes=contract_bytes, manifest_hash=digest(manifest), producer_source_ok=producer_source_ok,
-                     private_track_sha256=digest(git_file(sha, PRIVATE_TRACK_FILE)) if private else None)
+                     private_track_sha256=digest(git_file(sha, PRIVATE_TRACK_FILE)) if private else None,
+                     **({"restoration_run": restoration_run} if restoration_run else {}))
     try:
-        current_identity(env, sha)
+        if restoration_run:
+            print(f"verified_staging_restoration_run={restoration_run}")
+        else:
+            current_identity(env, sha)
     except CurrentStagingBuildDrift as error:
         if not private:
             raise

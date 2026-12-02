@@ -59,6 +59,10 @@ on:
         description: "Original promotion run ID for recover-worker (attempt 1)"
         required: false
         type: string
+      staging_restoration_run_id:
+        description: "Same-SHA protected staging restoration run after the private receipt, if restored"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -255,6 +259,7 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: python3 -I ci/staging_admission.py verify

@@ -20,9 +20,9 @@ review process must authenticate those decisions before a policy entry is added.
 This interface does not select or reduce the applicable product requirements.
 
 The offline `release-proof` CI job checks the installed policy with the same
-approval check as the verifier. When the contract file is absent, CI requires
-an empty approval list and expects the check to refuse. When the file is present,
-the check must accept its exact bytes using the installed policy.
+approval check as the verifier. An empty approval list must refuse even with
+the proposed contract present. An enrolled policy must approve the exact
+checked-in contract bytes.
 
 ## Reviewed input encoding
 
@@ -154,10 +154,9 @@ deadline. Every page must match the reported total and every job ID must be
 unique before the verifier evaluates required jobs or conflicts. Candidate
 artifact lookups retain their single-page bound.
 
-The admission point also rereads the existing public web/API identity endpoints
-with the existing staging Access pair, refusing redirects and identity drift.
-No Access credential follows a redirect; GitHub archive redirects drop the
-repository token before crossing origins. API/network/download failures refuse.
+Ordinary admission rereads Web and API through staging Access. A closed
+private window requires `staging_restoration_run_id` from the exact-SHA
+protected restore after the receipt. Intervening writers and reruns refuse.
 
 Freshness means exact source/attempt/manifest/approval coherence and drift checks,
 not a new age TTL, soak, passive-production baseline or continuous staging
@@ -275,7 +274,7 @@ on time while verification is blocked.
 
 ### Draft contract for the first private music release
 
-The [draft contract](private-music-journey-contract.draft.json) maps the
+The [proposed contract](product-journey-contract.json) maps the
 [roadmap's first personal-use release](../ROADMAP.md#product-boundaries) to
 assertions in the [protected staging journey](../e2e/private-staging/journey.spec.ts),
 using the private admission format from
@@ -317,7 +316,7 @@ built-in JUnit reporter records the enclosing test as one testcase and has no
 per-step case or explicit first-attempt marker.
 
 The production verifier reads `ci/product-journey-contract.json`. The
-separately named draft has no approval entry. Enrollment requires live
+proposed mapping can land with an empty policy. Enrollment requires live
 evidence from the exact protected attempt and reviewed Product and QA approval.
 
 ### Protected contract enrollment review
@@ -341,6 +340,12 @@ If reviewers require those details, keep approval pending until restricted
 custody is available. The summary is review evidence only. The receipt upload
 still requires a satisfied receipt, and promotion still uses the independent
 verifier.
+
+After both decisions, give the isolated Markdown section to
+`python3 -B ci/prepare_private_enrollment.py --sha <sha> --run-id <run>
+--attempt <attempt> --product <reference> --qa <reference>` on stdin.
+Adopt it through protected review. `reviewed_evidence` indexes enrollment.
+The successor still needs its own receipt. First-attempt means browser retry zero.
 
 ## Offline verification
 

@@ -66,11 +66,11 @@ until their evidence is available.
    verifier refuses, the line is absent, or the SHA, attempt, digests or
    deployment pins differ. Keep the release on the reviewed evidence. If a
    rerun or drift invalidates it, obtain fresh staging evidence and review the
-   updated candidate. The trial cleanup's disable deploy changes the serving
-   staging tuple and makes the earlier receipt unusable. Do not postpone
-   required cleanup or hold `main` to preserve a receipt. Proceed toward
-   release only with a reviewed staging window that supports admission and
-   timely cleanup. Otherwise perform cleanup and leave promotion blocked.
+   updated candidate. Complete the protected same-SHA restore and cleanup on
+   schedule. After the restore, use its run ID as `staging_restoration_run_id`
+   and record the verifier's successful restore pin alongside the accepted
+   receipt. An uncovered staging mutation during the evidence window or
+   unavailable restore proof keeps promotion pending.
    [Trial cleanup](../e2e/README.md#private-music-journey-preparation)
    For an unusable receipt, use the
    [receipt recovery handoff](#synthetic-handoff-for-an-unusable-receipt).

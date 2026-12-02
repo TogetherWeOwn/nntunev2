@@ -1944,6 +1944,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'staging-ingest',
       'staging-mb',
       PRIVATE_TRIAL_CLEANUP_JOB,
+      'staging-restoration-evidence',
       'staging-stream',
       'staging-web',
     ]);

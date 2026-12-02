@@ -36,7 +36,7 @@ test('production programmatic routes require the arm, production bucket and both
   const check = (origin, env) => dispatch(new Request(`${origin}/v1/ingest/sessions`, { method: 'POST' }), env);
   const admitted = await check(apex, armed);
   assert.equal(admitted.status, 401);
-  assert.deepEqual(await admitted.json(), { error: 'unauthenticated' });
+  assert.deepEqual(await errorPayload(admitted), { error: 'unauthenticated' });
   for (const [origin, override] of [
     [apex, { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'false' }],
     [apex, { PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-staging' }],
@@ -47,7 +47,7 @@ test('production programmatic routes require the arm, production bucket and both
   ]) {
     const refused = await check(origin, { ...armed, ...override });
     assert.equal(refused.status, 404);
-    assert.deepEqual(await refused.json(), { error: 'not_found' });
+    assert.deepEqual(await errorPayload(refused), { error: 'not_found' });
   }
 });
 

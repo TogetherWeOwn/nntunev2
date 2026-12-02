@@ -148,11 +148,17 @@ class TestFixtureSecretWiring(unittest.TestCase):
     def test_staging_presence_gates_use_only_the_staging_environment(self):
         for name in ("deploy.yml", "deploy-alerts-staging.yml"):
             jobs = split_jobs(_read(os.path.join(REPO_ROOT, ".github", "workflows", name)))
-            self.assertIn("    environment:\n      name: staging\n      deployment: false\n", jobs["gate"], name)
+            read_only = {"gate", "staging-restoration-evidence"} if name == "deploy.yml" else {"gate"}
             for job_id, job in jobs.items():
-                if job_id != "gate":
+                if job_id in read_only:
+                    self.assertIn("    environment:\n      name: staging\n      deployment: false\n", job, job_id)
+                else:
                     self.assertNotIn("deployment: false", job, name + ":" + job_id)
-            self.assertNotIn("environment: production", jobs["gate"], name)
+            if name == "deploy.yml":
+                witness = jobs["staging-restoration-evidence"]
+                self.assertIn("persist-credentials: false", witness)
+                self.assertNotRegex(witness, r"permissions:|wrangler|cargo|npm |worker-build")
+                self.assertEqual(witness.count("SUBSONIC_STAGING_WORKERS_READ_TOKEN"), 2)
 
     def test_fetching_jobs_run_the_visible_fetch_proof_step(self):
         """Each fetching job runs the sha256-verifying fetch step.

@@ -443,6 +443,110 @@ class PrivateAdmissionTests(Base):
         world.set_archive()
         self.assertWorldRefused(world, "^receipt source, producer or attempt mismatch$")
 
+    def test_pinned_same_build_restoration_closes_the_private_evidence_window(self):
+        world = PrivateWorld()
+        restore = dict(world.run, id=101, event="workflow_dispatch", created_at=iso(6), updated_at=iso(11))
+        world.runs.append(restore)
+        world.others[101] = [
+            dict(world.job(lane, 9, started=7, steps=[world.step(step, 1)]), run_id=101)
+            for lane, step in sa.PRIVATE_DEPLOY_STEPS.items()
+        ]
+        world.others[101].append(dict(world.job(sa.RESTORE_JOB, 10, started=9,
+                                                steps=[world.step(sa.RESTORE_STEP, 1)]), run_id=101))
+        routes = world.routes()
+        routes["runs/101"] = restore
+        self.assertWorldRefused(world, "intervening staging deployment", routes=routes)
+        self.assertEqual(world.verify(routes=routes, restoration_run="101"), world.receipt)
+
+        # A writer after closeout has no bearing on the completed staging interval.
+        world.runs.append(dict(restore, id=102, created_at=iso(12), updated_at=iso(15), head_sha=OTHER_SHA))
+        routes = world.routes()
+        routes["runs/101"] = restore
+        self.assertEqual(world.verify(routes=routes, restoration_run="101"), world.receipt)
+
+        # The same writer before closeout must still be rejected.
+        world.runs[-1]["created_at"] = iso(8)
+        world.others[102] = [dict(world.job("staging-api", 9, started=8), run_id=102, head_sha=OTHER_SHA)]
+        routes = world.routes()
+        routes["runs/101"] = restore
+        self.assertWorldRefused(world, "intervening staging deployment", routes=routes, restoration_run="101")
+
+        world.others[101][-1]["steps"][0]["conclusion"] = "skipped"
+        self.assertWorldRefused(world, "protected disarmed restoration did not run",
+                                routes=routes, restoration_run="101")
+
+    def test_restore_refuses_untrusted_or_changed_run(self):
+        world = PrivateWorld()
+        restore = dict(world.run, id=101, event="workflow_dispatch", created_at=iso(6), updated_at=iso(12))
+        world.runs.append(restore)
+        world.others[101] = [dict(world.job(lane, 9, started=7, steps=[world.step(step, 1)]), run_id=101)
+                             for lane, step in sa.PRIVATE_DEPLOY_STEPS.items()]
+        world.others[101].append(dict(world.job(sa.RESTORE_JOB, 11, started=10,
+                                                steps=[world.step(sa.RESTORE_STEP, 1)]), run_id=101))
+        routes = world.routes()
+        for change in ({"run_attempt": 2}, {"head_sha": OTHER_SHA}, {"event": "push"}, {"created_at": iso(4)},
+                       {"repository": {"id": 8, "full_name": "other/repo"}}, {"updated_at": iso(10)}):
+            with self.subTest(change=change):
+                routes["runs/101"] = dict(restore, **change)
+                self.assertWorldRefused(world, "restoration", routes=routes, restoration_run="101")
+        routes["runs/101"] = restore
+        self.assertWorldRefused(world, "invalid restoration run pin", routes=routes, restoration_run="01")
+        reads = []
+
+        def rerun(path, snapshot):
+            if path == "runs/101":
+                reads.append(path)
+                if len(reads) == 2:
+                    snapshot[path] = dict(restore, run_attempt=2)
+
+        self.assertWorldRefused(world, "restoration changed during verification", routes=routes,
+                                restoration_run="101", hook=rerun)
+
+    def test_restore_readback_requires_disarmed_stream_api_and_stable_allocation(self):
+        script = HERE.parent / ".github/scripts/private_staging_evidence.py"
+        spec = importlib.util.spec_from_file_location("private_staging_evidence", script)
+        evidence = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(evidence)
+        pins = private_pins()
+
+        def exercise(lane=None, binding=None, drift=False):
+            api_reads = []
+
+            def read(worker):
+                pin = pins["staging-" + worker.split("-")[1]]
+                if worker == "nntune-api-staging":
+                    api_reads.append(worker)
+                deployed = dict(id=pin["deployment_id"], strategy="percentage",
+                                versions=[{"version_id": pin["version_id"], "percentage": 100}])
+                if drift and len(api_reads) == 3 and worker == "nntune-api-staging":
+                    deployed["id"] = pin["version_id"]
+                return {"deployments": [deployed]}
+
+            def version(path, _token):
+                kind = "stream" if "/nntune-stream-staging/" in path else "api"
+                bindings = [{"name": "BUILD_SHA", "type": "plain_text", "text": SHA}]
+                if kind == "stream" and lane != kind:
+                    bindings.append({"name": "PRIVATE_PLAYBACK_ENABLED", "type": "plain_text", "text": "false"})
+                if kind == lane and binding is not None:
+                    bindings.append(binding)
+                return {"id": path.rsplit("/", 1)[1], "resources": {"bindings": bindings}}
+
+            with patch.dict(evidence.os.environ, {"SUBSONIC_STAGING_WORKERS_READ_TOKEN": "fixture",
+                                                 "CLOUDFLARE_ACCOUNT_ID": "a" * 32}), \
+                    patch.object(evidence.admission, "current_identity"), \
+                    patch.object(evidence, "provider", return_value=read), \
+                    patch.object(evidence.identity, "provider_result", side_effect=version):
+                return evidence.confirm_disarmed_restore(SHA)
+
+        self.assertEqual(exercise()["build_sha"], SHA)
+        for case in (("stream", None, False),
+                     ("api", {"name": "PRIVATE_TRIAL_UPLOAD_ENABLED", "type": "plain_text", "text": "true"}, False),
+                     ("api", {"name": "PRIVATE_PLAYBACK_ENABLED", "type": "plain_text", "text": "true"}, False),
+                     ("api", {"name": "PRIVATE_PLAYBACK_ENABLED", "type": "secret_text"}, False),
+                     (None, None, True)):
+            with self.subTest(case=case), self.assertRaises((evidence.admission.Refused, evidence.identity.Unavailable)):
+                exercise(*case)
+
     def test_private_receipt_timing_matches_selected_attempt_job_start(self):
         world = PrivateWorld()
         world.receipt["recorded_at"] = iso(-1)
@@ -712,13 +816,34 @@ class PrivateAdmissionTests(Base):
 class PolicyTests(Base):
     def assert_installed_policy(self, root):
         policy = sa.parse_json((root / sa.POLICY).read_bytes())
-        try:
-            contract_bytes = (root / sa.CONTRACT).read_bytes()
-        except FileNotFoundError:
-            self.assertEqual(policy["approvals"], [])
-            self.refused("unavailable or ambiguous", sa.approved_contract, policy, b"")
+        contract = root / sa.CONTRACT
+        if policy["approvals"] == []:
+            data = contract.read_bytes() if contract.exists() else b""
+            self.refused("unavailable or ambiguous", sa.approved_contract, policy, data)
         else:
-            sa.approved_contract(policy, contract_bytes)
+            sa.approved_contract(policy, contract.read_bytes())
+
+    def test_enrollment_proposal_requires_every_case_and_distinct_review_references(self):
+        spec = importlib.util.spec_from_file_location("prepare_private_enrollment", HERE / "prepare_private_enrollment.py")
+        enrollment = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"staging_admission": sa}):
+            spec.loader.exec_module(enrollment)
+
+        sha, run_id, attempt = SHA, str(RUN_ID), "2"
+        evidence = [enrollment.HEADING, f"Workflow run `{run_id}`, attempt `2`, build `{sha}`.",
+                    enrollment.HEADER, "| --- | --- |"]
+        names = sa.PRIVATE_CRITERIA | set(sa.IDENTITY_PHASES) | {"invite-acceptance"}
+        evidence.extend(f"| `{name}` | passed |" for name in sorted(names))
+        params = dict(sha=sha, run_id=run_id, attempt=attempt, product="product-review:42", qa="qa-review:57")
+        contract = (HERE / "product-journey-contract.json").read_bytes()
+        policy = enrollment.propose("\n".join(evidence), contract, **params)
+        self.assertEqual(sa.approved_contract(policy, contract)["journey"], sa.PRIVATE)
+        self.refused("incomplete first-attempt review table", enrollment.propose,
+                     "\n".join(evidence[:-1]), contract, **params)
+        self.refused("wrong enrollment summary identity", enrollment.propose,
+                     "\n".join(evidence), contract, **(params | {"attempt": "1"}))
+        self.refused("distinct Product and QA", enrollment.propose,
+                     "\n".join(evidence), contract, **(params | {"qa": params["product"]}))
 
     def test_checked_in_policy_matches_contract(self):
         self.assert_installed_policy(HERE.parent)
@@ -775,7 +900,7 @@ class DraftPrivateContractTests(Base):
              "anonymous-refused", "unlisted-refused", "revoked-or-expired-refused", "video-off")
 
     def setUp(self):
-        self.contract_bytes = (HERE / "private-music-journey-contract.draft.json").read_bytes()
+        self.contract_bytes = (HERE / "product-journey-contract.json").read_bytes()
         self.policy = make_policy(self.contract_bytes)
         self.policy["approvals"][0]["spec_revision"] = sa.parse_json(self.contract_bytes)["spec_revision"]
         self.contract = sa.approved_contract(self.policy, self.contract_bytes)
