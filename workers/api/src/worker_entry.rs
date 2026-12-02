@@ -8539,8 +8539,9 @@ pub async fn subsonic_mount(
                 nntune_subsonic::routes::Route::Endpoint("getCoverArt")
             )
         {
+            let input = format!("{query}&{body}");
             return Ok(
-                catalogue_art::subsonic(&env, store, principal.user_id(), policy, merged).await,
+                catalogue_art::subsonic(&env, store, principal.user_id(), policy, &input).await,
             );
         }
         with_production_snapshot(merged, async move {

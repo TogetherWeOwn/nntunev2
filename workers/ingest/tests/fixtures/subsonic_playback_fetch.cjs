@@ -212,10 +212,16 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   assert.equal(await errorCode(call('getCoverArt.view', { apiKey: key, id: release, size: '0' })), 0);
   assert.deepEqual(hits, []);
   assert.equal(await (await cover(release)).text(), 'fixture cover');
+  const formCover = await call('getCoverArt.view', {}, {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ apiKey: key, id: release, size: '1200' }),
+  });
+  assert.equal(await formCover.text(), 'fixture cover');
   const miss = await cover(`artist:${artist}`);
   assert.equal(miss.headers.get('content-type'), 'image/png');
   assert.equal(miss.headers.get('cache-control'), 'private, max-age=60');
-  assert.deepEqual(hits, [`/internal/art/release/${release}?size=500`, `/internal/art/artist/${artist}?size=500`]);
+  assert.deepEqual(hits, [`/internal/art/release/${release}?size=500`, `/internal/art/release/${release}?size=1200`,
+    `/internal/art/artist/${artist}?size=500`]);
 
   const result = async (endpoint, id) => (await (await call(endpoint, { apiKey: key, id })).json())['subsonic-response'];
   const song = (await result('getSong.view', track)).song;
