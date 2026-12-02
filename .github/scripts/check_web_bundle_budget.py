@@ -27,8 +27,10 @@ How to update the budget (deliberately, in its own PR):
    and update the matching paragraph in ``apps/web/README.md``.
 Never bump the budget just to make a red build green.
 
-Fail-closed: a missing build output dir or an empty bundle is an error, not
-a pass — the check must run after ``pnpm build`` in the same job.
+Fail-closed: a missing build output dir, an empty bundle, a 0 B total or a
+result with no measured files is an error, not a pass — the check must run
+after ``pnpm build`` in the same job. ``main`` re-checks the measurement it
+is about to report, so no code path can print a PASS for 0 B or 0 files.
 
 Wasm/script size gates are out of scope here; they are tracked separately
 as Wasm enforcement.
@@ -107,6 +109,11 @@ def measure(client_dir: Path) -> list[tuple[Path, int]]:
     except OSError as exc:
         raise BudgetError(f"cannot measure bundle: {str(exc)!r}") from exc
     sized.sort(key=lambda item: (-item[1], str(item[0])))
+    if not sized or sum(size for _, size in sized) <= 0:
+        raise BudgetError(
+            f"client JS under {str(client_dir)!r} totals 0 B; "
+            "refusing to pass an empty measurement"
+        )
     return sized
 
 
@@ -178,6 +185,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except BudgetError as exc:
         print(f"bundle budget: FAIL: {exc}", flush=True)
+        return 1
+    if not sized or total <= 0 or total != sum(size for _, size in sized):
+        print(
+            f"bundle budget: FAIL: refusing to report an empty or inconsistent "
+            f"measurement ({total} B across {len(sized)} files)",
+            flush=True,
+        )
         return 1
     headroom = args.budget - total
     print(

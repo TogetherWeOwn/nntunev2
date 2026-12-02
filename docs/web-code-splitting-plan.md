@@ -36,9 +36,9 @@ SvelteKit already emits one chunk per route node, so per-route splitting
 at the page level needs no bundler configuration: the risk is not page
 chunks, it is heavy code pulled into shared chunks or into the root
 layout (`apps/web/src/routes/+layout.svelte`), which every route loads.
-Today only two dynamic imports exist (both for the billing client in
-`apps/web/src/routes/account/billing/+page.svelte`), and `apps/web/vite.config.ts`
-sets no `manualChunks`.
+The billing page loads its billing client with dynamic imports, the root
+layout loads the app player from its universal load (`src/routes/+layout.ts`,
+app routes only), and `apps/web/vite.config.ts` sets no `manualChunks`.
 
 ## Rules for new or growing code
 
@@ -66,6 +66,28 @@ sets no `manualChunks`.
    [verification policy](../CONTRIBUTING.md#verification-github-actions-first).
    A change that halves the remaining headroom needs a splitting note like
    this one.
+
+## Initial JS per route (CEIL-BUNDLE, 2026-12-02)
+
+What a visitor waits for is each route's cold-load JS, not the total. Targets:
+150,000 B raw and 60,000 B gzip per route, 40,000 B gzip route-specific.
+`apps/web/tests/web-vitals.spec.ts` measures LCP, INP, CLS and the JS fetched
+on the preview build, advisory on a miss and failing on a missing measurement.
+The root layout now loads the app player from its universal load on app
+routes only. Gzip bytes of each route's startup chunks, their static-import
+closure and `appearance-init.js`, main (4f3d7f5) to this change: `/` 97,530 to
+59,547; `/pricing` 100,784 to 63,509; `/login` 100,191 to 69,461; `/home`
+102,199 to 103,062; `/library` 135,624 to 136,489.
+Remaining gap and next steps:
+
+- App routes (100,000 to 136,000 B gzip): the shared player and its
+  controller are about 31,000 B of each. Defer the player chrome and media
+  controller until a track is restored or played (rule 2, step 3).
+- `/library` (38,500 B gzip beyond the shared app shell and player): step 1.
+- `/pricing` and `/login`, `/signup`, `/auth/magic`: load the paywall modal
+  on demand (with a load-failure fallback) and the API client on submission.
+- CLS on `/home` (about 0.21) and `/library` (0.09 to 0.12), `ssr = false`
+  pages: reserve content space before data arrives.
 
 ## Order of work when headroom runs low
 

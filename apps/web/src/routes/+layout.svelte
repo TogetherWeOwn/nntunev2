@@ -30,11 +30,15 @@
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
 	import Icon from '#lib/design/Icon.svelte';
-	import AppPlayer from '#lib/player/AppPlayer.svelte';
+	import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 	import '../app.css';
 	import type { LayoutProps } from './$types';
 
-	let { children }: LayoutProps = $props();
+	let { children, data }: LayoutProps = $props();
+
+	// Loaded by +layout.ts only for app routes; public pages never fetch it.
+	// Direct renders without Kit (SSR acceptance tests) pass no data.
+	const AppPlayer = $derived(data?.shellPlayer ?? null);
 
 	// SvelteKit captures this with the outgoing history entry, including on reload.
 	let shareEntryOwner: string | undefined;
@@ -184,16 +188,7 @@
 	// native links only: the shell never fetches, uploads or processes
 	// anything by itself; the only request it can ever send is the sign-out
 	// POST behind the account menu's Sign out control.
-	function matchesBoundary(pathname: string, base: string): boolean {
-		return pathname === base || pathname.startsWith(`${base}/`);
-	}
-
-	const PUBLIC_BASES = ['/login', '/signup', '/pricing', '/demo', '/auth'];
-
-	const isPublicRoute = $derived.by((): boolean => {
-		const pathname = page.route.id ?? page.url.pathname;
-		return pathname === '/' || PUBLIC_BASES.some((base) => matchesBoundary(pathname, base));
-	});
+	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
 
 	type PrimaryDestination = 'home' | 'search' | 'library';
 
@@ -547,7 +542,7 @@
 		{/if}
 	</div>
 	{/snippet}
-	{#if page.route.id === null}
+	{#if page.route.id === null || !AppPlayer}
 		{@render appBody()}
 	{:else}
 		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
