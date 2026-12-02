@@ -24,7 +24,10 @@ export function cloudflare(token, request = fetch) {
     }).catch(() => { throw new Error('Cloudflare request outcome unknown'); });
     if (reply.status === 404 && allowAbsent) return null;
     requireMatch(reply.ok, 'Cloudflare refused with HTTP ' + reply.status);
-    const data = await reply.json().catch(() => null);
+    const data = await reply.json().catch(error => {
+      if (error instanceof SyntaxError) return null;
+      throw new Error('Cloudflare request outcome unknown', { cause: error });
+    });
     requireMatch(data?.success === true && workerRequestHasNoErrors(path, method, data.errors),
       'Cloudflare result unavailable');
     return data;

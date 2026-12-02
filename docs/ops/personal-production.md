@@ -70,7 +70,9 @@ clients send credential material in request parameters.
 The protected job supplies `DEPLOY_SHA`, `PRODUCTION_API_HYPERDRIVE_ID`, and
 optionally `PRODUCTION_MB_HYPERDRIVE_ID`. Keep session signing, vault,
 mail delivery and the dedicated Subsonic pepper in protected production
-secrets. Use the names and formats in the
+secrets. The first-launch renderer pairs the initial vault key with
+`VAULT_KEK_VERSION=1` for the resting API and its synthetic smoke versions.
+Use the names and formats in the
 [API configuration reference](../../workers/api/wrangler.toml.example).
 Validate delivery with a real owner sign-in before accepting the smoke.
 
