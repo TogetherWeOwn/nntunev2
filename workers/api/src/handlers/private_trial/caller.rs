@@ -31,7 +31,6 @@ pub(super) mod replay;
 #[path = "worker.rs"]
 pub(crate) mod worker;
 
-const STAGING_ORIGIN: &str = "https://staging.nntune.com";
 // SHA-256 of the original CC0 tone-a.flac in the private staging manifest.
 pub(super) const FIXTURE_DIGEST: [u8; 32] = [
     0xc9, 0x35, 0xd3, 0x36, 0x8a, 0x1f, 0x2f, 0x22, 0xca, 0x87, 0xb8, 0xcc, 0xfa, 0x6b, 0x9f, 0xac,
@@ -83,12 +82,13 @@ fn fixture_body_must_match_the_selected_tone() {
     assert!(!Fixture::ToneB.matches(&vec![0; b.len()]));
 }
 
-/// Selected in protected staging configuration independently of the request.
+/// Selected in protected Worker configuration independently of the request.
 #[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub invite_id: i64,
     pub job_id: &'a str,
     pub fixture: Fixture,
+    pub origin: &'static str,
 }
 
 pub struct Permit<'a> {
@@ -111,7 +111,7 @@ pub struct CommittedPublication {
     digest: [u8; 32],
 }
 
-/// Mount with a separately armed staging target and trusted upload adapter.
+/// Mount with a separately armed synthetic target and trusted upload adapter.
 /// The default dispatcher leaves this route off.
 pub async fn upload<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
@@ -130,7 +130,7 @@ where
     };
     if req.method != "POST"
         || req.path != super::PATH
-        || ctx.cfg.origin != STAGING_ORIGIN
+        || ctx.cfg.origin != target.origin
         || ctx.now >= policy.expires_at
         || policy.library_scope.is_none()
         || !policy.invite_ids.contains(&target.invite_id)

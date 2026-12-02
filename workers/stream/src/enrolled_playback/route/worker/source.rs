@@ -48,7 +48,10 @@ impl<'a> WorkerSource<'a> {
                 .ok()
                 .map(|value| Zeroizing::new(value.to_string()))
         };
-        if var("PRIVATE_PLAYBACK_ENABLED")?.as_str() != "true" {
+        if var("PRIVATE_PLAYBACK_ENABLED")?.as_str() != "true"
+            || crate::enrolled_playback::read_observation::production_smoke_enabled(env)
+                == Some(false)
+        {
             return None;
         }
         let api = api_service(env).ok()?;

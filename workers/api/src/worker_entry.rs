@@ -94,6 +94,10 @@ fn trial_database_armed(env: &Env) -> Option<bool> {
             let staging = env_string(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref()
                 == Some("staging")
                 && env_string(env, "RP_ORIGIN").as_deref() == Some("https://staging.nntune.com");
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if !staging && handlers::private_trial::production_smoke_deadline(env).is_some() {
+                return Some(true);
+            }
             (staging
                 && cfg!(all(
                     target_arch = "wasm32",
@@ -282,6 +286,17 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     .with_prior_keks(kek_set.priors);
     if let Some(raw) = env_string_raw(env, "PRIVATE_LISTENING_COHORT") {
         config.private_listening = Some(crate::private_listening::PrivateListening::parse(&raw)?);
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if let Some(deadline) = handlers::private_trial::production_smoke_deadline(env) {
+        let cohort = config.private_listening.as_ref()?;
+        if cohort.expires_at != deadline
+            || cohort.library_scope.is_none()
+            || cohort.invite_ids.is_empty()
+            || !truthy("INVITES_REQUIRED")
+        {
+            return None;
+        }
     }
     // Staging-only emailed-code retrieval seam (`POST /api/test-codes`):
     // armed ONLY by the explicit staging flag, and usable only with the
@@ -1846,10 +1861,17 @@ impl PgStore {
                     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
                     {
                         reached.set("api.db.connect_failed.trial_identity");
+                        let smoke_role = handlers::private_trial::production_smoke_deadline(env)
+                            .map(|_| {
+                                env_string_raw(env, "PRIVATE_TRIAL_APP_DB_ROLE").ok_or(StoreError)
+                            })
+                            .transpose()?;
                         handlers::private_trial::registration::connect_stage_role(
                             env,
                             handlers::private_trial::worker::APP_BINDING,
-                            handlers::private_trial::worker::APP_ROLE,
+                            smoke_role
+                                .as_deref()
+                                .unwrap_or(handlers::private_trial::worker::APP_ROLE),
                         )
                         .await
                         .map(PgClient::new)
