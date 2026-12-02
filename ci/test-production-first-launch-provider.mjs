@@ -60,11 +60,12 @@ test('production Hyperdrive verifies the CA and sends the pinned TLS policy befo
   const { password: omitted, ...origin } = create.origin;
   assert.equal(omitted, password);
   const stored = { ...create, origin, id: hyperdrive };
-  function provider({ pem = certificates, state = 'active', existing, result = stored } = {}) {
+  function provider({ pem = certificates, associations = [{ service: 'hyperdrive', status: 'active' }],
+    existing, result = stored } = {}) {
     const writes = [];
     return { writes, api: async (path, method, body) => {
       if (path === certPath) return { result: { id: ca, ca: true, certificates: pem } };
-      if (path === certPath + '/associations') return { result: [{ service: 'hyperdrive', status: state }] };
+      if (path === certPath + '/associations') return { result: associations };
       if (path === configPath + '?per_page=50&page=1') return { result: existing ? [stored] : [] };
       if (path === configPath + '/' + hyperdrive) return { result };
       assert.equal(path, configPath);
@@ -83,7 +84,8 @@ test('production Hyperdrive verifies the CA and sends the pinned TLS policy befo
   for (const [fixture, error] of [
     [{ pem: rootCertificates.find(pem => pem !== certificates) }, /fingerprint differs/],
     [{ pem: certificates + '\n' + certificates }, /single CA certificate/],
-    [{ state: 'pending_deletion' }, /association is not active/],
+    [{ associations: [] }, /association is not active/],
+    [{ associations: [{ service: 'hyperdrive', status: 'pending_deletion' }] }, /association is not active/],
     [{ existing: true, result: { ...stored, mtls: { sslmode: 'require' } } }, /TLS policy differs/],
   ]) {
     const refusal = provider(fixture);
