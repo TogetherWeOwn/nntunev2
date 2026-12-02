@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import database_bootstrap_admission as admission
+from database_bootstrap_reader_role import ReaderRoleLifecycle
 import database_bootstrap_role as roles
 from database_bootstrap_baseline import WORKFLOW as BASELINE_WORKFLOW
 from test_ci_pnpm_retry import job_level_field, job_needs, split_jobs
@@ -58,6 +59,39 @@ def check_planetscale_client_tls_role_custody():
             else:
                 raise RuntimeError("unapproved role transport accepted")
         run.assert_called_once()
+
+    reader = ReaderRoleLifecycle(json.dumps(plan).encode(), "fixture_issuer")
+    baseline = json.dumps({key: plan[key] for key in ("version", "host", "port", "ca_pem", "branch_id", "launch",
+                                                      "reader_role")} | {"database_oid": 41001, "reader_oid": 42002}).encode()
+
+    def verified_reader(sql, env, _deadline):
+        assert b"pg_stat_ssl" not in sql and b"current_user <> 'fixture_issuer'" in sql
+        assert env["PGSSLMODE"] == "verify-full"
+        assert f"current_database() <> '{env['PGDATABASE']}'".encode() in sql
+        if env["PGUSER"] == "other.fixture001":
+            assert b"current_user <> 'other'" in sql
+            raise ValueError("contradictory issuer guard")
+        if env["PGDATABASE"] == plan["launch"]:
+            assert b"oid = 41001" in sql and b"SELECT 'retired'" in sql
+            return b"retired\n"
+        assert b"CREATE ROLE" in sql and env["PGDATABASE"] == plan["maintenance"]
+        return b"42002\n"
+
+    with tempfile.TemporaryDirectory(prefix="bootstrap-reader-fixture-") as custody, \
+            patch.object(roles, "run_sql", side_effect=verified_reader) as run:
+        args = {"login": "fixture_issuer.fixture001", "password": "synthetic", "custody": custody}
+        assert reader.run_planetscale("prepare", **args) == b"42002\n"
+        assert reader.run_planetscale("retirement_readback", baseline, 42002, database=plan["launch"],
+                                     **args) == b"retired\n"
+        for operation, supplied in (("prepare", args | {"login": "other.fixture001"}), ("_run", args)):
+            try:
+                reader.run_planetscale(operation, **supplied)
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("unapproved reader operation or issuer accepted")
+        assert run.call_count == 3
+        assert not list(Path(custody).iterdir())
 
 
 def check_baseline_workflow():

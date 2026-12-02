@@ -654,6 +654,9 @@ and a temporary passfile. The SQL still checks the database, session
 identity and role scope. Raw SQL for direct database connections retains
 its backend TLS guard. [PlanetScale connection behavior](https://planetscale.com/docs/postgres/connecting#connecting-to-your-database)
 
+For reader activation, launch readback, and retirement with a bound
+baseline, pass the approved launch database as the `database` argument.
+
 Keep the private issuance OID and require exclusive custody of the role
 through retirement. A duplicate issuance refuses. After ambiguous issuance,
 reconcile catalog identity under that custody before supplying a receipt.
