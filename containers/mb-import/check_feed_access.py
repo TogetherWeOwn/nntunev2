@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 TOKEN_FILE = Path("/home/ubuntu/secure-drop/metabrainz.env")
+REPLAY_TOKEN_CREDENTIAL = Path("/run/credentials/nntunev2-mb-replay.service/feed-token")
 STATE_DIR = Path("/var/lib/nntunev2-mb-feed-check")
 TOKEN_VAR = "METABRAINZ_TOKEN"
 REQUEST_INTERVAL_NS = 3600 * 10**9
@@ -21,7 +22,9 @@ def read_token(path):
     token = os.environ.get(TOKEN_VAR)
     if token is None:
         with path.open() as source:
-            if os.fstat(source.fileno()).st_mode & 0o777 not in (0o400, 0o600):
+            mode = os.fstat(source.fileno()).st_mode & 0o777
+            # systemd can grant the service read access through a named ACL.
+            if mode not in (0o400, 0o600) and (mode != 0o440 or path != REPLAY_TOKEN_CREDENTIAL):
                 raise ValueError("private token file required")
             fields = [shlex.split(line.partition("=")[2], comments=True)
                       for line in source if line.partition("=")[0].strip() == TOKEN_VAR]
