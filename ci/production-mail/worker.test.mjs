@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from './worker.mjs';
-import { relayConfig } from './release.mjs';
+import { relayConfig, verifyReplacement } from './release.mjs';
 
 const bearer = 'a'.repeat(64);
 const owner = 'owner@example.invalid';
@@ -73,4 +73,38 @@ test('relay deployment has distinct targets and a fixed production recipient', (
   assert.deepEqual(prod.send_email, [{ name: 'EMAIL', destination_address: owner }]);
   assert.equal(staging.send_email, undefined);
   assert.throws(() => relayConfig({ ...input, production: false, recipient: owner }), /recipient differs/);
+});
+
+test('relay replacement requires the exact fenced owner-only version', async () => {
+  const account = 'a'.repeat(32);
+  const pin = { worker_id: 'b'.repeat(32), deployment_id: '00000000-0000-4000-8000-000000000001',
+    version_id: '00000000-0000-4000-8000-000000000002', build_sha: '3'.repeat(40) };
+  const worker = { name: 'nntune-mail-relay', id: pin.worker_id, references: { domains: [] } };
+  const prefix = `/accounts/${account}/workers/scripts/${worker.name}`;
+  const fixtures = new Map([
+    [prefix + '/subdomain', { enabled: false, previews_enabled: false }],
+    [prefix + '/deployments', { deployments: [{ id: pin.deployment_id, strategy: 'percentage',
+      versions: [{ version_id: pin.version_id, percentage: 100 }] }] }],
+    [prefix + '/versions/' + pin.version_id, { id: pin.version_id, resources: { bindings: [
+      { name: 'BUILD_SHA', text: pin.build_sha },
+      { name: 'MAIL_RELAY_BEARER', type: 'secret_text' },
+      { name: 'MAIL_RELAY_RECIPIENT', type: 'secret_text' },
+      { name: 'EMAIL', type: 'send_email', destination_address: owner },
+    ] } }],
+  ]);
+  const api = async path => {
+    assert.ok(fixtures.has(path));
+    return { result: fixtures.get(path) };
+  };
+  const raw = JSON.stringify(pin);
+  await verifyReplacement(api, account, [], '', sha, owner);
+  await assert.rejects(verifyReplacement(api, account, [worker], '', sha, owner), /already exists/);
+  await verifyReplacement(api, account, [worker], raw, sha, owner);
+  await assert.rejects(verifyReplacement(api, account, [{ ...worker, id: 'c'.repeat(32) }], raw, sha, owner),
+    /Worker differs/);
+  await assert.rejects(verifyReplacement(api, account, [worker], raw, sha, 'other@example.invalid'),
+    /binding identity differs/);
+  await assert.rejects(verifyReplacement(api, account, [worker], raw, pin.build_sha, owner), /pin differs/);
+  fixtures.get(prefix + '/subdomain').enabled = true;
+  await assert.rejects(verifyReplacement(api, account, [worker], raw, sha, owner), /endpoint not pinned/);
 });

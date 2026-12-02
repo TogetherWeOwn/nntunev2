@@ -29,6 +29,32 @@ export function relayConfig({ production, recipient, sha, account }) {
   };
 }
 
+function recoveryPin(raw, sha) {
+  if (!raw) return null;
+  const pin = JSON.parse(raw);
+  requireMatch(pin && Object.keys(pin).length === 4 && HEX.test(pin.worker_id) &&
+    UUID.test(pin.deployment_id) && UUID.test(pin.version_id) && SHA.test(pin.build_sha) &&
+    pin.build_sha !== sha, 'Mail relay recovery pin differs');
+  return pin;
+}
+
+export async function verifyReplacement(api, account, workers, rawPin, sha, recipient) {
+  const pin = recoveryPin(rawPin, sha);
+  const found = workers.filter(worker => worker.name === name);
+  if (!pin) {
+    requireMatch(found.length === 0, 'Mail relay already exists');
+    return;
+  }
+  requireMatch(found.length === 1 && found[0].id === pin.worker_id &&
+    Array.isArray(found[0].references?.domains) &&
+    Object.values(found[0].references).every(rows => Array.isArray(rows) && rows.length === 0),
+    'Mail relay recovery Worker differs');
+  const live = await serving(api, account, name, false);
+  requireMatch(live.id === pin.deployment_id && live.version === pin.version_id,
+    'Fenced mail relay deployment differs');
+  await verifyBindings(api, live, pin.build_sha, true, recipient);
+}
+
 async function prepare(env, production, api) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output } = env;
   const recipient = production ? env.MAIL_RELAY_RECIPIENT?.trim().toLowerCase() : stagedRecipient;
@@ -49,8 +75,9 @@ async function prepare(env, production, api) {
       currentZone.account?.id === account && currentZone.status === 'active' &&
       sender?.tag === senderID && sender.name === senderDomain && sender.enabled === true &&
       sender.preview_enabled === false &&
-      recipients.filter(row => row.email === recipient && row.verified).length === 1 &&
-      !workers.some(row => row.name === name), 'Mail relay provider preflight differs');
+      recipients.filter(row => row.email === recipient && row.verified).length === 1,
+      'Mail relay provider preflight differs');
+    await verifyReplacement(api, account, workers, env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha, recipient);
   }
   const { result } = await api(`/accounts/${account}/workers/subdomain`);
   requireMatch(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(result?.subdomain), 'Workers endpoint missing');
@@ -64,12 +91,7 @@ async function prepare(env, production, api) {
   }
 }
 
-async function verify(env, production, api) {
-  const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output } = env;
-  const { endpoint, name: worker } = JSON.parse(readFileSync(join(output, 'mail-relay-endpoint.json')));
-  const { MAIL_RELAY_RECIPIENT: recipient, MAIL_RELAY_BEARER: bearer } =
-    JSON.parse(readFileSync(join(output, 'mail-relay-secrets.json')));
-  const live = await serving(api, account, worker, true);
+async function verifyBindings(api, live, sha, production, recipient) {
   const { result } = await api(live.path + '/versions/' + live.version);
   const list = result?.resources?.bindings;
   requireMatch(result?.id === live.version && Array.isArray(list) && list.length === (production ? 4 : 3),
@@ -79,7 +101,20 @@ async function verify(env, production, api) {
     bindings.get('MAIL_RELAY_RECIPIENT')?.type === 'secret_text' &&
     (!production || bindings.get('EMAIL')?.type === 'send_email' &&
       bindings.get('EMAIL').destination_address === recipient), 'Mail relay binding identity differs');
+}
 
+async function verify(env, production, api) {
+  const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output } = env;
+  const { endpoint, name: worker } = JSON.parse(readFileSync(join(output, 'mail-relay-endpoint.json')));
+  const { MAIL_RELAY_RECIPIENT: recipient, MAIL_RELAY_BEARER: bearer } =
+    JSON.parse(readFileSync(join(output, 'mail-relay-secrets.json')));
+  const live = await serving(api, account, worker, true);
+  if (production) {
+    const pin = recoveryPin(env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha);
+    requireMatch(!pin || (live.id !== pin.deployment_id && live.version !== pin.version_id),
+      'Mail relay recovery did not publish a new version');
+  }
+  await verifyBindings(api, live, sha, production, recipient);
   const auth = { Authorization: 'Bearer ' + bearer };
   const get = (headers = {}) => fetch(endpoint + '/healthz', {
     headers, redirect: 'error', signal: AbortSignal.timeout(5_000),

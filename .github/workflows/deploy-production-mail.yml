@@ -34,7 +34,7 @@ jobs:
           INHERITED: >-
             ${{ secrets.PRODUCTION_MAIL_RELAY_DEPLOY_TOKEN != '' || secrets.PRODUCTION_MAIL_RELAY_BEARER != '' ||
                 secrets.PRODUCTION_ACCESS_OWNER_EMAIL != '' || vars.PRODUCTION_MAIL_RELAY_SHA != '' ||
-                vars.PRODUCTION_MAIL_SENDER_ID != '' }}
+                vars.PRODUCTION_MAIL_SENDER_ID != '' || vars.PRODUCTION_MAIL_RELAY_REPLACEMENT != '' }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$ENABLED" == true && "$INHERITED" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -106,6 +106,7 @@ jobs:
           MAIL_RELAY_BEARER: ${{ secrets.PRODUCTION_MAIL_RELAY_BEARER }}
           PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
           PRODUCTION_MAIL_SENDER_ID: ${{ vars.PRODUCTION_MAIL_SENDER_ID }}
+          PRODUCTION_MAIL_RELAY_REPLACEMENT: ${{ vars.PRODUCTION_MAIL_RELAY_REPLACEMENT }}
         run: |
           set -euo pipefail
           [[ "$APPROVED_SHA" == "$DEPLOY_SHA" && "$ENABLED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
