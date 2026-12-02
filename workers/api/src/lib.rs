@@ -262,11 +262,21 @@ pub async fn main(
     // Admit measurement on the raw request before the SDK copies its URL.
     #[cfg(target_arch = "wasm32")]
     {
+        // Box each branch behind `dyn Future` so its state machine compiles
+        // as a separate Wasm function. V8 compiles Wasm lazily per function,
+        // so a cold isolate compiles only the branch a request takes.
+        fn boxed<'a, T>(
+            future: impl std::future::Future<Output = T> + 'a,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>> {
+            Box::pin(future)
+        }
         let start_ms = worker_entry::now_millis();
-        if let Some(response) = subsonic_measurement::mount(&req, &env).await {
-            let ray = req.headers().get("cf-ray").ok().flatten();
-            let trace_id = logging::resolve_request_trace(ray.as_deref(), None);
-            return finish_subsonic(response, &trace_id, "/rest/{measurement}", &env, start_ms);
+        if subsonic_measurement::leased(&env) {
+            if let Some(response) = boxed(subsonic_measurement::mount(&req, &env)).await {
+                let ray = req.headers().get("cf-ray").ok().flatten();
+                let trace_id = logging::resolve_request_trace(ray.as_deref(), None);
+                return finish_subsonic(response, &trace_id, "/rest/{measurement}", &env, start_ms);
+            }
         }
         let mut req = worker::Request::from(req);
         if is_subsonic_request(&req) {
@@ -280,10 +290,10 @@ pub async fn main(
                 Route::Unknown => "{unknown}",
             };
             let route = format!("{} /rest/{operation}", req.method());
-            let response = subsonic_response(&mut req, &env, &trace_id).await;
+            let response = boxed(subsonic_response(&mut req, &env, &trace_id)).await;
             return finish_subsonic(response, &trace_id, &route, &env, start_ms);
         }
-        worker_entry::dispatch(req, env).await
+        boxed(worker_entry::dispatch(req, env)).await
     }
     #[cfg(not(target_arch = "wasm32"))]
     worker_entry::dispatch(worker::Request::from(req), env).await
