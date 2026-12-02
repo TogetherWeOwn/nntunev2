@@ -58,6 +58,31 @@ class SourceTest(unittest.TestCase):
         live_source.mutate(self.db, change)
         self.assertEqual(scopes(self.db), {("track", 70), ("track", 71), ("recording", 50)})
 
+    def test_full_update_payload_marks_only_changed_projection_owners(self):
+        for table in ("artist", "release_group", "release", "recording"):
+            with self.subTest(table=table):
+                ident, gid, name = self.db.execute(f"SELECT id,gid,name FROM {table} ORDER BY id LIMIT 1").fetchone()
+                change = SimpleNamespace(table=table, operation="u", key={"id": str(ident)},
+                                         values={"id": str(ident), "gid": gid, "name": name})
+                self.db.execute("DELETE FROM dirty")
+                live_source.mutate(self.db, change)
+                self.assertEqual(scopes(self.db), set())
+                change.values["name"] = "New name"
+                live_source.mutate(self.db, change)
+                self.assertEqual(scopes(self.db), {(table, ident)})
+
+    def test_retained_identity_and_group_type_changes_mark_dependants(self):
+        artist = SimpleNamespace(table="artist", operation="u", key={"id": "10"},
+                                 values={"gid": "aaaaaaaa-2222-4222-8222-222222222222"})
+        live_source.mutate(self.db, artist)
+        self.assertIn(("release_group", 40), scopes(self.db))
+        self.assertIn(("release", 30), scopes(self.db))
+
+        self.db.execute("DELETE FROM dirty")
+        group = SimpleNamespace(table="release_group", operation="u", key={"id": "40"}, values={"type": None})
+        live_source.mutate(self.db, group)
+        self.assertIn(("release", 30), scopes(self.db))
+
 
 if __name__ == "__main__":
     unittest.main()
