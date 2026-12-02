@@ -39,6 +39,7 @@ use serde::Serialize;
 use std::future::Future;
 
 mod api_error;
+pub mod art;
 use api_error::ApiError;
 
 pub mod replication;
@@ -2665,6 +2666,17 @@ mod http_layer {
             serde_json::json!({"status_code": api.status, "build_sha": build_sha}),
         );
         serve(req.url()?.to_string(), api, &trace_id).await
+    }
+
+    pub(super) async fn art_artist_links(env: &Env, mbid: &str) -> WorkerResult<Vec<ArtistUrl>> {
+        let repo = PgRepo {
+            env: env.clone(),
+            trace_id: "art-artist".into(),
+        };
+        repo.artist_urls(mbid)
+            .await
+            .map(Option::unwrap_or_default)
+            .map_err(|_| worker::Error::RustError("mirror artist links unavailable".into()))
     }
 
     pub async fn artist_urls_route(

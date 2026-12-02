@@ -513,6 +513,7 @@ dependencies = [
  "http",
  "miniz_oxide",
  "nntune-logging",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tokio-postgres",

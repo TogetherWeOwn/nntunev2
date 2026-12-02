@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 worker = { version = "0.9", features = ["http", "tokio-postgres"] }
 http = "1"
+percent-encoding = "2"
 # Hyperdrive Postgres client: `connect_raw` over the Worker socket with
 # the generated connection string (workers-rs `tokio-postgres` example).
 tokio-postgres = { version = "0.7", default-features = false, features = ["js"] }
