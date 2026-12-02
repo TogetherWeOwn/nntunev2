@@ -351,3 +351,41 @@ fn release_view_marks_availability_and_request_state() {
     );
     assert_eq!(unknown.status, 404);
 }
+
+#[test]
+fn member_preflight_follows_the_flag() {
+    let mut h = enabled();
+    for path in [
+        "/v1/me/track-requests",
+        "/v1/track-requests",
+        "/v1/track-requests/search",
+        "/v1/track-requests/release",
+    ] {
+        let on = h.call_full("OPTIONS", path, None, None, Some(ORIGIN));
+        assert_eq!(on.status, 204, "{path}");
+    }
+    h.config.track_requests = false;
+    let unknown = h.call_full("OPTIONS", "/v1/no-such-route", None, None, Some(ORIGIN));
+    let off = h.call_full("OPTIONS", "/v1/track-requests", None, None, Some(ORIGIN));
+    assert_eq!((off.status, &off.body), (unknown.status, &unknown.body));
+}
+
+#[test]
+fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    assert_eq!(ask(&h, &admin, "recording", SONG_A).status, 201);
+    for _ in 0..4 {
+        let me = send(&h, "GET", "/v1/me/track-requests", None, &admin);
+        assert_eq!(body(&me)["requests"][0]["status"], "open");
+    }
+    // Audio lands, but this minute's sweeps are spent: the fifth read
+    // still lists the request, unswept.
+    h.store
+        .track_shared_audio
+        .borrow_mut()
+        .insert(SONG_A.to_string());
+    let fifth = send(&h, "GET", "/v1/me/track-requests", None, &admin);
+    assert_eq!(fifth.status, 200);
+    assert_eq!(body(&fifth)["requests"][0]["status"], "open");
+}

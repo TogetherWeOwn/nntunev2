@@ -9375,6 +9375,15 @@ where
         // flag is on, so with it off each path is the unknown-path 404.
         // Member paths are cookie-session only and outside the bearer
         // scope map; admin paths keep the non-enumerable posture.
+        // A separately hosted web origin preflights the JSON member
+        // POSTs; only while the flag is on (off, preflight stays 404).
+        (
+            "OPTIONS",
+            requests::ME_PATH
+            | requests::CREATE_PATH
+            | requests::SEARCH_PATH
+            | requests::RELEASE_PATH,
+        ) if ctx.cfg.track_requests => preflight_response(),
         ("GET", requests::ME_PATH) if ctx.cfg.track_requests => requests::me(ctx, req).await,
         ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
             requests::create(ctx, req).await
