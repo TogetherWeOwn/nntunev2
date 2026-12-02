@@ -134,6 +134,41 @@ pub(crate) async fn subsonic_access(
     .map_err(|_| StoreError)
 }
 
+pub(crate) async fn art_releases(
+    db: &impl PgQuery,
+    user: &str,
+    policy: &PrivateListening,
+) -> Result<Vec<String>, StoreError> {
+    let Some(scope) = &policy.library_scope else {
+        return Ok(Vec::new());
+    };
+    db.query_typed(
+        concat!(
+            "WITH access(allowed) AS (",
+            include_str!("private_listening_access.sql"),
+            ") SELECT DISTINCT t.release_id::text ",
+            include_str!("private_library_page.sql"),
+        ),
+        &[
+            (&user, Type::TEXT),
+            (&policy.owner_user_id, Type::TEXT),
+            (&policy.invite_ids, Type::INT8_ARRAY),
+            (&scope.environment_id, Type::TEXT),
+            (&scope.library_id, Type::TEXT),
+            (
+                &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
+                Type::INT8,
+            ),
+            (&None::<&str>, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .iter()
+    .map(|row| row.try_get(0).map_err(|_| StoreError))
+    .collect()
+}
+
 pub(crate) async fn page(
     db: &impl PgQuery,
     user: &str,

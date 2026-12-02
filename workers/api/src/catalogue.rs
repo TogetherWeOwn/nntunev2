@@ -34,14 +34,6 @@
 //!   500); the enrichment probes cast only `$n::uuid[]` over inputs the
 //!   store pre-filtered through [`is_catalogue_mbid`], so the cast cannot
 //!   fail.
-//! - Cover art comes from our own origin only: `art_url` names the reserved
-//!   `/v1/releases/{mbid}/art` path and is always `Some` when the release
-//!   MBID has valid UUID shape. The art-serving slice has not landed, so the path 404s
-//!   today (uniform posture, like every unbuilt surface); clients adopt the
-//!   field without reshaping later. `mb_release.caa_url` is NEVER selected
-//!   or serialized — caching Cover Archive art in a paid product is a
-//!   licence risk (W4 checklist), so the mirror's third-party URL stays in
-//!   the database.
 //!
 //! Rules (the HTTP layer maps store/auth failures; this module never sees
 //! them):
@@ -126,6 +118,19 @@ pub fn is_catalogue_mbid(raw: &str) -> bool {
 /// Reserved own-origin art path for a release with a valid MBID.
 pub fn release_art_path(release_mbid: &str) -> Option<String> {
     is_catalogue_mbid(release_mbid).then(|| format!("/v1/releases/{release_mbid}/art"))
+}
+
+pub(crate) const ART_PUBLIC_PREFIX: &str = "/v1/art/";
+pub(crate) const ART_PLACEHOLDER: &str = "/v1/art/placeholder";
+
+pub(crate) fn public_art_url(origin: &str, kind: &str, mbid: &str, size: &str) -> String {
+    if !is_catalogue_mbid(mbid) {
+        return format!("{origin}{ART_PLACEHOLDER}");
+    }
+    format!(
+        "{origin}{ART_PUBLIC_PREFIX}{kind}/{}/{size}",
+        mbid.to_ascii_lowercase()
+    )
 }
 
 /// One `mb_artist` row as the store returns it. The HTTP layer maps this

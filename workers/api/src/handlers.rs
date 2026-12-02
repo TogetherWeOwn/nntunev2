@@ -4809,6 +4809,23 @@ where
     Ok(user_id)
 }
 
+pub(crate) async fn catalogue_art_caller<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+) -> Result<String, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let Some(value) = req.authorization.as_deref() else {
+        return catalogue_caller(ctx, req, None).await;
+    };
+    let bearer = authorize_bearer(ctx, Some(value), crate::native_rest::Scope::LibraryRead).await?;
+    catalogue_caller(ctx, req, Some(&bearer.record.user_id)).await
+}
+
 /// Serialize a catalogue page, failing closed on the (in practice
 /// unreachable) encoding error rather than panicking.
 fn catalogue_response<T: serde::Serialize>(entries: &T) -> Response {

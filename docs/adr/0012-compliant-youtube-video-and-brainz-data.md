@@ -380,9 +380,9 @@ no licence. Corrected position, recorded here and in ADR 0007:
 - Caching CAA art in R2 and serving it in the product is common
   industry practice but is **not licensed** — the service's private,
   non-commercial framing (§5) does not create a licence either.
-  This is an open legal risk, explicitly on the pre-launch
-  legal-review list; it is not cleared by this ADR.
-- Until that review: art is cached unchanged (no relicensing claims,
+  The owner approved this use on 2026-12-02, including the cache-only
+  image route documented in [ADR 0013](0013-shared-popularity-cache.md).
+- Art is cached unchanged (no relicensing claims,
   no use in marketing), the mirror stores CAA URLs/hashes, and a
   takedown path (drop the cached object and the URL) must exist
   before public launch.

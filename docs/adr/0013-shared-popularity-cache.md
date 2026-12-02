@@ -81,6 +81,15 @@ an R2 read and an NNTP fetch through the provider pool (ADR 0014).
   private/no-store responses. Embedded art is extracted once, at admin
   ingest, never fetched through a user source (there are none).
 
+### Public MusicBrainz artwork amendment (2026-12-02)
+
+The owner approved a public, cache-only route keyed by MusicBrainz ID for
+Cover Art Archive covers and MusicBrainz-linked Commons artist images.
+Its response identifies the placeholder on a miss. It exposes global artwork
+cache presence and carries no member identifier. Filling the cache still
+requires an authorized member or ingest caller. The audio cache rules above
+continue to apply to audio.
+
 ### What is removed
 
 - `user_cache_grants` and the own-provider byte-proof rule, including the

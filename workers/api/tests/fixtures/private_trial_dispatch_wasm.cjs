@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHmac } = require('node:crypto');
 const { test } = require('node:test');
 const scopedStorageKeys = require('../../../ingest/tests/fixtures/staging_s3_credentials.cjs');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
@@ -11,7 +12,7 @@ const {
   private_trial_upload_storage_test: uploadStorage,
   programmatic_storage_configured_test: programmaticStorageConfigured,
   programmatic_completion_worker_test: completeProgrammatic,
-} = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
+} = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS, true);
 // Register the dispatcher first so it installs the reviewed overlay before
 // the completion cases open their separate fixture writer.
 require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
@@ -28,6 +29,137 @@ const identityUrl = origin + '/v1/admin/private-trial/db-identity';
 const identityToken = Buffer.alloc(32, 45).toString('base64url');
 const identityRequest = (method = 'POST', bearer = identityToken, url = identityUrl) =>
   new Request(url, { method, headers: { authorization: `Bearer ${bearer}` } });
+
+test('public artwork URLs use only the cache and return the shared placeholder on a miss', async () => {
+  const hits = [];
+  class Fetcher {
+    async fetch(url, init) {
+      assert.equal(init, undefined);
+      const request = new URL(url);
+      assert.equal(request.search, '?size=500&cached=1');
+      hits.push(request.pathname);
+      return hits.length === 1
+        ? new Response('cached cover bytes', { headers: { 'content-type': 'image/jpeg' } })
+        : new Response(null, { status: 404 });
+    }
+  }
+  const root = 'https://art-staging.nntune.com';
+  const env = { ART_ENABLED: '1', ART_PUBLIC_ORIGIN: root, ART_MB: new Fetcher() };
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const image = (path, method) => new Request(`${root}/v1/art/${path}`, { method });
+  assert.equal((await dispatch(image(`release/${id}/500`), {})).status, 404);
+  const hit = await dispatch(image(`release/${id}/500`), env);
+  assert.deepEqual([hit.status, hit.headers.get('content-type')], [200, 'image/jpeg']);
+  assert.equal(await hit.text(), 'cached cover bytes');
+  const miss = await dispatch(image(`artist/${id}/500?warm=1`), env);
+  const placeholderUrl = `${root}/v1/art/placeholder`;
+  const placeholder = await dispatch(new Request(placeholderUrl), env);
+  assert.deepEqual([miss.status, miss.headers.get('content-type')], [200, 'image/png']);
+  assert.equal(miss.headers.get('content-location'), placeholderUrl);
+  assert.deepEqual(await miss.arrayBuffer(), await placeholder.arrayBuffer());
+  const head = await dispatch(image('placeholder', 'HEAD'), env);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  assert.deepEqual(hits, [`/internal/art/release/${id}`, `/internal/art/artist/${id}`]);
+});
+
+test('member artwork requires the flag and authentication before a fill', async () => {
+  const key = Buffer.alloc(32, 31).toString('base64url');
+  class Fetcher {
+    async fetch() { assert.fail('an unauthorized request must not reach the artwork service'); }
+  }
+  const env = {
+    HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
+    SESSION_SECRET_BASE64: key, VAULT_KEK_BASE64: key, VAULT_KEK_VERSION: '1',
+    ART_PUBLIC_ORIGIN: 'https://art-staging.nntune.com', ART_MB: new Fetcher(),
+  };
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const release = `${origin}/v1/releases/${id}/art`;
+  const artist = `${origin}/v1/artists/${id}/image`;
+  const enabled = { ...env, ART_ENABLED: '1' };
+  assert.equal((await dispatch(new Request(release), env)).status, 404);
+  const preflight = await dispatch(new Request(release, { method: 'OPTIONS', headers: { origin } }), enabled);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+  assert.equal((await dispatch(new Request(release), enabled)).status, 401);
+  assert.equal((await dispatch(new Request(release, { headers: { authorization: 'Bearer invalid' } }), enabled)).status, 404);
+  assert.equal((await dispatch(new Request(`${release}?credit=1`), enabled)).status, 400);
+  assert.equal((await dispatch(new Request(`${artist}?credit=1`), enabled)).status, 401);
+});
+
+test('only releases and relationships in the session library may fill artwork', async () => {
+  const database = 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci';
+  assert.equal(process.env.GITHUB_ACTIONS, 'true');
+  assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+  assert.equal(process.env.DATABASE_URL, database);
+  const key = Buffer.alloc(32, 31);
+  const now = Math.floor(Date.now() / 1000);
+  const expires = now + 300;
+  const id = (n) => `f2610000-0000-4000-8000-0000000000${n}`;
+  execFileSync('psql', [`${database}?hostaddr=127.0.0.1`, '-Xwq', '-v', 'ON_ERROR_STOP=1', '-c', `
+    INSERT INTO public.users (id, email, created_at) VALUES
+      ('art-member', 'art-member@example.test', ${now}),
+      ('art-unrelated', 'art-unrelated@example.test', ${now});
+    INSERT INTO public.sessions (id, user_id, created_at, expires_at) VALUES
+      ('art-session', 'art-member', ${now}, ${expires});
+    INSERT INTO public.mb_artist (mbid, name) VALUES
+      ('${id(13)}', 'Fixture Artist'), ('${id(23)}', 'Other Artist');
+    INSERT INTO public.mb_release_group (mbid, name) VALUES
+      ('${id(12)}', 'Fixture Group'), ('${id(22)}', 'Other Group');
+    INSERT INTO public.mb_release (mbid, title, release_group_mbid, artist_mbid) VALUES
+      ('${id(11)}', 'Fixture Release', '${id(12)}', '${id(13)}'),
+      ('${id(21)}', 'Other Release', '${id(22)}', '${id(23)}');
+    INSERT INTO public.library (idempotency_key, job_id, user_id, release_mbid) VALUES
+      ('art-local', 'art-local', 'art-member', '${id(11)}'),
+      ('art-other', 'art-other', 'art-unrelated', '${id(21)}');
+  `], { env: { PATH: process.env.PATH } });
+  const payload = Buffer.from(JSON.stringify({
+    session_id: 'art-session', user_id: 'art-member', created_at: now, issued_at: now,
+    expires_at: expires, rotation_counter: 0,
+  })).toString('base64url');
+  const signature = createHmac('sha256', key).update(payload).digest('base64url');
+  const cookie = `__Host-nntune-session=${payload}.${signature}`;
+  class Hyperdrive {
+    host = '127.0.0.1';
+    port = 5432;
+    connectionString = `${database}?sslmode=disable`;
+  }
+  const calls = [];
+  class Fetcher {
+    async fetch(input, init) {
+      assert.equal(init, undefined);
+      const { pathname, search } = new URL(input);
+      calls.push([pathname.toLowerCase(), search]);
+      if (search.includes('credit=1')) return Response.json({ license: 'CC BY 4.0' });
+      if (pathname.startsWith('/internal/art/release-group/')) return new Response(null, { status: 404 });
+      return new Response('fixture image', { headers: { 'content-type': 'image/png' } });
+    }
+  }
+  const publicOrigin = 'https://art-staging.nntune.com';
+  const env = {
+    HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
+    SESSION_SECRET_BASE64: key.toString('base64url'), VAULT_KEK_BASE64: key.toString('base64url'),
+    VAULT_KEK_VERSION: '1', ART_ENABLED: '1', ART_PUBLIC_ORIGIN: publicOrigin,
+    HYPERDRIVE: new Hyperdrive(), MB_DB: new Hyperdrive(), ART_MB: new Fetcher(),
+  };
+  const art = (path) => dispatch(new Request(origin + '/v1/' + path, { headers: { cookie } }), env);
+  for (const path of [`releases/${id(21)}/art`, `release-groups/${id(22)}/art`, `artists/${id(23)}/image`]) {
+    assert.equal((await art(path)).status, 404);
+  }
+  assert.deepEqual(calls, []);
+  const release = await art(`releases/${id(11).toUpperCase()}/art`);
+  assert.equal(release.headers.get('content-location'), `${publicOrigin}/v1/art/release/${id(11)}/500`);
+  assert.equal(await release.text(), 'fixture image');
+  const group = await art(`release-groups/${id(12)}/art`);
+  assert.equal(group.headers.get('content-location'), `${publicOrigin}/v1/art/placeholder`);
+  assert.equal(group.headers.get('cache-control'), 'private, max-age=60');
+  const artist = await art(`artists/${id(13)}/image?size=250&credit=1`);
+  assert.deepEqual(await artist.json(), { license: 'CC BY 4.0' });
+  assert.deepEqual(calls, [
+    [`/internal/art/release/${id(11)}`, '?size=500'],
+    [`/internal/art/release-group/${id(12)}`, '?size=500'],
+    [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
+  ]);
+});
 
 test('production programmatic routes require the arm, production bucket and both exact origins', async () => {
   const apex = 'https://nntune.com';
