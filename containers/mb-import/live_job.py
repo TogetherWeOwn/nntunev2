@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Check the signed MusicBrainz packet sequence and publish pending changes."""
+
+import argparse
+import bz2
+import fcntl
+import hashlib
+import json
+import re
+import subprocess
+import tempfile
+import time
+from contextlib import ExitStack, closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from check_feed_access import TOKEN_FILE, read_token
+from live_replay import publish, stage_packet
+from live_source import BASELINE, BASELINE_DIGEST, connect, seed
+from refresh import RefreshError, require_verified_transport
+from stream_extract import extract
+
+LAG_LIMIT = 6 * 60 * 60
+
+
+def prepare_source(archive, work):
+    with archive.open("rb") as packed:
+        if hashlib.file_digest(packed, "sha256").hexdigest() != BASELINE_DIGEST:
+            raise RefreshError("source_archive_digest_mismatch")
+        packed.seek(0)
+        with tempfile.TemporaryDirectory(dir=work) as directory, ExitStack() as cleanup:
+            dump = Path(directory)
+            with bz2.BZ2File(packed) as source:
+                if extract(source, dump, cleanup):
+                    raise RefreshError("source_archive_incomplete")
+            seed(dump, work / "source.sqlite")
+
+
+def cycle(args, report):
+    import live_feed
+
+    require_verified_transport()
+    token = read_token(args.token_file)
+    with closing(connect(args.work / "source.sqlite")) as db:
+        sequence, timestamp = publish(db, args.work)
+        report.update(sequence=sequence, published_at=timestamp.isoformat())
+        last = sequence
+        while (latest := live_feed.latest(token)) != last:
+            if latest < last:
+                raise RefreshError("feed_checkpoint_regressed")
+            for number in range(last + 1, latest + 1):
+                packet = live_feed.download(number, token, args.keyring, args.signer, args.work)
+                stage_packet(db, packet, args.work)
+                last, timestamp = publish(db, args.work)
+                report.update(sequence=last, published_at=timestamp.isoformat(), applied=last - sequence)
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--work", type=Path, required=True)
+    commands = cli.add_subparsers(dest="command", required=True)
+    prepare = commands.add_parser("prepare")
+    prepare.add_argument("archive", type=Path)
+    run = commands.add_parser("run")
+    run.add_argument("--keyring", type=Path, required=True)
+    run.add_argument("--signer", required=True)
+    run.add_argument("--token-file", type=Path, default=TOKEN_FILE)
+    run.add_argument("--alert-command", type=Path, required=True)
+    args = cli.parse_args(argv)
+    start = time.monotonic()
+    report = {"job": "mb-live-replay", "applied": 0}
+    status = 0
+    try:
+        with (args.work / "replay.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+            if args.command == "prepare":
+                prepare_source(args.archive, args.work)
+                report.update(sequence=BASELINE)
+            else:
+                cycle(args, report)
+    except RefreshError as error:
+        reason = str(error)
+        report["event"] = reason if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", reason) else "mirror_replay_failed"
+        status = 1
+    except Exception:
+        report["event"], status = "replay_failed", 1
+    if "published_at" in report:
+        stamp = datetime.fromisoformat(report["published_at"])
+        report["lag_seconds"] = max(0, int((datetime.now(timezone.utc) - stamp).total_seconds()))
+        if report["lag_seconds"] > LAG_LIMIT:
+            report.setdefault("event", "lag")
+    report["duration_seconds"] = round(time.monotonic() - start, 3)
+    report["observed_at"] = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(report)
+    print(payload, flush=True)
+    if args.command == "run" and "event" in report:
+        try:
+            subprocess.run([str(args.alert_command)], input=payload + "\n", text=True, env={}, check=True,
+                           timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            print("mb-live-replay: alert delivery failed", flush=True)
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
