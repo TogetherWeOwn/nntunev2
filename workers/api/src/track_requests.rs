@@ -447,6 +447,32 @@ const SWEEP_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resol
 /// The admin queue read sweeps every open request; a member read sweeps
 /// only the open requests that member supports, so no member can drive a
 /// queue-wide scan.
+/// A member read's sweep of that member's own requests, skipped (`false`)
+/// for a missing or deletion-fenced account (ADR 0002 rule 3: a fenced
+/// account triggers no writes). The share lock holds off a concurrent
+/// deletion marker until the sweep commits.
+pub async fn member_sweep_on(
+    client: &mut impl PgConnect,
+    user_id: &str,
+    now: u64,
+) -> Result<bool, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    let user = tx
+        .query_typed_opt(
+            "SELECT deleting_at IS NOT NULL AS deleting FROM users WHERE id = $1 FOR SHARE",
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    match user {
+        Some(row) if !get::<bool>(&row, "deleting")? => {}
+        _ => return Ok(false),
+    }
+    sweep_fulfilled_on(&tx, now, Some(user_id)).await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(true)
+}
+
 pub async fn sweep_fulfilled_on(
     client: &impl PgQuery,
     now: u64,
@@ -537,36 +563,47 @@ pub async fn create_on(
     .map_err(|_| StoreError)?;
     let open = tx
         .query_typed_opt(
-            "SELECT id, EXISTS (SELECT 1 FROM track_request_supporters s \
-               WHERE s.request_id = r.id AND s.user_id = $3) AS supporting, \
-             EXISTS (SELECT 1 FROM track_request_supporters s WHERE s.request_id = r.id) \
-               AS supported \
-             FROM track_requests r WHERE r.target_kind = $1 AND r.target_mbid = $2 \
-               AND r.status = 'open' FOR UPDATE",
-            &[
-                (&kind, Type::TEXT),
-                (&target.mbid, Type::TEXT),
-                (&user_id, Type::TEXT),
-            ],
+            "SELECT id FROM track_requests WHERE target_kind = $1 AND target_mbid = $2 \
+               AND status = 'open' FOR UPDATE",
+            &[(&kind, Type::TEXT), (&target.mbid, Type::TEXT)],
         )
         .await
         .map_err(|_| StoreError)?;
     let open = match open {
-        // Account deletion can erase every supporter of an open row; it
-        // is retired (it holds no member data) so the next asker starts
-        // a fresh request instead of inheriting its id and history.
-        Some(row) if !get::<bool>(&row, "supported")? => {
-            let id: String = get(&row, "id")?;
-            tx.execute_typed(
-                "DELETE FROM track_requests WHERE id = $1",
-                &[(&id, Type::TEXT)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-            None
-        }
-        Some(row) => Some((get::<String>(&row, "id")?, get::<bool>(&row, "supporting")?)),
         None => None,
+        Some(row) => {
+            let id: String = get(&row, "id")?;
+            // Lock the surviving supporter rows: an account erasure that
+            // is deleting one either commits first (the row is skipped)
+            // or waits for this transaction, so reuse is decided on
+            // supporters that still exist.
+            let supporters = tx
+                .query_typed(
+                    "SELECT user_id FROM track_request_supporters WHERE request_id = $1 \
+                     FOR KEY SHARE",
+                    &[(&id, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+            if supporters.is_empty() {
+                // Every supporter was erased: retire the row (it holds no
+                // member data) so the next asker starts a fresh request
+                // instead of inheriting its id and history.
+                tx.execute_typed(
+                    "DELETE FROM track_requests WHERE id = $1",
+                    &[(&id, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                None
+            } else {
+                let mut supporting = false;
+                for row in &supporters {
+                    supporting |= get::<String>(row, "user_id")? == user_id;
+                }
+                Some((id, supporting))
+            }
+        }
     };
     let available = tx
         .query_typed_one(
