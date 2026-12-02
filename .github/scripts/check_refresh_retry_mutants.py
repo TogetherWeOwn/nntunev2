@@ -122,18 +122,25 @@ def killed_by(name, failed):
     return any(test == name or test.endswith(f"::{name}") for test in failed)
 
 
+def names(expected):
+    return (expected,) if isinstance(expected, str) else expected
+
+
 def main():
+    # Every baseline runs first on the untouched sources, so they share one
+    # build instead of recompiling after each restore.
     for label, path, old, new, args, expected in CASES:
-        expected_names = (expected,) if isinstance(expected, str) else expected
-        original = path.read_text()
-        if original.count(old) != 1:
+        if path.read_text().count(old) != 1:
             raise RuntimeError(f"{label}: mutation anchor must occur exactly once")
         baseline = run(args)
         passed = set(re.findall(r"^test (\S+) \.\.\. ok$", baseline.stdout, re.MULTILINE))
         if (baseline.returncode != 0
-                or not all(killed_by(name, passed) for name in expected_names)
+                or not all(killed_by(name, passed) for name in names(expected))
                 or "test result: ok." not in baseline.stdout):
             raise RuntimeError(f"{label}: baseline did not pass\n{baseline.stdout[-6000:]}")
+    for label, path, old, new, args, expected in CASES:
+        expected_names = names(expected)
+        original = path.read_text()
         try:
             path.write_text(original.replace(old, new, 1))
             mutant = run(args)
