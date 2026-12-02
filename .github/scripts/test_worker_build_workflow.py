@@ -80,8 +80,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         restores = 0
         for name in ("deploy.yml", "staging-trial-provider-preflight.yml"):
             text = (ROOT / ".github/workflows" / name).read_text()
-            # Release paths only read this cache: no combined or save action at all.
-            self.assertNotRegex(text, r"uses:\s*actions/cache(?:/save)?@")
+            # Release paths only read this cache: no combined or save action at
+            # all, whatever the YAML quoting of the reference.
+            uses = re.findall(r"""^[ -]*uses:[ \t]*["']?([^"'\s#]+)""", text, re.M)
+            self.assertFalse([ref for ref in uses if ref.lower().startswith(("actions/cache@", "actions/cache/save@"))])
             self.assertNotIn("CARGO_TARGET_DIR", text)
             installs = 0
             for section in WORKFLOW.split_jobs(text).values():
