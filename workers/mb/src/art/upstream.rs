@@ -1,7 +1,7 @@
-use super::{only_replace, Image, Kind, Target};
+use super::{only_replace, Image};
+use crate::ArtistUrl;
 use futures_util::{future::Either, FutureExt, StreamExt};
 use serde_json::Value;
-use std::time::Duration;
 use worker::{
     AbortController, Bucket, Date, Delay, Env, Error, Fetch, Headers, Request, RequestInit,
     RequestRedirect, Result, Url,
@@ -20,8 +20,7 @@ fn rate_limited() -> Error {
     Error::RateLimitExceeded("art source cooling down".into())
 }
 
-/// R2 conditional writes serialize cold requests across Worker isolates. A busy origin
-/// returns a retryable result so a burst cannot queue unbounded upstream work.
+/// R2 conditional writes limit origin requests across Worker isolates.
 async fn throttle(bucket: &Bucket, origin: &str) -> Result<()> {
     let key = format!("art/v1/rate/{origin}");
     let now = Date::now().as_millis();
@@ -64,10 +63,9 @@ fn trusted_url(source: Source, url: &Url) -> bool {
             path.starts_with("/release/") || path.starts_with("/release-group/")
         }
         (Source::Cover, Some("archive.org")) => path.starts_with("/download/mbid-"),
-        (Source::Cover, Some(host)) if host.ends_with(".archive.org") => {
-            let item_path = path.split_once("/items/").map(|(_, tail)| tail);
-            item_path.is_some_and(|tail| tail.starts_with("mbid-"))
-        }
+        (Source::Cover, Some(host)) if host.ends_with(".archive.org") => path
+            .split_once("/items/")
+            .is_some_and(|(_, tail)| tail.starts_with("mbid-")),
         (Source::Wikidata, Some("query.wikidata.org")) => path == "/sparql",
         (Source::Commons, Some("commons.wikimedia.org")) => path == "/w/api.php",
         (Source::CommonsImage, Some("upload.wikimedia.org")) => {
@@ -119,7 +117,7 @@ async fn download(url: Url, source: Source, cap: usize) -> Result<Option<Vec<u8>
         }
         Err(unavailable())
     };
-    let deadline = Delay::from(Duration::from_secs(8));
+    let deadline = Delay::from(std::time::Duration::from_secs(8));
     let outcome = futures_util::future::select(fetch.boxed_local(), deadline).await;
     controller.abort();
     match outcome {
@@ -161,24 +159,28 @@ fn commons_filename(raw: &str) -> Option<String> {
     let filename = percent_encoding::percent_decode_str(encoded)
         .decode_utf8()
         .ok()?;
-    (!filename.is_empty() && filename.len() <= 256).then(|| filename.into_owned())
+    (!filename.is_empty() && filename.len() <= 256 && !filename.contains('|'))
+        .then(|| filename.into_owned())
+}
+
+fn linked_art(links: &[ArtistUrl]) -> Option<(Source, String)> {
+    let pick = |relation, parse: fn(&str) -> Option<String>| {
+        links
+            .iter()
+            .filter(|link| link.link_name == relation)
+            .find_map(|link| parse(&link.url))
+    };
+    pick("image", commons_filename)
+        .map(|name| (Source::Commons, name))
+        .or_else(|| pick("wikidata", wikidata_qid).map(|qid| (Source::Wikidata, qid)))
 }
 
 async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Option<String>> {
     let links = crate::http_layer::art_artist_links(env, mbid).await?;
-    if let Some(filename) = links
-        .iter()
-        .filter(|link| link.link_name == "image")
-        .find_map(|link| commons_filename(&link.url))
-    {
-        return Ok(Some(filename));
-    }
-    let Some(qid) = links
-        .iter()
-        .filter(|link| link.link_name == "wikidata")
-        .find_map(|link| wikidata_qid(&link.url))
-    else {
-        return Ok(None);
+    let qid = match linked_art(&links) {
+        Some((Source::Commons, name)) => return Ok(Some(name)),
+        Some((Source::Wikidata, qid)) => qid,
+        _ => return Ok(None),
     };
     let query =
         format!("SELECT ?image WHERE {{ wd:{qid} wdt:P18 ?image . }} ORDER BY ?image LIMIT 1");
@@ -191,10 +193,10 @@ async fn artist_filename(env: &Env, bucket: &Bucket, mbid: &str) -> Result<Optio
     let rows = result["results"]["bindings"]
         .as_array()
         .ok_or_else(unavailable)?;
-    let Some(row) = rows.first() else {
-        return Ok(None);
-    };
-    Ok(row["image"]["value"].as_str().and_then(commons_filename))
+    Ok(rows
+        .first()
+        .and_then(|row| row["image"]["value"].as_str())
+        .and_then(commons_filename))
 }
 
 fn plain_text(markup: &str) -> String {
@@ -202,12 +204,8 @@ fn plain_text(markup: &str) -> String {
     markup
         .chars()
         .filter(|&ch| match ch {
-            '<' => {
-                inside_tag = true;
-                false
-            }
-            '>' => {
-                inside_tag = false;
+            '<' | '>' => {
+                inside_tag = ch == '<';
                 false
             }
             _ => !inside_tag && !ch.is_control(),
@@ -236,14 +234,12 @@ fn commons_credit(page: &Value, info: &Value) -> Option<String> {
         return None;
     }
     let license = plain_text(field("LicenseShortName"));
-    Some(
-        serde_json::json!({
-            "author": author,
-            "license": if license.is_empty() { code } else { &license },
-            "source": format!("https://commons.wikimedia.org/?curid={pageid}"),
-        })
-        .to_string(),
-    )
+    let credit = serde_json::json!({
+        "author": author,
+        "license": if license.is_empty() { code } else { &license },
+        "source": format!("https://commons.wikimedia.org/?curid={pageid}"),
+    });
+    Some(credit.to_string())
 }
 
 async fn artist(env: &Env, bucket: &Bucket, mbid: &str, size: &str) -> Result<Option<Image>> {
@@ -273,7 +269,6 @@ async fn artist(env: &Env, bucket: &Bucket, mbid: &str, size: &str) -> Result<Op
     let (Some(raw), Some(credit)) = (info["thumburl"].as_str(), commons_credit(page, info)) else {
         return Ok(None);
     };
-    // Only the Commons upload host is allowed to supply bytes, including any redirect.
     let bytes = download(Url::parse(raw)?, Source::CommonsImage, MAX_IMAGE_BYTES).await?;
     Ok(bytes.map(|bytes| Image {
         bytes,
@@ -284,12 +279,18 @@ async fn artist(env: &Env, bucket: &Bucket, mbid: &str, size: &str) -> Result<Op
 pub async fn load(
     env: &Env,
     bucket: &Bucket,
-    target: Target<'_>,
+    kind: &str,
+    mbid: &str,
     size: &str,
 ) -> Result<Option<Image>> {
-    let mbid = target.mbid.to_ascii_lowercase();
-    if target.kind == Kind::Artist {
-        return artist(env, bucket, &mbid, size).await;
+    if !crate::is_valid_mbid(mbid) || !matches!(size, "250" | "500" | "1200" | "original") {
+        return Ok(None);
+    }
+    let mbid = mbid.to_ascii_lowercase();
+    match kind {
+        "artist" if size != "original" => return artist(env, bucket, &mbid, size).await,
+        "release" | "release-group" => (),
+        _ => return Ok(None),
     }
     let suffix = if size == "original" {
         String::new()
@@ -297,8 +298,7 @@ pub async fn load(
         format!("-{size}")
     };
     let url = Url::parse(&format!(
-        "https://coverartarchive.org/{}/{mbid}/front{suffix}",
-        target.kind_path()
+        "https://coverartarchive.org/{kind}/{mbid}/front{suffix}"
     ))?;
     throttle(bucket, "cover-art-archive").await?;
     Ok(download(url, Source::Cover, MAX_IMAGE_BYTES)
@@ -326,6 +326,32 @@ mod tests {
         assert!(!allowed(
             "https://coverartarchive.org@localhost/release/123"
         ));
+    }
+
+    #[test]
+    fn artist_artwork_uses_only_valid_mirror_relationships() {
+        let link = |kind: &str, url: &str| ArtistUrl {
+            url_mbid: String::new(),
+            url: url.into(),
+            link_name: kind.into(),
+        };
+        let wiki = "https://www.wikidata.org/wiki/Q42";
+        let file = "https://commons.wikimedia.org/wiki/File:Artist%20Photo.jpg";
+        assert!(linked_art(&[
+            link("image", "https://example.test/wiki/File:Artist.jpg"),
+            link("image", "https://commons.wikimedia.org/wiki/Artist.jpg"),
+            link("wikidata", "https://www.wikidata.org/wiki/Q42x"),
+            link("wikidata", "https://example.test/wiki/Q42"),
+            link("streaming", wiki),
+        ])
+        .is_none());
+        assert!(
+            matches!(linked_art(&[link("wikidata", wiki)]), Some((Source::Wikidata, qid)) if qid == "Q42")
+        );
+        let both = [link("wikidata", wiki), link("image", file)];
+        assert!(
+            matches!(linked_art(&both), Some((Source::Commons, name)) if name == "Artist Photo.jpg")
+        );
     }
 
     #[test]
