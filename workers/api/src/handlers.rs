@@ -9119,7 +9119,10 @@ where
     // by a cookie (an invalid one was answered before dispatch).
     if let (true, Some(user_id)) = (playback, bearer_user) {
         return match route {
-            PlayIssue => play_issue(ctx, req, user_id, false).await,
+            // Strict continuation: a renewal naming a play that is no
+            // longer live answers 409 instead of starting a new play, so a
+            // delayed renewal cannot displace the session's next track.
+            PlayIssue => play_issue(ctx, req, user_id, true).await,
             PlayHeartbeat => play_heartbeat(ctx, req, user_id).await,
             PlayEnd(play_id) => play_end(ctx, req, user_id, play_id).await,
             _ => unreachable!("playback routes only"),
@@ -10966,7 +10969,7 @@ pub(crate) mod tests {
                         && row.play_id == play_id
                         && row.epoch == epoch =>
                 {
-                    row.expires_at = now;
+                    row.expires_at = 0;
                     Ok(true)
                 }
                 _ => Ok(false),
@@ -23369,10 +23372,47 @@ pub(crate) mod tests {
         assert_eq!(body["lease"], "released");
         assert_eq!(
             h.store.playback_leases.borrow()["user-plays-1"].expires_at,
-            NOW + 2
+            0
         );
-        // A retry after an ambiguous failure is safe.
+        // A heartbeat or renewal stamped before the release but landing
+        // after it cannot revive the ended play.
+        let stale_beat = serde_json::json!({
+            "session_id": "player-1", "play_id": play_id, "lease_epoch": epoch,
+        });
+        let (_, body) = call(NOW + 1, "/v1/plays/heartbeat", stale_beat);
+        assert_eq!(body["lease"], "expired");
+        let renewal = serde_json::json!({
+            "track_id": "track-9", "session_id": "player-1", "play_id": play_id,
+        });
+        let (status, _) = call(NOW + 1, "/v1/plays", renewal.clone());
+        assert_eq!(status, 409, "stale bearer renewal never starts a new play");
+        assert_eq!(
+            h.store.playback_leases.borrow()["user-plays-1"].expires_at,
+            0
+        );
+        // The same player starts its next track; a delayed renewal of the
+        // ended play is refused and leaves the new lease untouched.
+        let (status, next) = call(
+            NOW + 2,
+            "/v1/plays",
+            serde_json::json!({"track_id": "track-10", "session_id": "player-1"}),
+        );
+        assert_eq!(status, 200, "{next}");
+        let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        assert_eq!(current.play_id, next["play_id"].as_str().unwrap());
+        let (status, _) = call(NOW + 3, "/v1/plays", renewal);
+        assert_eq!(status, 409);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], current);
+        // A retry of the old end after an ambiguous failure is safe and
+        // never touches the new play.
         let (status, body) = call(NOW + 3, &end_path(&play_id), end.clone());
+        assert_eq!((status, body["lease"].as_str()), (200, Some("superseded")));
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], current);
+        // Ending the new play, then retrying that end, reads expired.
+        let new_end = serde_json::json!({"session_id": "player-1", "lease_epoch": current.epoch});
+        let (_, body) = call(NOW + 3, &end_path(&current.play_id), new_end.clone());
+        assert_eq!(body["lease"], "released");
+        let (status, body) = call(NOW + 3, &end_path(&current.play_id), new_end);
         assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
         // A deleting account gets the typed 409 and no write.
         h.store
@@ -23383,7 +23423,7 @@ pub(crate) mod tests {
         assert_eq!(status, 409, "{body}");
         assert_eq!(
             h.store.playback_leases.borrow()["user-plays-1"].expires_at,
-            NOW + 2
+            0
         );
     }
 

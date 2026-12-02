@@ -31,7 +31,9 @@ valid cookie is also sent.
    `Authorization: Bearer <grant>`, using single `bytes=` ranges.
 3. **Renew the grant:** before `expires_at`, send `POST /v1/plays` again
    with the same `track_id`, `session_id` and `play_id`. This continues the
-   same play and epoch and skips the start gates.
+   same play and epoch and skips the start gates. A bearer renewal for a
+   play that is no longer live gets `409 conflict` and never starts a new
+   play; start one without `play_id` instead.
 4. **Heartbeat:** every `heartbeat_interval_secs` (15 s), send
    `POST /v1/plays/heartbeat` with
    `{"session_id", "play_id", "lease_epoch"}`. The lease lapses 45 s after
@@ -42,7 +44,8 @@ valid cookie is also sent.
    `POST /v1/plays/{play_id}/end` with `{"session_id", "lease_epoch"}`.
    The lease is freed at once, so the next `POST /v1/plays` can start
    without waiting for the 45 s TTL. The reply is always 200 with `lease`:
-   - `released`: this call freed the lease.
+   - `released`: this call freed the lease. Heartbeats or renewals for
+     that play that arrive later cannot revive it.
    - `expired`: the lease had already ended, including by an earlier end.
      Retrying an end after a network error is safe.
    - `superseded`: another holder owns the lease. It was not changed.
@@ -81,5 +84,8 @@ holders.
 - Ending a play stops nothing on the stream side. Bytes fetched later with
   the old grant still count against the same play, so stop reading before
   you end.
-- The monthly cap is checked when a play starts. A play that crosses the
-  cap finishes, and the next start gets `402 plan_limit_exceeded`.
+- The monthly cap is checked when a play starts, against the usage
+  already recorded. The stream Worker reports delivered bytes in batches,
+  so recent seconds can post after a quick handoff. A play that crosses
+  the cap finishes, and a start made once that usage is recorded gets
+  `402 plan_limit_exceeded`.
