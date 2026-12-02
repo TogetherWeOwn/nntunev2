@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHmac } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { join, resolve } = require('node:path');
@@ -180,7 +181,14 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   const artist = '8192e243-a688-4e16-951d-da9beb326db9';
   const release = sql(`SELECT release_id FROM public.tracks WHERE id = :'track';`);
   assert.match(release, /^[0-9a-f-]{36}$/);
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    session_id: 'artwork-fixture', user_id: 'catalogue-other',
+    created_at: now, issued_at: now, expires_at: now + 300, rotation_counter: 0,
+  };
   sql(`
+    INSERT INTO public.sessions (id, user_id, created_at, expires_at)
+      VALUES ('${claims.session_id}', '${claims.user_id}', ${claims.created_at}, ${claims.expires_at});
     INSERT INTO public.mb_artist (mbid, name) VALUES ('${artist}', 'Featured Fixture Artist');
     INSERT INTO public.mb_release (mbid, artist_mbid, title)
       VALUES ('${release}', '${artist}', 'Featured Fixture Album')
@@ -218,4 +226,22 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
     assert.deepEqual([info.smallImageUrl, info.mediumImageUrl, info.largeImageUrl],
       [250, 500, 1200].map(size => `${originArt}/v1/art/${kind}/${id}/${size}`));
   }
+
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const signature = createHmac('sha256', Buffer.from(env.SESSION_SECRET_BASE64, 'base64url'))
+    .update(payload).digest('base64url');
+  const catalogue = async path => {
+    const response = await runtime.dispatchFetch(`${origin}/v1/${path}`, {
+      headers: { cookie: `__Host-nntune-session=${payload}.${signature}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const album = (await catalogue('releases')).find(row => row.mbid === release);
+  assert.equal(album.title, 'Featured Fixture Album');
+  assert.equal(album.artist, 'Featured Fixture Artist');
+  assert.equal(album.art_url, `${originArt}/v1/art/release/${release}/500`);
+  const performer = (await catalogue('artists')).find(row => row.mbid === artist);
+  assert.equal(performer.image_url, `${originArt}/v1/art/artist/${artist}/500`);
 });
