@@ -497,6 +497,7 @@ def current_identity(env, sha):
     opener = urllib.request.build_opener(NoRedirect())
     for surface, path, field in (("Web", "/api/build", "sha"), ("API", "/healthz", "build_sha")):
         request = urllib.request.Request(raw.rstrip("/") + path, headers={
+            "User-Agent": "nntune-staging-verifier/1.0",
             "CF-Access-Client-Id": env["CF_ACCESS_CLIENT_ID"],
             "CF-Access-Client-Secret": env["CF_ACCESS_CLIENT_SECRET"],
         })

@@ -2537,6 +2537,8 @@ class TransportTests(Base):
             opener.return_value.open.side_effect = [Response({"sha": SHA}), Response({"ok": True, "build_sha": SHA})]
             sa.current_identity(env, SHA)
             self.assertEqual(opener.return_value.open.call_count, 2)
+            for call in opener.return_value.open.call_args_list:
+                self.assertEqual(call.args[0].get_header("User-agent"), "nntune-staging-verifier/1.0")
             opener.return_value.open.side_effect = [
                 Response({"sha": SHA}), Response({"ok": True, "build_sha": OTHER_SHA})]
             self.refused("current staging identity drift", sa.current_identity, env, SHA)
