@@ -162,10 +162,174 @@ impl_pg_connect!(Client);
 #[cfg(all(any(test, feature = "postgres-tests"), not(target_arch = "wasm32")))]
 impl_pg_query!(Transaction<'_>);
 
+thread_local! {
+    static EXPIRED_DROPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Marks the synchronous drop of a future that `with_deadline` cut off, so
+/// a [`PooledClient`] dropped inside it never returns to its request slot
+/// with a statement still in flight.
+#[derive(Default)]
+pub(crate) struct ExpiryDrop(bool);
+
+impl ExpiryDrop {
+    pub(crate) fn arm(&mut self) {
+        if !self.0 {
+            self.0 = true;
+            EXPIRED_DROPS.with(|count| count.set(count.get() + 1));
+        }
+    }
+
+    pub(crate) fn active() -> bool {
+        EXPIRED_DROPS.with(|count| count.get() > 0)
+    }
+}
+
+impl Drop for ExpiryDrop {
+    fn drop(&mut self) {
+        if self.0 {
+            EXPIRED_DROPS.with(|count| count.set(count.get() - 1));
+        }
+    }
+}
+
+/// One request's idle app connection. Each Store call opened its own
+/// connection before; reusing it saves the dial, startup, authentication
+/// and `SET statement_timeout` round trips on every later call.
+#[derive(Default)]
+pub(crate) struct AppClientSlot {
+    idle: std::cell::RefCell<Option<PgClient>>,
+    unpooled: bool,
+}
+
+impl AppClientSlot {
+    /// A slot that never keeps a connection, so each Store call checks out
+    /// its own. Fault fixtures use it to target one exact checkout.
+    #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+    pub(crate) fn unpooled() -> Self {
+        Self {
+            idle: Default::default(),
+            unpooled: true,
+        }
+    }
+
+    pub(crate) fn take_open(&self) -> Option<PgClient> {
+        self.idle.take().filter(|client| !client.is_closed())
+    }
+
+    fn put(&self, client: PgClient) {
+        if self.unpooled || client.is_closed() || ExpiryDrop::active() {
+            return;
+        }
+        let mut slot = self.idle.borrow_mut();
+        // Concurrent calls each hold a connection; keep one and close the rest.
+        if slot.is_none() {
+            *slot = Some(client);
+        }
+    }
+}
+
+/// An app connection on loan from the request's [`AppClientSlot`].
+pub(crate) struct PooledClient<'a> {
+    client: Option<PgClient>,
+    slot: &'a AppClientSlot,
+}
+
+impl<'a> PooledClient<'a> {
+    pub(crate) fn new(client: PgClient, slot: &'a AppClientSlot) -> Self {
+        Self {
+            client: Some(client),
+            slot,
+        }
+    }
+}
+
+impl std::ops::Deref for PooledClient<'_> {
+    type Target = PgClient;
+
+    fn deref(&self) -> &PgClient {
+        self.client.as_ref().expect("held until drop")
+    }
+}
+
+impl std::ops::DerefMut for PooledClient<'_> {
+    fn deref_mut(&mut self) -> &mut PgClient {
+        self.client.as_mut().expect("held until drop")
+    }
+}
+
+impl Drop for PooledClient<'_> {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            self.slot.put(client);
+        }
+    }
+}
+
+// The pooled loan executes through the same typed adapters as the client.
+// Each method returns the client's own future, so it borrows only the
+// `Send` client and never the request-local slot.
+impl sealed::Sealed for PooledClient<'_> {}
+
+impl PgQuery for PooledClient<'_> {
+    fn query_typed(
+        &self,
+        sql: &str,
+        params: &[Param<'_>],
+    ) -> impl Future<Output = Result<Vec<Row>, Error>> + Send {
+        PgQuery::query_typed(&**self, sql, params)
+    }
+
+    fn query_typed_opt(
+        &self,
+        sql: &str,
+        params: &[Param<'_>],
+    ) -> impl Future<Output = Result<Option<Row>, Error>> + Send {
+        PgQuery::query_typed_opt(&**self, sql, params)
+    }
+
+    fn query_typed_one(
+        &self,
+        sql: &str,
+        params: &[Param<'_>],
+    ) -> impl Future<Output = Result<Row, Error>> + Send {
+        PgQuery::query_typed_one(&**self, sql, params)
+    }
+
+    fn execute_typed(
+        &self,
+        sql: &str,
+        params: &[Param<'_>],
+    ) -> impl Future<Output = Result<u64, Error>> + Send {
+        PgQuery::execute_typed(&**self, sql, params)
+    }
+}
+
+impl PgConnect for PooledClient<'_> {
+    fn transaction(&mut self) -> impl Future<Output = Result<PgTransaction<'_>, Error>> + Send {
+        PgConnect::transaction(&mut **self)
+    }
+
+    fn read_only_snapshot(
+        &mut self,
+    ) -> impl Future<Output = Result<PgTransaction<'_>, Error>> + Send {
+        PgConnect::read_only_snapshot(&mut **self)
+    }
+
+    fn read_committed(&mut self) -> impl Future<Output = Result<PgTransaction<'_>, Error>> + Send {
+        PgConnect::read_committed(&mut **self)
+    }
+}
+
 impl PgClient {
     /// Wrap an established connection's client. The caller still drives the connection.
     pub fn new(client: Client) -> Self {
         Self(client)
+    }
+
+    /// Whether the connection has ended; a closed client is never reused.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.is_closed()
     }
 
     pub(crate) async fn set_statement_timeout(&self, ms: u64) -> Result<(), Error> {

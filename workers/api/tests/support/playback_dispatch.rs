@@ -211,6 +211,34 @@ fn stream_fixture_requires_hosted_actions_without_host_scratch() {
 }
 
 #[tokio::test]
+async fn one_request_reuses_one_app_connection_across_store_calls() {
+    use std::{cell::Cell, rc::Rc};
+    with_playback_account(async |fx| {
+        let checkouts = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&checkouts);
+        let store = playback_store_for_postgres_test(move || {
+            counted.set(counted.get() + 1);
+            playback_client()
+        });
+        // Issuance reads the session, deletion, holder, subscription, caps
+        // and usage before acquisition: seven Store calls, one connection.
+        let new_play = fx.request(
+            "POST",
+            "/v1/plays",
+            json!({"track_id": TRACK, "session_id": "player"}),
+        );
+        let issued = dispatch(&store, &fx.cfg, fx.now, &new_play).await;
+        assert_eq!(issued.status, 200);
+        assert_eq!(
+            checkouts.get(),
+            1,
+            "every Store call in the request reuses one connection"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn issued_public_grant_bills_delivered_union_but_unused_grant_does_not() {
     with_playback_account(async |fx| {
         let store = playback_store();

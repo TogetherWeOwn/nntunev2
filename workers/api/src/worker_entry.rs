@@ -1190,6 +1190,8 @@ pub async fn with_deadline<T, E>(
     timeout_ms: u64,
     error: E,
 ) -> Result<T, E> {
+    // Declared before `future` so it is still armed while `future` drops.
+    let mut expiry = crate::postgres::ExpiryDrop::default();
     let duration = Duration::from_millis(timeout_ms);
     #[cfg(target_arch = "wasm32")]
     let deadline = Delay::from(duration);
@@ -1202,6 +1204,7 @@ pub async fn with_deadline<T, E>(
         // Worker Delay arms on first poll, so poll it before starting I/O.
         // Expiry wins if both become ready together; there is no late retry.
         if deadline.as_mut().poll(cx).is_ready() {
+            expiry.arm();
             let error = error.take().expect("deadline fires once");
             return std::task::Poll::Ready(Err(error));
         }
@@ -1259,6 +1262,8 @@ struct PgStore {
     env: Option<Env>,
     trace_id: String,
     mirror_binding: MirrorBinding,
+    /// This request's idle app connection, reused by the next Store call.
+    app_client: crate::postgres::AppClientSlot,
     #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
     work_deadline_observer: Option<std::rc::Rc<std::cell::Cell<bool>>>,
     #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
@@ -1279,6 +1284,7 @@ struct PgStore {
 ))]
 pub(crate) async fn private_trial_store_connected(env: Env, owned_billing: bool) -> bool {
     let store = PgStore {
+        app_client: Default::default(),
         env: Some(env),
         trace_id: crate::logging::resolve_trace_id(None),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -1404,6 +1410,7 @@ pub fn catalogue_store_for_postgres_test(
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
 ) -> impl Store + SubsonicSnapshotCatalogueStore {
     PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "postgres-catalogue-test".into(),
         mirror_binding: if mirror_configured {
@@ -1430,6 +1437,7 @@ pub fn session_retry_store_for_postgres_test(
     client: tokio_postgres::Client,
 ) -> impl Store + SingleUseStore {
     PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "postgres-refresh-test".into(),
         mirror_binding: MirrorBinding::Configured,
@@ -1441,13 +1449,35 @@ pub fn session_retry_store_for_postgres_test(
 
 /// Test-only connection acquisition for dispatch paths that call several
 /// production Store methods. Each checkout must be from the disposable DB.
+/// Like production, later Store calls reuse the idle connection.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub fn playback_store_for_postgres_test<F, Fut>(connect: F) -> impl Store + SingleUseStore
 where
     F: Fn() -> Fut + 'static,
     Fut: Future<Output = Result<tokio_postgres::Client, StoreError>> + 'static,
 {
+    test_connect_store(connect, Default::default())
+}
+
+/// [`playback_store_for_postgres_test`] with one checkout per Store call, so
+/// a fault fixture can hand its connection to one exact operation.
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+pub fn unpooled_playback_store_for_postgres_test<F, Fut>(connect: F) -> impl Store + SingleUseStore
+where
+    F: Fn() -> Fut + 'static,
+    Fut: Future<Output = Result<tokio_postgres::Client, StoreError>> + 'static,
+{
+    test_connect_store(connect, crate::postgres::AppClientSlot::unpooled())
+}
+
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+fn test_connect_store<F, Fut>(connect: F, app_client: crate::postgres::AppClientSlot) -> PgStore
+where
+    F: Fn() -> Fut + 'static,
+    Fut: Future<Output = Result<tokio_postgres::Client, StoreError>> + 'static,
+{
     PgStore {
+        app_client,
         env: None,
         trace_id: "postgres-playback-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -1471,6 +1501,7 @@ pub async fn private_aware_lease_for_postgres_test(
     takeover: bool,
 ) -> Result<crate::playback::LeaseAcquire, StoreError> {
     PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "postgres-private-lease-test".into(),
         mirror_binding: MirrorBinding::Configured,
@@ -1758,7 +1789,7 @@ impl PgStore {
         .await;
         #[cfg(not(target_arch = "wasm32"))]
         let result = billing_budget::BillingBudget::run(|budget| async move {
-            let mut client = budget.connect(|| self.connect()).await?;
+            let mut client = budget.connect(|| self.connect_owned()).await?;
             budget
                 .bootstrap(|| billing_budget::bootstrap_transaction(&mut client))
                 .await?;
@@ -2267,7 +2298,20 @@ impl PgStore {
         Ok(())
     }
 
-    async fn connect(&self) -> Result<PgClient, StoreError> {
+    /// The request's app connection: the idle one a previous Store call
+    /// returned, else a fresh [`Self::connect_owned`]. It returns to the slot
+    /// on drop unless a deadline cut its operation off or it closed.
+    async fn connect(&self) -> Result<crate::postgres::PooledClient<'_>, StoreError> {
+        if let Some(client) = self.app_client.take_open() {
+            return Ok(crate::postgres::PooledClient::new(client, &self.app_client));
+        }
+        let client = self.connect_owned().await?;
+        Ok(crate::postgres::PooledClient::new(client, &self.app_client))
+    }
+
+    /// A fresh app connection that never joins the request slot. Callers
+    /// that leave session state behind (the owned billing BEGIN) use this.
+    async fn connect_owned(&self) -> Result<PgClient, StoreError> {
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         if self.webhook_ack_control() {
             return Self::bounded(billing_webhook_ack_test::connect(), TOTAL_TIMEOUT_MS).await;
@@ -6573,8 +6617,13 @@ impl Store for PgStore {
     ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
         Self::bounded(
             async {
-                self.private_library_with_title_limit(&self.connect().await?, user_id, policy, None)
-                    .await
+                self.private_library_with_title_limit(
+                    &*self.connect().await?,
+                    user_id,
+                    policy,
+                    None,
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -9400,6 +9449,7 @@ pub async fn subsonic_mount(
         }
     };
     let store = PgStore {
+        app_client: Default::default(),
         env: Some(env.clone()),
         trace_id: crate::logging::resolve_trace_id(trace_id.as_deref()),
         mirror_binding: MirrorBinding::from_env(&env),
@@ -9477,7 +9527,7 @@ pub async fn subsonic_mount(
                     async {
                         store
                             .private_library_with_title_limit(
-                                &store.connect().await?,
+                                &*store.connect().await?,
                                 principal.user_id(),
                                 policy,
                                 Some(SUBSONIC_ROW_TEXT_BYTES),
@@ -9743,6 +9793,7 @@ pub(crate) async fn reconcile_paid_invites(env: Env, hour: i64) -> Result<(), St
     let ctx = handlers::Ctx {
         cfg: &config,
         store: &PgStore {
+            app_client: Default::default(),
             env: Some(env.clone()),
             trace_id: trace_id.clone(),
             mirror_binding: MirrorBinding::Unconfigured,
@@ -9942,6 +9993,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let ctx = handlers::Ctx {
         cfg: &config,
         store: &PgStore {
+            app_client: Default::default(),
             env: Some(env.clone()),
             trace_id: trace_id.clone(),
             mirror_binding: MirrorBinding::from_env(&env),
@@ -10802,8 +10854,8 @@ mod tests {
             .expect("test module must exist")
             .0;
         let connect_body = production
-            .split_once("async fn connect(&self)")
-            .expect("PgStore::connect must exist")
+            .split_once("async fn connect_owned(&self)")
+            .expect("PgStore::connect_owned must exist")
             .1
             .split_once("\n    }\n")
             .expect("a closing brace must bound connect")
@@ -12583,6 +12635,54 @@ mod tests {
         assert!(
             start.elapsed() >= Duration::from_millis(25),
             "expiry must not be an immediate unconditional error"
+        );
+    }
+
+    /// Records whether a pooled client dropped with this probe would be
+    /// discarded (a deadline cut its operation off) or kept for reuse.
+    struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>);
+
+    impl Drop for ExpiryProbe {
+        fn drop(&mut self) {
+            self.0.set(Some(crate::postgres::ExpiryDrop::active()));
+        }
+    }
+
+    #[test]
+    fn deadline_expiry_marks_the_cut_off_drop_so_its_connection_is_discarded() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let probe = ExpiryProbe(std::rc::Rc::clone(&seen));
+        let mut bounded = Box::pin(PgStore::bounded(
+            async move {
+                let _probe = probe;
+                std::future::pending::<Result<u8, StoreError>>().await
+            },
+            25,
+        ));
+        assert!(poll_bounded_to_ready(bounded.as_mut()).is_err());
+        assert_eq!(seen.get(), Some(true), "the cut-off drop must be marked");
+        assert!(
+            !crate::postgres::ExpiryDrop::active(),
+            "the mark ends with the expired operation"
+        );
+    }
+
+    #[test]
+    fn completed_operations_keep_their_connection_for_reuse() {
+        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+        let probe = ExpiryProbe(std::rc::Rc::clone(&seen));
+        let mut bounded = Box::pin(PgStore::bounded(
+            async move {
+                drop(probe);
+                Ok::<_, StoreError>(7u8)
+            },
+            5_000,
+        ));
+        assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
+        assert_eq!(
+            seen.get(),
+            Some(false),
+            "a finished call returns its client"
         );
     }
 

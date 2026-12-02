@@ -96,7 +96,7 @@ async fn dispatched_acquisition_faults_withhold_grant_and_distinguish_commit_out
     use super::commit_ack_fault::{CommitAckFault, CommitOutcome};
     use super::playback_dispatch::playback_client;
     use futures_util::FutureExt;
-    use nntune_api::worker_entry::playback_store_for_postgres_test;
+    use nntune_api::worker_entry::unpooled_playback_store_for_postgres_test;
     use std::panic::{resume_unwind, AssertUnwindSafe};
     use tokio::time::timeout;
 
@@ -118,7 +118,8 @@ async fn dispatched_acquisition_faults_withhold_grant_and_distinguish_commit_out
             let client = Rc::new(Cell::new(Some(client)));
             let injected_client = Rc::clone(&client);
             let checkouts = Cell::new(0);
-            let faulted = playback_store_for_postgres_test(move || {
+            // One checkout per Store call, so the fault lands on acquisition only.
+            let faulted = unpooled_playback_store_for_postgres_test(move || {
                 let nth = checkouts.get() + 1;
                 checkouts.set(nth);
                 // Session, deletion, holder, subscription, caps and usage precede acquisition.

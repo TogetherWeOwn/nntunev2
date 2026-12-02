@@ -180,6 +180,7 @@ async fn commit_hourly_observation(
 
 fn fixture_store(trace: &str, expired: Option<std::rc::Rc<Cell<bool>>>) -> PgStore {
     PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: trace.into(),
         mirror_binding: MirrorBinding::Unconfigured,

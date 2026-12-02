@@ -69,6 +69,7 @@ async fn expire_after_writes(
     use std::time::Duration;
     let expired = std::rc::Rc::new(std::cell::Cell::new(false));
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-deadline-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -198,6 +199,7 @@ pub(super) const RESTRICTED_HISTORY_TRACE: &str = "worker-restricted-history-tes
 
 pub(crate) async fn test_restricted_history(replay: bool) -> Result<(), StoreError> {
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: RESTRICTED_HISTORY_TRACE.into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -220,6 +222,7 @@ pub(crate) async fn test_reconcile_raw_update() -> Result<(), &'static str> {
 
     setup_ack_fixture().await?;
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-raw-update-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -314,6 +317,7 @@ pub(crate) async fn test_reconcile_after_raw_insert(commit: bool) -> Result<(), 
 
     setup_ack_fixture().await?;
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-after-raw-insert-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -408,6 +412,7 @@ pub(crate) async fn test_reconcile_before_raw_insert(commit: bool) -> Result<(),
 
     setup_ack_fixture().await?;
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-before-raw-insert-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -550,6 +555,7 @@ pub(crate) async fn test_reconcile_raw_replace(commit: bool) -> Result<(), &'sta
 
     setup_ack_fixture().await?;
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-raw-replace-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -644,6 +650,7 @@ pub(crate) async fn test_reconcile_before_parent_delete(commit: bool) -> Result<
 
     setup_ack_fixture().await?;
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-before-parent-delete-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -777,6 +784,7 @@ pub(crate) async fn test_reconcile_after_parent_delete(commit: bool) -> Result<(
 
     setup_ack_fixture().await?;
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-after-parent-delete-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -908,6 +916,7 @@ pub(crate) async fn test_reconcile_lock_cycle(row_update: bool) -> Result<(), &'
     setup_ack_fixture().await?;
     let user = "worker_fault_user";
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-lock-cycle-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -1132,6 +1141,7 @@ async fn lock_cycle_snapshot(
 // Exercise history refusal, late rollback and replay through the shared store.
 async fn late_fault_and_retry() -> Result<(), &'static str> {
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-fault-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -1440,6 +1450,7 @@ async fn cancel_in_flight(outcome: ReconcileOutcome) -> Result<(), &'static str>
             client.batch_execute("SELECT pg_advisory_lock(781349052)").await.map_err(|_| StoreError)?;
             let cancel_token = std::rc::Rc::new(std::cell::RefCell::new(None));
             let store = PgStore {
+                app_client: Default::default(),
                 env: None,
                 trace_id: "worker-cancel-test".into(),
                 mirror_binding: MirrorBinding::Unconfigured,
@@ -1539,6 +1550,7 @@ pub(crate) async fn setup_ack_fixture() -> Result<(), &'static str> {
 pub(crate) async fn test_reconcile_ack_retry() -> Result<(), &'static str> {
     let expired = std::rc::Rc::new(std::cell::Cell::new(false));
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-commit-ack-loss-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -1562,6 +1574,7 @@ pub(crate) async fn test_reconcile_ack_retry() -> Result<(), &'static str> {
         .map_err(|_| "COMMIT acknowledgement loss stored incorrect state")?;
     committed.carry_read_provenance(&mut outcome);
     let retry = PgStore {
+        app_client: Default::default(),
         trace_id: "worker-fault-test".into(),
         work_deadline_observer: None,
         ..store
