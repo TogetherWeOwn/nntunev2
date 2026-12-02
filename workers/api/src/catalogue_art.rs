@@ -275,8 +275,12 @@ where
 #[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn artwork_public_test(
-    req: worker::web_sys::Request,
-    env: Env,
+    request: worker::web_sys::Request,
+    env: wasm_bindgen::JsValue,
 ) -> Result<worker::web_sys::Response, wasm_bindgen::JsValue> {
-    Ok(super::dispatch(req.into(), env).await?.into())
+    use wasm_bindgen::JsCast;
+    let req = Request::from(request);
+    Ok(public(&env.unchecked_into(), &req.path(), req.method())
+        .await?
+        .into())
 }
