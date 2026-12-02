@@ -34,7 +34,7 @@
 //! over the [`MbRepo`] and [`SuccessCache`] traits. The HTTP layer at the bottom wires them to a per-request
 //! `tokio-postgres` client over the Hyperdrive socket and to the KV binding.
 
-use nntune_logging::{Level, LogRecord, Worker as LogWorker};
+use nntune_logging::{finish_worker_request, Level, LogRecord, Worker as LogWorker, TRACE_HEADER};
 use serde::Serialize;
 use std::future::Future;
 
@@ -1911,7 +1911,14 @@ mod http_layer {
     /// Resolve the request trace from the inbound `x-trace-id` header: a
     /// valid 128-bit ID is kept, anything else is replaced with a fresh
     /// random ID. The invalid value is never logged.
-    fn inbound_trace_id(req: &Request) -> String {
+    pub(super) fn inbound_trace_id(req: &Request) -> String {
+        if !req
+            .url()
+            .is_ok_and(|url| url.host_str() == Some("mb-api.invalid"))
+        {
+            let ray = req.headers().get("cf-ray").ok().flatten();
+            return nntune_logging::resolve_request_trace(ray.as_deref(), None);
+        }
         let header = req
             .headers()
             .get(nntune_logging::TRACE_HEADER)
@@ -1939,7 +1946,7 @@ mod http_layer {
     /// unwired lane). Normalized through the shared validator, never logged
     /// raw; never fail-closed, so a missing identity degrades the line instead
     /// of the request.
-    fn build_sha_from_env(env: &Env) -> String {
+    pub(super) fn build_sha_from_env(env: &Env) -> String {
         nntune_logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
     }
 
@@ -1975,11 +1982,10 @@ mod http_layer {
     /// The edge-cache copy stays untraced: a cached trace would replay one
     /// request's ID to later clients. Best-effort: a header failure must not
     /// fail the request itself.
-    fn with_trace(mut response: Response, trace_id: &str) -> Response {
-        let _ = response
-            .headers_mut()
-            .append(nntune_logging::TRACE_HEADER, trace_id);
-        response
+    fn with_trace(response: Response, trace_id: &str) -> Response {
+        let headers = response.headers().clone();
+        let _ = headers.append(nntune_logging::TRACE_HEADER, trace_id);
+        response.with_headers(headers)
     }
 
     /// KV-backed [`SuccessCache`]; degrades to no-op when the binding is
@@ -2461,7 +2467,7 @@ mod http_layer {
         Ok(headers)
     }
 
-    fn render(api: &ApiResponse) -> WorkerResult<Response> {
+    pub(super) fn render(api: &ApiResponse) -> WorkerResult<Response> {
         Ok(
             Response::from_body(ResponseBody::Body(api.body.clone().into_bytes()))?
                 .with_status(api.status)
@@ -2895,6 +2901,24 @@ pub async fn main(
     env: worker::Env,
     _ctx: worker::Context,
 ) -> worker::Result<worker::Response> {
+    let start_ms = worker::Date::now().as_millis();
+    let inbound = http_layer::inbound_trace_id(&req);
+    let build_sha = http_layer::build_sha_from_env(&env);
+    let path = req.path();
+    let tail = path.strip_prefix("/v1/mb/").unwrap_or_default();
+    let route = match tail.split('/').next().unwrap_or_default() {
+        route @ ("search" | "artist" | "release" | "recording" | "release-group") => route,
+        _ => "unknown",
+    };
+    let response = dispatch(req, env)
+        .await
+        .or_else(|_| http_layer::render(&error_response(ApiError::internal_error())))?;
+    let served_trace = response.headers().get(TRACE_HEADER)?;
+    let trace_id = served_trace.as_deref().unwrap_or(&inbound);
+    finish_worker_request!(response, Mb, trace_id, route, &build_sha, start_ms)
+}
+
+async fn dispatch(req: worker::Request, env: worker::Env) -> worker::Result<worker::Response> {
     // A disarmed version must refuse even a warm edge-cache hit.
     if env
         .var("MB_STAGING_DISABLED")

@@ -37,6 +37,7 @@ pub(crate) async fn serve(
         let source = source::WorkerSource::from_env(
             &env,
             request.token.as_deref().unwrap_or(""),
+            request.trace_id.as_deref(),
             observation.clone(),
         );
         let mut ready = Some(ready);

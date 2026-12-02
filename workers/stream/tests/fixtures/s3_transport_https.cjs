@@ -332,7 +332,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   };
   async function open(overrides, suffix, token, headers) {
     const pending = [];
-    const req = new Request(`https://stream.test${suffix}`, {
+    const req = new Request(`https://nntune-stream${suffix}`, {
       headers: { authorization: `Bearer ${token}`, ...headers },
     });
     const response = await streamFetch(req, { ...env, ...overrides }, { waitUntil: p => pending.push(p) });
@@ -355,7 +355,11 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537 }]);
 
   const status = async (overrides, suffix, token) => (await request(overrides, suffix, token)).response.status;
-  assert.equal(await status({}, '/health'), 404);
+  const { response: missing, bytes: missingBody } = await request({}, '/health');
+  assert.equal(missing.status, 404);
+  const reference = missing.headers.get('x-request-id');
+  assert.match(reference, /^[a-f0-9]{16}$/);
+  assert.match(missingBody.toString(), new RegExp(reference));
   assert.equal(await status({}, '/play/other'), 403);
   assert.equal(await status({}, '/play/track', 'v4.invalid'), 401);
   for (const binding of Object.keys(env).filter(x => x.startsWith('PRIVATE_PLAYBACK_')).concat('API', 'NNTP_POOL')) {
@@ -840,11 +844,12 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
       [{ ...stage, PRIVATE_PLAYBACK_READ_OBSERVATION: `${trace}:${hash('other-track')}` }, headers],
       [stage, { range: headers.range }],
     ]) assert.deepEqual((await request(overrides, '/play/track', bearer, inbound)).bytes, plaintext);
-    assert.equal(logs.mock.callCount(), 0);
+    const records = () => logs.mock.calls.map(({ arguments: args }) =>
+      typeof args[0] === 'string' ? JSON.parse(args[0]) : args[0]
+    ).filter(record => record.event !== 'stream.request.served');
+    assert.equal(records().length, 0);
 
-    const events = () => logs.mock.calls.map(({ arguments: args }) => {
-      assert.equal(args.length, 1);
-      const { ts, event, ...fields } = JSON.parse(args[0]);
+    const events = () => records().map(({ ts, event, ...fields }) => {
       assert.ok(Number.isFinite(Date.parse(ts)));
       assert.deepEqual(fields, { worker: 'stream', level: 'info', trace_id: trace, fields: {} });
       return event;

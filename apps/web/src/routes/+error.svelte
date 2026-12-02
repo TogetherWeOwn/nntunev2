@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	const status = $derived(page.status);
 	const isNotFound = $derived(status === 404);
@@ -22,6 +23,9 @@
 			? 'NNTune could not find this page. Head back to your library to keep listening, or sign in to continue.'
 			: 'NNTune hit a problem loading this page. Try again, or head back to your library to keep listening.'}
 	</p>
+	{#if page.error?.request_id}
+		<p><ErrorReference reference={page.error.request_id} /></p>
+	{/if}
 	<p>
 		{#if !isNotFound}
 			<button class="nt-button" type="button" onclick={() => window.location.reload()}>Reload</button>

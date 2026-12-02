@@ -1181,7 +1181,12 @@ async fn match_query(env: &Env, msg: &QueueMsg) -> Result<Option<String>, JobErr
 /// (missing binding, transport, oversize body, non-UTF-8, stalled body
 /// past the deadline) collapses to `Err(())`: callers classify all of them
 /// as transient, matching the retry-budget split in `matching`.
-async fn fetch_mb_body(env: &Env, url: String, max_bytes: usize) -> Result<(u16, String), ()> {
+async fn fetch_mb_body(
+    env: &Env,
+    url: String,
+    max_bytes: usize,
+    trace_id: &str,
+) -> Result<(u16, String), ()> {
     // Arm the total deadline BEFORE issuing the fetch so slow headers
     // count against the same budget as a stalled body. `worker::Delay`
     // only registers its `setTimeout` on the first `poll`, so merely
@@ -1196,7 +1201,13 @@ async fn fetch_mb_body(env: &Env, url: String, max_bytes: usize) -> Result<(u16,
     let fetcher = env
         .service(crate::matching::MB_API_BINDING)
         .map_err(|_| ())?;
-    let mut fetch = Box::pin(fetcher.fetch(url, None));
+    let headers = worker::Headers::new();
+    headers
+        .set(nntune_logging::TRACE_HEADER, trace_id)
+        .map_err(|_| ())?;
+    let mut init = worker::RequestInit::new();
+    init.with_headers(headers);
+    let mut fetch = Box::pin(fetcher.fetch(url, Some(init)));
     let response = std::future::poll_fn(|cx| {
         use std::task::Poll;
         // Deadline first: an already-fired deadline aborts even when
@@ -1292,12 +1303,17 @@ where
 
 /// One MB release search through the `MB_API` service binding, classified
 /// into the retry budget by [`crate::matching::parse_mb_search_response`].
-async fn fetch_release_match(env: &Env, query: &str) -> Result<Option<String>, JobError> {
+async fn fetch_release_match(
+    env: &Env,
+    query: &str,
+    trace_id: &str,
+) -> Result<Option<String>, JobError> {
     let unavailable = |detail: &'static str| JobError::transient(ERR_MATCH_FAILED, detail);
     let (status, text) = fetch_mb_body(
         env,
         crate::matching::mb_search_url(query),
         MAX_MB_RESPONSE_BYTES,
+        trace_id,
     )
     .await
     .map_err(|()| unavailable("musicbrainz lookup unavailable"))?;
@@ -1322,11 +1338,13 @@ async fn fetch_release_match(env: &Env, query: &str) -> Result<Option<String>, J
 async fn fetch_release_recordings(
     env: &Env,
     release_mbid: &str,
+    trace_id: &str,
 ) -> Result<Vec<String>, crate::matching::MatchFailure> {
     let (status, text) = fetch_mb_body(
         env,
         crate::matching::mb_release_recordings_url(release_mbid),
         MAX_MB_RECORDINGS_RESPONSE_BYTES,
+        trace_id,
     )
     .await
     .map_err(|()| crate::matching::MatchFailure::Transient)?;
@@ -1346,14 +1364,15 @@ async fn fetch_release_recordings(
 async fn resolve_library_write(
     env: &Env,
     msg: &QueueMsg,
+    trace_id: &str,
 ) -> Result<crate::queue::LibraryWrite, JobError> {
     let release_mbid = match match_query(env, msg).await? {
-        Some(query) => fetch_release_match(env, &query).await?,
+        Some(query) => fetch_release_match(env, &query, trace_id).await?,
         None => None,
     };
     let recording_mbids = match release_mbid.as_deref() {
         Some(release_mbid) => crate::matching::recording_mbids_or_fallback(
-            fetch_release_recordings(env, release_mbid).await,
+            fetch_release_recordings(env, release_mbid, trace_id).await,
         )
         .map_err(|_| JobError::transient(ERR_MATCH_FAILED, "musicbrainz lookup unavailable"))?,
         None => Vec::new(),
@@ -1385,7 +1404,7 @@ struct EdgeMatchWrite<'a> {
 
 impl MatchWriteRuntime for EdgeMatchWrite<'_> {
     async fn resolve(&self, msg: &QueueMsg) -> Result<crate::queue::LibraryWrite, JobError> {
-        resolve_library_write(self.env, msg).await
+        resolve_library_write(self.env, msg, self.trace_id).await
     }
 
     async fn meter(&self, msg: &QueueMsg, stage: &'static str) -> Result<(), ()> {

@@ -73,6 +73,43 @@ impl RequestLog<'_> {
     }
 }
 
+/// Finalize a response using the caller's workers-rs version. Keep stream
+/// bodies streaming and clone headers so cached responses are writable.
+#[macro_export]
+macro_rules! finish_worker_request {
+    ($response:expr, $worker:ident, $trace:expr, $route:expr, $build:expr, $start:expr) => {{
+        let response = $response;
+        let request = $crate::RequestLog {
+            trace_id: $trace,
+            route: $route,
+            build_sha: $build,
+            start_ms: $start,
+        };
+        let status = response.status_code();
+        let headers = response.headers().clone();
+        let (builder, mut body) = response.into_parts();
+        if status >= 400 {
+            if let ::worker::ResponseBody::Body(bytes) = &mut body {
+                if let Some(annotated) = $crate::add_error_reference(bytes, request.trace_id) {
+                    *bytes = annotated;
+                    headers.delete("content-length")?;
+                }
+            }
+        }
+        headers.set($crate::TRACE_HEADER, request.trace_id)?;
+        if let Some(reference) = $crate::request_reference(request.trace_id) {
+            headers.set($crate::REQUEST_ID_HEADER, reference)?;
+        }
+        let now = ::worker::Date::now().as_millis();
+        if let Some(log) = request.finish($crate::Worker::$worker, status, None, now) {
+            if let Ok(fields) = ::worker::js_sys::JSON::parse(&log) {
+                ::worker::web_sys::console::log_1(&fields);
+            }
+        }
+        Ok(builder.with_headers(headers).body(body))
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

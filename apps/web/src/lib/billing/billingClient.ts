@@ -19,6 +19,7 @@ import { paywallFromResponse, type PaywallModel } from './planLimit.js';
 import type { AccountSession } from '../auth-fence.js';
 import { isJsonBodyTooLarge, readCappedJson } from '../api/cappedJson.js';
 import { parseErrorBody } from '../api/errors.js';
+import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
 import { isValidPlanRow, parseBillingDate, type PlanDTO } from './plans';
 import { isNonNegativeFiniteNumber, isUsagePeriod, type UsageSnapshot } from './usage';
 
@@ -77,6 +78,7 @@ export class BillingApiError extends Error {
 	readonly code: string;
 	/** Whether retrying the same request may succeed (envelope flag). */
 	readonly retryable: boolean;
+	requestId?: string;
 
 	constructor(
 		status: number,
@@ -211,6 +213,7 @@ async function requestJson<T>(
 ): Promise<{ data: T; status: number }> {
 	const controller = new AbortController();
 	let timedOut = false;
+	let requestId: string | undefined;
 	const timeoutError = () => new BillingApiError(
 		504,
 		label,
@@ -254,6 +257,7 @@ async function requestJson<T>(
 		});
 		const res = await Promise.race([headers, deadline]);
 		assertCurrent();
+		requestId = responseReference(res.headers);
 		if (!res.ok) {
 			let body: unknown = null;
 			try {
@@ -277,6 +281,7 @@ async function requestJson<T>(
 				if (!(error instanceof SyntaxError)) throw error;
 			}
 			assertCurrent();
+			requestId ??= responseReference(res.headers, body);
 			const parsed = parseErrorBody(body, res.status);
 			// Client-side calls surface 402/429 through the layout listener; if it
 			// has not registered yet, the pending model replays on subscription.
@@ -313,6 +318,12 @@ async function requestJson<T>(
 			const hint = parsed.message ? `: ${parsed.message}` : '';
 			throw new BillingApiError(res.status, label, hint, parsed.code, false, null);
 		}
+	} catch (error) {
+		if (error instanceof BillingApiError) {
+			error.requestId = requestId;
+			if (error.status >= 500) showRequestReference(requestId);
+		}
+		throw error;
 	} finally {
 		clearTimeout(timer);
 		owner?.signal.removeEventListener('abort', onRetire);

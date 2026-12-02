@@ -19,6 +19,7 @@ export interface Toast {
 	id: number;
 	message: string;
 	action?: ToastAction;
+	requestId?: string;
 }
 
 /** How long a toast stays up before it dismisses itself. */
@@ -92,11 +93,12 @@ function scheduleDismiss(id: number, durationMs: number): void {
  */
 export function pushToast(
 	message: string,
-	options: { action?: ToastAction; durationMs?: number } = {}
+	options: { action?: ToastAction; durationMs?: number; requestId?: string } = {}
 ): () => void {
 	const requested = options.durationMs ?? TOAST_DURATION_MS;
 	const durationMs = Number.isFinite(requested) && requested <= MAX_TIMER_DELAY_MS ? requested : TOAST_DURATION_MS;
 	const toast: Toast = { id: nextId++, message, ...(options.action ? { action: options.action } : {}) };
+	if (options.requestId) toast.requestId = options.requestId;
 	if (active.length === MAX_ACTIVE_TOASTS) clearTimer(active.shift()!.id);
 	active.push(toast);
 	if (durationMs > 0) scheduleDismiss(toast.id, durationMs);
@@ -118,4 +120,24 @@ export function clearToasts(): void {
 	if (active.length === 0) return;
 	active = [];
 	emit();
+}
+
+export const REQUEST_ID_HEADER = 'x-request-id';
+
+export function rayReference(value: string | null): string | undefined {
+	return /^([\da-f]{16})-[a-z]{3}$/i.exec(value ?? '')?.[1]?.toLowerCase();
+}
+
+export function responseReference(headers: Headers, body?: unknown): string | undefined {
+	const fromBody = body && typeof body === 'object' && Object.hasOwn(body, 'request_id')
+		? (body as { request_id: unknown }).request_id
+		: undefined;
+	return [headers.get(REQUEST_ID_HEADER), fromBody].find(
+		(value): value is string => typeof value === 'string' && value.length === 16 && /^[\da-f]+$/.test(value)
+	) ?? rayReference(headers.get('cf-ray'));
+}
+
+export function showRequestReference(requestId: string | undefined): void {
+	if (!requestId || typeof window === 'undefined' || active.some((toast) => toast.requestId === requestId)) return;
+	pushToast('', { requestId });
 }

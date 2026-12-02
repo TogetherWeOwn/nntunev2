@@ -19,6 +19,7 @@ use crate::{
 pub(super) struct WorkerSource<'a> {
     api: Fetcher,
     bearer: &'a str,
+    trace_id: Option<&'a str>,
     custody_secret: Zeroizing<String>,
     reader: S3Reader,
     root_version: [u8; 16],
@@ -38,6 +39,7 @@ impl<'a> WorkerSource<'a> {
     pub(super) fn from_env(
         env: &Env,
         bearer: &'a str,
+        trace_id: Option<&'a str>,
         observation: Option<Rc<ReadObservation>>,
     ) -> Option<Self> {
         let var = |name| env.var(name).ok().map(|value| value.to_string());
@@ -80,6 +82,7 @@ impl<'a> WorkerSource<'a> {
         Some(Self {
             api,
             bearer,
+            trace_id,
             custody_secret,
             reader,
             root_version: uuid(&var("PRIVATE_PLAYBACK_ROOT_VERSION")?)?,
@@ -94,6 +97,9 @@ impl<'a> WorkerSource<'a> {
         let signature =
             playback_custody::signature(self.custody_secret.as_bytes(), path, self.bearer)?;
         let headers = web_sys::Headers::new().ok()?;
+        if let Some(trace_id) = self.trace_id {
+            headers.set(nntune_logging::TRACE_HEADER, trace_id).ok()?;
+        }
         headers
             .set(
                 "authorization",

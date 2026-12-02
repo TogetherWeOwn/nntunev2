@@ -27,7 +27,7 @@
 //! See `README.md`.
 
 use futures_util::StreamExt;
-use nntune_logging::{Level, LogRecord, Worker as LogWorker};
+use nntune_logging::{finish_worker_request, Level, LogRecord, Worker as LogWorker};
 use worker::{console_log, Env, Request, Response, Result, RouteContext, Router};
 
 pub mod api_error;
@@ -145,16 +145,9 @@ fn headers_json() -> Result<worker::Headers> {
     Ok(headers)
 }
 
-/// Resolve the request trace from the inbound `x-trace-id` header: a valid
-/// 128-bit ID is kept, anything else (absent, malformed, untrusted) is
-/// replaced with a fresh random ID. The invalid value is never logged.
 fn inbound_trace_id(req: &Request) -> String {
-    let header = req
-        .headers()
-        .get(nntune_logging::TRACE_HEADER)
-        .ok()
-        .flatten();
-    nntune_logging::resolve_trace_id(header.as_deref())
+    let ray = req.headers().get("cf-ray").ok().flatten();
+    nntune_logging::resolve_request_trace(ray.as_deref(), None)
 }
 
 /// Read a deploy-time plain var, ignoring empty values. `BUILD_SHA` is
@@ -1375,7 +1368,7 @@ async fn store_upload_payload(env: &Env, payload_ref: &str, nzb_xml: &str, trace
 /// search → parse → probe → verify → match → write workflow. The resolved
 /// trace travels in every log line, in the `x-trace-id` response header, and
 /// in the queued message for the consumer.
-async fn search(req: &mut Request, ctx: &RouteContext<()>, trace_id: &str) -> Result<Response> {
+async fn search(req: &mut Request, ctx: &RouteContext<String>, trace_id: &str) -> Result<Response> {
     let caller = match authenticate_caller(req, &ctx.env, trace_id) {
         Ok(caller) => caller,
         Err(refused) => return refused,
@@ -1445,7 +1438,11 @@ async fn search(req: &mut Request, ctx: &RouteContext<()>, trace_id: &str) -> Re
 /// Validate an NZB upload and enqueue it; the consumer parses with
 /// `nntune-core`, probes the pool DO, and verifies before matching. Same
 /// trace contract as [`search`]: log lines, response header, queued message.
-async fn upload_nzb(req: &mut Request, ctx: &RouteContext<()>, trace_id: &str) -> Result<Response> {
+async fn upload_nzb(
+    req: &mut Request,
+    ctx: &RouteContext<String>,
+    trace_id: &str,
+) -> Result<Response> {
     let caller = match authenticate_caller(req, &ctx.env, trace_id) {
         Ok(caller) => caller,
         Err(refused) => return refused,
@@ -1554,7 +1551,7 @@ fn healthz() -> Result<Response> {
 /// checkpoint-store failure is 503 (never a fabricated status).
 /// Malformed IDs answer 404 without a log line (scanner noise stays out of
 /// the logs); valid IDs log one `status_checked` line under the trace.
-async fn job_status(req: &Request, ctx: &RouteContext<()>, trace_id: &str) -> Result<Response> {
+async fn job_status(req: &Request, ctx: &RouteContext<String>, trace_id: &str) -> Result<Response> {
     let caller = match authenticate_caller(req, &ctx.env, trace_id) {
         Ok(caller) => caller,
         Err(refused) => return refused,
@@ -1923,11 +1920,12 @@ mod tests {
     /// next `async fn` or the end of that source), as
     /// `search_route_denial_short_circuits_before_dispatch`.
     fn production_route(signature: &str) -> &'static str {
+        let opening = signature.find('(').expect("missing route parameter list");
         let rest = include_str!("lib.rs")
             .split_once("#[cfg(test)]")
             .expect("test module must exist")
             .0
-            .split_once(signature)
+            .split_once(&signature[..=opening])
             .unwrap_or_else(|| panic!("route {signature} must exist"))
             .1;
         rest.split_once("\nasync fn ")
@@ -3191,38 +3189,49 @@ mod tests {
     }
 }
 
+fn route_label(path: &str) -> &str {
+    match path {
+        "/healthz" | "/v1/ingest/search" | "/v1/ingest/nzb" => path,
+        path if path.starts_with("/v1/ingest/jobs/") => "/v1/ingest/jobs/{id}",
+        _ => "unknown",
+    }
+}
+
 #[cfg_attr(feature = "worker-entry", worker::event(fetch))]
 pub async fn main(req: Request, env: Env, _ctx: worker::Context) -> Result<Response> {
-    Router::new()
+    let start_ms = worker::Date::now().as_millis();
+    let trace_id = inbound_trace_id(&req);
+    let build_sha = build_sha_from_env(&env);
+    let path = req.path();
+    let response = Router::with_data(trace_id.clone())
         .get_async("/healthz", |_, _| async { healthz() })
         .post_async("/v1/ingest/search", |mut req, ctx| async move {
-            // Resolve once per request: the same trace rides the log lines,
-            // the `x-trace-id` response echo, and the queued message. Every
-            // response below passes through `with_trace`, so error shapes
-            // from the admission/meter paths stay byte-identical.
-            let trace_id = inbound_trace_id(&req);
+            let trace_id = ctx.data.clone();
             search(&mut req, &ctx, &trace_id)
                 .await
                 .map(|r| with_trace(r, &trace_id))
         })
         .post_async("/v1/ingest/nzb", |mut req, ctx| async move {
-            let trace_id = inbound_trace_id(&req);
+            let trace_id = ctx.data.clone();
             upload_nzb(&mut req, &ctx, &trace_id)
                 .await
                 .map(|r| with_trace(r, &trace_id))
         })
         .get_async("/v1/ingest/jobs/:id", |req, ctx| async move {
-            let trace_id = inbound_trace_id(&req);
+            let trace_id = ctx.data.clone();
             job_status(&req, &ctx, &trace_id)
                 .await
                 .map(|r| with_trace(r, &trace_id))
         })
-        .or_else_any_method_async("/*catchall", |req, _| async move {
-            let trace_id = inbound_trace_id(&req);
+        .or_else_any_method_async("/*catchall", |_, ctx| async move {
+            let trace_id = ctx.data;
             json_error(ApiError::not_found("not found")).map(|r| with_trace(r, &trace_id))
         })
         .run(req, env)
         .await
+        .or_else(|_| json_error(ApiError::internal_error("internal error")))?;
+    let route = route_label(&path);
+    finish_worker_request!(response, Ingest, &trace_id, route, &build_sha, start_ms)
 }
 
 #[cfg(test)]
