@@ -17,6 +17,9 @@ pub(super) const RELEASE_PATH: &str = "/v1/track-requests/release";
 
 const SEARCHES_PER_MINUTE: u64 = 30;
 const CREATES_PER_MINUTE: u64 = 20;
+/// Member-read sweeps per member per minute (each scans the shared
+/// ledger for that member's open requests).
+const SWEEPS_PER_MINUTE: u64 = 4;
 /// Dimension named on the quota refusal's `x-plan-limit` header.
 pub(super) const QUOTA_DIMENSION: &str = "track_requests_month";
 
@@ -168,12 +171,25 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    // Best effort: a failed sweep leaves requests open until the next
-    // read; it never hides the caller's list.
-    let _ = ctx
+    // Best effort and throttled per member: a skipped or failed sweep
+    // leaves requests open until a later read or the admin queue sweeps;
+    // it never hides the caller's list.
+    if let Ok(true) = ctx
         .store
-        .sweep_track_requests(ctx.now, Some(&claims.user_id))
-        .await;
+        .reserve_rate_limit(
+            &claims.user_id,
+            "track_requests.sweep",
+            SWEEPS_PER_MINUTE,
+            ctx.now,
+            60,
+        )
+        .await
+    {
+        let _ = ctx
+            .store
+            .sweep_track_requests(ctx.now, Some(&claims.user_id))
+            .await;
+    }
     let month = tr::month_window(ctx.now);
     let quota = match allowance {
         None => serde_json::Value::Null,
