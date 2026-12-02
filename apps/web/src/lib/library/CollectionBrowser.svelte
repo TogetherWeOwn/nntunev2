@@ -105,10 +105,10 @@
 			<ul role="list" data-view={layout}>
 				{#each visible as row (`${row.kind}:${row.id}`)}
 					<li data-kind={row.kind}>
-						<img width="40" height="40" alt="" src={row.artAvailable && row.artPath ? `${row.artPath}?size=250` : ARTWORK_PLACEHOLDER_SRC} loading="lazy" referrerpolicy="no-referrer"
-								onload={() => { if (row.kind === 'Artist' && row.artAvailable && row.artPath) {
-									credits[row.id] ??= fetch(`${row.artPath}?size=250&credit=1`).then((reply) => reply.ok ? reply.json() : null).catch(() => null);
-								} }}
+						<img alt="" src={row.artAvailable && row.artPath ? `${row.artPath}?size=250` : row.artPath ?? ARTWORK_PLACEHOLDER_SRC} loading="lazy" referrerpolicy="no-referrer"
+							onload={({ currentTarget }) => { if (row.kind === 'Artist' && row.artAvailable && row.artPath && currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) {
+								credits[row.id] ??= fetch(`${row.artPath}?size=250&credit=1`).then((reply) => reply.ok ? reply.json() : null).catch(() => null);
+							} }}
 							onerror={({ currentTarget }) => {
 								if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) {
 									currentTarget.setAttribute('src', ARTWORK_PLACEHOLDER_SRC);
@@ -117,11 +117,11 @@
 						<div>
 							<strong>{row.title}</strong>
 							<p>{row.kind}{row.creator ? ` · ${row.creator}` : ''}</p>
-								{#await credits[row.id] then credit}
-									{#if credit && /^https:\/\/commons\.wikimedia\.org\/\?curid=\d+$/.test(credit.source)}
-										<a href={credit.source}>{credit.author} · {credit.license}</a>
-									{/if}
-								{/await}
+							{#await credits[row.id] then credit}
+								{#if credit && /^https:\/\/commons\.wikimedia\.org\/\?curid=\d+$/.test(credit.source)}
+									<a href={credit.source}>{credit.author} · {credit.license}</a>
+								{/if}
+							{/await}
 						</div>
 					</li>
 				{/each}
