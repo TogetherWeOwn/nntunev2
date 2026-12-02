@@ -1,17 +1,14 @@
 """Print the path-based review floor for the committed diff against origin/main."""
 
 from fnmatch import fnmatchcase
-from functools import partial
-from pathlib import Path
 import re
 import subprocess
 import sys
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
 BASE = "origin/main"
-DATA_SUBJECTS = {"account", "member", "personal", "data", "history", "favorites"}
+DATA_SUBJECTS = {"account", "member", "user", "users", "personal", "data", "history", "favorites"}
 DATA_ACTIONS = {"export", "delete", "deletion", "erase", "purge"}
 WORD_BOUNDARY = re.compile(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
@@ -42,13 +39,14 @@ def classify(paths, policy):
 
 
 def main():
-    git = partial(subprocess.check_output, cwd=ROOT)
+    git = subprocess.check_output
     try:
+        base = git(["git", "rev-parse", "--verify", BASE]).decode("ascii").strip()
         # Without rename detection, Git supplies the old and new paths.
-        diff = git(["git", "diff", "--name-only", "--no-renames", "-z", f"{BASE}...HEAD", "--"])
-        policy = yaml.safe_load(git(["git", "show", f"{BASE}:.github/review-tiers.yml"]))
+        diff = git(["git", "diff", "--no-relative", "--name-only", "--no-renames", "-z", f"{base}...HEAD", "--"])
+        policy = yaml.safe_load(git(["git", "show", f"{base}:.github/review-tiers.yml"]))
         print(classify(diff.decode("utf-8").split("\0")[:-1], policy))
-    except (OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.CalledProcessError, yaml.YAMLError) as exc:
         print("T0")
         sys.exit(f"Could not classify review paths: {exc}")
 

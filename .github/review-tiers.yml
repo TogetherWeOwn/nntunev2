@@ -14,26 +14,32 @@ sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reau
   credential, credentials, secret, secrets, vault, keys, privatekey, keyring,
   grant, grants, signing, signer, token, security, admin, privacy, erasure,
   migration, migrations, ruleset, rulesets, deploy, deployment, release,
-  infra, infrastructure, runbook, pem, p12, key, envelope, hyperdrive, wrangler, backup]
+  infra, infrastructure, runbook, pem, p12, key, envelope, hyperdrive, wrangler, backup,
+  permission, permissions, role, roles, access, admit, custody, cookie, cookies,
+  authorize, authorized, authenticate, authenticated, csrf, password, passwords,
+  jwt, hmac, signature, membership, checkout, subscription, subscriptions, webhook,
+  gdpr, entitlement, entitlements, deploys, releases]
 
 tiers:
+  # API and Stream mix access control with product code. List ordinary source files explicitly.
   ordinary: [
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "Cargo.toml", "Cargo.lock",
     "docs/**", "apps/web/**", "crates/**", "containers/**", "e2e/**",
-    "workers/api/**", "workers/stream/**", "workers/ingest/**", "workers/mb/**",
+    "workers/api/tests/**", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
+    "workers/stream/tests/**", "workers/stream/README.md", "workers/stream/src/choose.rs",
+    "workers/stream/src/range.rs", "workers/stream/src/yenc.rs", "workers/ingest/**", "workers/mb/**",
     "workers/observability/**", "workers/repair/**", "workers/transcode/**", "workers/youtube/**",
-    "fixtures/**", "scripts/**", ".github/fixtures/**", ".github/scripts/**",
+    "fixtures/**", "scripts/**",
     ".github/dependabot.yml",
   ]
   sensitive:
     # Review gates and their controlling policy.
     - ".github/review-tiers.yml"
     - ".github/workflows/**"
+    - ".github/scripts/**"
     - ".github/pull_request_template.md"
-    - ".github/scripts/*review_tier*.py"
-    - ".github/scripts/*pr_standards*.py"
-    - ".github/scripts/*workflow*.py"
-    - ".github/scripts/*ci_*.py"
+    - ".github/worker-toolchain.json"
+    - ".github/fixtures/**"
     - "scripts/post_pr_evidence.py"
     - "**/CODEOWNERS"
     - "AGENTS.md"
@@ -45,37 +51,28 @@ tiers:
     - "**/*schema.sql"
     # Runtime bindings, infrastructure, deployment and release automation.
     - "**/Dockerfile*"
-    - ".dockerignore"
-    - ".github/worker-toolchain.json"
     - "ci/**"
     - "config/**"
     - "ops/**"
     - "bin/**"
     - "docs/ops/**"
     - "docs/ops.md"
-    - ".github/scripts/*staging*.py"
-    - ".github/scripts/*production*.py"
-    - ".github/scripts/*binding_parity*.py"
+    - "containers/**/*.sh"
     - "scripts/*staging*"
     - "crates/nntune-config/**"
     # Access boundaries, including mixed entry points that enforce them.
     - "apps/web/src/hooks.server.ts"
+    - "apps/web/src/app.html"
     - "apps/web/src/routes/+layout*"
     - "apps/web/src/routes/account/**"
     - "apps/web/src/routes/pricing/**"
     - "apps/web/src/routes/settings/**"
     - "apps/web/src/lib/api/client*"
     - "apps/web/src/lib/signed-in-email*"
-    - "workers/api/src/handlers*/**"
-    - "workers/api/src/worker_entry.rs"
-    - "workers/api/src/magic_redemption*/**"
-    - "workers/api/src/rotation.rs"
-    - "workers/api/src/rate_limit.rs"
-    - "workers/api/src/native_rest.rs"
-    - "workers/api/src/subsonic_dispatch*/**"
-    - "workers/stream/src/enrolled_playback/**"
-    # Credential and key handling, including components named by format.
+    - "crates/nntune-ssrf-guard/**"
+    - "crates/nntune-core/src/origin_sealer.rs"
+    - "scripts/private_trial_publication_locks.sql"
+    - "**/tokens.ts"
     - "**/.env*"
-    # Member privacy controls and export/deletion.
     - "**/*listen_history_control*"
     - "docs/deletion-grace-period-copy-deck.md"

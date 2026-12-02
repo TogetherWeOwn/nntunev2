@@ -194,8 +194,10 @@ floors. Classified ordinary paths are T1, including docs. Sensitive and
 unclassified paths are T0. The highest floor applies across the diff,
 including deleted paths and both sides of renames.
 
-Run `python3 .github/scripts/review_tier.py` with PyYAML installed to
-classify the committed diff against `origin/main`. Review the diff for
+With PyYAML installed, fetch with `git fetch origin main` and run the
+target's classifier from the repo root with
+`git show origin/main:.github/scripts/review_tier.py | python3 -I -`.
+Missing output or an error requires T0. Review the diff for
 auth/session and authorization, payments, secrets/key handling, database
 migrations, workflows/rulesets, release/deploy/infra, and privacy or member
 export/deletion changes. Any of those behaviors, changes to review policy,
