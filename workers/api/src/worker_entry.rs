@@ -1410,7 +1410,8 @@ pub fn catalogue_store_for_postgres_test(
     attempts: std::rc::Rc<std::cell::Cell<usize>>,
 ) -> impl Store + SubsonicSnapshotCatalogueStore {
     PgStore {
-        app_client: Default::default(),
+        // One injected client, then none: these fixtures never pool.
+        app_client: crate::postgres::AppClientSlot::unpooled(),
         env: None,
         trace_id: "postgres-catalogue-test".into(),
         mirror_binding: if mirror_configured {
@@ -1437,7 +1438,8 @@ pub fn session_retry_store_for_postgres_test(
     client: tokio_postgres::Client,
 ) -> impl Store + SingleUseStore {
     PgStore {
-        app_client: Default::default(),
+        // One injected client, then none: these fixtures never pool.
+        app_client: crate::postgres::AppClientSlot::unpooled(),
         env: None,
         trace_id: "postgres-refresh-test".into(),
         mirror_binding: MirrorBinding::Configured,
