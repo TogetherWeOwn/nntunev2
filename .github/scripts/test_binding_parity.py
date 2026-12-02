@@ -54,15 +54,19 @@ class TestStagingMbConfig(unittest.TestCase):
         self.assertFalse(staging["preview_urls"])
         self.assertNotIn("routes", staging)
         self.assertNotIn("MB_STAGING_DISABLED", staging["vars"])
+        self.assertNotIn("ART_ENABLED", staging["vars"])
+        armed_art = tomllib.loads(render_staging_mb("arm", staging_id, self.manifest, True))
+        self.assertEqual(armed_art["env"]["staging"]["vars"]["ART_ENABLED"], "1")
         with self.assertRaises(ValueError):
             render_staging_mb("arm", self.pin["mb"]["prod"], self.manifest)
 
     def test_disarm_removes_catalogue_access_even_with_the_arm_variable(self):
         generated = tomllib.loads(
-            render_staging_mb("disarm", self.pin["mb"]["staging"], self.manifest)
+            render_staging_mb("disarm", self.pin["mb"]["staging"], self.manifest, True)
         )
         staging = generated["env"]["staging"]
         self.assertEqual(staging["vars"]["MB_STAGING_DISABLED"], "1")
+        self.assertNotIn("ART_ENABLED", staging["vars"])
         for key in ("hyperdrive", "kv_namespaces", "r2_buckets", "routes"):
             self.assertNotIn(key, staging)
         self.assertFalse(staging["workers_dev"])
