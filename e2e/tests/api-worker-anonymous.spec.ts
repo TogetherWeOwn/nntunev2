@@ -334,7 +334,7 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     await expect(probe(401, '<html>Not found</html>')).rejects.toThrow(/not JSON/);
     await expect(
       probe(401, workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE, items: [{"id": "fixture"}] })),
-    ).rejects.toThrow(/single error key/);
+    ).rejects.toThrow(/exactly the error and request_id keys/);
     await expect(probe(401, body, { 'X-NNTune-Session-Binding': 'fixture' })).rejects.toThrow(/session binding/);
   });
 
