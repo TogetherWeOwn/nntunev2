@@ -7137,6 +7137,7 @@ where
     // touch either re-extends the same epoch or reports the caller
     // lost the lease between the read and now. Only legacy callers
     // fall through to new-start gates after a lost continuation.
+    let mut lost_continuation = false;
     if let (Some(play_id), Some(row)) = (body.play_id.as_deref(), lease.as_ref()) {
         if row.is_continuation(&body.session_id, play_id, &body.track_id, ctx.now) {
             if is_private_play_id(play_id) && private_deadline.is_none() {
@@ -7173,7 +7174,9 @@ where
                         deadline,
                     );
                 }
-                Ok(false) => {}
+                // The touch lost to a concurrent end, takeover or expiry:
+                // never fall through to a new start on a stale read.
+                Ok(false) => lost_continuation = true,
                 Err(_) => return Err(internal()),
             }
         }
@@ -7182,16 +7185,17 @@ where
     // same session has since started, nor revives one it ended. Only
     // unbound legacy callers whose own play simply lapsed fall through to
     // the new-start gates.
-    let stale_renewal = body.play_id.as_deref().is_some_and(|play_id| {
-        lease.as_ref().is_some_and(|row| {
-            row.session_id == body.session_id
-                && if row.play_id == play_id {
-                    row.expires_at == 0
-                } else {
-                    row.is_live(ctx.now)
-                }
-        })
-    });
+    let stale_renewal = lost_continuation
+        || body.play_id.as_deref().is_some_and(|play_id| {
+            lease.as_ref().is_some_and(|row| {
+                row.session_id == body.session_id
+                    && if row.play_id == play_id {
+                        row.expires_at == 0
+                    } else {
+                        row.is_live(ctx.now)
+                    }
+            })
+        });
     if (strict_continuation && body.play_id.is_some()) || stale_renewal {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
@@ -23480,6 +23484,28 @@ pub(crate) mod tests {
             serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
         );
         let issued: serde_json::Value = serde_json::from_str(&issued.body).unwrap();
+        // An end landing between a renewal's read and its touch: the
+        // renewal answers 409 and never reacquires the released lease.
+        let mut released = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        released.expires_at = 0;
+        *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(released.clone());
+        let racing = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({
+                "track_id": "track-9", "session_id": "tab-a", "play_id": issued["play_id"],
+            }),
+        );
+        assert_eq!(racing.status, 409, "{}", racing.body);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], released);
+        // Restore the live lease for the end below.
+        h.store.playback_leases.borrow_mut().insert(
+            "user-plays-1".into(),
+            crate::playback::LeaseRow {
+                expires_at: issued["lease_expires_at"].as_u64().unwrap(),
+                ..released
+            },
+        );
         let path = end_path(issued["play_id"].as_str().unwrap());
         let body = serde_json::json!({"session_id": "tab-a", "lease_epoch": issued["lease_epoch"]})
             .to_string();
