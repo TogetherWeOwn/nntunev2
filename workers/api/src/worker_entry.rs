@@ -7811,6 +7811,13 @@ fn render_header_pairs(
         cors.iter()
             .map(|(name, value)| ((*name).to_string(), value.clone())),
     );
+    if let Some(reference) = crate::logging::request_reference(trace_id) {
+        let header = crate::logging::REQUEST_ID_HEADER;
+        pairs.push((header.into(), reference.into()));
+        if !cors.is_empty() {
+            pairs.push(("access-control-expose-headers".into(), header.into()));
+        }
+    }
     pairs
 }
 
@@ -7823,11 +7830,13 @@ fn render(
     for (name, value) in render_header_pairs(response, cors, trace_id) {
         headers.append(&name, &value)?;
     }
-    Ok(
-        Response::from_body(ResponseBody::Body(response.body.clone().into_bytes()))?
-            .with_status(response.status)
-            .with_headers(headers),
-    )
+    let body = (response.status >= 400)
+        .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
+        .flatten()
+        .unwrap_or_else(|| response.body.clone().into_bytes());
+    Ok(Response::from_body(ResponseBody::Body(body))?
+        .with_status(response.status)
+        .with_headers(headers))
 }
 
 fn internal_response() -> handlers::Response {
@@ -7840,7 +7849,7 @@ fn internal_response() -> handlers::Response {
     }
 }
 
-fn internal_render(trace_id: &str) -> WorkerResult<Response> {
+pub(crate) fn internal_render(trace_id: &str) -> WorkerResult<Response> {
     render(&internal_response(), &[], trace_id)
 }
 
@@ -8148,7 +8157,7 @@ fn served_display_path(path: &str) -> String {
 /// `wrangler.toml.example`); never fail-closed, so a missing identity
 /// degrades the line instead of the request. Normalized through the shared
 /// validator, never logged raw.
-fn build_sha_from_env(env: &Env) -> String {
+pub(crate) fn build_sha_from_env(env: &Env) -> String {
     crate::logging::parse_build_sha(env_string(env, "BUILD_SHA").as_deref())
 }
 
@@ -8722,6 +8731,9 @@ async fn stream_service_get(
     headers.set("x-content-type-options", "nosniff")?;
     headers.delete("set-cookie")?;
     headers.set(crate::logging::TRACE_HEADER, trace_id)?;
+    if let Some(reference) = crate::logging::request_reference(trace_id) {
+        headers.set(crate::logging::REQUEST_ID_HEADER, reference)?;
+    }
     Ok(response)
 }
 
@@ -8835,30 +8847,48 @@ pub(crate) async fn collect_worker_body(req: &mut Request, body_cap: usize) -> C
     collect_body_with_cap(declared_len, source, body_cap).await
 }
 
-pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
-    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-    if crate::ingest_session_http::Route::claims(&req.path()) {
-        return crate::ingest_session_worker::dispatch(req, &env).await;
+pub(crate) fn request_trace(req: &Request) -> String {
+    let header = |name| req.headers().get(name).ok().flatten();
+    if req.path().starts_with("/internal/")
+        && req
+            .url()
+            .is_ok_and(|url| url.host_str() == Some("nntune-api"))
+    {
+        return crate::logging::resolve_trace_id(header(crate::logging::TRACE_HEADER).as_deref());
     }
-    // Trace ID first: every record below carries it, including the
-    // fail-closed paths. An invalid inbound value is dropped, never logged.
-    let incoming_trace = req
-        .headers()
-        .get(crate::logging::TRACE_HEADER)
-        .ok()
-        .flatten();
-    let trace_id = crate::logging::resolve_trace_id(incoming_trace.as_deref());
+    crate::logging::resolve_request_trace(header("cf-ray").as_deref(), None)
+}
+
+pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
+    let trace_id = request_trace(&req);
     let start_ms = now_millis();
     // Build identity first: every record below carries it, including the
     // fail-closed paths. An absent or invalid var becomes explicit
     // `"unknown"`, never a missing key.
     let build_sha = build_sha_from_env(&env);
+    let finish_early = |result, route: &str| {
+        crate::request_reference::finish(
+            result,
+            crate::logging::RequestLog {
+                trace_id: &trace_id,
+                route,
+                build_sha: &build_sha,
+                start_ms,
+            },
+            false,
+        )
+    };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if crate::ingest_session_http::Route::claims(&req.path()) {
+        let result = crate::ingest_session_worker::dispatch(req, &env).await;
+        return finish_early(result, "/v1/ingest/sessions/{action}");
+    }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if req.path() == handlers::private_trial::worker::IDENTITY_PATH {
         let response =
             handlers::private_trial::worker::probe_identity(&req, &env, &build_sha, &trace_id)
                 .await;
-        return render(&response, &[], &trace_id);
+        return finish_early(render(&response, &[], &trace_id), "private_trial_identity");
     }
     let Some(config) = config_from_env(&env) else {
         // Misconfiguration is an operator problem; clients only ever see
@@ -8869,14 +8899,20 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             &trace_id,
             serde_json::json!({"error_class": "internal_error", "build_sha": build_sha, "release": build_sha}),
         );
-        return internal_render(&trace_id);
+        return finish_early(
+            internal_render(&trace_id),
+            &served_display_path(&req.path()),
+        );
     };
     // `GET /healthz` reports the same normalized identity the log lines carry.
     let config = config.with_build_sha(Some(build_sha.as_str()));
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let trial = if req.method() == Method::Post && req.path() == handlers::private_trial::PATH {
         let Some(selection) = handlers::private_trial::worker::selected(&env) else {
-            return render(&handlers::not_found(), &[], &trace_id);
+            return finish_early(
+                render(&handlers::not_found(), &[], &trace_id),
+                "private_trial",
+            );
         };
         Some(selection)
     } else {
@@ -8993,9 +9029,10 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             "api.request.served",
             &trace_id,
             serde_json::json!({
+                "request_id": crate::logging::request_reference(&trace_id),
                 "route": route,
                 "status_code": status,
-                "error_class": error_class.or_else(|| response_error_code(status, "")),
+                "error_class": error_class.or_else(|| served_error_class(status, "")),
                 "duration_ms": now_millis().saturating_sub(start_ms),
                 "build_sha": build_sha,
                 "release": build_sha,
@@ -9025,6 +9062,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         crate::logging::Level::Info
     };
     let mut fields = serde_json::json!({
+        "request_id": crate::logging::request_reference(&trace_id),
         "route": format!("{served_method} {served_path}"),
         "status_code": response.status,
         "duration_ms": now_millis().saturating_sub(start_ms),
@@ -9032,7 +9070,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         "release": build_sha,
     });
     if response.status >= 400 {
-        if let Some(code) = response_error_code(response.status, &response.body) {
+        if let Some(code) = served_error_class(response.status, &response.body) {
             fields["error_class"] = serde_json::Value::String(code);
         }
     }
@@ -9047,6 +9085,14 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         &config.origin,
     );
     render(&response, &cors, &trace_id)
+}
+
+fn served_error_class(status: u16, body: &str) -> Option<String> {
+    response_error_code(status, body).or(match status {
+        500.. => Some("server_error".to_owned()),
+        400.. => Some("client_error".to_owned()),
+        _ => None,
+    })
 }
 
 /// Client address for audit rows and rate-limit keys. Header data is not

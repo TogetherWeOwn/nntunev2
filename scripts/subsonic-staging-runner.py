@@ -289,7 +289,7 @@ class StagingPostTransport:
             and re.fullmatch(
                 rb'\{"subsonic-response":\{"status":"failed","version":"1\.16\.1",'
                 rb'"type":"nntune","serverVersion":"[0-9A-Za-z.+-]{1,64}","openSubsonic":true,'
-                rb'"error":\{"code":40,"message":"Wrong username or password\."\}\}\}',
+                rb'"error":\{"code":40,"message":"Wrong username or password\.(?: \(reference [0-9a-f]{16}\))?"\}\}\}',
                 response.body,
             ),
             "response-mismatch",

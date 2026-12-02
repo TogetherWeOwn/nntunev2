@@ -234,6 +234,8 @@ mod ledger_wasm_test {
 #[cfg(target_arch = "wasm32")]
 mod subsonic_measurement;
 
+mod request_reference;
+
 // The synthetic Node build exports only the adapter, not the Worker entry
 // whose database transport imports the Cloudflare-only sockets module.
 #[cfg(not(any(
@@ -255,16 +257,32 @@ pub async fn main(
 ) -> worker::Result<worker::Response> {
     // Admit measurement on the raw request before the SDK copies its URL.
     #[cfg(target_arch = "wasm32")]
-    if let Some(response) = subsonic_measurement::mount(&req, &env).await {
-        return opaque_subsonic_result(response);
+    {
+        let start_ms = worker_entry::now_millis();
+        if let Some(response) = subsonic_measurement::mount(&req, &env).await {
+            let ray = req.headers().get("cf-ray").ok().flatten();
+            let trace_id = logging::resolve_request_trace(ray.as_deref(), None);
+            return finish_subsonic(response, &trace_id, "/rest/{measurement}", &env, start_ms);
+        }
+        let mut req = worker::Request::from(req);
+        if is_subsonic_request(&req) {
+            use nntune_subsonic::routes::{route, Route};
+            let trace_id = worker_entry::request_trace(&req);
+            let operation = match route(&req.path()) {
+                Route::Endpoint(name) | Route::PublicEndpoint(name) | Route::Unsupported(name) => {
+                    name
+                }
+                Route::Hls => "hls.m3u8",
+                Route::Unknown => "{unknown}",
+            };
+            let route = format!("{} /rest/{operation}", req.method());
+            let response = subsonic_response(&mut req, &env, &trace_id).await;
+            return finish_subsonic(response, &trace_id, &route, &env, start_ms);
+        }
+        worker_entry::dispatch(req, env).await
     }
-    let req = worker::Request::from(req);
-    #[cfg(target_arch = "wasm32")]
-    if is_subsonic_request(&req) {
-        let mut req = req;
-        return opaque_subsonic_result(subsonic_response(&mut req, env).await);
-    }
-    worker_entry::dispatch(req, env).await
+    #[cfg(not(target_arch = "wasm32"))]
+    worker_entry::dispatch(worker::Request::from(req), env).await
 }
 
 #[cfg(all(
@@ -492,6 +510,33 @@ fn opaque_subsonic_result<T>(result: worker::Result<T>) -> worker::Result<T> {
     result.map_err(|_| worker::Error::RustError("Subsonic request failed".into()))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn finish_subsonic(
+    result: Result<Response>,
+    trace_id: &str,
+    route: &str,
+    env: &Env,
+    start_ms: u64,
+) -> Result<Response> {
+    let response = opaque_subsonic_result(result).or_else(|_| {
+        use nntune_subsonic::staging_rejection::{
+            RejectionFormat::Xml, StagingRejection::Unavailable,
+        };
+        subsonic_staging_response::respond_fixed_rejection(Unavailable, Xml)
+            .map(|response| response.with_status(500))
+    });
+    request_reference::finish(
+        response,
+        logging::RequestLog {
+            trace_id,
+            route,
+            build_sha: &worker_entry::build_sha_from_env(env),
+            start_ms,
+        },
+        true,
+    )
+}
+
 #[cfg(test)]
 mod subsonic_routing_tests {
     use super::{is_subsonic_path, opaque_subsonic_result, subsonic_rest_enabled};
@@ -515,9 +560,8 @@ mod subsonic_routing_tests {
             .split_once("\n}\n")
             .unwrap()
             .0;
-        assert!(fetch.contains("return opaque_subsonic_result(response);"));
-        assert!(fetch
-            .contains("return opaque_subsonic_result(subsonic_response(&mut req, env).await);"));
+        assert_eq!(fetch.matches("return finish_subsonic(response,").count(), 2);
+        assert!(include_str!("lib.rs").contains("let response = opaque_subsonic_result(result)"));
     }
 
     #[test]
@@ -548,7 +592,7 @@ mod subsonic_routing_tests {
 
 /// Serve one Subsonic request with bounded query and POST form input.
 #[cfg(target_arch = "wasm32")]
-async fn subsonic_response(req: &mut Request, env: Env) -> Result<Response> {
+async fn subsonic_response(req: &mut Request, env: &Env, trace_id: &str) -> Result<Response> {
     let value = env
         .var("SUBSONIC_REST_ENABLED")
         .ok()
@@ -629,12 +673,16 @@ async fn subsonic_response(req: &mut Request, env: Env) -> Result<Response> {
     };
 
     if enabled {
-        let trace = req
-            .headers()
-            .get(crate::logging::TRACE_HEADER)
-            .ok()
-            .flatten();
-        return worker_entry::subsonic_mount(&method, &path, query, &body, env, trace, req).await;
+        return worker_entry::subsonic_mount(
+            &method,
+            &path,
+            query,
+            &body,
+            env.clone(),
+            Some(trace_id.to_owned()),
+            req,
+        )
+        .await;
     }
     let app = SubsonicApp::production(MemStore::empty());
     let res = app.handle(&method, &path, query, &body);

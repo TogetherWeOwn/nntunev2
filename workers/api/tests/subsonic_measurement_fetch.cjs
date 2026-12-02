@@ -39,7 +39,9 @@ async function main() {
   const refusedRoute = async (worker, endpoint, method) => {
     const response = await fetchWith(worker)(endpoint, method === 'GET' ? { f: 'json' } : albumParams,
       headers, method);
-    return [response.status, await response.text()];
+    const reference = response.headers.get('x-request-id');
+    assert.match(reference, /^[a-f0-9]{16}$/);
+    return [response.status, (await response.text()).replace(` (reference ${reference})`, '')];
   };
   const ordinary = [];
 
@@ -150,11 +152,13 @@ async function main() {
       assert.equal(response.headers.get('cache-control'), 'private, no-store');
       const envelope = await response.json();
       const { serverVersion } = envelope['subsonic-response'];
+      const reference = response.headers.get('x-request-id');
+      assert.match(reference, /^[a-f0-9]{16}$/);
       assert.equal(typeof serverVersion, 'string');
       assert.deepEqual(envelope, {
         'subsonic-response': {
           status: 'failed', version: '1.16.1', type: 'nntune', serverVersion, openSubsonic: true,
-          error: { code: 44, message: 'Invalid API key.' },
+          error: { code: 44, message: `Invalid API key. (reference ${reference})` },
         },
       });
     } finally {

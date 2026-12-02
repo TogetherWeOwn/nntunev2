@@ -594,6 +594,11 @@ fn is_dotted_quad(word: &str) -> bool {
         && octets.next().is_none()
 }
 
+mod request;
+pub use request::{
+    add_error_reference, request_reference, resolve_request_trace, RequestLog, REQUEST_ID_HEADER,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;

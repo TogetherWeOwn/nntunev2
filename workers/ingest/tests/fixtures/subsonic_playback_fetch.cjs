@@ -154,6 +154,9 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   const blocked = await fetch('bytes=12-23');
   assert.equal(blocked.status, 500);
   assert.equal(blocked.headers.get('location'), null);
+  const reference = blocked.headers.get('x-request-id');
+  assert.match(reference, /^[a-f0-9]{16}$/);
+  assert.ok((await blocked.text()).includes(`Service unavailable. (reference ${reference})`));
   assert.equal(streamCalls, beforeRedirect + 1);
 
   const updateTitle = (expression) => execFileSync('psql', [
