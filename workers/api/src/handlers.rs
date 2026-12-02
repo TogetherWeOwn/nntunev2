@@ -266,6 +266,10 @@ pub struct Config {
     pub stripe_webhook_secret: Option<String>,
     pub(crate) paid_invite_billing: bool,
     pub(crate) stripe_portal_configuration: Option<String>,
+    /// Missing-track requests (`crate::track_requests`, migration 0065):
+    /// off unless the Worker var `TRACK_REQUESTS_ENABLED` is exactly
+    /// `"1"`. Off, every request route is the plain unknown-path 404.
+    pub(crate) track_requests: bool,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -356,6 +360,7 @@ impl Config {
             stripe_webhook_secret: None,
             paid_invite_billing: false,
             stripe_portal_configuration: None,
+            track_requests: false,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -5300,6 +5305,9 @@ where
 #[path = "listen_history_controls.rs"]
 mod listen_history_controls;
 
+#[path = "track_requests_http.rs"]
+mod track_requests_http;
+
 #[allow(dead_code)] // Prepared, with no production route or caller.
 #[path = "listen_history_receiver.rs"]
 mod listen_history_receiver;
@@ -9229,6 +9237,7 @@ where
         return dispatch_browser_session(ctx, req, route, expected_session_binding).await;
     }
     use listen_history_controls as listens;
+    use track_requests_http as requests;
     if let ("GET", Some(user_id)) = (
         req.method.as_str(),
         crate::native_rest::admin_invite_tree_user(bare_path),
@@ -9362,6 +9371,20 @@ where
         ("POST", path) if path.starts_with("/v1/admin/invites/") => {
             admin_invite_revoke(ctx, req).await
         }
+        // Missing-track requests (migration 0065): dormant unless the
+        // flag is on, so with it off each path is the unknown-path 404.
+        // Member paths are cookie-session only and outside the bearer
+        // scope map; admin paths keep the non-enumerable posture.
+        ("GET", requests::ME_PATH) if ctx.cfg.track_requests => requests::me(ctx, req).await,
+        ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
+            requests::create(ctx, req).await
+        }
+        ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
+            requests::search(ctx, req).await
+        }
+        ("POST", requests::RELEASE_PATH) if ctx.cfg.track_requests => {
+            requests::release(ctx, req).await
+        }
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served
         // native paths); unserved shapes stay 404 on preflight too.
@@ -9398,6 +9421,10 @@ pub(crate) mod tests {
 
     mod paid_invite_clock {
         include!("paid_invite_clock_tests.rs");
+    }
+
+    mod track_requests_http {
+        include!("track_requests_http_tests.rs");
     }
 
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
