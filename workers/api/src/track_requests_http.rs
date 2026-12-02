@@ -471,14 +471,16 @@ where
         Err(resp) => return resp,
     };
     // Gated like the admin writes: a deletion-fenced or demoted admin
-    // gets the plain 404 and sweeps nothing. A store failure only skips
-    // the sweep.
-    if let Ok(false) = ctx
+    // gets the plain 404 and sweeps nothing. The queue is served only
+    // after that gate succeeds: a failed check fails closed, like any
+    // unconfirmed admin.
+    match ctx
         .store
         .admin_sweep_track_requests(&claims.user_id, ctx.now)
         .await
     {
-        return not_found();
+        Ok(true) => {}
+        Ok(false) | Err(_) => return not_found(),
     }
     match ctx.store.admin_track_requests().await {
         Ok(requests) => json_response(200, serde_json::json!({"requests": requests})),

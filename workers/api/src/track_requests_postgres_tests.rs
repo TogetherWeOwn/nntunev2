@@ -6,11 +6,22 @@ use tokio_postgres::{config::Host, Client, Config, NoTls};
 
 /// The CI step's own template copy, never the shared `nntune_ci`.
 async fn connect() -> Client {
-    let config: Config = std::env::var("NNTUNE_TEST_DATABASE_URL")
+    connect_to("nntune_track_requests_ci").await
+}
+
+/// The race test's separate template copy, so it never shares state with
+/// the lifecycle test.
+async fn race_connect() -> Client {
+    connect_to("nntune_track_requests_race_ci").await
+}
+
+async fn connect_to(dbname: &str) -> Client {
+    let mut config: Config = std::env::var("NNTUNE_TEST_DATABASE_URL")
         .expect("requires the disposable Actions database")
         .parse()
         .unwrap();
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));
+    config.dbname(dbname);
     // `hostaddr` overrides the host as the TCP destination: refuse it.
     assert!(config.get_hostaddrs().is_empty());
     assert!(matches!(config.get_hosts(), [Host::Tcp(host)]
@@ -702,7 +713,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     assert_eq!(a.supporters, 1);
 }
 
-/// Spawn one `create_on` on its own connection.
+/// Spawn one `create_on` on its own race-database connection.
 fn spawn_create(
     user: &'static str,
     mbid: &'static str,
@@ -710,7 +721,7 @@ fn spawn_create(
     new_id: &'static str,
 ) -> tokio::task::JoinHandle<CreateOutcome> {
     tokio::spawn(async move {
-        let mut client = connect().await;
+        let mut client = race_connect().await;
         create_on(
             &mut client,
             user,
@@ -725,42 +736,58 @@ fn spawn_create(
     })
 }
 
-/// Hold `lock_sql` in an open transaction, start two creates that must
-/// queue behind it, then release it and collect both outcomes.
-async fn race(
-    lock_sql: &str,
-    first: (&'static str, &'static str, Allowance, &'static str),
-    second: (&'static str, &'static str, Allowance, &'static str),
+/// Run `hold_sql` in an open transaction, start `writers`, wait until a
+/// separate autocommit observer sees every writer waiting on a lock in
+/// this test's own database (so the contested lock is always exercised),
+/// then commit and collect the outcomes, sorted.
+async fn hold_then_release(
+    hold_sql: &str,
+    writers: Vec<(&'static str, &'static str, Allowance, &'static str)>,
 ) -> Vec<CreateOutcome> {
-    let holder = connect().await;
+    let holder = race_connect().await;
+    let holder_pid: i32 = holder
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
     holder
-        .batch_execute(&format!("BEGIN; {lock_sql};"))
+        .batch_execute(&format!("BEGIN; {hold_sql};"))
         .await
         .unwrap();
-    let a = spawn_create(first.0, first.1, first.2, first.3);
-    let b = spawn_create(second.0, second.1, second.2, second.3);
-    // Release only once Postgres reports both writers waiting on a lock,
-    // so the race always exercises the contested lock.
+    let handles: Vec<_> = writers
+        .into_iter()
+        .map(|(user, mbid, allowance, id)| spawn_create(user, mbid, allowance, id))
+        .collect();
+    // A separate connection, one autocommit statement per poll: a
+    // transaction's own `pg_stat_activity` snapshot would never refresh.
+    let observer = race_connect().await;
     let mut blocked = 0;
     for _ in 0..200 {
-        blocked = holder
+        blocked = observer
             .query_one(
                 "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                   AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
-                &[],
+                   AND wait_event_type = 'Lock' AND pid <> $1 AND pid <> pg_backend_pid()",
+                &[&holder_pid],
             )
             .await
             .unwrap()
             .get::<_, i64>(0);
-        if blocked >= 2 {
+        if blocked >= handles.len() as i64 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert_eq!(blocked, 2, "both creates must queue on the lock");
-    assert!(!a.is_finished() && !b.is_finished());
+    assert_eq!(
+        blocked,
+        handles.len() as i64,
+        "every writer must queue on the holder's lock"
+    );
+    assert!(handles.iter().all(|handle| !handle.is_finished()));
     holder.batch_execute("COMMIT").await.unwrap();
-    let mut outcomes = vec![a.await.unwrap(), b.await.unwrap()];
+    let mut outcomes = Vec::new();
+    for handle in handles {
+        outcomes.push(handle.await.unwrap());
+    }
     outcomes.sort_by_key(|outcome| format!("{outcome:?}"));
     outcomes
 }
@@ -770,18 +797,26 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
     const C1: &str = "tr-race-1";
     const C2: &str = "tr-race-2";
     const C3: &str = "tr-race-3";
+    const C4: &str = "tr-race-4";
+    const C5: &str = "tr-race-5";
+    const C6: &str = "tr-race-6";
     const X: &str = "7a1c0e1e-0000-4000-8000-0000000000d1";
     const Y: &str = "7a1c0e1e-0000-4000-8000-0000000000d2";
     const Z: &str = "7a1c0e1e-0000-4000-8000-0000000000d3";
-    let client = connect().await;
+    const D: &str = "7a1c0e1e-0000-4000-8000-0000000000d4";
+    const V: &str = "7a1c0e1e-0000-4000-8000-0000000000d5";
+    let mut client = race_connect().await;
     client
         .batch_execute(&format!(
             "INSERT INTO users (id, email, created_at) VALUES ('{C1}', 'r1@example.test', 1), \
-               ('{C2}', 'r2@example.test', 1), ('{C3}', 'r3@example.test', 1);
+               ('{C2}', 'r2@example.test', 1), ('{C3}', 'r3@example.test', 1), \
+               ('{C4}', 'r4@example.test', 1), ('{C5}', 'r5@example.test', 1), \
+               ('{C6}', 'r6@example.test', 1);
              UPDATE plan_features SET enabled = TRUE, monthly_quota = 1 WHERE plan_id = 'pro';
+             UPDATE plan_features SET enabled = TRUE, monthly_quota = 0 WHERE plan_id = 'plus';
              {subs}
-             UPDATE users SET role = 'admin' WHERE id IN ('{C2}', '{C3}');",
-            subs = subscriptions("pro", &[C1]),
+             UPDATE users SET role = 'admin' WHERE id IN ('{C2}', '{C3}', '{C5}', '{C6}');",
+            subs = subscriptions("pro", &[C1, C4]),
         ))
         .await
         .unwrap();
@@ -792,13 +827,11 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
 
     // Two targets compete for one member's last unit: the user-row lock
     // makes the second spend see the first.
-    let outcomes = race(
+    let outcomes = hold_then_release(
         &format!("SELECT 1 FROM users WHERE id = '{C1}' FOR UPDATE"),
-        (C1, X, pro, "race-x"),
-        (C1, Y, pro, "race-y"),
+        vec![(C1, X, pro, "race-x"), (C1, Y, pro, "race-y")],
     )
     .await;
-    assert_eq!(outcomes.len(), 2);
     assert!(outcomes.contains(&CreateOutcome::QuotaExhausted { used: 1, limit: 1 }));
     assert!(outcomes
         .iter()
@@ -806,11 +839,12 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
 
     // Two members ask for one target at once: the target lock makes the
     // second join the first's open row.
-    let lock = format!("SELECT pg_advisory_xact_lock(hashtext('track_request:recording:{Z}'))");
-    let outcomes = race(
-        &lock,
-        (C2, Z, Allowance::Unlimited, "race-z2"),
-        (C3, Z, Allowance::Unlimited, "race-z3"),
+    let outcomes = hold_then_release(
+        &format!("SELECT pg_advisory_xact_lock(hashtext('track_request:recording:{Z}'))"),
+        vec![
+            (C2, Z, Allowance::Unlimited, "race-z2"),
+            (C3, Z, Allowance::Unlimited, "race-z3"),
+        ],
     )
     .await;
     let created = outcomes
@@ -821,13 +855,61 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         })
         .expect("one create");
     assert!(outcomes.contains(&CreateOutcome::Joined(created.clone())));
-    let supporters: i64 = client
+    assert_eq!(supporters_of_request(&client, &created).await, 2);
+
+    // A billing reconcile downgrading Pro to Plus holds the per-user lock:
+    // the spend waits, then resolves Plus (quota 0), not the handler's Pro.
+    let outcomes = hold_then_release(
+        &format!(
+            "SELECT pg_advisory_xact_lock(hashtext('{C4}')); \
+             UPDATE subscriptions SET plan_id = 'plus' WHERE user_id = '{C4}'"
+        ),
+        vec![(C4, D, pro, "race-d")],
+    )
+    .await;
+    assert_eq!(
+        outcomes,
+        [CreateOutcome::QuotaExhausted { used: 0, limit: 0 }]
+    );
+
+    // An erasure deleting a request's only supporter races a join: the
+    // join waits on the supporter row, then starts a fresh request.
+    let first = create_on(
+        &mut client,
+        C5,
+        &target(TargetKind::Recording, V),
+        Allowance::Unlimited,
+        month_window(NOW),
+        NOW,
+        "race-v5",
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, CreateOutcome::Created("race-v5".into()));
+    let outcomes = hold_then_release(
+        &format!("DELETE FROM users WHERE id = '{C5}'"),
+        vec![(C6, V, Allowance::Unlimited, "race-v6")],
+    )
+    .await;
+    assert_eq!(outcomes, [CreateOutcome::Created("race-v6".into())]);
+    let old: i64 = client
         .query_one(
-            "SELECT count(*) FROM track_request_supporters WHERE request_id = $1",
-            &[&created],
+            "SELECT count(*) FROM track_requests WHERE id = 'race-v5'",
+            &[],
         )
         .await
         .unwrap()
         .get(0);
-    assert_eq!(supporters, 2);
+    assert_eq!(old, 0);
+}
+
+async fn supporters_of_request(client: &Client, id: &str) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM track_request_supporters WHERE request_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
 }
