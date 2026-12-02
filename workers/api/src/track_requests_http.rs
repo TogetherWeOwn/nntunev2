@@ -53,6 +53,7 @@ struct CreateBody {
 #[serde(deny_unknown_fields)]
 struct StatusBody {
     status: String,
+    expected_status: String,
 }
 
 #[derive(Deserialize)]
@@ -458,7 +459,8 @@ where
     )
 }
 
-/// `GET /v1/admin/track-requests` — the queue, open first.
+/// `GET /v1/admin/track-requests` — the queue, open first, with the
+/// session binding the page's admin writes must echo.
 pub(super) async fn admin_list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -483,7 +485,10 @@ where
         Ok(false) | Err(_) => return not_found(),
     }
     match ctx.store.admin_track_requests().await {
-        Ok(requests) => json_response(200, serde_json::json!({"requests": requests})),
+        Ok(requests) => json_response(
+            200,
+            serde_json::json!({"requests": requests, "session_binding": session_binding(&claims)}),
+        ),
         Err(_) => internal(),
     }
 }
@@ -496,10 +501,12 @@ fn valid_request_id(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `PUT /v1/admin/track-requests/{id}` — decline, fulfil or reopen.
+/// `PUT /v1/admin/track-requests/{id}` — decline, fulfil or reopen, only
+/// from `expected_status` and under the page's session binding.
 pub(super) async fn admin_set_status<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -511,6 +518,9 @@ where
         Ok(claims) => claims,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
     let Some(id) = req
         .path
         .strip_prefix(ADMIN_ITEM_PREFIX)
@@ -521,12 +531,15 @@ where
     let Some(body) = object_body::<StatusBody>(req) else {
         return validation_failed("invalid request");
     };
-    let Some(status) = RequestStatus::parse(&body.status) else {
+    let (Some(status), Some(prior)) = (
+        RequestStatus::parse(&body.status),
+        RequestStatus::parse(&body.expected_status),
+    ) else {
         return validation_failed("status must be open, fulfilled or declined");
     };
     match ctx
         .store
-        .admin_set_track_request_status(&claims.user_id, id, status, &ctx.source_ip, ctx.now)
+        .admin_set_track_request_status(&claims.user_id, id, prior, status, &ctx.source_ip, ctx.now)
         .await
     {
         Ok(StatusOutcome::Applied { previous }) => json_response(
@@ -539,11 +552,13 @@ where
         Ok(StatusOutcome::OpenConflict) => {
             coded("conflict", "another request for this item is open")
         }
+        Ok(StatusOutcome::Stale { .. }) => coded("conflict", "this request's status changed"),
         Err(_) => internal(),
     }
 }
 
-/// `GET /v1/admin/plan-features` — every plan's track-request settings.
+/// `GET /v1/admin/plan-features` — every plan's track-request settings,
+/// with the session binding the page's writes must echo.
 pub(super) async fn admin_plan_features<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -554,9 +569,10 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    if let Err(resp) = ctx.authenticate_admin(req, false).await {
-        return resp;
-    }
+    let claims = match ctx.authenticate_admin(req, false).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
+    };
     match ctx.store.track_request_plan_features().await {
         Ok(rows) => {
             let plans: Vec<serde_json::Value> = rows
@@ -574,17 +590,22 @@ where
                     })
                 })
                 .collect();
-            json_response(200, serde_json::json!({"plans": plans}))
+            json_response(
+                200,
+                serde_json::json!({"plans": plans, "session_binding": session_binding(&claims)}),
+            )
         }
         Err(_) => internal(),
     }
 }
 
 /// `PUT /v1/admin/plan-features/{plan}/track_requests` — switch the
-/// feature for one paid plan and set its monthly quota.
+/// feature for one paid plan and set its monthly quota, under the page's
+/// session binding.
 pub(super) async fn admin_set_plan_feature<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -596,6 +617,9 @@ where
         Ok(claims) => claims,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
     let Some((plan_id, feature)) = req
         .path
         .strip_prefix(ADMIN_PLAN_FEATURE_PREFIX)

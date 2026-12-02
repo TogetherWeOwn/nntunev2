@@ -9402,7 +9402,7 @@ where
         ("PUT", path)
             if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_ITEM_PREFIX) =>
         {
-            requests::admin_set_status(ctx, req).await
+            requests::admin_set_status(ctx, req, expected_session_binding).await
         }
         ("GET", requests::ADMIN_PLAN_FEATURES_PATH) if ctx.cfg.track_requests => {
             requests::admin_plan_features(ctx, req).await
@@ -9410,7 +9410,7 @@ where
         ("PUT", path)
             if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_PLAN_FEATURE_PREFIX) =>
         {
-            requests::admin_set_plan_feature(ctx, req).await
+            requests::admin_set_plan_feature(ctx, req, expected_session_binding).await
         }
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served

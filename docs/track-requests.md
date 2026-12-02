@@ -58,12 +58,17 @@ requests for fulfilment at most four times a minute.
 Member routes require a cookie session. A presented bearer gets the
 404, and mutations require the exact Origin.
 
+The summary and both admin reads return a `session_binding`. The member
+request and both admin writes must echo it in the
+`x-nntune-session-binding` header. A missing binding, or one from a session
+that was since replaced, answers `412` and writes nothing.
+
 | Route | Purpose |
 |---|---|
-| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`) and the caller's requests |
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding` |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request |
+| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound |
 
 Request outcomes:
 
@@ -71,17 +76,18 @@ Request outcomes:
 - `409 conflict` when the caller can already play the target.
 - `402 plan_limit_exceeded` when the quota is spent. The response carries
   `x-plan-limit: track_requests_month=<n>` and
-  `x-plan-reset: next-utc-month`.
+  `x-plan-reset: next-utc-month`. Both headers are exposed to the
+  configured web origin.
 - `403 forbidden` when the caller is not eligible.
 
 Admin routes keep the non-enumerable admin posture:
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows) |
-| `PUT /v1/admin/track-requests/{id}` `{status}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed` |
-| `GET /v1/admin/plan-features` | Every plan's `track_requests` switch and quota |
-| `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota}` | Edit one paid plan; quota 0–10000; audited as `plan_feature.changed` |
+| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows), with `session_binding` |
+| `PUT /v1/admin/track-requests/{id}` `{status, expected_status}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed`. Session-bound. `409 conflict` with nothing written when the current status is not `expected_status` |
+| `GET /v1/admin/plan-features` | Every plan's `track_requests` switch and quota, with `session_binding` |
+| `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota}` | Edit one paid plan; quota 0–10000; audited as `plan_feature.changed`. Session-bound |
 
 ## Fulfilment
 

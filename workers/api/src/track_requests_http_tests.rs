@@ -30,7 +30,7 @@ fn routes() -> Vec<(&'static str, String, Option<String>)> {
         (
             "PUT",
             "/v1/admin/track-requests/req".into(),
-            Some(json!({"status": "declined"}).to_string()),
+            Some(json!({"status": "declined", "expected_status": "open"}).to_string()),
         ),
         ("GET", "/v1/admin/plan-features".into(), None),
         (
@@ -404,25 +404,19 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     assert_eq!(body(&queue)["requests"][0]["supporters"], 1);
 
     let item = format!("/v1/admin/track-requests/{id}");
-    let bad = send(&h, "PUT", &item, Some(json!({"status": "done"})), &admin);
+    let bad = put(&h, &item, Some(json!({"status": "done", "expected_status": "open"})), &admin);
     assert_eq!(bad.status, 422);
     // Positional arrays are not the object contract.
-    let array = send(&h, "PUT", &item, Some(json!(["declined"])), &admin);
+    let array = put(&h, &item, Some(json!(["declined"])), &admin);
     assert_eq!(array.status, 422);
-    let declined = send(
-        &h,
-        "PUT",
-        &item,
-        Some(json!({"status": "declined"})),
+    let declined = put(&h, &item,
+        Some(json!({"status": "declined", "expected_status": "open"})),
         &admin,
     );
     assert_eq!(declined.status, 200, "{}", declined.body);
     assert_eq!(body(&declined)["previous_status"], "open");
-    let missing = send(
-        &h,
-        "PUT",
-        "/v1/admin/track-requests/nope",
-        Some(json!({"status": "declined"})),
+    let missing = put(&h, "/v1/admin/track-requests/nope",
+        Some(json!({"status": "declined", "expected_status": "open"})),
         &admin,
     );
     assert_eq!(missing.status, 404);
@@ -432,7 +426,7 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
 
     // Auto-fulfil: shared audio lands, the next queue read sweeps.
     assert_eq!(
-        send(&h, "PUT", &item, Some(json!({"status": "open"})), &admin).status,
+        put(&h, &item, Some(json!({"status": "open", "expected_status": "declined"})), &admin).status,
         200
     );
     h.store
@@ -451,10 +445,7 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
         1
     );
     let path = "/v1/admin/plan-features/plus/track_requests";
-    let set = send(
-        &h,
-        "PUT",
-        path,
+    let set = put(&h, path,
         Some(json!({"enabled": true, "monthly_quota": 7})),
         &admin,
     );
@@ -489,14 +480,11 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
             422,
         ),
     ] {
-        let resp = send(&h, "PUT", path, Some(payload), &admin);
+        let resp = put(&h, path, Some(payload), &admin);
         assert_eq!(resp.status, status, "{path}: {}", resp.body);
     }
     // Switching a tier off removes eligibility immediately.
-    let off = send(
-        &h,
-        "PUT",
-        path,
+    let off = put(&h, path,
         Some(json!({"enabled": false, "monthly_quota": 7})),
         &admin,
     );
@@ -516,6 +504,65 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     h.store.deleting_users.borrow_mut().insert("admin1".into());
     let fenced = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
     assert_eq!((fenced.status, &fenced.body), (404, &unknown.body));
+}
+
+/// An admin PUT under the binding the admin page's reads hand its session.
+fn put(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str) -> Response {
+    let plans = send(h, "GET", "/v1/admin/plan-features", None, cookie);
+    let binding = body(&plans)["session_binding"].as_str().map(str::to_string);
+    put_bound(h, path, payload, cookie, binding.as_deref())
+}
+
+fn put_bound(
+    h: &Harness,
+    path: &str,
+    payload: Option<serde_json::Value>,
+    cookie: &str,
+    binding: Option<&str>,
+) -> Response {
+    let req = Request {
+        method: "PUT".into(),
+        path: path.into(),
+        cookie: Some(cookie.to_string()),
+        origin: Some(ORIGIN.into()),
+        authorization: None,
+        stripe_signature: None,
+        body: payload.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, binding))
+}
+
+#[test]
+fn admin_writes_need_the_page_binding_and_the_expected_status() {
+    let h = enabled();
+    let first = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &first, "recording", SONG_A))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &first);
+    let captured = body(&queue)["session_binding"].as_str().unwrap().to_string();
+    // A replacement session for the same admin gets a new binding.
+    let replaced = magic_login(&h, "admin@example.com");
+    let item = format!("/v1/admin/track-requests/{id}");
+    let status = json!({"status": "declined", "expected_status": "open"});
+    let plan = "/v1/admin/plan-features/plus/track_requests";
+    let feature = json!({"enabled": false, "monthly_quota": 9});
+    for binding in [None, Some(captured.as_str()), Some("not-a-binding")] {
+        for (path, payload) in [(&item, &status), (&plan.to_string(), &feature)] {
+            let refused = put_bound(&h, path, Some(payload.clone()), &replaced, binding);
+            assert_eq!(refused.status, 412, "{path}: {}", refused.body);
+            assert_eq!(body(&refused)["error"], "session binding mismatch");
+        }
+    }
+    // A stale expected status is a conflict: nothing written or audited.
+    let stale = json!({"status": "declined", "expected_status": "fulfilled"});
+    let refused = put(&h, &item, Some(stale), &replaced);
+    assert_eq!((refused.status, body(&refused)["code"].clone()), (409, json!("conflict")));
+    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+    assert_eq!(h.store.track_plan_features.borrow()[1].monthly_quota, Some(1));
+    assert!(h.store.track_audit.borrow().is_empty());
+    assert_eq!(put(&h, &item, Some(status), &replaced).status, 200);
 }
 
 fn set_previous(resp: &Response) -> serde_json::Value {
