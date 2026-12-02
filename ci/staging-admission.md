@@ -359,9 +359,11 @@ Product and QA approve the exact proposal head independently and record
 their decisions in the same PR conversation under `pr-<number>-product`
 and `pr-<number>-qa`. An approval-only follow-up enrolls the basis digest,
 approved commit, PR number, and both decisions under `production_smoke`.
-The verifier resolves the reviewed commit through the PR and matches the
-basis, contract, runner and workflow sources. Ordinary staging proof and
-the production smoke and cleanup receipt remain required. The private
+The verifier resolves the exact proposal parent of the policy-only
+approval commit and matches the basis, contract, runner, shared modules
+and workflow sources. Ordinary staging must deploy both Workers and
+bracket the first-attempt journey with exact Web and API build checks.
+The production smoke and cleanup receipt remain required. The private
 staging receipt path still uses its separate policy entries.
 
 ## Offline verification

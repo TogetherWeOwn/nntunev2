@@ -34,11 +34,20 @@ def closure_staging(actions, sha):
     run_id = str(runs[0]["id"])
     trusted_run(actions, run_id, ".github/workflows/deploy.yml", sha, "push")
     jobs = actions.attempt_jobs(run_id, "1")
-    for name in ("staging-api", "staging-web", "post-deploy-e2e / full journey (signup → library → meter → limits)"):
+    required = {
+        "staging-api": ("Deploy api to staging", "Record API deployment outcome"),
+        "staging-web": ("Deploy to staging",),
+        "post-deploy-e2e / full journey (signup → library → meter → limits)": (
+            "Check staging configuration", "Run full journey", "Enforce journey evidence gate (all-skipped must fail)"),
+    }
+    for name, steps in required.items():
         matches = [job for job in jobs if job.get("name") == name]
         require(len(matches) == 1 and matches[0].get("head_sha") == sha
                 and matches[0].get("status") == "completed" and matches[0].get("conclusion") == "success",
                 "Exact-build staging deployment or smoke failed")
+        # A real API deployment sets the journey's strict opening and closing
+        # identity assertions. A green unconfigured API job is insufficient.
+        require_steps(matches[0], steps, "Exact-build staging deployment or journey step skipped")
     return run_id
 
 

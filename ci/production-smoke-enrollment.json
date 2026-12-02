@@ -15,7 +15,7 @@
     },
     "upload-to-library": {
       "assertion": "fresh-publication-library",
-      "exclusion": null
+      "exclusion": "The smoke verifies publication and the listener's Library response. Refreshing the browser Library and proving the new row is rendered are outside this HTTP proof."
     },
     "play": {
       "assertion": "play-grant-and-companion-eof",

@@ -2584,10 +2584,31 @@ class WiringTests(Base):
         with self.assertRaisesRegex(Refused, "Unknown production smoke assertion"):
             smoke.enrolled_smoke({**policy, "production_smoke": {**approval, "basis_sha256": smoke.digest(changed_bytes)}},
                                  changed_bytes, contract)
-        with patch.object(smoke, "git") as git, patch.object(smoke, "git_file", return_value=b"changed"):
+        with patch.object(smoke, "git", side_effect=[b"", (SHA + "\n").encode(), b"ci/staging-admission-policy.json\n"]) as git, \
+                patch.object(smoke, "git_file", return_value=b"changed"):
             with self.assertRaisesRegex(Refused, "source drift"):
                 smoke.verify_enrollment(policy)
-            git.assert_any_call("merge-base", "--is-ancestor", SHA, "FETCH_HEAD")
+            git.assert_any_call("rev-parse", "FETCH_HEAD^")
+        with patch.object(smoke, "git", side_effect=[b"", (OTHER_SHA + "\n").encode()]):
+            with self.assertRaisesRegex(Refused, "only its approval commit"):
+                smoke.verify_enrollment(policy)
+
+    def test_production_smoke_refuses_green_staging_when_api_deployment_skipped(self):
+        import production_smoke_admission as smoke
+        from staging_admission import Refused
+
+        class FakeStaging:
+            def runs(self, _route):
+                return [{"id": 5}]
+
+            def attempt_jobs(self, _run_id, _attempt):
+                return [{"name": "staging-api", "head_sha": SHA, "status": "completed", "conclusion": "success",
+                         "steps": [{"name": "Deploy api to staging", "status": "completed", "conclusion": "skipped",
+                                    "number": 17}]}]
+
+        with patch.object(smoke, "trusted_run"):
+            with self.assertRaisesRegex(Refused, "deployment or journey step skipped"):
+                smoke.closure_staging(FakeStaging(), SHA)
 
     def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
         from production_smoke_admission import first_launch_only
