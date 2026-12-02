@@ -15,6 +15,8 @@ WORD_BOUNDARY = re.compile(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[
 def matches(pattern, path):
     if not pattern:
         return not path
+    if pattern == [""]:
+        return bool(path)
     if pattern[0] == "**":
         return any(matches(pattern[1:], path[i:]) for i in range(len(path) + 1))
     return bool(path) and fnmatchcase(path[0], pattern[0]) and matches(pattern[1:], path[1:])

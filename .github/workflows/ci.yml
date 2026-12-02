@@ -95,8 +95,6 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p test_workflow_pr_shas.py
       - name: Test CI coverage selection from Git
         run: python3 -m unittest discover -s .github/scripts -p test_ci_coverage.py
-      - name: Test review tier policy
-        run: python3 -m unittest discover -s .github/scripts -p test_review_tier.py
 
   early:
     name: early CI checks

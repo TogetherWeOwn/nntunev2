@@ -2,7 +2,7 @@
 # Globs are repo-relative and case-sensitive. * stays within a segment;
 # ** as a segment spans zero or more segments. Sensitive names match whole
 # words in any segment, including snake_case, kebab-case and CamelCase.
-# See CONTRIBUTING.md for content-based escalation and review requirements.
+# A trailing slash covers descendants. See CONTRIBUTING.md for escalation.
 
 version: 2
 default_tier: sensitive
@@ -23,12 +23,12 @@ tiers:
   # API and Stream mix access control with product code. List ordinary source files explicitly.
   ordinary: [
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore",
-    "docs/**", "apps/web/**", "crates/**", "containers/**",
-    "workers/api/tests/**", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
-    "workers/stream/tests/**", "workers/stream/README.md", "workers/stream/src/choose.rs",
-    "workers/stream/src/range.rs", "workers/stream/src/yenc.rs", "workers/ingest/**", "workers/mb/**",
-    "workers/observability/**", "workers/repair/**", "workers/transcode/**", "workers/youtube/**",
-    "fixtures/**", "scripts/**",
+    "docs/", "apps/web/", "crates/", "containers/",
+    "workers/api/tests/", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
+    "workers/stream/tests/", "workers/stream/README.md", "workers/stream/src/choose.rs",
+    "workers/stream/src/range.rs", "workers/stream/src/yenc.rs", "workers/ingest/", "workers/mb/",
+    "workers/observability/", "workers/repair/", "workers/transcode/", "workers/youtube/",
+    "fixtures/", "scripts/",
   ]
   sensitive:
     # Review gates and their controlling policy.
