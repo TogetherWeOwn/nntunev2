@@ -23827,6 +23827,14 @@ pub(crate) mod tests {
             let (_, body) = call(NOW + 30, "/v1/plays/heartbeat", beat);
             assert_eq!(body["lease"], "active", "{session}");
         }
+        // Renewing the slot-1 play keeps its play id and epoch.
+        let renewal = serde_json::json!({
+            "track_id": "track-9", "session_id": "channel-2", "play_id": second["play_id"],
+        });
+        let (status, renewed) = call(NOW + 30, "/v1/plays", renewal.clone());
+        assert_eq!(status, 200, "{renewed}");
+        assert_eq!(renewed["play_id"], second["play_id"]);
+        assert_eq!(renewed["lease_epoch"], second["lease_epoch"]);
         // Ending the second play frees its slot at once for the third.
         let end =
             serde_json::json!({"session_id": "channel-2", "lease_epoch": second["lease_epoch"]});
@@ -23836,6 +23844,8 @@ pub(crate) mod tests {
             end,
         );
         assert_eq!(body["lease"], "released");
+        let (status, _) = call(NOW + 31, "/v1/plays", renewal);
+        assert_eq!(status, 409, "an ended slot-1 play is never renewed");
         let (status, third) = start(NOW + 31, "channel-3");
         assert_eq!(status, 200, "{third}");
         // The ended play now reads superseded; the first is untouched.

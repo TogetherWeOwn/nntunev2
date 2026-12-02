@@ -7,7 +7,7 @@ SET search_path = public, pg_catalog;
 -- so each slot's epoch only grows. Rows go with the user (ON DELETE
 -- CASCADE), like `playback_leases`.
 CREATE TABLE IF NOT EXISTS public.playback_lease_slots (
-    user_id    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE
+    user_id    TEXT NOT NULL REFERENCES public.users (id) ON DELETE CASCADE
                CHECK (char_length(user_id) BETWEEN 1 AND 128),
     slot       INTEGER NOT NULL CHECK (slot BETWEEN 1 AND 63),
     session_id TEXT NOT NULL CHECK (char_length(session_id) BETWEEN 1 AND 128),

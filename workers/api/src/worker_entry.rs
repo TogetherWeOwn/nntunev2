@@ -669,6 +669,76 @@ pub(crate) async fn acquire_playback_lease_with_expiry(
     }
 }
 
+/// One-lease acquisition (private listening, browser and Subsonic
+/// playback) on slot 0. Call under the account lock: while any extra slot
+/// is still live from an ordinary multi-stream plan, the account already
+/// holds its one stream, so this reads as `Held` until that lease lapses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_sole_playback_lease_with_expiry(
+    client: &impl PgQuery,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    expires_at: u64,
+    takeover: bool,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    let lapse: Option<i64> = client
+        .query_typed_one(
+            crate::playback::playback_lease_slots_live_statement(),
+            &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+        .try_get("lapse")
+        .map_err(|_| StoreError)?;
+    if let Some(lapse) = lapse {
+        return Ok(crate::playback::LeaseAcquire::Held {
+            retry_after_secs: u64_of(lapse)?.saturating_sub(now),
+        });
+    }
+    acquire_playback_lease_with_expiry(
+        client,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        expires_at,
+        takeover,
+    )
+    .await
+}
+
+/// [`acquire_sole_playback_lease_with_expiry`] with the ordinary idle expiry.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_sole_playback_lease_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    takeover: bool,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    acquire_sole_playback_lease_with_expiry(
+        client,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        crate::playback::lease_expiry(now, continuation_deadline),
+        takeover,
+    )
+    .await
+}
+
 /// Every lease slot the user has, ordered by slot (slot 0 first).
 pub(crate) async fn query_playback_lease_slots(
     client: &impl PgQuery,
@@ -1265,6 +1335,28 @@ pub async fn private_aware_lease_for_postgres_test(
         continuation_deadline,
         takeover,
         1,
+    )
+    .await
+}
+
+/// The one-lease private acquisition on a disposable connection.
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+pub async fn sole_lease_for_postgres_test(
+    client: &tokio_postgres::Client,
+    user_id: &str,
+    session_id: &str,
+    play_id: &str,
+    now: u64,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    acquire_sole_playback_lease_on(
+        client,
+        user_id,
+        session_id,
+        "track",
+        play_id,
+        now,
+        now + 900,
+        false,
     )
     .await
 }

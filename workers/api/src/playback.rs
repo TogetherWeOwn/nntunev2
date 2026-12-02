@@ -293,17 +293,15 @@ pub enum SlotChoice {
 
 /// Pick the slot for a NEW play by `session_id`, allowing at most
 /// `max_streams` live leases (at least one; capped at
-/// [`MAX_LEASE_SLOTS`]):
-/// 1. the caller's own row in a usable slot (same-session re-acquire
-///    replaces its track, as with one lease);
-/// 2. otherwise, while fewer than `max_streams` other holders are live,
-///    the lowest usable slot that is empty or expired;
-/// 3. otherwise, with `takeover`, the usable live slot that would lapse
-///    first;
+/// [`MAX_LEASE_SLOTS`]). Live leases in every slot count, including slots
+/// at or above a lowered cap:
+/// 1. the session's live lease is replaced in place if its slot is below
+///    the cap, else `Held` (one session never holds two live leases);
+/// 2. otherwise, while fewer than `max_streams` leases are live, the
+///    session's own lapsed slot or the lowest free slot below the cap;
+/// 3. otherwise, with `takeover`, the live slot below the cap that would
+///    lapse first (never a free slot: that would exceed the cap);
 /// 4. otherwise `Held`, retrying when the first live lease lapses.
-///
-/// Live rows in slots at or above the cap (left by a plan downgrade) still
-/// count toward the cap until they lapse, but are never reused.
 pub fn choose_lease_slot(
     rows: &[SlotRow],
     session_id: &str,
@@ -313,40 +311,47 @@ pub fn choose_lease_slot(
 ) -> SlotChoice {
     let cap = max_streams.clamp(1, MAX_LEASE_SLOTS);
     let usable = |slot: u32| slot < cap;
-    if let Some((slot, _)) = rows
-        .iter()
-        .find(|(slot, row)| usable(*slot) && row.session_id == session_id)
-    {
-        return SlotChoice::Use(*slot);
-    }
-    let live_others: Vec<&SlotRow> = rows.iter().filter(|(_, row)| row.is_live(now)).collect();
-    let free = (0..cap).find(|slot| {
-        !rows
-            .iter()
-            .any(|(taken, row)| taken == slot && row.is_live(now))
-    });
-    if u32::try_from(live_others.len()).unwrap_or(u32::MAX) < cap {
-        if let Some(slot) = free {
-            return SlotChoice::Use(slot);
-        }
-    }
-    if takeover {
-        let victim = live_others
-            .iter()
-            .filter(|(slot, _)| usable(*slot))
-            .min_by_key(|(slot, row)| (row.expires_at.min(row.continuation_deadline), *slot))
-            .map(|(slot, _)| *slot);
-        if let Some(slot) = victim.or(free) {
-            return SlotChoice::Use(slot);
-        }
-    }
-    SlotChoice::Held {
-        retry_after_secs: live_others
+    let live: Vec<&SlotRow> = rows.iter().filter(|(_, row)| row.is_live(now)).collect();
+    let held = |live: &[&SlotRow]| SlotChoice::Held {
+        retry_after_secs: live
             .iter()
             .map(|(_, row)| row.retry_after_secs(now))
             .min()
             .unwrap_or(0),
+    };
+    // A session's live lease is replaced in place: the live count never
+    // grows. A live lease above a lowered cap is never reused or doubled;
+    // the session ends it or waits for it to lapse.
+    if let Some((slot, row)) = live.iter().find(|(_, row)| row.session_id == session_id) {
+        return if usable(*slot) {
+            SlotChoice::Use(*slot)
+        } else {
+            SlotChoice::Held {
+                retry_after_secs: row.retry_after_secs(now),
+            }
+        };
     }
+    let is_free = |slot: &u32| !live.iter().any(|(taken, _)| taken == slot);
+    if u32::try_from(live.len()).unwrap_or(u32::MAX) < cap {
+        let own = rows
+            .iter()
+            .find(|(slot, row)| usable(*slot) && row.session_id == session_id)
+            .map(|(slot, _)| *slot);
+        if let Some(slot) = own.filter(is_free).or_else(|| (0..cap).find(is_free)) {
+            return SlotChoice::Use(slot);
+        }
+    }
+    // At or over the cap a new lease must displace a live one in place.
+    if takeover {
+        if let Some((slot, _)) = live
+            .iter()
+            .filter(|(slot, _)| usable(*slot))
+            .min_by_key(|(slot, row)| (row.expires_at.min(row.continuation_deadline), *slot))
+        {
+            return SlotChoice::Use(*slot);
+        }
+    }
+    held(&live)
 }
 
 /// The row a heartbeat or end for `play_id` is judged against: the slot
@@ -438,6 +443,13 @@ pub fn playback_lease_slot_touch_statement() -> &'static str {
 /// Parameters: as [`playback_lease_release_statement`], on extra slots.
 pub fn playback_lease_slot_release_statement() -> &'static str {
     "UPDATE playback_lease_slots SET expires_at = 0, updated_at = GREATEST(playback_lease_slots.updated_at, $5) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_lease_slots.expires_at > $5 AND playback_lease_slots.continuation_deadline > $5 RETURNING epoch"
+}
+
+/// Parameters: user_id, now. The earliest lapse among the user's live
+/// extra slots, or NULL when none is live. One-lease callers (private
+/// listening, browser and Subsonic playback) refuse while this is set.
+pub fn playback_lease_slots_live_statement() -> &'static str {
+    "SELECT MIN(LEAST(expires_at, continuation_deadline)) AS lapse FROM playback_lease_slots WHERE user_id = $1 AND expires_at > $2 AND continuation_deadline > $2"
 }
 
 #[cfg(test)]
@@ -678,6 +690,28 @@ mod tests {
             }
         );
         assert_eq!(choose_lease_slot(&downgraded, "c", 2, true, NOW), Use(0));
+        // A takeover at the cap never opens a free slot beside a live
+        // lease above a lowered cap.
+        let lowered = [slot(0, "a", "p0", 0), slot(1, "b", "p1", NOW + 20)];
+        assert_eq!(
+            choose_lease_slot(&lowered, "c", 1, true, NOW),
+            Held {
+                retry_after_secs: 20
+            }
+        );
+        // A session whose only live lease sits above a lowered cap never
+        // gains a second live lease.
+        let above = [slot(2, "b", "p2", NOW + 7)];
+        assert_eq!(
+            choose_lease_slot(&above, "b", 2, false, NOW),
+            Held {
+                retry_after_secs: 7
+            }
+        );
+        assert_eq!(choose_lease_slot(&above, "c", 2, false, NOW), Use(0));
+        // A session's own lapsed slot is reused before a lower free slot.
+        let own = [slot(1, "a", "p1", 0)];
+        assert_eq!(choose_lease_slot(&own, "a", 2, false, NOW), Use(1));
         // The cap is bounded by the slot table.
         let many: Vec<SlotRow> = (0..MAX_LEASE_SLOTS)
             .map(|n| slot(n, &format!("s{n}"), &format!("p{n}"), NOW + 30))

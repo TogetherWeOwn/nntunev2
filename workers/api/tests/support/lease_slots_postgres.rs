@@ -2,8 +2,12 @@
 //! slots fill up to the cap, the next start is held, and a released slot
 //! is reused at once.
 use super::disposable_accounts::{self, Accounts};
-use nntune_api::playback::{self, LeaseAcquire};
-use nntune_api::worker_entry::lease_slots_for_postgres_test as acquire;
+use nntune_api::handlers::Store;
+use nntune_api::playback::LeaseAcquire;
+use nntune_api::worker_entry::{
+    lease_slots_for_postgres_test as acquire, session_retry_store_for_postgres_test,
+    sole_lease_for_postgres_test as sole,
+};
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -20,6 +24,10 @@ async fn start(user: &str, session: &str, play: &str, now: u64) -> LeaseAcquire 
     )
     .await
     .unwrap()
+}
+
+async fn store() -> impl Store {
+    session_retry_store_for_postgres_test(disposable_accounts::connect_guarded().await.unwrap())
 }
 
 #[tokio::test]
@@ -53,57 +61,72 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
         other => panic!("third start must be held, got {other:?}"),
     }
-    let slots: Vec<(i32, String)> = raw
-        .query(playback::playback_lease_slots_select_statement(), &[&user])
+    let slots: Vec<(u32, String)> = store()
+        .await
+        .playback_lease_slots(&user)
         .await
         .unwrap()
-        .iter()
-        .map(|row| (row.get("slot"), row.get("session_id")))
+        .into_iter()
+        .map(|(slot, row)| (slot, row.session_id))
         .collect();
     assert_eq!(slots, [(0, "a".to_string()), (1, "b".to_string())]);
-    // Release the extra slot; a stale touch stamped earlier cannot revive it.
-    let released = raw
-        .query(
-            playback::playback_lease_slot_release_statement(),
-            &[&user, &"b", &"play-b", &1i64, &(now as i64)],
-        )
+    // One-lease (private) acquisition refuses while an extra slot is live,
+    // even with slot 0 free.
+    assert!(store()
         .await
-        .unwrap();
-    assert_eq!(released.len(), 1);
-    let touched = raw
-        .query(
-            playback::playback_lease_slot_touch_statement(),
-            &[
-                &user,
-                &"b",
-                &"play-b",
-                &1i64,
-                &(now as i64 + 45),
-                &(now as i64 - 1),
-            ],
-        )
+        .release_playback_lease(&user, "a", "play-a", 1, now)
         .await
-        .unwrap();
-    assert!(touched.is_empty());
+        .unwrap());
+    match sole(&raw, &user, "private", "play-p", now).await.unwrap() {
+        LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
+        other => panic!("private acquisition must be held, got {other:?}"),
+    }
+    // Player a restarts in its own lapsed slot 0.
+    assert_eq!(
+        start(&user, "a", "play-a2", now).await,
+        LeaseAcquire::Acquired { epoch: 2 }
+    );
+    // Production touch reaches the extra slot (slot 0 misses first).
+    assert!(store()
+        .await
+        .touch_playback_lease(&user, "b", "play-b", 1, now, now + 45)
+        .await
+        .unwrap());
+    // Production release ends the extra slot; a touch stamped earlier
+    // cannot revive it.
+    assert!(store()
+        .await
+        .release_playback_lease(&user, "b", "play-b", 1, now)
+        .await
+        .unwrap());
+    assert!(!store()
+        .await
+        .touch_playback_lease(&user, "b", "play-b", 1, now - 1, now + 45)
+        .await
+        .unwrap());
+    assert!(!store()
+        .await
+        .release_playback_lease(&user, "b", "play-b", 1, now)
+        .await
+        .unwrap());
     assert_eq!(
         start(&user, "c", "play-c", now).await,
         LeaseAcquire::Acquired { epoch: 2 }
     );
-    let touched = raw
-        .query(
-            playback::playback_lease_slot_touch_statement(),
-            &[
-                &user,
-                &"c",
-                &"play-c",
-                &2i64,
-                &(now as i64 + 50),
-                &(now as i64 + 5),
-            ],
+    assert!(store()
+        .await
+        .touch_playback_lease(&user, "c", "play-c", 2, now + 5, now + 50)
+        .await
+        .unwrap());
+    let expiry: i64 = raw
+        .query_one(
+            "SELECT expires_at FROM public.playback_lease_slots WHERE user_id = $1 AND slot = 1",
+            &[&user],
         )
         .await
-        .unwrap();
-    assert_eq!(touched.len(), 1);
+        .unwrap()
+        .get(0);
+    assert_eq!(expiry, now as i64 + 50);
     accounts.cleanup().await;
     let left: i64 = disposable_accounts::connect()
         .await

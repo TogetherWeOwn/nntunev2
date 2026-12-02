@@ -25,7 +25,7 @@ use crate::{
         custody::{resolve_custody, PlaybackRoot, ResolvedPlayback},
         protect_digest_read,
     },
-    worker_entry::{acquire_playback_lease_on, with_deadline},
+    worker_entry::{acquire_sole_playback_lease_on, with_deadline},
 };
 
 /// Write-once value for a server-generated play and lease epoch. Keep the
@@ -219,7 +219,7 @@ impl PrivatePlayback<'_> {
             let mut play_id = random_id::<16>().map_err(|_| StoreError)?;
             play_id.insert_str(0, PRIVATE_PLAY_PREFIX);
             let LeaseAcquire::Acquired { epoch } =
-                acquire_playback_lease_on(&tx, user, tab, track, &play_id, start, end, false)
+                acquire_sole_playback_lease_on(&tx, user, tab, track, &play_id, start, end, false)
                     .await?
             else {
                 return Ok(None);

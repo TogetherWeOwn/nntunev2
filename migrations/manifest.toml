@@ -329,4 +329,4 @@ sha256 = "016fd75a3d8209117e06d5299bc8d57f89862557ba2a4244dd452c0d1124fe28"
 [[migration]]
 file = "0065_playback_lease_slots.sql"
 target = "app"
-sha256 = "a86cb00fec41a7ec6a2223997d90b394a2276fa31e9fd58c06bef3a5170a1e23"
+sha256 = "e6c4ca4e123a7583450a614fa594be2162dfd90dcf6e6dfc76e62f51c6efcc97"

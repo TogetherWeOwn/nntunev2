@@ -150,6 +150,7 @@ async fn history_uses_the_grant_privacy_decision() {
         .await
         .unwrap();
     first_admission_requires_each_lease_predicate().await;
+    extra_slot_lease_admits_only_its_own_live_play().await;
 }
 
 async fn pid(client: &Client) -> i32 {
@@ -325,4 +326,42 @@ async fn first_admission_requires_each_lease_predicate() {
     assert_eq!(export(&client, other, None).await.unwrap().len(), 4);
     let cleanup = "DELETE FROM public.users WHERE id IN ($1, $2)";
     client.execute(cleanup, &[&owner, &other]).await.unwrap();
+}
+
+/// A play held only in an extra lease slot (`playback_lease_slots`) admits
+/// its first event while live, and nothing once that slot was released.
+async fn extra_slot_lease_admits_only_its_own_live_play() {
+    use ListenEvent::Start;
+    use WriteOutcome::{Conflict, Written};
+    let mut client = connect().await;
+    let owner = format!("listen-{:x}-slot", rand::random::<u64>());
+    seed_owner(&client, &owner).await;
+    let slot = |number: u8, expires_at: i64| {
+        (
+            "INSERT INTO public.playback_lease_slots (user_id,slot,session_id,track_id,play_id,epoch,expires_at,updated_at,continuation_deadline)
+             VALUES ($1,1,'channel-2','catalogue-42',$2,1,$3,1000,1900)
+             ON CONFLICT (user_id, slot) DO UPDATE SET play_id = EXCLUDED.play_id, expires_at = EXCLUDED.expires_at",
+            grant_play_id(number),
+            expires_at,
+        )
+    };
+    // Slot 0 holds a different play; only slot 1 names playback 7.
+    seed_lease(&client, &owner, 6).await;
+    let (sql, play, expires) = slot(7, 1045);
+    client
+        .execute(sql, &[&owner, &play, &expires])
+        .await
+        .unwrap();
+    assert_eq!(write(&mut client, &owner, event(7, Start)).await, Written);
+    // Released (expiry 0): no first event is admitted for playback 8.
+    let (sql, play, expires) = slot(8, 0);
+    client
+        .execute(sql, &[&owner, &play, &expires])
+        .await
+        .unwrap();
+    assert_eq!(write(&mut client, &owner, event(8, Start)).await, Conflict);
+    client
+        .execute("DELETE FROM public.users WHERE id = $1", &[&owner])
+        .await
+        .unwrap();
 }
