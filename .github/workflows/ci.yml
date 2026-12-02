@@ -1663,6 +1663,8 @@ jobs:
         run: node --test ci/test-production-first-launch.mjs ci/test-production-private-smoke.mjs
       - name: Rehearse production Access smoke
         run: node --test ci/test-production-access-smoke.mjs
+      - name: Verify the owner-only mail relay without sending email
+        run: node --test ci/production-mail/worker.test.mjs
       - name: Unit-test candidate staging admission (offline synthetic evidence only)
         run: python3 ci/test_staging_admission.py
       - name: Test ordinary API build artifact verification offline
