@@ -108,7 +108,8 @@ export async function measureProductionSmoke(api, plan, env, signal) {
         'x-nntune-session-binding': binding },
     });
     const ack = res.ok ? await res.json() : null;
-    requireMatch(ack?.trackId === track && ack.playbackSessionId === session && UUID.test(ack.playId),
+    requireMatch(ack?.trackId === track && ack.playbackSessionId === session && ack.sessionBinding === binding &&
+      /^private_[a-zA-Z0-9_-]{22}$/.test(ack.playId),
       'Synthetic play grant differs');
     return `/v1/plays/media/${track}/${session}/${ack.playId}`;
   };

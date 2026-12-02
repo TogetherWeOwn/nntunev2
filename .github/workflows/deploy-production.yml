@@ -262,24 +262,23 @@ jobs:
           print(f"staging evidence job prerequisites ok: deploy run {latest['id']} on {sha}; receipt verification still required")
           PY
       - name: Verify candidate deployment and accepted journey receipt
-        if: inputs.mode != 'recover-worker'
-        env:
+        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''
+        env: &staging-proof-env
           GITHUB_TOKEN: ${{ github.token }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
-          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: python3 -I ci/staging_admission.py verify
+      - name: Verify the first-launch production smoke receipt
+        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id != ''
+        env: *staging-proof-env
         run: |
-          set -euo pipefail
-          if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
-            test "$DEPLOY_MODE" = promote
-            python3 -EsB ci/production_smoke_admission.py verify
-          else
-            python3 -I ci/staging_admission.py verify
-          fi
+          test "$DEPLOY_MODE" = promote
+          python3 -EsB ci/production_smoke_admission.py verify
 
   deploy-production:
     name: deploy-production

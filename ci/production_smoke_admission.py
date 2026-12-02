@@ -7,12 +7,13 @@ import re
 import sys
 from pathlib import Path
 
-from staging_admission import Actions, MAX_ARCHIVE, SHA, digest, read_archive, require, require_steps
+from staging_admission import Actions, MAX_ARCHIVE, SHA, current_identity, digest, read_archive, require, require_steps
 
 CLOSURE_SHA = "db9431adc52f3857e35083f553a9476bd6da7f6c"
 PRODUCER = ".github/workflows/production-first-launch.yml"
 REPO = "TogetherWeOwn/nntunev2"
 RUN = re.compile(r"[1-9][0-9]{0,15}")
+DEPLOYMENT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
 def trusted_run(actions, run_id, workflow, sha, event):
@@ -60,14 +61,19 @@ def verify_smoke(actions, sha, run_id):
     archive = actions.read(f"artifacts/{int(artifact['id'])}/zip", MAX_ARCHIVE)
     require(len(archive) == artifact.get("size_in_bytes") and "sha256:" + digest(archive) == artifact.get("digest"),
             "Production smoke archive differs")
-    require(read_archive(archive) == receipt(sha, run_id, staging_id), "Production smoke receipt differs")
+    proof = read_archive(archive)
+    require(proof == receipt(sha, run_id, staging_id, proof.get("deployments")), "Production smoke receipt differs")
     trusted_run(actions, run_id, PRODUCER, sha, "workflow_dispatch")
 
 
-def receipt(sha, run_id, staging_id):
+def receipt(sha, run_id, staging_id, deployments):
+    require(isinstance(deployments, dict) and set(deployments) == {"apiDeployment", "streamDeployment"}
+            and all(isinstance(value, str) and DEPLOYMENT.fullmatch(value) for value in deployments.values()),
+            "Production smoke deployment pins missing")
     return {"schema": 1, "repository": REPO, "sha": sha, "run_id": run_id, "run_attempt": "1",
             "closure_sha": CLOSURE_SHA, "staging_run_id": staging_id, "upload": "passed",
-            "stream_terminal": "passed", "settlement": "passed", "disarm": "verified", "cleanup": "absent"}
+            "stream_terminal": "passed", "settlement": "passed", "disarm": "verified", "cleanup": "absent",
+            "deployments": deployments}
 
 
 if __name__ == "__main__":
@@ -75,12 +81,16 @@ if __name__ == "__main__":
     require(SHA.fullmatch(sha) and os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong production smoke repository or candidate")
     actions = Actions(REPO, os.environ["GITHUB_TOKEN"])
+    if mode in ("prepare", "verify"):
+        current_identity(os.environ, sha)
     if mode == "prepare":
         print(closure_staging(actions, sha))
     elif mode == "verify":
         verify_smoke(actions, sha, os.environ["PRODUCTION_SMOKE_RUN_ID"])
     elif mode == "record":
-        pin = receipt(sha, os.environ["GITHUB_RUN_ID"], closure_staging(actions, sha))
-        (Path(os.environ["RUNNER_TEMP"]) / "staging-admission.json").write_text(json.dumps(pin) + "\n")
+        temp = Path(os.environ["RUNNER_TEMP"])
+        deployments = json.loads((temp / "production-smoke-deployments.json").read_text())
+        pin = receipt(sha, os.environ["GITHUB_RUN_ID"], closure_staging(actions, sha), deployments)
+        (temp / "staging-admission.json").write_text(json.dumps(pin) + "\n")
     else:
         raise SystemExit("Unsupported production smoke admission operation")

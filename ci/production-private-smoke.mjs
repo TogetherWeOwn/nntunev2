@@ -80,6 +80,7 @@ export async function runSmokePair(api, plan, { record, measure, cleanup }, sign
     signal.throwIfAborted();
     const apiDeployment = await allocate(api, baseApi, apiVersion);
     await measure({ apiDeployment, streamDeployment, signal });
+    return { apiDeployment, streamDeployment };
   } finally {
     await restore(api, account, pair);
     await cleanup();

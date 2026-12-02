@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cloudflare, HEX, requireMatch } from './production-first-launch-provider.mjs';
+import { assertSmokeWindow } from './production-first-launch.mjs';
 import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
 import { measureProductionSmoke } from './production-smoke-measure.mjs';
 import { retireProductionSmoke } from './production-smoke-cleanup.mjs';
@@ -25,17 +26,19 @@ try {
     await recoverSmokePair(api, plan);
     cleanup();
   } else {
+    await assertSmokeWindow(api, env, plan.account);
     requireMatch(plan.expiresAt > now + 60 && plan.expiresAt <= now + 1800 &&
       [plan.ownerSession, plan.listenerSession, plan.outsiderSession].every(
         session => /^[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{43}$/.test(session)) &&
       new Set([plan.ownerSession, plan.listenerSession, plan.outsiderSession]).size === 3,
     'Invalid active synthetic smoke custody');
-    await runSmokePair(api, plan, {
+    const deployments = await runSmokePair(api, plan, {
       record: pins => writeFileSync(join(env.RUNNER_TEMP, 'production-smoke-intent.json'),
         JSON.stringify(pins), { flag: 'wx', mode: 0o600 }),
       measure: ({ signal }) => measureProductionSmoke(api, plan, env, signal),
       cleanup,
     }, AbortSignal.any([signal.signal, AbortSignal.timeout((plan.expiresAt - now) * 1000 - 20_000)]));
+    writeFileSync(join(env.RUNNER_TEMP, 'production-smoke-deployments.json'), JSON.stringify(deployments), { flag: 'wx' });
   }
 } catch {
   console.error('::error::Protected production smoke or recovery refused. Reconcile synthetic custody and both Worker allocations.');

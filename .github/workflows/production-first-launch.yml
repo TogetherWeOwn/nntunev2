@@ -395,6 +395,14 @@ jobs:
           PRODUCTION_SMOKE_CLEANUP_S3_SECRET_ACCESS_KEY: ${{ secrets.PRODUCTION_SMOKE_CLEANUP_S3_SECRET_ACCESS_KEY }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
+          PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+          PRODUCTION_MAINTENANCE_SHA: ${{ vars.PRODUCTION_MAINTENANCE_SHA }}
+          PRODUCTION_MAINTENANCE_DEPLOYMENT: ${{ vars.PRODUCTION_MAINTENANCE_DEPLOYMENT }}
+          PRODUCTION_MAINTENANCE_VERSION: ${{ vars.PRODUCTION_MAINTENANCE_VERSION }}
+          PRODUCTION_ACCESS_OWNER_EMAIL: ${{ secrets.PRODUCTION_ACCESS_OWNER_EMAIL }}
+          PRODUCTION_ACCESS_OTP_ID: ${{ vars.PRODUCTION_ACCESS_OTP_ID }}
+          PRODUCTION_ACCESS_SERVICE_TOKEN_ID: ${{ vars.PRODUCTION_ACCESS_SERVICE_TOKEN_ID }}
         run: exec node ci/production-smoke-run.mjs
       - name: Confirm disarm and fixture absence after failed or cancelled smoke
         if: ${{ always() && inputs.phase == 'smoke' && (steps.smoke.outcome == 'failure' || steps.smoke.outcome == 'cancelled') }}
