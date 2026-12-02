@@ -33,16 +33,18 @@ def scopes(db):
     mark("artist", f"SELECT id FROM {dirty('artist')}",
          f"SELECT id FROM artist WHERE type IN {dirty('artist_type')} OR area IN {dirty('iso_3166_1')}")
     credits = (f"(SELECT id FROM {dirty('artist_credit_name')} UNION "
-               f"SELECT artist_credit FROM artist_credit_name WHERE artist IN {dirty('artist')})")
+               f"SELECT artist_credit FROM artist_credit_name WHERE artist IN {dirty('artist_dependants')})")
+    groups_with_changed_type = f"SELECT id FROM release_group WHERE type IN {dirty('release_group_primary_type')}"
     mark("release_group", f"SELECT id FROM {dirty('release_group')}",
-         f"SELECT id FROM release_group WHERE artist_credit IN {credits} "
-         f"OR type IN {dirty('release_group_primary_type')}")
+         f"SELECT id FROM release_group WHERE artist_credit IN {credits}", groups_with_changed_type)
+    groups_for_release = f"(SELECT id FROM {dirty('release_group_dependants')} UNION {groups_with_changed_type})"
     mark("release", f"SELECT id FROM {dirty('release')}",
          f"SELECT id FROM {dirty('release_country')}", f"SELECT id FROM {dirty('release_unknown_country')}",
-         f"SELECT id FROM release WHERE artist_credit IN {credits} OR release_group IN {scoped('release_group')}")
-    mediums = f"(SELECT id FROM {dirty('medium')} UNION SELECT id FROM medium WHERE release IN {dirty('release')})"
+         f"SELECT id FROM release WHERE artist_credit IN {credits} OR release_group IN {groups_for_release}")
+    mediums = (f"(SELECT id FROM {dirty('medium')} UNION "
+               f"SELECT id FROM medium WHERE release IN {dirty('release_dependants')})")
     mark("track", f"SELECT id FROM {dirty('track')}",
-         f"SELECT id FROM track WHERE medium IN {mediums} OR recording IN {dirty('recording')}")
+         f"SELECT id FROM track WHERE medium IN {mediums} OR recording IN {dirty('recording_dependants')}")
     mark("recording", f"SELECT id FROM {dirty('recording')}",
          f"SELECT recording AS id FROM track WHERE id IN {scoped('track')}")
     links = (f"(SELECT id FROM {dirty('link')} UNION SELECT id FROM link WHERE link_type IN {dirty('link_type')} "
@@ -51,11 +53,11 @@ def scopes(db):
     mark("url", f"SELECT id FROM {dirty('url')}")
     for relation, entity in (("l_artist_url", "artist"), ("l_recording_url", "recording")):
         mark("url", f"SELECT entity1 AS id FROM {relation} WHERE id IN {dirty(relation)} "
-             f"OR link IN {links} OR entity0 IN {dirty(entity)}")
+             f"OR link IN {links} OR entity0 IN {dirty(f'{entity}_dependants')}")
     mark("video", f"SELECT min(entity0,entity1) AS id FROM l_recording_recording "
          f"WHERE id IN {dirty('l_recording_recording')} OR link IN {links} "
-         f"OR entity0 IN {dirty('recording')} OR entity1 IN {dirty('recording')}")
-    mark("isrc", f"SELECT id FROM {dirty('recording')}",
+         f"OR entity0 IN {dirty('recording_dependants')} OR entity1 IN {dirty('recording_dependants')}")
+    mark("isrc", f"SELECT id FROM {dirty('recording_dependants')}",
          f"SELECT recording AS id FROM isrc WHERE id IN {dirty('isrc')}")
     return set(db.execute("SELECT kind, id FROM scope"))
 

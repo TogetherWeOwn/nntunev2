@@ -52,6 +52,12 @@ LOOKUPS = {
     "l_artist_url": "link entity0 entity1", "l_recording_url": "link entity0 entity1",
     "l_recording_recording": "link entity0 entity1", "isrc": "recording",
 }
+DEPENDANT_FIELDS = {
+    "artist": {"id", "gid"},
+    "release_group": {"id", "gid", "type"},
+    "release": {"id", "gid"},
+    "recording": {"id", "gid"},
+}
 
 
 def shape(table):
@@ -124,6 +130,15 @@ def connect(path):
     return db
 
 
+def mark_dirty(db, table, owners, changed=None):
+    kinds = [table]
+    fields = DEPENDANT_FIELDS.get(table)
+    if fields and (changed is None or fields.intersection(changed)):
+        kinds.append(f"{table}_dependants")
+    db.executemany("INSERT OR IGNORE INTO dirty VALUES (?,?)",
+                   ((kind, owner) for kind in kinds for owner in owners))
+
+
 def mutate(db, change):
     if change.table not in SOURCE:
         return
@@ -136,7 +151,7 @@ def mutate(db, change):
             raise RefreshError("incomplete_source_row")
         db.execute(f"INSERT INTO {table} VALUES ({','.join('?' for _ in fields)})",
                    tuple(values[c] for c in fields))
-        db.execute("INSERT OR IGNORE INTO dirty VALUES (?,?)", (table, values[owner]))
+        mark_dirty(db, table, (values[owner],))
         return
 
     if not set(keys) <= change.key.keys():
@@ -146,15 +161,21 @@ def mutate(db, change):
     known = tuple(column for column in fields if column in change.key)
     condition = " AND ".join(f"{column} IS ?" for column in known)
     args = tuple(convert(column, change.key[column]) for column in known)
-    row = db.execute(f"SELECT {owner} FROM {table} WHERE {condition}", args).fetchone()
+    columns = (owner, *(column for column in values if column != owner))
+    row = db.execute(f"SELECT {','.join(columns)} FROM {table} WHERE {condition}", args).fetchone()
     if row is None:
         raise RefreshError("source_row_missing")
     if change.operation == "d":
         db.execute(f"DELETE FROM {table} WHERE {condition}", args)
-    elif not values:
+        mark_dirty(db, table, (row[0],))
         return
-    else:
-        assignment = ",".join(f"{column}=?" for column in values)
-        db.execute(f"UPDATE {table} SET {assignment} WHERE {condition}", (*values.values(), *args))
-        db.execute("INSERT OR IGNORE INTO dirty VALUES (?,?)", (table, values.get(owner, row[0])))
-    db.execute("INSERT OR IGNORE INTO dirty VALUES (?,?)", (table, row[0]))
+
+    # Legacy updates carry full new rows. Unchanged retained fields cannot
+    # change output or invalidate dependant projections.
+    changed = {column: values[column] for column, old in zip(columns, row)
+               if column in values and values[column] != old}
+    if not changed:
+        return
+    assignment = ",".join(f"{column}=?" for column in changed)
+    db.execute(f"UPDATE {table} SET {assignment} WHERE {condition}", (*changed.values(), *args))
+    mark_dirty(db, table, (row[0], changed.get(owner, row[0])), changed)
