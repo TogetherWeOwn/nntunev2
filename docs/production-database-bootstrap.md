@@ -631,7 +631,7 @@ verdict from an earlier attempt unverified.
 
 ### Setup role custody and lifecycle
 
-The dormant [role SQL](../.github/scripts/database_bootstrap_role.py)
+The [role lifecycle](../.github/scripts/database_bootstrap_role.py)
 uses the same plan's bare setup and owner roles. The separate custodian
 supplies an approved absolute expiry within two hours and a freshly
 generated password. SQL carries a SCRAM verifier derived from that password.
@@ -644,6 +644,18 @@ grant on the new role. Issuance checks that this grant carries neither
 SET nor INHERIT. CREATEDB is cluster-wide during the window. The protected
 setup caller pins the target database name. The aggregate reader keeps its
 own credential and grants.
+
+On PlanetScale, run approved setup and reader lifecycle operations through
+`run_planetscale` using the pinned plan, routed custodian login and private
+custody directory. PlanetScale terminates TLS at its proxy, so the backend
+`pg_stat_ssl` flag is false for these connections. The executor uses the
+same bounded bootstrap client with the pinned CA, hostname verification
+and a temporary passfile. The SQL still checks the database, session
+identity and role scope. Raw SQL for direct database connections retains
+its backend TLS guard. [PlanetScale connection behavior](https://planetscale.com/docs/postgres/connecting#connecting-to-your-database)
+
+For reader activation, launch readback, and retirement with a bound
+baseline, pass the approved launch database as the `database` argument.
 
 Keep the private issuance OID and require exclusive custody of the role
 through retirement. A duplicate issuance refuses. After ambiguous issuance,

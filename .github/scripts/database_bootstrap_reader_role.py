@@ -22,6 +22,8 @@ PHYSICAL_RELATIONS = f"""
 class ReaderRoleLifecycle(RoleLifecycle):
     """The same pinned custodian prepares, activates, fences and retires the reader."""
 
+    _operations = ("prepare", "activate", "fence", "retirement_readback", "retire")
+
     def __init__(self, raw_setup, issuer):
         self.plan = setup_plan(raw_setup)
         self.maintenance = self.plan.maintenance

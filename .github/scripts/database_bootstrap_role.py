@@ -1,14 +1,18 @@
-"""Dormant SQL for a protected setup-role custodian. No connection entry point."""
+"""SQL and verified connection handling for a protected database custodian."""
 
 import base64
+import copy
 import hashlib
 import hmac
 import re
 import secrets
+import tempfile
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from database_bootstrap_preflight import catalog_probe_sql
-from database_bootstrap_setup import setup_plan
+from database_bootstrap_setup import run_sql, setup_plan, tls_environment
 
 
 def scram_verifier(password):
@@ -45,7 +49,51 @@ DRAIN_SESSIONS = """
 
 
 class RoleLifecycle:
+    _require_backend_tls = True
+    _client_issuer = None
+    _operations = ()
+
+    def run_planetscale(self, operation, *args, login, password, custody, database=None):
+        """Run one lifecycle statement over pinned, hostname-verified libpq TLS.
+
+        PlanetScale's proxy terminates client TLS. A backend pg_stat_ssl
+        flag is therefore not a transport check for this execution path.
+        """
+        plan = self.plan
+        database = self.maintenance if database is None else database
+        custody = Path(custody)
+        if (operation not in self._operations or plan.port != 5432
+                or not plan.host.endswith(".psdb.cloud")
+                or not isinstance(login, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]+\." + re.escape(plan.branch_id), login)
+                or not isinstance(password, str) or not password.isprintable()
+                or not 0 < len(password.encode("utf-8")) <= 1024
+                or database not in (plan.maintenance, plan.launch)
+                or not custody.is_dir() or custody.stat().st_mode & 0o077):
+            raise ValueError("invalid PlanetScale custodian scope")
+        managed = copy.copy(self)
+        managed._require_backend_tls = False
+        managed._client_issuer = login.split(".", 1)[0]
+        sql = getattr(managed, operation)(*args).encode("ascii")
+        if not 0 < len(sql) <= 16 * 1024:
+            raise ValueError("invalid lifecycle statement size")
+        with tempfile.TemporaryDirectory(prefix="database-role-", dir=custody) as scratch:
+            env = tls_environment(scratch, plan, database, login, password)
+            env["PATH"] = "/usr/bin:/bin"
+            env.pop("PGPASSWORD")
+            passfile = Path(scratch) / "pgpass"
+            with passfile.open("x", encoding="utf-8") as out:
+                passfile.chmod(0o600)
+                fields = (plan.host, str(plan.port), database, login, password)
+                out.write(":".join(value.replace("\\", "\\\\").replace(":", "\\:") for value in fields) + "\n")
+            env["PGPASSFILE"] = str(passfile)
+            return run_sql(sql, env, time.monotonic() + 30)
+
     def _transaction(self, body, result="", *, database=None, guard=""):
+        tls_guard = "" if not self._require_backend_tls else (
+            "OR NOT EXISTS (SELECT FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl)"
+        )
+        issuer_guard = f"OR current_user <> '{self._client_issuer}'" if self._client_issuer else ""
         return f"""BEGIN;
 SET LOCAL search_path = pg_catalog;
 SET LOCAL statement_timeout = '10s';
@@ -58,7 +106,7 @@ DECLARE
 BEGIN
     IF current_database() <> '{database or self.maintenance}' OR session_user <> current_user
        OR current_user = '{self.name}'
-       OR NOT EXISTS (SELECT FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl) {guard} THEN
+       {tls_guard} {issuer_guard} {guard} THEN
         RAISE EXCEPTION 'wrong custodian session';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('{self.name}', 0));
@@ -78,8 +126,11 @@ class SetupRoleLifecycle(RoleLifecycle):
     issuance OID private and reconcile an ambiguous commit before any mutation.
     """
 
+    _operations = ("issue", "fence", "retire")
+
     def __init__(self, raw_plan):
         plan = setup_plan(raw_plan)
+        self.plan = plan
         catalog_probe_sql(plan.maintenance, plan.launch, plan.setup_role)
         self.maintenance = plan.maintenance
         self.name = plan.setup_role
