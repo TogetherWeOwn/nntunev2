@@ -4,7 +4,9 @@
  * the Worker's state fields to what a member sees.
  */
 
-import type { TrackRequestQuota, TrackRequestState, TrackRequestStatus } from './api/client.js';
+import type {
+	CreatedTrackRequest, TrackRequestQuota, TrackRequestRelease, TrackRequestState, TrackRequestStatus
+} from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
 
 /**
@@ -27,6 +29,20 @@ export function trackRequestHint(state: TrackRequestState): string {
 	if (action === 'vote') return 'Requested by others — add your vote';
 	if (action !== 'request' || state.request_status === null) return '';
 	return `Your last request was ${TRACK_REQUEST_STATUS_LABELS[state.request_status].toLowerCase()}`;
+}
+
+/**
+ * Apply a confirmed create (created, joined or already requested) to the
+ * matching release or track, so its Request button goes away before any
+ * refresh. Returns the release unchanged when nothing matches.
+ */
+export function markRequested(shown: TrackRequestRelease, created: Pick<CreatedTrackRequest, 'id' | 'kind' | 'mbid'>): TrackRequestRelease {
+	const mark = <T extends TrackRequestState>(state: T): T =>
+		({ ...state, request_id: created.id, request_status: 'open', supporting: true, open_request: true });
+	if (created.kind === 'release')
+		return shown.release.mbid === created.mbid ? { ...shown, release: mark(shown.release) } : shown;
+	if (!shown.tracks.some((track) => track.recording_mbid === created.mbid)) return shown;
+	return { ...shown, tracks: shown.tracks.map((track) => track.recording_mbid === created.mbid ? mark(track) : track) };
 }
 
 /** Whether a new request or vote would be refused for quota. Admins never are. */

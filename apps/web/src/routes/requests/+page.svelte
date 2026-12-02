@@ -11,7 +11,7 @@
 	import { nextUtcMonthStart } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		formatTrackDuration, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
+		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
 		TRACK_REQUEST_STATUS_LABELS
 	} from '#lib/trackRequests.js';
 
@@ -20,6 +20,7 @@
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	const [queryMin, queryMax] = TRACK_REQUEST_QUERY_BOUNDS;
 	const queryRule = `Enter ${queryMin} to ${queryMax} characters, including at least ${queryMin} letters or digits in a row.`;
+	const refreshFailed = 'Requested. Couldn’t refresh the release; try again shortly.';
 	let owner: Fence | undefined;
 	let summary = $state.raw<TrackRequestSummary | null>(null);
 	let request = $state<AbortController>();
@@ -35,6 +36,7 @@
 	let heading: HTMLHeadingElement;
 	let queryInput = $state<HTMLInputElement>();
 	let releaseHeading = $state<HTMLHeadingElement>();
+	let opener = '';
 
 	const spent = $derived(limitHit || quotaSpent(summary?.quota ?? null));
 	const spentText = $derived(spentMessage(summary?.quota ?? null, nextUtcMonthStart()));
@@ -66,15 +68,28 @@
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
 
-	function load(fence: Fence | undefined) {
+	/**
+	 * Read the summary. A 404 means the feature is switched off and clears the
+	 * page; with `kept`, other failures call it instead of clearing.
+	 */
+	function load(fence: Fence | undefined, kept?: () => void) {
 		return run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
 			owner = guard;
 			summary = data;
 			if (!quotaSpent(data.quota)) limitHit = false;
 		}, (cause) => {
 			if (fatal(cause)) return;
-			clear(cause instanceof ApiError && cause.status === 404 ? unavailable : 'Couldn’t load your track requests. Reload to try again.');
+			if (cause instanceof ApiError && cause.status === 404) return clear();
+			if (kept) return kept();
+			clear('Couldn’t load your track requests. Reload to try again.');
 		});
+	}
+
+	const isMissing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
+
+	/** After an item 404, check whether the feature itself was switched off; keep the item message otherwise. */
+	async function recheck(fence: Fence) {
+		if (owner === fence) await load(fence, () => {});
 	}
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
@@ -117,9 +132,10 @@
 		actionError = fallback;
 	}
 
-	function search(event: SubmitEvent) {
+	async function search(event: SubmitEvent) {
 		event.preventDefault();
 		if (request || !owner) return;
+		const fence = owner;
 		const text = query.trim();
 		if (!isTrackRequestQuery(text)) {
 			queryError = queryRule;
@@ -127,28 +143,49 @@
 			return void queryInput?.focus();
 		}
 		queryError = actionError = notice = '';
-		void run(owner, (client, signal) => client.searchTrackRequestReleases(text, signal), (rows) => {
+		let missing = false;
+		await run(fence, (client, signal) => client.searchTrackRequestReleases(text, signal), (rows) => {
 			results = rows;
 			release = null;
 		}, (cause) => {
 			if (cause instanceof ApiError && cause.status === 422) return void (queryError = queryRule);
+			missing = isMissing(cause);
 			inlineFailure(cause, 'Search didn’t finish. Try again.');
 		});
+		if (missing) await recheck(fence);
 	}
 
-	function openRelease(hit: TrackRequestReleaseHit, focus = true) {
-		if (request || !owner) return Promise.resolve();
-		if (focus) actionError = notice = '';
-		return run(owner, (client, signal) => client.readTrackRequestRelease(hit.mbid, signal), async (data) => {
+	/** Open a release from the results, or with `focus` false refresh the one shown after a request. */
+	async function openRelease(hit: TrackRequestReleaseHit, focus = true) {
+		if (request || !owner) return;
+		const fence = owner;
+		if (focus) {
+			actionError = notice = '';
+			opener = hit.mbid;
+		}
+		let missing = false;
+		await run(fence, (client, signal) => client.readTrackRequestRelease(hit.mbid, signal), async (data) => {
 			release = data;
 			if (focus) {
 				await tick();
 				releaseHeading?.focus();
 			}
 		}, (cause) => {
-			if (cause instanceof ApiError && cause.status === 404) return void (actionError = 'That release is no longer in the catalogue.');
+			missing = isMissing(cause);
+			// A failed refresh never reverts the request already confirmed on screen.
+			if (!focus) return void (fatal(cause) || (actionError = refreshFailed));
+			if (missing) return void (actionError = 'That release is no longer in the catalogue.');
 			inlineFailure(cause, 'Couldn’t open that release. Try again.');
 		});
+		if (missing) await recheck(fence);
+	}
+
+	/** Close the release and return focus to the result that opened it. */
+	async function backToResults() {
+		release = null;
+		await tick();
+		const button = opener ? document.getElementById(`result-${opener}`) : null;
+		(button ?? queryInput)?.focus();
 	}
 
 	async function ask(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState) {
@@ -161,6 +198,7 @@
 		const fence = owner;
 		const shown = release.release;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
+			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid });
 			notice = created.outcome === 'created' ? `Requested “${title}”.`
 				: created.outcome === 'joined' ? `Added your vote for “${title}”.` : `You’ve already requested “${title}”.`;
 		}, (cause) => {
@@ -176,8 +214,9 @@
 		});
 		// Refresh quota, your list and the release's states; never resend the write.
 		if (owner !== fence) return;
-		await load(fence);
-		if (owner === fence && summary?.eligible) await openRelease(shown, false);
+		let refreshed = true;
+		await load(fence, () => { refreshed = false; actionError = refreshFailed; });
+		if (refreshed && owner === fence && summary?.eligible) await openRelease(shown, false);
 	}
 
 </script>
@@ -220,7 +259,7 @@
 			<form aria-labelledby="search-label" onsubmit={search}>
 				<label id="search-label" for="release-query">Search releases by title or artist</label>
 				<div class="controls">
-					<input id="release-query" name="query" type="search" required minlength={queryMin} maxlength={queryMax}
+					<input id="release-query" name="query" type="search" required minlength={queryMin}
 						autocomplete="off" bind:value={query} bind:this={queryInput} aria-invalid={!!queryError}
 						aria-describedby={queryError ? 'release-query-error' : undefined} oninput={() => { queryError = ''; }} />
 					<button class="nt-button" aria-disabled={!!request}>Search</button>
@@ -254,7 +293,7 @@
 				{:else}
 					<p>This release has no listed tracks.</p>
 				{/if}
-				<p><button type="button" class="nt-button nt-button--ghost" onclick={() => { release = null; }}>Back to results</button></p>
+				<p><button type="button" class="nt-button nt-button--ghost" onclick={backToResults}>Back to results</button></p>
 			</section>
 		{:else if results}
 			<section aria-labelledby="results-heading">
@@ -263,7 +302,7 @@
 					<ul class="results">
 						{#each results as hit (hit.mbid)}
 							<li>
-								<button type="button" class="link" aria-disabled={!!request} onclick={() => openRelease(hit)}>
+								<button type="button" id={`result-${hit.mbid}`} class="link" aria-disabled={!!request} onclick={() => openRelease(hit)}>
 									{hit.title}
 								</button>
 								<span>{hit.artist_name ?? 'Unknown artist'}{hit.year ? ` · ${hit.year}` : ''}</span>

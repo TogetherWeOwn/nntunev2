@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTrackDuration, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint } from './trackRequests.js';
+import { formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -52,5 +52,29 @@ describe('formatTrackDuration', () => {
 		expect(formatTrackDuration(187_000)).toBe('3:07');
 		expect(formatTrackDuration(3_723_000)).toBe('1:02:03');
 		expect(formatTrackDuration(null)).toBe('');
+	});
+});
+
+describe('markRequested', () => {
+	const release = {
+		release: { mbid: 'rel', title: 'Low Tide', artist_name: null, year: null, ...state() },
+		tracks: [
+			{ recording_mbid: 'a', title: 'A', duration_ms: null, medium_no: 1, track_no: 1, ...state() },
+			{ recording_mbid: 'b', title: 'B', duration_ms: null, medium_no: 1, track_no: 2, ...state({ open_request: true }) }
+		]
+	};
+	const requested = { request_id: 'r1', request_status: 'open', supporting: true, open_request: true };
+
+	it('marks only the matching release or track as requested by the caller', () => {
+		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'rel' }).release).toMatchObject(requested);
+		const tracks = markRequested(release, { id: 'r1', kind: 'recording', mbid: 'b' }).tracks;
+		expect(tracks[1]).toMatchObject(requested);
+		expect(tracks[0]).toBe(release.tracks[0]);
+		expect(trackRequestAction(tracks[1])).toBe('requested');
+	});
+
+	it('returns the release unchanged when nothing matches', () => {
+		expect(markRequested(release, { id: 'r1', kind: 'recording', mbid: 'rel' })).toBe(release);
+		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'a' })).toBe(release);
 	});
 });
