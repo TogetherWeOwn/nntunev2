@@ -92,12 +92,28 @@ class ReaderRoleLifecycle(RoleLifecycle):
                 or not isinstance(password, str) or not re.fullmatch(r"[0-9a-f]{48}", password)):
             raise ValueError("invalid reader credential")
         until = datetime.fromtimestamp(expiry, timezone.utc).isoformat()
+        provider_public_connect = "FALSE"
+        if self._client_issuer is not None:
+            # PlanetScale grants PUBLIC CONNECT to its own databases. The
+            # scoped reader cannot remove those inherited catalog defaults.
+            provider_public_connect = """
+                ((d.datistemplate AND d.datname = 'template1'
+                    AND pg_get_userbyid(d.datdba) = 'pscale_superuser')
+                 OR (NOT d.datistemplate AND d.datname IN ('pscale_admin', 'pscale_pgbouncer', 'pscale_exporter')
+                    AND pg_get_userbyid(d.datdba) = 'pscale_admin'))
+                AND EXISTS (
+                    SELECT FROM aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+                    WHERE a.grantee = 0 AND a.privilege_type = 'CONNECT' AND NOT a.is_grantable
+                )
+                AND NOT has_database_privilege(target, d.oid, 'CREATE,CONNECT WITH GRANT OPTION,TEMP WITH GRANT OPTION')
+            """
         return self._run(self._pending(receipt) + f"""
     IF to_timestamp({expiry}) <= clock_timestamp()
        OR to_timestamp({expiry}) > clock_timestamp() + interval '{MAX_READER_SECONDS} seconds'
        OR EXISTS (
            SELECT FROM pg_database d WHERE
-               (d.datallowconn AND has_database_privilege(target, d.oid, 'CONNECT'))
+               (d.datallowconn AND has_database_privilege(target, d.oid, 'CONNECT')
+                    AND NOT ({provider_public_connect}))
                OR (d.datname = current_database() AND has_database_privilege(target, d.oid, 'CREATE,TEMP'))
        ) OR EXISTS (
            SELECT FROM pg_namespace n WHERE {USER_SCHEMA}

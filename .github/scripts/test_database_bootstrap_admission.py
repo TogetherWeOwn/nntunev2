@@ -72,7 +72,12 @@ def check_planetscale_client_tls_role_custody():
             assert b"current_user <> 'other'" in sql
             raise ValueError("contradictory issuer guard")
         if env["PGDATABASE"] == plan["launch"]:
-            assert b"oid = 41001" in sql and b"SELECT 'retired'" in sql
+            assert b"oid = 41001" in sql
+            if b"ALTER ROLE" in sql:
+                assert b"'pscale_admin', 'pscale_pgbouncer', 'pscale_exporter'" in sql
+                assert b"a.grantee = 0 AND a.privilege_type = 'CONNECT' AND NOT a.is_grantable" in sql
+                return b""
+            assert b"SELECT 'retired'" in sql
             return b"retired\n"
         assert b"CREATE ROLE" in sql and env["PGDATABASE"] == plan["maintenance"]
         return b"42002\n"
@@ -83,6 +88,9 @@ def check_planetscale_client_tls_role_custody():
         assert reader.run_planetscale("prepare", **args) == b"42002\n"
         assert reader.run_planetscale("retirement_readback", baseline, 42002, database=plan["launch"],
                                      **args) == b"retired\n"
+        assert "pscale_admin" not in reader.activate(baseline, 42002, expiry, password)
+        assert reader.run_planetscale("activate", baseline, 42002, expiry, password,
+                                     database=plan["launch"], **args) == b""
         for operation, supplied in (("prepare", args | {"login": "other.fixture001"}), ("_run", args)):
             try:
                 reader.run_planetscale(operation, **supplied)
@@ -90,7 +98,7 @@ def check_planetscale_client_tls_role_custody():
                 pass
             else:
                 raise RuntimeError("unapproved reader operation or issuer accepted")
-        assert run.call_count == 3
+        assert run.call_count == 4
         assert not list(Path(custody).iterdir())
 
 
