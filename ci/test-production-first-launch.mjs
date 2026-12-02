@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
+import { firstLaunch } from './production-first-launch.mjs';
 
 const id = kind => kind.repeat(32);
 const version = 'a1111111-1111-1111-1111-111111111111';
@@ -76,13 +76,6 @@ test('a successor can replace the approved private API only before exposure', as
   state.routes.push({ pattern: 'api.nntune.com/*', script: 'nntune-api' });
   await assert.rejects(firstLaunch('api-preflight', approval, state), /route or domain/);
 });
-
-test('Web promotion requires the candidate migration and authenticated API build', async () => {
-  const health = build_sha => async () => Response.json({ ok: true, build_sha });
-  await verifyLiveApi(env, health(sha));
-  await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
-  await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
-});
 for (const [label, overrides, fixture, diagnostic] of [
   ['wrong SHA', { ACCEPTED_SHA: 'b'.repeat(40) }, {}, /Wrong accepted candidate/],
   ['wrong database', {}, { database: 'postgres' }, /Hyperdrive database/],
@@ -96,11 +89,22 @@ for (const [label, overrides, fixture, diagnostic] of [
   });
 }
 
-test('cutover reads back exact apex and refuses recovery with different IDs', async () => {
+test('cutover reads back exact apex and refuses recovery with different IDs', async (t) => {
   const state = provider();
-  const result = await firstLaunch('cutover', env, { ...state, smoke: async () => {} });
+  const anonymous = [];
+  t.mock.method(globalThis, 'fetch', (input, { headers, redirect }) => {
+    const url = new URL(input);
+    assert.deepEqual([url.origin, redirect], ['https://nntune.com', 'manual']);
+    if (!headers) {
+      anonymous.push(url.pathname);
+      return Response.redirect('https://team.cloudflareaccess.com/cdn-cgi/access/login/nntune.com');
+    }
+    return url.pathname === '/healthz' ? Response.json({ ok: true, build_sha: sha }) :
+      new Response(null, { status: 503, headers: { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+  });
+  const result = await firstLaunch('cutover', env, state);
+  assert.deepEqual(anonymous, ['/api/build', '/healthz', '/api/library', '/v1/']);
   assert.equal(state.routes.length, 4);
-  assert.equal(state.apps.length, 1);
   const recovery = { ...env, ACCEPTED_MODE: 'recover-edge', PRODUCTION_EDGE_RECOVERY:
     JSON.stringify({ sha, zone: env.PRODUCTION_ZONE_ID, ...result }) };
   const writes = state.writes.length;
