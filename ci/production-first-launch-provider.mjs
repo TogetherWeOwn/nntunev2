@@ -1,4 +1,5 @@
 import { X509Certificate } from 'node:crypto';
+import { workerRequestHasNoErrors } from './production-maintenance/seed.mjs';
 
 export const DOMAIN = 'nntune.com';
 const DATABASE = 'nntunev2_production';
@@ -24,7 +25,7 @@ export function cloudflare(token, request = fetch) {
     if (reply.status === 404 && allowAbsent) return null;
     requireMatch(reply.ok, 'Cloudflare refused with HTTP ' + reply.status);
     const data = await reply.json().catch(() => null);
-    requireMatch(data?.success === true && Array.isArray(data.errors) && data.errors.length === 0,
+    requireMatch(data?.success === true && workerRequestHasNoErrors(path, method, data.errors),
       'Cloudflare result unavailable');
     return data;
   };

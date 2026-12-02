@@ -42,6 +42,7 @@ export function seedTransport({ account, checkedAt, sha, version, workerId }, ov
       envelope = { ...list({ deployments: entries }, entries.length), ...(seed ? overrides.readback : overrides.deployments) };
     } else if (path === `${pinned}/versions${query}`) {
       envelope = { ...list(seed ? [seed] : [], seed ? 1 : 0),
+        ...(overrides.betaNullErrors ? { errors: null } : {}),
         ...(seed ? overrides.versionReadback : overrides.versions) };
     } else if (path === `${script}/settings`) {
       if (overrides.settingsResponse) {

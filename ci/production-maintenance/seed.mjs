@@ -7,6 +7,12 @@ const shaPattern = /^[0-9a-f]{40}$/;
 const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const empty = (value) => Array.isArray(value) && value.length === 0;
 const page = '?page=1&per_page=2';
+const workerInventory = /^(?:\/accounts\/[0-9a-f]{32}\/workers)?\/workers(?:\/[0-9a-f]{32}\/versions)?$/;
+
+export function workerRequestHasNoErrors(path, method, errors) {
+  // The Beta Worker and version lists can return an explicit null on success.
+  return empty(errors) || (errors === null && method === 'GET' && workerInventory.test(path.split('?')[0]));
+}
 
 export async function bindingFreeVersion(version, readBindings) {
   if (version.bindings !== undefined) return empty(version.bindings);
@@ -44,12 +50,13 @@ export function requireCompletePage(response, items, count, label) {
 export function cloudflare(account, token, request) {
   const root = `https://api.cloudflare.com/client/v4/accounts/${account}/workers`;
   return async function api(path, label, data, { allowVersionlessSettings = false } = {}) {
-    const versionlessSettings = allowVersionlessSettings && !data && path === `/scripts/${name}/settings`;
+    const method = data ? 'POST' : 'GET';
+    const versionlessSettings = allowVersionlessSettings && method === 'GET' && path === `/scripts/${name}/settings`;
     let response;
     let body;
     try {
       response = await request(root + path, {
-        method: data ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(15_000),
+        method, redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: data ? JSON.stringify(data) : undefined,
       });
@@ -63,7 +70,7 @@ export function cloudflare(account, token, request) {
       return null;
     }
     if (!response.ok) throw new Error(`${label}: Cloudflare refused (HTTP ${response.status})`);
-    if (body?.success !== true || !empty(body.errors) || body.result == null) {
+    if (body?.success !== true || !workerRequestHasNoErrors(path, method, body.errors) || body.result == null) {
       throw new Error(`${label}: Cloudflare returned no confirmed result`);
     }
     return body;

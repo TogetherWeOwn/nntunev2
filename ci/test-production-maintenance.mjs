@@ -126,7 +126,7 @@ function cloudflareFixture(overrides) {
 }
 
 test('empty Worker is seeded once, read back at 100%, and refuses re-entry', async () => {
-  const { calls, run } = cloudflareFixture();
+  const { calls, run } = cloudflareFixture({ betaNullErrors: true });
   assert.equal(await run(), version);
   assert.deepEqual(calls.map(([method]) => method), ['GET', 'GET', 'GET', 'GET', 'POST', 'GET', 'GET', 'GET', 'GET']);
   await assert.rejects(run(), /not confirmed undeployed and unexposed/);
