@@ -1238,23 +1238,23 @@ and its receipt store, Stream runtime, and Library client are on the candidate.
 Before accepting the trial, verify a browser disconnect through the relay
 closes the upstream read and settles only the acknowledged byte prefix.
 For that drill only, set `PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION` to a
-fresh 16-byte random trace in lowercase hex, a colon, and the lowercase
-SHA-256 hex of the UTF-8 synthetic track ID. Use a fresh committed play and
-send the trace as `x-trace-id` on the dedicated unbuffered relay request.
-Read the first plaintext chunk and cancel while the paced synthetic origin
-still has ciphertext outstanding. The ordinary Playwright Access wrapper
-can buffer the response. Establish timing at the paced origin because tail
-events may arrive together after the request ends.
+fresh 16-byte observation ID in lowercase hex, a colon, and the lowercase
+SHA-256 hex of the UTF-8 synthetic track ID. Open a fresh committed play
+through the dedicated unbuffered relay. Read the first plaintext chunk and
+cancel while the paced synthetic origin still has ciphertext outstanding.
+The ordinary Playwright Access wrapper can buffer the response. Establish
+timing at the paced origin because tail events may arrive together after
+the request ends.
 
 Use read-only Stream tail access. Keep the provider payload in memory and
-retain only the event name and matching trace. Require `private_storage_read_started`
-then `private_storage_read_aborted` with no completion. In a separate
-unbuffered control, drain to EOF and require `private_storage_read_started`
-then `private_storage_read_completed` with no abort. Wait for the terminal
-event before reusing a trace, or configure a fresh one. Missing or ambiguous
-events are inconclusive. Verify the canceled play's committed settlement
-against the writer-acknowledged prefix independently. Clear the observation
-variable before the disable deploy.
+select records by `fields.observation_id`. Retain the event name and actual
+request trace. Require `private_storage_read_started` then
+`private_storage_read_aborted` on one trace, with no completion. In a separate
+unbuffered control, drain to EOF and require the start and completion on the
+same trace, with no abort. Wait for the terminal event before starting the next
+control. Missing or ambiguous events are inconclusive. Verify the canceled
+play's settlement against the acknowledged prefix independently. Clear the
+observation variable before the disable deploy.
 Retain the version ID, deployment ID, `BUILD_SHA` and playback mode from
 the Stream job summary alongside the browser run. To restore the default,
 clear `PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED` first, then clear
