@@ -2347,7 +2347,7 @@ jobs:
             .
           key: worker-release-bundles
           cache-bin: 'false'
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: 'true'
       - name: Prepare canonical Worker tools
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/worker-tools-target
@@ -2650,7 +2650,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Save Worker tool build cache from main
-        if: matrix.leg == 'bundles' && github.ref == 'refs/heads/main' && steps.worker-tools-cache.outputs.cache-hit != 'true'
+        if: matrix.leg == 'bundles' && steps.worker-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/worker-tools-target
