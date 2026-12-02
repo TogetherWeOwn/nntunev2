@@ -84,7 +84,7 @@
 			>
 				{#if art}
 					<img src={art} width="32" height="32" loading="lazy" alt="" class="track-thumbnail"
-						onerror={({ currentTarget }) => { if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) currentTarget.src = ARTWORK_PLACEHOLDER_SRC; }} />
+						onerror={({ currentTarget }) => { if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) currentTarget.setAttribute('src', ARTWORK_PLACEHOLDER_SRC); }} />
 				{/if}
 				{title}
 				{#if artist}
