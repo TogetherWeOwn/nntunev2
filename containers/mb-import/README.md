@@ -505,3 +505,21 @@ Worker read binding is part of the separate Window 2 activation.
 To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and the matching local source
 checkpoint together before restarting an applier.
+
+### Protected staging dispatch
+
+Bootstrap a root-owned bare Git cache at `/var/lib/nntunev2-mb-staging` (0700).
+Install the reviewed host script as root-owned `/usr/local/libexec/nntunev2-mb-staging` (0755).
+Stage the verified source store, keyring and credentials at the service paths.
+Root-only `/etc/nntunev2/mb-replay-deploy.json` (0600) holds the pinned
+`host` and separate `migrator` and `replay` objects with `user` and `password`.
+
+For `nntunev2-mb-deploy`, use a root-owned authorized key with
+`restrict,command="sudo -n /usr/local/libexec/nntunev2-mb-staging"` and allow only
+that executable with no arguments in sudoers, retaining `SSH_ORIGINAL_COMMAND`.
+Set `MB_REPLAY_STAGING_SSH_HOST`, `MB_REPLAY_STAGING_SSH_KEY` and the verified
+`MB_REPLAY_STAGING_KNOWN_HOSTS` pin in protected staging.
+
+After #2466 lands, dispatch `mb-replay-staging.yml` in `plan` mode on current
+main. Apply with that SHA and digest after qualification. Enablement requires
+a committed first cycle. `rollback` stops both units and retains both checkpoints.

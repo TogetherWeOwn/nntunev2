@@ -1,0 +1,66 @@
+name: MusicBrainz replay staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Plan, apply a verified plan, or disable replay
+        type: choice
+        options: [plan, apply, rollback]
+        required: true
+      ref:
+        description: Full current protected main SHA
+        type: string
+        required: true
+      plan:
+        description: Plan digest for apply only
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  group: mb-replay-staging
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  mirror:
+    name: Apply or inspect the isolated staging mirror
+    if: >-
+      github.repository == 'TogetherWeOwn/nntunev2' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.workflow_sha == github.sha && inputs.ref == github.sha &&
+      github.run_attempt == 1
+    environment:
+      name: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Run the restricted staging mirror command
+        env:
+          ACTION: ${{ inputs.mode }}
+          REVISION: ${{ inputs.ref }}
+          PLAN: ${{ inputs.plan }}
+          HOST: ${{ vars.MB_REPLAY_STAGING_SSH_HOST }}
+          KEY: ${{ secrets.MB_REPLAY_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.MB_REPLAY_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$ ]]
+          case "$ACTION" in
+            apply) [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] ;;
+            plan|rollback) [[ -z "$PLAN" ]] ;;
+            *) exit 2 ;;
+          esac
+          [[ -n "$KEY" && -n "$KNOWN_HOSTS" ]]
+          umask 077
+          directory=$(mktemp -d)
+          trap 'rm -r -- "$directory"' EXIT
+          printf '%s\n' "$KEY" > "$directory/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$directory/known_hosts"
+          unset KEY KNOWN_HOSTS
+          ssh -T -F /dev/null -i "$directory/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$directory/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes -o ConnectTimeout=10 \
+            "nntunev2-mb-deploy@$HOST" "$ACTION $REVISION $PLAN"
