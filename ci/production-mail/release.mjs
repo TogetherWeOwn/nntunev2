@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,8 @@ const name = 'nntune-mail-relay';
 const stagedRecipient = 'no-delivery@example.invalid';
 const senderDomain = 'notify.nntune.com';
 const bearerPattern = /^[0-9a-f]{64}$/;
+const recoveryFile = 'mail-relay-recovery.json';
+const fenceRetryDelays = [0, 2_000, 6_000, 12_000];
 
 export function relayConfig({ production, recipient, sha, account }) {
   requireMatch(SHA.test(sha) && HEX.test(account), 'Mail relay candidate or account differs');
@@ -61,26 +63,52 @@ export async function verifyReplacement(api, account, workers, rawPin, sha, reci
   return pin;
 }
 
-export async function fenceReplacement(api, account, sha, rawPin, prepared) {
+export async function fenceReplacement(api, account, sha, rawPin, prepared, wait = setTimeout) {
   const pin = recoveryPin(rawPin, sha);
   requireMatch(pin && HEX.test(account) && SHA.test(sha) &&
     prepared?.account === account && prepared.sha === sha && prepared.workerId === pin.worker_id,
     'Mail relay recovery intent differs');
   const base = `/accounts/${account}/workers`;
-  exactWorker(await listing(api, base + '/workers'), pin.worker_id);
   const path = base + '/scripts/' + name + '/subdomain';
-  const { result: edge } = await api(path);
-  requireMatch(typeof edge?.enabled === 'boolean' && typeof edge.previews_enabled === 'boolean',
-    'Mail relay recovery exposure is unknown');
-  if (edge.enabled || edge.previews_enabled) {
-    await api(path, 'POST', { enabled: false, previews_enabled: false });
+  for (const delay of fenceRetryDelays) {
+    if (delay) await wait(delay);
+    try {
+      exactWorker(await listing(api, base + '/workers'), pin.worker_id);
+      const { result: edge } = await api(path);
+      requireMatch(typeof edge?.enabled === 'boolean' && typeof edge.previews_enabled === 'boolean',
+        'Mail relay recovery exposure is unknown');
+      if (edge.enabled || edge.previews_enabled) {
+        await api(path, 'POST', { enabled: false, previews_enabled: false });
+      }
+      const { result: fenced } = await api(path);
+      requireMatch(fenced?.enabled === false && fenced.previews_enabled === false,
+        'Re-fencing the mail relay could not be verified');
+      return;
+    } catch (error) {
+      const transient = /^(Cloudflare request outcome unknown|Cloudflare refused with HTTP (408|429|5\d\d))$/;
+      if (!transient.test(error?.message) || delay === fenceRetryDelays.at(-1)) throw error;
+    }
   }
-  const { result: fenced } = await api(path);
-  requireMatch(fenced?.enabled === false && fenced.previews_enabled === false,
-    'Re-fencing the mail relay could not be verified');
 }
 
-async function prepare(env, production, api) {
+export async function finishPublish(env, api, wait) {
+  const { CLOUDFLARE_ACCOUNT_ID, DEPLOY_SHA, PUBLISH_OUTCOME, PRODUCTION_MAIL_RELAY_REPLACEMENT, RUNNER_TEMP } = env;
+  const intent = join(RUNNER_TEMP, recoveryFile);
+  if (!existsSync(intent)) return;
+  if (PUBLISH_OUTCOME !== 'success') {
+    const prepared = JSON.parse(readFileSync(intent));
+    const budget = AbortSignal.timeout(85_000);
+    const provider = api ?? cloudflare(env.CLOUDFLARE_API_TOKEN, (url, options) => fetch(url, {
+      ...options, signal: AbortSignal.any([options.signal, budget]),
+    }));
+    await fenceReplacement(provider, CLOUDFLARE_ACCOUNT_ID, DEPLOY_SHA, PRODUCTION_MAIL_RELAY_REPLACEMENT,
+      prepared, wait);
+    console.log('Exact mail relay hostname and previews disabled');
+  }
+  unlinkSync(intent);
+}
+
+export async function prepare(env, production, api) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output } = env;
   const recipient = production ? env.MAIL_RELAY_RECIPIENT?.trim().toLowerCase() : stagedRecipient;
   const bearer = production ? env.MAIL_RELAY_BEARER : randomBytes(32).toString('hex');
@@ -117,7 +145,7 @@ async function prepare(env, production, api) {
   }
   if (replacement) {
     const prepared = { account, sha, workerId: replacement.worker_id };
-    writeFileSync(join(output, 'mail-relay-recovery.json'), JSON.stringify(prepared), { flag: 'wx', mode: 0o600 });
+    writeFileSync(join(output, recoveryFile), JSON.stringify(prepared), { flag: 'wx', mode: 0o600 });
   }
 }
 
@@ -180,14 +208,11 @@ if (import.meta.main) {
     const [mode, scope] = process.argv.slice(2);
     requireMatch(['prepare', 'verify', 'fence'].includes(mode) && ['staging', 'production'].includes(scope),
       'Unsupported mail relay release action');
-    const api = cloudflare(process.env.CLOUDFLARE_API_TOKEN);
     if (mode === 'fence') {
       requireMatch(scope === 'production', 'Mail relay recovery fence requires production');
-      const { CLOUDFLARE_ACCOUNT_ID, DEPLOY_SHA, PRODUCTION_MAIL_RELAY_REPLACEMENT, RUNNER_TEMP } = process.env;
-      const prepared = JSON.parse(readFileSync(join(RUNNER_TEMP, 'mail-relay-recovery.json')));
-      await fenceReplacement(api, CLOUDFLARE_ACCOUNT_ID, DEPLOY_SHA, PRODUCTION_MAIL_RELAY_REPLACEMENT, prepared);
-      console.log('Exact mail relay hostname and previews disabled');
+      await finishPublish(process.env);
     } else {
+      const api = cloudflare(process.env.CLOUDFLARE_API_TOKEN);
       await (mode === 'prepare' ? prepare : verify)(process.env, scope === 'production', api);
     }
   } catch {

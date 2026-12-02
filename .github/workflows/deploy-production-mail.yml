@@ -129,12 +129,4 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_MAIL_RELAY_DEPLOY_TOKEN }}
           PRODUCTION_MAIL_RELAY_REPLACEMENT: ${{ vars.PRODUCTION_MAIL_RELAY_REPLACEMENT }}
-        run: |
-          set -euo pipefail
-          intent="$RUNNER_TEMP/mail-relay-recovery.json"
-          if [[ -f "$intent" ]]; then
-            trap 'rm -- "$intent"' EXIT
-            if [[ "$PUBLISH_OUTCOME" != success ]]; then
-              node ci/production-mail/release.mjs fence production
-            fi
-          fi
+        run: node ci/production-mail/release.mjs fence production

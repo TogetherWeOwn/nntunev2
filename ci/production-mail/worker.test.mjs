@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import worker from './worker.mjs';
-import { fenceReplacement, relayConfig, verifyReplacement } from './release.mjs';
+import { fenceReplacement, finishPublish, prepare, relayConfig, verifyReplacement } from './release.mjs';
 
 const bearer = 'a'.repeat(64);
 const owner = 'owner@example.invalid';
@@ -75,7 +78,7 @@ test('relay deployment has distinct targets and a fixed production recipient', (
   assert.throws(() => relayConfig({ ...input, production: false, recipient: owner }), /recipient differs/);
 });
 
-test('relay replacement requires the exact fenced owner-only version', async () => {
+test('relay replacement requires the exact fenced owner-only version', async t => {
   const account = 'a'.repeat(32);
   const pin = { worker_id: 'b'.repeat(32), deployment_id: '00000000-0000-4000-8000-000000000001',
     version_id: '00000000-0000-4000-8000-000000000002', build_sha: '3'.repeat(40) };
@@ -107,6 +110,71 @@ test('relay replacement requires the exact fenced owner-only version', async () 
   await assert.rejects(verifyReplacement(api, account, [worker], raw, pin.build_sha, owner), /pin differs/);
   fixtures.get(prefix + '/subdomain').enabled = true;
   await assert.rejects(verifyReplacement(api, account, [worker], raw, sha, owner), /endpoint not pinned/);
+
+  await t.test('failed publish consumes the prepared intent after transient provider recovery', async t => {
+    const zone = 'd'.repeat(32);
+    const senderID = 'e'.repeat(32);
+    const output = mkdtempSync(join(tmpdir(), 'mail-relay-test-'));
+    t.after(() => rmSync(output, { recursive: true }));
+    const env = {
+      CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output, MAIL_RELAY_RECIPIENT: owner,
+      MAIL_RELAY_BEARER: bearer, PRODUCTION_ZONE_ID: zone, PRODUCTION_MAIL_SENDER_ID: senderID,
+      PRODUCTION_MAIL_RELAY_REPLACEMENT: raw, PUBLISH_OUTCOME: 'failure',
+    };
+    const intent = join(output, 'mail-relay-recovery.json');
+    const subdomain = prefix + '/subdomain';
+    const inventory = `/accounts/${account}/workers/workers?per_page=50&page=1`;
+    fixtures.set('/zones/' + zone, { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' });
+    fixtures.set(`/zones/${zone}/email/sending/subdomains/${senderID}`, {
+      tag: senderID, name: 'notify.nntune.com', enabled: true, preview_enabled: false,
+    });
+    fixtures.set(`/accounts/${account}/email/routing/addresses?per_page=50&page=1`,
+      [{ email: owner, verified: true }]);
+    fixtures.set(`/accounts/${account}/workers/subdomain`, { subdomain: 'synthetic' });
+    fixtures.set(subdomain, { enabled: false, previews_enabled: false });
+    fixtures.set(inventory, [worker]);
+    await prepare(env, true, api);
+    assert.deepEqual(JSON.parse(readFileSync(intent)), { account, sha, workerId: pin.worker_id });
+    assert.equal(statSync(intent).mode & 0o777, 0o600);
+
+    fixtures.set(subdomain, { enabled: true, previews_enabled: false });
+    const exhaustedDelays = [];
+    let refusedReads = 0;
+    await assert.rejects(finishPublish(env, async target => {
+      assert.equal(target, inventory);
+      refusedReads += 1;
+      throw new Error('Cloudflare refused with HTTP 503');
+    }, async delay => { exhaustedDelays.push(delay); }), /HTTP 503/);
+    assert.equal(refusedReads, 4);
+    assert.deepEqual(exhaustedDelays, [2_000, 6_000, 12_000]);
+    assert.equal(existsSync(intent), true);
+
+    const writes = [];
+    const delays = [];
+    let inventoryReads = 0;
+    const recoveryApi = async (target, method = 'GET', body) => {
+      if (target === inventory && inventoryReads++ === 0) throw new Error('Cloudflare refused with HTTP 503');
+      if (method === 'POST') {
+        assert.equal(target, subdomain);
+        writes.push(body);
+        fixtures.set(target, body);
+      }
+      return api(target);
+    };
+    await finishPublish(env, recoveryApi, async delay => { delays.push(delay); });
+    assert.equal(inventoryReads, 2);
+    assert.deepEqual(delays, [2_000]);
+    assert.deepEqual(writes, [{ enabled: false, previews_enabled: false }]);
+    assert.equal(existsSync(intent), false);
+
+    const initialOutput = mkdtempSync(join(tmpdir(), 'mail-relay-test-'));
+    t.after(() => rmSync(initialOutput, { recursive: true }));
+    fixtures.set(inventory, []);
+    const firstInstall = { ...env, RUNNER_TEMP: initialOutput, PRODUCTION_MAIL_RELAY_REPLACEMENT: '' };
+    await prepare(firstInstall, true, api);
+    assert.equal(existsSync(join(initialOutput, 'mail-relay-recovery.json')), false);
+    await finishPublish(firstInstall, async () => assert.fail('Cleanup called the provider without an intent'));
+  });
 });
 
 test('failed relay replacement fences only the prepared Worker and verifies the result', async () => {
