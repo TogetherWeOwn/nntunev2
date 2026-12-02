@@ -166,9 +166,7 @@ thread_local! {
     static EXPIRED_DROPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-/// Marks the synchronous drop of a future that `with_deadline` cut off, so
-/// a [`PooledClient`] dropped inside it never returns to its request slot
-/// with a statement still in flight.
+/// Marks the drop of a future `with_deadline` cut off: its loan is discarded.
 #[derive(Default)]
 pub(crate) struct ExpiryDrop(bool);
 
@@ -193,9 +191,7 @@ impl Drop for ExpiryDrop {
     }
 }
 
-/// One request's idle app connection. Each Store call opened its own
-/// connection before; reusing it saves the dial, startup, authentication
-/// and `SET statement_timeout` round trips on every later call.
+/// One request's idle app connection, reused by its later Store calls.
 #[derive(Default)]
 pub(crate) struct AppClientSlot {
     idle: std::cell::RefCell<Option<PgClient>>,
@@ -203,8 +199,7 @@ pub(crate) struct AppClientSlot {
 }
 
 impl AppClientSlot {
-    /// A slot that never keeps a connection, so each Store call checks out
-    /// its own. Fault fixtures use it to target one exact checkout.
+    /// One checkout per Store call, so a fault fixture can target one.
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
     pub(crate) fn unpooled() -> Self {
         Self {
@@ -266,9 +261,7 @@ impl Drop for PooledClient<'_> {
     }
 }
 
-// The pooled loan executes through the same typed adapters as the client.
-// Each method returns the client's own future, so it borrows only the
-// `Send` client and never the request-local slot.
+// Return the client's own futures: they borrow the `Send` client, not the slot.
 impl sealed::Sealed for PooledClient<'_> {}
 
 impl PgQuery for PooledClient<'_> {

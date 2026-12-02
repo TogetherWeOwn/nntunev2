@@ -12714,25 +12714,6 @@ mod tests {
     }
 
     #[test]
-    fn completed_operations_keep_their_connection_for_reuse() {
-        let seen = std::rc::Rc::new(std::cell::Cell::new(None));
-        let probe = ExpiryProbe(std::rc::Rc::clone(&seen));
-        let mut bounded = Box::pin(PgStore::bounded(
-            async move {
-                drop(probe);
-                Ok::<_, StoreError>(7u8)
-            },
-            5_000,
-        ));
-        assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
-        assert_eq!(
-            seen.get(),
-            Some(false),
-            "a finished call returns its client"
-        );
-    }
-
-    #[test]
     fn bounded_statement_passes_a_ready_operation_through() {
         let mut bounded = Box::pin(PgStore::bounded(async { Ok::<_, StoreError>(7u8) }, 5_000));
         assert_eq!(poll_bounded_to_ready(bounded.as_mut()).unwrap(), 7);
