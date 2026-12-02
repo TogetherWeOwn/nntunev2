@@ -17,6 +17,10 @@
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	let owner: Fence | undefined;
 	let queue = $state.raw<TrackRequest[] | null>(null);
+	/** The queue read's session binding; every write echoes it. */
+	let binding: string | undefined;
+	/** Rows whose last write went unconfirmed; their actions wait for a queue reload. */
+	let unsettled = $state.raw<string[]>([]);
 	let plans = $state<Plan[]>([]);
 	let request = $state<AbortController>();
 	let busy = $state('');
@@ -30,8 +34,9 @@
 		request?.abort();
 		request = undefined;
 		busy = notice = queueError = '';
-		owner = undefined;
+		owner = binding = undefined;
 		queue = null;
+		unsettled = [];
 		plans = [];
 		error = message;
 	}
@@ -47,9 +52,10 @@
 	onMount(() => {
 		const unsubscribe = subscribeLocalAuthTransition(() => clear());
 		void (async () => {
-			await run(undefined, (client, signal) => client.readAdminTrackRequests(signal), (rows, fence) => {
+			await run(undefined, (client, signal) => client.readAdminTrackRequests(signal), (read, fence) => {
 				owner = fence;
-				queue = rows;
+				queue = read.requests;
+				binding = read.binding;
 			}, (cause) => denied(cause) || clear());
 			if (!owner) return;
 			await run(owner, (client, signal) => client.readAdminPlanFeatures(signal), (rows) => {
@@ -68,7 +74,7 @@
 			const guard = fence ?? await account.capture();
 			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard } }), attempt.signal)
+				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
@@ -84,26 +90,31 @@
 	}
 
 	function reloadQueue(fence: Fence) {
-		return run(fence, (client, signal) => client.readAdminTrackRequests(signal), (rows) => { queue = rows; },
-			(cause) => { if (!denied(cause)) queueError = 'Couldn’t refresh the queue. Reload to see current statuses.'; });
+		return run(fence, (client, signal) => client.readAdminTrackRequests(signal), (read) => {
+			queue = read.requests;
+			binding = read.binding;
+			unsettled = [];
+		}, (cause) => { if (!denied(cause)) queueError = 'Couldn’t refresh the queue. Reload to see current statuses.'; });
 	}
 
 	async function setStatus(row: TrackRequest, next: TrackRequestStatus) {
-		if (request || !owner) return;
+		if (request || !owner || unsettled.includes(row.id)) return;
 		const fence = owner;
 		queueError = notice = '';
 		busy = `${row.id}:${next}`;
-		let changed = false;
-		await run(fence, (client, signal) => client.setAdminTrackRequestStatus(row.id, next, signal), () => {
-			changed = true;
+		// Lock the row until a write confirms it or the queue reloads with its current status.
+		unsettled = [...unsettled, row.id];
+		await run(fence, (client, signal) => client.setAdminTrackRequestStatus(row.id, next, row.status, signal), () => {
+			queue = queue?.map((item) => item.id === row.id ? { ...item, status: next } : item) ?? null;
+			unsettled = unsettled.filter((id) => id !== row.id);
 			notice = `“${row.title}” is now ${TRACK_REQUEST_STATUS_LABELS[next].toLowerCase()}.`;
 		}, (cause) => {
 			if (denied(cause)) return;
 			if (cause instanceof ApiError && cause.status === 409)
-				return void (queueError = `Another request for “${row.title}” is already open, so this one can’t be reopened.`);
+				return void (queueError = `“${row.title}” wasn’t changed: its status changed elsewhere, or another request for it is open.`);
 			queueError = 'The server didn’t confirm the change. Reload and check the queue before trying again.';
 		});
-		if (changed && owner === fence) await reloadQueue(fence);
+		if (owner === fence) await reloadQueue(fence);
 	}
 
 	const parseDraft = (draft: string) => /^[0-9]+$/.test(draft) ? Number(draft) : NaN;
@@ -182,7 +193,7 @@
 									<td class="actions">
 										{#each actions.filter((action) => action.when.includes(row.status)) as action (action.status)}
 											<button type="button" class="nt-button" aria-label={`${action.label}: ${row.title}`}
-												aria-disabled={!!request} onclick={() => setStatus(row, action.status)}>{action.label}</button>
+												aria-disabled={!!request || unsettled.includes(row.id)} onclick={() => setStatus(row, action.status)}>{action.label}</button>
 										{/each}
 									</td>
 								</tr>

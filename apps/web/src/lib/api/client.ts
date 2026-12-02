@@ -525,7 +525,8 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
 		(method === 'GET' && route === ME_TRACK_REQUESTS) ||
-		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route));
+		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route)) ||
+		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
 
 export class ApiClient {
@@ -861,24 +862,29 @@ export class ApiClient {
 			artist_name: data.artist_name };
 	}
 
-	/** The admin queue: open first, most supported first. */
-	async readAdminTrackRequests(signal: AbortSignal): Promise<TrackRequest[]> {
-		const { data, status } = await this.requestWithStatus<{ requests?: unknown } | null>(
+	/** The admin queue (open first, most supported first) and the session binding its writes must echo. */
+	async readAdminTrackRequests(signal: AbortSignal): Promise<{ requests: TrackRequest[]; binding: string }> {
+		const { data, status } = await this.requestWithStatus<{ requests?: unknown; session_binding?: unknown } | null>(
 			ADMIN_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
 		const rows = toTrackRequestList(data?.requests, 200);
-		if (status !== 200 || !rows) throw invalidTrackRequests(status);
-		return rows;
+		const binding = data?.session_binding;
+		if (status !== 200 || !rows || !validSessionBinding(binding)) throw invalidTrackRequests(status);
+		return { requests: rows, binding };
 	}
 
-	/** Audited admin write. The Worker enforces role, Origin and fresh session. Do not retry. */
-	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus, signal: AbortSignal): Promise<TrackRequestStatus> {
-		if (!isTrackRequestId(id) || !isStatus(next)) throw new TypeError('Invalid track request status change');
+	/**
+	 * Audited admin write from the `expected` status the page shows; a changed status answers 409.
+	 * The Worker enforces role, Origin, fresh session and the queue read's session binding. Do not retry.
+	 */
+	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus, expected: TrackRequestStatus, signal: AbortSignal):
+		Promise<TrackRequestStatus> {
+		if (!isTrackRequestId(id) || !isStatus(next) || !isStatus(expected)) throw new TypeError('Invalid track request status change');
 		const { data, status } = await this.requestWithStatus<{ id?: unknown; status?: unknown; previous_status?: unknown } | null>(
 			`${ADMIN_TRACK_REQUESTS}/${id}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: next }) }
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: next, expected_status: expected }) }
 		);
-		if (status !== 200 || data?.id !== id || data.status !== next || !isStatus(data.previous_status))
+		if (status !== 200 || data?.id !== id || data.status !== next || data.previous_status !== expected)
 			throw invalidTrackRequests(status);
 		return next;
 	}
@@ -895,7 +901,7 @@ export class ApiClient {
 		return rows;
 	}
 
-	/** Audited admin write for one paid plan. The free plan is refused server-side. Do not retry. */
+	/** Audited admin write for one paid plan, under the queue read's session binding. The free plan is refused server-side. Do not retry. */
 	async writeAdminPlanFeature(plan: string, input: { enabled: boolean; monthly_quota: number }, signal: AbortSignal):
 		Promise<{ enabled: boolean; monthly_quota: number }> {
 		const { enabled, monthly_quota } = input;

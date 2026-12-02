@@ -22,20 +22,26 @@ type Page = {
 	search(event: { preventDefault(): void }): Promise<void>;
 	openRelease(hit: { mbid: string }): Promise<void>;
 	ask(kind: 'release' | 'recording', mbid: string, title: string, state: object): Promise<void>;
-	setQuery(text: string): void;
+	backToResults(): Promise<void>;
+	/** Type into the search field through its markup: the bound value, then its input handler. */
+	type(text: string): void;
 	read(): State;
 };
 
 const RELEASE_MBID = '11111111-1111-4111-8111-111111111111';
 const TRACK_MBID = '22222222-2222-4222-8222-222222222222';
 const state = { available: false, request_id: null, request_status: null, supporting: false, open_request: false };
-const SUMMARY = { eligible: true, quota: { limit: 5, remaining: 3, resets_at: 1_796_083_200 }, requests: [] };
+const BINDING = `${'b'.repeat(42)}A`;
+const SUMMARY = { eligible: true, quota: { limit: 5, remaining: 3, resets_at: 1_796_083_200 }, requests: [], binding: BINDING };
 const RELEASE = {
 	release: { mbid: RELEASE_MBID, title: 'Low Tide', artist_name: 'North Harbor', year: 2001, ...state },
 	tracks: [{ recording_mbid: TRACK_MBID, title: 'Coral', duration_ms: 1000, medium_no: 1, track_no: 1, ...state }]
 };
 const off = () => Promise.reject(new ApiError(404, 'not_found', 'Not found'));
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** The search field's opening tag in the page markup. */
+const queryField = (source: string) => source.slice(source.indexOf('<input id="release-query"'), source.indexOf('/>', source.indexOf('<input id="release-query"')));
 
 async function mount(api: Record<string, Call>) {
 	const source = sources['./+page.svelte'];
@@ -46,12 +52,17 @@ async function mount(api: Record<string, Call>) {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	}).outputText;
 	const calls: string[] = [];
+	const sent: unknown[][] = [];
 	const fence = { isCurrent: () => true, run: async <T>(work: () => T) => work() };
 	let mounted: (() => void) | undefined;
 	class ApiClient {
-		constructor() {
+		constructor({ session }: { session: { binding?: string } }) {
 			for (const [name, send] of Object.entries(api))
-				(this as unknown as Record<string, Call>)[name] = (...args) => { calls.push(name); return send(...args); };
+				(this as unknown as Record<string, Call>)[name] = (...args) => {
+					calls.push(name);
+					sent.push([name, session.binding, ...args.slice(0, -1)]);
+					return send(...args);
+				};
 		}
 	}
 	const bindings = {
@@ -62,20 +73,21 @@ async function mount(api: Record<string, Call>) {
 		onMount: (work: () => void) => { mounted = work; },
 		tick: () => Promise.resolve(),
 		document: { activeElement: null, getElementById: () => null },
+		field: { bound: queryField(source).match(/bind:value=\{(\w+)\}/)?.[1], onInput: queryField(source).match(/oninput=\{(.+)\} $/s)?.[1] },
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value }),
 		$derived: <T>(value: T) => value
 	};
 	const page = new Function(...Object.keys(bindings), `
 		${compiled}
 		return {
-			search, openRelease, ask,
-			setQuery: (text) => { query = text; },
+			search, openRelease, ask, backToResults,
+			type: (text) => { eval(field.bound + ' = text'); eval(field.onInput)(); },
 			read: () => ({ summary, error, release, results, actionError, notice, queryError })
 		};
 	`)(...Object.values(bindings)) as Page;
 	mounted?.();
 	await flush();
-	return { page, calls };
+	return { page, calls, sent, source };
 }
 
 describe('member track-request page', () => {
@@ -106,7 +118,7 @@ describe('member track-request page', () => {
 			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
 			searchTrackRequestReleases: () => { enabled = false; return off(); }
 		});
-		page.setQuery('low tide');
+		page.type('low tide');
 		await page.search({ preventDefault() {} });
 		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
@@ -140,19 +152,79 @@ describe('member track-request page', () => {
 		expect(calls.filter((name) => name === 'createTrackRequest')).toHaveLength(1);
 	});
 
-	it('counts the search limit in code points and shows the rule without sending', async () => {
-		const { page, calls } = await mount({
+	it('counts the search limit in code points, sends 100 of them and shows the rule without sending', async () => {
+		const { page, calls, sent, source } = await mount({
 			readTrackRequests: () => Promise.resolve(SUMMARY),
 			searchTrackRequestReleases: () => Promise.resolve([])
 		});
-		page.setQuery(`abc${'𝄞'.repeat(98)}`);
+		// No maxlength: browsers count it in UTF-16 units, which would cut supplementary-plane text short.
+		const input = queryField(source);
+		expect(input).toContain('bind:value={query}');
+		expect(input).not.toMatch(/maxlength/i);
+		page.type(`abc${'𝄞'.repeat(98)}`);
 		await page.search({ preventDefault() {} });
 		expect(page.read().queryError).toMatch(/^Enter 3 to 100 characters/);
 		expect(calls).toEqual(['readTrackRequests']);
 
-		page.setQuery(`abc${'𝄞'.repeat(97)}`);
+		const hundred = `abc${'𝄞'.repeat(97)}`;
+		page.type(hundred);
+		expect(page.read().queryError).toBe('');
 		await page.search({ preventDefault() {} });
 		expect(page.read().queryError).toBe('');
-		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases']);
+		expect(sent.at(-1)).toEqual(['searchTrackRequestReleases', BINDING, hundred]);
+	});
+
+	it('re-reads the summary after a search transport failure and clears when it is switched off', async () => {
+		let enabled = true;
+		const { page, calls } = await mount({
+			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
+			searchTrackRequestReleases: () => { enabled = false; return Promise.reject(new TypeError('Failed to fetch')); }
+		});
+		page.type('low tide');
+		await page.search({ preventDefault() {} });
+		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
+		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
+	});
+
+	it('keeps a refused request’s own message when the follow-up reads fail', async () => {
+		let created = false;
+		const { page } = await mount({
+			readTrackRequests: () => created ? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => created ? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve(RELEASE),
+			createTrackRequest: () => { created = true; return Promise.reject(new ApiError(409, 'conflict', 'already available')); }
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		expect(page.read()).toMatchObject({ actionError: '“Coral” is already available to play.', notice: '' });
+		expect(page.read().release?.tracks[0]).toMatchObject({ supporting: false });
+	});
+
+	it('sends the request under the summary binding and leaves Back to results in place', async () => {
+		let refresh: (value: unknown) => void = () => {};
+		const { page, sent } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => sent.some(([name]) => name === 'createTrackRequest')
+				? new Promise((resolve) => { refresh = resolve; }) : Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.resolve({ id: 'r1', outcome: 'created', kind: 'recording', mbid: TRACK_MBID, title: 'Coral', artist_name: null })
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		const asked = page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		await flush();
+		await page.backToResults();
+		refresh(RELEASE);
+		await asked;
+		expect(sent).toContainEqual(['createTrackRequest', BINDING, 'recording', TRACK_MBID]);
+		expect(page.read()).toMatchObject({ release: null, notice: 'Requested “Coral”.', actionError: '' });
+	});
+
+	it('clears the page when the request answers a replaced session', async () => {
+		const { page } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.reject(new ApiError(412, 'request_failed', 'session binding mismatch'))
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		expect(page.read()).toMatchObject({ summary: null, error: 'Your session changed. Reload this page to continue.' });
 	});
 });

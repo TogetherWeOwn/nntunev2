@@ -176,18 +176,28 @@ describe('createTrackRequest', () => {
 });
 
 describe('admin track requests', () => {
-	it('reads the queue and puts a status', async () => {
-		await expect(client(200, { requests: [row()] }).api.readAdminTrackRequests(signal())).resolves.toEqual([row()]);
-		await expectInvalid(client(200, { requests: [row({ supporters: -1 })] }).api.readAdminTrackRequests(signal()), 200);
+	it('reads the queue with its binding and puts a bound status from the expected one', async () => {
+		await expect(client(200, { requests: [row()], session_binding: BINDING }).api.readAdminTrackRequests(signal()))
+			.resolves.toEqual({ requests: [row()], binding: BINDING });
+		await expectInvalid(client(200, { requests: [row({ supporters: -1 })], session_binding: BINDING })
+			.api.readAdminTrackRequests(signal()), 200);
+		await expectInvalid(client(200, { requests: [row()] }).api.readAdminTrackRequests(signal()), 200);
 
 		const { api, calls } = client(200, { id: ID, status: 'declined', previous_status: 'open' });
-		await expect(api.setAdminTrackRequestStatus(ID, 'declined', signal())).resolves.toBe('declined');
+		await expect(api.setAdminTrackRequestStatus(ID, 'declined', 'open', signal())).resolves.toBe('declined');
 		expect(calls[0].url).toBe(`https://api.example.com/v1/admin/track-requests/${ID}`);
 		expect(calls[0].init.method).toBe('PUT');
-		expect(JSON.parse(String(calls[0].init.body))).toEqual({ status: 'declined' });
-		await expectInvalid(client(200, { id: ID, status: 'open', previous_status: 'open' })
-			.api.setAdminTrackRequestStatus(ID, 'declined', signal()), 200);
-		await expect(api.setAdminTrackRequestStatus('../x', 'open', signal())).rejects.toThrow(TypeError);
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ status: 'declined', expected_status: 'open' });
+		expect(bindingOf(calls[0])).toBe(BINDING);
+		await expectInvalid(client(200, { id: ID, status: 'declined', previous_status: 'fulfilled' })
+			.api.setAdminTrackRequestStatus(ID, 'declined', 'open', signal()), 200);
+		await expect(api.setAdminTrackRequestStatus('../x', 'open', 'declined', signal())).rejects.toThrow(TypeError);
+		const unbound = client(200, {}, {}, null);
+		await expect(unbound.api.setAdminTrackRequestStatus(ID, 'open', 'declined', signal()))
+			.rejects.toThrow('Missing verified session binding');
+		await expect(unbound.api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: 1 }, signal()))
+			.rejects.toThrow('Missing verified session binding');
+		expect(unbound.fetchFn).not.toHaveBeenCalled();
 	});
 
 	it('reads and writes plan features', async () => {
@@ -209,6 +219,7 @@ describe('admin track requests', () => {
 			.resolves.toEqual({ enabled: false, monthly_quota: 7 });
 		expect(calls[0].url).toBe('https://api.example.com/v1/admin/plan-features/plus/track_requests');
 		expect(JSON.parse(String(calls[0].init.body))).toEqual({ enabled: false, monthly_quota: 7 });
+		expect(bindingOf(calls[0])).toBe(BINDING);
 		await expect(api.writeAdminPlanFeature('free', { enabled: true, monthly_quota: 1 }, signal())).rejects.toThrow(TypeError);
 		await expect(api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: 10_001 }, signal())).rejects.toThrow(TypeError);
 		await expectInvalid(client(200, { plan_id: 'plus', feature: 'track_requests', enabled: true, monthly_quota: 7 })
