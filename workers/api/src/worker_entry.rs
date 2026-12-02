@@ -6987,6 +6987,21 @@ impl Store for PgStore {
         .await
     }
 
+    async fn admin_sweep_track_requests(
+        &self,
+        actor_user_id: &str,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::track_requests::admin_sweep_on(&mut client, actor_user_id, now).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn sweep_track_requests(
         &self,
         now: u64,

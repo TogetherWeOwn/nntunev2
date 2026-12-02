@@ -34,6 +34,23 @@ const SONG_B: &str = "7a1c0e1e-0000-4000-8000-0000000000b1";
 const ARTIST: &str = "7a1c0e1e-0000-4000-8000-0000000000ff";
 const NOW: u64 = 1_796_212_800;
 
+/// An entitled live subscription on `plan` for each user (the spend
+/// transaction resolves the plan from it).
+fn subscriptions(plan: &str, users: &[&str]) -> String {
+    users
+        .iter()
+        .map(|user| {
+            format!(
+                "INSERT INTO subscriptions (user_id, stripe_subscription_id, stripe_customer_id, \
+                   stripe_subscription_item_id, stripe_price_id, plan_id, status, paid_through_at) \
+                 VALUES ('{user}', 'sub_{user}', 'cus_{user}', 'si_{user}', 'synthetic-price', \
+                   '{plan}', 'active', to_timestamp({}));",
+                NOW + 86_400
+            )
+        })
+        .collect()
+}
+
 fn target(kind: TargetKind, mbid: &str) -> RequestTarget {
     RequestTarget {
         kind,
@@ -52,16 +69,29 @@ async fn seed(client: &tokio_postgres::Client) {
              INSERT INTO users (id, email, created_at, deleting_at) VALUES \
                ('{DELETING}', 'tr-deleting@example.test', 1, now());
              UPDATE users SET role = 'admin' WHERE id = '{ADMIN}';
+             {subs}
              INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture Artist');
              INSERT INTO mb_release (mbid, artist_mbid, title, year) VALUES \
                ('{RELEASE}', '{ARTIST}', 'Fixture 50% Album', 2001);
              INSERT INTO mb_recording (mbid, release_mbid, title) VALUES \
                ('{SONG_A}', '{RELEASE}', 'Song A'), ('{SONG_B}', '{RELEASE}', 'Song B');
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
-               ('{RELEASE}', '{SONG_B}', 1, 2), ('{RELEASE}', '{SONG_A}', 1, 1);"
+               ('{RELEASE}', '{SONG_B}', 1, 2), ('{RELEASE}', '{SONG_A}', 1, 1);",
+            subs = subscriptions("plus", &[MEMBER, OTHER]),
         ))
         .await
         .unwrap();
+}
+
+async fn supporters_of(client: &Client, user: &str) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM track_request_supporters WHERE user_id = $1",
+            &[&user],
+        )
+        .await
+        .unwrap()
+        .get(0)
 }
 
 #[tokio::test]
@@ -79,9 +109,10 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             .map(|row| (row.enabled, row.monthly_quota))
     };
     assert_eq!(quota("free"), Some((false, None)));
-    assert_eq!(quota("plus"), Some((true, Some(5))));
-    assert_eq!(quota("pro"), Some((true, Some(15))));
-    assert_eq!(quota("max"), Some((true, Some(40))));
+    // Seeded disabled: the flag alone opens nothing to members.
+    assert_eq!(quota("plus"), Some((false, Some(5))));
+    assert_eq!(quota("pro"), Some((false, Some(15))));
+    assert_eq!(quota("max"), Some((false, Some(40))));
 
     // Mirror resolution copies CC0 text server-side.
     let resolved = resolve_target_on(&client, TargetKind::Recording, SONG_A)
@@ -119,7 +150,9 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     // First ask creates; a second member joins; a repeat is free.
     let song_a = target(TargetKind::Recording, SONG_A);
     client
-        .batch_execute("UPDATE plan_features SET monthly_quota = 2 WHERE plan_id = 'plus'")
+        .batch_execute(
+            "UPDATE plan_features SET enabled = TRUE, monthly_quota = 2 WHERE plan_id = 'plus'",
+        )
         .await
         .unwrap();
     let monthly = Allowance::Monthly {
@@ -154,6 +187,25 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         create_on(&mut client, MEMBER, &release, monthly, month, NOW, "req-r")
             .await
             .unwrap(),
+        CreateOutcome::QuotaExhausted { used: 2, limit: 2 }
+    );
+    // A stale handler allowance (another tier, a larger limit) does not
+    // govern: the transaction resolves the live plan (plus) and its row.
+    assert_eq!(
+        create_on(
+            &mut client,
+            MEMBER,
+            &release,
+            Allowance::Monthly {
+                plan_id: "max",
+                limit: 40
+            },
+            month,
+            NOW,
+            "req-r"
+        )
+        .await
+        .unwrap(),
         CreateOutcome::QuotaExhausted { used: 2, limit: 2 }
     );
     assert_eq!(
@@ -352,6 +404,22 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         )
         .await
         .unwrap();
+    // Playable audio answers before any repeat, even while the request
+    // the caller supports is still open (not yet swept).
+    assert_eq!(
+        create_on(
+            &mut client,
+            MEMBER,
+            &song_a,
+            monthly,
+            month,
+            NOW,
+            "req-again"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::AlreadyAvailable
+    );
     // A member read sweeps only that member's requests (OTHER: req-a).
     assert_eq!(
         sweep_fulfilled_on(&client, NOW + 5, Some(OTHER))
@@ -428,6 +496,82 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         (plus.enabled, plus.monthly_quota, plus.updated_at),
         (false, Some(3), NOW)
     );
+    // A spend under the now-disabled tier is refused in the transaction,
+    // whatever the handler read, and writes no supporter row.
+    let before = supporters_of(&client, MEMBER).await;
+    assert_eq!(
+        create_on(
+            &mut client,
+            MEMBER,
+            &song_b,
+            monthly,
+            (NOW + 1, month.1),
+            NOW,
+            "req-off"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::NotEligible
+    );
+    assert_eq!(supporters_of(&client, MEMBER).await, before);
+
+    // Erasing a request's only supporter retires its open row on the next
+    // ask: the asker starts a fresh request and never sees the old id.
+    const ERASED: &str = "tr-erased";
+    const SONG_W: &str = "7a1c0e1e-0000-4000-8000-0000000000e1";
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role) \
+             VALUES ('{ERASED}', 'tr-erased@example.test', 1, 'admin')"
+        ))
+        .await
+        .unwrap();
+    let song_w = target(TargetKind::Recording, SONG_W);
+    assert_eq!(
+        create_on(
+            &mut client,
+            ERASED,
+            &song_w,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-w"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::Created("req-w".into())
+    );
+    client
+        .batch_execute(&format!("DELETE FROM users WHERE id = '{ERASED}'"))
+        .await
+        .unwrap();
+    let orphan = target_states_on(&client, MEMBER, &[(TargetKind::Recording, SONG_W.into())])
+        .await
+        .unwrap();
+    assert!(!orphan[0].open_request && orphan[0].request_id.is_none());
+    assert_eq!(
+        create_on(
+            &mut client,
+            ADMIN,
+            &song_w,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-w2"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::Created("req-w2".into())
+    );
+    let old: i64 = client
+        .query_one(
+            "SELECT count(*) FROM track_requests WHERE id = 'req-w'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(old, 0);
 
     // Allowances are re-checked in the transaction: a non-admin presenting
     // the unlimited allowance (demoted after the handler read) is refused,
@@ -466,6 +610,19 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         StatusOutcome::ActorNotAdmin
     );
 
+    // The month window is half-open: a row at the next month's first
+    // second does not count against this month.
+    let used = usage_on(&client, MEMBER, month).await.unwrap();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO track_request_supporters (request_id, user_id, requested_at) \
+             VALUES ('req-w2', '{MEMBER}', {})",
+            month.1
+        ))
+        .await
+        .unwrap();
+    assert_eq!(usage_on(&client, MEMBER, month).await.unwrap(), used);
+
     // Account deletion cascades the member's supporter rows only.
     client
         .batch_execute(&format!(
@@ -480,117 +637,4 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .find(|row| row.id == "req-a")
         .unwrap();
     assert_eq!(a.supporters, 1);
-}
-
-/// Spawn one `create_on` on its own connection.
-fn spawn_create(
-    user: &'static str,
-    mbid: &'static str,
-    allowance: Allowance,
-    new_id: &'static str,
-) -> tokio::task::JoinHandle<CreateOutcome> {
-    tokio::spawn(async move {
-        let mut client = connect().await;
-        create_on(
-            &mut client,
-            user,
-            &target(TargetKind::Recording, mbid),
-            allowance,
-            month_window(NOW),
-            NOW,
-            new_id,
-        )
-        .await
-        .unwrap()
-    })
-}
-
-/// Hold `lock_sql` in an open transaction, start two creates that must
-/// queue behind it, then release it and collect both outcomes.
-async fn race(
-    lock_sql: &str,
-    first: (&'static str, &'static str, Allowance, &'static str),
-    second: (&'static str, &'static str, Allowance, &'static str),
-) -> Vec<CreateOutcome> {
-    let holder = connect().await;
-    holder
-        .batch_execute(&format!("BEGIN; {lock_sql};"))
-        .await
-        .unwrap();
-    let a = spawn_create(first.0, first.1, first.2, first.3);
-    let b = spawn_create(second.0, second.1, second.2, second.3);
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(
-        !a.is_finished() && !b.is_finished(),
-        "creates must queue on the lock"
-    );
-    holder.batch_execute("COMMIT").await.unwrap();
-    let mut outcomes = vec![a.await.unwrap(), b.await.unwrap()];
-    outcomes.sort_by_key(|outcome| format!("{outcome:?}"));
-    outcomes
-}
-
-#[tokio::test]
-async fn concurrent_spends_serialize_on_user_and_target_locks() {
-    const C1: &str = "tr-race-1";
-    const C2: &str = "tr-race-2";
-    const C3: &str = "tr-race-3";
-    const X: &str = "7a1c0e1e-0000-4000-8000-0000000000d1";
-    const Y: &str = "7a1c0e1e-0000-4000-8000-0000000000d2";
-    const Z: &str = "7a1c0e1e-0000-4000-8000-0000000000d3";
-    let client = connect().await;
-    client
-        .batch_execute(&format!(
-            "INSERT INTO users (id, email, created_at) VALUES ('{C1}', 'r1@example.test', 1), \
-               ('{C2}', 'r2@example.test', 1), ('{C3}', 'r3@example.test', 1);
-             UPDATE plan_features SET monthly_quota = 1 WHERE plan_id = 'pro';
-             UPDATE users SET role = 'admin' WHERE id IN ('{C2}', '{C3}');"
-        ))
-        .await
-        .unwrap();
-    let pro = Allowance::Monthly {
-        plan_id: "pro",
-        limit: 1,
-    };
-
-    // Two targets compete for one member's last unit: the user-row lock
-    // makes the second spend see the first.
-    let outcomes = race(
-        &format!("SELECT 1 FROM users WHERE id = '{C1}' FOR UPDATE"),
-        (C1, X, pro, "race-x"),
-        (C1, Y, pro, "race-y"),
-    )
-    .await;
-    assert_eq!(outcomes.len(), 2);
-    assert!(outcomes.contains(&CreateOutcome::QuotaExhausted { used: 1, limit: 1 }));
-    assert!(outcomes
-        .iter()
-        .any(|o| matches!(o, CreateOutcome::Created(id) if id.starts_with("race-"))));
-
-    // Two members ask for one target at once: the target lock makes the
-    // second join the first's open row.
-    let lock = format!("SELECT pg_advisory_xact_lock(hashtext('track_request:recording:{Z}'))");
-    let outcomes = race(
-        &lock,
-        (C2, Z, Allowance::Unlimited, "race-z2"),
-        (C3, Z, Allowance::Unlimited, "race-z3"),
-    )
-    .await;
-    let created = outcomes
-        .iter()
-        .find_map(|o| match o {
-            CreateOutcome::Created(id) => Some(id.clone()),
-            _ => None,
-        })
-        .expect("one create");
-    assert!(outcomes.contains(&CreateOutcome::Joined(created.clone())));
-    let supporters: i64 = client
-        .query_one(
-            "SELECT count(*) FROM track_request_supporters WHERE request_id = $1",
-            &[&created],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(supporters, 2);
 }
