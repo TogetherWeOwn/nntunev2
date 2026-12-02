@@ -65,21 +65,30 @@ lease.
 ## Handoff between tracks
 
 NNTune uses **release, then start**: end the old play, then start the next
-one. There is no atomic replace and no overlap. A player that needs gapless
-playback must buffer within the current play. Prefetching the next track
-needs a second lease (see concurrency below).
+one. There is no atomic replace. A player that needs gapless playback must
+buffer within the current play. Prefetching the next track needs a second
+lease under another `session_id` (see concurrency below).
 
 If an end fails ambiguously, retry it. If the retry also fails, the lease
 lapses 45 s after its last heartbeat at the latest.
 
 ## Concurrency
 
-Each account holds one lease. A plan's `max_concurrent_streams` of zero
-refuses every start, and a value above one is still enforced as one. While
-another holder's lease is live, a new start gets `429` with `Retry-After`
-(when that lease lapses), unless it sends `"takeover": true` to displace
-the holder. Two players with different `session_id` values are separate
-holders.
+An account may hold as many live leases as its plan's
+`max_concurrent_streams`, one per player. Give each concurrent player its
+own `session_id`. A start from a `session_id` that already holds a lease
+replaces that player's track and does not use another lease.
+
+When every lease is live, a new start gets `429` with `Retry-After` (when
+the first lease lapses), unless it sends `"takeover": true`. A takeover
+displaces the lease that would lapse first. That player's next heartbeat
+reads `superseded`. Ending a play frees its lease for the next start at
+once. A plan with `max_concurrent_streams` of zero refuses every start.
+Private listening sessions keep one lease per account.
+
+Each play is metered on its own `play_id`, as with one lease. Two
+concurrent plays count their delivered seconds separately toward the same
+monthly total.
 
 ## Monthly hours (`stream_seconds_month`)
 

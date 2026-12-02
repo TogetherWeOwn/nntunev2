@@ -17,6 +17,8 @@ mod blocker_observer;
 mod commit_ack_fault;
 #[path = "support/disposable_accounts.rs"]
 mod disposable_accounts;
+#[path = "support/lease_slots_postgres.rs"]
+mod lease_slots_postgres;
 #[path = "support/playback_dispatch.rs"]
 mod playback_dispatch;
 #[path = "support/private_account_fence.rs"]
@@ -289,7 +291,7 @@ async fn production_lease_connection_seam_and_adapter() {
     let store = session_retry_store_for_postgres_test(lease_connection().await);
     assert_eq!(
         store
-            .acquire_playback_lease(user, "s2", "t2", "p2", 20, 65, false)
+            .acquire_playback_lease(user, "s2", "t2", "p2", 20, 65, false, 1)
             .await
             .unwrap(),
         Held {
@@ -317,7 +319,7 @@ async fn production_lease_connection_seam_and_adapter() {
     let store = session_retry_store_for_postgres_test(lease_connection().await);
     assert_eq!(
         store
-            .acquire_playback_lease(user, "s3", "t3", "p3", 65, 100, false)
+            .acquire_playback_lease(user, "s3", "t3", "p3", 65, 100, false, 1)
             .await
             .unwrap(),
         Acquired { epoch: 3 }
@@ -381,7 +383,7 @@ async fn production_lease_connection_seam_and_adapter() {
     );
     let store = session_retry_store_for_postgres_test(lease_connection().await);
     assert!(store
-        .acquire_playback_lease(user, "s1", "t1", "p1", u64::MAX, 110, false)
+        .acquire_playback_lease(user, "s1", "t1", "p1", u64::MAX, 110, false, 1)
         .await
         .is_err());
     db.batch_execute("CREATE TEMP TABLE playback_leases (LIKE public.playback_leases); CREATE UNIQUE INDEX ON playback_leases(user_id)")
@@ -412,7 +414,7 @@ async fn production_lease_touch_respects_fixed_deadline_and_legacy_expiry() {
     let store = playback_store_for_postgres_test(|| async { Ok(lease_connection().await) });
     assert_eq!(
         store
-            .acquire_playback_lease(user, "session", "track", "play", 20, 75, false)
+            .acquire_playback_lease(user, "session", "track", "play", 20, 75, false, 1)
             .await
             .unwrap(),
         Acquired { epoch: 1 },
@@ -437,7 +439,7 @@ async fn production_lease_touch_respects_fixed_deadline_and_legacy_expiry() {
     assert_eq!((row.epoch, row.continuation_deadline), (2, 125));
     assert_eq!(
         store
-            .acquire_playback_lease(user, "other", "track", "fresh", 90, 300, false)
+            .acquire_playback_lease(user, "other", "track", "fresh", 90, 300, false, 1)
             .await
             .unwrap(),
         Held {

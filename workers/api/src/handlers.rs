@@ -1129,12 +1129,12 @@ pub trait Store {
             Err(StoreError)
         }
     }
-    /// Atomically acquire/replace the user's lease for a NEW play
-    /// (`playback::playback_lease_acquire_statement`): succeeds when
-    /// no row exists, the stored lease has expired at `now`, the same
-    /// client session re-acquires, or `takeover` is set; the epoch
-    /// increments in the store, never from a caller value. Otherwise
-    /// `Held` with the live lease's remaining TTL. Default `Err` fails
+    /// Atomically acquire a lease slot for a NEW play under the account
+    /// lock: `playback::choose_lease_slot` picks the slot for at most
+    /// `max_streams` live leases, then the slot's conditional upsert
+    /// (`playback::playback_lease_acquire_statement` for slot 0) writes it;
+    /// the epoch increments in the store, never from a caller value.
+    /// Otherwise `Held` with the first live lease's remaining TTL. Default `Err` fails
     /// closed like [`Store::live_subscription`].
     fn acquire_playback_lease(
         &self,
@@ -1145,6 +1145,7 @@ pub trait Store {
         now: u64,
         continuation_deadline: u64,
         takeover: bool,
+        max_streams: u32,
     ) -> impl Future<Output = Result<crate::playback::LeaseAcquire, StoreError>> {
         async move {
             let _ = (
@@ -1155,8 +1156,25 @@ pub trait Store {
                 now,
                 continuation_deadline,
                 takeover,
+                max_streams,
             );
             Err(StoreError)
+        }
+    }
+    /// Every lease slot the user holds rows for, ordered by slot
+    /// (`playback::playback_lease_slots_select_statement`). The default
+    /// serves stores with only slot 0.
+    fn playback_lease_slots(
+        &self,
+        user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::playback::SlotRow>, StoreError>> {
+        async move {
+            Ok(self
+                .playback_lease(user_id)
+                .await?
+                .map(|row| (0, row))
+                .into_iter()
+                .collect())
         }
     }
     /// Extend the exact holder's live lease. Returns true only if the
@@ -7125,8 +7143,8 @@ where
     {
         return Err(not_found());
     }
-    let lease = match ctx.store.playback_lease(user_id).await {
-        Ok(row) => row,
+    let slots = match ctx.store.playback_lease_slots(user_id).await {
+        Ok(rows) => rows,
         Err(_) => return Err(internal()),
     };
     // Continuation: the same client session refreshing the grant for
@@ -7138,8 +7156,10 @@ where
     // lost the lease between the read and now. Only legacy callers
     // fall through to new-start gates after a lost continuation.
     let mut lost_continuation = false;
-    if let (Some(play_id), Some(row)) = (body.play_id.as_deref(), lease.as_ref()) {
-        if row.is_continuation(&body.session_id, play_id, &body.track_id, ctx.now) {
+    if let Some(play_id) = body.play_id.as_deref() {
+        if let Some((_, row)) = slots.iter().find(|(_, row)| {
+            row.is_continuation(&body.session_id, play_id, &body.track_id, ctx.now)
+        }) {
             if is_private_play_id(play_id) && private_deadline.is_none() {
                 return Err(not_found());
             }
@@ -7187,7 +7207,7 @@ where
     // the new-start gates.
     let stale_renewal = lost_continuation
         || body.play_id.as_deref().is_some_and(|play_id| {
-            lease.as_ref().is_some_and(|row| {
+            slots.iter().any(|(_, row)| {
                 row.session_id == body.session_id
                     && if row.play_id == play_id {
                         row.expires_at == 0
@@ -7256,9 +7276,8 @@ where
         return Err(plan_limit_refusal(denial));
     }
     // A zero concurrency allowance refuses with the lease 429 wire and
-    // the static retry: no lease exists to wait on. Allowances above
-    // one are still enforced as one — the lease table holds a single
-    // row per user by design (every seeded plan allows exactly one).
+    // the static retry: no lease exists to wait on. Allowances above one
+    // get that many lease slots (`playback::choose_lease_slot`).
     if caps.max_concurrent_streams == 0 {
         return Err(plan_limit_refusal(
             crate::plan_limits::deny_concurrent_lease(
@@ -7284,8 +7303,9 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    // The per-account lease enforces one stream on either path. Only the
-    // server generates play ids for new starts.
+    // The account's lease slots enforce the plan's concurrent streams (one
+    // on the private path). Only the server generates play ids for new
+    // starts.
     let mut play_id = match random_id::<16>() {
         Ok(id) => id,
         Err(_) => return Err(unavailable()),
@@ -7310,6 +7330,7 @@ where
             ctx.now,
             continuation_deadline,
             body.takeover,
+            caps.max_concurrent_streams,
         )
         .await
     {
@@ -7381,8 +7402,8 @@ where
     if !valid_client_session_id(&body.session_id) {
         return validation_failed("invalid session_id");
     }
-    let lease = match ctx.store.playback_lease(user_id).await {
-        Ok(row) => row,
+    let lease = match ctx.store.playback_lease_slots(user_id).await {
+        Ok(slots) => crate::playback::holder_row(slots, &body.play_id),
         Err(_) => return internal(),
     };
     let epoch = lease.as_ref().map_or(body.lease_epoch, |row| row.epoch);
@@ -7489,8 +7510,8 @@ where
     {
         return validation_failed("invalid request");
     }
-    let lease = match ctx.store.playback_lease(user_id).await {
-        Ok(row) => row,
+    let lease = match ctx.store.playback_lease_slots(user_id).await {
+        Ok(slots) => crate::playback::holder_row(slots, play_id),
         Err(_) => return internal(),
     };
     let epoch = lease.as_ref().map_or(body.lease_epoch, |row| row.epoch);
@@ -9557,6 +9578,27 @@ pub(crate) mod tests {
         Write,
     }
 
+    /// The fake's lease slots for `user_id`, ordered by slot.
+    fn fake_lease_slots(
+        slot0: &HashMap<String, crate::playback::LeaseRow>,
+        extra: &HashMap<(String, u32), crate::playback::LeaseRow>,
+        user_id: &str,
+    ) -> Vec<crate::playback::SlotRow> {
+        let mut slots: Vec<crate::playback::SlotRow> = slot0
+            .get(user_id)
+            .map(|row| (0, row.clone()))
+            .into_iter()
+            .chain(
+                extra
+                    .iter()
+                    .filter(|((owner, _), _)| owner == user_id)
+                    .map(|((_, slot), row)| (*slot, row.clone())),
+            )
+            .collect();
+        slots.sort_by_key(|(slot, _)| *slot);
+        slots
+    }
+
     #[derive(Default)]
     struct FakeStore {
         taste_rows: RefCell<HashMap<(String, String, String), crate::preference_rows::TasteDbRow>>,
@@ -9718,8 +9760,10 @@ pub(crate) mod tests {
         /// `plans` caps rows by plan id; an absent id is the
         /// missing-row case the handler fails closed to free caps.
         plan_caps_rows: RefCell<HashMap<String, crate::plan_limits::PlanCaps>>,
-        /// One `playback_leases` row per user.
+        /// One `playback_leases` row per user (lease slot 0).
         playback_leases: RefCell<HashMap<String, crate::playback::LeaseRow>>,
+        /// `playback_lease_slots` rows (slots 1 and up) by (user, slot).
+        playback_lease_slot_rows: RefCell<HashMap<(String, u32), crate::playback::LeaseRow>>,
         /// Install a replacement after the handler reads the old holder.
         takeover_before_next_lease_touch: RefCell<Option<crate::playback::LeaseRow>>,
         /// Deletion-marker race pin: when set, the next lease write
@@ -10893,6 +10937,7 @@ pub(crate) mod tests {
             now: u64,
             continuation_deadline: u64,
             takeover: bool,
+            max_streams: u32,
         ) -> Result<crate::playback::LeaseAcquire, StoreError> {
             // All checks precede the commit of the classification and holder.
             if let Some(marker) = self.mark_deleting_before_next_lease_write.take() {
@@ -10920,35 +10965,55 @@ pub(crate) mod tests {
             if private && *self.fail_private_session_write.borrow() {
                 return Err(StoreError);
             }
-            match leases.get(user_id) {
-                Some(existing)
-                    if existing.is_live(now) && existing.session_id != session_id && !takeover =>
-                {
-                    Ok(crate::playback::LeaseAcquire::Held {
-                        retry_after_secs: existing.retry_after_secs(now),
-                    })
+            let mut extra = self.playback_lease_slot_rows.borrow_mut();
+            let slots = fake_lease_slots(&leases, &extra, user_id);
+            let slot = match crate::playback::choose_lease_slot(
+                &slots,
+                session_id,
+                max_streams,
+                takeover,
+                now,
+            ) {
+                crate::playback::SlotChoice::Held { retry_after_secs } => {
+                    return Ok(crate::playback::LeaseAcquire::Held { retry_after_secs });
                 }
-                existing => {
-                    let epoch = existing.map_or(1, |row| row.epoch + 1);
-                    leases.insert(
-                        user_id.to_string(),
-                        crate::playback::LeaseRow {
-                            session_id: session_id.to_string(),
-                            track_id: track_id.to_string(),
-                            play_id: play_id.to_string(),
-                            epoch,
-                            expires_at: crate::playback::lease_expiry(now, continuation_deadline),
-                            continuation_deadline,
-                        },
-                    );
-                    if private {
-                        self.private_play_marks
-                            .borrow_mut()
-                            .insert((user_id.into(), key));
-                    }
-                    Ok(crate::playback::LeaseAcquire::Acquired { epoch })
-                }
+                crate::playback::SlotChoice::Use(slot) => slot,
+            };
+            let existing = if slot == 0 {
+                leases.get(user_id)
+            } else {
+                extra.get(&(user_id.to_string(), slot))
+            };
+            let epoch = existing.map_or(1, |row| row.epoch + 1);
+            let row = crate::playback::LeaseRow {
+                session_id: session_id.to_string(),
+                track_id: track_id.to_string(),
+                play_id: play_id.to_string(),
+                epoch,
+                expires_at: crate::playback::lease_expiry(now, continuation_deadline),
+                continuation_deadline,
+            };
+            if slot == 0 {
+                leases.insert(user_id.to_string(), row);
+            } else {
+                extra.insert((user_id.to_string(), slot), row);
             }
+            if private {
+                self.private_play_marks
+                    .borrow_mut()
+                    .insert((user_id.into(), key));
+            }
+            Ok(crate::playback::LeaseAcquire::Acquired { epoch })
+        }
+        async fn playback_lease_slots(
+            &self,
+            user_id: &str,
+        ) -> Result<Vec<crate::playback::SlotRow>, StoreError> {
+            Ok(fake_lease_slots(
+                &self.playback_leases.borrow(),
+                &self.playback_lease_slot_rows.borrow(),
+                user_id,
+            ))
         }
         async fn touch_playback_lease(
             &self,
@@ -10972,20 +11037,31 @@ pub(crate) mod tests {
             if let Some(holder) = self.takeover_before_next_lease_touch.take() {
                 leases.insert(user_id.into(), holder);
             }
-            match leases.get_mut(user_id) {
-                Some(row)
-                    if row.is_live(now)
+            let mut extra = self.playback_lease_slot_rows.borrow_mut();
+            let holder = leases
+                .get_mut(user_id)
+                .into_iter()
+                .chain(
+                    extra
+                        .iter_mut()
+                        .filter(|((owner, _), _)| owner == user_id)
+                        .map(|(_, row)| row),
+                )
+                .find(|row| {
+                    row.is_live(now)
                         && row.session_id == session_id
                         && row.play_id == play_id
-                        && row.epoch == epoch =>
-                {
+                        && row.epoch == epoch
+                });
+            match holder {
+                Some(row) => {
                     row.expires_at = row
                         .expires_at
                         .max(expires_at)
                         .min(row.continuation_deadline);
                     Ok(true)
                 }
-                _ => Ok(false),
+                None => Ok(false),
             }
         }
         async fn release_playback_lease(
@@ -11008,17 +11084,28 @@ pub(crate) mod tests {
             if let Some(holder) = self.takeover_before_next_lease_touch.take() {
                 leases.insert(user_id.into(), holder);
             }
-            match leases.get_mut(user_id) {
-                Some(row)
-                    if row.is_live(now)
+            let mut extra = self.playback_lease_slot_rows.borrow_mut();
+            let holder = leases
+                .get_mut(user_id)
+                .into_iter()
+                .chain(
+                    extra
+                        .iter_mut()
+                        .filter(|((owner, _), _)| owner == user_id)
+                        .map(|(_, row)| row),
+                )
+                .find(|row| {
+                    row.is_live(now)
                         && row.session_id == session_id
                         && row.play_id == play_id
-                        && row.epoch == epoch =>
-                {
+                        && row.epoch == epoch
+                });
+            match holder {
+                Some(row) => {
                     row.expires_at = 0;
                     Ok(true)
                 }
-                _ => Ok(false),
+                None => Ok(false),
             }
         }
         async fn track_meta(
@@ -22973,6 +23060,7 @@ pub(crate) mod tests {
             NOW,
             NOW + 45,
             true,
+            1,
         ));
         assert!(acquired.is_err());
         let touched = block_on(h.store.touch_playback_lease(
@@ -23682,6 +23770,85 @@ pub(crate) mod tests {
         assert_eq!(refused.status, crate::rate_limit::RATE_LIMIT_STATUS);
         assert_eq!(refused.retry_after, Some(BEARER_PLAYBACK_WINDOW_SECS));
         assert!(h.store.playback_leases.borrow().is_empty());
+    }
+
+    #[test]
+    fn plan_concurrency_allows_that_many_bearer_plays_and_429s_the_next() {
+        let (h, _, secret) = play_bearer_harness("stream:read", false);
+        h.store.plan_caps_rows.borrow_mut().insert(
+            "plus".to_string(),
+            crate::plan_limits::caps_from_plan_row(100, 2),
+        );
+        let call = |now, path: &str, body| bearer_play_at(&h, now, &secret, path, body, None, None);
+        let start = |now, session: &str| {
+            call(
+                now,
+                "/v1/plays",
+                serde_json::json!({"track_id": "track-9", "session_id": session}),
+            )
+        };
+        let (status, first) = start(NOW, "channel-1");
+        assert_eq!(status, 200, "{first}");
+        let (status, second) = start(NOW, "channel-2");
+        assert_eq!(status, 200, "{second}");
+        // Each play has its own lease and its own metered play id.
+        assert_ne!(first["play_id"], second["play_id"]);
+        let slots = block_on(h.store.playback_lease_slots("user-plays-1")).unwrap();
+        assert_eq!(
+            slots.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        // The third concurrent play is refused with the lease 429.
+        let req = Request {
+            method: "POST".into(),
+            path: "/v1/plays".into(),
+            cookie: None,
+            origin: None,
+            authorization: Some(format!("Bearer {secret}")),
+            stripe_signature: None,
+            body: serde_json::json!({"track_id": "track-9", "session_id": "channel-3"})
+                .to_string()
+                .into_bytes(),
+        };
+        let refused = block_on(handle(&h.ctx(), &req));
+        assert_eq!(refused.status, 429, "{}", refused.body);
+        assert_eq!(refused.retry_after, Some(crate::playback::LEASE_TTL_SECS));
+        assert_eq!(
+            block_on(h.store.playback_lease_slots("user-plays-1"))
+                .unwrap()
+                .len(),
+            2
+        );
+        // Both plays heartbeat independently past one TTL.
+        for (session, play) in [("channel-1", &first), ("channel-2", &second)] {
+            let beat = serde_json::json!({
+                "session_id": session, "play_id": play["play_id"], "lease_epoch": play["lease_epoch"],
+            });
+            let (_, body) = call(NOW + 30, "/v1/plays/heartbeat", beat);
+            assert_eq!(body["lease"], "active", "{session}");
+        }
+        // Ending the second play frees its slot at once for the third.
+        let end =
+            serde_json::json!({"session_id": "channel-2", "lease_epoch": second["lease_epoch"]});
+        let (_, body) = call(
+            NOW + 31,
+            &end_path(second["play_id"].as_str().unwrap()),
+            end,
+        );
+        assert_eq!(body["lease"], "released");
+        let (status, third) = start(NOW + 31, "channel-3");
+        assert_eq!(status, 200, "{third}");
+        // The ended play now reads superseded; the first is untouched.
+        let stale = serde_json::json!({
+            "session_id": "channel-2", "play_id": second["play_id"], "lease_epoch": second["lease_epoch"],
+        });
+        let (_, body) = call(NOW + 32, "/v1/plays/heartbeat", stale);
+        assert_eq!(body["lease"], "superseded");
+        let beat = serde_json::json!({
+            "session_id": "channel-1", "play_id": first["play_id"], "lease_epoch": first["lease_epoch"],
+        });
+        let (_, body) = call(NOW + 32, "/v1/plays/heartbeat", beat);
+        assert_eq!(body["lease"], "active");
     }
 
     #[test]

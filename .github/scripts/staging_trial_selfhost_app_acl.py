@@ -81,6 +81,11 @@ PLAYBACK = {
         "SELECT": "browser_receipt",
         "UPDATE": "session_id track_id play_id epoch expires_at updated_at continuation_deadline continuation_epoch browser_receipt",
     },
+    # Lease slots 1 and up for plans with more than one concurrent stream.
+    "playback_lease_slots": {
+        "SELECT INSERT": "user_id slot session_id track_id play_id epoch expires_at updated_at continuation_deadline",
+        "UPDATE": "session_id track_id play_id epoch expires_at updated_at continuation_deadline",
+    },
     "private_plays": {"SELECT": "user_id play_key", "INSERT": "user_id play_key marked_at"},
     "private_sessions": {
         "SELECT INSERT": "user_id session_id expires_at", "UPDATE": "expires_at", "DELETE": "",
