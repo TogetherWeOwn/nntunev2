@@ -891,13 +891,18 @@ pub async fn admin_set_status_on(
     tx.query_typed(TARGET_LOCK_SQL, &[(&kind, Type::TEXT), (&mbid, Type::TEXT)])
         .await
         .map_err(|_| StoreError)?;
-    let locked = tx
-        .query_typed_one(
+    // A member's create may have retired this row (every supporter
+    // erased) while this transaction waited on the target lock.
+    let Some(locked) = tx
+        .query_typed_opt(
             "SELECT status FROM track_requests WHERE id = $1 FOR UPDATE",
             &[(&request_id, Type::TEXT)],
         )
         .await
-        .map_err(|_| StoreError)?;
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(StatusOutcome::NotFound);
+    };
     let previous = RequestStatus::parse(&get::<String>(&locked, "status")?).ok_or(StoreError)?;
     if previous == status {
         return Ok(StatusOutcome::Applied { previous });
