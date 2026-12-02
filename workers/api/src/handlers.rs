@@ -1560,11 +1560,12 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::track_requests::TrackRequestRow>, StoreError>> {
         async { Err(StoreError) }
     }
-    /// Set one request's status with its audit row.
+    /// Set one request's status from `expected`, with its audit row.
     fn admin_set_track_request_status(
         &self,
         _actor_user_id: &str,
         _request_id: &str,
+        _expected: crate::track_requests::RequestStatus,
         _status: crate::track_requests::RequestStatus,
         _source_ip: &str,
         _now: u64,
@@ -12254,6 +12255,7 @@ pub(crate) mod tests {
             &self,
             actor_user_id: &str,
             request_id: &str,
+            expected: crate::track_requests::RequestStatus,
             status: crate::track_requests::RequestStatus,
             _source_ip: &str,
             now: u64,
@@ -12272,6 +12274,9 @@ pub(crate) mod tests {
                 return Ok(StatusOutcome::NotFound);
             };
             let previous = RequestStatus::parse(&rows[index].status).ok_or(StoreError)?;
+            if previous != expected {
+                return Ok(StatusOutcome::Stale { current: previous });
+            }
             if previous == status {
                 return Ok(StatusOutcome::Applied { previous });
             }

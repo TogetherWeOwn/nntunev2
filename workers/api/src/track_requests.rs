@@ -291,6 +291,10 @@ pub enum StatusOutcome {
     NotFound,
     /// Reopening would create a second open request for the same target.
     OpenConflict,
+    /// The locked status differs from the caller's expected prior status.
+    Stale {
+        current: RequestStatus,
+    },
     ActorNotAdmin,
 }
 
@@ -860,13 +864,14 @@ pub async fn admin_sweep_on(
     Ok(true)
 }
 
-/// Set one request's status with its audit row. Reopening takes the
-/// per-target lock first so it cannot race a member's create into a
-/// second open row.
+/// Set one request's status with its audit row, only from the caller's
+/// `expected` prior status. Reopening takes the per-target lock first so
+/// it cannot race a member's create into a second open row.
 pub async fn admin_set_status_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
     request_id: &str,
+    expected: RequestStatus,
     status: RequestStatus,
     source_ip: &str,
     now: u64,
@@ -904,6 +909,9 @@ pub async fn admin_set_status_on(
         return Ok(StatusOutcome::NotFound);
     };
     let previous = RequestStatus::parse(&get::<String>(&locked, "status")?).ok_or(StoreError)?;
+    if previous != expected {
+        return Ok(StatusOutcome::Stale { current: previous });
+    }
     if previous == status {
         return Ok(StatusOutcome::Applied { previous });
     }
