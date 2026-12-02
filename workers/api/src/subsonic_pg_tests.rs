@@ -40,7 +40,10 @@ async fn connect() -> Client {
         .expect("CI disposable database required; never silently skip")
         .parse()
         .unwrap();
-    assert_eq!(config.get_dbname(), Some("nntune_ci"));
+    assert!(matches!(
+        config.get_dbname(),
+        Some("nntune_ci" | "nntune_subsonic_acl_ci")
+    ));
     assert!(config.get_hostaddrs().is_empty());
     assert!(
         matches!(config.get_hosts(), [tokio_postgres::config::Host::Tcp(host)]
@@ -881,6 +884,7 @@ async fn app_role_flow(admin: &Client, app: &mut Client) -> Result<(), String> {
 /// rendered by CI) covers every Subsonic statement, and each of its
 /// subsonic_credentials column grants is used by at least one of them.
 #[tokio::test]
+#[ignore = "needs the trial overlay database; its own CI step runs it"]
 async fn app_role_grants_are_exactly_what_subsonic_paths_use() {
     let grants = std::env::var("NNTUNE_TEST_APP_GRANTS_SQL")
         .expect("CI renders the app grants; never silently skip");
