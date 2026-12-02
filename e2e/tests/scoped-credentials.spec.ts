@@ -319,9 +319,12 @@ test.describe('credential contract table (offline, no staging)', () => {
   });
 
   for (const c of BEARER_ONLY_MATRIX) {
+    const requestId = '9abe527c11fdcd10';
+    const withRequestId = (body: Record<string, unknown>) =>
+      JSON.stringify({ ...body, request_id: requestId });
     const response = (body: string): Pick<APIResponse, 'status' | 'headers' | 'text'> => ({
       status: () => c.expectedStatus,
-      headers: () => ({ 'content-type': 'application/json' }),
+      headers: () => ({ 'content-type': 'application/json', 'x-request-id': requestId }),
       text: async () => body,
     });
 
@@ -334,7 +337,16 @@ test.describe('credential contract table (offline, no staging)', () => {
               message: c.expectedStatus === 403 ? 'insufficient scope' : 'not found',
               retryable: false,
             };
-      await assertMatrixRefusal(response(JSON.stringify(body)), c);
+      await assertMatrixRefusal(response(withRequestId(body)), c);
+      const invalidBodies = [
+        JSON.stringify(body),
+        JSON.stringify({ ...body, request_id: '0'.repeat(16) }),
+      ];
+      for (const invalidBody of invalidBodies) {
+        await expect(assertMatrixRefusal(response(invalidBody), c)).rejects.toThrow(
+          'expected application refusal fields (names only)',
+        );
+      }
     });
 
     if (c.expectedStatus === 401 || c.expectedStatus === 403) {
@@ -353,10 +365,10 @@ test.describe('credential contract table (offline, no staging)', () => {
         'invalid-json-BODY_SENTINEL',
         'null',
         '[]',
-        '{"code":"BODY_SENTINEL","message":"BODY_SENTINEL","retryable":false}',
-        '{"error":"BODY_SENTINEL"}',
-        '{"error":"check your email and try again","grant":"BODY_SENTINEL"}',
-        '{"code":"forbidden","message":"insufficient scope","retryable":true}',
+        withRequestId({ code: 'BODY_SENTINEL', message: 'BODY_SENTINEL', retryable: false }),
+        withRequestId({ error: 'BODY_SENTINEL' }),
+        withRequestId({ error: 'check your email and try again', grant: 'BODY_SENTINEL' }),
+        withRequestId({ code: 'forbidden', message: 'insufficient scope', retryable: true }),
       ];
       for (const body of bodies) {
         await expect(assertMatrixRefusal(response(body), c)).rejects.toThrow(
