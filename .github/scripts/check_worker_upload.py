@@ -288,15 +288,10 @@ def assert_production_redaction(wrangler, base, path):
     # hosted upload check needs no web build or environment credentials.
     config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
     settings = config["env"]["production"]["observability"]
-    check(settings.get("enabled") is False and settings.get("redact_query_string") is True,
-          "production web: unexpected observability configuration")
-    (fixture / "wrangler.toml").write_text(
-        'name = "nntune-web"\nmain = "worker.mjs"\ncompatibility_date = "2026-10-01"\n'
-        '[env.production]\nname = "nntune-web"\n'
-        '[env.production.observability]\n' + "".join(
-            f"{key} = {json.dumps(settings[key])}\n" for key in ("enabled", "redact_query_string")
-        )
-    )
+    (fixture / "wrangler.json").write_text(json.dumps({
+        "name": "nntune-web", "main": "worker.mjs", "compatibility_date": "2026-10-01",
+        "env": {"production": {"name": "nntune-web", "observability": settings}},
+    }))
     (fixture / "worker.mjs").write_text('export default {fetch: () => new Response("ok")};\n')
     label = "production web dry run"
     upload = fixture / "upload.multipart"

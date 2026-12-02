@@ -62,7 +62,14 @@ def api_config(env, *, verified_hyperdrive_ids):
         "compatibility_flags": ["enable_request_signal"],
         "workers_dev": False,
         "preview_urls": False,
-        "observability": {"enabled": False, "redact_query_string": True},
+        "observability": {
+            "enabled": True,
+            "head_sampling_rate": 1.0,
+            "redact_query_string": True,
+            "logs": {"enabled": True, "invocation_logs": True},
+            # The launch mailer needs a verified credential-free webhook path.
+            "traces": {"enabled": False},
+        },
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
     }

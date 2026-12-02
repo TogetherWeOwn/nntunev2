@@ -196,8 +196,8 @@ pub async fn call_repair_with_deadline(
     };
     let fetcher = match env.service(REPAIR_SERVICE_BINDING) {
         Ok(fetcher) => fetcher,
-        Err(error) => {
-            worker::console_log!("repair binding unavailable: {:?}", error);
+        Err(_) => {
+            worker::console_log!("repair binding unavailable");
             return RepairCall::Retry;
         }
     };
@@ -218,8 +218,8 @@ pub async fn call_repair_with_deadline(
     // the owned Delay cancels its local timer, not necessarily remote work.
     let deadline = Box::pin(Delay::from(Duration::from_millis(deadline_ms)));
     let fetch = Box::pin(async {
-        let response = fetcher.fetch_request(request).await.map_err(|error| {
-            worker::console_log!("repair call failed job={}: {:?}", req.job_id, error);
+        let response = fetcher.fetch_request(request).await.map_err(|_| {
+            worker::console_log!("repair call failed job={}", req.job_id);
         })?;
         Ok((response.status().as_u16(), response.into_body()))
     });

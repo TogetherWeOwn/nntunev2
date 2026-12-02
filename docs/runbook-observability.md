@@ -2,6 +2,54 @@
 
 This runbook covers the Cloudflare-hosted NNTune v2 app. It does not cover the legacy service or use an external uptime monitor. **The escape-detection kit is not live yet.** The current repository does not configure Discord alert rules, a two-minute health alert, five-minute user-flow synthetics, production synthetics, release-tagged error tracking, or an error-rate rollback action. Do not treat this runbook or a green CI run as proof of deployed monitoring.
 
+## Launch telemetry
+
+For each deployed Worker, read back its effective settings after deployment.
+Require `redact_query_string`, invocation logs and full sampling. Where tracing
+is enabled, send a safe request with a unique synthetic query marker and confirm
+that a log and trace arrive without the marker. For a service-only Worker, use
+its existing authorized caller. Inspect automatic subrequest spans as well as
+the request span. Record the Worker and time window with the result, without
+copying raw log records. Container stdout is configured separately from Workers
+Logs because subprocess failures can include file and album details.
+
+Web observability belongs to the `nntune-web` script, including while its
+maintenance version serves traffic. Apply the reviewed settings as part of
+the protected release and verify them on the script. Wrangler version uploads
+omit these settings.
+
+Automatic fetch spans can include outbound URL paths. Before enabling
+API traces, verify that each environment's mail endpoint keeps its credential in the
+authorization header. Legacy ingest accepts provider-supplied NZB and indexer
+URLs, which can carry credentials in their paths. Its Worker uses invocation
+logs with query redaction while that outbound path exists. The staging alert
+consumer has a credential-bearing Discord webhook path. The retired YouTube
+spike has no serving deployment.
+
+For `nntune.com`, enable automatic Cloudflare Web Analytics on the proxied
+hostname. Check the injected beacon and same-origin collector after the
+production apex cutover using public, signed-in, member and admin page loads.
+Also check a magic-link page with a synthetic token and verify its beacon
+payload omits the token. Confirm page loads and Core Web Vitals appear in Web
+Analytics. Use an Access-authenticated session for protected pages.
+
+Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
+before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month
+of storage per account per billing cycle. Overage costs $0.25 per GB ingested
+and $0.10 per GB-month stored. NNTune plans for about 6 GB of ingestion per month.
+
+Start production Logs and Traces at head sampling 1.0 once their privacy checks
+pass. Keep application logs to short structured fields such as route label,
+version, status, duration, error class and trace or request ID. Keep bodies,
+header dumps and credentials out. Trim log size first. Consider lower sampling
+only for the high-volume Worker after a full day of measurements. Head sampling
+also drops error invocations, so record error counts in Analytics Engine
+independently of log and trace sampling.
+
+After 24 hours of production telemetry, record measured ingestion in GB/day
+for each Worker in the release thread and NNTune project log. Project the
+combined monthly ingestion and compare it with the 6 GB planning share.
+
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 
 [`workers/observability/runtime.mjs`](../workers/observability/runtime.mjs)

@@ -302,7 +302,13 @@ function productionBeyondName(root) {
     if (extra.length > 0) return `env.production.${extra[0]}`;
     if (Object.hasOwn(node, "observability")) {
       const settings = node.observability;
-      if (Object.keys(settings).some((key) => !isObservabilityLeaf(key) || !settings[key]?.scalar)) {
+      if (Object.entries(settings).some(([key, value]) => {
+        if (isObservabilityLeaf(key)) return !value?.scalar;
+        const fields = OBSERVABILITY_SECTIONS[key];
+        return !Object.hasOwn(OBSERVABILITY_SECTIONS, key)
+          || value?.scalar
+          || Object.entries(value).some(([field, setting]) => !fields.includes(field) || !setting?.scalar);
+      })) {
         return "env.production.observability";
       }
     }
@@ -311,8 +317,13 @@ function productionBeyondName(root) {
 }
 
 function isObservabilityLeaf(key) {
-  return key === "enabled" || key === "redact_query_string";
+  return ["enabled", "head_sampling_rate", "redact_query_string"].includes(key);
 }
+
+const OBSERVABILITY_SECTIONS = {
+  logs: ["enabled", "invocation_logs"],
+  traces: ["enabled"],
+};
 
 function refuseProductionTable(label) {
   throw new Error(
@@ -348,7 +359,8 @@ export function assertProductionSecretsShape(configText) {
     if (segments.length === 0) continue;
     const full = [...current, ...segments];
     const allowed = (full.length === 3 && ["name", "observability"].includes(full[2])) ||
-      (full.length === 4 && full[2] === "observability" && isObservabilityLeaf(full[3]));
+      (full.length === 4 && full[2] === "observability" &&
+        (isObservabilityLeaf(full[3]) || Object.hasOwn(OBSERVABILITY_SECTIONS, full[3])));
     const beyondName = full.length > 2 && !allowed;
     if (beyondName && full[0] === "env" && full[1] === "production") {
       refuseProductionTable(full.join("."));

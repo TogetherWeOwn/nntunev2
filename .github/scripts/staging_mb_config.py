@@ -22,7 +22,10 @@ ENVIRONMENT = "staging"{disarm}
 
 [env.staging.observability]
 enabled = true
-head_sampling_rate = 1
+head_sampling_rate = 1.0
+redact_query_string = true
+logs = {{ enabled = true, invocation_logs = true }}
+traces = {{ enabled = true }}
 
 [[env.staging.tail_consumers]]
 service = "nntune-alerts-staging"

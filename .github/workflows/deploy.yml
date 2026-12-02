@@ -708,13 +708,13 @@ jobs:
           ${private_playback}
           ${programmatic_ingest}
 
-          # Workers Logs persistence for the structured api records (the
-          # build_sha evidence is read there). Without this block the
-          # deployed Worker has observability=null and persists nothing.
           [env.staging.observability]
           enabled = true
-          head_sampling_rate = 1
+          head_sampling_rate = 1.0
           redact_query_string = true
+          logs = { enabled = true, invocation_logs = true }
+          # Enable only after verifying the mail webhook path carries no credential.
+          traces = { enabled = false }
 
           [[env.staging.tail_consumers]]
           service = "nntune-alerts-staging"
@@ -1307,12 +1307,13 @@ jobs:
           [env.staging.vars]
           AUDIO_BUCKET_NAME = "{audio_bucket}"
 
-          # Workers Logs persistence for the structured ingest records (the
-          # build_sha evidence is read there). Without this block the
-          # deployed Worker has observability=null and persists nothing.
+          # Legacy indexer and NZB providers can put credentials in outbound URL paths.
           [env.staging.observability]
           enabled = true
-          head_sampling_rate = 1
+          head_sampling_rate = 1.0
+          redact_query_string = true
+          logs = {{ enabled = true, invocation_logs = true }}
+          traces = {{ enabled = false }}
 
           [[env.staging.tail_consumers]]
           service = "nntune-alerts-staging"

@@ -78,7 +78,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
     def test_production_upload_requires_query_redaction(self):
         config = tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
         self.assertEqual(config["env"]["production"]["observability"], {
-            "enabled": False, "redact_query_string": True,
+            "enabled": True,
+            "head_sampling_rate": 1.0,
+            "redact_query_string": True,
+            "logs": {"enabled": True, "invocation_logs": True},
+            "traces": {"enabled": True},
         })
         workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
         check = workflow.index("--redacted-upload")

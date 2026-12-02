@@ -17,6 +17,13 @@ main = "build/worker/shim.mjs"
 compatibility_date = "2026-10-01"
 workers_dev = false
 
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+redact_query_string = true
+logs = { enabled = true, invocation_logs = true }
+traces = { enabled = true }
+
 [build]
 # Use the tools for this Worker's Cargo.lock. See docs/ops.md (Worker build tools).
 command = "worker-build --release -- --locked"
@@ -31,6 +38,7 @@ image = "../../containers/transcode/Dockerfile"
 # clock takes a full vCPU with 2 GiB of address space.
 instance_type = { vcpu = 1, memory_mib = 2048, disk_mb = 5000 }
 max_instances = 5
+observability = { enabled = false }
 
 [[durable_objects.bindings]]
 name = "TRANSCODE_JOBS"
@@ -61,6 +69,7 @@ image = "../../containers/transcode/Dockerfile"
 # clock takes a full vCPU with 2 GiB of address space.
 instance_type = { vcpu = 1, memory_mib = 2048, disk_mb = 5000 }
 max_instances = 5
+observability = { enabled = false }
 [[env.staging.durable_objects.bindings]]
 name = "TRANSCODE_JOBS"
 class_name = "TranscodeContainer"
@@ -81,6 +90,7 @@ image = "../../containers/transcode/Dockerfile"
 # clock takes a full vCPU with 2 GiB of address space.
 instance_type = { vcpu = 1, memory_mib = 2048, disk_mb = 5000 }
 max_instances = 5
+observability = { enabled = false }
 [[env.production.durable_objects.bindings]]
 name = "TRANSCODE_JOBS"
 class_name = "TranscodeContainer"
