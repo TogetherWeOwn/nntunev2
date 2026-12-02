@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { assertSmokeWindow, firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
+import { cloudflare, listing } from './production-first-launch-provider.mjs';
 
 const id = kind => kind.repeat(32);
 const version = 'a1111111-1111-1111-1111-111111111111';
@@ -19,6 +20,30 @@ const env = {
   PRODUCTION_ACCESS_CLIENT_ID: 'dummy-id', PRODUCTION_ACCESS_CLIENT_SECRET: 'dummy-secret',
 };
 const plain = (name, text) => ({ name, type: 'plain_text', text });
+
+test('paginated Worker inventory accepts explicit null errors only on successful Beta list GETs', async () => {
+  const path = `/accounts/${id('a')}/workers/workers`;
+  const pages = [];
+  const api = cloudflare('fixture-only', async input => {
+    const page = Number(new URL(input).searchParams.get('page'));
+    pages.push(page);
+    const result = Array.from({ length: page === 1 ? 50 : 2 }, (_, index) => (page - 1) * 50 + index);
+    return Response.json({ success: true, errors: null, result, result_info: { page, total_count: 52 } });
+  });
+  assert.deepEqual(await listing(api, path), Array.from({ length: 52 }, (_, index) => index));
+  assert.deepEqual(pages, [1, 2]);
+  for (const [endpoint, method, envelope] of [
+    [path, 'GET', { success: false, errors: null }],
+    [path, 'GET', { success: true }],
+    [path, 'GET', { success: true, errors: [{ code: 1 }] }],
+    [path, 'POST', { success: true, errors: null }],
+    [path + '/' + id('b'), 'GET', { success: true, errors: null }],
+    [path.replace('/workers/workers', '/workers/scripts/nntune-web/deployments'), 'GET', { success: true, errors: null }],
+  ]) {
+    const refused = cloudflare('fixture-only', async () => Response.json({ result: [], ...envelope }));
+    await assert.rejects(refused(endpoint, method), /Cloudflare result unavailable/);
+  }
+});
 
 function provider({ database = 'nntunev2_production', module = true, apiSha = sha, references = { domains: [] },
   maintenanceBindings = [] } = {}) {
