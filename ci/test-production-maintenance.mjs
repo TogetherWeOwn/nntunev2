@@ -151,6 +151,20 @@ test('versionless Worker settings are accepted only with complete empty inventor
   }
 });
 
+test('maintenance seed confirms omitted Beta bindings from the same legacy version', async () => {
+  const seed = { bindings: undefined };
+  assert.equal(await cloudflareFixture({ seed }).run(), version);
+  for (const legacyVersion of [
+    { id: '00000000-0000-0000-0000-000000000099' },
+    { resources: {} },
+    { resources: { bindings: [{ type: 'secret_text' }] } },
+  ]) {
+    const refused = cloudflareFixture({ seed, legacyVersion });
+    await assert.rejects(refused.run(), /binding-free seed/);
+    assert.equal(refused.calls.filter(([method]) => method === 'POST').length, 1);
+  }
+});
+
 test('incumbent, exposed or uncertain Worker never reaches a write', async () => {
   for (const [overrides, diagnostic] of [
     [{ unregistered: true }, /Worker identity.*HTTP 404/],
@@ -294,6 +308,8 @@ test('production rollout requires the verified seed and a unique attempt version
   seed.bindings.push({ type: 'secret_text' });
   await assert.rejects(run('check-seed'), /Maintenance version drifted/);
   seed.bindings.pop();
+  await run('check-seed');
+  delete seed.bindings;
   await run('check-seed');
   versions.push(versions[1]);
   await assert.rejects(run('record'), /did not resolve uniquely/);

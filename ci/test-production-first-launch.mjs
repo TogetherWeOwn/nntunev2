@@ -20,7 +20,8 @@ const env = {
 };
 const plain = (name, text) => ({ name, type: 'plain_text', text });
 
-function provider({ database = 'nntunev2_production', module = true, apiSha = sha, references = { domains: [] } } = {}) {
+function provider({ database = 'nntunev2_production', module = true, apiSha = sha, references = { domains: [] },
+  maintenanceBindings = [] } = {}) {
   const routes = [], records = [], apps = [], policies = [], writes = [];
   let count = 0;
   return { writes, routes, records, apps, api: async (url, method = 'GET', body) => {
@@ -46,8 +47,9 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
       plain('INVITES_REQUIRED', 'true'), plain('PRIVATE_PLAYBACK_ENABLED', 'false'),
       plain('HYPERDRIVE_CACHING_DISABLED', '1'), { name: 'HYPERDRIVE', type: 'hyperdrive', id: env.PRODUCTION_API_HYPERDRIVE_ID },
     ] } });
+    if (path.includes('/scripts/nntune-web/versions/')) return reply({ id: version, resources: { bindings: maintenanceBindings } });
     if (path.includes('/workers/workers/') && path.includes('/versions/')) return reply({
-      id: version, bindings: [], annotations: { 'workers/tag': env.PRODUCTION_MAINTENANCE_SHA }, main_module: 'worker.mjs',
+      id: version, annotations: { 'workers/tag': env.PRODUCTION_MAINTENANCE_SHA }, main_module: 'worker.mjs',
       modules: [{ name: 'worker.mjs', content_base64: module ?
         readFileSync(new URL('./production-maintenance/worker.mjs', import.meta.url)).toString('base64') : 'wrong' }],
     });
@@ -83,6 +85,7 @@ for (const [label, overrides, fixture, diagnostic] of [
   ['wrong database', {}, { database: 'postgres' }, /Hyperdrive database/],
   ['missing Access credential', { PRODUCTION_ACCESS_CLIENT_SECRET: '' }, {}, /Missing or invalid production Access/],
   ['bad rollback target', {}, { module: false }, /maintenance rollback target/],
+  ['nonempty maintenance inventory', {}, { maintenanceBindings: [{ type: 'secret_text' }] }, /maintenance rollback target/],
 ]) {
   test(label + ' refuses before any provider mutation', async () => {
     const state = provider(fixture);

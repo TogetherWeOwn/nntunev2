@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { productionSmokeAccess, smoke } from '../../bin/smoke.mjs';
-import { cloudflare, requireCompletePage } from './seed.mjs';
+import { bindingFreeVersion, cloudflare, requireCompletePage } from './seed.mjs';
 import { admitRecovery, intentFile, recoveryContext, workflow } from './recovery-evidence.mjs';
 import proof from '../release-promotion-proof.cjs';
 
@@ -116,10 +116,13 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     const readModule = recovery && maintenance;
     const { result: version } = await api(`${pinned}/versions/${target.version}${readModule ? '?include=modules' : ''}`,
       'Rollback target version');
-    const bindings = maintenance ? [] : [{ name: 'ASSETS', type: 'assets' }];
+    const bindingMatch = maintenance ?
+      await bindingFreeVersion(version, async () =>
+        (await api(`/scripts/${name}/versions/${target.version}`, 'Maintenance binding inventory')).result) :
+      isDeepStrictEqual(version.bindings, [{ name: 'ASSETS', type: 'assets' }]);
     const digest = readModule ? moduleDigest(version) : null;
     if (version.id !== target.version || version.annotations?.['workers/tag'] !== (maintenance?.sha ?? previous.tag) ||
-        !isDeepStrictEqual(version.bindings, bindings) || (readModule && !digest)) {
+        !bindingMatch || (readModule && !digest)) {
       throw new Error(maintenance ? 'Maintenance version drifted' : 'Previous version drifted');
     }
     if (readModule && digest !== maintenance.module_sha256) {

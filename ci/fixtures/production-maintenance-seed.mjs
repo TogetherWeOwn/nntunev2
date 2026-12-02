@@ -48,6 +48,8 @@ export function seedTransport({ account, checkedAt, sha, version, workerId }, ov
         return Response.json(overrides.settingsResponse.body, { status: overrides.settingsResponse.status });
       }
       envelope = { result: { bindings: [], ...overrides.settings } };
+    } else if (path === `${script}/versions/${version}`) {
+      envelope = { result: { id: version, resources: { bindings: [] }, ...overrides.legacyVersion } };
     } else {
       assert.equal(path, `${pinned}/versions/${version}`);
       envelope = { result: seed };

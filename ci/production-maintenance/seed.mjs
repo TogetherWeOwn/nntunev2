@@ -8,6 +8,14 @@ const versionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const empty = (value) => Array.isArray(value) && value.length === 0;
 const page = '?page=1&per_page=2';
 
+export async function bindingFreeVersion(version, readBindings) {
+  if (version.bindings !== undefined) return empty(version.bindings);
+  // The Beta version endpoint can omit an empty binding list. Require a
+  // complete, explicitly empty inventory from the same immutable version.
+  const legacy = await readBindings();
+  return legacy?.id === version.id && empty(legacy.resources?.bindings);
+}
+
 function requireRouteProof(raw, worker, sha, now) {
   let proof;
   try {
@@ -118,7 +126,8 @@ export async function seedMaintenance({ account, token, worker, sha, routeProof,
   requireCompletePage(inventory, inventory.result, 1, 'versions');
   const { result: version } = await api(`${pinned}/versions/${id}`, 'Seed version readback');
   if (inventory.result[0]?.id !== id || version.id !== id || version.annotations?.['workers/tag'] !== sha ||
-      version.annotations['workers/message'] !== marker || !empty(version.bindings)) {
+      version.annotations['workers/message'] !== marker || !(await bindingFreeVersion(version, async () =>
+        (await api(`${script}/versions/${id}`, 'Seed binding inventory')).result))) {
     throw new Error('Readback did not confirm this submission as the only binding-free seed');
   }
   await workerState(true);

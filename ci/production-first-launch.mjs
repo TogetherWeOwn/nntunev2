@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { productionSmokeAccess, verifyProductionAccessDenial } from '../bin/smoke.mjs';
+import { bindingFreeVersion } from './production-maintenance/seed.mjs';
 import {
   API, DOMAIN, HEX, SHA, UUID, checkApi, checkHyperdrive, cloudflare, listing,
   provisionHyperdrive, requireMatch, serving,
@@ -25,7 +26,7 @@ function touchesApex(pattern) {
 async function verifyMaintenanceModule(api, account, worker, live) {
   const { result } = await api(`/accounts/${account}/workers/workers/${worker}/versions/${live.version}?include=modules`);
   requireMatch(result.id === live.version &&
-    Array.isArray(result.bindings) && result.bindings.length === 0 &&
+    await bindingFreeVersion(result, async () => (await api(`${live.path}/versions/${live.version}`)).result) &&
     result.main_module === 'worker.mjs' && result.modules?.length === 1 &&
     result.modules[0].name === 'worker.mjs' && result.modules[0].content_base64 === maintenance,
   'Protected maintenance rollback target differs');
