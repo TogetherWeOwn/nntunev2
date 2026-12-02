@@ -1296,7 +1296,9 @@ pub(crate) async fn private_trial_store_connected(env: Env, owned_billing: bool)
     if owned_billing {
         return store.run_owned_billing(async |_| Ok(())).await.is_ok();
     }
-    store.connect().await.is_ok()
+    // Drop the pooled loan before `store`, which it borrows.
+    let connected = store.connect().await.is_ok();
+    connected
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
