@@ -451,6 +451,7 @@ try:
                 if accepted:
                     psql.assert_called_once()
                     assert conn.request.call_count == 2 and token not in psql.call_args.args[0].values()
+                    assert "e.extname = 'hypopg'" in psql.call_args.args[1]
                 else:
                     psql.assert_not_called()
 
@@ -564,6 +565,52 @@ try:
         sql(ambient("restore-ambient"))
         assert json.loads(sql(ambient_acl.CATALOG)) == initial
         assert sql(f"SELECT datacl IS NULL FROM pg_database WHERE datname='{other}';") == "f"
+
+        def provider_ambient(action):
+            return ambient_acl.compose(action, initial, consumer, database_oid, "postgres", fixture=True,
+                                       allow_provider_hypopg=True)
+
+        # Simulate the provider catalog only in this disposable database. Use
+        # the stock btree_gin extension for its real extension membership records.
+        sql("""
+            CREATE ROLE pscale_admin NOLOGIN;
+            CREATE SCHEMA pscale_extensions AUTHORIZATION pscale_admin;
+            CREATE EXTENSION btree_gin WITH SCHEMA pscale_extensions;
+            REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA pscale_extensions FROM PUBLIC;
+            CREATE FUNCTION pscale_extensions.fixture_index() RETURNS int LANGUAGE sql AS 'SELECT 1';
+            ALTER FUNCTION pscale_extensions.fixture_index() OWNER TO pscale_admin;
+            ALTER EXTENSION btree_gin ADD FUNCTION pscale_extensions.fixture_index();
+            UPDATE pg_catalog.pg_extension SET extname = 'hypopg', extversion = '1.4.3',
+                extowner = 'pscale_admin'::regrole WHERE extname = 'btree_gin';
+        """)
+        try:
+            sql(provider_ambient("check-ambient"))
+            refused(ambient("check-ambient"))
+            for drift in ("extname = 'btree_gin'", "extversion = '1.4.2'",
+                          "extowner = 'postgres'::regrole", "extnamespace = 'public'::regnamespace"):
+                sql(f"UPDATE pg_catalog.pg_extension SET {drift} WHERE extname = 'hypopg';")
+                refused(provider_ambient("check-ambient"))
+                sql("UPDATE pg_catalog.pg_extension SET extname = 'hypopg', extversion = '1.4.3', "
+                    "extowner = 'pscale_admin'::regrole, extnamespace = 'pscale_extensions'::regnamespace "
+                    "WHERE extname IN ('hypopg', 'btree_gin');")
+            sql("ALTER SCHEMA pscale_extensions OWNER TO postgres;")
+            refused(provider_ambient("check-ambient"))
+            sql("ALTER SCHEMA pscale_extensions OWNER TO pscale_admin;")
+            sql("ALTER FUNCTION pscale_extensions.fixture_index() OWNER TO postgres;")
+            refused(provider_ambient("check-ambient"))
+            sql("ALTER FUNCTION pscale_extensions.fixture_index() OWNER TO pscale_admin;")
+            sql("ALTER EXTENSION hypopg DROP FUNCTION pscale_extensions.fixture_index();")
+            refused(provider_ambient("check-ambient"))
+            sql("ALTER EXTENSION hypopg ADD FUNCTION pscale_extensions.fixture_index();")
+            sql(provider_ambient("restrict-ambient"))
+            sql(provider_ambient("restore-ambient"))
+            assert json.loads(sql(ambient_acl.CATALOG)) == initial
+            assert sql("SELECT EXISTS (SELECT FROM pg_proc p, "
+                       "aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a "
+                       "WHERE p.oid = 'pscale_extensions.fixture_index()'::regprocedure "
+                       "AND a.grantee = 0 AND a.privilege_type = 'EXECUTE');") == "t"
+        finally:
+            sql("DROP EXTENSION hypopg; DROP SCHEMA pscale_extensions; DROP ROLE pscale_admin;")
     finally:
         sql(f"DROP DATABASE {other};\nDROP DATABASE {provider};")
     print("Isolated ambient ACL prepare, refusal, retry and restoration passed")

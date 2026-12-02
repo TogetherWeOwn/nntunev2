@@ -100,14 +100,18 @@ def require(test):
     return f"DO $check$ BEGIN IF ({test}) IS NOT TRUE THEN RAISE EXCEPTION 'contract refused'; END IF; END $check$;\n"
 
 
-# The only approved installed extension is the catalog's PL/pgSQL.
 ISOLATED_EXTENSION_CATALOG = """SELECT count(*) = 1 AND bool_and(e.extname = 'plpgsql'
              AND e.extversion = '1.0' AND n.nspname = 'pg_catalog')
-             FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace"""
+             FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace"""
+PROVIDER_HYPOPG = """e.extname = 'hypopg' AND e.extversion = '1.4.3'
+             AND n.nspname = 'pscale_extensions' AND n.nspowner = e.extowner
+             AND EXISTS (SELECT FROM pg_catalog.pg_roles r
+                         WHERE r.oid = e.extowner AND r.rolname = 'pscale_admin')"""
 
 
-def isolated_extensions():
-    return require(ISOLATED_EXTENSION_CATALOG)
+def isolated_extensions(*, allow_provider_hypopg=False):
+    provider_filter = f" WHERE NOT ({PROVIDER_HYPOPG})" if allow_provider_hypopg else ""
+    return require(ISOLATED_EXTENSION_CATALOG + provider_filter)
 
 
 def other_database_connections(role, *, include_closed=False):
@@ -116,7 +120,7 @@ def other_database_connections(role, *, include_closed=False):
               AND has_database_privilege({role}, d.oid, 'CONNECT')"""
 
 
-def audit(entries, *, exact, database_preparation=False, include_closed=False):
+def audit(entries, *, exact, database_preparation=False, include_closed=False, allow_provider_hypopg=False):
     """Without role inheritance or ownership, direct plus PUBLIC is effective."""
     expected = []
     for _, oid, kind, obj, privilege, columns in entries:
@@ -135,6 +139,18 @@ def audit(entries, *, exact, database_preparation=False, include_closed=False):
     routines = ", ".join(f"{literal(sig)}::regprocedure" for sig in ROUTINES)
     ambient = ",".join(f"to_regprocedure('public.{sig}')" for sig in AMBIENT)
     missing = "AND NOT EXISTS (SELECT * FROM expected EXCEPT SELECT * FROM direct)" if exact else ""
+    # Keep provider extension ACLs outside the application ACL audit. Membership
+    # and ownership must match even when a routine is in the provider namespace.
+    provider_routines = f"""
+        OR (a.class_id = 'pg_proc'::regclass AND a.priv = 'EXECUTE' AND EXISTS (
+            SELECT FROM pg_catalog.pg_depend d
+            JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+            JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+            JOIN pg_catalog.pg_proc p ON p.oid = d.objid
+            WHERE d.classid = 'pg_proc'::regclass AND d.refclassid = 'pg_extension'::regclass
+              AND d.deptype = 'e' AND p.oid = a.obj
+              AND p.pronamespace = e.extnamespace AND p.proowner = e.extowner
+              AND ({PROVIDER_HYPOPG})))""" if allow_provider_hypopg else ""
     return require(f"""
 WITH expected AS (SELECT * FROM ({values}) e(role_id, class_id, obj, sub, priv, opt)
                   WHERE role_id IN (SELECT oid FROM pg_roles)),
@@ -163,6 +179,7 @@ SELECT NOT EXISTS (SELECT * FROM direct EXCEPT SELECT * FROM expected)
         OR ({str(database_preparation).lower()} AND class_id = 'pg_database'::regclass)
         OR (class_id = 'pg_proc'::regclass AND priv = 'EXECUTE'
             AND obj IN (SELECT oid FROM routines WHERE NOT prosecdef AND oid IN ({ambient})))
+        {provider_routines}
     ))
   AND NOT EXISTS (
     SELECT FROM pg_shdepend d WHERE refclassid = 'pg_authid'::regclass AND refobjid IN ({ids})
