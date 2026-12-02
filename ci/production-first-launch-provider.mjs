@@ -1,0 +1,102 @@
+export const DOMAIN = 'nntune.com';
+const DATABASE = 'nntunev2_production';
+export const API = 'nntune-api';
+const ROOT = 'https://api.cloudflare.com/client/v4';
+export const HEX = /^[0-9a-f]{32}$/;
+export const SHA = /^[0-9a-f]{40}$/;
+export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+export function requireMatch(condition, reason) {
+  if (!condition) throw new Error(reason);
+}
+
+export function cloudflare(token, request = fetch) {
+  requireMatch(token, 'Missing protected Cloudflare token');
+  return async (path, method = 'GET', body, allowAbsent = false) => {
+    const reply = await request(ROOT + path, {
+      method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }).catch(() => { throw new Error('Cloudflare request outcome unknown'); });
+    if (reply.status === 404 && allowAbsent) return null;
+    requireMatch(reply.ok, 'Cloudflare refused with HTTP ' + reply.status);
+    const data = await reply.json().catch(() => null);
+    requireMatch(data?.success === true && Array.isArray(data.errors) && data.errors.length === 0,
+      'Cloudflare result unavailable');
+    return data;
+  };
+}
+
+export async function listing(request, path) {
+  const values = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const { result, result_info: info } = await request(path + '?per_page=50&page=' + page);
+    requireMatch(Array.isArray(result) && result.length <= 50, 'Cloudflare inventory shape refused');
+    values.push(...result);
+    if (info?.page === page && Number.isInteger(info.total_count) && values.length === info.total_count) return values;
+    if (result.length < 50 && (info?.total_count === undefined || values.length === info.total_count)) return values;
+  }
+  throw new Error('Cloudflare inventory incomplete');
+}
+
+export async function serving(api, account, name, workersDev = false) {
+  const path = `/accounts/${account}/workers/scripts/${name}`;
+  const [{ result: deployments }, { result: subdomain }] = await Promise.all([
+    api(path + '/deployments'), api(path + '/subdomain'),
+  ]);
+  const deployed = deployments?.deployments?.[0];
+  requireMatch(UUID.test(deployed?.id) && deployed.strategy === 'percentage' &&
+    deployed.versions?.length === 1 && deployed.versions[0].percentage === 100 &&
+    UUID.test(deployed.versions[0].version_id) && subdomain?.enabled === workersDev &&
+    subdomain.previews_enabled === false, 'Worker deployment or direct endpoint not pinned');
+  return { path, id: deployed.id, version: deployed.versions[0].version_id };
+}
+
+export async function checkApi(api, { account, sha, hyperdrive, inviteRequired }, prior = sha) {
+  const live = await serving(api, account, API);
+  const { result } = await api(live.path + '/versions/' + live.version);
+  const bindings = result?.resources?.bindings;
+  requireMatch(result?.id === live.version && Array.isArray(bindings), 'API version readback unavailable');
+  const byName = new Map(bindings.map(binding => [binding.name, binding]));
+  const off = ['MB_DB', 'SUBSONIC_REST_ENABLED', 'PRIVATE_TRIAL_UPLOAD_ENABLED',
+    'PRIVATE_LISTENING_COHORT', 'INGEST_STAGING_ENABLED', 'PROGRAMMATIC_INGEST_WRITER_DB',
+    'PROGRAMMATIC_INGEST_AUTH_DB', 'STREAM'];
+  const build = byName.get('BUILD_SHA')?.text;
+  requireMatch(byName.size === bindings.length &&
+    (build === sha || SHA.test(prior) && build === prior) && byName.get('RP_ID')?.text === DOMAIN &&
+    byName.get('RP_ORIGIN')?.text === 'https://' + DOMAIN &&
+    byName.get('HYPERDRIVE')?.type === 'hyperdrive' && byName.get('HYPERDRIVE')?.id === hyperdrive &&
+    byName.get('HYPERDRIVE_CACHING_DISABLED')?.text === '1' &&
+    byName.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false' &&
+    byName.get('INVITES_REQUIRED')?.text === inviteRequired && off.every(name => !byName.has(name)),
+  'API candidate, database binding or dormant settings differ');
+  const { result: settings } = await api(live.path + '/settings');
+  requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
+  return { ...live, build };
+}
+
+export async function checkHyperdrive(api, { account, hyperdrive, host, user }, env) {
+  const { result } = await api(`/accounts/${account}/hyperdrive/configs/${hyperdrive}`);
+  requireMatch(result?.id === hyperdrive && result.origin?.database === DATABASE &&
+    host?.endsWith('.psdb.cloud') && result.origin.host === host && result.origin.port === 5432 &&
+    result.origin.scheme === 'postgres' &&
+    user && result.origin.user === user && result.caching?.disabled === true &&
+    hyperdrive !== env.HYPERDRIVE_ID_STAGING && hyperdrive !== env.HYPERDRIVE_ID_PROD,
+  'Hyperdrive database, origin, runtime identity or cache policy differs');
+}
+
+export async function provisionHyperdrive(api, pins, env) {
+  const { account, host, user } = pins;
+  const password = env.PRODUCTION_DB_RUNTIME_PASSWORD;
+  requireMatch(/^[a-z0-9.-]+\.psdb\.cloud$/.test(host) && /^[a-z0-9_]+\.[a-z0-9]{10,12}$/.test(user) &&
+    password && password.length <= 2048, 'Production runtime credentials are incomplete');
+  const path = `/accounts/${account}/hyperdrive/configs`;
+  const name = 'nntune-app-production';
+  const matches = (await listing(api, path)).filter(row => row.name === name);
+  requireMatch(matches.length <= 1, 'Multiple production Hyperdrive configurations matched');
+  const config = matches[0] ?? (await api(path, 'POST', { name, caching: { disabled: true },
+    origin: { database: DATABASE, scheme: 'postgres', host, port: 5432, user, password } })).result;
+  requireMatch(HEX.test(config?.id), 'Production Hyperdrive identity unavailable');
+  await checkHyperdrive(api, { ...pins, hyperdrive: config.id }, env);
+  return config.id;
+}

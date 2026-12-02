@@ -1619,6 +1619,8 @@ jobs:
   # receipt archive bounds, so loosening a proof check or dropping the repair
   # path goes red. The parse step executes no network calls but runs each
   # entry point the same way CI does, so a broken entrypoint goes red too.
+      - name: Verify the production Hyperdrive target guard
+        run: node --test ci/test-production-first-launch-provider.mjs
       - name: Unit-test the promotion receipt proof
         run: node --test ci/test-release-promotion-proof.cjs
       - name: Exercise first-release admission, maintenance seed and rollback (offline)
