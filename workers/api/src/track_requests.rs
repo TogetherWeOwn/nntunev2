@@ -19,7 +19,7 @@
 //! tests run the same functions.
 
 use serde::Serialize;
-use tokio_postgres::{types::Type, Row};
+use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
 use crate::handlers::StoreError;
@@ -37,11 +37,17 @@ pub const MEMBER_LIST_MAX: i64 = 100;
 pub const ADMIN_LIST_MAX: i64 = 200;
 /// Releases one mirror search returns.
 pub const SEARCH_MAX: i64 = 20;
+/// Candidate releases each search branch may contribute before ordering.
+const SEARCH_BRANCH_MAX: i64 = 200;
 /// Tracks one release view returns.
 pub const RELEASE_TRACKS_MAX: i64 = 500;
 /// Search text bounds, in characters after trimming.
 pub const QUERY_MIN_CHARS: usize = 3;
+/// Statement deadline for one mirror search.
+const SEARCH_TIMEOUT_MS: u64 = 2_000;
 pub const QUERY_MAX_CHARS: usize = 100;
+/// Copied mirror text is capped to the column CHECK.
+const TEXT_MAX_CHARS: usize = 1024;
 
 /// Audit action for an admin status change (old-to-new in `details`).
 pub const STATUS_CHANGED_AUDIT_ACTION: &str = "track_request.status_changed";
@@ -223,6 +229,10 @@ pub fn like_pattern(query: &str) -> String {
     }
     out.push('%');
     out
+}
+
+fn bounded_text(raw: String) -> String {
+    raw.chars().take(TEXT_MAX_CHARS).collect()
 }
 
 /// Server-resolved request target: the title and artist come from the
@@ -779,6 +789,373 @@ pub async fn target_states_on(
             })
         })
         .collect()
+}
+
+/// Admin gate shared by both admin writes: the `admin_writes`
+/// serialization lock, then the actor row, as `admin_set_app_setting_on`.
+async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, StoreError> {
+    tx.query_typed(
+        "SELECT pg_advisory_xact_lock(hashtext('admin_writes'))",
+        &[],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    let actor = tx
+        .query_typed_opt(
+            "SELECT role, deleting_at IS NOT NULL AS deleting FROM users WHERE id = $1 FOR UPDATE",
+            &[(&actor_user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let Some(actor) = actor else {
+        return Ok(false);
+    };
+    // ADR 0002 rule 3: a deletion-fenced admin writes nothing.
+    let role: String = get(&actor, "role")?;
+    Ok(crate::admin::is_admin_role(Some(&role)) && !get::<bool>(&actor, "deleting")?)
+}
+
+async fn audit(
+    tx: &impl PgQuery,
+    actor_user_id: &str,
+    action: &str,
+    source_ip: &str,
+    now: u64,
+    details: serde_json::Value,
+) -> Result<(), StoreError> {
+    let details = details.to_string();
+    tx.execute_typed(
+        "INSERT INTO audit_log (user_id, action, ok, source_ip, at, subject_user_id, details) \
+         VALUES ($1, $2, TRUE, $3, $4, NULL, $5::text::jsonb)",
+        &[
+            (&actor_user_id, Type::TEXT),
+            (&action, Type::TEXT),
+            (
+                &crate::vault::sanitize_source_ip(Some(source_ip)),
+                Type::TEXT,
+            ),
+            (&i64_of(now)?, Type::INT8),
+            (&details, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    Ok(())
+}
+
+/// Set one request's status with its audit row. Reopening takes the
+/// per-target lock first so it cannot race a member's create into a
+/// second open row.
+pub async fn admin_set_status_on(
+    client: &mut impl PgConnect,
+    actor_user_id: &str,
+    request_id: &str,
+    status: RequestStatus,
+    source_ip: &str,
+    now: u64,
+) -> Result<StatusOutcome, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if !actor_is_admin(&tx, actor_user_id).await? {
+        return Ok(StatusOutcome::ActorNotAdmin);
+    }
+    // Target columns never change, so an unlocked read names the lock.
+    let Some(target) = tx
+        .query_typed_opt(
+            "SELECT target_kind, target_mbid FROM track_requests WHERE id = $1",
+            &[(&request_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(StatusOutcome::NotFound);
+    };
+    let kind: String = get(&target, "target_kind")?;
+    let mbid: String = get(&target, "target_mbid")?;
+    tx.query_typed(TARGET_LOCK_SQL, &[(&kind, Type::TEXT), (&mbid, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?;
+    let locked = tx
+        .query_typed_one(
+            "SELECT status FROM track_requests WHERE id = $1 FOR UPDATE",
+            &[(&request_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let previous = RequestStatus::parse(&get::<String>(&locked, "status")?).ok_or(StoreError)?;
+    if previous == status {
+        return Ok(StatusOutcome::Applied { previous });
+    }
+    let at = i64_of(now)?;
+    let updated = match status {
+        RequestStatus::Open => {
+            tx.execute_typed(
+                "UPDATE track_requests SET status = 'open', resolved_at = NULL, resolved_by = NULL \
+                 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
+                   WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')",
+                &[
+                    (&request_id, Type::TEXT),
+                    (&kind, Type::TEXT),
+                    (&mbid, Type::TEXT),
+                ],
+            )
+            .await
+        }
+        RequestStatus::Fulfilled | RequestStatus::Declined => {
+            tx.execute_typed(
+                "UPDATE track_requests SET status = $2, resolved_at = $3, resolved_by = $4 WHERE id = $1",
+                &[
+                    (&request_id, Type::TEXT),
+                    (&status.as_str(), Type::TEXT),
+                    (&at, Type::INT8),
+                    (&actor_user_id, Type::TEXT),
+                ],
+            )
+            .await
+        }
+    };
+    match updated {
+        Ok(1) => {}
+        Ok(0) => return Ok(StatusOutcome::OpenConflict),
+        Err(error) if error.code() == Some(&SqlState::UNIQUE_VIOLATION) => {
+            return Ok(StatusOutcome::OpenConflict);
+        }
+        _ => return Err(StoreError),
+    }
+    audit(
+        &tx,
+        actor_user_id,
+        STATUS_CHANGED_AUDIT_ACTION,
+        source_ip,
+        now,
+        serde_json::json!({
+            "request_id": request_id,
+            "old": previous.as_str(),
+            "new": status.as_str(),
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(StatusOutcome::Applied { previous })
+}
+
+/// Upsert one plan's `track_requests` feature row with its audit row.
+#[allow(clippy::too_many_arguments)]
+pub async fn admin_set_plan_feature_on(
+    client: &mut impl PgConnect,
+    actor_user_id: &str,
+    plan_id: &str,
+    enabled: bool,
+    monthly_quota: Option<u32>,
+    source_ip: &str,
+    now: u64,
+) -> Result<PlanFeatureOutcome, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if !actor_is_admin(&tx, actor_user_id).await? {
+        return Ok(PlanFeatureOutcome::ActorNotAdmin);
+    }
+    let plan = tx
+        .query_typed_opt(
+            "SELECT id FROM plans WHERE id = $1 FOR SHARE",
+            &[(&plan_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if plan.is_none() {
+        return Ok(PlanFeatureOutcome::PlanMissing);
+    }
+    tx.query_typed(
+        "SELECT pg_advisory_xact_lock(hashtext('plan_features:' || $1 || ':track_requests'))",
+        &[(&plan_id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    let previous = tx
+        .query_typed_opt(
+            "SELECT enabled, monthly_quota FROM plan_features \
+             WHERE plan_id = $1 AND feature = 'track_requests' FOR UPDATE",
+            &[(&plan_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let previous = match previous {
+        Some(row) => Some((
+            get::<bool>(&row, "enabled")?,
+            get::<Option<i32>>(&row, "monthly_quota")?
+                .map(|q| u32::try_from(q).map_err(|_| StoreError))
+                .transpose()?,
+        )),
+        None => None,
+    };
+    let quota = monthly_quota
+        .map(|q| i32::try_from(q).map_err(|_| StoreError))
+        .transpose()?;
+    tx.execute_typed(
+        "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, updated_by) \
+         VALUES ($1, 'track_requests', $2, $3, $4, $5) \
+         ON CONFLICT (plan_id, feature) DO UPDATE SET enabled = EXCLUDED.enabled, \
+           monthly_quota = EXCLUDED.monthly_quota, updated_at = EXCLUDED.updated_at, \
+           updated_by = EXCLUDED.updated_by",
+        &[
+            (&plan_id, Type::TEXT),
+            (&enabled, Type::BOOL),
+            (&quota, Type::INT4),
+            (&i64_of(now)?, Type::INT8),
+            (&actor_user_id, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    audit(
+        &tx,
+        actor_user_id,
+        PLAN_FEATURE_CHANGED_AUDIT_ACTION,
+        source_ip,
+        now,
+        serde_json::json!({
+            "plan_id": plan_id,
+            "feature": FEATURE_TRACK_REQUESTS,
+            "old": previous.map(|(enabled, quota)| serde_json::json!({
+                "enabled": enabled, "monthly_quota": quota,
+            })),
+            "new": {"enabled": enabled, "monthly_quota": monthly_quota},
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(PlanFeatureOutcome::Applied { previous })
+}
+
+// --- MusicBrainz mirror -----------------------------------------------------------------
+//
+// CC0 core tables only (`mb_release`, `mb_recording`, `mb_track`,
+// `mb_artist`). Inputs reach `uuid` casts only after `is_catalogue_mbid`.
+
+const SEARCH_SQL: &str = "WITH hits AS (\
+       (SELECT r.mbid FROM mb_release r WHERE r.title ILIKE $1 LIMIT $3) \
+       UNION \
+       (SELECT r.mbid FROM mb_artist a JOIN mb_release r ON r.artist_mbid = a.mbid \
+        WHERE a.name ILIKE $1 LIMIT $3)) \
+     SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
+     FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
+
+fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
+    Ok(ReleaseHit {
+        mbid: get(row, "mbid")?,
+        title: get(row, "title")?,
+        artist_name: get(row, "artist_name")?,
+        year: get(row, "year")?,
+    })
+}
+
+pub async fn search_releases_on(
+    mirror: &mut impl PgConnect,
+    query: &str,
+) -> Result<Vec<ReleaseHit>, StoreError> {
+    let pattern = like_pattern(query);
+    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+    tx.set_local_statement_timeout(SEARCH_TIMEOUT_MS)
+        .await
+        .map_err(|_| StoreError)?;
+    let rows = tx
+        .query_typed(
+            SEARCH_SQL,
+            &[
+                (&pattern, Type::TEXT),
+                (&SEARCH_MAX, Type::INT8),
+                (&SEARCH_BRANCH_MAX, Type::INT8),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let hits = rows.iter().map(release_hit).collect();
+    tx.rollback().await.map_err(|_| StoreError)?;
+    hits
+}
+
+const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
+     FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     WHERE r.mbid = $1::text::uuid";
+
+const RELEASE_TRACKS_SQL: &str = "SELECT t.recording_mbid::text AS recording_mbid, rec.title, \
+     rec.duration_ms, t.medium_no, t.track_no \
+     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     WHERE t.release_mbid = $1::text::uuid \
+     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2";
+
+/// One release and its tracklist, or `None` when the mirror lacks it.
+pub async fn release_on(
+    mirror: &impl PgQuery,
+    mbid: &str,
+) -> Result<Option<(ReleaseHit, Vec<ReleaseTrackHit>)>, StoreError> {
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return Ok(None);
+    }
+    let Some(release) = mirror
+        .query_typed_opt(RELEASE_SQL, &[(&mbid, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(None);
+    };
+    let tracks = mirror
+        .query_typed(
+            RELEASE_TRACKS_SQL,
+            &[(&mbid, Type::TEXT), (&RELEASE_TRACKS_MAX, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let tracks = tracks
+        .iter()
+        .map(|row| {
+            Ok(ReleaseTrackHit {
+                recording_mbid: get(row, "recording_mbid")?,
+                title: get(row, "title")?,
+                duration_ms: get(row, "duration_ms")?,
+                medium_no: get(row, "medium_no")?,
+                track_no: get(row, "track_no")?,
+            })
+        })
+        .collect::<Result<_, StoreError>>()?;
+    Ok(Some((release_hit(&release)?, tracks)))
+}
+
+const RECORDING_TARGET_SQL: &str = "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
+     LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
+
+/// Resolve a target's display text from the mirror; `None` when unknown.
+pub async fn resolve_target_on(
+    mirror: &impl PgQuery,
+    kind: TargetKind,
+    mbid: &str,
+) -> Result<Option<RequestTarget>, StoreError> {
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return Ok(None);
+    }
+    let sql = match kind {
+        TargetKind::Recording => RECORDING_TARGET_SQL,
+        TargetKind::Release => RELEASE_SQL,
+    };
+    let Some(row) = mirror
+        .query_typed_opt(sql, &[(&mbid, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(None);
+    };
+    let title: String = get(&row, "title")?;
+    let artist_name: Option<String> = get(&row, "artist_name")?;
+    if title.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(RequestTarget {
+        kind,
+        mbid: mbid.to_string(),
+        title: bounded_text(title),
+        artist_name: artist_name.map(bounded_text),
+    }))
 }
 
 #[cfg(test)]
