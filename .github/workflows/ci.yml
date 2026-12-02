@@ -2042,6 +2042,10 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_web_bundle_budget.py"
       - name: Bundle-budget self-tests (pass + breach fixtures)
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/test_check_web_bundle_budget.py"
+      - name: Report per-route initial client JS
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_web_initial_js.py"
+      - name: Initial-JS self-tests
+        run: python3 "$GITHUB_WORKSPACE/.github/scripts/test_check_web_initial_js.py"
 
   web-e2e:
     needs: [early, web-build, web-checks]

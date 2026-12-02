@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Per-route initial client JS: what a cold load fetches before hydration.
+
+Per page route, raw and gzip: client entry, root layout and error nodes, the
+route's nodes, render-blocking ``app.html`` scripts and root-layout load-time
+imports, with the full static-import closure (Node reads the server manifest
+and parses chunks with acorn). Overage is advisory (owner order 2026-11-16);
+a missing, partial or empty measurement fails.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+TARGET_ROUTE_RAW_BYTES = 150_000
+TARGET_ROUTE_GZIP_BYTES = 60_000
+TARGET_ROUTE_SPECIFIC_GZIP_BYTES = 40_000
+# Mirrors apps/web/src/lib/shell/public-routes.ts (pinned by a self-test).
+PUBLIC_BASES = ("/login", "/signup", "/pricing", "/demo", "/auth")
+# Modules apps/web/src/routes/+layout.ts imports before hydration, per route kind.
+LOAD_TIME_IMPORTS = {"src/lib/player/AppPlayer.svelte": "app"}
+# Same-origin scripts apps/web/src/app.html loads before first paint (pinned).
+RENDER_BLOCKING = ("appearance-init.js",)
+WEB_DIR = Path(__file__).resolve().parents[2] / "apps" / "web"
+DEFAULT_OUTPUT_DIR = WEB_DIR / ".svelte-kit" / "output"
+READ_MANIFEST = """const { manifest } = await import(process.argv[1]); const { start, app, imports: entry } = manifest.client; console.log(JSON.stringify({ entry, boot: [start, app],
+routes: manifest.routes.map(({ id, page }) => ({ id, page: page && { layouts: page.layouts, errors: page.errors, leaf: page.leaf } })) }));"""
+READ_GRAPH = """import { createRequire } from 'node:module'; import { lstatSync, readFileSync, realpathSync } from 'node:fs'; import { posix } from 'node:path';
+const acorn = createRequire(import.meta.resolve('svelte'))('acorn'); const [dir] = process.argv.slice(1);
+const graph = {}; const stack = JSON.parse(readFileSync(0, 'utf8')); while (stack.length) { const file = stack.pop(); if (file in graph) continue;
+  const path = `${dir}/${file}`; if (!lstatSync(path).isFile() || !realpathSync(path).startsWith(`${dir}/`)) throw new Error(`unsafe chunk ${file}`);
+  const body = acorn.parse(readFileSync(path, 'utf8'), { ecmaVersion: 'latest', sourceType: 'module' }).body;
+  graph[file] = body.filter((n) => n.source).map(({ source: { value } }) => {
+    const to = posix.normalize(posix.join(posix.dirname(file), value));
+    return /^\\.\\.?\\//.test(value) && !to.startsWith('../') ? to : `!${value}`; });  // '!': non-relative or escaping
+  stack.push(...graph[file].filter((to) => !to.startsWith('!'))); } console.log(JSON.stringify(graph));"""
+
+
+class InitialJsError(Exception):  # initial JS could not be measured safely
+    pass
+
+
+def read_regular(path: Path) -> bytes:
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise InitialJsError(f"not a regular file: {str(path)!r}")
+        return path.read_bytes()
+    except OSError as exc:
+        raise InitialJsError(f"cannot read {str(path)!r}: {exc}") from exc
+
+
+def strings(items: object, source: Path) -> list[str]:
+    if not isinstance(items, list) or not items or not all(isinstance(i, str) and i for i in items):
+        raise InitialJsError(f"empty or invalid imports list in {str(source)!r}")
+    return items
+
+
+def run_node(script: str, args: list[str], stdin: str = "") -> object:
+    try:
+        done = subprocess.run(["node", "--input-type=module", "-e", script, *args], input=stdin, cwd=WEB_DIR,
+                              capture_output=True, text=True, timeout=120, check=True)
+        return json.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        lines = (getattr(exc, "stderr", None) or str(exc)).splitlines()
+        detail = [line.strip() for line in lines if re.match(r"\s*\w*Error\b", line)][:1] or lines[-1:]
+        raise InitialJsError(f"node could not read the build output: {detail}") from exc
+
+
+def parse_server_manifest(server_dir: Path) -> tuple[list[str], dict[str, list[int]], int]:
+    path = server_dir / "manifest.js"
+    read_regular(path)
+    data = run_node(READ_MANIFEST, [path.resolve().as_uri()])
+    try:
+        entry, seen, routes, errors = strings(data["entry"], path), set(), {}, set()
+        if not set(strings(data["boot"], path)) <= set(entry):
+            raise InitialJsError(f"boot entries {data['boot']!r} missing from client imports in {str(path)!r}")
+        for route in data["routes"]:
+            route_id, page = route["id"], route["page"]
+            if not isinstance(route_id, str) or route_id in seen:
+                raise InitialJsError(f"invalid or duplicate route id {route_id!r} in {str(path)!r}")
+            seen.add(route_id)
+            if page is not None:  # endpoint-only routes ship no client JS
+                routes[route_id] = [*(n for n in page["layouts"] if n is not None), page["leaf"]]
+                errors.add(page["errors"][0])
+    except (KeyError, TypeError, IndexError) as exc:
+        raise InitialJsError(f"unexpected route table in {str(path)!r}: {exc!r}") from exc
+    for route_id, nodes in routes.items():
+        if len(nodes) < 2 or not all(type(n) is int and n >= 0 for n in [*nodes, *errors]):
+            raise InitialJsError(f"route {route_id!r} has invalid nodes {nodes!r} or error nodes {errors!r}")
+    if not routes or len(errors) != 1:
+        raise InitialJsError(f"no page routes or no single root error node in {str(path)!r}")
+    return entry, routes, errors.pop()
+
+
+def node_imports(server_dir: Path, index: int) -> list[str]:
+    path = server_dir / "nodes" / f"{index}.js"
+    text = read_regular(path).decode("utf-8")
+    match = re.search(r"^export const imports = (\[[^\]]*\]);$", text, re.MULTILINE)
+    try:
+        return strings(json.loads(match.group(1)) if match else None, path)
+    except json.JSONDecodeError as exc:
+        raise InitialJsError(f"unparsable imports list in {str(path)!r}") from exc
+
+
+def load_time_files(client_dir: Path, root_file: str, nodes: dict[int, list[str]]) -> dict[str, str]:
+    """Load-time chunk per route kind (one root-layout dynamic import by ``src`` or chunk name); checks node chunks."""
+    path = client_dir / ".vite" / "manifest.json"
+    try:
+        manifest = json.loads(read_regular(path))
+    except json.JSONDecodeError as exc:
+        raise InitialJsError(f"unparsable Vite manifest {str(path)!r}") from exc
+    entries = {k: e for k, e in (manifest.items() if isinstance(manifest, dict) else []) if isinstance(e, dict)}
+    for index, files in nodes.items():
+        if [e.get("file") for k, e in entries.items() if k.endswith(f"/nodes/{index}.js")] not in ([f] for f in files):
+            raise InitialJsError(f"node {index}'s own chunk is not exactly once in its preload list")
+    roots = [e for e in entries.values() if e.get("file") == root_file]
+    if len(roots) != 1:
+        raise InitialJsError(f"root layout {root_file!r} not found once in {str(path)!r}")
+    result = {}
+    for module, kind in LOAD_TIME_IMPORTS.items():
+        stem = Path(module).name.split(".")[0]
+        files = [entries[key].get("file") for key in roots[0].get("dynamicImports", [])
+                 if key in entries and (entries[key].get("src") == module or entries[key].get("name") == stem)]
+        if len(files) != 1 or not isinstance(files[0], str):
+            raise InitialJsError(f"load-time import {module!r} is not exactly one dynamic import of the root layout")
+        result[kind] = files[0]
+    return result
+
+
+def measure_routes(output_dir: Path) -> list[dict]:
+    client_dir, server_dir = output_dir / "client", output_dir / "server"
+    for directory in (client_dir, server_dir):
+        if not directory.is_dir() or directory.is_symlink():
+            raise InitialJsError(f"build output dir is missing: {str(directory)!r}")
+    entry, routes, error_root = parse_server_manifest(server_dir)
+    nodes = {i: node_imports(server_dir, i) for i in {error_root, *(n for ns in routes.values() for n in ns)}}
+    roots = {route_nodes[0] for route_nodes in routes.values()}
+    if len(roots) != 1:
+        raise InitialJsError(f"routes disagree on the root layout node: {sorted(roots)}")
+    root = nodes[roots.pop()]
+    player = load_time_files(client_dir, root[0], nodes)
+    client_root, sizes = client_dir.resolve(), {}
+
+    def size(names: set[str]) -> tuple[int, int]:
+        for name in names - sizes.keys():
+            if not name.endswith(".js") or client_root not in (client_dir / name).resolve().parents:
+                raise InitialJsError(f"initial file outside the client JS output: {name!r}")
+            data = read_regular(client_dir / name)
+            if not data:
+                raise InitialJsError(f"initial file is empty: {name!r}")
+            sizes[name] = (len(data), len(gzip.compress(data, compresslevel=9, mtime=0)))
+        return sum(sizes[n][0] for n in names), sum(sizes[n][1] for n in names)
+
+    starts = {*entry, *(f for files in nodes.values() for f in files), *player.values()}
+    size(starts)  # validates every root before node reads it
+    graph = run_node(READ_GRAPH, [str(client_dir.resolve())], json.dumps(sorted(starts)))
+    if not isinstance(graph, dict) or not starts <= graph.keys():
+        raise InitialJsError("node returned an incomplete import graph")
+    bad = sorted({f"{k} -> {d[1:]}" for k, deps in graph.items() for d in deps if d.startswith("!")})
+    if bad:
+        raise InitialJsError(f"non-relative or escaping static imports: {bad[:3]}")
+
+    def closure(names: set[str]) -> set[str]:
+        found, stack = set(), list(names)
+        while stack:
+            if (name := stack.pop()) not in found:
+                found.add(name)
+                stack.extend(graph.get(name, []))
+        return found
+
+    shared = closure({*entry, *root, *nodes[error_root]}) | set(RENDER_BLOCKING)
+    extra = {kind: closure({file}) for kind, file in player.items()}
+    rows = []
+    for route_id, route_nodes in routes.items():
+        kind = "public" if route_id == "/" or any(route_id == b or route_id.startswith(f"{b}/") for b in PUBLIC_BASES) else "app"
+        baseline = shared | extra.get(kind, set())  # app routes share the player
+        files = baseline | closure({f for n in route_nodes for f in nodes[n]})
+        raw, gz = size(files)
+        rows.append(dict(route=route_id, kind=kind, files=len(files), raw=raw, gzip=gz, specific=size(files - baseline)[1]))
+    return sorted(rows, key=lambda row: (-row["gzip"], row["route"]))
+
+
+def overages(rows: list[dict]) -> list[str]:
+    limits = {"raw": TARGET_ROUTE_RAW_BYTES, "gzip": TARGET_ROUTE_GZIP_BYTES, "specific": TARGET_ROUTE_SPECIFIC_GZIP_BYTES}
+    return [f"{r['route']} {key} {r[key]} B > {limit} B" for r in rows for key, limit in limits.items() if r[key] > limit]
+
+
+def publish(rows: list[dict], over: list[str]) -> None:
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    if over:  # one annotation; the full list is in the log
+        print(f"::warning::initial JS over target {len(over)} time(s); first: {over[0]}", flush=True)
+    table = "## Initial client JS per route (advisory)\n\n| Route | Kind | Files | Raw B | Gzip B | Route-specific gzip B |\n"
+    table += "| --- | --- | ---: | ---: | ---: | ---: |\n" + "".join(
+        f"| `{r['route']}` | {r['kind']} | {r['files']} | {r['raw']} | {r['gzip']} | {r['specific']} |\n" for r in rows)
+    try:
+        with open(os.environ.get("GITHUB_STEP_SUMMARY") or os.devnull, "a", encoding="utf-8") as handle:
+            handle.write(table + "\n")
+    except OSError as exc:
+        print(f"initial JS: WARNING: could not write job summary: {exc}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    args = parser.parse_args(argv)
+    try:
+        rows = measure_routes(args.output_dir)
+    except InitialJsError as exc:
+        print(f"initial JS: FAIL: {exc}", flush=True)
+        return 1
+    for r in rows:
+        print(f"initial JS:   {r['route']:<24} {r['kind']:<6} {r['files']:>3} files {r['raw']:>8} B raw "
+              f"{r['gzip']:>7} B gzip ({r['specific']} B gzip route-specific)")
+    over, top = overages(rows), rows[0]
+    print(f"initial JS: {'WARNING' if over else 'PASS'}: {len(rows)} routes; heaviest {top['route']} {top['raw']} B raw"
+          f" / {top['gzip']} B gzip; targets {TARGET_ROUTE_RAW_BYTES} B raw / {TARGET_ROUTE_GZIP_BYTES} B gzip per route, "
+          f"{TARGET_ROUTE_SPECIFIC_GZIP_BYTES} B gzip route-specific"
+          + (f"; {len(over)} over target (advisory, not a failure)" if over else ""), flush=True)
+    publish(rows, over)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
