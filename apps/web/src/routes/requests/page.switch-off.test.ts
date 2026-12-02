@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
+import {
+	ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, type TrackRequestRelease, type TrackRequestSummary
+} from '#lib/api/client.js';
+import { nextUtcMonthStart } from '#lib/billing/planLimit.js';
+import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
+import * as presentation from '#lib/trackRequests.js';
+
+// Run the real page script with a stubbed API and auth fence; rendering follows
+// `error`/`summary`, so a cleared summary means the controls are gone.
+const sources = import.meta.glob('./+page.svelte', {
+	query: '?raw', import: 'default', eager: true
+}) as Record<string, string>;
+
+type Call = (...args: unknown[]) => Promise<unknown>;
+type State = {
+	summary: TrackRequestSummary | null; error: string; release: TrackRequestRelease | null;
+	results: unknown[] | null; actionError: string; notice: string; queryError: string;
+};
+type Page = {
+	search(event: { preventDefault(): void }): Promise<void>;
+	openRelease(hit: { mbid: string }): Promise<void>;
+	ask(kind: 'release' | 'recording', mbid: string, title: string, state: object): Promise<void>;
+	setQuery(text: string): void;
+	read(): State;
+};
+
+const RELEASE_MBID = '11111111-1111-4111-8111-111111111111';
+const TRACK_MBID = '22222222-2222-4222-8222-222222222222';
+const state = { available: false, request_id: null, request_status: null, supporting: false, open_request: false };
+const SUMMARY = { eligible: true, quota: { limit: 5, remaining: 3, resets_at: 1_796_083_200 }, requests: [] };
+const RELEASE = {
+	release: { mbid: RELEASE_MBID, title: 'Low Tide', artist_name: 'North Harbor', year: 2001, ...state },
+	tracks: [{ recording_mbid: TRACK_MBID, title: 'Coral', duration_ms: 1000, medium_no: 1, track_no: 1, ...state }]
+};
+const off = () => Promise.reject(new ApiError(404, 'not_found', 'Not found'));
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function mount(api: Record<string, Call>) {
+	const source = sources['./+page.svelte'];
+	const start = source.indexOf('>', source.indexOf('<script')) + 1;
+	const parsed = ts.createSourceFile('requests.ts', source.slice(start, source.indexOf('</script', start)), ts.ScriptTarget.Latest, true);
+	const body = parsed.statements.filter((node) => !ts.isImportDeclaration(node)).map((node) => node.getText(parsed)).join('\n');
+	const compiled = ts.transpileModule(body, {
+		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
+	}).outputText;
+	const calls: string[] = [];
+	const fence = { isCurrent: () => true, run: async <T>(work: () => T) => work() };
+	let mounted: (() => void) | undefined;
+	class ApiClient {
+		constructor() {
+			for (const [name, send] of Object.entries(api))
+				(this as unknown as Record<string, Call>)[name] = (...args) => { calls.push(name); return send(...args); };
+		}
+	}
+	const bindings = {
+		...presentation, ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
+		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test',
+		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
+		subscribeLocalAuthTransition: () => () => {},
+		onMount: (work: () => void) => { mounted = work; },
+		tick: () => Promise.resolve(),
+		document: { activeElement: null, getElementById: () => null },
+		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value }),
+		$derived: <T>(value: T) => value
+	};
+	const page = new Function(...Object.keys(bindings), `
+		${compiled}
+		return {
+			search, openRelease, ask,
+			setQuery: (text) => { query = text; },
+			read: () => ({ summary, error, release, results, actionError, notice, queryError })
+		};
+	`)(...Object.values(bindings)) as Page;
+	mounted?.();
+	await flush();
+	return { page, calls };
+}
+
+describe('member track-request page', () => {
+	it('clears to “not available” when the flag is switched off after a write, sending it once', async () => {
+		let enabled = true;
+		const { page, calls } = await mount({
+			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE),
+			createTrackRequest: () => {
+				enabled = false;
+				return Promise.resolve({ id: 'r1', outcome: 'created', kind: 'recording', mbid: TRACK_MBID, title: 'Coral', artist_name: null });
+			}
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		expect(page.read().release).not.toBeNull();
+
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+
+		expect(page.read()).toMatchObject({ summary: null, release: null, error: 'Track requests aren’t available right now.' });
+		expect(calls.filter((name) => name === 'createTrackRequest')).toHaveLength(1);
+		expect(calls.filter((name) => name === 'readTrackRequestRelease')).toHaveLength(1);
+	});
+
+	it('re-reads the summary after a search 404 and clears when it is switched off', async () => {
+		let enabled = true;
+		const { page, calls } = await mount({
+			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
+			searchTrackRequestReleases: () => { enabled = false; return off(); }
+		});
+		page.setQuery('low tide');
+		await page.search({ preventDefault() {} });
+		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
+		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
+	});
+
+	it('keeps the item message after a release 404 when the feature is still on', async () => {
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: off
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		expect(calls).toEqual(['readTrackRequests', 'readTrackRequestRelease', 'readTrackRequests']);
+		expect(page.read()).toMatchObject({ summary: SUMMARY, error: '', actionError: 'That release is no longer in the catalogue.' });
+	});
+
+	it('shows a confirmed request at once and keeps it when the refresh fails', async () => {
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => calls.includes('createTrackRequest')
+				? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.resolve({ id: 'r1', outcome: 'joined', kind: 'release', mbid: RELEASE_MBID, title: 'Low Tide', artist_name: null })
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('release', RELEASE_MBID, 'Low Tide', RELEASE.release);
+
+		const { release, actionError, notice } = page.read();
+		expect(release?.release).toMatchObject({ supporting: true, request_status: 'open', open_request: true, request_id: 'r1' });
+		expect(presentation.trackRequestAction(release!.release)).toBe('requested');
+		expect(actionError).toBe('Requested. Couldn’t refresh the release; try again shortly.');
+		expect(notice).toBe('Added your vote for “Low Tide”.');
+		expect(calls.filter((name) => name === 'createTrackRequest')).toHaveLength(1);
+	});
+
+	it('counts the search limit in code points and shows the rule without sending', async () => {
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			searchTrackRequestReleases: () => Promise.resolve([])
+		});
+		page.setQuery(`abc${'𝄞'.repeat(98)}`);
+		await page.search({ preventDefault() {} });
+		expect(page.read().queryError).toMatch(/^Enter 3 to 100 characters/);
+		expect(calls).toEqual(['readTrackRequests']);
+
+		page.setQuery(`abc${'𝄞'.repeat(97)}`);
+		await page.search({ preventDefault() {} });
+		expect(page.read().queryError).toBe('');
+		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases']);
+	});
+});
