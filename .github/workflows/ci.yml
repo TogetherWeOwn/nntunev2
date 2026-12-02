@@ -201,6 +201,7 @@ jobs:
               printf '%s  %s\n' "$PAR2_SHA512" "$deb" | sha512sum --check --status && break
             if [ -e "$deb" ]; then rm -- "$deb"; fi
           done
+          test -s "$deb" || { echo "par2: no mirror served the pinned .deb" >&2; exit 1; }
           sudo dpkg -i "$deb"
           par2 --version | head -1
       - run: cargo test --workspace
