@@ -30,7 +30,14 @@ function provider() {
   const readback = name => ({
     id: live[name], strategy: 'percentage', versions: [{ version_id: live[name], percentage: 100 }],
   });
+  const retired = new Set();
   return { changes, mock: async (path, method, body) => {
+    if (path.includes('/workers/workers?')) return { result: [{ name: api, id: account }, { name: stream, id: account }] };
+    if (path.includes('/workers/workers/')) {
+      const version = path.split('/').at(-1);
+      if (method === 'DELETE') retired.add(version);
+      return retired.has(version) ? null : { result: { id: version } };
+    }
     const [, name, resource, version] = path.match(/\/scripts\/([^/]+)\/([^/]+)(?:\/([^/]+))?$/);
     if (resource === 'subdomain') return { result: { enabled: false, previews_enabled: false } };
     if (resource === 'versions') return { result: { id: version, resources: { bindings: bindings[version] } } };
@@ -48,7 +55,6 @@ test('production smoke disarms API and Stream before cleanup on success, failure
     const { mock, changes } = provider();
     const cancel = new AbortController();
     const action = runSmokePair(mock, { account, sha, scope, apiVersion, streamVersion, apiBaseline: apiBase, streamBaseline: streamBase }, {
-      record: async receipt => { assert.equal(receipt.api, apiBase); assert.deepEqual(changes, []); },
       measure: async ({ signal }) => {
         assert.deepEqual(changes, [streamVersion, apiVersion]);
         if (result === 'failure') throw new Error('injected smoke failure');

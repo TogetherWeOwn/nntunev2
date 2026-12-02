@@ -33,8 +33,6 @@ try {
       new Set([plan.ownerSession, plan.listenerSession, plan.outsiderSession]).size === 3,
     'Invalid active synthetic smoke custody');
     const deployments = await runSmokePair(api, plan, {
-      record: pins => writeFileSync(join(env.RUNNER_TEMP, 'production-smoke-intent.json'),
-        JSON.stringify(pins), { flag: 'wx', mode: 0o600 }),
       measure: ({ signal }) => measureProductionSmoke(api, plan, env, signal),
       cleanup,
     }, AbortSignal.any([signal.signal, AbortSignal.timeout((plan.expiresAt - now) * 1000 - 20_000)]));

@@ -19,8 +19,6 @@ function command(program, args, env, input) {
 }
 
 export function retireProductionSmoke(plan, env) {
-  // The cleanup identities are separate from the app and version upload
-  // identities. This job can only affect the dedicated synthetic resources.
   const uri = new URL(env.PRODUCTION_SMOKE_CLEANUP_URL);
   requireMatch(uri.protocol === 'postgresql:' && uri.pathname === '/postgres' &&
     /^[a-z0-9.-]+\.psdb\.cloud$/.test(uri.hostname) && (!uri.port || uri.port === '5432') &&

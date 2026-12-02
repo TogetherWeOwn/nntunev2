@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Verify first-launch closure and the protected production smoke receipt."""
-
 import json
 import os
 import re
@@ -77,7 +75,7 @@ def verify_smoke(actions, sha, run_id):
 
 
 def receipt(sha, run_id, staging_id, deployments):
-    require(isinstance(deployments, dict) and set(deployments) == {"apiDeployment", "streamDeployment"}
+    require(isinstance(deployments, dict) and set(deployments) == {"apiDeployment", "streamDeployment", "apiBaseline", "streamBaseline"}
             and all(isinstance(value, str) and DEPLOYMENT.fullmatch(value) for value in deployments.values()),
             "Production smoke deployment pins missing")
     return {"schema": 1, "repository": REPO, "sha": sha, "run_id": run_id, "run_attempt": "1",

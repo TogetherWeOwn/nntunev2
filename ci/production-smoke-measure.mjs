@@ -77,14 +77,20 @@ export async function measureProductionSmoke(api, plan, env, signal) {
     return fetch(origin + path, { method, body, redirect: 'manual',
       signal: AbortSignal.any([signal, AbortSignal.timeout(12_000), ...(cancel ? [cancel.signal] : [])]),
       headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret,
+        ...(method !== 'GET' && { Origin: origin }),
         'Sec-Fetch-Site': 'same-origin', ...(session && { Cookie: '__Host-nntune-session=' + session }), ...headers } });
   };
   const [fresh, companion] = ['tone-a.flac', 'tone-b.flac'].map(file => readFileSync(new URL(file, fixtures)));
   const library = async () => {
     const res = await request('/api/library', plan.listenerSession);
     requireMatch(res.ok, 'Protected listener Library refused');
-    return (await res.json()).items.map(row => row.id);
+    const data = await res.json();
+    return (Array.isArray(data) ? data : data.items).map(row => row.id);
   };
+  for (let attempt = 0; attempt < 10; ++attempt) {
+    if ((await library().catch(() => [])).includes(plan.companion)) break;
+    await delay(500, undefined, { signal });
+  }
   const before = await library();
   requireMatch(UUID.test(plan.companion) && before.includes(plan.companion), 'Synthetic companion not admitted');
   const upload = await request('/v1/admin/private-trial/upload', plan.ownerSession, {

@@ -112,6 +112,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
           if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
             test "$QUALIFY" = false
+            [[ "$PHASE" != smoke && "$PHASE" != smoke-prepare ]]
             python3 -EsB ci/production_smoke_admission.py verify
           elif [[ "$QUALIFY" == true ]]; then
             python3 -EsB ci/production_smoke_admission.py prepare
@@ -368,7 +369,6 @@ jobs:
           python3 -EsB ci/production_smoke_config.py
           unset PRODUCTION_SMOKE_PREPARATION SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-smoke-wrangler.log"
-          # A new Stream needs its Durable Object migration before version upload.
           node --input-type=module -e '
             import {cloudflare, serving} from "./ci/production-first-launch-provider.mjs";
             const api=cloudflare(process.env.CLOUDFLARE_API_TOKEN), account=process.env.CLOUDFLARE_ACCOUNT_ID;

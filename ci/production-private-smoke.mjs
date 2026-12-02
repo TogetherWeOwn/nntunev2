@@ -1,4 +1,4 @@
-import { API, HEX, SHA, UUID, requireMatch, serving } from './production-first-launch-provider.mjs';
+import { API, HEX, SHA, UUID, listing, requireMatch, serving } from './production-first-launch-provider.mjs';
 
 const STREAM = 'nntune-stream';
 const SCOPE = 'PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT';
@@ -38,6 +38,14 @@ async function restore(api, account, pair) {
     }
   }
   requireMatch(!failures.length, 'Unconfirmed paired smoke disarm');
+  const workers = await listing(api, `/accounts/${account}/workers/workers`);
+  for (const [name, baseline, armed] of pair) {
+    const matches = workers.filter(worker => worker.name === name);
+    requireMatch(matches.length === 1 && HEX.test(matches[0].id) && armed !== baseline.version, 'Unknown retirement target');
+    const path = `/accounts/${account}/workers/workers/${matches[0].id}/versions/${armed}`;
+    if (await api(path, 'GET', undefined, true)) await api(path, 'DELETE');
+    requireMatch(await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
+  }
 }
 
 export async function recoverSmokePair(api, plan) {
@@ -47,9 +55,7 @@ export async function recoverSmokePair(api, plan) {
   await restore(api, account, [[API, { version: apiBaseline }, apiVersion], [STREAM, { version: streamBaseline }, streamVersion]]);
 }
 
-// The same production writer owns both allocations until disarm and absence
-// verification finish. The protected caller persists the pins before arming.
-export async function runSmokePair(api, plan, { record, measure, cleanup }, signal) {
+export async function runSmokePair(api, plan, { measure, cleanup }, signal) {
   const { account, sha, scope, apiVersion, streamVersion, apiBaseline, streamBaseline } = plan;
   requireMatch(HEX.test(account) && SHA.test(sha) && HEX.test(scope) &&
     [apiVersion, streamVersion, apiBaseline, streamBaseline].every(id => UUID.test(id)),
@@ -73,14 +79,13 @@ export async function runSmokePair(api, plan, { record, measure, cleanup }, sign
     apiOn.has('PRIVATE_LISTENING_COHORT') && apiOn.get('INVITES_REQUIRED')?.text === 'true' &&
     streamOn.get('API')?.type === 'service' && streamOn.get('API').service === API &&
     streamOn.has('PRIVATE_PLAYBACK_READ_OBSERVATION'), 'Synthetic arm or resting binding readback differs');
-  await record({ sha, api: baseApi.version, stream: baseStream.version, apiVersion, streamVersion });
   try {
     signal.throwIfAborted();
     const streamDeployment = await allocate(api, baseStream, streamVersion);
     signal.throwIfAborted();
     const apiDeployment = await allocate(api, baseApi, apiVersion);
     await measure({ apiDeployment, streamDeployment, signal });
-    return { apiDeployment, streamDeployment };
+    return { apiDeployment, streamDeployment, apiBaseline, streamBaseline };
   } finally {
     await restore(api, account, pair);
     await cleanup();
