@@ -14,7 +14,7 @@ use crate::{
     handlers::private_trial::registration::connect_stage_role,
     ingest_session_auth::{Action, Grant},
     ingest_session_caller::{Authorization, CurrentAuthorization, UploadError},
-    ingest_session_complete::{claim, reserve_verification, CompleteRequest},
+    ingest_session_complete::{claim, reserve_verification, settle_verification, CompleteRequest},
     ingest_session_complete_worker::{complete_active, CompleteStorage, CompletionError},
     ingest_session_http::{Operation, Route},
     ingest_session_key::{create, CreateResult, CreateScope},
@@ -162,6 +162,9 @@ pub async fn programmatic_completion_worker_test(
     if mode == "authentication" {
         *wire.last_mut().unwrap() ^= 1;
     }
+    if mode == "wire-header" {
+        wire[0] ^= 1;
+    }
     let sum: [u8; 32] = Sha256::digest(&wire).into();
     let key = format!("media/{}/{}", uuid_text(session), uuid_text(generation));
     install.call2(
@@ -190,9 +193,14 @@ pub async fn programmatic_completion_worker_test(
         "fixture-secret".into(),
     )
     .unwrap();
+    let wrong_root = [4; 32];
     let storage = CompleteStorage {
         sender: &sender,
-        root: &root,
+        root: if mode == "envelope-authentication" {
+            &wrong_root
+        } else {
+            &root
+        },
         bucket: BUCKET,
         retain_until: until as i64 + 60,
     };
@@ -246,14 +254,17 @@ pub async fn programmatic_completion_worker_test(
     let intent = load_upload(&mut writer, auth, &scope, session, &reload)
         .await
         .unwrap();
-    if mode == "reserved" {
+    let occupied = if mode == "reserved" {
         let held = claim(&mut writer, auth, &intent, &receipts, &reload)
             .await
             .unwrap();
         reserve_verification(&mut writer, auth, &intent, &held, &receipts, &reload)
             .await
             .unwrap();
-    }
+        Some(held)
+    } else {
+        None
+    };
     let first = complete_active(
         &mut writer,
         auth,
@@ -265,8 +276,10 @@ pub async fn programmatic_completion_worker_test(
     )
     .await;
     match mode {
-        "invalid-media" => assert_eq!(first, Err(CompletionError::InvalidMedia)),
-        "authentication" => assert_eq!(first, Err(CompletionError::Authentication)),
+        "invalid-media" | "wire-header" => assert_eq!(first, Err(CompletionError::InvalidMedia)),
+        "authentication" | "envelope-authentication" => {
+            assert_eq!(first, Err(CompletionError::Authentication))
+        }
         "reserved" => assert_eq!(first, Err(CompletionError::Upload(UploadError::Refused))),
         "busy" | "late-revoke" | "provider-integrity" => assert_eq!(
             first,
@@ -287,13 +300,16 @@ pub async fn programmatic_completion_worker_test(
          FROM public.ingest_session_reservations s JOIN public.ingest_session_completion_claims c ON c.session_id = s.id
          WHERE s.id = $1::text::uuid", &[(&identity, Type::TEXT)],
     ).await.unwrap();
-    let terminal = matches!(mode, "authentication" | "invalid-media");
+    let terminal = matches!(
+        mode,
+        "authentication" | "envelope-authentication" | "invalid-media" | "wire-header"
+    );
     assert_eq!(
         state.get::<_, Option<String>>(0).as_deref(),
         terminal.then_some("aborted")
     );
     let verification = match mode {
-        "authentication" => "quarantined",
+        "authentication" | "envelope-authentication" => "quarantined",
         "reserved" => "reserved",
         _ => "available",
     };
@@ -303,6 +319,33 @@ pub async fn programmatic_completion_worker_test(
     assert!(!state.get::<_, bool>(4));
     assert_eq!(state.get::<_, bool>(1), mode == "late-revoke");
     assert_eq!(state.get::<_, bool>(2), mode == "late-revoke");
+    if let Some(held) = occupied {
+        writer
+            .execute_typed(
+                "UPDATE public.ingest_session_reservations
+             SET idle_deadline = clock_timestamp() - interval '1 second'
+             WHERE id = $1::text::uuid",
+                &[(&identity, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        settle_verification(&writer, &intent, &held, &receipts, false, true)
+            .await
+            .unwrap();
+        let row = writer
+            .query_typed_one(
+                "SELECT s.terminal_reason = 'expired', c.verification_state = 'quarantined',
+                    EXISTS (SELECT FROM public.ingest_session_cleanup_intents
+                            WHERE session_id = s.id AND kind = 'terminal_reconcile')
+             FROM public.ingest_session_reservations s
+             JOIN public.ingest_session_completion_claims c ON c.session_id = s.id
+             WHERE s.id = $1::text::uuid",
+                &[(&identity, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        assert!(row.get::<_, bool>(0) && row.get::<_, bool>(1) && row.get::<_, bool>(2));
+    }
     if let Some((object, generation)) = busy_slot {
         let released: bool = writer
             .query_typed_one(

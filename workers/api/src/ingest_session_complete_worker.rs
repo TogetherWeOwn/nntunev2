@@ -236,9 +236,11 @@ fn readback_error(error: EnrolledReadbackError) -> CompletionError {
     match error {
         EnrolledReadbackError::Authentication
         | Body(Content(ReadbackError::Frame(RangeError::Authentication))) => Authentication,
-        Body(Content(ReadbackError::MediaValidation | ReadbackError::PlaintextDigest)) => {
-            InvalidMedia
-        }
+        Body(Content(
+            ReadbackError::MediaValidation
+            | ReadbackError::PlaintextDigest
+            | ReadbackError::Frame(RangeError::Header),
+        )) => InvalidMedia,
         _ => Upload(Unconfirmed),
     }
 }

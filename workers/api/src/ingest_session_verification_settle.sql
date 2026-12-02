@@ -12,12 +12,18 @@ WITH admitted AS MATERIALIZED (
     SET verification_state = CASE WHEN $5 THEN 'quarantined' ELSE 'available' END
     FROM admitted a WHERE c.session_id = a.id AND c.verification_state = 'reserved'
     RETURNING c.session_id
+), observed AS MATERIALIZED (
+    SELECT session_id, clock_timestamp() AS ts FROM settled WHERE $4 OR $5
 ), terminal AS (
     UPDATE public.ingest_session_reservations s
-    SET terminal_reason = 'aborted', terminal_at = clock_timestamp(),
+    SET terminal_reason = CASE
+            WHEN o.ts >= LEAST(s.idle_deadline, s.absolute_deadline) THEN 'expired'
+            ELSE 'aborted'
+        END,
+        terminal_at = o.ts,
         write_lease_id = NULL, write_lease_generation = NULL
-    FROM settled f
-    WHERE s.id = f.session_id AND s.terminal_reason IS NULL AND ($4 OR $5)
+    FROM observed o
+    WHERE s.id = o.session_id AND s.terminal_reason IS NULL
     RETURNING s.id, s.terminal_at
 ), cleanup AS (
     INSERT INTO public.ingest_session_cleanup_intents (session_id, kind, due_at)

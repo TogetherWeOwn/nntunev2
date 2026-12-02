@@ -81,7 +81,7 @@ pub async fn enroll_programmatic<'a, B: ReadbackBody>(
     parts.fill(&mut wire_header).await?;
     reader
         .check_wire_header(&wire_header)
-        .map_err(|_| Content(ReadbackError::Failed))?;
+        .map_err(|_| Content(ReadbackError::Frame(RangeError::Header)))?;
     let mut media = FlacStream::default();
     let mut pages = Vec::with_capacity(geometry.pages() as usize);
     for index in 0..geometry.chunks() {

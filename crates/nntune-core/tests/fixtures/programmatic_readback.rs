@@ -149,6 +149,15 @@ async fn enrolls_only_committed_ciphertext_and_verified_flac() {
         enroll_programmatic(source(&sums, &claimed), detached, no_read).await,
         Err(EnrolledReadbackError::Envelope)
     ));
+    let corrupted = EnrolledEnvelope {
+        trusted_record: &different,
+        retained_record: &different,
+        ..envelope()
+    };
+    assert!(matches!(
+        enroll_programmatic(source(&sums, &claimed), corrupted, no_read).await,
+        Err(EnrolledReadbackError::Authentication)
+    ));
 }
 
 #[tokio::test]

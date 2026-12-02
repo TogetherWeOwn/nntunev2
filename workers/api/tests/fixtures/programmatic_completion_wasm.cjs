@@ -15,7 +15,8 @@ const bucket = 'completion-fixture-staging';
 const mediaVersion = 'fixture-media-version';
 const pageVersion = 'fixture-page-version';
 const sha = (bytes) => createHash('sha256').update(bytes).digest();
-const modes = ['unopened', 'provider-integrity', 'authentication', 'invalid-media', 'reserved', 'late-revoke', 'busy'];
+const modes = ['unopened', 'provider-integrity', 'authentication', 'envelope-authentication',
+  'invalid-media', 'wire-header', 'reserved', 'late-revoke', 'busy'];
 
 function id(fill) {
   const raw = Buffer.alloc(16, fill);
@@ -152,6 +153,9 @@ module.exports = (complete) => {
           ['unopened', 'reserved'].includes(mode) ? 0 : 1);
         assert.equal(calls.filter(([method, query]) => method === 'HEAD' && query === '').length, recover ? 1 : 0);
         if (mode === 'reserved') assert.ok(calls.every(([method]) => method !== 'GET'));
+        if (mode === 'envelope-authentication') {
+          assert.ok(calls.every(([method, query]) => method !== 'GET' || query.includes('part-number-marker')));
+        }
       });
     }
   });

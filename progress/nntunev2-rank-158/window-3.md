@@ -5,6 +5,10 @@ This is the protected staging rehearsal for the [v1 encrypted ingest API](../../
 ## Admission before the arm
 
 - Record the successful exact-source CI and two T0 reviews, the squash SHA and the reviewed protected-main candidate. Record the currently serving API deployment ID, version ID, build SHA, successful run URL and fresh health result. Confirm the ordinary staging configuration can be restored by the disarm below. Keep protected `main` stable through verification and disarm.
+- Before a database restore, disarm and drain programmatic ingest. Confirm the
+  route is off, then restore. Before rearming, replace the wrapping root and
+  root-version ID with fresh values. Use the new version in the admitted policy
+  so that restored reservations cannot reopen an older verification budget.
 - Confirm two distinct cache-disabled Hyperdrive configurations route to `nntunev2_staging` as `nntune_ingest_session_auth` and `nntune_ingest_session_writer` respectively. Use dedicated logins with no membership in other roles and only staging CONNECT and schema USAGE at issuance. Apply the read-only [role preflight](../../docs/ops.md#private-trial-schema) to these roles on the verified staging database. Confirm both routed sessions use the recorded staging database OID and the exact login roles. Give the staging Environment these four configuration variables:
 
   | Variable | Value |
