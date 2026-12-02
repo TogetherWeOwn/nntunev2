@@ -2353,7 +2353,7 @@ jobs:
             .
           key: worker-release-bundles
           cache-bin: 'false'
-          save-if: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Prepare canonical Worker tools
         run: python3 -I .github/scripts/worker_tools.py install
       - name: Verify the staging S3 fixture port closes
@@ -2665,7 +2665,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
       - name: Save Worker tool build cache from main
-        if: matrix.leg == 'bundles' && steps.worker-tools-cache.outputs.cache-hit != 'true'
+        if: matrix.leg == 'bundles' && github.ref == 'refs/heads/main' && steps.worker-tools-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/worker-tools-target
