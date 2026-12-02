@@ -59,6 +59,7 @@
 		if (cause.status === 401) return clear('Sign in to request missing tracks.', true), true;
 		if (cause.code === 'account_deleting') return clear('Track requests are unavailable while your account is scheduled for deletion.'), true;
 		if (cause.code === 'reauth_required') return clear('Sign out and sign in again, then reopen this page.'), true;
+		if (cause.status === 412) return clear('Your session changed. Reload this page to continue.'), true;
 		return false;
 	}
 
@@ -85,9 +86,11 @@
 		});
 	}
 
-	const isMissing = (cause: unknown) => cause instanceof ApiError && cause.status === 404;
+	/** A 404, or a transport failure with no status, may mean the feature was switched off. */
+	const needsRecheck = (cause: unknown) =>
+		cause instanceof TypeError || (cause instanceof ApiError && (cause.status === 404 || !cause.status));
 
-	/** After an item 404, check whether the feature itself was switched off; keep the item message otherwise. */
+	/** After an item 404 or transport failure, check whether the feature was switched off; keep the item message otherwise. */
 	async function recheck(fence: Fence) {
 		if (owner === fence) await load(fence, () => {});
 	}
@@ -101,7 +104,7 @@
 			const guard = fence ?? await account.capture();
 			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard } }), attempt.signal)
+				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding: summary?.binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
@@ -143,41 +146,45 @@
 			return void queryInput?.focus();
 		}
 		queryError = actionError = notice = '';
-		let missing = false;
+		let check = false;
 		await run(fence, (client, signal) => client.searchTrackRequestReleases(text, signal), (rows) => {
 			results = rows;
 			release = null;
 		}, (cause) => {
 			if (cause instanceof ApiError && cause.status === 422) return void (queryError = queryRule);
-			missing = isMissing(cause);
+			check = needsRecheck(cause);
 			inlineFailure(cause, 'Search didn’t finish. Try again.');
 		});
-		if (missing) await recheck(fence);
+		if (check) await recheck(fence);
 	}
 
-	/** Open a release from the results, or with `focus` false refresh the one shown after a request. */
-	async function openRelease(hit: TrackRequestReleaseHit, focus = true) {
+	/**
+	 * Open a release from the results, or with `focus` false refresh the one shown after a request.
+	 * A refresh applies only while that release is still open, and reports `failed` when non-empty.
+	 */
+	async function openRelease(hit: TrackRequestReleaseHit, focus = true, failed = '') {
 		if (request || !owner) return;
 		const fence = owner;
 		if (focus) {
 			actionError = notice = '';
 			opener = hit.mbid;
 		}
-		let missing = false;
+		let check = false;
 		await run(fence, (client, signal) => client.readTrackRequestRelease(hit.mbid, signal), async (data) => {
+			if (!focus && release?.release.mbid !== hit.mbid) return;
 			release = data;
 			if (focus) {
 				await tick();
 				releaseHeading?.focus();
 			}
 		}, (cause) => {
-			missing = isMissing(cause);
+			check = needsRecheck(cause);
 			// A failed refresh never reverts the request already confirmed on screen.
-			if (!focus) return void (fatal(cause) || (actionError = refreshFailed));
-			if (missing) return void (actionError = 'That release is no longer in the catalogue.');
+			if (!focus) return void (fatal(cause) || (failed && (actionError = failed)));
+			if (cause instanceof ApiError && cause.status === 404) return void (actionError = 'That release is no longer in the catalogue.');
 			inlineFailure(cause, 'Couldn’t open that release. Try again.');
 		});
-		if (missing) await recheck(fence);
+		if (check) await recheck(fence);
 	}
 
 	/** Close the release and return focus to the result that opened it. */
@@ -197,7 +204,10 @@
 		actionError = notice = '';
 		const fence = owner;
 		const shown = release.release;
+		// Only a confirmed write may report "Requested"; failures keep their own message.
+		let confirmed = false;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
+			confirmed = true;
 			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid });
 			notice = created.outcome === 'created' ? `Requested “${title}”.`
 				: created.outcome === 'joined' ? `Added your vote for “${title}”.` : `You’ve already requested “${title}”.`;
@@ -212,11 +222,12 @@
 			}
 			inlineFailure(cause, 'The request wasn’t confirmed. Check “Your requests” before trying again.');
 		});
-		// Refresh quota, your list and the release's states; never resend the write.
+		// Refresh quota and your list, then the release's states if it is still open; never resend the write.
+		// The summary refresh also clears the page when the feature was switched off.
 		if (owner !== fence) return;
-		let refreshed = true;
-		await load(fence, () => { refreshed = false; actionError = refreshFailed; });
-		if (refreshed && owner === fence && summary?.eligible) await openRelease(shown, false);
+		await load(fence, () => { if (confirmed) actionError = refreshFailed; });
+		if (owner === fence && summary?.eligible && release?.release.mbid === shown.mbid)
+			await openRelease(shown, false, confirmed ? refreshFailed : '');
 	}
 
 </script>

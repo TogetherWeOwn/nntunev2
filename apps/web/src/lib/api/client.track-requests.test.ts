@@ -8,14 +8,17 @@ const RECORDING = 'a1b2c3d4-e5f6-4789-8abc-def012345678';
 const ID = 'AbCdEfGhIjKlMnOpQrStUv';
 
 type Call = { url: string; init: RequestInit };
+const BINDING = `${'b'.repeat(42)}A`;
+const owner = { generation: 'test', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() };
+const bindingOf = (call: Call) => new Headers(call.init.headers).get('x-nntune-session-binding');
 
-function client(status: number, body: unknown, headers: Record<string, string> = {}) {
+function client(status: number, body: unknown, headers: Record<string, string> = {}, binding: string | null = BINDING) {
 	const calls: Call[] = [];
 	const fetchFn = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
 		calls.push({ url: String(url), init: init ?? {} });
 		return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 	});
-	return { api: new ApiClient({ baseUrl: 'https://api.example.com', fetchFn }), calls, fetchFn };
+	return { api: new ApiClient({ baseUrl: 'https://api.example.com', fetchFn, session: { owner, binding: binding ?? undefined } }), calls, fetchFn };
 }
 
 const signal = () => new AbortController().signal;
@@ -34,20 +37,20 @@ afterEach(() => vi.restoreAllMocks());
 describe('readTrackRequests', () => {
 	const quota = { limit: 5, used: 2, remaining: 3, resets_at: 1_796_083_200 };
 
-	it('returns eligibility, quota and rows from a GET', async () => {
-		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1 })] });
+	it('returns eligibility, quota, rows and the session binding from a GET', async () => {
+		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1 })], session_binding: BINDING });
 		const summary = await api.readTrackRequests(signal());
-		expect(summary).toEqual({ eligible: true, quota, requests: [row()] });
+		expect(summary).toEqual({ eligible: true, quota, requests: [row()], binding: BINDING });
 		expect(calls[0].url).toBe('https://api.example.com/v1/me/track-requests');
 		expect(calls[0].init.method).toBe('GET');
 	});
 
 	it('accepts the admin unlimited quota and the ineligible null quota', async () => {
 		const unlimited = { limit: null, used: 9, remaining: null, resets_at: 1_796_083_200 };
-		await expect(client(200, { eligible: true, quota: unlimited, requests: [] }).api.readTrackRequests(signal()))
-			.resolves.toMatchObject({ quota: unlimited });
-		await expect(client(200, { eligible: false, quota: null, requests: [] }).api.readTrackRequests(signal()))
-			.resolves.toEqual({ eligible: false, quota: null, requests: [] });
+		const read = (body: object) => client(200, { ...body, session_binding: BINDING }).api.readTrackRequests(signal());
+		await expect(read({ eligible: true, quota: unlimited, requests: [] })).resolves.toMatchObject({ quota: unlimited });
+		await expect(read({ eligible: false, quota: null, requests: [] }))
+			.resolves.toEqual({ eligible: false, quota: null, requests: [], binding: BINDING });
 	});
 
 	it.each([
@@ -58,9 +61,11 @@ describe('readTrackRequests', () => {
 		['unknown status', { eligible: true, quota, requests: [row({ status: 'pending' })] }],
 		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
 		['duplicate ids', { eligible: true, quota, requests: [row(), row()] }],
-		['missing requests', { eligible: true, quota }]
+		['missing requests', { eligible: true, quota }],
+		['missing binding', { eligible: true, quota, requests: [], session_binding: null }],
+		['malformed binding', { eligible: true, quota, requests: [], session_binding: 'b'.repeat(43) }]
 	])('rejects %s', async (_name, body) => {
-		await expectInvalid(client(200, body).api.readTrackRequests(signal()), 200);
+		await expectInvalid(client(200, { session_binding: BINDING, ...body }).api.readTrackRequests(signal()), 200);
 	});
 
 	it('surfaces the switched-off 404 as a typed error', async () => {
@@ -77,6 +82,7 @@ describe('search and release reads', () => {
 		await expect(api.searchTrackRequestReleases('  album ', signal())).resolves.toEqual([hit]);
 		expect(calls[0].url).toBe('https://api.example.com/v1/track-requests/search');
 		expect(JSON.parse(String(calls[0].init.body))).toEqual({ query: 'album' });
+		expect(bindingOf(calls[0])).toBeNull();
 		await expectInvalid(client(200, { releases: [{ ...hit, year: '1999' }] }).api.searchTrackRequestReleases('abc', signal()), 200);
 	});
 
@@ -129,8 +135,15 @@ describe('createTrackRequest', () => {
 		await expect(api.createTrackRequest('recording', RECORDING.toUpperCase(), signal())).resolves.toEqual(created);
 		expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'recording', mbid: RECORDING.toUpperCase() });
 		expect(calls[0].init.method).toBe('POST');
+		expect(bindingOf(calls[0])).toBe(BINDING);
 		await expect(client(200, { ...created, outcome: 'joined' }).api.createTrackRequest('recording', RECORDING, signal()))
 			.resolves.toMatchObject({ outcome: 'joined' });
+	});
+
+	it('refuses to send without the summary binding', async () => {
+		const { api, fetchFn } = client(201, created, {}, null);
+		await expect(api.createTrackRequest('recording', RECORDING, signal())).rejects.toThrow('Missing verified session binding');
+		expect(fetchFn).not.toHaveBeenCalled();
 	});
 
 	it.each([

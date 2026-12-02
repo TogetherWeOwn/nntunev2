@@ -393,7 +393,8 @@ export type TrackRequest = {
 };
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
-export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[] };
+/** `binding` is the session the summary was read under; the request write must echo it. */
+export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
 export type TrackRequestState = {
 	available: boolean;
 	request_id: string | null;
@@ -504,7 +505,8 @@ const COOKIE_MUTATIONS = new Set([
 function requiresSessionBinding(path: string, method?: string): boolean {
 	const route = path.split('?', 1)[0];
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
-		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route));
+		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
+		(method === 'POST' && route === TRACK_REQUESTS);
 }
 
 export class ApiClient {
@@ -771,15 +773,16 @@ export class ApiClient {
 
 	/** Eligibility, this month's quota and the browser member's own requests. */
 	async readTrackRequests(signal: AbortSignal): Promise<TrackRequestSummary> {
-		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary, unknown>> | null>(
+		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary | 'session_binding', unknown>> | null>(
 			ME_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
 		const requests = toTrackRequestList(data?.requests, 100);
 		const quota = data?.quota === null ? null : toTrackRequestQuota(data?.quota);
-		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests ||
+		const binding = data?.session_binding;
+		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests || !validSessionBinding(binding) ||
 			(data.quota !== null && !quota) || (data.eligible !== (quota !== null)))
 			throw invalidTrackRequests(status);
-		return { eligible: data.eligible, quota, requests };
+		return { eligible: data.eligible, quota, requests, binding };
 	}
 
 	/** Search mirror releases by title or artist. */
@@ -811,7 +814,10 @@ export class ApiClient {
 		return { release: { ...hit, ...state }, tracks };
 	}
 
-	/** Request a recording or release, or join its open request. Never retry: a join spends quota. */
+	/**
+	 * Request a recording or release, or join its open request. Never retry: a join spends quota.
+	 * Needs the summary's binding on the client session; a replaced session answers 412.
+	 */
 	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
 		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
 		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(

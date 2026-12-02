@@ -9,6 +9,7 @@
 	import { onPaywall, type PaywallModel } from '#lib/billing/planLimit.js';
 	import { invalidateLibraryCache, resumeFavoritesPurges } from '#lib/library/cache.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
+	import { subscribeAuthFenceInvalidation } from '#lib/auth-fence.js';
 	import {
 		notifyLocalAuthTransition,
 		subscribeLocalAuthTransition
@@ -139,6 +140,9 @@
 			}
 		};
 		document.addEventListener('focusin', rememberFocus);
+		// A limit belongs to the account that hit it: an invalidated or switched session drops the modal.
+		const lifetime = new AbortController();
+		subscribeAuthFenceInvalidation(() => { paywall = null; }, lifetime.signal);
 		const unsubscribe = onPaywall((model) => {
 			if (!untrack(() => paywall)) {
 				const active = document.activeElement;
@@ -149,6 +153,7 @@
 		});
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);
+			lifetime.abort();
 			unsubscribe();
 		};
 	});
@@ -354,6 +359,7 @@
 	function clearShellAtAuthBoundary(): void {
 		clearMiniPlayerHint();
 		clearToasts();
+		paywall = null;
 	}
 
 	$effect(() => {
