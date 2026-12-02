@@ -33,6 +33,19 @@ after release approval. Dispatch from protected main with the approved SHA and p
 1. Qualify the isolated staging maintenance Worker. [Seed production](../ops.md#production-seed-precondition-one-time) and pin its SHA, version, deployment and module bytes.
 2. Bootstrap `nntunev2_production`. Verify the empty baseline and pre-schema snapshot. Keep the one-use owner invitation in private custody.
 3. Record the migration SHA, provision scoped Hyperdrive and publish the unrouted API.
+   - Verify the approved ISRG Root X1 certificate and its fingerprint in the
+     production account. If it has no Hyperdrive association, use Cloudflare's
+     [Bind mTLS Certificate API](https://developers.cloudflare.com/api/resources/hyperdrive/subresources/mtls/methods/bind/)
+     with `enabled: true` and the approved certificate ID as `mtls_certificate_id`.
+     Confirm the association reads `hyperdrive / active` before dispatching
+     the Hyperdrive phase. The association can be active before any config
+     references the CA.
+   - Set `PRODUCTION_DB_CA_CERTIFICATE_ID` in the protected production
+     Environment. Grant the Hyperdrive provisioning token Account SSL and
+     Certificates Read for the CA and association readbacks. Provisioning
+     requires the reviewed CA fingerprint and creates a cache-disabled
+     `verify-full` configuration. API deployment and edge cutover recheck the
+     TLS mode and CA ID.
 4. Verify Access and record edge IDs. Clear `PRODUCTION_FIRST_LAUNCH_MODE` before Web promotion.
 5. For a successor, withdraw the edge, requalify and pin `PRODUCTION_REPLACED_API_SHA`. Recover Web with the sealed intent and keep Access in force. After partial withdrawal, record the remaining route IDs and use `dns_id: null` if DNS is gone.
 

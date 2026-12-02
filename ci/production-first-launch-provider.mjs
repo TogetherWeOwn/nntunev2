@@ -1,5 +1,8 @@
+import { X509Certificate } from 'node:crypto';
+
 export const DOMAIN = 'nntune.com';
 const DATABASE = 'nntunev2_production';
+const PLANETSCALE_CA_SHA256 = '96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6';
 export const API = 'nntune-api';
 const ROOT = 'https://api.cloudflare.com/client/v4';
 export const HEX = /^[0-9a-f]{32}$/;
@@ -75,7 +78,30 @@ export async function checkApi(api, { account, sha, hyperdrive, inviteRequired }
   return { ...live, build };
 }
 
+function hyperdriveTlsPolicy(env) {
+  const ca = env.PRODUCTION_DB_CA_CERTIFICATE_ID;
+  requireMatch(UUID.test(ca), 'Production Hyperdrive CA pin is missing or invalid');
+  return { sslmode: 'verify-full', ca_certificate_id: ca };
+}
+
+async function checkHyperdriveCa(api, account, ca) {
+  const path = `/accounts/${account}/mtls_certificates/${ca}`;
+  const [{ result: cert }, { result: associations }] = await Promise.all([
+    api(path), api(path + '/associations'),
+  ]);
+  requireMatch(cert?.id === ca && cert.ca === true && typeof cert.certificates === 'string' &&
+    /^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*$/.test(cert.certificates),
+  'Production Hyperdrive CA is not a single CA certificate');
+  const certificate = new X509Certificate(cert.certificates);
+  requireMatch(certificate.ca && certificate.fingerprint256.replaceAll(':', '').toLowerCase() === PLANETSCALE_CA_SHA256,
+    'Production Hyperdrive CA fingerprint differs');
+  requireMatch(Array.isArray(associations) &&
+    associations.some(row => row?.service === 'hyperdrive' && row.status === 'active'),
+  'Production Hyperdrive CA association is not active');
+}
+
 export async function checkHyperdrive(api, { account, hyperdrive, host, user }, env) {
+  const tls = hyperdriveTlsPolicy(env);
   const { result } = await api(`/accounts/${account}/hyperdrive/configs/${hyperdrive}`);
   requireMatch(result?.id === hyperdrive && result.origin?.database === DATABASE &&
     host?.endsWith('.psdb.cloud') && result.origin.host === host && result.origin.port === 5432 &&
@@ -83,18 +109,22 @@ export async function checkHyperdrive(api, { account, hyperdrive, host, user }, 
     user && result.origin.user === user && result.caching?.disabled === true &&
     hyperdrive !== env.HYPERDRIVE_ID_STAGING && hyperdrive !== env.HYPERDRIVE_ID_PROD,
   'Hyperdrive database, origin, runtime identity or cache policy differs');
+  requireMatch(result.mtls?.sslmode === tls.sslmode && result.mtls.ca_certificate_id === tls.ca_certificate_id &&
+    result.mtls.mtls_certificate_id == null, 'Production Hyperdrive TLS policy differs');
 }
 
 export async function provisionHyperdrive(api, pins, env) {
   const { account, host, user } = pins;
+  const mtls = hyperdriveTlsPolicy(env);
   const password = env.PRODUCTION_DB_RUNTIME_PASSWORD;
   requireMatch(/^[a-z0-9.-]+\.psdb\.cloud$/.test(host) && /^[a-z0-9_]+\.[a-z0-9]{10,12}$/.test(user) &&
     password && password.length <= 2048, 'Production runtime credentials are incomplete');
+  await checkHyperdriveCa(api, account, mtls.ca_certificate_id);
   const path = `/accounts/${account}/hyperdrive/configs`;
   const name = 'nntune-app-production';
   const matches = (await listing(api, path)).filter(row => row.name === name);
   requireMatch(matches.length <= 1, 'Multiple production Hyperdrive configurations matched');
-  const config = matches[0] ?? (await api(path, 'POST', { name, caching: { disabled: true },
+  const config = matches[0] ?? (await api(path, 'POST', { name, mtls, caching: { disabled: true },
     origin: { database: DATABASE, scheme: 'postgres', host, port: 5432, user, password } })).result;
   requireMatch(HEX.test(config?.id), 'Production Hyperdrive identity unavailable');
   await checkHyperdrive(api, { ...pins, hyperdrive: config.id }, env);
