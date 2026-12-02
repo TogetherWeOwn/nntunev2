@@ -120,6 +120,7 @@ test('relay replacement requires the exact fenced owner-only version', async t =
       CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output, MAIL_RELAY_RECIPIENT: owner,
       MAIL_RELAY_BEARER: bearer, PRODUCTION_ZONE_ID: zone, PRODUCTION_MAIL_SENDER_ID: senderID,
       PRODUCTION_MAIL_RELAY_REPLACEMENT: raw, PUBLISH_OUTCOME: 'failure',
+      CLOUDFLARE_API_TOKEN: 'synthetic',
     };
     const intent = join(output, 'mail-relay-recovery.json');
     const subdomain = prefix + '/subdomain';
@@ -152,18 +153,39 @@ test('relay replacement requires the exact fenced owner-only version', async t =
     const writes = [];
     const delays = [];
     let inventoryReads = 0;
-    const recoveryApi = async (target, method = 'GET', body) => {
-      if (target === inventory && inventoryReads++ === 0) throw new Error('Cloudflare refused with HTTP 503');
+    t.mock.method(globalThis, 'fetch', async (url, { method, body, signal }) => {
+      const { pathname, search } = new URL(url);
+      assert.ok(signal instanceof AbortSignal);
+      assert.ok(pathname.startsWith('/client/v4/'));
+      const target = pathname.slice('/client/v4'.length) + search;
+      if (target === inventory) {
+        inventoryReads += 1;
+        if (inventoryReads === 1) return new Response('{');
+        if (inventoryReads === 2) return new Response(null, { status: 503 });
+        if (inventoryReads === 3) {
+          return new Response(new ReadableStream({
+            start(controller) { controller.error(new TypeError('synthetic interrupted body')); },
+          }));
+        }
+      }
       if (method === 'POST') {
         assert.equal(target, subdomain);
-        writes.push(body);
-        fixtures.set(target, body);
+        const flags = JSON.parse(body);
+        writes.push(flags);
+        fixtures.set(target, flags);
       }
-      return api(target);
-    };
-    await finishPublish(env, recoveryApi, async delay => { delays.push(delay); });
-    assert.equal(inventoryReads, 2);
-    assert.deepEqual(delays, [2_000]);
+      return Response.json({ success: true, errors: [], ...await api(target) });
+    });
+    const pause = async delay => { delays.push(delay); };
+    await assert.rejects(finishPublish(env, undefined, pause), /Cloudflare result unavailable/);
+    assert.equal(inventoryReads, 1);
+    assert.deepEqual(delays, []);
+    assert.deepEqual(writes, []);
+    assert.equal(existsSync(intent), true);
+
+    await finishPublish(env, undefined, pause);
+    assert.equal(inventoryReads, 4);
+    assert.deepEqual(delays, [2_000, 6_000]);
     assert.deepEqual(writes, [{ enabled: false, previews_enabled: false }]);
     assert.equal(existsSync(intent), false);
 
