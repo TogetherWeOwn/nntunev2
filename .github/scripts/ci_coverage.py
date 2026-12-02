@@ -23,14 +23,13 @@ BACKEND = {
 } | RELEASE
 SELECTABLE = WEB | BACKEND
 # A selected suite also needs the suites it waits on, or Actions skips it.
-# Heavy suites wait on their domain's fast suite, so a failing fast suite or a
-# superseding push stops them before they start (rust-test ~5 min, web-checks ~1.5 min).
+# Browser suites wait on web-checks (~1.5 min), so a failing fast suite or a
+# superseding push stops them before they start. Backend suites start at once:
+# waiting on rust-test (~5 min) put it on the critical path of every run.
 FAST_GATED = {
-    "rust-test": {"api-migrations", "mb-import", "mb-import-etl", "repair-container",
-                  "transcode-container", "worker-release-builds"},
     "web-checks": {"web-e2e", "web-a11y", "history-fixture"},
 }
-NEEDS = {"web-e2e": {"web-build"}, "worker-release-builds": {"worker-wasm-budget"}}
+NEEDS = {"web-e2e": {"web-build"}}
 for _gate, _heavy in FAST_GATED.items():
     for _job in _heavy:
         NEEDS.setdefault(_job, set()).add(_gate)

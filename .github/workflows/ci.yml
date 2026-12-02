@@ -801,7 +801,7 @@ jobs:
         run: python3 .github/scripts/worker_span_runtime.py --self-test
 
   mb-import-etl:
-    needs: [early, rust-test]
+    needs: early
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'mb-import-etl') }}
     name: mb-import-etl
     runs-on: *trusted-pr-runner
@@ -896,9 +896,15 @@ jobs:
   # workers/api/tests/sql/*.sql against it. The database is an ephemeral
   # service container; its password is a throwaway, not a secret.
   api-migrations:
-    needs: [early, rust-test]
+    needs: early
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'api-migrations') }}
-    name: api-migrations
+    # Parallel legs share one job id (ci-ok's needs) and each gets its own
+    # disposable PostgreSQL; every leg first applies the migrations.
+    name: api-migrations (${{ matrix.leg }})
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [schema, retry, mutation]
     runs-on: ubuntu-latest
     # Allow cold Rust builds to finish before the PostgreSQL test deadline.
     timeout-minutes: 25
@@ -958,30 +964,38 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise hosted reservation race fixture
+        if: matrix.leg == 'schema'
         run: bash workers/api/tests/storage_digest_reservation_race.sh
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise exact staging schema SQL and verdict mutants on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_api_schema_postgres.py
         env:
           SCHEMA_GATE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       # Atomicity of guard + migration + tracking insert rests on the
       # real psql --single-transaction path, so drive it, not compose().
       - name: Exercise migrator apply path on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_apply_migration_postgres.py
         env:
           APPLY_MIGRATION_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Rehearse the registered upload-session migration on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_ingest_session_migration_postgres.py
       - name: Rehearse the protected private trial schema on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_schema_postgres.py
       - name: Rehearse private trial role isolation on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py
       - name: Rehearse split private trial role lifecycle on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 workers/api/tests/fixtures/private_trial_role_lifecycle.py --disposable-port 5432
         env:
           TRIAL_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
       - name: Qualify the dormant stock PostgreSQL trial target
+        if: matrix.leg == 'schema'
         run: python3 -B workers/api/tests/fixtures/test_private_trial_selfhost.py --pull missing
       - name: Install Rust stable
         run: |
@@ -993,6 +1007,7 @@ jobs:
           key: api-postgres-acceptance
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Exercise the isolated encrypted upload caller on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_upload_caller_ci
         run: |
@@ -1005,6 +1020,7 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact --ignored
       - name: Exercise protected playback lookup on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
@@ -1014,6 +1030,7 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
@@ -1036,6 +1053,7 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test --locked --manifest-path workers/ingest/Cargo.toml --test multipart_readback_inventory "$test_name" -- --exact --ignored
       - name: Exercise private Library admission on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_private_library_ci
         run: |
@@ -1047,6 +1065,7 @@ jobs:
           cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/private-library-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-library-test.log"
       - name: Rehearse scoped publication locks on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntunev2_staging
         run: |
@@ -1058,6 +1077,7 @@ jobs:
           cargo test "${args[@]}" -- --exact | tee "$RUNNER_TEMP/private-trial-locks-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-trial-locks-test.log"
       - name: Resolve private music against the committed catalogue fixture
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_catalogue_ci
         run: |
@@ -1067,6 +1087,7 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact
       - name: Exercise ingest cleanup handoff on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
@@ -1075,6 +1096,7 @@ jobs:
           test "$(printf '%s\n' "$inventory" | grep -Fxc "$test_name: test")" -eq 1
           cargo test --locked --manifest-path workers/ingest/Cargo.toml --lib "$test_name" -- --exact --ignored
       - name: Exercise durable multipart ID handoff on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci
         run: |
@@ -1089,6 +1111,7 @@ jobs:
           printf '%s\n' "$inventory" | grep -Fx "$test_name: test"
           cargo test "${args[@]}" -- --exact --ignored
       - name: Exercise listen history on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
@@ -1101,6 +1124,7 @@ jobs:
             cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact
           done
       - name: Exercise the off-route presence boundary on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
@@ -1113,6 +1137,7 @@ jobs:
       # app/mirror stores (their own env vars); it must not run here on the
       # single shared database, where the split-store env vars are absent.
       - name: Exercise production session retry adapter under PostgreSQL contention
+        if: matrix.leg == 'retry'
         run: |
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test session_refresh_postgres
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test catalogue_store_postgres
@@ -1177,6 +1202,7 @@ jobs:
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise native PgStore billing reconciliation
+        if: matrix.leg == 'retry'
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1197,6 +1223,7 @@ jobs:
       # The preparation entry point creates its own isolated PostgreSQL
       # container, migrates each store, runs the schema test and removes it.
       - name: Reject externally supplied store targets
+        if: matrix.leg == 'mutation'
         run: |
           set -euo pipefail
           docker run --rm --network none \
@@ -1223,21 +1250,26 @@ jobs:
               test -e /tmp/docker-called
             '
       - name: Verify independently migrated app/mirror stores
+        if: matrix.leg == 'mutation'
         run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
       # The bank runner's own inventory guard: a missing, empty or extra
       # compiled inventory must be rejected before any execution starts.
       - name: Verify PostgreSQL acceptance inventory guard
+        if: matrix.leg == 'mutation'
         run: python3 workers/api/tests/test_atomic_registration_store_runner.py
       # The production Rust transaction and cleanup helpers, not copied SQL.
       # Enumeration is checked first: a missing module or zero matched tests
       # must fail this required job rather than silently report success.
       - name: Execute atomic registration PostgreSQL acceptance
+        if: matrix.leg == 'mutation'
         run: python3 workers/api/tests/run_atomic_registration_store_tests.py
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Verify fail-closed mutation harness and source restoration
+        if: matrix.leg == 'mutation'
         run: python3 workers/api/tests/test_atomic_registration_mutation_runner.py
       - name: Prove transaction mutations fail, restore source, and rerun GREEN
+        if: matrix.leg == 'mutation'
         run: python3 workers/api/tests/run_atomic_registration_mutation_tests.py
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
@@ -1394,7 +1426,7 @@ jobs:
   # shipped image (pinned par2cmdline-turbo build + server) builds from a
   # clean checkout. Keep this job id in ci-ok's needs.
   repair-container:
-    needs: [early, rust-test]
+    needs: early
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'repair-container') }}
     name: repair-container image
     runs-on: ubuntu-latest
@@ -1458,7 +1490,7 @@ jobs:
   # carries libopus, and encodes deterministically. Keep this job id in
   # ci-ok's needs.
   transcode-container:
-    needs: [early, rust-test]
+    needs: early
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'transcode-container') }}
     name: transcode-container image
     runs-on: ubuntu-latest
@@ -1501,7 +1533,7 @@ jobs:
   # refusal guards) against an ephemeral postgres service. Trust auth keeps
   # passwords out of the workflow file. Keep this job id in ci-ok's needs.
   mb-import:
-    needs: [early, rust-test]
+    needs: early
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'mb-import') }}
     name: mb-import integration
     runs-on: ubuntu-latest
@@ -1962,15 +1994,16 @@ jobs:
   web-e2e:
     needs: [early, web-build, web-checks]
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-e2e') }}
-    name: web-e2e (${{ matrix.shard }}/2)
+    name: web-e2e (${{ matrix.shard }}/8)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     environment:
       name: ci-fixtures
       deployment: false
     env:
+      PLAYWRIGHT_SHARDS: 8
       FIXTURE_SECRETS_ALLOWED: ${{ github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     # Budget measured 2026-10-26/27: suite (1,425-1,613 tests) reports
@@ -2062,8 +2095,8 @@ jobs:
         run: |
           set -eu
           pnpm --silent test:e2e --list --reporter=json > "$RUNNER_TEMP/web-e2e-all.json"
-          for shard in 1 2; do
-            pnpm --silent test:e2e --list --reporter=json --shard="$shard/2" > "$RUNNER_TEMP/web-e2e-$shard.json"
+          for shard in $(seq "$PLAYWRIGHT_SHARDS"); do
+            pnpm --silent test:e2e --list --reporter=json --shard="$shard/$PLAYWRIGHT_SHARDS" > "$RUNNER_TEMP/web-e2e-$shard.json"
           done
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict';
@@ -2073,20 +2106,25 @@ jobs:
           function collect({ specs = [], suites = [] }) {
             return [...specs, ...suites.flatMap(collect)];
           }
-          const [all, first, second] = ['all', 1, 2].map((shard) =>
+          const total = Number(process.env.PLAYWRIGHT_SHARDS);
+          const [all, ...shards] = ['all', ...Array.from({ length: total }, (_, i) => i + 1)].map((shard) =>
             collect(JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, `web-e2e-${shard}.json`), 'utf8')))
           );
-          assert.ok(first.length && second.length, 'Both web-e2e shards must discover specs');
-          const firstFiles = new Set(first.map(({ file }) => file));
-          assert.ok(second.every(({ file }) => !firstFiles.has(file)), 'A spec file is split across shards');
+          assert.ok(total > 1 && shards.every((specs) => specs.length), 'Every web-e2e shard must discover specs');
+          const owner = new Map();
+          shards.forEach((specs, shard) => specs.forEach(({ file }) => {
+            assert.equal(owner.get(file) ?? shard, shard, 'A spec file is split across shards');
+            owner.set(file, shard);
+          }));
           const ids = (entries) => entries.map(({ id }) => id).sort();
-          assert.deepEqual(ids([...first, ...second]), ids(all), 'Shards must discover every spec exactly once');
-          console.log(`Verified ${all.length} specs exactly once across shard 1/2 (${first.length}) and 2/2 (${second.length})`);
+          assert.deepEqual(ids(shards.flat()), ids(all), 'Shards must discover every spec exactly once');
+          console.log(`Verified ${all.length} specs exactly once across ${total} shards (${shards.map((s) => s.length).join(', ')})`);
           JS
       - name: Run apps/web Playwright suite
-        run: pnpm test:e2e --shard="$PLAYWRIGHT_SHARD"
+        # Four workers use all four hosted cores; most suite time is waiting.
+        run: pnpm test:e2e --shard="$PLAYWRIGHT_SHARD" --workers=4
         env:
-          PLAYWRIGHT_SHARD: ${{ matrix.shard }}/2
+          PLAYWRIGHT_SHARD: ${{ matrix.shard }}/8
           NNTUNE_E2E_HTML_REPORT: 'true'
           PLAYWRIGHT_HTML_OPEN: never
           NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
@@ -2248,10 +2286,17 @@ jobs:
       - name: Run health-alert acceptance tests
         run: node --experimental-vm-modules --test workers/observability/tests/render-health-alert.test.mjs
 
+  # Independent legs run in parallel under one job id, so ci-ok's needs still
+  # cover every leg. The bundles leg keeps the bare name that
+  # ci/staging_api_candidate.py reads.
   worker-release-builds:
-    needs: [early, worker-wasm-budget, rust-test]
+    needs: early
     if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'worker-release-builds') }}
-    name: worker release builds
+    name: worker release builds${{ matrix.leg != 'bundles' && format(' ({0})', matrix.leg) || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [bundles, ledger, s3, trial]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -2274,6 +2319,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Test canonical tool preparation and workflow boundaries
+        if: matrix.leg == 'bundles'
         run: |
           python3 -I .github/scripts/test_worker_tools.py
           python3 -I .github/scripts/test_worker_rust_provenance.py
@@ -2284,11 +2330,33 @@ jobs:
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary -p test_dns_ownership.py
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      # Tools still compile from their verified crate sources every run; the
+      # cache holds only compiled locked dependencies, saved from main.
+      - id: worker-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: matrix.leg == 'bundles'
+        with:
+          workspaces: |
+            workers/api
+            workers/mb
+            workers/ingest
+            .
+          key: worker-release-bundles
+          cache-bin: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Prepare canonical Worker tools
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/worker-tools-target
         run: python3 -I .github/scripts/worker_tools.py install
       - name: Verify the staging S3 fixture port closes
+        if: matrix.leg == 's3'
         run: python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_teardown_port.py
       - name: Build ordinary Worker release bundles
+        if: matrix.leg == 'bundles'
         run: |
           set -euo pipefail
           for worker in api mb ingest; do
@@ -2311,6 +2379,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Exercise construction ledger on wasm32 release
+        if: matrix.leg == 'ledger'
         run: |
           set -euo pipefail
           python3 -I .github/scripts/worker_rust_provenance.py build-ledger
@@ -2319,10 +2388,12 @@ jobs:
           python3 -I .github/scripts/test_worker_sealed_bindgen.py
           python3 -I .github/scripts/check_worker_sealed_bindgen.py "$RUNNER_TEMP/ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm" "$RUNNER_TEMP/sealed-ledger-js"
       - name: Exercise fresh ledger build through sealed consumer (compatibility only)
+        if: matrix.leg == 'ledger'
         run: |
           python3 -I .github/scripts/test_worker_build_sealed.py
           python3 -I .github/scripts/check_worker_build_sealed.py "$RUNNER_TEMP/fresh-sealed-ledger-js"
       - name: Reject a conflicting dependency global allocator in the ledger artifact graph
+        if: matrix.leg == 'ledger'
         run: |
           set -euo pipefail
           probe=.github/fixtures/ledger-conflicting-allocator/probe
@@ -2343,14 +2414,17 @@ jobs:
           test "$status" -ne 0
           grep -Eq 'the `#\[global_allocator\]` in (conflicting_allocator_dep|nntune_api) conflicts with global allocator in: (nntune_api|conflicting_allocator_dep)' "$RUNNER_TEMP/ledger-conflict.log"
       - name: Exercise staging body adapter in a synthetic WASM stream runtime
+        if: matrix.leg == 'ledger'
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/staging-body-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           STAGING_BODY_WASM_JS="$RUNNER_TEMP/staging-body-js/nntune_api.js" node --test workers/api/tests/staging_body_wasm.cjs workers/api/tests/staging_request_wasm.cjs
       - name: Exercise unmounted staging admission through Worker responses
+        if: matrix.leg == 'ledger'
         run: STAGING_BODY_WASM_JS="$RUNNER_TEMP/ledger-js/nntune_api.js" node --test workers/api/tests/staging_dispatch_wasm.cjs
       - name: Exercise private trial dispatch and cleanup confirmation in the Worker runtime
+        if: matrix.leg == 'trial'
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
@@ -2378,6 +2452,7 @@ jobs:
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
             timeout -k 5s 45s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
       - name: Exercise ingest queue and signed S3 completion in a synthetic WASM runtime
+        if: matrix.leg == 's3'
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown --features cleanup-dispatch-wasm-test,s3-completion-wasm-test --target-dir "$RUNNER_TEMP/ingest-wasm-target"
@@ -2387,6 +2462,7 @@ jobs:
             workers/ingest/tests/fixtures/s3_completion_wasm.cjs \
             workers/ingest/tests/fixtures/sidecar_put_wasm.cjs
       - name: Exercise encrypted upload, catalogue publication and version-pinned playback
+        if: matrix.leg == 's3'
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
         run: |
@@ -2404,6 +2480,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost -addext subjectAltName=DNS:nntune-trial-db-op.nntune.com,IP:127.0.0.1,IP:::1 -keyout "$S3_FIXTURE_KEY" -out "$NODE_EXTRA_CA_CERTS"
           INGEST_WASM_JS="$RUNNER_TEMP/ingest-wasm-js/nntune_ingest.js" CATALOGUE_PLAYBACK_WASM_JS="$RUNNER_TEMP/catalogue-playback-js/nntune_api.js" S3_FIXTURE_WASM="$RUNNER_TEMP/s3-fixture/nntune_stream.js" node --test workers/ingest/tests/fixtures/s3_upload_playback_https.cjs
       - name: Exercise the standalone provider preflight with a synthetic version
+        if: matrix.leg == 's3'
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown --no-default-features --features fixture-provider-preflight --target-dir "$RUNNER_TEMP/ingest-wasm-target"
@@ -2411,6 +2488,7 @@ jobs:
           export NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/s3-fixture/loopback.crt" S3_FIXTURE_KEY="$RUNNER_TEMP/s3-fixture/loopback.key"
           INGEST_WASM_JS="$RUNNER_TEMP/preflight-js/nntune_ingest.js" node --test workers/ingest/tests/fixtures/s3_fixture_preflight.cjs
       - name: Qualify the staging S3 boundary with disposable containers
+        if: matrix.leg == 's3'
         run: |
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_readiness.py
           python3 -B ops/staging-s3-boundary/fixtures/qualify.py --bundle "$RUNNER_TEMP/preflight-js/nntune_ingest.js"
@@ -2420,14 +2498,19 @@ jobs:
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
       - name: Check the private trial cleanup report with synthetic receipts
+        if: matrix.leg == 'trial'
         run: node --test workers/api/tests/fixtures/private_trial_cleanup_report.cjs .github/scripts/test_staging_trial_cleanup_transport.cjs
       - name: Exercise the one-shot private trial cleanup Worker against disposable PostgreSQL and S3
+        if: matrix.leg == 'trial'
         env:
           PRIVATE_TRIAL_CLEANUP_BUNDLE: ${{ runner.temp }}/trial-cleanup-fixture
           CLEANUP_FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
           cert="$RUNNER_TEMP/s3-fixture/loopback.crt"
+          # This leg runs without the S3 leg, so mint the same loopback pair here.
+          mkdir -p "${cert%/*}"
+          openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost -addext subjectAltName=DNS:nntune-trial-db-op.nntune.com,IP:127.0.0.1,IP:::1 -keyout "${cert%.crt}.key" -out "$cert"
           docker cp "$cert" "$CLEANUP_FIXTURE_POSTGRES:/tmp/trial-cleanup.crt"
           docker cp "${cert%.crt}.key" "$CLEANUP_FIXTURE_POSTGRES:/tmp/trial-cleanup.key"
           docker exec -u root "$CLEANUP_FIXTURE_POSTGRES" chown postgres:postgres /tmp/trial-cleanup.crt /tmp/trial-cleanup.key
@@ -2446,6 +2529,7 @@ jobs:
           test "$tls_ready" = t
           NODE_EXTRA_CA_CERTS="$cert" node --test workers/api/tests/fixtures/private_trial_cleanup_runner.cjs
       - name: Exclude Subsonic deadline test markers from release WASM
+        if: matrix.leg == 'bundles'
         run: |
           if grep -aEq 'subsonic-connect-deadline-(proof|ok)' workers/api/build/index_bg.wasm; then
             printf '%s\n' 'Subsonic deadline test marker found in release WASM' >&2
@@ -2455,8 +2539,10 @@ jobs:
             test "$?" -eq 1
           fi
       - name: Rehearse the offline Subsonic staging schedule
+        if: matrix.leg == 'trial'
         run: python3 -I scripts/test-subsonic-staging-runner.py
       - name: Exercise Worker routing with disposable PostgreSQL
+        if: matrix.leg == 'bundles'
         run: |
           python3 -I workers/api/tests/test_worker_routing_postgres_smoke.py
           python3 -I workers/api/tests/test_pg_protocol_frames.py
@@ -2468,6 +2554,7 @@ jobs:
         env:
           NNTUNE_SMOKE_PG_PASSWORD: ci-throwaway
       - name: Exercise owned transport in a separate test Worker
+        if: matrix.leg == 'bundles'
         run: |
           set -euo pipefail
           if grep -aEq 'owned-drive-ok:|owned-empty-guard-ok|billing-ack-ok:|/billing-webhook-(ack|retry)-proof|billing-restricted-history-|/billing-raw-update-proof|/billing-(raw-(insert|replace)|worker-first-insert)-(commit|rollback)-proof|billing-worker-first-insert-ok|/billing-(parent|row-update)-cycle-proof|/billing-parent-(first-)?delete-(commit|rollback)-proof' workers/api/build/index_bg.wasm; then
@@ -2484,10 +2571,13 @@ jobs:
       # Worker 0.9 Rust span identity/restoration plus a must-fail control.
       # Builds the test feature into isolated output after the release checks.
       - name: Test Worker span runtime evaluator
+        if: matrix.leg == 'ledger'
         run: python3 -I .github/scripts/worker_span_runtime.py --self-test
       - name: Exercise concurrent Rust span identity in real workerd
+        if: matrix.leg == 'ledger'
         run: python3 -I .github/scripts/worker_span_runtime.py
       - name: Build Transcode through Wrangler dry-run
+        if: matrix.leg == 'ledger'
         working-directory: workers/transcode
         env:
           WRANGLER_SEND_METRICS: 'false'
@@ -2502,8 +2592,12 @@ jobs:
           git diff --exit-code -- Cargo.lock
       # Select the shared Stream and Repair pins after the ordinary builds and smoke tests.
       - name: Prepare pinned Stream and Repair tools
+        if: matrix.leg == 'bundles'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/worker-tools-target
         run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build Stream and Repair through Wrangler dry-run
+        if: matrix.leg == 'bundles'
         env:
           WRANGLER_SEND_METRICS: 'false'
         run: |
@@ -2521,6 +2615,7 @@ jobs:
           done
           git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock
       - name: Dry-run generated staging upload configs without rebuilding
+        if: matrix.leg == 'bundles'
         run: |
           set -euo pipefail
           mapfile -t wranglers < <(find apps/web/node_modules/.pnpm -path '*/node_modules/wrangler/bin/wrangler.js' -type f)
@@ -2531,7 +2626,7 @@ jobs:
       - name: Prepare ordinary staging API candidate
         id: api-candidate
         if: >-
-          ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.event_name == 'push' &&
+          ${{ matrix.leg == 'bundles' && github.repository == 'TogetherWeOwn/nntunev2' && github.event_name == 'push' &&
               github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
               github.run_attempt == 1 }}
         continue-on-error: true
@@ -2550,10 +2645,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: worker-release-builds-${{ github.sha }}-${{ github.run_attempt }}
+          name: worker-release-builds-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.leg }}
           path: ${{ runner.temp }}/worker-*.log
           retention-days: 7
           if-no-files-found: warn
+      - name: Save Worker tool build cache from main
+        if: matrix.leg == 'bundles' && github.ref == 'refs/heads/main' && steps.worker-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: ${{ steps.worker-tools-cache.outputs.cache-primary-key }}
 
   changed-lines-mutation:
     name: changed-lines-mutation

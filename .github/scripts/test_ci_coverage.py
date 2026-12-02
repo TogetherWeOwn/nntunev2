@@ -83,7 +83,7 @@ class CoverageTests(unittest.TestCase):
             base = git("rev-parse", "HEAD")
             ci = SYNTHETIC_CI.replace
             # Any ci.yml change also runs the suites whose tests read ci.yml.
-            READ = CI_READERS | {"worker-wasm-budget"}
+            READ = CI_READERS
             for files, includes, excludes, *change in (
                 (["docs/safe.md", "LICENSE"], [], SELECTABLE),
                 (["workers/stream/src/api_error.rs"], ["rust-wasm", "rust-test", "rust-mb"], WEB),
