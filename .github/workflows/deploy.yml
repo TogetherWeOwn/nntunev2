@@ -145,7 +145,7 @@ jobs:
           path: ${{ runner.temp }}/worker-tools-target
           key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Install pinned Worker tools
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install
       - name: Build the isolated cleanup Worker
         working-directory: workers/api
         run: |
@@ -534,7 +534,7 @@ jobs:
           key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true'
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install
       - name: Build api with canonical tools
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/api
@@ -1119,7 +1119,7 @@ jobs:
           key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true'
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install
       - name: Build mb with canonical tools
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/mb
@@ -1286,7 +1286,7 @@ jobs:
           key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install
       - name: Build ingest with canonical tools
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
         working-directory: workers/ingest
@@ -1536,7 +1536,7 @@ jobs:
           path: ${{ runner.temp }}/worker-tools-target
           key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare pinned Stream tools
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install stream
+        run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build stream with canonical tools
         working-directory: workers/stream
         run: |

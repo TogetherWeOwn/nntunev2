@@ -60,7 +60,7 @@ jobs:
           path: ${{ runner.temp }}/worker-tools-target
           key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Install pinned Worker tools
-        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
+        run: python3 -I .github/scripts/worker_tools.py install
       - name: Build the standalone probe
         run: |
           set -euo pipefail
