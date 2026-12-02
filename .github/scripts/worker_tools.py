@@ -144,8 +144,11 @@ def install_crate(name: str, pin: dict, dl, root: Path, tool_root: Path, run=sub
     if not (source / "Cargo.lock").is_file():
         raise ValueError("selected tool must ship Cargo.lock")
     # Install the verified source, keeping the process cwd outside downloaded files.
+    # The shared target dir beside the tool roots lets CI restore compiled
+    # locked dependencies; the tool crate itself always rebuilds from source.
     run(["cargo", "install", "--path", str(source), "--locked",
-         "--root", str(tool_root)], cwd=ROOT, check=True)
+         "--root", str(tool_root), "--target-dir", str(root.parent / "worker-tools-target")],
+        cwd=ROOT, check=True)
 
 
 def unpack_crate(archive: bytes, destination: Path, directory: str) -> Path:

@@ -308,6 +308,8 @@ class Checksums(unittest.TestCase):
                         "--locked",
                         "--root",
                         str(root / "installed"),
+                        "--target-dir",
+                        str(root.parent / "worker-tools-target"),
                     ],
                 )
 

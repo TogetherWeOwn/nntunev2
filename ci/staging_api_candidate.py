@@ -19,6 +19,10 @@ from staging_admission import (
 REPOSITORY = "TogetherWeOwn/nntunev2"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 JOB = "worker release builds"
+# The release job runs as parallel legs; the candidate also needs every other
+# leg and the suites the single job used to wait on.
+COMPANION_JOBS = tuple(f"{JOB} ({leg})" for leg in ("ledger", "s3", "boundary", "trial")) + (
+    "rust test (native)", "worker wasm budget (enforcing)")
 DRY_RUN = "Dry-run generated staging upload configs without rebuilding"
 PREPARE = "Prepare ordinary staging API candidate"
 UPLOAD = "Upload ordinary staging API candidate"
@@ -119,9 +123,15 @@ def verified_candidate(actions, *, repository_id, sha, private_trial_upload):
     matches = matching(jobs, "name", JOB)
     require(len(matches) == 1, "missing or ambiguous Worker release build")
     job = matches[0]
-    require(decimal(job.get("run_id")) == run_id and decimal(job.get("run_attempt")) == "1"
-            and job.get("head_sha") == sha and job.get("status") == "completed"
-            and job.get("conclusion") == "success", "Worker release build did not pass")
+    def passed(job):
+        return (decimal(job.get("run_id")) == run_id and decimal(job.get("run_attempt")) == "1"
+                and job.get("head_sha") == sha and job.get("status") == "completed"
+                and job.get("conclusion") == "success")
+
+    require(passed(job), "Worker release build did not pass")
+    for name in COMPANION_JOBS:
+        companions = matching(jobs, "name", name)
+        require(len(companions) == 1 and passed(companions[0]), f"{name} did not pass")
     require(isinstance(job.get("steps"), list) and all(isinstance(step, dict) for step in job["steps"]),
             "invalid candidate CI step metadata")
     require_steps(job, ("Build ordinary Worker release bundles", DRY_RUN, PREPARE, UPLOAD),
