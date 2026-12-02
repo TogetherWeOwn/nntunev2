@@ -7,7 +7,10 @@ import re
 import sys
 from pathlib import Path
 
-from staging_admission import Actions, MAX_ARCHIVE, SHA, current_identity, digest, read_archive, require, require_steps
+from staging_admission import (
+    Actions, CONTRACT, MAX_ARCHIVE, POLICY, PRIVATE, ROOT, SHA, approved_contract,
+    current_identity, current_main, digest, git, parse_json, read_archive, require, require_steps,
+)
 
 CLOSURE_SHA = "db9431adc52f3857e35083f553a9476bd6da7f6c"
 PRODUCER = ".github/workflows/production-first-launch.yml"
@@ -42,6 +45,13 @@ def closure_staging(actions, sha):
     return run_id
 
 
+def first_launch_only(actions):
+    for row in actions.runs("workflows/deploy-production.yml/runs?branch=main&status=success"):
+        require(not any(job.get("name") == "deploy-production" and job.get("conclusion") == "success"
+                        for job in actions.attempt_jobs(str(row["id"]), str(row["run_attempt"]))),
+                "Production already has a promoted application")
+
+
 def verify_smoke(actions, sha, run_id):
     staging_id = closure_staging(actions, sha)
     row = trusted_run(actions, run_id, PRODUCER, sha, "workflow_dispatch")
@@ -73,7 +83,8 @@ def receipt(sha, run_id, staging_id, deployments):
     return {"schema": 1, "repository": REPO, "sha": sha, "run_id": run_id, "run_attempt": "1",
             "closure_sha": CLOSURE_SHA, "staging_run_id": staging_id, "upload": "passed",
             "stream_terminal": "passed", "settlement": "passed", "disarm": "verified", "cleanup": "absent",
-            "deployments": deployments}
+            "deployments": deployments, "contract_sha256": digest((ROOT / CONTRACT).read_bytes()),
+            "migration_sha256": digest((ROOT / "migrations/manifest.toml").read_bytes())}
 
 
 if __name__ == "__main__":
@@ -81,7 +92,11 @@ if __name__ == "__main__":
     require(SHA.fullmatch(sha) and os.environ.get("GITHUB_REPOSITORY") == REPO
             and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong production smoke repository or candidate")
     actions = Actions(REPO, os.environ["GITHUB_TOKEN"])
+    contract = approved_contract(parse_json((ROOT / POLICY).read_bytes()), (ROOT / CONTRACT).read_bytes())
+    require(contract.get("journey") == PRIVATE and sha == git("rev-parse", "HEAD").decode().strip()
+            and sha == current_main(sha), "Production smoke requires the approved private contract and current candidate")
     if mode in ("prepare", "verify"):
+        first_launch_only(actions)
         current_identity(os.environ, sha)
     if mode == "prepare":
         print(closure_staging(actions, sha))

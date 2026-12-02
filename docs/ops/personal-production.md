@@ -51,45 +51,17 @@ after release approval. Dispatch from protected main with the approved SHA and p
 
 ### First-launch smoke after staging closure
 
-The one-time qualification phases require a green first-attempt CI, the same
-build serving in ordinary protected staging, and the closed trial bootstrap
-record. Use them only to prepare the Access-protected apex with the Web
-maintenance allocation. Application promotion still requires a private
-staging receipt or the successful same-build production smoke artifact.
+Qualify the exact candidate with green first-attempt CI, current ordinary staging and the approved private contract. Use `qualify_first_launch=true` only before the initial launch. Set `PRODUCTION_FIRST_LAUNCH_MODE=qualify-<phase>` in the protected Environment. Prepare the Access-protected apex with the Web maintenance allocation.
 
-Prepare a disposable `nntunev2_production_smoke` logical database with the
-candidate migrations and the synthetic fixture roles. Record its OID, verify
-five distinct cache-disabled Hyperdrive bindings with the approved CA, and
-seed only the synthetic owner, listener, outsider and the two fixture jobs.
-Keep the off API on `nntunev2_production`. Seed the companion publication in
-the synthetic scope and verify its admission before the measured upload.
-Use the isolated versioned `nntune-prod-smoke` bucket behind the protected
-paced origin. Qualify an abort at 65,536 bytes and a separate EOF for the
-companion before enabling the smoke. Keep the bucket and its scoped
-retirement key separate from the archive and staging.
+Prepare `nntunev2_production_smoke` with the candidate schema, the synthetic owner, listener, outsider and two fixture jobs. Record the OID, verify five distinct cache-disabled Hyperdrive bindings with the approved CA, and seed and admit the companion. Keep the off API on `nntunev2_production`.
 
-Set `PRODUCTION_SMOKE_PREPARATION` in the protected production Environment
-with the approved scope, deadline, five Hyperdrive IDs and per-Worker fixture
-bindings. Run `smoke-prepare` to build and upload both versions and record
-their UUIDs. The smoke custody secret pins the exact candidate, account,
-scope, deadline, baseline and armed versions, synthetic sessions, companion
-and observation IDs, database OID and the four media and digest keys. Pass
-the same scope as the `smoke_scope` dispatch input. Keep the cutoff within
-30 minutes. Use the same cutoff in the private cohort and both Worker arms.
+Use the isolated versioned `nntune-prod-smoke` bucket and protected paced origin. Qualify 65,536-byte cancellation and separate EOF at the origin. Keep the bucket and its scoped retirement key separate from archives and staging.
 
-Run `smoke` with `qualify_first_launch=true`. Stream arms first and API arms
-last. The smoke checks owner publication, listener Library, access refusals,
-the byte range from the new upload and the companion's cancel, EOF and
-meter acceptance. Both Workers return to their resting versions before the
-scoped cleanup credential removes fixture versions and the disposable DB.
-The cleanup reads back object, multipart and database absence. Retain the
-same protected custody through recovery and remove its credentials after
-the readback. The short expiry cuts off stale arms if the runner loses
-provider connectivity before disarm.
+Set `PRODUCTION_SMOKE_PREPARATION` with the approved scope, deadline, five Hyperdrive IDs and per-Worker fixture bindings. Run `smoke-prepare` to build and upload both versions. Pin the exact candidate, account, scope, deadline, baseline and armed versions, synthetic sessions, companion and observation IDs, database OID and four object keys in `PRODUCTION_SMOKE_CUSTODY`. Use the same cutoff in the private cohort and both arms.
 
-Use the successful run ID as `production_smoke_run_id` for promotion on the
-same SHA. Missing or unsuccessful smoke evidence leaves release admission
-closed. Storage stays off at rest until its separate rollout is qualified.
+Run `smoke` with the matching `smoke_scope` and `qualify_first_launch=true`. Stream arms first and API arms last. Upload, Library, access refusals, seek range and the cancel/EOF with meter acceptance must pass. Both Workers return to their resting versions before retiring the fixture and reading back object, multipart and database absence. Preserve recovery custody until cleanup is verified. The expiry cuts off stale arms on loss of runner connectivity.
+
+Use the successful run ID as `production_smoke_run_id` for promotion on the same SHA. Storage stays off at rest until its separate rollout is qualified.
 
 ## Build and validate the Worker configuration
 

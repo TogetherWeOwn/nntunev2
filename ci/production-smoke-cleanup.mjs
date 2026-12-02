@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { requireMatch } from './production-first-launch-provider.mjs';
 
 const database = 'nntunev2_production_smoke';
@@ -39,10 +41,12 @@ export function retireProductionSmoke(plan, env) {
     new Set(plan.keys).size === plan.keys.length && plan.keys.every(key => typeof key === 'string' && syntheticKey.test(key)) &&
     env.PRODUCTION_SMOKE_CLEANUP_S3_ACCESS_KEY_ID && env.PRODUCTION_SMOKE_CLEANUP_S3_SECRET_ACCESS_KEY,
   'Invalid production fixture object retirement pins');
+  const awsConfig = join(env.RUNNER_TEMP, 'production-smoke-aws-config');
+  writeFileSync(awsConfig, '[default]\ns3 =\n  addressing_style = path\n', { mode: 0o600 });
   const aws = {
     PATH: env.PATH, AWS_ACCESS_KEY_ID: env.PRODUCTION_SMOKE_CLEANUP_S3_ACCESS_KEY_ID,
     AWS_SECRET_ACCESS_KEY: env.PRODUCTION_SMOKE_CLEANUP_S3_SECRET_ACCESS_KEY,
-    AWS_DEFAULT_REGION: 'us-east-1', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
+    AWS_DEFAULT_REGION: 'us-east-1', AWS_CONFIG_FILE: awsConfig, AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
     AWS_EC2_METADATA_DISABLED: 'true', AWS_PAGER: '',
   };
   const s3 = (verb, ...args) => JSON.parse(command('aws', ['s3api', verb, '--bucket', bucket,

@@ -189,9 +189,14 @@ jobs:
       - name: Recheck protected authorization under the mutation lock
         env:
           PHASE: ${{ inputs.phase }}
+          QUALIFY: ${{ inputs.qualify_first_launch }}
+          REPLACED_API_SHA: ${{ vars.PRODUCTION_REPLACED_API_SHA }}
         run: |
           set -euo pipefail
-          [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$DOMAIN" == nntune.com && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          mode="$PHASE"
+          if [[ "$QUALIFY" == true ]]; then test -z "$REPLACED_API_SHA"; mode="qualify-$PHASE"; fi
+          [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$mode" && "$DOMAIN" == nntune.com && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          printf 'ACCEPTED_MODE=%s\n' "$PHASE" >> "$GITHUB_ENV"
       - name: Ensure the PostgreSQL client for database phases
         if: inputs.phase == 'migrate' || inputs.phase == 'hyperdrive'
         run: |
@@ -359,9 +364,9 @@ jobs:
           umask 077
           (cd workers/stream && worker-build --release -- --locked > "$RUNNER_TEMP/smoke-stream-build.log" 2>&1)
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/smoke-stream-build.log"
+          trap 'for file in "$RUNNER_TEMP"/smoke-*-secrets.json; do if test -f "$file"; then rm -- "$file"; fi; done' EXIT
           python3 -EsB ci/production_smoke_config.py
           unset PRODUCTION_SMOKE_PREPARATION SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
-          trap 'for file in "$RUNNER_TEMP"/smoke-*-secrets.json; do if test -f "$file"; then rm -- "$file"; fi; done' EXIT
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-smoke-wrangler.log"
           # A new Stream needs its Durable Object migration before version upload.
           node --input-type=module -e '
