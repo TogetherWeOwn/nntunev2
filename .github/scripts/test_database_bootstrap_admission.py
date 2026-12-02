@@ -4,15 +4,60 @@ import base64
 import hashlib
 import json
 import secrets
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import database_bootstrap_admission as admission
+import database_bootstrap_role as roles
 from database_bootstrap_baseline import WORKFLOW as BASELINE_WORKFLOW
 from test_ci_pnpm_retry import job_level_field, job_needs, split_jobs
+
+
+def check_planetscale_client_tls_role_custody():
+    ca = ssl.DER_cert_to_PEM_cert(ssl.create_default_context().get_ca_certs(binary_form=True)[0])
+    plan = {
+        "version": 2, "host": "fixture.pg.psdb.cloud", "port": 5432, "ca_pem": ca,
+        "maintenance": "postgres", "launch": "fixture_launch", "branch_id": "fixture001",
+        "setup_login": "fixture_setup.fixture001", "setup_role": "fixture_setup",
+        "owner_role": "fixture_owner", "migrator_role": "fixture_migrator", "reader_role": "fixture_reader",
+    }
+    lifecycle = roles.SetupRoleLifecycle(json.dumps(plan).encode())
+    expiry, password = 1800000000, "0" * 48
+    assert "pg_stat_ssl" in lifecycle.issue(expiry, password)
+
+    def verified_client(sql, env, _deadline):
+        assert b"pg_stat_ssl" not in sql
+        assert b"current_database() <> 'postgres'" in sql and b"session_user <> current_user" in sql
+        assert b"current_user <> 'fixture_issuer'" in sql
+        assert env["PGSSLMODE"] == "verify-full" and env["PGGSSENCMODE"] == "disable"
+        assert env["PGHOST"] == plan["host"] and env["PGPORT"] == "5432" and env["PGDATABASE"] == "postgres"
+        assert env["PGUSER"] == "fixture_issuer.fixture001" and "PGPASSWORD" not in env
+        assert Path(env["PGSSLROOTCERT"]).read_text() == ca
+        passfile = Path(env["PGPASSFILE"])
+        assert passfile.stat().st_mode & 0o777 == 0o600
+        assert passfile.read_text() == "fixture.pg.psdb.cloud:5432:postgres:fixture_issuer.fixture001:synthetic\n"
+        return b"42001\n"
+
+    with tempfile.TemporaryDirectory(prefix="bootstrap-role-fixture-") as custody, \
+            patch.object(roles, "run_sql", side_effect=verified_client) as run:
+        args = {"login": "fixture_issuer.fixture001", "password": "synthetic", "custody": custody}
+        assert lifecycle.run_planetscale("issue", expiry, password, **args) == b"42001\n"
+        assert not list(Path(custody).iterdir())
+        assert "pg_stat_ssl" in lifecycle.issue(expiry, password)
+        other = roles.SetupRoleLifecycle(json.dumps(plan | {"host": "fixture.example.net"}).encode())
+        for selected, supplied in ((other, args), (lifecycle, args | {"login": "fixture_issuer.fixture002"})):
+            try:
+                selected.run_planetscale("issue", expiry, password, **supplied)
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("unapproved role transport accepted")
+        run.assert_called_once()
 
 
 def check_baseline_workflow():
@@ -462,6 +507,7 @@ def check_snapshot_label_retry():
 
 if __name__ == "__main__":
     try:
+        check_planetscale_client_tls_role_custody()
         check_baseline_workflow()
         check_aborted_baseline_run_binding()
         check_reader_privilege_binding()
