@@ -1,8 +1,11 @@
 //! Protected staging evidence for one authorized synthetic media request.
 
+#[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, pin::pin, time::Duration};
 
+#[cfg(target_arch = "wasm32")]
 use futures_util::future::{select, Either};
+#[cfg(target_arch = "wasm32")]
 use worker::{
     js_sys::{Date, Error, Promise},
     wasm_bindgen::JsCast,
@@ -11,35 +14,53 @@ use worker::{
     Delay, Env, Request,
 };
 
+#[cfg(target_arch = "wasm32")]
 use super::s3_transport::hex;
-use crate::{grant::sha256, trace};
+#[cfg(target_arch = "wasm32")]
+use crate::grant::sha256;
+use crate::trace;
 
+fn staging_observation_id<'a>(
+    environment: &str,
+    selector: &'a str,
+    request_trace: &str,
+    track_digest: &str,
+) -> Option<&'a str> {
+    let (observation_id, expected_track) = selector.split_once(':')?;
+    (environment == "staging"
+        && trace::is_valid_trace_id(observation_id)
+        && trace::is_valid_trace_id(request_trace)
+        && expected_track == track_digest)
+        .then_some(observation_id)
+}
+
+#[cfg(target_arch = "wasm32")]
 pub(super) struct ReadObservation {
     trace: String,
+    observation_id: String,
     cancellation: RefCell<Option<(Promise, AbortSignal)>>,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl ReadObservation {
-    /// Configuration uses a noncredential run trace and the digest of a
-    /// dedicated synthetic track ID. The caller supplies a verified v4 track.
+    /// A protected selector identifies the observation and the synthetic track.
+    /// The caller supplies the track from the authenticated grant.
     pub(super) fn from_env(env: &Env, req: &Request, track: &str) -> Option<Self> {
-        if env.var("ENVIRONMENT").ok()?.to_string() != "staging" {
-            return None;
-        }
+        let environment = env.var("ENVIRONMENT").ok()?.to_string();
         let selector = env
             .var("PRIVATE_PLAYBACK_READ_OBSERVATION")
             .ok()?
             .to_string();
-        let (trace, track_digest) = selector.split_once(':')?;
         let inbound = req.headers().get("x-trace-id").ok()??;
-        if !trace::is_valid_trace_id(trace)
-            || trace != inbound
-            || track_digest != hex(&sha256(track.as_bytes()))
-        {
-            return None;
-        }
+        let observation_id = staging_observation_id(
+            &environment,
+            &selector,
+            &inbound,
+            &hex(&sha256(track.as_bytes())),
+        )?;
         Some(Self {
             trace: inbound,
+            observation_id: observation_id.to_owned(),
             cancellation: RefCell::new(None),
         })
     }
@@ -82,14 +103,55 @@ impl ReadObservation {
     }
 
     fn log(&self, event: &str) {
+        let mut fields = trace::LogFields::new();
+        if fields
+            .insert_str("observation_id", &self.observation_id)
+            .is_err()
+        {
+            return;
+        }
         if let Some(line) = trace::render_log_line(
             &String::from(Date::new_0().to_iso_string()),
             "info",
             &self.trace,
             event,
-            &trace::LogFields::new(),
+            &fields,
         ) {
             worker::console_log!("{}", line);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::staging_observation_id;
+
+    #[test]
+    fn protected_observation_is_separate_from_the_request_trace() {
+        let observation = "0123456789abcdef0123456789abcdef";
+        let edge_trace = "fedcba98765432100000000000000000";
+        let digest = "0".repeat(64);
+        let selector = format!("{observation}:{digest}");
+
+        assert_eq!(
+            staging_observation_id("staging", &selector, edge_trace, &digest),
+            Some(observation),
+        );
+        assert_eq!(
+            staging_observation_id("prod", &selector, edge_trace, &digest),
+            None
+        );
+        assert_eq!(
+            staging_observation_id("staging", &selector, "trace", &digest),
+            None
+        );
+        assert_eq!(
+            staging_observation_id("staging", &selector, edge_trace, &"1".repeat(64)),
+            None
+        );
+        assert_eq!(
+            staging_observation_id("staging", &digest, edge_trace, &digest),
+            None
+        );
     }
 }
