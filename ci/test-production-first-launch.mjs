@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
+import { assertSmokeWindow, firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
 
 const id = kind => kind.repeat(32);
 const version = 'a1111111-1111-1111-1111-111111111111';
@@ -107,6 +107,9 @@ test('cutover reads back exact apex and refuses recovery with different IDs', as
   const result = await firstLaunch('cutover', env, state);
   assert.deepEqual(anonymous, ['/api/build', '/healthz', '/api/library', '/v1/']);
   assert.equal(state.routes.length, 4);
+  const cutoverWrites = state.writes.length;
+  await assertSmokeWindow(state.api, env, env.CLOUDFLARE_ACCOUNT_ID);
+  assert.equal(state.writes.length, cutoverWrites);
   const recovery = { ...env, ACCEPTED_MODE: 'recover-edge', PRODUCTION_EDGE_RECOVERY:
     JSON.stringify({ sha, zone: env.PRODUCTION_ZONE_ID, ...result }) };
   const writes = state.writes.length;
@@ -117,6 +120,7 @@ test('cutover reads back exact apex and refuses recovery with different IDs', as
   await firstLaunch('recover-edge', recovery, state);
   assert.equal(state.routes.length + state.records.length, 0);
   assert.equal(state.apps.length, 1);
+  await assert.rejects(assertSmokeWindow(state.api, env, env.CLOUDFLARE_ACCOUNT_ID), /DNS or route state/);
 });
 
 test('failed authenticated smoke withdraws DNS before routes and retains Access', async () => {
