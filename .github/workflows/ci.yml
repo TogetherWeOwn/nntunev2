@@ -2349,8 +2349,6 @@ jobs:
           cache-bin: 'false'
           save-if: 'true'
       - name: Prepare canonical Worker tools
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/worker-tools-target
         run: python3 -I .github/scripts/worker_tools.py install
       - name: Verify the staging S3 fixture port closes
         if: matrix.leg == 's3'
@@ -2593,8 +2591,6 @@ jobs:
       # Select the shared Stream and Repair pins after the ordinary builds and smoke tests.
       - name: Prepare pinned Stream and Repair tools
         if: matrix.leg == 'bundles'
-        env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/worker-tools-target
         run: python3 -I .github/scripts/worker_tools.py install stream
       - name: Build Stream and Repair through Wrangler dry-run
         if: matrix.leg == 'bundles'
