@@ -74,6 +74,23 @@ secrets. Use the names and formats in the
 [API configuration reference](../../workers/api/wrangler.toml.example).
 Validate delivery with a real owner sign-in before accepting the smoke.
 
+The owner-only relay is released by `deploy-production-mail.yml` before the
+API. It first deploys the exact module to an isolated staging Worker with a
+synthetic credential and no email binding. The production relay accepts an
+authenticated `POST /send` only for the verified owner address. Its Cloudflare
+Email Service binding also restricts delivery to that address. Configure
+`notify.nntune.com` as an enabled sender with message previews disabled.
+Keep the relay bearer in protected custody and set the API's
+`PRODUCTION_EMAIL_WEBHOOK_URL` to the verified relay endpoint and
+`PRODUCTION_EMAIL_API_KEY` to the same bearer.
+
+Use the protected phase variables to pin the candidate, zone and sending
+subdomain, and withdraw the temporary deployment token and authorization
+after terminal readback. The relay health check does not send mail. To
+withdraw a released relay, disable its exact Worker hostname and verify
+that it no longer accepts requests. Preserve the deployment and sender
+records for reconciliation.
+
 ### Storage
 
 The `kofra-storage` renderer reads `KOFRA_S3_ENDPOINT`, `KOFRA_S3_REGION`
