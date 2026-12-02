@@ -11,15 +11,13 @@
 		alt?: string;
 		fallbackSrc?: string;
 		class?: string;
-		width?: number;
-		loading?: 'lazy' | 'eager';
 	}
 
 	let {
 		src = null,
 		alt = '',
 		fallbackSrc = ARTWORK_PLACEHOLDER_SRC,
-		class: className = '', width, loading
+		class: className = ''
 	}: Props = $props();
 
 	let resolved = $derived(resolveArtwork(src, { fallbackSrc, alt }));
@@ -53,9 +51,6 @@
 {:else}
 	<img
 		src={shownSrc}
-		{width}
-		height={width}
-		{loading}
 		alt={resolved.alt}
 		class={className}
 		data-fallback={shownSrc === fallbackSrc ? 'true' : 'false'}

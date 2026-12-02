@@ -1,5 +1,5 @@
 <script lang="ts">
-	import Artwork from '#lib/player/Artwork.svelte';
+	import { ARTWORK_PLACEHOLDER_SRC } from '#lib/player/artwork.js';
 	import { libraryArt } from '#lib/library/art.js';
 	import { libraryItemKey, type LibraryItem } from '#lib/library/cache.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
@@ -82,7 +82,10 @@
 				aria-pressed={queued ? true : undefined}
 				onclick={() => ontrackplay(track)}
 			>
-				{#if art}<span aria-hidden="true"><Artwork src={art} width={32} loading="lazy" class="track-thumbnail" /></span>{/if}
+				{#if art}
+					<img src={art} width="32" height="32" loading="lazy" alt="" class="track-thumbnail"
+						onerror={({ currentTarget }) => { if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) currentTarget.src = ARTWORK_PLACEHOLDER_SRC; }} />
+				{/if}
 				{title}
 				{#if artist}
 					<span> — {artist}</span>
@@ -123,7 +126,7 @@
 </ul>
 
 <style>
-	.nt-library-row :global(.track-thumbnail) { object-fit: cover; vertical-align: middle; margin-inline-end: var(--nt-space-2); }
+	.track-thumbnail { object-fit: cover; vertical-align: middle; margin-inline-end: var(--nt-space-2); }
 	.nt-library-item[data-selected] { background: var(--nt-bg-raised); outline: 1px solid var(--nt-accent); }
 	.nt-track-list { padding: 0; list-style: none; }
 	.nt-library-more { flex: 0 0 2.75rem; min-height: 40px; padding: 0.25rem; font: inherit; }
