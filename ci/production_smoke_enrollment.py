@@ -12,7 +12,7 @@ REVIEWED_FILES = (
     "ci/production-smoke-measure.mjs", "ci/production-smoke-run.mjs", "ci/production-private-smoke.mjs",
     "ci/production-smoke-cleanup.mjs", "ci/production_smoke_config.py", "ci/production-first-launch.mjs",
     "ci/production-first-launch-provider.mjs", "bin/smoke.mjs", "ci/production-launch-config.py",
-    "ci/production-maintenance/worker.mjs", "workers/stream/wrangler.toml",
+    "ci/production-maintenance/worker.mjs", "ci/production-maintenance/seed.mjs", "workers/stream/wrangler.toml",
     "fixtures/synthetic-flac/private-staging/tone-a.flac", "fixtures/synthetic-flac/private-staging/tone-b.flac",
     ".github/workflows/production-first-launch.yml", ".github/workflows/deploy-production.yml",
     ".github/workflows/deploy.yml", ".github/workflows/e2e-staging.yml", "e2e/package.json", "e2e/package-lock.json",

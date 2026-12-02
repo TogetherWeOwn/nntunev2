@@ -80,6 +80,7 @@ export function finalSmokeFixture(t, { checkedAt, now, sha, version, workerId, d
         return response(withoutModules);
       }
       case `${pinned}/versions/${version}?include=modules`: return response(seed);
+      case `/scripts/nntune-web/versions/${version}`: return response({ id: version, resources: { bindings: [] } });
       case `${pinned}/versions/${candidate}`: return response(versions[1]);
       case `${pinned}/versions?page=1&per_page=100`: return response(versions, versions.length);
       case '/scripts/nntune-web/deployments?page=1&per_page=100':
