@@ -174,3 +174,44 @@ describe('createTrackRequest', () => {
 		}
 	});
 });
+
+describe('admin track requests', () => {
+	it('reads the queue and puts a status', async () => {
+		await expect(client(200, { requests: [row()] }).api.readAdminTrackRequests(signal())).resolves.toEqual([row()]);
+		await expectInvalid(client(200, { requests: [row({ supporters: -1 })] }).api.readAdminTrackRequests(signal()), 200);
+
+		const { api, calls } = client(200, { id: ID, status: 'declined', previous_status: 'open' });
+		await expect(api.setAdminTrackRequestStatus(ID, 'declined', signal())).resolves.toBe('declined');
+		expect(calls[0].url).toBe(`https://api.example.com/v1/admin/track-requests/${ID}`);
+		expect(calls[0].init.method).toBe('PUT');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ status: 'declined' });
+		await expectInvalid(client(200, { id: ID, status: 'open', previous_status: 'open' })
+			.api.setAdminTrackRequestStatus(ID, 'declined', signal()), 200);
+		await expect(api.setAdminTrackRequestStatus('../x', 'open', signal())).rejects.toThrow(TypeError);
+	});
+
+	it('reads and writes plan features', async () => {
+		const plans = [
+			{ plan_id: 'free', features: { track_requests: { enabled: false, monthly_quota: null, updated_at: 0 } } },
+			{ plan_id: 'plus', features: { track_requests: { enabled: true, monthly_quota: 5, updated_at: 0 } } }
+		];
+		await expect(client(200, { plans }).api.readAdminPlanFeatures(signal())).resolves.toEqual([
+			{ plan_id: 'free', enabled: false, monthly_quota: null, updated_at: 0 },
+			{ plan_id: 'plus', enabled: true, monthly_quota: 5, updated_at: 0 }
+		]);
+		await expectInvalid(client(200, { plans: [plans[1], plans[1]] }).api.readAdminPlanFeatures(signal()), 200);
+		await expectInvalid(client(200, { plans: [{ plan_id: 'plus', features: { track_requests: { enabled: true,
+			monthly_quota: 10_001, updated_at: 0 } } }] }).api.readAdminPlanFeatures(signal()), 200);
+
+		const { api, calls } = client(200, { plan_id: 'plus', feature: 'track_requests', enabled: false, monthly_quota: 7,
+			previous: { enabled: true, monthly_quota: 5 } });
+		await expect(api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7 }, signal()))
+			.resolves.toEqual({ enabled: false, monthly_quota: 7 });
+		expect(calls[0].url).toBe('https://api.example.com/v1/admin/plan-features/plus/track_requests');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ enabled: false, monthly_quota: 7 });
+		await expect(api.writeAdminPlanFeature('free', { enabled: true, monthly_quota: 1 }, signal())).rejects.toThrow(TypeError);
+		await expect(api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: 10_001 }, signal())).rejects.toThrow(TypeError);
+		await expectInvalid(client(200, { plan_id: 'plus', feature: 'track_requests', enabled: true, monthly_quota: 7 })
+			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7 }, signal()), 200);
+	});
+});

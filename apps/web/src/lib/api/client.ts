@@ -365,10 +365,13 @@ export function isMemberInviteCode(code: unknown): code is string {
 // plain 404 while the Worker's `TRACK_REQUESTS_ENABLED` switch is off.
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
+const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
+const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
 export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
 export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
+export const TRACK_REQUEST_QUOTA_MAX = 10_000;
 export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
 /**
  * The Worker's search rule: 3–100 characters after trimming, no control
@@ -422,11 +425,16 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
+export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number };
 
 const isTrackRequestMbid = (value: unknown): value is string =>
 	typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const isTrackRequestId = (value: unknown): value is string =>
 	typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+const isTrackRequestPlanId = (value: unknown): value is string =>
+	typeof value === 'string' && /^[a-z0-9-]{1,32}$/.test(value);
+export const isTrackRequestQuota = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= TRACK_REQUEST_QUOTA_MAX;
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const isStatus = (value: unknown): value is TrackRequestStatus =>
@@ -491,6 +499,16 @@ function toReleaseTrack(value: unknown): TrackRequestTrack | null {
 		!isSmallInt(row.medium_no) || !isSmallInt(row.track_no)) return null;
 	return { ...state, recording_mbid: row.recording_mbid, title: row.title,
 		duration_ms: row.duration_ms as number | null, medium_no: row.medium_no, track_no: row.track_no };
+}
+
+function toPlanFeature(value: unknown): PlanTrackRequestFeature | null {
+	const row = value as { plan_id?: unknown; features?: { track_requests?: Record<string, unknown> } } | null;
+	const feature = row?.features?.track_requests;
+	if (!row || !isTrackRequestPlanId(row.plan_id) || feature == null || typeof feature.enabled !== 'boolean' ||
+		(feature.monthly_quota !== null && !isTrackRequestQuota(feature.monthly_quota)) || !isEpoch(feature.updated_at))
+		return null;
+	return { plan_id: row.plan_id, enabled: feature.enabled, monthly_quota: feature.monthly_quota as number | null,
+		updated_at: feature.updated_at };
 }
 
 const REVOKE_ALL = '/v1/session/revoke-all';
@@ -841,6 +859,56 @@ export class ApiClient {
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };
+	}
+
+	/** The admin queue: open first, most supported first. */
+	async readAdminTrackRequests(signal: AbortSignal): Promise<TrackRequest[]> {
+		const { data, status } = await this.requestWithStatus<{ requests?: unknown } | null>(
+			ADMIN_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const rows = toTrackRequestList(data?.requests, 200);
+		if (status !== 200 || !rows) throw invalidTrackRequests(status);
+		return rows;
+	}
+
+	/** Audited admin write. The Worker enforces role, Origin and fresh session. Do not retry. */
+	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus, signal: AbortSignal): Promise<TrackRequestStatus> {
+		if (!isTrackRequestId(id) || !isStatus(next)) throw new TypeError('Invalid track request status change');
+		const { data, status } = await this.requestWithStatus<{ id?: unknown; status?: unknown; previous_status?: unknown } | null>(
+			`${ADMIN_TRACK_REQUESTS}/${id}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: next }) }
+		);
+		if (status !== 200 || data?.id !== id || data.status !== next || !isStatus(data.previous_status))
+			throw invalidTrackRequests(status);
+		return next;
+	}
+
+	/** Every plan's `track_requests` switch and monthly quota. */
+	async readAdminPlanFeatures(signal: AbortSignal): Promise<PlanTrackRequestFeature[]> {
+		const { data, status } = await this.requestWithStatus<{ plans?: unknown } | null>(
+			ADMIN_PLAN_FEATURES, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const rows = Array.isArray(data?.plans) && data.plans.length <= 50 ? data.plans.map(toPlanFeature) : null;
+		if (status !== 200 || !rows || !rows.every((row): row is PlanTrackRequestFeature => row !== null) ||
+			new Set(rows.map(({ plan_id }) => plan_id)).size !== rows.length)
+			throw invalidTrackRequests(status);
+		return rows;
+	}
+
+	/** Audited admin write for one paid plan. The free plan is refused server-side. Do not retry. */
+	async writeAdminPlanFeature(plan: string, input: { enabled: boolean; monthly_quota: number }, signal: AbortSignal):
+		Promise<{ enabled: boolean; monthly_quota: number }> {
+		const { enabled, monthly_quota } = input;
+		if (!isTrackRequestPlanId(plan) || plan === 'free' || typeof enabled !== 'boolean' || !isTrackRequestQuota(monthly_quota))
+			throw new TypeError('Invalid plan feature change');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_PLAN_FEATURES}/${plan}/track_requests`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, monthly_quota }) }
+		);
+		if (status !== 200 || data?.plan_id !== plan || data.feature !== 'track_requests' ||
+			data.enabled !== enabled || data.monthly_quota !== monthly_quota)
+			throw invalidTrackRequests(status);
+		return { enabled, monthly_quota };
 	}
 
 	/**
