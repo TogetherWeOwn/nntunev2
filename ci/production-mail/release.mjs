@@ -38,21 +38,46 @@ function recoveryPin(raw, sha) {
   return pin;
 }
 
+function exactWorker(workers, workerId) {
+  const found = workers.filter(worker => worker.name === name);
+  requireMatch(found.length === 1 && found[0].id === workerId, 'Mail relay recovery Worker differs');
+  return found[0];
+}
+
 export async function verifyReplacement(api, account, workers, rawPin, sha, recipient) {
   const pin = recoveryPin(rawPin, sha);
-  const found = workers.filter(worker => worker.name === name);
   if (!pin) {
-    requireMatch(found.length === 0, 'Mail relay already exists');
-    return;
+    requireMatch(!workers.some(worker => worker.name === name), 'Mail relay already exists');
+    return null;
   }
-  requireMatch(found.length === 1 && found[0].id === pin.worker_id &&
-    Array.isArray(found[0].references?.domains) &&
-    Object.values(found[0].references).every(rows => Array.isArray(rows) && rows.length === 0),
-    'Mail relay recovery Worker differs');
+  const worker = exactWorker(workers, pin.worker_id);
+  requireMatch(Array.isArray(worker.references?.domains) &&
+    Object.values(worker.references).every(rows => Array.isArray(rows) && rows.length === 0),
+    'Mail relay recovery routing differs');
   const live = await serving(api, account, name, false);
   requireMatch(live.id === pin.deployment_id && live.version === pin.version_id,
     'Fenced mail relay deployment differs');
   await verifyBindings(api, live, pin.build_sha, true, recipient);
+  return pin;
+}
+
+export async function fenceReplacement(api, account, sha, rawPin, prepared) {
+  const pin = recoveryPin(rawPin, sha);
+  requireMatch(pin && HEX.test(account) && SHA.test(sha) &&
+    prepared?.account === account && prepared.sha === sha && prepared.workerId === pin.worker_id,
+    'Mail relay recovery intent differs');
+  const base = `/accounts/${account}/workers`;
+  exactWorker(await listing(api, base + '/workers'), pin.worker_id);
+  const path = base + '/scripts/' + name + '/subdomain';
+  const { result: edge } = await api(path);
+  requireMatch(typeof edge?.enabled === 'boolean' && typeof edge.previews_enabled === 'boolean',
+    'Mail relay recovery exposure is unknown');
+  if (edge.enabled || edge.previews_enabled) {
+    await api(path, 'POST', { enabled: false, previews_enabled: false });
+  }
+  const { result: fenced } = await api(path);
+  requireMatch(fenced?.enabled === false && fenced.previews_enabled === false,
+    'Re-fencing the mail relay could not be verified');
 }
 
 async function prepare(env, production, api) {
@@ -61,6 +86,7 @@ async function prepare(env, production, api) {
   const bearer = production ? env.MAIL_RELAY_BEARER : randomBytes(32).toString('hex');
   requireMatch(bearerPattern.test(bearer), 'Mail relay credential invalid');
   const config = relayConfig({ production, recipient, sha, account });
+  let replacement;
   if (production) {
     const zone = env.PRODUCTION_ZONE_ID;
     const senderID = env.PRODUCTION_MAIL_SENDER_ID;
@@ -77,7 +103,7 @@ async function prepare(env, production, api) {
       sender.preview_enabled === false &&
       recipients.filter(row => row.email === recipient && row.verified).length === 1,
       'Mail relay provider preflight differs');
-    await verifyReplacement(api, account, workers, env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha, recipient);
+    replacement = await verifyReplacement(api, account, workers, env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha, recipient);
   }
   const { result } = await api(`/accounts/${account}/workers/subdomain`);
   requireMatch(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(result?.subdomain), 'Workers endpoint missing');
@@ -88,6 +114,10 @@ async function prepare(env, production, api) {
     ['mail-relay-endpoint.json', { endpoint, name: config.name }],
   ]) {
     writeFileSync(join(output, file), JSON.stringify(value), { flag: 'wx', mode: 0o600 });
+  }
+  if (replacement) {
+    const prepared = { account, sha, workerId: replacement.worker_id };
+    writeFileSync(join(output, 'mail-relay-recovery.json'), JSON.stringify(prepared), { flag: 'wx', mode: 0o600 });
   }
 }
 
@@ -111,8 +141,11 @@ async function verify(env, production, api) {
   const live = await serving(api, account, worker, true);
   if (production) {
     const pin = recoveryPin(env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha);
-    requireMatch(!pin || (live.id !== pin.deployment_id && live.version !== pin.version_id),
-      'Mail relay recovery did not publish a new version');
+    if (pin) {
+      exactWorker(await listing(api, `/accounts/${account}/workers/workers`), pin.worker_id);
+      requireMatch(live.id !== pin.deployment_id && live.version !== pin.version_id,
+        'Mail relay recovery did not publish a new version');
+    }
   }
   await verifyBindings(api, live, sha, production, recipient);
   const auth = { Authorization: 'Bearer ' + bearer };
@@ -145,10 +178,18 @@ async function verify(env, production, api) {
 if (import.meta.main) {
   try {
     const [mode, scope] = process.argv.slice(2);
-    requireMatch(['prepare', 'verify'].includes(mode) && ['staging', 'production'].includes(scope),
+    requireMatch(['prepare', 'verify', 'fence'].includes(mode) && ['staging', 'production'].includes(scope),
       'Unsupported mail relay release action');
     const api = cloudflare(process.env.CLOUDFLARE_API_TOKEN);
-    await (mode === 'prepare' ? prepare : verify)(process.env, scope === 'production', api);
+    if (mode === 'fence') {
+      requireMatch(scope === 'production', 'Mail relay recovery fence requires production');
+      const { CLOUDFLARE_ACCOUNT_ID, DEPLOY_SHA, PRODUCTION_MAIL_RELAY_REPLACEMENT, RUNNER_TEMP } = process.env;
+      const prepared = JSON.parse(readFileSync(join(RUNNER_TEMP, 'mail-relay-recovery.json')));
+      await fenceReplacement(api, CLOUDFLARE_ACCOUNT_ID, DEPLOY_SHA, PRODUCTION_MAIL_RELAY_REPLACEMENT, prepared);
+      console.log('Exact mail relay hostname and previews disabled');
+    } else {
+      await (mode === 'prepare' ? prepare : verify)(process.env, scope === 'production', api);
+    }
   } catch {
     console.error('Mail relay release check refused. Reconcile the protected target before any further dispatch.');
     process.exitCode = 1;

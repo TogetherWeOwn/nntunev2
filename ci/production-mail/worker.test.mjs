@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from './worker.mjs';
-import { relayConfig, verifyReplacement } from './release.mjs';
+import { fenceReplacement, relayConfig, verifyReplacement } from './release.mjs';
 
 const bearer = 'a'.repeat(64);
 const owner = 'owner@example.invalid';
@@ -107,4 +107,51 @@ test('relay replacement requires the exact fenced owner-only version', async () 
   await assert.rejects(verifyReplacement(api, account, [worker], raw, pin.build_sha, owner), /pin differs/);
   fixtures.get(prefix + '/subdomain').enabled = true;
   await assert.rejects(verifyReplacement(api, account, [worker], raw, sha, owner), /endpoint not pinned/);
+});
+
+test('failed relay replacement fences only the prepared Worker and verifies the result', async () => {
+  const account = 'a'.repeat(32);
+  const workerId = 'b'.repeat(32);
+  const rawPin = JSON.stringify({ worker_id: workerId,
+    deployment_id: '00000000-0000-4000-8000-000000000001',
+    version_id: '00000000-0000-4000-8000-000000000002', build_sha: '3'.repeat(40) });
+  const intent = { account, sha, workerId };
+  const worker = { name: 'nntune-mail-relay', id: workerId };
+  const base = `/accounts/${account}/workers`;
+  const path = base + '/scripts/nntune-mail-relay/subdomain';
+  const disabled = { enabled: false, previews_enabled: false };
+  const enabled = { enabled: true, previews_enabled: false };
+  const writes = [];
+  let liveWorker = worker;
+  let edge = enabled;
+  let applyWrite = true;
+  const api = async (target, method = 'GET', body) => {
+    if (method === 'POST') {
+      writes.push({ target, body });
+      if (applyWrite) edge = body;
+      return { result: edge };
+    }
+    assert.equal(method, 'GET');
+    if (target === base + '/workers?per_page=50&page=1') return { result: [liveWorker] };
+    assert.equal(target, path);
+    return { result: edge };
+  };
+
+  await assert.rejects(fenceReplacement(api, account, sha, rawPin, undefined), /intent differs/);
+  await assert.rejects(fenceReplacement(api, account, sha, rawPin, { ...intent, sha: '4'.repeat(40) }),
+    /intent differs/);
+  liveWorker = { ...worker, id: 'c'.repeat(32) };
+  await assert.rejects(fenceReplacement(api, account, sha, rawPin, intent), /Worker differs/);
+  assert.deepEqual(writes, []);
+
+  liveWorker = worker;
+  await fenceReplacement(api, account, sha, rawPin, intent);
+  assert.deepEqual(writes, [{ target: path, body: disabled }]);
+  await fenceReplacement(api, account, sha, rawPin, intent);
+  assert.equal(writes.length, 1);
+
+  edge = enabled;
+  applyWrite = false;
+  await assert.rejects(fenceReplacement(api, account, sha, rawPin, intent), /could not be verified/);
+  assert.deepEqual(writes[1], { target: path, body: disabled });
 });

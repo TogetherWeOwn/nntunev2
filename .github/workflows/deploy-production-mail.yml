@@ -82,7 +82,7 @@ jobs:
     name: Publish the owner-only mail relay
     needs: staging
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,6 +96,8 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Recheck protected authorization and publish the owner-only relay
+        id: publish
+        timeout-minutes: 10
         working-directory: apps/web
         env:
           APPROVED_SHA: ${{ vars.PRODUCTION_MAIL_RELAY_SHA }}
@@ -119,3 +121,20 @@ jobs:
           pnpm exec wrangler deploy --no-bundle --config "$RUNNER_TEMP/mail-relay-config.json" --secrets-file "$RUNNER_TEMP/mail-relay-secrets.json" > "$RUNNER_TEMP/mail-relay-wrangler.log" 2>&1 ||
             { echo '::error::Mail relay deployment outcome needs reconciliation'; exit 1; }
           node "$helper" verify production
+      - name: Re-fence the exact Worker after failed recovery
+        if: ${{ always() }}
+        timeout-minutes: 2
+        env:
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_MAIL_RELAY_DEPLOY_TOKEN }}
+          PRODUCTION_MAIL_RELAY_REPLACEMENT: ${{ vars.PRODUCTION_MAIL_RELAY_REPLACEMENT }}
+        run: |
+          set -euo pipefail
+          intent="$RUNNER_TEMP/mail-relay-recovery.json"
+          if [[ -f "$intent" ]]; then
+            trap 'rm -- "$intent"' EXIT
+            if [[ "$PUBLISH_OUTCOME" != success ]]; then
+              node ci/production-mail/release.mjs fence production
+            fi
+          fi
