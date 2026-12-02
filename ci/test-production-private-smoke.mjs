@@ -41,7 +41,7 @@ function provider() {
     id: live[name], strategy: 'percentage', versions: [{ version_id: live[name], percentage: 100 }],
   });
   const retired = new Set();
-  return { changes, retired, mock: async (path, method, body) => {
+  return { bindings, changes, retired, mock: async (path, method, body) => {
     if (path.includes('/workers/workers?')) return { result: [{ name: api, id: account }, { name: stream, id: account }] };
     if (path.includes('/workers/workers/')) {
       const version = path.split('/').at(-1);
@@ -86,6 +86,23 @@ test('production smoke disarms API and Stream before cleanup on success, failure
     if (result === 'success') await action;
     else await assert.rejects(action, result === 'cancel' ? /aborted/ : /injected (smoke|companion) failure/);
   }
+});
+
+test('production smoke refuses a shared version pin or different companion database before allocation', async () => {
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  const callback = () => assert.fail('Unexpected smoke effect');
+  const actions = { publishCompanion: callback, measure: callback, cleanup: callback };
+  const signal = new AbortController().signal;
+  const fixture = provider();
+  await assert.rejects(runSmokePair(fixture.mock, { ...plan, companionApiVersion: apiBase }, actions, signal),
+    /Invalid shared smoke rollback pins/);
+  fixture.bindings[companionApiVersion] = fixture.bindings[companionApiVersion].map(binding =>
+    binding.name === 'PRIVATE_TRIAL_UPLOAD_DB' ? { ...binding, id: 'f'.repeat(32) } : binding);
+  await assert.rejects(runSmokePair(fixture.mock, plan, actions, signal),
+    /Synthetic arm or resting binding readback differs/);
+  assert.deepEqual(fixture.changes, []);
+  assert.deepEqual(fixture.retired, new Set());
 });
 
 test('companion publication sends Tone B once and requires the reserved track and digest', async t => {
