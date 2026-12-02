@@ -8084,9 +8084,15 @@ fn render_header_pairs(
         ));
     }
     // Caller-supplied extra headers are rendered after the security set.
+    // The allowed origin may read the binding and the plan-limit wire.
+    let exposed = [
+        handlers::SESSION_BINDING_HEADER,
+        crate::plan_limits::LIMIT_HEADER,
+        crate::plan_limits::RESET_HEADER,
+    ];
     for (name, value) in &response.extra_headers {
         pairs.push((name.clone(), value.clone()));
-        if name == handlers::SESSION_BINDING_HEADER && !cors.is_empty() {
+        if exposed.contains(&name.as_str()) && !cors.is_empty() {
             pairs.push(("access-control-expose-headers".into(), name.clone()));
         }
     }
@@ -10701,6 +10707,35 @@ mod tests {
                 headers.contains(&("access-control-expose-headers".into(), binding.clone())),
                 origin == Some(allowed)
             );
+        }
+    }
+
+    #[test]
+    fn render_exposes_plan_limit_headers_only_to_the_allowed_origin() {
+        let limit = (
+            crate::plan_limits::LIMIT_HEADER.to_string(),
+            "track_requests_month=1".to_string(),
+        );
+        let reset = (
+            crate::plan_limits::RESET_HEADER.to_string(),
+            "next-utc-month".to_string(),
+        );
+        let response = handlers::Response {
+            status: 402,
+            body: "{}".into(),
+            set_cookie: None,
+            retry_after: None,
+            extra_headers: vec![limit.clone(), reset.clone()],
+        };
+        let allowed = "https://app.example";
+        for origin in [None, Some(allowed), Some("https://other.example")] {
+            let cors = cors_headers(response.status, origin, allowed);
+            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
+            for (name, value) in [&limit, &reset] {
+                assert!(headers.contains(&(name.clone(), value.clone())));
+                let expose = ("access-control-expose-headers".to_string(), name.clone());
+                assert_eq!(headers.contains(&expose), origin == Some(allowed));
+            }
         }
     }
 

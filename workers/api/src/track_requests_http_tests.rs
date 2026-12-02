@@ -89,14 +89,27 @@ fn send(
     )
 }
 
+/// The session binding the summary read hands this cookie's page.
+fn binding_of(h: &Harness, cookie: &str) -> String {
+    let me = send(h, "GET", "/v1/me/track-requests", None, cookie);
+    body(&me)["session_binding"].as_str().unwrap().to_string()
+}
+
+fn ask_bound(h: &Harness, cookie: &str, binding: Option<&str>, kind: &str, mbid: &str) -> Response {
+    let req = Request {
+        method: "POST".into(),
+        path: "/v1/track-requests".into(),
+        cookie: Some(cookie.to_string()),
+        origin: Some(ORIGIN.into()),
+        authorization: None,
+        stripe_signature: None,
+        body: json!({"kind": kind, "mbid": mbid}).to_string().into_bytes(),
+    };
+    block_on(handle_with_session_binding(&h.ctx(), &req, binding))
+}
+
 fn ask(h: &Harness, cookie: &str, kind: &str, mbid: &str) -> Response {
-    send(
-        h,
-        "POST",
-        "/v1/track-requests",
-        Some(json!({"kind": kind, "mbid": mbid})),
-        cookie,
-    )
+    ask_bound(h, cookie, Some(&binding_of(h, cookie)), kind, mbid)
 }
 
 fn body(resp: &Response) -> serde_json::Value {
@@ -388,4 +401,27 @@ fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
     let fifth = send(&h, "GET", "/v1/me/track-requests", None, &admin);
     assert_eq!(fifth.status, 200);
     assert_eq!(body(&fifth)["requests"][0]["status"], "open");
+}
+
+#[test]
+fn member_request_requires_the_summary_session_binding() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let first = magic_login(&h, "plus@example.com");
+    let captured = binding_of(&h, &first);
+    // A replacement session for the same member gets a new binding.
+    let replaced = magic_login(&h, "plus@example.com");
+    assert_ne!(binding_of(&h, &replaced), captured);
+    for binding in [None, Some(captured.as_str()), Some("not-a-binding")] {
+        let refused = ask_bound(&h, &replaced, binding, "recording", SONG_A);
+        assert_eq!(refused.status, 412, "{}", refused.body);
+        assert_eq!(body(&refused)["error"], "session binding mismatch");
+    }
+    assert!(h.store.track_requests.borrow().is_empty());
+    assert!(h.store.track_supporters.borrow().is_empty());
+    // Nothing was spent: the one-request quota still admits the bound ask.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &replaced));
+    assert_eq!(me["quota"]["used"], 0);
+    assert_eq!(ask(&h, &replaced, "recording", SONG_A).status, 201);
 }

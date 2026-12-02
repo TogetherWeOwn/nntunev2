@@ -9386,7 +9386,7 @@ where
         ) if ctx.cfg.track_requests => preflight_response(),
         ("GET", requests::ME_PATH) if ctx.cfg.track_requests => requests::me(ctx, req).await,
         ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
-            requests::create(ctx, req).await
+            requests::create(ctx, req, expected_session_binding).await
         }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
             requests::search(ctx, req).await

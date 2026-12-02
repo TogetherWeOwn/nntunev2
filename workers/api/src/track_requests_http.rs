@@ -131,11 +131,14 @@ where
 }
 
 /// Eligible member with a parsed JSON object body and a spent rate slot.
+/// A `bound` route first requires the page's session binding (`expected`),
+/// so a write never runs under a session that replaced the page's one.
 async fn eligible_post<S, M, D, N, T>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     scope: &str,
     per_minute: u64,
+    (bound, expected): (bool, Option<&str>),
 ) -> Result<(SessionClaims, Allowance, T), Response>
 where
     S: Store + SingleUseStore,
@@ -145,6 +148,9 @@ where
     T: for<'de> Deserialize<'de>,
 {
     let (claims, allowance) = member(ctx, req, true).await?;
+    if bound {
+        require_session_binding(&claims, expected)?;
+    }
     let allowance = allowance.ok_or_else(not_eligible)?;
     let body = object_body::<T>(req).ok_or_else(|| validation_failed("invalid request"))?;
     match ctx
@@ -158,8 +164,9 @@ where
     }
 }
 
-/// `GET /v1/me/track-requests` — eligibility, this month's quota and the
-/// caller's requests. Ineligible callers still see their past requests.
+/// `GET /v1/me/track-requests` — eligibility, this month's quota, the
+/// caller's requests and the session binding the page's writes must echo.
+/// Ineligible callers still see their past requests.
 pub(super) async fn me<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -214,6 +221,7 @@ where
                 "eligible": allowance.is_some(),
                 "quota": quota,
                 "requests": requests,
+                "session_binding": session_binding(&claims),
             }),
         ),
         Err(_) => internal(),
@@ -228,11 +236,18 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let body: SearchBody =
-        match eligible_post(ctx, req, "track_requests.search", SEARCHES_PER_MINUTE).await {
-            Ok((_, _, body)) => body,
-            Err(resp) => return resp,
-        };
+    let body: SearchBody = match eligible_post(
+        ctx,
+        req,
+        "track_requests.search",
+        SEARCHES_PER_MINUTE,
+        (false, None),
+    )
+    .await
+    {
+        Ok((_, _, body)) => body,
+        Err(resp) => return resp,
+    };
     let Some(query) = tr::normalize_query(&body.query) else {
         return validation_failed("query must be 3 to 100 characters with a 3-letter word");
     };
@@ -251,11 +266,18 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, _, body): (_, _, ReleaseBody) =
-        match eligible_post(ctx, req, "track_requests.search", SEARCHES_PER_MINUTE).await {
-            Ok(parts) => parts,
-            Err(resp) => return resp,
-        };
+    let (claims, _, body): (_, _, ReleaseBody) = match eligible_post(
+        ctx,
+        req,
+        "track_requests.search",
+        SEARCHES_PER_MINUTE,
+        (false, None),
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
     if !crate::catalogue::is_catalogue_mbid(&body.mbid) {
         return not_found();
     }
@@ -321,19 +343,31 @@ where
 }
 
 /// `POST /v1/track-requests` — request a recording or release, or join
-/// its open request. Quota is enforced in the store transaction.
-pub(super) async fn create<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+/// its open request. Quota is enforced in the store transaction. Requires
+/// the session binding the summary read returned.
+pub(super) async fn create<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, allowance, body): (_, _, CreateBody) =
-        match eligible_post(ctx, req, "track_requests.create", CREATES_PER_MINUTE).await {
-            Ok(parts) => parts,
-            Err(resp) => return resp,
-        };
+    let (claims, allowance, body): (_, _, CreateBody) = match eligible_post(
+        ctx,
+        req,
+        "track_requests.create",
+        CREATES_PER_MINUTE,
+        (true, expected),
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
     let Some(kind) = TargetKind::parse(&body.kind) else {
         return validation_failed("kind must be recording or release");
     };
