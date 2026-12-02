@@ -1,14 +1,23 @@
 //! Private artwork cache. Its only callers are Workers with a service binding.
+mod color;
 mod upstream;
 pub use upstream::load;
 
-use image::{ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader};
+use std::collections::HashMap;
 use std::io::Cursor;
 use worker::{Bucket, Conditional, Date, Env, HttpMetadata, Object, Request, Response, Result};
 
 const IMMUTABLE: &str = "private, max-age=2592000, immutable";
 const MISS_MS: u64 = 3_600_000;
 const BLOCKED: &str = "blocked";
+/// Custom metadata on the 250 px release cover object. The colour lives on
+/// the same object as the image, so replacing or clearing that object
+/// replaces or clears the colour in the same write.
+const COVER_COLOR: &str = "cover_color";
+const COVER_REVISION: &str = "cover_revision";
+const COLOR_BATCH: usize = 100;
+const NO_COLOR: &str = "none";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -55,9 +64,14 @@ impl<'a> Target<'a> {
 pub struct Image {
     pub bytes: Vec<u8>,
     pub credit: Option<String>,
+    /// Cover Art Archive image id of a front cover, when the archive URL
+    /// carries one.
+    pub revision: Option<String>,
 }
 
-fn validated_mime(bytes: &[u8]) -> Option<&'static str> {
+/// The MIME type and the decoded image, if the bytes are a bounded JPEG,
+/// PNG or WebP that decodes completely.
+fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     let format = image::guess_format(bytes).ok()?;
     let mime = match format {
         ImageFormat::Jpeg => "image/jpeg",
@@ -76,8 +90,116 @@ fn validated_mime(bytes: &[u8]) -> Option<&'static str> {
     limits.max_image_height = Some(8_000);
     limits.max_alloc = Some(48_000_000);
     reader.limits(limits);
-    reader.decode().ok()?;
-    Some(mime)
+    Some((mime, reader.decode().ok()?))
+}
+
+/// Object metadata for a validated image. Only the canonical 250 px release
+/// front cover carries a colour, computed here once per write from the
+/// already decoded image.
+fn object_metadata(
+    target: Target<'_>,
+    size: &str,
+    image: &Image,
+    decoded: &DynamicImage,
+) -> HashMap<String, String> {
+    let mut metadata = HashMap::new();
+    if let Some(credit) = &image.credit {
+        metadata.insert("credit".into(), credit.clone());
+    }
+    if target.kind == Kind::Release && size == "250" {
+        let colour = color::dominant(decoded).unwrap_or_else(|| NO_COLOR.into());
+        metadata.insert(COVER_COLOR.into(), colour);
+        if let Some(revision) = &image.revision {
+            metadata.insert(COVER_REVISION.into(), revision.clone());
+        }
+    }
+    metadata
+}
+
+/// Gives a cached 250 px release cover written before colours existed its
+/// colour, once: the rewrite carries a colour or the no-colour marker, and
+/// only replaces the exact object that was read.
+async fn backfill_color(bucket: &Bucket, target: Target<'_>) -> Result<()> {
+    let key = target.key("250");
+    let Some(object) = bucket.get(&key).execute().await? else {
+        return Ok(());
+    };
+    let mut metadata = object.custom_metadata()?;
+    if object.size() == 0 || metadata.contains_key(COVER_COLOR) {
+        return Ok(());
+    }
+    let Some(body) = object.body() else {
+        return Ok(());
+    };
+    let bytes = body.bytes().await?;
+    let Some((mime, decoded)) = validated(&bytes) else {
+        return Ok(());
+    };
+    let image = Image {
+        bytes: Vec::new(),
+        credit: None,
+        revision: None,
+    };
+    metadata.extend(object_metadata(target, "250", &image, &decoded));
+    cache_image(bucket, &key, Some(object), Some((bytes, mime, metadata))).await
+}
+
+/// Stored colours for up to [`COLOR_BATCH`] releases, from object metadata
+/// only. Nothing is fetched upstream or decoded here.
+pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
+    if req.method() != worker::Method::Get
+        || !env
+            .var("ART_ENABLED")
+            .is_ok_and(|value| value.to_string() == "1")
+    {
+        return status(404, "private, no-store");
+    }
+    let Some(releases) = color_query(&req.url()?) else {
+        return status(400, "private, no-store");
+    };
+    let bucket = env.bucket("ART_CACHE")?;
+    let heads = releases.iter().map(|mbid| {
+        let key = Target {
+            kind: Kind::Release,
+            mbid,
+        }
+        .key("250");
+        let bucket = &bucket;
+        async move { bucket.head(&key).await }
+    });
+    let mut found = serde_json::Map::new();
+    for (mbid, head) in releases
+        .iter()
+        .zip(futures_util::future::join_all(heads).await)
+    {
+        let colour = head?
+            .filter(|object| object.size() > 0)
+            .and_then(|object| object.custom_metadata().ok()?.remove(COVER_COLOR))
+            .filter(|colour| color::valid(colour));
+        if let Some(colour) = colour {
+            found.insert(mbid.clone(), colour.into());
+        }
+    }
+    let mut response = Response::from_json(&found)?;
+    response
+        .headers_mut()
+        .set("cache-control", "private, no-store")?;
+    Ok(response)
+}
+
+/// Unique lowercase release MBIDs from repeated `release=` pairs.
+fn color_query(url: &worker::Url) -> Option<Vec<String>> {
+    let mut releases = Vec::new();
+    for (name, value) in url.query_pairs() {
+        if name != "release" || !super::is_valid_mbid(&value) {
+            return None;
+        }
+        let mbid = value.to_ascii_lowercase();
+        if !releases.contains(&mbid) {
+            releases.push(mbid);
+        }
+    }
+    (!releases.is_empty() && releases.len() <= COLOR_BATCH).then_some(releases)
 }
 
 pub(super) fn status(status: u16, cache: &str) -> Result<Response> {
@@ -135,25 +257,18 @@ async fn cache_image(
     bucket: &Bucket,
     key: &str,
     existing: Option<Object>,
-    image: Option<(Image, &'static str)>,
+    image: Option<(Vec<u8>, &'static str, HashMap<String, String>)>,
 ) -> Result<()> {
     let condition = only_replace(existing.as_ref());
     let put = match image {
-        Some((image, mime)) => {
-            let metadata: std::collections::HashMap<_, _> = image
-                .credit
-                .into_iter()
-                .map(|value| ("credit".into(), value))
-                .collect();
-            bucket
-                .put(key, image.bytes)
-                .http_metadata(HttpMetadata {
-                    content_type: Some(mime.into()),
-                    cache_control: Some(IMMUTABLE.into()),
-                    ..Default::default()
-                })
-                .custom_metadata(metadata)
-        }
+        Some((bytes, mime, metadata)) => bucket
+            .put(key, bytes)
+            .http_metadata(HttpMetadata {
+                content_type: Some(mime.into()),
+                cache_control: Some(IMMUTABLE.into()),
+                ..Default::default()
+            })
+            .custom_metadata(metadata),
         None => bucket.put(key, Vec::<u8>::new()),
     };
     put.only_if(condition).execute().await?;
@@ -187,6 +302,11 @@ pub(super) fn prewarm(
                 return;
             };
             let _ = serve(&req, &env, target).await;
+            if size == "250" {
+                if let Ok(bucket) = env.bucket("ART_CACHE") {
+                    let _ = backfill_color(&bucket, target).await;
+                }
+            }
             if size != "original" {
                 worker::Delay::from(std::time::Duration::from_millis(1_250)).await;
             }
@@ -248,7 +368,11 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
         Err(worker::Error::RateLimitExceeded(_)) => return status(429, "private, no-store"),
         Err(_) => return status(503, "private, no-store"),
     };
-    let image = image.and_then(|image| validated_mime(&image.bytes).map(|mime| (image, mime)));
+    let image = image.and_then(|image| {
+        let (mime, decoded) = validated(&image.bytes)?;
+        let metadata = object_metadata(target, size, &image, &decoded);
+        Some((image.bytes, mime, metadata))
+    });
     let found = image.is_some();
     cache_image(&bucket, &key, existing, image).await?;
     if found {
@@ -265,12 +389,89 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
 mod tests {
     use super::*;
 
+    use image::{Rgba, RgbaImage};
+
+    const MBID: &str = "76df3287-6cda-33eb-8e9a-044b5e15ffdd";
+
     #[test]
     fn arbitrary_or_truncated_image_bytes_are_rejected() {
+        assert!(validated(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
+        assert!(validated(b"\xff\xd8\xff").is_none());
+    }
+
+    fn cover(pixel: [u8; 4], format: ImageFormat) -> (Image, DynamicImage) {
+        let bytes = color::tests::encode(&RgbaImage::from_pixel(250, 250, Rgba(pixel)), format);
+        let (_, decoded) = validated(&bytes).unwrap();
+        let image = Image {
+            bytes,
+            credit: None,
+            revision: Some("829521842".into()),
+        };
+        (image, decoded)
+    }
+
+    #[test]
+    fn only_the_250_release_cover_carries_a_colour_and_revision() {
+        let release = Target {
+            kind: Kind::Release,
+            mbid: MBID,
+        };
+        let (image, decoded) = cover([0x20, 0x80, 0xc0, 255], ImageFormat::Png);
+        let metadata = object_metadata(release, "250", &image, &decoded);
+        assert_eq!(metadata[COVER_COLOR], "#2080c0");
+        assert_eq!(metadata[COVER_REVISION], "829521842");
+        for (kind, size) in [
+            (Kind::Release, "500"),
+            (Kind::Release, "1200"),
+            (Kind::Release, "original"),
+            (Kind::ReleaseGroup, "250"),
+            (Kind::Artist, "250"),
+        ] {
+            let target = Target { kind, mbid: MBID };
+            assert!(object_metadata(target, size, &image, &decoded).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_cover_without_a_colour_is_marked_computed_and_never_served() {
+        let release = Target {
+            kind: Kind::Release,
+            mbid: MBID,
+        };
+        let (image, decoded) = cover([9, 9, 9, 0], ImageFormat::Png);
+        let metadata = object_metadata(release, "250", &image, &decoded);
+        assert_eq!(metadata[COVER_COLOR], NO_COLOR);
+        assert!(!color::valid(NO_COLOR));
+    }
+
+    #[test]
+    fn lossy_and_lossless_fixtures_decode_once_for_validation_and_colour() {
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            let (_, decoded) = cover([0x40, 0x40, 0x40, 255], format);
+            let colour = color::dominant(&decoded).unwrap();
+            assert!(color::valid(&colour), "{format:?} {colour}");
+        }
+    }
+
+    #[test]
+    fn colour_queries_are_unique_valid_and_bounded() {
+        let query = |q: &str| {
+            color_query(
+                &worker::Url::parse(&format!("https://nntune-mb/internal/art/colors?{q}")).unwrap(),
+            )
+        };
+        let upper = MBID.to_ascii_uppercase();
         assert_eq!(
-            validated_mime(b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
-            None
+            query(&format!("release={MBID}&release={upper}")),
+            Some(vec![MBID.to_owned()])
         );
-        assert_eq!(validated_mime(b"\xff\xd8\xff"), None);
+        assert_eq!(query(""), None);
+        assert_eq!(query("release=nope"), None);
+        assert_eq!(query(&format!("release={MBID}&size=250")), None);
+        let many = (0..=COLOR_BATCH)
+            .map(|i| format!("release=00000000-0000-0000-0000-{i:012}"))
+            .collect::<Vec<_>>();
+        assert!(query(&many[..COLOR_BATCH].join("&")).is_some());
+        assert_eq!(query(&many.join("&")), None);
     }
 }

@@ -9126,6 +9126,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             handle_with_transport_headers(&ctx, collected_request, &headers_map).await;
         if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
             catalogue_art::advertise(&origin, &req.path(), &mut response);
+            catalogue_art::cover_colors(&env, &req.path(), &mut response).await;
         }
         response
     })
