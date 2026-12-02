@@ -519,11 +519,11 @@ fn finish_subsonic(
     start_ms: u64,
 ) -> Result<Response> {
     let response = opaque_subsonic_result(result).or_else(|_| {
-        use nntune_subsonic::staging_rejection::{RejectionFormat, StagingRejection};
-        subsonic_staging_response::respond_fixed_rejection(
-            StagingRejection::Unavailable,
-            RejectionFormat::Xml,
-        )
+        use nntune_subsonic::staging_rejection::{
+            RejectionFormat::Xml, StagingRejection::Unavailable,
+        };
+        subsonic_staging_response::respond_fixed_rejection(Unavailable, Xml)
+            .map(|response| response.with_status(500))
     });
     request_reference::finish(
         response,
