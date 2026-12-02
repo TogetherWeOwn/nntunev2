@@ -466,10 +466,20 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    if let Err(resp) = ctx.authenticate_admin(req, false).await {
-        return resp;
+    let claims = match ctx.authenticate_admin(req, false).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
+    };
+    // Gated like the admin writes: a deletion-fenced or demoted admin
+    // gets the plain 404 and sweeps nothing. A store failure only skips
+    // the sweep.
+    if let Ok(false) = ctx
+        .store
+        .admin_sweep_track_requests(&claims.user_id, ctx.now)
+        .await
+    {
+        return not_found();
     }
-    let _ = ctx.store.sweep_track_requests(ctx.now, None).await;
     match ctx.store.admin_track_requests().await {
         Ok(requests) => json_response(200, serde_json::json!({"requests": requests})),
         Err(_) => internal(),

@@ -511,6 +511,11 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
             crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION,
         ]
     );
+    // A deletion-fenced admin's queue read is the plain 404 and sweeps
+    // nothing.
+    h.store.deleting_users.borrow_mut().insert("admin1".into());
+    let fenced = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
+    assert_eq!((fenced.status, &fenced.body), (404, &unknown.body));
 }
 
 fn set_previous(resp: &Response) -> serde_json::Value {

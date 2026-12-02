@@ -13,17 +13,25 @@ unknown-path 404 before authentication or any database read. Migration
 `0065_track_requests.sql` only adds tables and seeds paid-tier defaults.
 It changes no existing rows.
 
-Switch-on order: apply `0065` through the normal migration procedure,
-confirm the MusicBrainz mirror binding serves the target environment,
-then set the var.
+Switch-on order:
+
+1. Apply `0065` through the normal migration procedure. It seeds every
+   paid tier **disabled**, so setting the var opens the routes to admins
+   only.
+2. Confirm the MusicBrainz mirror binding serves the target environment,
+   then set the var.
+3. Confirm `GET /v1/admin/plan-features` shows every paid tier
+   `enabled: false`.
+4. Enable tiers one by one with `PUT /v1/admin/plan-features/{plan}/track_requests`
+   only after the licence gate below is met.
 
 Licence gate: search, release view and request titles read the mirror's
 core tables. ADR 0016 keeps a mirror fed by the filtered hourly Live Data
-Feed under that feed's non-commercial licence. Before you switch this on
-for paying members, the target mirror must be built from the CC0 core
-exports (or a feed with verified commercial coverage). Switching it on for
-admins only, through plan features with every paid plan disabled, does
-not need this.
+Feed under that feed's non-commercial licence. Before you enable any paid
+tier, the target mirror must be built from the CC0 core exports (or a feed
+with verified commercial coverage). Admin-only use, with every paid tier
+disabled, is limited to the private non-commercial deployment that ADR 0016
+covers.
 
 Switch-off is the reverse of the var alone. Requests already stored stay
 in place and become visible again when the var returns.
@@ -39,7 +47,11 @@ in place and become visible again when the var returns.
   `monthly_quota` for the UTC calendar month. Asking again for a request
   you already support costs nothing. A missing quota counts as 0.
 
-Seeded defaults: Plus 5, Pro 15 and Max 40 per month, all enabled.
+Seeded defaults: Plus 5, Pro 15 and Max 40 per month, all disabled until
+an admin enables them. A spend re-resolves the caller's live plan and its
+feature row inside the transaction, so a downgrade, lapse or admin edit
+that lands mid-request governs it. Member reads re-check their own
+requests for fulfilment at most four times a minute.
 
 ## Routes
 
