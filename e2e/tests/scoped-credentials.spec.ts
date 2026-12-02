@@ -144,14 +144,17 @@ async function assertMatrixRefusal(
           message: c.expectedStatus === 403 ? 'insufficient scope' : 'not found',
           retryable: false,
         };
+  const record =
+    typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : {};
+  const requestId = record.request_id;
   if (
-    typeof body !== 'object' ||
-    body === null ||
-    Array.isArray(body) ||
-    Object.keys(body).length !== Object.keys(expected).length ||
-    !Object.entries(expected).every(
-      ([key, value]) => (body as Record<string, unknown>)[key] === value,
-    )
+    Object.keys(record).length !== Object.keys(expected).length + 1 ||
+    !Object.entries(expected).every(([key, value]) => record[key] === value) ||
+    typeof requestId !== 'string' ||
+    !/^[0-9a-f]{16}$/.test(requestId) ||
+    res.headers()['x-request-id'] !== requestId
   ) {
     throw new Error(
       '[scoped-credentials-matrix] expected application refusal fields (names only)',
