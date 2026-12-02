@@ -69,25 +69,34 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertGreater(installations, 0, "no canonical Worker tool installs found")
 
     def test_deploy_tool_installs_restore_but_never_save_the_main_tool_cache(self):
-        restore = ("uses: actions/cache/restore@", "path: ${{ runner.temp }}/worker-tools-target\n",
-                   "key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}")
+        # Exact fields of the restore that pairs with #2470's main-only save.
+        restore = {
+            "uses": "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
+            "path": "${{ runner.temp }}/worker-tools-target",
+            "key": "worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}",
+        }
+        field = re.compile(r"^ +(?:- )?(uses|path|key): (.*)$", re.M)
         condition = re.compile(r"^        if: .*$", re.M)
         restores = 0
         for name in ("deploy.yml", "staging-trial-provider-preflight.yml"):
             text = (ROOT / ".github/workflows" / name).read_text()
-            self.assertNotIn("actions/cache/save", text)
+            # Release paths only read this cache: no combined or save action at all.
+            self.assertNotRegex(text, r"uses:\s*actions/cache(?:/save)?@")
             self.assertNotIn("CARGO_TARGET_DIR", text)
+            installs = 0
             for section in WORKFLOW.split_jobs(text).values():
                 items = WORKFLOW.split_steps(section)
                 for index, step in enumerate(items):
                     if "worker_tools.py install" not in step:
                         continue
-                    restores += 1
+                    installs += 1
                     with self.subTest(workflow=name, step=index + 1):
                         previous = items[index - 1]
-                        for part in restore:
-                            self.assertIn(part, previous)
+                        self.assertEqual(dict(field.findall(previous)), restore)
                         self.assertEqual(condition.findall(previous), condition.findall(step))
+            self.assertEqual(text.count("worker-tools-target"), installs)
+            self.assertEqual(text.count("actions/cache/restore@"), installs)
+            restores += installs
         self.assertEqual(restores, 6)
 
     def test_api_wrangler_example_requires_query_redaction(self):

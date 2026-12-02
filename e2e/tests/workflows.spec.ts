@@ -1021,6 +1021,36 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     }
   });
 
+  test('Chromium setup re-launches after install-deps and fails when the retry fails (evaluated)', () => {
+    const setup = (workflow: string, name: string) => {
+      const step = workflow.split(`\n      - name: ${name}\n`)[1]?.split(/\n      - /, 1)[0];
+      expect(step, `step ${name} not found`).toBeDefined();
+      const body = step!.split('        run: |\n')[1]!.split('\n').filter((line) => line.startsWith('          '));
+      return body.map((line) => line.slice(10)).join('\n');
+    };
+    const scripts = [setup(stagingWorkflow, 'Install Playwright Chromium headless shell'),
+      setup(deployWorkflow, 'Install the private journey runner')];
+    for (const script of scripts) {
+      for (const [launches, status, installs] of [['ok', 0, 0], ['fail ok', 0, 1], ['fail fail', 1, 1]] as const) {
+        const bin = mkdtempSync(join(process.env.PAPERCLIP_RUN_SCRATCH_DIR || tmpdir(), 'chromium-setup-'));
+        try {
+          writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexit 0\n');
+          writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "$*" >> '${bin}/npx.log'\n`);
+          // Each launch probe pops the next scripted outcome.
+          writeFileSync(join(bin, 'launches'), launches.split(' ').join('\n') + '\n');
+          writeFileSync(join(bin, 'node'), `#!/bin/sh\nnext=$(head -n1 '${bin}/launches')\nsed -i 1d '${bin}/launches'\ntest "$next" = ok\n`);
+          for (const tool of ['npm', 'npx', 'node']) chmodSync(join(bin, tool), 0o755);
+          const result = runShell(script, { PATH: `${bin}:/usr/bin:/bin` });
+          expect(result.status === 0 ? 0 : 1, `${launches}: ${result.output}`).toBe(status);
+          const log = existsSync(join(bin, 'npx.log')) ? readFileSync(join(bin, 'npx.log'), 'utf8') : '';
+          expect(log.split('\n').filter((line) => line === 'playwright install-deps chromium')).toHaveLength(installs);
+        } finally {
+          rmSync(bin, { recursive: true, force: true });
+        }
+      }
+    }
+  });
+
   test('deploy calls e2e-staging only after successful push staging-web and staging-api (evaluated)', () => {
     // The ordinary journey follows a push and requires both deploys.
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("github.event_name == 'push'");
