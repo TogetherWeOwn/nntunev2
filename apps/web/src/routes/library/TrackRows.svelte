@@ -82,7 +82,7 @@
 				aria-pressed={queued ? true : undefined}
 				onclick={() => ontrackplay(track)}
 			>
-				{#if art}<Artwork src={art} width={32} loading="lazy" class="track-thumbnail" />{/if}
+				{#if art}<span aria-hidden="true"><Artwork src={art} width={32} loading="lazy" class="track-thumbnail" /></span>{/if}
 				{title}
 				{#if artist}
 					<span> — {artist}</span>

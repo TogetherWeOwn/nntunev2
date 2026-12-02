@@ -21,15 +21,16 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 	const seen = new Set<string>();
 	return value.flatMap((entry: unknown) => {
 		if (typeof entry !== 'object' || entry === null) throw new Error('Invalid catalogue row');
-		const { mbid, title, name, artist, art_url, image_url, art_available, release_type } = entry as Record<string, unknown>;
+		const { mbid, title, name, artist, art_url, image_url, release_type } = entry as Record<string, unknown>;
 		const label = kind === 'Album' ? title : name;
 		if (typeof mbid !== 'string' || !MBID.test(mbid) || typeof label !== 'string') throw new Error('Invalid catalogue row');
 		const id = mbid.toLowerCase();
 		if (seen.has(id)) throw new Error('Duplicate catalogue row');
 		seen.add(id);
 		if (kind === 'Album' && release_type !== 'Album') return [];
-		const artPath = kind === 'Album' ? catalogueArt('release', mbid, art_url) : catalogueArt('artist', mbid, image_url);
-		const enable = artPath && (kind === 'Artist' || art_available === true);
+		const source = kind === 'Album' ? art_url : image_url;
+		const artPath = catalogueArt(kind === 'Album' ? 'release' : 'artist', mbid, source);
+		const enable = artPath && typeof source === 'string' && !source.startsWith('/');
 		return {
 			id,
 			kind,

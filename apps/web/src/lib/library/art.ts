@@ -12,7 +12,7 @@ export function catalogueArt(kind: 'release' | 'artist', id: unknown, value: unk
 }
 
 export function libraryArt(item: Record<string, unknown>, size: 250 | 500 | 1200): string | null {
-	if (item.art_available !== true) return null;
+	if (typeof item.art_url !== 'string' || item.art_url.startsWith('/')) return null;
 	const path = catalogueArt('release', item.release_mbid, item.art_url);
 	return path && `${path}?size=${size}`;
 }

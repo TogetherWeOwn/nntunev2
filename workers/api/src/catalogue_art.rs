@@ -321,26 +321,34 @@ pub(super) async fn subsonic(
 pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Response) {
     let (kind, key, field) = match path {
         "/v1/artists" => ("artist", "mbid", "image_url"),
-        "/v1/releases" => ("release", "mbid", "art_url"),
+        path if path == "/v1/releases"
+            || path
+                .strip_prefix("/v1/releases/")
+                .is_some_and(crate::catalogue::is_catalogue_mbid) =>
+        {
+            ("release", "mbid", "art_url")
+        }
         "/v1/tracks" | "/v1/library" | "/api/library" => ("release", "release_mbid", "art_url"),
         _ => return,
     };
     if response.status != 200 {
         return;
     }
-    let Ok(mut rows) = serde_json::from_str::<Vec<serde_json::Value>>(&response.body) else {
+    let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
         return;
     };
-    for row in &mut rows {
-        let id = row[key].as_str().unwrap_or_default();
-        let valid = crate::catalogue::is_catalogue_mbid(id);
-        row[field] = public_art_url(origin, kind, id, "500").into();
-        if field == "art_url" {
-            row["art_available"] = valid.into();
-        }
+    let rows = match &mut body {
+        serde_json::Value::Array(rows) => rows.as_mut_slice(),
+        detail => detail
+            .get_mut("release")
+            .map(std::slice::from_mut)
+            .unwrap_or_default(),
+    };
+    for row in rows {
+        row[field] =
+            public_art_url(origin, kind, row[key].as_str().unwrap_or_default(), "500").into();
     }
-    response.body =
-        serde_json::to_string(&rows).unwrap_or_else(|_| std::mem::take(&mut response.body));
+    response.body = body.to_string();
 }
 
 pub(super) async fn enrich_private_entries(

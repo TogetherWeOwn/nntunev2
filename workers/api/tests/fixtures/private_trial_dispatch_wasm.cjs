@@ -159,6 +159,14 @@ test('only releases and relationships in the session library may fill artwork', 
     [`/internal/art/release-group/${id(12)}`, '?size=500'],
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
   ]);
+  const releases = await (await art('releases')).json();
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].title, 'Fixture Release');
+  assert.equal(releases[0].artist, 'Fixture Artist');
+  assert.equal(releases[0].art_url, `${publicOrigin}/v1/art/release/${id(11)}/500`);
+  const artists = await (await art('artists')).json();
+  assert.equal(artists.length, 1);
+  assert.equal(artists[0].image_url, `${publicOrigin}/v1/art/artist/${id(13)}/500`);
 });
 
 test('production programmatic routes require the arm, production bucket and both exact origins', async () => {

@@ -594,7 +594,7 @@
 		// Library display fields only: the bulk append and the favorites
 		// export snapshot never carry a stream URL.
 		const album = typeof item.release === 'string' ? item.release.trim() : '';
-		const artworkUrl = item.art_available === true ? libraryArt(item, 500) : null;
+		const artworkUrl = libraryArt(item, 500);
 		return {
 			id: item.id,
 			title: displayTitle(item),
