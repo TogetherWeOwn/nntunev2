@@ -115,7 +115,7 @@ pub fn is_catalogue_mbid(raw: &str) -> bool {
     true
 }
 
-/// Own-origin art path for a release with a valid MBID.
+/// Reserved own-origin art path for a release with a valid MBID.
 pub fn release_art_path(release_mbid: &str) -> Option<String> {
     is_catalogue_mbid(release_mbid).then(|| format!("/v1/releases/{release_mbid}/art"))
 }
@@ -267,7 +267,7 @@ pub struct ArtistResponse {
 }
 
 /// Caller-visible release. `artist` is the display name (`artist_mbid` the
-/// identity); `art_url` is the own-origin path, always `Some`
+/// identity); `art_url` is the reserved own-origin path, always `Some`
 /// here because the MBID comes from the mirror itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseResponse {

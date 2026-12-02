@@ -27,14 +27,6 @@ impl<'a> Target<'a> {
         crate::catalogue::is_catalogue_mbid(mbid).then_some(Self { kind, mbid })
     }
 
-    pub(super) fn log_path(self) -> &'static str {
-        match self.kind {
-            Kind::Release => "/v1/releases/{mbid}/art",
-            Kind::Group => "/v1/release-groups/{mbid}/art",
-            Kind::Artist => "/v1/artists/{mbid}/image",
-        }
-    }
-
     fn public_path(path: &str) -> Option<(Target<'_>, &str)> {
         let (kind, rest) = path.strip_prefix(ART_PUBLIC_PREFIX)?.split_once('/')?;
         let (mbid, size) = rest.split_once('/')?;
@@ -141,20 +133,13 @@ async fn authorized_target(
     }, TOTAL_TIMEOUT_MS).await
 }
 
-fn service_url(target: Target<'_>, size: &str, mode: &str) -> String {
-    format!(
+async fn fetch(env: &Env, target: Target<'_>, size: &str, mode: &str) -> WorkerResult<Response> {
+    let url = format!(
         "https://nntune-mb/internal/art/{}/{}?size={size}{mode}",
         target.service_path(),
         target.mbid
-    )
-}
-
-async fn fetch(env: &Env, target: Target<'_>, size: &str, mode: &str) -> WorkerResult<Response> {
-    Response::try_from(
-        env.service("ART_MB")?
-            .fetch(service_url(target, size, mode), None)
-            .await?,
-    )
+    );
+    Response::try_from(env.service("ART_MB")?.fetch(url, None).await?)
 }
 
 const IMMUTABLE: &str = "public, max-age=2592000, immutable";
@@ -186,9 +171,9 @@ fn placeholder(cache: &str) -> WorkerResult<Response> {
 }
 
 pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResult<Response> {
-    if origin(env).is_none() || !matches!(method, Method::Get | Method::Head) {
+    let Some(origin) = origin(env).filter(|_| matches!(method, Method::Get | Method::Head)) else {
         return Response::empty().map(|response| response.with_status(404));
-    }
+    };
     let mut response = if path == ART_PLACEHOLDER {
         placeholder(IMMUTABLE)?
     } else {
@@ -198,7 +183,13 @@ pub(super) async fn public(env: &Env, path: &str, method: Method) -> WorkerResul
         let hit = fetch(env, target, size, "&cached=1").await.ok();
         match hit.and_then(|image| image_type(&image).map(|mime| (image, mime))) {
             Some((image, mime)) => image_response(image.into_parts().1, &mime, IMMUTABLE)?,
-            None => placeholder("public, max-age=60")?,
+            None => {
+                let mut response = placeholder("public, max-age=60")?;
+                response
+                    .headers_mut()
+                    .set("content-location", &format!("{origin}{ART_PLACEHOLDER}"))?;
+                response
+            }
         }
     };
     if method == Method::Head {
@@ -239,22 +230,15 @@ where
     if !matches!(collected, CollectedBody::Complete(bytes) if bytes.is_empty()) {
         return refuse(handlers::invalid_request());
     }
+    let Some((size, credit)) = selection(&worker_req.url()?, target) else {
+        return refuse(handlers::invalid_request());
+    };
     let user = match handlers::catalogue_art_caller(ctx, req).await {
         Ok(user) => user,
         Err(error) => return refuse(error),
     };
-    let Some((size, credit)) = selection(&worker_req.url()?, target) else {
-        return refuse(handlers::invalid_request());
-    };
-    match authorized_target(
-        ctx.store,
-        &user,
-        ctx.cfg.private_listening.as_ref(),
-        target,
-        false,
-    )
-    .await
-    {
+    let policy = ctx.cfg.private_listening.as_ref();
+    match authorized_target(ctx.store, &user, policy, target, false).await {
         Ok(true) => {}
         Ok(false) => return refuse(handlers::not_found()),
         Err(_) => return refuse(handlers::unavailable()),
@@ -286,4 +270,13 @@ where
         response.headers_mut().set(name, &value)?;
     }
     Ok(response)
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn artwork_public_test(
+    req: worker::web_sys::Request,
+    env: Env,
+) -> Result<worker::web_sys::Response, wasm_bindgen::JsValue> {
+    Ok(super::dispatch(req.into(), env).await?.into())
 }

@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { browser_playback_ready_test: playbackReady, staging_input_test: collect } =
+const { artwork_public_test: image, browser_playback_ready_test: playbackReady, staging_input_test: collect } =
   require(process.env.STAGING_BODY_WASM_JS);
 
 test('browser playback admits both service binding classes and requires a configured service', () => {
@@ -95,4 +95,31 @@ test('applies parameter limits independently to query and form', async () => {
   // Every key is decoded and charged, even though x is not a credential.
   assert.deepEqual(await collect(formRequest({ query: sixtyFour, form: sixtyFour })), [24 + 272 + 8208 + 128 * 24, sixtyFour]);
   await assert.rejects(collect(formRequest({ query: sixtyFour, form: `${sixtyFour}x=1` })), tooLarge);
+});
+
+test('absolute artwork URLs are credential-free and only read the cache', async () => {
+  const hits = [];
+  class Fetcher {
+    async fetch(url, init) {
+      const request = new URL(url);
+      assert.equal(request.search, '?size=500&cached=1');
+      hits.push(request.pathname);
+      return init === undefined && hits.length === 1
+        ? new Response('cached cover bytes', { headers: { 'content-type': 'image/jpeg' } })
+        : new Response(null, { status: 404 });
+    }
+  }
+  const env = { ART_ENABLED: '1', ART_PUBLIC_ORIGIN: 'https://art.nntune.com', ART_MB: new Fetcher() };
+  const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const url = (path) => new Request(`https://art.nntune.com/v1/art/${path}`);
+  assert.equal((await image(url(`release/${id}/500`), {})).status, 404);
+  const hit = await image(url(`release/${id}/500`), env);
+  assert.deepEqual([hit.status, hit.headers.get('content-type')], [200, 'image/jpeg']);
+  assert.equal(await hit.text(), 'cached cover bytes');
+  const miss = await image(url(`artist/${id}/500?warm=1`), env);
+  const placeholder = await image(url('placeholder'), env);
+  assert.deepEqual([miss.status, miss.headers.get('content-type')], [200, 'image/png']);
+  assert.equal(miss.headers.get('content-location'), 'https://art.nntune.com/v1/art/placeholder');
+  assert.deepEqual(await miss.arrayBuffer(), await placeholder.arrayBuffer());
+  assert.deepEqual(hits, [`/internal/art/release/${id}`, `/internal/art/artist/${id}`]);
 });

@@ -9006,7 +9006,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     if let Some(target) = catalogue_art::Target::path(&request.path) {
         let result =
             catalogue_art::route(&ctx, &request, &req, &env, target, &collected, &trace_id).await;
-        return finish_early(result, target.log_path());
+        return finish_early(result, "/v1/{catalogue}/artwork");
     }
     let served_method = request.method.clone();
     let served_path = served_display_path(&request.path);

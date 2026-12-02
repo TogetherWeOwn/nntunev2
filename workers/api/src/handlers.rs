@@ -4819,18 +4819,11 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let bearer = match req.authorization.as_deref() {
-        Some(value) => {
-            Some(authorize_bearer(ctx, Some(value), crate::native_rest::Scope::LibraryRead).await?)
-        }
-        None => None,
+    let Some(value) = req.authorization.as_deref() else {
+        return catalogue_caller(ctx, req, None).await;
     };
-    catalogue_caller(
-        ctx,
-        req,
-        bearer.as_ref().map(|row| row.record.user_id.as_str()),
-    )
-    .await
+    let bearer = authorize_bearer(ctx, Some(value), crate::native_rest::Scope::LibraryRead).await?;
+    catalogue_caller(ctx, req, Some(&bearer.record.user_id)).await
 }
 
 /// Serialize a catalogue page, failing closed on the (in practice
@@ -8883,7 +8876,9 @@ fn options_preflight_served(path: &str) -> bool {
     }
     // Release subpaths preflight only as single items for the same reason:
     // the detail reader serves exactly one segment, and deeper shapes
-    // are handled by their own Worker routes when mounted.
+    // (including the reserved `/v1/releases/{mbid}/art` path, whose reader
+    // has not landed) 404 in dispatch. The art card revisits this when its
+    // reader lands.
     if let Some(rest) = path.strip_prefix("/v1/releases/") {
         if rest.is_empty() || rest.contains('/') {
             return false;
