@@ -7171,7 +7171,21 @@ where
             }
         }
     }
-    if strict_continuation && body.play_id.is_some() {
+    // A renewal that missed its continuation never replaces a play the
+    // same session has since started, nor revives one it ended. Only
+    // unbound legacy callers whose own play simply lapsed fall through to
+    // the new-start gates.
+    let stale_renewal = body.play_id.as_deref().is_some_and(|play_id| {
+        lease.as_ref().is_some_and(|row| {
+            row.session_id == body.session_id
+                && if row.play_id == play_id {
+                    row.expires_at == 0
+                } else {
+                    row.is_live(ctx.now)
+                }
+        })
+    });
+    if (strict_continuation && body.play_id.is_some()) || stale_renewal {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
         }
@@ -23459,12 +23473,38 @@ pub(crate) mod tests {
         );
         assert_eq!(ended.status, 200, "{}", ended.body);
         assert!(ended.body.contains("\"released\""));
+        // An unbound cookie renewal of the ended play cannot revive it.
+        let renewal = serde_json::json!({
+            "track_id": "track-9", "session_id": "tab-a", "play_id": issued["play_id"],
+        });
+        assert_eq!(play_call(&h, &cookie, renewal.clone()).status, 409);
+        // Nor can it replace the same session's next track.
         let next = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-10", "session_id": "tab-a"}),
+        );
+        assert_eq!(next.status, 200, "{}", next.body);
+        let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        assert_eq!(play_call(&h, &cookie, renewal).status, 409);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], current);
+        // A different player still starts once the lease is free.
+        let next_end =
+            serde_json::json!({"session_id": "tab-a", "lease_epoch": current.epoch}).to_string();
+        let ended = h.call_full(
+            "POST",
+            &end_path(&current.play_id),
+            Some(next_end),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert!(ended.body.contains("\"released\""), "{}", ended.body);
+        let other = play_call(
             &h,
             &cookie,
             serde_json::json!({"track_id": "track-10", "session_id": "tab-b"}),
         );
-        assert_eq!(next.status, 200, "{}", next.body);
+        assert_eq!(other.status, 200, "{}", other.body);
     }
 
     #[test]
