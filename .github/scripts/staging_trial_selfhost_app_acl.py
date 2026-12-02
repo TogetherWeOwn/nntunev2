@@ -1,6 +1,7 @@
 """Grant and audit the temporary stock trial application's SQL privileges."""
 
 import argparse
+import re
 from pathlib import Path
 
 from apply_migration import ADVISORY_LOCK_KEY
@@ -160,7 +161,7 @@ if __name__ == "__main__":
     parser.add_argument("--ci-grants", metavar="ROLE", help="print the grants for a disposable CI role")
     args = parser.parse_args()
     if args.ci_grants:
-        if args.pins or args.install or not args.ci_grants.startswith("nntune_ci_"):
+        if args.pins or args.install or not re.fullmatch(r"nntune_ci_[a-z0-9_]{1,40}", args.ci_grants):
             parser.error("--ci-grants takes only an nntune_ci_ role")
         print(ci_grants_sql(args.ci_grants), end="")
         raise SystemExit(0)
