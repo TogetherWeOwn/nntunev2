@@ -1536,8 +1536,17 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::track_requests::CreateOutcome, StoreError>> {
         async { Err(StoreError) }
     }
+    /// The admin queue's global sweep, gated like the admin writes
+    /// (`false`: the actor no longer qualifies; nothing swept).
+    fn admin_sweep_track_requests(
+        &self,
+        _actor_user_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
     /// Fulfil open requests whose target now has a shared ledger row:
-    /// all of them (`None`, admin queue) or one supporter's.
+    /// all of them (`None`) or one supporter's.
     fn sweep_track_requests(
         &self,
         _now: u64,
@@ -12183,6 +12192,22 @@ pub(crate) mod tests {
                 .borrow_mut()
                 .push((id, user_id.to_string(), now));
             Ok(outcome)
+        }
+        async fn admin_sweep_track_requests(
+            &self,
+            actor_user_id: &str,
+            now: u64,
+        ) -> Result<bool, StoreError> {
+            let admin = crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) && !self.deleting_users.borrow().contains(actor_user_id);
+            if admin {
+                self.sweep_track_requests(now, None).await?;
+            }
+            Ok(admin)
         }
         async fn sweep_track_requests(
             &self,
