@@ -24,11 +24,8 @@
 //! binding `MB_DB`; successful responses are cached in KV (`MB_CACHE`) and
 //! at the edge via the Cache API / `Cache-Control`. Failures (400/404/500)
 //! are `no-store` and are never written to either cache. Interactive reads
-//! never call musicbrainz.org. Cover art bytes are intended for the
-//! per-environment R2 buckets (`nntunev2-art-staging` / `nntunev2-art-prod`,
-//! see `docs/ops.md`). Public release URLs are deferred until bucket
-//! bindings and public hosts are activated. See `README.md` and
-//! `migrations/0001_mb_mirror.sql`.
+//! never call musicbrainz.org. The private artwork service fills the
+//! per-environment R2 cache when ART_ENABLED=1.
 //!
 //! Structure: [`handle_lookup`] / [`handle_search_paged`] are the testable core
 //! over the [`MbRepo`] and [`SuccessCache`] traits. The HTTP layer at the bottom wires them to a per-request
@@ -2911,7 +2908,7 @@ mod http_layer {
 pub async fn main(
     req: worker::Request,
     env: worker::Env,
-    _ctx: worker::Context,
+    ctx: worker::Context,
 ) -> worker::Result<worker::Response> {
     let start_ms = worker::Date::now().as_millis();
     let inbound = http_layer::inbound_trace_id(&req);
@@ -2922,7 +2919,7 @@ pub async fn main(
         route @ ("search" | "artist" | "release" | "recording" | "release-group") => route,
         _ => "unknown",
     };
-    let response = dispatch(req, env)
+    let response = dispatch(req, env, &ctx)
         .await
         .or_else(|_| http_layer::render(&error_response(ApiError::internal_error())))?;
     let served_trace = response.headers().get(TRACE_HEADER)?;
@@ -2930,7 +2927,11 @@ pub async fn main(
     finish_worker_request!(response, Mb, trace_id, route, &build_sha, start_ms)
 }
 
-async fn dispatch(req: worker::Request, env: worker::Env) -> worker::Result<worker::Response> {
+async fn dispatch(
+    req: worker::Request,
+    env: worker::Env,
+    ctx: &worker::Context,
+) -> worker::Result<worker::Response> {
     // A disarmed version must refuse even a warm edge-cache hit.
     if env
         .var("MB_STAGING_DISABLED")
@@ -2945,6 +2946,15 @@ async fn dispatch(req: worker::Request, env: worker::Env) -> worker::Result<work
             .as_deref(),
     ) {
         return snapshot::spike_fetch(req, env).await;
+    }
+    if let Some(target) = art::Target::parse(&req.path()) {
+        if let Some(accepted) = art::prewarm(&req, &env, ctx, target)? {
+            return Ok(accepted);
+        }
+        return match art::serve(&req, &env, target).await {
+            Ok(response) => Ok(response),
+            Err(_) => art::status(503, "private, no-store"),
+        };
     }
     worker::Router::new()
         .get_async("/healthz", |_, _| async { http_layer::healthz_route() })
