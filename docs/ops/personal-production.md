@@ -50,18 +50,18 @@ and `KOFRA_S3_BUCKET` from the protected `production` Environment. It expects
 Use path-style addressing for every request. Staging uses its own Environment
 and the `nntune-staging` bucket.
 
-Supply `KOFRA_S3_RO_ACCESS_KEY_ID` and `KOFRA_S3_RO_SECRET_ACCESS_KEY`
-to the storage reader through the protected Worker secret inputs. Confirm the
-key's effective scope before arming reads. Ingest uses the separate
-`KOFRA_S3_RW_ACCESS_KEY_ID` and `KOFRA_S3_RW_SECRET_ACCESS_KEY` against the
-production bucket. The renderer emits connection settings only.
+Private playback and programmatic ingest are off by default. The `api` and
+`stream` renderers select the production bucket when their protected arms are
+set. `--kofra-secrets-file` writes a fresh restricted Wrangler input with the
+API's read-write or Stream's read-only pair. Confirm the effective scopes and
+remove the secret input after its individual deploy. Keep matching root and
+custody configuration in protected Worker secrets.
 
-The API renders private playback disabled. Current Stream custody requires
-version IDs for both encrypted media and digest pages, and Kofra rejects
-`versionId` requests. Before enabling playback or ingest, qualify the
-nonversioned object identity path against Kofra, including custody,
-authenticated digest pages and range playback. The eventual Stream
-configuration also needs the reviewed subrequest limit for that journey.
+Require the exact staging application's conditional create, SHA-256 readback,
+custody, authenticated digest pages and range playback before any storage arm.
+The provider version is used when observed. Kofra objects are retained on
+rollback. The owner-upload journey also needs a qualified publication caller
+and the protected API and Stream deployment lanes.
 
 ## Cut over and smoke the apex
 

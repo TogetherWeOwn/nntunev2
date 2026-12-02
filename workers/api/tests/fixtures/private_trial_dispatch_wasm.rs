@@ -32,3 +32,10 @@ pub fn private_trial_upload_storage_test(env: JsValue, bucket: &str) -> bool {
         },
     )
 }
+
+#[wasm_bindgen]
+pub fn programmatic_storage_configured_test(env: JsValue) -> bool {
+    use crate::ingest_session_stage_policy::worker::StageRuntime;
+    let env = env.unchecked_into();
+    StageRuntime::from_env(&env).is_some_and(|runtime| runtime.sender(&env).is_some())
+}

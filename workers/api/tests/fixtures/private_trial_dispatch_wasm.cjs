@@ -9,6 +9,7 @@ const loadWorker = require('../../../ingest/tests/fixtures/worker_fixture_wasm.c
 const {
   private_trial_dispatch_test: dispatch, private_trial_store_test: storeConnected,
   private_trial_upload_storage_test: uploadStorage,
+  programmatic_storage_configured_test: programmaticStorageConfigured,
   programmatic_completion_worker_test: completeProgrammatic,
 } = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
 // Register the dispatcher first so it installs the reviewed overlay before
@@ -27,6 +28,48 @@ const identityUrl = origin + '/v1/admin/private-trial/db-identity';
 const identityToken = Buffer.alloc(32, 45).toString('base64url');
 const identityRequest = (method = 'POST', bearer = identityToken, url = identityUrl) =>
   new Request(url, { method, headers: { authorization: `Bearer ${bearer}` } });
+
+test('production programmatic routes require the arm, production bucket and both exact origins', async () => {
+  const apex = 'https://nntune.com';
+  const armed = { RP_ORIGIN: apex, PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
+    PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true' };
+  const check = (origin, env) => dispatch(new Request(`${origin}/v1/ingest/sessions`, { method: 'POST' }), env);
+  const admitted = await check(apex, armed);
+  assert.equal(admitted.status, 401);
+  assert.deepEqual(await admitted.json(), { error: 'unauthenticated' });
+  for (const [origin, override] of [
+    [apex, { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'false' }],
+    [apex, { PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-staging' }],
+    [apex, { RP_ORIGIN: 'https://staging.nntune.com' }],
+    [apex, { SUBSONIC_MEASUREMENT_STAGE: 'staging' }],
+    ['https://staging.nntune.com', {}],
+    ['https://nntune.com:8443', {}],
+  ]) {
+    const refused = await check(origin, { ...armed, ...override });
+    assert.equal(refused.status, 404);
+    assert.deepEqual(await refused.json(), { error: 'not_found' });
+  }
+});
+
+test('programmatic writers require the credential pair for the selected provider', () => {
+  const scope = '00112233-4455-4677-8899-aabbccddeeff';
+  const base = {
+    NATIVE_REST_PEPPER_BASE64: Buffer.alloc(32, 91).toString('base64url'),
+    NATIVE_REST_PEPPER_VERSION: '1',
+    PROGRAMMATIC_INGEST_POLICY: JSON.stringify({ environment: scope, library: scope,
+      configuration: scope, root_version: scope, credentials: [{ id: 'fixture', hmac_sha256: 'a'.repeat(64) }] }),
+    PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app', PROGRAMMATIC_INGEST_S3_REGION: 'us-east-1',
+  };
+  const kofra = { KOFRA_S3_RW_ACCESS_KEY_ID: 'FixtureWriter', KOFRA_S3_RW_SECRET_ACCESS_KEY: 'synthetic-key' };
+  const legacy = { PROGRAMMATIC_INGEST_S3_ACCESS_KEY_ID: 'FixtureLegacy', PROGRAMMATIC_INGEST_S3_SECRET_ACCESS_KEY: 'synthetic-legacy-key' };
+  for (const bucket of ['nntune-staging', 'nntune-prod', 'programmatic-fixture']) {
+    const selected = { ...base, PROGRAMMATIC_INGEST_S3_BUCKET: bucket };
+    const isKofra = bucket !== 'programmatic-fixture';
+    assert.equal(programmaticStorageConfigured({ ...selected, ...kofra }), isKofra);
+    assert.equal(programmaticStorageConfigured({ ...selected, ...legacy }), !isKofra);
+    assert.equal(programmaticStorageConfigured(selected), false);
+  }
+});
 
 test('armed Kofra upload requires its scoped writer bindings and bucket', (t) => {
   const bucket = 'nntune-staging';

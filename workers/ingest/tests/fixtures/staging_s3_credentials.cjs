@@ -11,7 +11,7 @@ module.exports = function scopedStorageKeys(t, worker, id, key) {
   t.after(() => rmSync(root, { recursive: true }));
   const configuration = '33333333-3333-4333-8333-333333333333';
   const bucket = 'nntune-staging';
-  const endpoint = 'https://kofra.example.test';
+  const endpoint = 'https://s3.kofra.app';
   const prefix = worker === 'api' ? 'PRIVATE_TRIAL' : 'PRIVATE_PLAYBACK';
   const role = worker === 'api' ? 'RW' : 'RO';
   const dir = join(root, 'workers', worker);

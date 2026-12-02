@@ -209,7 +209,7 @@ test('the protected summary records an interrupted read and a successful fresh d
   const root = resolve(__dirname, '../../../..');
   const workflow = readFileSync(join(root, '.github/workflows/staging-trial-provider-preflight.yml'), 'utf8');
   const shell = (name, env) => {
-    const step = workflow.split(`      - name: ${name}\n`)[1]?.split('      - ')[0];
+    const step = workflow.split(`      - name: ${name}\n`)[1]?.split(/\n(?= {0,6}\S)/, 1)[0];
     const script = step?.split('        run: |\n')[1];
     assert.ok(script, `missing shell step: ${name}`);
     return promisify(execFile)('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {

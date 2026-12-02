@@ -40,7 +40,16 @@ pub(crate) async fn dispatch(mut req: Request, env: &Env) -> worker::Result<Resp
     let var = |name| env.var(name).ok().map(|v| v.to_string());
     let stage = var("SUBSONIC_MEASUREMENT_STAGE");
     let enabled = var("INGEST_STAGING_ENABLED");
-    let result = if staging_enabled(stage.as_deref(), enabled.as_deref()) {
+    let production = crate::ingest_session_http::production_enabled(
+        stage.as_deref(),
+        var("RP_ORIGIN").as_deref(),
+        var("PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
+        var("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
+    ) && req
+        .url()
+        .ok()
+        .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com");
+    let result = if staging_enabled(stage.as_deref(), enabled.as_deref()) || production {
         handle(&mut req, env).await
     } else {
         Err(NOT_FOUND)

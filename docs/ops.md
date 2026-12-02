@@ -1223,14 +1223,15 @@ supplies `KOFRA_S3_BUCKET=nntune-staging`, `KOFRA_S3_ENDPOINT` and
 `KOFRA_S3_REGION`. It also supplies `KOFRA_S3_RW_ACCESS_KEY_ID` and
 `KOFRA_S3_RW_SECRET_ACCESS_KEY` for the API, and `KOFRA_S3_RO_ACCESS_KEY_ID`
 and `KOFRA_S3_RO_SECRET_ACCESS_KEY` for Stream. Provision each pair for that
-bucket and keep the settings fixed through the deploy. Follow the
-[provider preflight](ops/private-staging-trial.md#provider-only-preflight)
-and verify access with both roles before arming. Confirm that multipart
-completion and digest-page PUT return version IDs, that the provider returns
-the expected SHA-256 part and composite checksums, and that version-specific
-ranged GET returns the pinned version and exact byte interval.
-On closeout, revoke the serving keys and remove the `*_S3_ENV_*` Worker
-bindings through protected rollout. Retain the separate cleanup keys.
+bucket and keep the settings fixed through the deploy. Run the protected
+[provider preflight](../.github/workflows/staging-trial-provider-preflight.yml)
+with `mode=kofra` before arming. Require conditional create, overwrite refusal
+and a full SHA-256 readback with the read-only key. Confirm the application
+journey verifies the finalized media and digest pages and serves the exact
+authenticated byte interval. Kofra pins use the provider version when one
+is returned. Clear the arm through protected restore and retain the bounded
+synthetic objects in the Kofra bucket. The versioned fixture bucket keeps its
+separate cleanup procedure.
 
 Arm only once the browser API adapter
 and its receipt store, Stream runtime, and Library client are on the candidate.
