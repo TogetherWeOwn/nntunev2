@@ -85,6 +85,7 @@ pub struct S3CompletionSender {
     bucket: String,
     endpoint: Url,
     signing: S3SigningKey,
+    media_address: Option<String>,
 }
 
 /// A bearer capability for one immutable ciphertext part. Do not log the URL.
@@ -150,7 +151,7 @@ impl S3CompletionSender {
         let date = js_sys::Date::new(&JsValue::from_f64(now as f64 * 1000.0));
         let iso = date.to_iso_string().as_string()?;
         let date = format!("{}Z", iso.get(..19)?.replace(['-', ':'], ""));
-        let path = format!("/{}/{}", target.bucket, target.key);
+        let path = format!("/{}/{}", target.bucket, self.multipart_key(target.key)?);
         let host =
             &self.endpoint[worker::url::Position::BeforeHost..worker::url::Position::AfterPort];
         let query = self.signing.presign_upload_part(
@@ -198,6 +199,7 @@ impl S3CompletionSender {
             bucket,
             endpoint: url,
             signing,
+            media_address: None,
         })
     }
 
@@ -213,7 +215,10 @@ impl S3CompletionSender {
         key: &'a str,
         usable_until: SystemTime,
     ) -> Result<DurableUpload<'a>, HandoffError> {
-        if self.configuration != context.identities[5] || now() >= usable_until {
+        if self.configuration != context.identities[5]
+            || now() >= usable_until
+            || self.multipart_key(key).is_none()
+        {
             return Err(HandoffError::Refused);
         }
         let upload = session_upload::handoff(
@@ -249,28 +254,41 @@ impl S3CompletionSender {
         {
             return Err(DispatchError::InvalidRequest);
         }
+        let physical = self
+            .multipart_key(key)
+            .ok_or(DispatchError::InvalidRequest)?;
+        let mut headers = vec![
+            ("x-amz-checksum-algorithm", "SHA256"),
+            (COMPLETION_MARKER, marker),
+        ];
+        if !KofraPin::bucket(bucket) {
+            headers.push(("x-amz-checksum-type", "COMPOSITE"));
+        }
         let reply = self
             .signed_request(
                 SignedRequest {
                     configuration: context.identities[5],
                     bucket,
-                    key,
+                    key: &physical,
                     method: "POST",
                     query: "uploads=".into(),
                     body: &[],
                     payload_hash: hex::encode(Sha256::digest([])),
-                    operation_headers: &[
-                        ("x-amz-checksum-algorithm", "SHA256"),
-                        ("x-amz-checksum-type", "COMPOSITE"),
-                        (COMPLETION_MARKER, marker),
-                    ],
+                    operation_headers: &headers,
                 },
                 usable_until,
             )
             .await
             .map_err(|()| DispatchError::Unconfirmed(None))?;
-        InitiatedUpload::verify(self.configuration, bucket, key, reply.status, &reply.body)
-            .map_err(|error| DispatchError::Unconfirmed(Some(error)))
+        InitiatedUpload::verify_at(
+            self.configuration,
+            bucket,
+            key,
+            &physical,
+            reply.status,
+            &reply.body,
+        )
+        .map_err(|error| DispatchError::Unconfirmed(Some(error)))
     }
 
     #[cfg(feature = "s3-completion-wasm-test")]
@@ -291,6 +309,9 @@ impl S3CompletionSender {
         upload: &DurableUpload<'_>,
         completion: SessionCompletion<'_>,
     ) -> Result<CompletedVersionedMedia, DispatchError> {
+        if KofraPin::bucket(&self.bucket) {
+            return self.complete_kofra(upload, completion).await;
+        }
         completion
             .dispatch_durable(
                 upload,
@@ -324,6 +345,11 @@ impl S3CompletionSender {
             return Err(InvalidRequest);
         }
         let inconsistent = || Unconfirmed(Some(MultipartError::PartReceipt));
+        let physical = self.multipart_key(target.key).ok_or(InvalidRequest)?;
+        let provider_target = super::UploadTarget {
+            key: &physical,
+            ..target
+        };
         let mut parts = Vec::with_capacity(receipts.len());
         let mut marker = 0;
         loop {
@@ -332,7 +358,7 @@ impl S3CompletionSender {
                     SignedRequest {
                         configuration: binding.configuration,
                         bucket: target.bucket,
-                        key: target.key,
+                        key: &physical,
                         method: "GET",
                         query: format!(
                             "max-parts={PAGE_SIZE}&part-number-marker={marker}&uploadId={}",
@@ -349,8 +375,13 @@ impl S3CompletionSender {
             if reply.status != 200 {
                 return Err(Unconfirmed(None));
             }
-            let page = PartPage::parse(&reply.body, target, marker)
-                .map_err(|error| Unconfirmed(Some(error)))?;
+            let page = PartPage::parse(
+                &reply.body,
+                provider_target,
+                marker,
+                KofraPin::bucket(&self.bucket),
+            )
+            .map_err(|error| Unconfirmed(Some(error)))?;
             for observed in page.parts {
                 let receipt = receipts.get(parts.len()).ok_or_else(inconsistent)?;
                 parts.push(
@@ -553,12 +584,15 @@ impl S3CompletionSender {
         {
             return Err(DispatchError::InvalidRequest);
         }
+        let key = self
+            .multipart_key(target.key)
+            .ok_or(DispatchError::InvalidRequest)?;
         let reply = self
             .signed_request(
                 SignedRequest {
                     configuration: binding.configuration,
                     bucket: target.bucket,
-                    key: target.key,
+                    key: &key,
                     method: "PUT",
                     query: format!(
                         "partNumber={number}&uploadId={}",
@@ -585,9 +619,12 @@ impl S3CompletionSender {
         let returned = reply
             .headers
             .get("x-amz-checksum-sha256")
-            .map_err(|_| refuse())?
+            .map_err(|_| refuse())?;
+        let returned = returned
+            .as_deref()
+            .or_else(|| KofraPin::bucket(&self.bucket).then_some(checksum))
             .ok_or_else(refuse)?;
-        part.verify_reply(etag, &returned)
+        part.verify_reply(etag, returned)
             .map_err(|error| DispatchError::Unconfirmed(Some(error)))
     }
 

@@ -9,7 +9,7 @@ pub(super) struct ObservedPart {
     pub number: u32,
     pub size: usize,
     pub etag: String,
-    pub digest: [u8; 32],
+    pub digest: Option<[u8; 32]>,
 }
 
 pub(super) struct PartPage {
@@ -22,11 +22,17 @@ impl PartPage {
         body: &[u8],
         target: UploadTarget<'_>,
         marker: u32,
+        allow_missing_digest: bool,
     ) -> Result<Self, MultipartError> {
-        Self::parse_inner(body, target, marker).map_err(|()| PartReceipt)
+        Self::parse_inner(body, target, marker, allow_missing_digest).map_err(|()| PartReceipt)
     }
 
-    fn parse_inner(body: &[u8], target: UploadTarget<'_>, marker: u32) -> Result<Self, ()> {
+    fn parse_inner(
+        body: &[u8],
+        target: UploadTarget<'_>,
+        marker: u32,
+        allow_missing_digest: bool,
+    ) -> Result<Self, ()> {
         if body.windows(4).any(|window| window == b"<!--") {
             return Err(());
         }
@@ -43,6 +49,7 @@ impl PartPage {
             let part = ObservedPart::parse(record)?;
             if parts.len() == PAGE_SIZE as usize
                 || Some(part.number) != marker.checked_add(parts.len() as u32 + 1)
+                || (part.digest.is_none() && !allow_missing_digest)
             {
                 return Err(());
             }
@@ -81,19 +88,24 @@ impl ObservedPart {
         {
             return Err(());
         }
-        let checksum = field("ChecksumSHA256")?;
-        if checksum.len() != 44 {
-            return Err(());
-        }
+        let digest = record
+            .field("ChecksumSHA256")?
+            .map(|checksum| {
+                if checksum.len() != 44 {
+                    return Err(());
+                }
+                STANDARD
+                    .decode(checksum)
+                    .map_err(|_| ())?
+                    .try_into()
+                    .map_err(|_| ())
+            })
+            .transpose()?;
         Ok(Self {
             number: field("PartNumber")?.parse().map_err(|_| ())?,
             size: field("Size")?.parse().map_err(|_| ())?,
             etag: etag.to_owned(),
-            digest: STANDARD
-                .decode(checksum)
-                .map_err(|_| ())?
-                .try_into()
-                .map_err(|_| ())?,
+            digest,
         })
     }
 
@@ -105,7 +117,7 @@ impl ObservedPart {
     ) -> Result<UploadedPart<'a>, MultipartError> {
         if plan.ciphertext_part_len(self.number) != Some(self.size)
             || self.etag != etag
-            || self.digest != checksum
+            || self.digest.is_some_and(|digest| digest != checksum)
         {
             return Err(PartReceipt);
         }
@@ -114,8 +126,8 @@ impl ObservedPart {
             number: self.number,
             len: self.size,
             etag: self.etag,
-            digest: self.digest,
-            checksum: STANDARD.encode(self.digest),
+            digest: checksum,
+            checksum: STANDARD.encode(checksum),
         })
     }
 }

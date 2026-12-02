@@ -321,6 +321,7 @@ impl Selection {
                 .replay(&mut publisher, &mut writer, bucket, auth, prepared, reload)
                 .await;
         };
+        let sender = sender.with_media_address(&fixture.record, &permit.digest);
         let lookup = release_lookup(&self.title).map_err(|_| Refused)?;
         let recordings = serde_json::json!({
             "release_mbid": mirror.release_mbid, "recordings": mirror.recordings

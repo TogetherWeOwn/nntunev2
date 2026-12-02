@@ -132,6 +132,14 @@ impl<'a> SessionCompletion<'a> {
         self.completion.manifest()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn kofra_checksum(&self, upload: &DurableUpload<'_>) -> Result<&str, DispatchError> {
+        if !upload.matches(self.binding, self.context) || self.validate_request().is_err() {
+            return Err(DispatchError::InvalidRequest);
+        }
+        Ok(&self.completion.checksum)
+    }
+
     /// Dispatch the authorized checkpoint once. The transport must sign the
     /// exact body for its independently configured bucket and upload ID, cap
     /// its response read at MAX_COMPLETION_BODY, and disable retries and redirects.

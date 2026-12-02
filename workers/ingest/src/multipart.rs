@@ -361,7 +361,7 @@ fn completed_media(
     let locator = S3Locator::new(
         target.bucket.into(),
         target.key.into(),
-        S3Binding::VersionId(version.into()),
+        S3Binding::from_pin(target.bucket, version.into()),
     )
     .map_err(|error| match error {
         nntune_core::s3_locator::S3LocatorError::Binding => CompletionVersion,
