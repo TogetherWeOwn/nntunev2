@@ -12,7 +12,7 @@ const {
   private_trial_upload_storage_test: uploadStorage,
   programmatic_storage_configured_test: programmaticStorageConfigured,
   programmatic_completion_worker_test: completeProgrammatic,
-} = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS);
+} = loadWorker(process.env.PRIVATE_TRIAL_DISPATCH_WASM_JS, true);
 // Register the dispatcher first so it installs the reviewed overlay before
 // the completion cases open their separate fixture writer.
 require('./programmatic_ingest_dispatch_wasm.cjs')(dispatch);
