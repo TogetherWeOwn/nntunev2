@@ -278,10 +278,6 @@ pub struct ReleaseResponse {
     pub artist_mbid: Option<String>,
     pub artist: Option<String>,
     pub art_url: Option<String>,
-    /// `#rrggbb` of the release front cover, stored by the artwork cache.
-    /// Filled after mapping; `None` when absent, unsuitable or not yet
-    /// computed.
-    pub cover_dominant_color: Option<String>,
 }
 
 /// Caller-visible track occurrence: the canonical `(release, medium, track)`
@@ -299,8 +295,6 @@ pub struct TrackResponse {
     pub track_no: Option<i16>,
     pub medium_no: Option<i16>,
     pub art_url: Option<String>,
-    /// The release front cover colour, as on [`ReleaseResponse`].
-    pub cover_dominant_color: Option<String>,
 }
 
 /// Caller-visible library entry: the M1 row (`id`, `recording_mbids`,
@@ -357,7 +351,6 @@ pub fn release_response(row: &ReleaseDbRow) -> ReleaseResponse {
         artist_mbid: row.artist_mbid.clone(),
         artist: row.artist_name.clone(),
         art_url: release_art_path(&row.mbid),
-        cover_dominant_color: None,
     }
 }
 
@@ -374,7 +367,6 @@ pub fn track_response(row: &TrackDbRow) -> TrackResponse {
         track_no: row.track_no,
         medium_no: row.medium_no,
         art_url: release_art_path(&row.release_mbid),
-        cover_dominant_color: None,
     }
 }
 
@@ -429,7 +421,6 @@ pub fn assemble_release_detail(
                 track_no: track.track_no,
                 medium_no: track.medium_no,
                 art_url: detail.art_url.clone(),
-                cover_dominant_color: detail.cover_dominant_color.clone(),
             })
             .collect(),
         release: detail,

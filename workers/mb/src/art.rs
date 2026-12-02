@@ -64,13 +64,11 @@ impl<'a> Target<'a> {
 pub struct Image {
     pub bytes: Vec<u8>,
     pub credit: Option<String>,
-    /// Cover Art Archive image id of a front cover, when the archive URL
-    /// carries one.
+    /// Cover Art Archive image id of a front cover, if the URL has one.
     pub revision: Option<String>,
 }
 
-/// The MIME type and the decoded image, if the bytes are a bounded JPEG,
-/// PNG or WebP that decodes completely.
+/// MIME type and decoded image of a bounded, fully decodable JPEG/PNG/WebP.
 fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     let format = image::guess_format(bytes).ok()?;
     let mime = match format {
@@ -93,9 +91,8 @@ fn validated(bytes: &[u8]) -> Option<(&'static str, DynamicImage)> {
     Some((mime, reader.decode().ok()?))
 }
 
-/// Object metadata for a validated image. Only the canonical 250 px release
-/// front cover carries a colour, computed here once per write from the
-/// already decoded image.
+/// Object metadata. Only the 250 px release front cover carries a colour,
+/// computed once per write from the already decoded image.
 fn object_metadata(
     target: Target<'_>,
     size: &str,
@@ -116,36 +113,9 @@ fn object_metadata(
     metadata
 }
 
-/// Gives a cached 250 px release cover written before colours existed its
-/// colour, once: the rewrite carries a colour or the no-colour marker, and
-/// only replaces the exact object that was read.
-async fn backfill_color(bucket: &Bucket, target: Target<'_>) -> Result<()> {
-    let key = target.key("250");
-    let Some(object) = bucket.get(&key).execute().await? else {
-        return Ok(());
-    };
-    let mut metadata = object.custom_metadata()?;
-    if object.size() == 0 || metadata.contains_key(COVER_COLOR) {
-        return Ok(());
-    }
-    let Some(body) = object.body() else {
-        return Ok(());
-    };
-    let bytes = body.bytes().await?;
-    let Some((mime, decoded)) = validated(&bytes) else {
-        return Ok(());
-    };
-    let image = Image {
-        bytes: Vec::new(),
-        credit: None,
-        revision: None,
-    };
-    metadata.extend(object_metadata(target, "250", &image, &decoded));
-    cache_image(bucket, &key, Some(object), Some((bytes, mime, metadata))).await
-}
-
 /// Stored colours for up to [`COLOR_BATCH`] releases, from object metadata
-/// only. Nothing is fetched upstream or decoded here.
+/// only. Nothing is fetched upstream or decoded here. Covers cached before
+/// colours existed read as null until their object is next written.
 pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
     if req.method() != worker::Method::Get
         || !env
@@ -172,7 +142,10 @@ pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
         .iter()
         .zip(futures_util::future::join_all(heads).await)
     {
-        let colour = head?
+        // A failed read omits only that release; its colour reads as null.
+        let colour = head
+            .ok()
+            .flatten()
             .filter(|object| object.size() > 0)
             .and_then(|object| object.custom_metadata().ok()?.remove(COVER_COLOR))
             .filter(|colour| color::valid(colour));
@@ -302,11 +275,6 @@ pub(super) fn prewarm(
                 return;
             };
             let _ = serve(&req, &env, target).await;
-            if size == "250" {
-                if let Ok(bucket) = env.bucket("ART_CACHE") {
-                    let _ = backfill_color(&bucket, target).await;
-                }
-            }
             if size != "original" {
                 worker::Delay::from(std::time::Duration::from_millis(1_250)).await;
             }
@@ -449,7 +417,10 @@ mod tests {
         for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
             let (_, decoded) = cover([0x40, 0x40, 0x40, 255], format);
             let colour = color::dominant(&decoded).unwrap();
-            assert!(color::valid(&colour), "{format:?} {colour}");
+            let close = (1..7)
+                .step_by(2)
+                .all(|i| (i32::from_str_radix(&colour[i..i + 2], 16).unwrap() - 0x40).abs() <= 4);
+            assert!(color::valid(&colour) && close, "{format:?} {colour}");
         }
     }
 

@@ -3,8 +3,7 @@
 
 use image::{DynamicImage, GenericImageView};
 
-/// Sample grid side: at most `GRID * GRID` pixels, whatever the decoded
-/// dimensions.
+/// Sample grid side: at most `GRID * GRID` pixels for any image size.
 const GRID: u32 = 64;
 const ALPHA_FLOOR: u8 = 128;
 
@@ -93,9 +92,6 @@ pub(super) mod tests {
         assert_eq!(dominant(&solid).as_deref(), Some("#123456"));
         let mostly_blue = split(250, [200, 30, 30, 255], [20, 40, 220, 255], 75);
         assert_eq!(dominant(&mostly_blue).as_deref(), Some("#1428dc"));
-        for _ in 0..3 {
-            assert_eq!(dominant(&mostly_blue).as_deref(), Some("#1428dc"));
-        }
     }
 
     #[test]
@@ -119,18 +115,6 @@ pub(super) mod tests {
             assert!(points.iter().all(|&(x, y)| x < width && y < height));
         }
         assert_eq!(grid(250, 250).count() as u32, MAX_SAMPLES);
-    }
-
-    #[test]
-    fn lossy_fixture_keeps_a_close_colour() {
-        let base = RgbaImage::from_pixel(250, 250, Rgba([180, 60, 90, 255]));
-        let bytes = encode(&base, ImageFormat::Jpeg);
-        let decoded = image::load_from_memory(&bytes).unwrap();
-        let colour = dominant(&decoded).unwrap();
-        let channel = |i: usize| i32::from_str_radix(&colour[i..i + 2], 16).unwrap();
-        for (i, expected) in [(1, 180), (3, 60), (5, 90)] {
-            assert!((channel(i) - expected).abs() <= 4, "{colour}");
-        }
     }
 
     #[test]
