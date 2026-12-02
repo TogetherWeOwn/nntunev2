@@ -1074,15 +1074,17 @@ pub fn handle_endpoint<S: Library>(
             if store.artist(id).is_none() {
                 return not_found();
             }
+            let image =
+                |size| Value::str_value(store.image_url(id, true, size).unwrap_or_default());
             EndpointResult::Doc(vec![(
                 "artistInfo".to_string(),
                 Value::map(vec![
                     ("biography", Value::str_value("")),
                     ("musicBrainzId", Value::str_value("")),
                     ("lastFmUrl", Value::str_value("")),
-                    ("smallImageUrl", Value::str_value("")),
-                    ("mediumImageUrl", Value::str_value("")),
-                    ("largeImageUrl", Value::str_value("")),
+                    ("smallImageUrl", image(250)),
+                    ("mediumImageUrl", image(500)),
+                    ("largeImageUrl", image(1200)),
                 ]),
             )])
         }
@@ -1091,15 +1093,17 @@ pub fn handle_endpoint<S: Library>(
             if store.album(id).is_none() {
                 return not_found();
             }
+            let image =
+                |size| Value::str_value(store.image_url(id, false, size).unwrap_or_default());
             EndpointResult::Doc(vec![(
                 "albumInfo".to_string(),
                 Value::map(vec![
                     ("notes", Value::str_value("")),
                     ("musicBrainzId", Value::str_value("")),
                     ("lastFmUrl", Value::str_value("")),
-                    ("smallImageUrl", Value::str_value("")),
-                    ("mediumImageUrl", Value::str_value("")),
-                    ("largeImageUrl", Value::str_value("")),
+                    ("smallImageUrl", image(250)),
+                    ("mediumImageUrl", image(500)),
+                    ("largeImageUrl", image(1200)),
                 ]),
             )])
         }

@@ -15,6 +15,7 @@ import {
 import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 import { displayArtist, displayTitle, orderLibraryItems, shortTitle } from '#lib/library/order.js';
+import { libraryArt } from '#lib/library/art.js';
 import { filterLibraryItems } from '#lib/library/filter.js';
 import { libraryTabTitle } from '#lib/library/tab-title.js';
 import { endTrackDrag } from '#lib/interactions/track-drag.js';
@@ -111,6 +112,7 @@ function pageScript(onEndTrackDrag = endTrackDrag) {
 		createLibraryRefresher,
 		displayArtist,
 		displayTitle,
+		libraryArt,
 		orderLibraryItems,
 		filterLibraryItems,
 		libraryTabTitle,

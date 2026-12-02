@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import ts from 'typescript';
 import { addTrack, clearQueue, createQueue, selectTrack as selectQueueIndex, type QueueState } from '#lib/player/queue.js';
 import { displayArtist, displayTitle } from '#lib/library/order.js';
+import { libraryArt } from '#lib/library/art.js';
 import { readMiniPlayerHint } from '#lib/shell/mini-player.js';
 import { resolveStreamUrl } from '#lib/library/stream-url.js';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
@@ -44,7 +45,7 @@ function pageActions(favorites: string[], queue = createQueue([]), announcement 
 	}).outputText;
 	const bindings = {
 		items: ITEMS, favorites, queue, announcement,
-		addTrack, resolveStreamUrl, displayArtist, displayTitle,
+		addTrack, resolveStreamUrl, displayArtist, displayTitle, libraryArt,
 		createQueue: () => queue, getAppPlayer: () => createPlayerController(queue, { flush: () => Promise.resolve() }),
 		$state: <T>(value: T) => value, $derived: <T>(value: T) => value
 	};

@@ -173,6 +173,9 @@ pub trait Library: AuthStore {
     fn audio(&self, song_id: &str) -> Option<Vec<u8>>;
     /// Legacy fixture seam. Launch dispatch requires a separate, member-scoped art adapter.
     fn cover(&self, cover_id: &str) -> Option<Vec<u8>>;
+    fn image_url(&self, _id: &str, _is_artist: bool, _size: u16) -> Option<String> {
+        None
+    }
     fn avatar(&self, username: &str) -> Option<Vec<u8>>;
     fn lyrics(&self, artist: &str, title: &str) -> Option<String>;
     fn playlists(&self, identity: &Identity) -> Vec<Playlist>;

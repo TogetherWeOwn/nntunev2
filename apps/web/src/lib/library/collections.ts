@@ -1,3 +1,4 @@
+import { catalogueArt } from './art.js';
 import { canonicalMetadata, findNeedle } from './canonical-compare.js';
 
 export type CollectionFilter = 'all' | 'albums' | 'artists';
@@ -8,6 +9,7 @@ export type Collection = {
 	title: string;
 	creator: string;
 	artPath: string | null;
+	artAvailable?: true;
 };
 
 // The member catalogue returns at most 50 rows per endpoint, with no cursor.
@@ -19,21 +21,22 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 	const seen = new Set<string>();
 	return value.flatMap((entry: unknown) => {
 		if (typeof entry !== 'object' || entry === null) throw new Error('Invalid catalogue row');
-		const { mbid, title, name, artist, art_url, release_type } = entry as Record<string, unknown>;
+		const { mbid, title, name, artist, art_url, image_url, release_type } = entry as Record<string, unknown>;
 		const label = kind === 'Album' ? title : name;
 		if (typeof mbid !== 'string' || !MBID.test(mbid) || typeof label !== 'string') throw new Error('Invalid catalogue row');
 		const id = mbid.toLowerCase();
 		if (seen.has(id)) throw new Error('Duplicate catalogue row');
 		seen.add(id);
 		if (kind === 'Album' && release_type !== 'Album') return [];
-		const artPath = `/v1/releases/${mbid}/art`;
+		const source = kind === 'Album' ? art_url : image_url;
+		const artPath = catalogueArt(kind === 'Album' ? 'release' : 'artist', mbid, source);
 		return {
 			id,
 			kind,
 			title: label.trim() ? label : (kind === 'Album' ? 'Untitled album' : 'Unknown artist'),
 			creator: kind === 'Album' && typeof artist === 'string' ? artist : '',
-			// Accept only this release's NNTune serving path, never a publisher URL.
-			artPath: kind === 'Album' && art_url === artPath ? artPath : null
+			artPath,
+			...(artPath && source !== artPath ? { artAvailable: true as const } : {})
 		};
 	});
 }

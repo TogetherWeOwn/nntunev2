@@ -4,6 +4,7 @@ import { get } from 'svelte/store';
 import { addTrack, clearUpcoming, createQueue, currentTrack, keepCurrentAndUpcoming, selectTrack } from '#lib/player/queue.js';
 import { resolveStreamUrl } from '#lib/library/stream-url.js';
 import { displayArtist, displayTitle, shortTitle } from '#lib/library/order.js';
+import { libraryArt } from '#lib/library/art.js';
 import { onMiniPlayerHint, readMiniPlayerHint } from '#lib/shell/mini-player.js';
 import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 import { createQueueShare } from '#lib/player/queueShare.js';
@@ -86,7 +87,7 @@ function restartFixture(tick: () => Promise<void> = () => Promise.resolve()) {
 	const bindings = {
 		addTrack, clearUpcoming, createQueue, keepCurrentAndUpcoming,
 		selectQueueIndex: selectTrack,
-		resolveStreamUrl, displayArtist, displayTitle, shortTitle, resolveShareTarget, get,
+		resolveStreamUrl, displayArtist, displayTitle, shortTitle, libraryArt, resolveShareTarget, get,
 		buildShareQuery, queueCurrentTrack: currentTrack, navigator: { clipboard },
 		$state: { raw: <T>(value: T) => value },
 		routeCleanup,

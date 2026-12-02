@@ -16,12 +16,7 @@
 //!   signed-grant, one-stream, metered path ([`_stream.error`]), never
 //!   fixture bytes. The mount intercepts `stream` after authentication
 //!   and serves it from the stream Worker.
-//! - `cover()` is always `None`, so `getCoverArt` answers error 70.
-//!   Cover-art rights are flagged (AGENTS.md MetaBrainz rules): the
-//!   archive clears no licence, so no Cover Art Archive bytes are served
-//!   or cached here — reference/proxy art lands in a separate, reviewed
-//!   change. `Song.cover_art` still names the release MBID so the id is
-//!   stable once art serving exists.
+//! - The Worker mount serves artwork after credential and membership checks.
 //! - Per-user state (playlists, stars, ratings, queue, scrobbles) has no
 //!   Postgres table yet. `playlists()` is empty, `playlist()` is `None`,
 //!   mutations that can signal failure return error 50
@@ -92,21 +87,34 @@ pub(crate) fn private_catalogue(
     const ARTIST: &str = "Unknown Artist";
     const ALBUM: &str = "Unknown Album";
 
-    let mut releases = std::collections::BTreeMap::new();
+    let mut artists = BTreeMap::new();
+    let mut releases = BTreeMap::new();
     let mut tracks = Vec::with_capacity(entries.len());
     for entry in entries {
         let (Some(release), Some(title)) = (entry.release_mbid, entry.title) else {
             continue;
         };
+        let artist_id = entry.artist_mbid.unwrap_or_else(|| ARTIST_ID.into());
+        let artist = entry.artist.unwrap_or_else(|| ARTIST.into());
+        let album = entry.release.unwrap_or_else(|| ALBUM.into());
+        artists
+            .entry(artist_id.clone())
+            .or_insert_with(|| ArtistDbRow {
+                mbid: artist_id.clone(),
+                name: artist.clone(),
+                sort_name: artist.clone(),
+                artist_type: None,
+                country: None,
+            });
         releases
             .entry(release.clone())
             .or_insert_with(|| ReleaseDbRow {
                 mbid: release.clone(),
-                title: ALBUM.into(),
+                title: album.clone(),
                 release_type: None,
                 year: None,
-                artist_mbid: Some(ARTIST_ID.into()),
-                artist_name: Some(ARTIST.into()),
+                artist_mbid: Some(artist_id.clone()),
+                artist_name: Some(artist.clone()),
             });
         tracks.push(TrackDbRow {
             release_mbid: release,
@@ -115,22 +123,12 @@ pub(crate) fn private_catalogue(
             duration_ms: entry.duration_ms,
             medium_no: entry.medium_no,
             track_no: entry.track_no,
-            release_title: ALBUM.into(),
-            artist_mbid: Some(ARTIST_ID.into()),
-            artist_name: Some(ARTIST.into()),
+            release_title: album,
+            artist_mbid: Some(artist_id),
+            artist_name: Some(artist),
         });
     }
-    let artists = if tracks.is_empty() {
-        Vec::new()
-    } else {
-        vec![ArtistDbRow {
-            mbid: ARTIST_ID.into(),
-            name: ARTIST.into(),
-            sort_name: ARTIST.into(),
-            artist_type: None,
-            country: None,
-        }]
-    };
+    let artists = artists.into_values().collect();
     (artists, releases.into_values().collect(), tracks)
 }
 
@@ -153,6 +151,7 @@ pub struct ProductionStore {
     /// "may have changed as of this request" rather than a frozen
     /// timestamp that would pin client caches forever.
     now_millis: i64,
+    art_origin: Option<String>,
 }
 
 impl ProductionStore {
@@ -173,7 +172,13 @@ impl ProductionStore {
             songs,
             tracks,
             now_millis,
+            art_origin: None,
         }
+    }
+
+    pub(crate) fn with_art_origin(mut self, origin: Option<String>) -> Self {
+        self.art_origin = origin;
+        self
     }
 
     /// Resolve a legacy recording ID only when its raw member occurrence is
@@ -359,6 +364,13 @@ fn catalogue_date_desc(left: &Option<String>, right: &Option<String>) -> std::cm
 }
 
 impl Library for ProductionStore {
+    fn image_url(&self, id: &str, artist: bool, size: u16) -> Option<String> {
+        let origin = self.art_origin.as_deref()?;
+        let kind = if artist { "artist" } else { "release" };
+        let variant = size.to_string();
+        Some(crate::catalogue::public_art_url(origin, kind, id, &variant))
+    }
+
     fn user_account(&self, username: &str) -> Option<UserAccount> {
         (username == self.identity.username).then(|| self.account.clone())
     }

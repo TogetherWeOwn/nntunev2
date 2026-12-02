@@ -273,3 +273,114 @@ where
     }
     Ok(response)
 }
+pub(super) async fn subsonic(
+    env: &Env,
+    store: &PgStore,
+    user: &str,
+    policy: &crate::private_listening::PrivateListening,
+    params: &str,
+) -> WorkerResult<Response> {
+    use nntune_subsonic::{endpoints::Params, envelope::code};
+    let refuse = |code, message| {
+        respond_document(&crate::subsonic_dispatch::render_error(
+            params, code, message,
+        ))
+    };
+    let query = Params::parse(params);
+    let Some(id) = query.get("id").filter(|id| !id.is_empty()) else {
+        return refuse(
+            code::REQUIRED_PARAM_MISSING,
+            "Required parameter is missing.",
+        );
+    };
+    let (kind, mbid) = id
+        .strip_prefix("artist:")
+        .map_or((Kind::Release, id), |id| (Kind::Artist, id));
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return placeholder("private, max-age=60");
+    }
+    let size = match query.get("size").map(str::parse::<u32>).transpose() {
+        Ok(None) => "500",
+        Ok(Some(1..=250)) => "250",
+        Ok(Some(251..=500)) => "500",
+        Ok(Some(501..)) => "1200",
+        _ => return refuse(code::GENERIC, "Invalid cover art size."),
+    };
+    let target = Target { kind, mbid };
+    match authorized_target(store, user, Some(policy), target, true).await {
+        Ok(true) => {}
+        Ok(false) => return refuse(code::NOT_FOUND, "Cover art not found."),
+        Err(_) => return refuse(code::GENERIC, "Cover art unavailable."),
+    }
+    match fetch(env, target, size, "").await {
+        Ok(response) if image_type(&response).is_some() => Ok(response),
+        _ => placeholder("private, max-age=60"),
+    }
+}
+
+pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Response) {
+    let (kind, key, field) = match path {
+        "/v1/artists" => ("artist", "mbid", "image_url"),
+        "/v1/releases" => ("release", "mbid", "art_url"),
+        detail if detail.starts_with("/v1/releases/") => ("release", "mbid", "art_url"),
+        "/v1/tracks" | "/v1/library" | "/api/library" => ("release", "release_mbid", "art_url"),
+        _ => return,
+    };
+    if response.status != 200 {
+        return;
+    }
+    let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
+        return;
+    };
+    let rows = match &mut body {
+        serde_json::Value::Array(rows) => rows.as_mut_slice(),
+        detail => detail
+            .get_mut("release")
+            .map(std::slice::from_mut)
+            .unwrap_or_default(),
+    };
+    for row in rows {
+        row[field] =
+            public_art_url(origin, kind, row[key].as_str().unwrap_or_default(), "500").into();
+    }
+    response.body = body.to_string();
+}
+
+pub(super) async fn enrich_private_entries(
+    store: &PgStore,
+    entries: &mut [crate::catalogue::LibraryEntry],
+) {
+    let ids: Vec<_> = entries
+        .iter()
+        .filter_map(|row| row.release_mbid.clone())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(db) = store.connect_mirror().await else {
+        return;
+    };
+    let Ok(rows) = db
+        .query_typed(
+            crate::catalogue::library_releases_statement(),
+            &[(&ids, Type::TEXT_ARRAY)],
+        )
+        .await
+    else {
+        return;
+    };
+    let releases: HashMap<_, _> = rows
+        .iter()
+        .filter_map(|row| {
+            let hit = catalogue_library_release_from_row(row).ok()?;
+            Some((hit.release_mbid.clone(), hit))
+        })
+        .collect();
+    for entry in entries {
+        if let Some(hit) = entry.release_mbid.as_ref().and_then(|id| releases.get(id)) {
+            entry.artist_mbid.clone_from(&hit.artist_mbid);
+            entry.artist.clone_from(&hit.artist_name);
+            entry.release.clone_from(&hit.title);
+        }
+    }
+}

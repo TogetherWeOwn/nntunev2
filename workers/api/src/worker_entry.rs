@@ -1168,6 +1168,16 @@ impl DriverErrorCode for tokio_postgres::Error {
 }
 
 impl PgStore {
+    fn art_origin(&self) -> Option<String> {
+        catalogue_art::origin(self.env.as_ref()?)
+    }
+
+    fn art_library_policy(&self) -> Option<crate::private_listening::PrivateListening> {
+        self.art_origin()?;
+        let cohort = env_string_raw(self.env.as_ref()?, "PRIVATE_LISTENING_COHORT")?;
+        crate::private_listening::PrivateListening::parse(&cohort)
+    }
+
     async fn private_library_with_title_limit(
         &self,
         db: &PgClient,
@@ -1175,9 +1185,13 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
-        crate::private_library::page(db, user_id, policy, max_title_bytes)
+        let mut entries = crate::private_library::page(db, user_id, policy, max_title_bytes)
             .await
-            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))
+            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?;
+        if self.art_origin().is_some() {
+            catalogue_art::enrich_private_entries(self, &mut entries).await;
+        }
+        Ok(entries)
     }
 
     /// Prepare an exact-target fold and commit it through the owned transaction.
@@ -6032,7 +6046,12 @@ impl Store for PgStore {
                     .iter()
                     .map(catalogue_member_release_from_row)
                     .collect::<Result<_, _>>()?;
-                let member_releases = crate::catalogue::member_release_mbids(&member);
+                let mut member_releases = crate::catalogue::member_release_mbids(&member);
+                if let Some(policy) = self.art_library_policy() {
+                    member_releases.extend(
+                        crate::private_library::art_releases(&client, user_id, &policy).await?,
+                    );
+                }
                 if member_releases.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -6081,7 +6100,12 @@ impl Store for PgStore {
                     .iter()
                     .map(catalogue_member_release_from_row)
                     .collect::<Result<_, _>>()?;
-                let member_releases = crate::catalogue::member_release_mbids(&member);
+                let mut member_releases = crate::catalogue::member_release_mbids(&member);
+                if let Some(policy) = self.art_library_policy() {
+                    member_releases.extend(
+                        crate::private_library::art_releases(&client, user_id, &policy).await?,
+                    );
+                }
                 if member_releases.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -8508,6 +8532,18 @@ pub async fn subsonic_mount(
                 subsonic_stream(&env, store, &config, &principal, req, query, body, merged).await,
             );
         }
+        let art_origin = catalogue_art::origin(&env);
+        if art_origin.is_some()
+            && matches!(
+                nntune_subsonic::routes::route(path),
+                nntune_subsonic::routes::Route::Endpoint("getCoverArt")
+            )
+        {
+            let input = format!("{query}&{body}");
+            return Ok(
+                catalogue_art::subsonic(&env, store, principal.user_id(), policy, &input).await,
+            );
+        }
         with_production_snapshot(merged, async move {
             let catalogue = catalogue_for_route(path, || async {
                 PgStore::bounded(
@@ -8556,7 +8592,7 @@ pub async fn subsonic_mount(
                 Ok(snapshot) => snapshot,
                 Err(response) => return respond_document(&response),
             };
-            let app = SubsonicApp::production(core::ProductionStore::new(
+            let snapshot = core::ProductionStore::new(
                 identity,
                 account,
                 artists,
@@ -8564,7 +8600,8 @@ pub async fn subsonic_mount(
                 songs,
                 track_rows,
                 now_millis as i64,
-            ));
+            );
+            let app = SubsonicApp::production(snapshot.with_art_origin(art_origin));
             respond_document(&app.handle(method, path, query, body))
         })
         .await
@@ -9063,7 +9100,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             )
             .await;
         }
-        handle_with_transport_headers(&ctx, collected_request, &headers_map).await
+        let mut response =
+            handle_with_transport_headers(&ctx, collected_request, &headers_map).await;
+        if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
+            catalogue_art::advertise(&origin, &req.path(), &mut response);
+        }
+        response
     })
     .await;
     // One structured line per served request: route, status, latency, and
@@ -9258,7 +9300,7 @@ mod tests {
                 Ok(snapshot) => snapshot,
                 Err(response) => return respond_document(&response),
             };
-            let app = SubsonicApp::production(core::
+            let snapshot = core::
         "#
         .split_ascii_whitespace()
         .collect();
