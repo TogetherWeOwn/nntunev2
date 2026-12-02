@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runSmokePair } from './production-private-smoke.mjs';
+import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
 import { publishProductionCompanion } from './production-smoke-measure.mjs';
 
 const id = value => `${value.repeat(8)}-1111-4111-8111-111111111111`;
@@ -101,6 +101,21 @@ test('production smoke refuses a shared version pin or different companion datab
     binding.name === 'PRIVATE_TRIAL_UPLOAD_DB' ? { ...binding, id: 'f'.repeat(32) } : binding);
   await assert.rejects(runSmokePair(fixture.mock, plan, actions, signal),
     /Synthetic arm or resting binding readback differs/);
+  assert.deepEqual(fixture.changes, []);
+  assert.deepEqual(fixture.retired, new Set());
+});
+
+test('recovery after refused arming does not retire an unrelated inactive version', async () => {
+  const fixture = provider();
+  const foreign = id('f');
+  fixture.bindings[foreign] = fixture.bindings[apiBase];
+  const plan = { account, sha, scope, apiVersion, companionApiVersion: foreign, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  const callback = () => assert.fail('Unexpected smoke effect');
+  await assert.rejects(runSmokePair(fixture.mock, plan, {
+    publishCompanion: callback, measure: callback, cleanup: callback,
+  }, new AbortController().signal), /Synthetic arm or resting binding readback differs/);
+  await assert.rejects(recoverSmokePair(fixture.mock, plan), /Retirement target does not belong to this smoke/);
   assert.deepEqual(fixture.changes, []);
   assert.deepEqual(fixture.retired, new Set());
 });
