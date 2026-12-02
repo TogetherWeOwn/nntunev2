@@ -656,6 +656,13 @@ its backend TLS guard. [PlanetScale connection behavior](https://planetscale.com
 
 For reader activation, launch readback, and retirement with a bound
 baseline, pass the approved launch database as the `database` argument.
+PlanetScale's provider-owned databases and `template1` can carry default
+PUBLIC CONNECT grants. Verify their owners and ACLs before activation. The
+managed client accepts those default connection grants and requires the
+reader's privileges on the launch database and every customer sibling to
+pass the existing scope checks. Keep the approved reader invocation pinned
+to the launch database, and verify the provider and sibling ACLs after
+retirement.
 
 Keep the private issuance OID and require exclusive custody of the role
 through retirement. A duplicate issuance refuses. After ambiguous issuance,

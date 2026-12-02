@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
+from copy import copy
 from pathlib import Path
 
 import apply_migration
@@ -1100,9 +1101,30 @@ def prove_reader_lifecycle(cluster, pending, *, scenario, database_oid, publish=
         raise FixtureFailure("refuse activation with a plan pinned to another role")
 
     holder = None
+    activation = lifecycle
+    provider_fixture = scenario == "success" and publish is None
     try:
+        if provider_fixture:
+            cluster.ok("model managed public database ACLs", """
+                CREATE ROLE pscale_admin NOLOGIN;
+                CREATE DATABASE pscale_pgbouncer OWNER pscale_admin TEMPLATE template0;
+                CREATE DATABASE pscale_exporter TEMPLATE template0;
+            """)
+            activation = copy(lifecycle)
+            activation._client_issuer = READER_ISSUER
+            cluster.denied("refuse a provider database name with an unexpected owner",
+                           activation.activate(raw, oid, int(time.time()) + MAX_READER_SECONDS, password),
+                           "reader scope refused", **launch)
+            cluster.ok("remove the wrongly owned provider database", "DROP DATABASE pscale_exporter;")
+            fresh = int(time.time()) + MAX_READER_SECONDS
+            cluster.denied("refuse provider defaults on the direct connection path",
+                           lifecycle.activate(raw, oid, fresh, password), "reader scope refused", **launch)
+            cluster.ok("model PUBLIC access to a customer sibling", f"GRANT CONNECT ON DATABASE {SIBLING} TO PUBLIC;")
+            cluster.denied("refuse a managed reader with customer sibling access",
+                           activation.activate(raw, oid, fresh, password), "reader scope refused", **launch)
+            cluster.ok("restore the customer's connection fence", f"REVOKE CONNECT ON DATABASE {SIBLING} FROM PUBLIC;")
         expiry = int(time.time()) + 15
-        cluster.ok("activate with direct physical leaf coverage", lifecycle.activate(raw, oid, expiry, password), **launch)
+        cluster.ok("activate with direct physical leaf coverage", activation.activate(raw, oid, expiry, password), **launch)
         with tempfile.NamedTemporaryFile(dir=cluster.directory, prefix="reader-reference-") as reference:
             reference.write(password.encode("ascii"))
             reference.seek(0)
@@ -1192,6 +1214,8 @@ def prove_reader_lifecycle(cluster, pending, *, scenario, database_oid, publish=
             REVOKE CONNECT ON DATABASE postgres FROM {READER_ISSUER};
             DROP SCHEMA reader_scope CASCADE;
         """, database=LAUNCH)
+        if provider_fixture:
+            cluster.ok("remove the provider ACL fixture", "DROP DATABASE pscale_pgbouncer; DROP ROLE pscale_admin;")
 
 
 def verify_migrated_library_read(cluster):
