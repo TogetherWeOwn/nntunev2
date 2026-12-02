@@ -1,0 +1,90 @@
+# Missing-track requests
+
+Members on an entitled paid plan, and admins, can request a MusicBrainz
+recording or release that has no audio yet. Admins work a deduplicated
+queue. This is post-launch work: it is dormant until an operator switches
+it on.
+
+## Switch
+
+The API Worker var `TRACK_REQUESTS_ENABLED` must be exactly `"1"`. Any
+other value, or no value, leaves every route below answering the plain
+unknown-path 404 before authentication or any database read. Migration
+`0065_track_requests.sql` only adds tables and seeds paid-tier defaults.
+It changes no existing rows.
+
+Switch-on order: apply `0065` through the normal migration procedure,
+confirm the MusicBrainz mirror binding serves the target environment,
+then set the var.
+
+Licence gate: search, release view and request titles read the mirror's
+core tables. ADR 0016 keeps a mirror fed by the filtered hourly Live Data
+Feed under that feed's non-commercial licence. Before you switch this on
+for paying members, the target mirror must be built from the CC0 core
+exports (or a feed with verified commercial coverage). Switching it on for
+admins only, through plan features with every paid plan disabled, does
+not need this.
+
+Switch-off is the reverse of the var alone. Requests already stored stay
+in place and become visible again when the var returns.
+
+## Who may request
+
+- Admins (`users.role = 'admin'`): always, with no monthly limit.
+- Members: the live subscription must resolve to an entitled paid plan
+  (`billing::resolve_effective_plan`), and that plan's `plan_features`
+  row for `track_requests` must be enabled. The reserved `free` plan never
+  qualifies.
+- Each new request or joined request costs one unit of the plan's
+  `monthly_quota` for the UTC calendar month. Asking again for a request
+  you already support costs nothing. A missing quota counts as 0.
+
+Seeded defaults: Plus 5, Pro 15 and Max 40 per month, all enabled.
+
+## Routes
+
+Member routes require a cookie session. A presented bearer gets the
+404, and mutations require the exact Origin.
+
+| Route | Purpose |
+|---|---|
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`) and the caller's requests |
+| `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
+| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
+| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request |
+
+Request outcomes:
+
+- `201 created` or `200 joined`/`already_requested`.
+- `409 conflict` when the caller can already play the target.
+- `402 plan_limit_exceeded` when the quota is spent. The response carries
+  `x-plan-limit: track_requests_month=<n>` and
+  `x-plan-reset: next-utc-month`.
+- `403 forbidden` when the caller is not eligible.
+
+Admin routes keep the non-enumerable admin posture:
+
+| Route | Purpose |
+|---|---|
+| `GET /v1/admin/track-requests` | Queue: open first, most supported first (200 rows) |
+| `PUT /v1/admin/track-requests/{id}` `{status}` | `open`, `fulfilled` or `declined`; audited as `track_request.status_changed` |
+| `GET /v1/admin/plan-features` | Every plan's `track_requests` switch and quota |
+| `PUT /v1/admin/plan-features/{plan}/track_requests` `{enabled, monthly_quota}` | Edit one paid plan; quota 0–10000; audited as `plan_feature.changed` |
+
+## Fulfilment
+
+An open request is fulfilled when a shared library ledger row (`library`
+with a NULL owner) carries its release MBID or recording MBID, compared
+case-insensitively. The admin queue read sweeps every open request. A
+member read sweeps only that member's requests. The ingest write path is
+unchanged. Admins can also fulfil or decline by hand. Reopening a request
+refuses while another request for the same target is open.
+
+## Data
+
+- `plan_features`: per-plan feature switch and quota.
+- `track_requests`: one row per request. A partial unique index allows
+  only one `open` row per kind and MBID. Titles are CC0 MusicBrainz core
+  data that the server copies from the mirror.
+- `track_request_supporters`: who asked and when. Rows cascade with
+  account deletion. A resolving admin's deletion only clears `resolved_by`.

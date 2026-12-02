@@ -9396,6 +9396,22 @@ where
         ("POST", requests::RELEASE_PATH) if ctx.cfg.track_requests => {
             requests::release(ctx, req, expected_session_binding).await
         }
+        ("GET", requests::ADMIN_PATH) if ctx.cfg.track_requests => {
+            requests::admin_list(ctx, req).await
+        }
+        ("PUT", path)
+            if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_ITEM_PREFIX) =>
+        {
+            requests::admin_set_status(ctx, req).await
+        }
+        ("GET", requests::ADMIN_PLAN_FEATURES_PATH) if ctx.cfg.track_requests => {
+            requests::admin_plan_features(ctx, req).await
+        }
+        ("PUT", path)
+            if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_PLAN_FEATURE_PREFIX) =>
+        {
+            requests::admin_set_plan_feature(ctx, req).await
+        }
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served
         // native paths); unserved shapes stay 404 on preflight too.

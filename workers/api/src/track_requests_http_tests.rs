@@ -26,6 +26,18 @@ fn routes() -> Vec<(&'static str, String, Option<String>)> {
             "/v1/track-requests/release".into(),
             Some(json!({"mbid": RELEASE}).to_string()),
         ),
+        ("GET", "/v1/admin/track-requests".into(), None),
+        (
+            "PUT",
+            "/v1/admin/track-requests/req".into(),
+            Some(json!({"status": "declined"}).to_string()),
+        ),
+        ("GET", "/v1/admin/plan-features".into(), None),
+        (
+            "PUT",
+            "/v1/admin/plan-features/plus/track_requests".into(),
+            Some(json!({"enabled": true, "monthly_quota": 3}).to_string()),
+        ),
     ]
 }
 
@@ -358,6 +370,151 @@ fn release_view_marks_availability_and_request_state() {
         &admin,
     );
     assert_eq!(unknown.status, 404);
+}
+
+#[test]
+fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    let plus = magic_login(&h, "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &plus, "recording", SONG_A))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unknown = h.call_full("GET", "/v1/no-such-route", None, None, None);
+
+    // Members see the admin namespace as the unknown path.
+    for (method, path, payload) in routes()
+        .into_iter()
+        .filter(|r| r.1.starts_with("/v1/admin/"))
+    {
+        let resp = h.call_full(method, &path, payload, Some(plus.clone()), Some(ORIGIN));
+        assert_eq!(
+            (resp.status, &resp.body),
+            (404, &unknown.body),
+            "{method} {path}"
+        );
+    }
+
+    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
+    assert_eq!(queue.status, 200, "{}", queue.body);
+    assert_eq!(body(&queue)["requests"][0]["id"], json!(id));
+    assert_eq!(body(&queue)["requests"][0]["supporters"], 1);
+
+    let item = format!("/v1/admin/track-requests/{id}");
+    let bad = send(&h, "PUT", &item, Some(json!({"status": "done"})), &admin);
+    assert_eq!(bad.status, 422);
+    // Positional arrays are not the object contract.
+    let array = send(&h, "PUT", &item, Some(json!(["declined"])), &admin);
+    assert_eq!(array.status, 422);
+    let declined = send(
+        &h,
+        "PUT",
+        &item,
+        Some(json!({"status": "declined"})),
+        &admin,
+    );
+    assert_eq!(declined.status, 200, "{}", declined.body);
+    assert_eq!(body(&declined)["previous_status"], "open");
+    let missing = send(
+        &h,
+        "PUT",
+        "/v1/admin/track-requests/nope",
+        Some(json!({"status": "declined"})),
+        &admin,
+    );
+    assert_eq!(missing.status, 404);
+    // The member sees the outcome.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert_eq!(me["requests"][0]["status"], "declined");
+
+    // Auto-fulfil: shared audio lands, the next queue read sweeps.
+    assert_eq!(
+        send(&h, "PUT", &item, Some(json!({"status": "open"})), &admin).status,
+        200
+    );
+    h.store
+        .track_shared_audio
+        .borrow_mut()
+        .insert(SONG_A.to_string());
+    let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
+    assert_eq!(queue["requests"][0]["status"], "fulfilled");
+    assert_eq!(queue["requests"][0]["resolved_at"], NOW);
+
+    // Plan features: list, write, validation.
+    let plans = body(&send(&h, "GET", "/v1/admin/plan-features", None, &admin));
+    assert_eq!(plans["plans"][1]["plan_id"], "plus");
+    assert_eq!(
+        plans["plans"][1]["features"]["track_requests"]["monthly_quota"],
+        1
+    );
+    let path = "/v1/admin/plan-features/plus/track_requests";
+    let set = send(
+        &h,
+        "PUT",
+        path,
+        Some(json!({"enabled": true, "monthly_quota": 7})),
+        &admin,
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(
+        set_previous(&set),
+        json!({"enabled": true, "monthly_quota": 1})
+    );
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert_eq!(me["quota"]["limit"], 7);
+    for (path, payload, status) in [
+        (path, json!([true, 3]), 422),
+        (path, json!({"enabled": true, "monthly_quota": 10_001}), 422),
+        (
+            "/v1/admin/plan-features/free/track_requests",
+            json!({"enabled": true, "monthly_quota": 1}),
+            422,
+        ),
+        (
+            "/v1/admin/plan-features/gold/track_requests",
+            json!({"enabled": true, "monthly_quota": 1}),
+            404,
+        ),
+        (
+            "/v1/admin/plan-features/plus/other",
+            json!({"enabled": true, "monthly_quota": 1}),
+            404,
+        ),
+        (
+            path,
+            json!({"enabled": true, "monthly_quota": 1, "extra": 1}),
+            422,
+        ),
+    ] {
+        let resp = send(&h, "PUT", path, Some(payload), &admin);
+        assert_eq!(resp.status, status, "{path}: {}", resp.body);
+    }
+    // Switching a tier off removes eligibility immediately.
+    let off = send(
+        &h,
+        "PUT",
+        path,
+        Some(json!({"enabled": false, "monthly_quota": 7})),
+        &admin,
+    );
+    assert_eq!(off.status, 200);
+    assert_eq!(ask(&h, &plus, "recording", SONG_B).status, 403);
+    assert_eq!(
+        *h.store.track_audit.borrow(),
+        [
+            crate::track_requests::STATUS_CHANGED_AUDIT_ACTION,
+            crate::track_requests::STATUS_CHANGED_AUDIT_ACTION,
+            crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION,
+            crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION,
+        ]
+    );
+}
+
+fn set_previous(resp: &Response) -> serde_json::Value {
+    body(resp)["previous"].clone()
 }
 
 #[test]
