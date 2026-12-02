@@ -58,9 +58,14 @@ const reconfirm = (bucket) => async (t) => {
   assert.deepEqual([...mediaVersions], ['media-other-version']);
   assert.deepEqual([...pageVersions], ['page-other-version']);
 };
-for (const name of [bucket, 'nntune-staging']) {
-  test(`reconfirms exact versions after interrupted cleanup of ${name}`, reconfirm(name));
-}
+test(`reconfirms exact versions after interrupted cleanup of ${bucket}`, reconfirm(bucket));
+
+test('refuses Kofra retirement before any provider request', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected fetch'));
+  await assert.rejects(cleanup('nntune-staging', mediaKey, mediaVersion, sidecarKey, pageVersion),
+    (error) => error === 'Refused');
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
 test('requires a fresh exact-version HEAD after the first absence read fails', async (t) => {
   const media = `https://fixture.test:8443/${bucket}/${mediaKey}?versionId=${encodeURIComponent(mediaVersion)}`;

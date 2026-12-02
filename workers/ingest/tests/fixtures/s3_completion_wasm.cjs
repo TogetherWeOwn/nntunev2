@@ -346,6 +346,32 @@ test('signs the sealer-derived sidecar page and captures its returned version', 
   assert.equal(receipt.version, version);
 });
 
+for (const existing of [false, true]) {
+  test(`Kofra sidecar pins a ${existing ? 'pre-existing' : 'new'} content-addressed page`, async (t) => {
+    const bucket = 'nntune-staging';
+    const etag = '"page-etag"';
+    let bytes;
+    let address;
+    const methods = [];
+    t.mock.method(globalThis, 'fetch', async (request) => {
+      methods.push(request.method);
+      if (request.method === 'PUT') {
+        const body = Buffer.from(await request.clone().arrayBuffer());
+        address = sha256(body);
+        bytes = await verifySignedRequest(request, 'PUT', '', { 'if-none-match': '*',
+          'x-amz-checksum-sha256': checksum(body) }, `${sidecarKey}/${address}`, bucket);
+        return new Response(null, { status: existing ? 412 : 200, headers: { etag } });
+      }
+      await verifySignedRequest(request, 'HEAD', '', { 'x-amz-checksum-mode': 'ENABLED' }, `${sidecarKey}/${address}`, bucket);
+      return new Response(null, { headers: { etag, 'content-length': String(bytes.length) } });
+    });
+    const receipt = JSON.parse(await complete('sidecar-kofra'));
+    assert.deepEqual(methods, existing ? ['PUT', 'HEAD'] : ['PUT']);
+    assert.deepEqual(bytes, Buffer.from(receipt.expectedPage, 'hex'));
+    assert.equal(receipt.version, `kofra:${address}:${etag}:`);
+  });
+}
+
 test('refuses sidecar PUT for a different provider or bucket or an expired deadline', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', () => { throw new Error('unexpected fetch'); });
   for (const mode of ['sidecar-foreign', 'sidecar-bucket', 'sidecar-expired']) {
