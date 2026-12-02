@@ -9299,7 +9299,7 @@ mod tests {
                 Ok(snapshot) => snapshot,
                 Err(response) => return respond_document(&response),
             };
-            let app = SubsonicApp::production(core::
+            let snapshot = core::
         "#
         .split_ascii_whitespace()
         .collect();

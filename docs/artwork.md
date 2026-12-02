@@ -1,7 +1,5 @@
 # Catalogue artwork
 
-Public misses point to `/v1/art/placeholder`. Use `credit=1` for Commons attribution.
-
 1. Provision proxied DNS for `art-staging.nntune.com` outside app Access. Use
    the protected staging deploy with `ART_STAGING_ENABLED=true` and `HYPERDRIVE_ID_MB`.
 2. Record the staged SHA. Verify web and Subsonic artwork, anonymous image hits
