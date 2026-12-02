@@ -32,7 +32,7 @@ after release approval. Dispatch from protected main with the approved SHA and p
 
 1. Qualify the isolated staging maintenance Worker. [Seed production](../ops.md#production-seed-precondition-one-time) and pin its SHA, version, deployment and module bytes.
 2. Bootstrap `nntunev2_production`. Verify the empty baseline and pre-schema snapshot. Keep the one-use owner invitation in private custody.
-3. Record the migration SHA, provision scoped Hyperdrive and publish the unrouted API.
+3. Record the migration SHA, provision scoped Hyperdrive and publish the unrouted API. In the production Environment, pin the approved ISRG Root X1 certificate ID as `PRODUCTION_DB_CA_CERTIFICATE_ID`. Grant the Hyperdrive provisioning token Account SSL and Certificates Read for the CA and association readbacks. Provisioning requires the reviewed CA fingerprint, an active Hyperdrive association and a cache-disabled `verify-full` configuration. API deployment and edge cutover recheck the same TLS mode and CA ID.
 4. Verify Access and record edge IDs. Clear `PRODUCTION_FIRST_LAUNCH_MODE` before Web promotion.
 5. For a successor, withdraw the edge, requalify and pin `PRODUCTION_REPLACED_API_SHA`. Recover Web with the sealed intent and keep Access in force. After partial withdrawal, record the remaining route IDs and use `dns_id: null` if DNS is gone.
 

@@ -12,6 +12,7 @@ const env = {
   DOMAIN: 'nntune.com', GITHUB_RUN_ATTEMPT: '1', CLOUDFLARE_ACCOUNT_ID: id('a'),
   PRODUCTION_ZONE_ID: id('b'), WORKER_ID: id('c'), PRODUCTION_API_HYPERDRIVE_ID: id('d'),
   PRODUCTION_DB_HOST: 'launch.postgres.psdb.cloud', PRODUCTION_DB_RUNTIME_LOGIN: 'runtime.branch',
+  PRODUCTION_DB_CA_CERTIFICATE_ID: version,
   PRODUCTION_INVITES_REQUIRED: 'true', PRODUCTION_MAINTENANCE_VERSION: version, PRODUCTION_MAINTENANCE_SHA: 'b'.repeat(40),
   PRODUCTION_MAINTENANCE_DEPLOYMENT: deployment, PRODUCTION_ACCESS_OWNER_EMAIL: 'owner@example.test',
   PRODUCTION_ACCESS_OTP_ID: version, PRODUCTION_ACCESS_SERVICE_TOKEN_ID: deployment,
@@ -33,6 +34,7 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
       id: env.PRODUCTION_API_HYPERDRIVE_ID, caching: { disabled: true }, origin: {
         database, host: env.PRODUCTION_DB_HOST, user: env.PRODUCTION_DB_RUNTIME_LOGIN, port: 5432, scheme: 'postgres',
       },
+      mtls: { sslmode: 'verify-full', ca_certificate_id: env.PRODUCTION_DB_CA_CERTIFICATE_ID },
     });
     if (path.endsWith('/deployments')) return reply({ deployments: [{
       id: deployment, strategy: 'percentage', versions: [{ version_id: version, percentage: 100 }],
