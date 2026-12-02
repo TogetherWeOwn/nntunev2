@@ -147,7 +147,11 @@ jobs:
         if: steps.staging.outputs.configured == 'true'
         timeout-minutes: 10
         working-directory: e2e
-        run: npx playwright install --with-deps --only-shell chromium
+        # The hosted image already carries Chromium's libraries; fall back to
+        # an apt install only if a real launch fails.
+        run: |
+          npx playwright install --only-shell chromium
+          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())" || npx playwright install-deps chromium
 
       - name: Run synthetic smoke
         id: smoke

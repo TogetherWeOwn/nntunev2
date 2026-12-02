@@ -187,8 +187,22 @@ jobs:
       # no binary is present). Distro par2cmdline proves spec-level interop of
       # the emitted bytes; production repair stays on the pinned
       # par2cmdline-turbo image (see containers/repair/Dockerfile).
+      # One pinned noble .deb by digest, with a mirror fallback, instead of
+      # an apt index refresh on every run.
       - name: Install reference par2 binary for creator interop test
-        run: sudo apt-get update && sudo apt-get install -y par2
+        env:
+          PAR2_DEB: pool/universe/p/par2cmdline/par2_0.8.1-3build1_amd64.deb
+          PAR2_SHA512: 60cc1be9faa71e5d553bccde51856f19f6e50832ed89434184d595918c2f27b272f996acecb2f03a56f6e50cb0fdce9130b55a72ec1d3295b9098cdcacba0742
+        run: |
+          set -euo pipefail
+          deb="$RUNNER_TEMP/par2.deb"
+          for mirror in https://archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
+            curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 60 "$mirror/$PAR2_DEB" -o "$deb" &&
+              printf '%s  %s\n' "$PAR2_SHA512" "$deb" | sha512sum --check --status && break
+            if [ -e "$deb" ]; then rm -- "$deb"; fi
+          done
+          sudo dpkg -i "$deb"
+          par2 --version | head -1
       - run: cargo test --workspace
       - name: Check ETL timestamps through the native importer validator
         run: bash containers/mb-import/tests/test_etl_timestamp_contract.sh

@@ -139,8 +139,13 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - name: Restore Worker tool build cache saved by main CI
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Install pinned Worker tools
-        run: python3 -I .github/scripts/worker_tools.py install
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
       - name: Build the isolated cleanup Worker
         working-directory: workers/api
         run: |
@@ -521,9 +526,15 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Restore Worker tool build cache saved by main CI
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true'
-        run: python3 -I .github/scripts/worker_tools.py install
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
       - name: Build api with canonical tools
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/api
@@ -1100,9 +1111,15 @@ jobs:
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Restore Worker tool build cache saved by main CI
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true'
-        run: python3 -I .github/scripts/worker_tools.py install
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
       - name: Build mb with canonical tools
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/mb
@@ -1261,9 +1278,15 @@ jobs:
               echo "Enable only after search intake closes — runbook step 1."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Restore Worker tool build cache saved by main CI
+        if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare canonical Worker tools
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
-        run: python3 -I .github/scripts/worker_tools.py install
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install
       - name: Build ingest with canonical tools
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true'
         working-directory: workers/ingest
@@ -1507,8 +1530,13 @@ jobs:
           persist-credentials: false
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - name: Restore Worker tool build cache saved by main CI
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Prepare pinned Stream tools
-        run: python3 -I .github/scripts/worker_tools.py install stream
+        run: CARGO_TARGET_DIR="$RUNNER_TEMP/worker-tools-target" python3 -I .github/scripts/worker_tools.py install stream
       - name: Build stream with canonical tools
         working-directory: workers/stream
         run: |
@@ -1658,7 +1686,11 @@ jobs:
           package-manager-cache: false
       - name: Install the private journey runner
         working-directory: e2e
-        run: npm ci && npx playwright install --with-deps chromium
+        # The hosted image already carries Chromium's libraries; fall back to
+        # an apt install only if a real launch fails.
+        run: |
+          npm ci && npx playwright install chromium
+          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())" || npx playwright install-deps chromium
       - name: Observe opening private staging deployments
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
