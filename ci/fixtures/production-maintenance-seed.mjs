@@ -44,6 +44,9 @@ export function seedTransport({ account, checkedAt, sha, version, workerId }, ov
       envelope = { ...list(seed ? [seed] : [], seed ? 1 : 0),
         ...(seed ? overrides.versionReadback : overrides.versions) };
     } else if (path === `${script}/settings`) {
+      if (overrides.settingsResponse) {
+        return Response.json(overrides.settingsResponse.body, { status: overrides.settingsResponse.status });
+      }
       envelope = { result: { bindings: [], ...overrides.settings } };
     } else {
       assert.equal(path, `${pinned}/versions/${version}`);

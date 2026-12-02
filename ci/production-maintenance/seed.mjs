@@ -35,7 +35,8 @@ export function requireCompletePage(response, items, count, label) {
 
 export function cloudflare(account, token, request) {
   const root = `https://api.cloudflare.com/client/v4/accounts/${account}/workers`;
-  return async function api(path, label, data) {
+  return async function api(path, label, data, { allowVersionlessSettings = false } = {}) {
+    const versionlessSettings = allowVersionlessSettings && !data && path === `/scripts/${name}/settings`;
     let response;
     let body;
     try {
@@ -44,9 +45,14 @@ export function cloudflare(account, token, request) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: data ? JSON.stringify(data) : undefined,
       });
-      if (response.ok) body = await response.json();
+      if (response.ok || (versionlessSettings && response.status === 404)) body = await response.json();
     } catch {
       throw new Error(`${label}: Cloudflare request or JSON read failed`);
+    }
+    if (versionlessSettings && response.status === 404 && body?.success === false &&
+        body.result === null && Array.isArray(body.errors) && body.errors.length === 1 &&
+        body.errors[0]?.code === 10222) {
+      return null;
     }
     if (!response.ok) throw new Error(`${label}: Cloudflare refused (HTTP ${response.status})`);
     if (body?.success !== true || !empty(body.errors) || body.result == null) {
@@ -81,8 +87,10 @@ export async function seedMaintenance({ account, token, worker, sha, routeProof,
   requireCompletePage(deployments, deployments.result.deployments, 0, 'deployments');
   const versions = await api(`${pinned}/versions${page}`, 'Version inventory');
   requireCompletePage(versions, versions.result, 0, 'versions');
-  const { result: settings } = await api(`${script}/settings`, 'Binding inventory');
-  if (!empty(settings.bindings)) throw new Error('Worker bindings are not confirmed empty');
+  // Cloudflare returns 10222 for versioned settings when an empty Worker has
+  // no versions. The complete deployment and version lists must agree first.
+  const settings = await api(`${script}/settings`, 'Binding inventory', undefined, { allowVersionlessSettings: true });
+  if (settings !== null && !empty(settings.result.bindings)) throw new Error('Worker bindings are not confirmed empty');
 
   const code = readFileSync(new URL('./worker.mjs', import.meta.url));
   requireRouteProof(routeProof, worker, sha, now());

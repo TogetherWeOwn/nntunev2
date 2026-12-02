@@ -133,6 +133,24 @@ test('empty Worker is seeded once, read back at 100%, and refuses re-entry', asy
   assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
 });
 
+test('versionless Worker settings are accepted only with complete empty inventories', async () => {
+  const body = { success: false, result: null, errors: [{ code: 10222 }] };
+  const settingsResponse = { status: 404, body };
+  const { calls, run } = cloudflareFixture({ settingsResponse });
+  assert.equal(await run(), version);
+  assert.equal(calls.filter(([method]) => method === 'POST').length, 1);
+  for (const [overrides, reason] of [
+    [{ settingsResponse, versions: { result: [{}] } }, /exactly 0 versions/],
+    [{ settingsResponse: { status: 403, body } }, /Binding inventory.*HTTP 403/],
+    [{ settingsResponse: { status: 404, body: { ...body, errors: [{ code: 10007 }] } } }, /Binding inventory.*HTTP 404/],
+    [{ settingsResponse: { status: 404, body: { ...body, result: {} } } }, /Binding inventory.*HTTP 404/],
+  ]) {
+    const refused = cloudflareFixture(overrides);
+    await assert.rejects(refused.run(), reason);
+    assert.ok(refused.calls.every(([method]) => method === 'GET'));
+  }
+});
+
 test('incumbent, exposed or uncertain Worker never reaches a write', async () => {
   for (const [overrides, diagnostic] of [
     [{ unregistered: true }, /Worker identity.*HTTP 404/],
