@@ -26,15 +26,16 @@ approves applicability and QA separately approves the executable mapping
 against the protected live evidence. Enrollment requires a reviewed policy
 change. Synthetic receipts are for rehearsal only.
 
-Production preflight currently refuses application promotion, even when the
-lane is enabled. Maintenance bootstrap requires a passing ordinary full journey
+Production preflight requires the separate `PRODUCTION_APP_PROMOTION_ENABLED`
+flag. The legacy maintenance bootstrap requires a passing ordinary full journey
 and a matching receipt under the approved ordinary contract. An armed private
 run skips the ordinary journey. If a reviewed path opens the app lane, the
 staging-evidence verifier requires the approved private journey and the exact
 staging deployment evidence. That path must also support timely trial cleanup.
-Production API/data-plane and Access cutover still need protected lanes, evidence and
-fallback. Keep deployment and release approvals pending in the candidate record
-until their evidence is available.
+Use the [protected first-launch phases](ops/personal-production.md#protected-first-launch-phases)
+for the binding-free maintenance artifact, production database and API, and
+Access cutover. Keep deployment and release approvals pending in the candidate
+record until their evidence is available.
 [Staging deploy](../.github/workflows/deploy.yml) ·
 [Production preflight](../.github/workflows/deploy-production.yml) ·
 [Staging admission policy](../ci/staging-admission-policy.json) ·

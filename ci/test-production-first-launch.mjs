@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { firstLaunch } from './production-first-launch.mjs';
+import { firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
 
 const id = kind => kind.repeat(32);
 const version = 'a1111111-1111-1111-1111-111111111111';
@@ -125,4 +125,19 @@ test('failed authenticated smoke withdraws DNS before routes and retains Access'
   assert.match(deletes[0][1], /dns_records/);
   assert.equal(state.routes.length + state.records.length, 0);
   assert.equal(state.apps.length, 1);
+});
+
+test('Web upload follows the live API and migration gate', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
+  const gate = workflow.indexOf('await verifyLiveApi(process.env);');
+  const upload = workflow.indexOf('name: Upload reviewed production version');
+  assert.ok(gate >= 0 && upload > gate);
+  assert.match(workflow.slice(0, gate), /MIGRATED_SHA: \$\{\{ vars\.PRODUCTION_MIGRATED_SHA \}\}/);
+});
+
+test('Web promotion requires the candidate migration and authenticated API build', async () => {
+  const health = build_sha => async () => Response.json({ ok: true, build_sha });
+  await verifyLiveApi(env, health(sha));
+  await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
+  await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
 });
