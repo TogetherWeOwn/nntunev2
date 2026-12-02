@@ -57,10 +57,16 @@ const PREFLIGHT_PATHS = ['/healthz', '/v1/plans'] as const;
 /**
  * The Worker's single generic anonymous-denial message, pinned in
  * `generic_auth` (`workers/api/src/handlers.rs`): every anonymous 401 body
- * is exactly `{error: <this string>}`. Any other message is a distinguishing
- * oracle; any extra key is an account-data oracle.
+ * carries this exact message and the Worker’s public request reference. A
+ * different message or an additional field could expose account information.
  */
 const GENERIC_ANONYMOUS_401_MESSAGE = 'check your email and try again';
+
+function assertRequestReference(value: unknown, context: string): void {
+  if (typeof value !== 'string' || !/^[0-9a-f]{16}$/.test(value)) {
+    throw new Error(`[${context}] error request_id must be 16 lowercase hexadecimal digits.`);
+  }
+}
 
 export interface DenialProbe {
   status: number;
@@ -108,10 +114,8 @@ function assertNoSetCookie(headers: Record<string, string>, context: string): vo
 
 /**
  * The generic anonymous 401 verdict: exactly 401, a JSON body that is
- * exactly the single `error` key carrying the generic denial message (the
- * Worker's `generic_auth` shape — never the typed `{code, message,
- * retryable}` envelope, never a per-gate message, never a superset with
- * account fields), and no cookie. Every failure names the gate (fixed
+ * limited to the generic denial message and a public request reference,
+ * with no app cookie. Every failure names the gate (fixed
  * context + status) and key names only, never a value.
  */
 export function assertGenericAnonymous401(probe: DenialProbe): void {
@@ -141,12 +145,13 @@ export function assertGenericAnonymous401(probe: DenialProbe): void {
   }
   const record = parsed as Record<string, unknown>;
   const keys = Object.keys(record).sort();
-  if (keys.join(',') !== 'error') {
+  if (keys.join(',') !== 'error,request_id') {
     throw new Error(
-      `[${context}] anonymous 401 body must be exactly the single error key, ` +
+      `[${context}] anonymous 401 body must be exactly the error and request_id keys, ` +
         `got keys: ${keys.join(', ') || '(empty)'}.`,
     );
   }
+  assertRequestReference(record.request_id, context);
   if (record.error !== GENERIC_ANONYMOUS_401_MESSAGE) {
     throw new Error(
       `[${context}] anonymous 401 body carries a non-generic error message: ` +
@@ -255,12 +260,13 @@ export function assertNotFoundEnvelope(probe: DenialProbe): void {
   }
   const record = parsed as Record<string, unknown>;
   const keys = Object.keys(record).sort();
-  if (keys.join(',') !== 'code,message,retryable') {
+  if (keys.join(',') !== 'code,message,request_id,retryable') {
     throw new Error(
-      `[${context}] 404 body must be exactly the envelope keys (code, message, retryable), ` +
+      `[${context}] 404 body must be exactly the envelope keys (code, message, request_id, retryable), ` +
         `got keys: ${keys.join(', ') || '(empty)'}.`,
     );
   }
+  assertRequestReference(record.request_id, context);
   if (record.code !== 'not_found') {
     throw new Error(
       `[${context}] 404 envelope code must be not_found ` +
@@ -282,10 +288,29 @@ export function assertNotFoundEnvelope(probe: DenialProbe): void {
 }
 
 test.describe('anonymous worker verdicts (offline, no staging)', () => {
+  const requestId = '9abe527c11fdcd10';
+  const workerBody = (fields: Record<string, unknown>) => JSON.stringify({ ...fields, request_id: requestId });
+
+  test('validates the public request reference on both Worker error shapes', () => {
+    const shapes = [
+      { status: 401, fields: { error: GENERIC_ANONYMOUS_401_MESSAGE }, check: assertGenericAnonymous401 },
+      { status: 404, fields: { code: 'not_found', message: 'not found', retryable: false }, check: assertNotFoundEnvelope },
+    ];
+    for (const { status, fields, check } of shapes) {
+      const probe = (bodyText: string) => ({ status, headers: {}, context: 'offline', bodyText });
+      check(probe(JSON.stringify({ ...fields, request_id: requestId })));
+      expect(() => check(probe(JSON.stringify(fields)))).toThrow(/request_id/);
+      for (const value of ['SENTINEL_REQUEST_VALUE', requestId.toUpperCase(), requestId.slice(1), 123, null]) {
+        expect(() => check(probe(JSON.stringify({ ...fields, request_id: value }))))
+          .toThrow(/^\[offline\] error request_id must be 16 lowercase hexadecimal digits\.$/);
+      }
+    }
+  });
+
   test('requires the application 401 without Library data or a session binding', async () => {
     const origin = 'https://library.example.test';
     const url = `${origin}${API.library}`;
-    const body = '{"error":"check your email and try again"}';
+    const body = workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE });
     const access = { 'CF-Access-Client-Id': 'fixture-id', 'CF-Access-Client-Secret': 'fixture-secret' };
     const probe = (status: number, text: string, headers: Record<string, string> = {}) => {
       const request = {
@@ -308,8 +333,8 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     }
     await expect(probe(401, '<html>Not found</html>')).rejects.toThrow(/not JSON/);
     await expect(
-      probe(401, '{"error":"check your email and try again","items":[{"id":"fixture"}]}'),
-    ).rejects.toThrow(/single error key/);
+      probe(401, workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE, items: [{"id": "fixture"}] })),
+    ).rejects.toThrow(/exactly the error and request_id keys/);
     await expect(probe(401, body, { 'X-NNTune-Session-Binding': 'fixture' })).rejects.toThrow(/session binding/);
   });
 
@@ -317,7 +342,7 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     const ok = {
       status: 401,
       headers: {},
-      bodyText: '{"error":"check your email and try again"}',
+      bodyText: workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE }),
       context: 'offline',
     };
     assertGenericAnonymous401(ok);
@@ -336,64 +361,64 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     expect(
       () => assertGenericAnonymous401({ ...ok, bodyText: '{"code":"unauthorized"}' }),
       'typed envelope without the generic error key must fail',
-    ).toThrow(/exactly the single error key/);
+    ).toThrow(/exactly the error and request_id keys/);
     expect(
-      () => assertGenericAnonymous401({ ...ok, bodyText: '{"error":""}' }),
+      () => assertGenericAnonymous401({ ...ok, bodyText: workerBody({ error: '' }) }),
       'empty error message must fail as non-generic',
     ).toThrow(/non-generic error message/);
     for (const key of ['code', 'message', 'retryable']) {
       const bodyText =
         key === 'retryable'
-          ? '{"error":"check your email and try again","retryable":false}'
-          : `{"error":"check your email and try again","${key}":"x"}`;
+          ? workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE, retryable: false })
+          : workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE, [key]: 'x' });
       expect(
         () => assertGenericAnonymous401({ ...ok, bodyText }),
         `generic error mixed with typed-envelope key '${key}' must fail`,
-      ).toThrow(/exactly the single error key/);
+      ).toThrow(/exactly the error and request_id keys/);
     }
     // A distinguishing per-gate message is an existence oracle even with the
     // right keys: only the exact generic denial passes, and the failure must
     // not echo the distinguishing text.
     let distinguishing = '';
     try {
-      assertGenericAnonymous401({ ...ok, bodyText: '{"error":"plans not found for this user"}' });
+      assertGenericAnonymous401({ ...ok, bodyText: workerBody({ error: 'plans not found for this user' }) });
     } catch (error) {
       distinguishing = (error as Error).message;
     }
     expect(distinguishing, 'distinguishing message must fail').toMatch(/non-generic error message/);
     expect(distinguishing).not.toContain('plans not found for this user');
     // A superset carrying account fields is an account-data oracle even with
-    // the right message: only the single error key passes.
+    // the right message: only the documented keys pass.
     expect(
       () =>
         assertGenericAnonymous401({
           ...ok,
-          bodyText:
-            '{"error":"check your email and try again",' +
-            '"provider_configured":true,"user_id":"u","updated_at":"t"}',
+          bodyText: workerBody({
+            error: GENERIC_ANONYMOUS_401_MESSAGE, provider_configured: true, user_id: 'u', updated_at: 't',
+          }),
         }),
       'superset body with account fields must fail',
-    ).toThrow(/exactly the single error key/);
+    ).toThrow(/exactly the error and request_id keys/);
     expect(
       () =>
         assertGenericAnonymous401({
           ...ok,
-          bodyText: '{"error":"check your email and try again","extra":"x"}',
+          bodyText: workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE, extra: 'x' }),
         }),
       'extra non-credential key must fail',
-    ).toThrow(/exactly the single error key/);
+    ).toThrow(/exactly the error and request_id keys/);
     // The failure names the offending key but never its value.
     let credentialed = '';
     try {
       assertGenericAnonymous401({
         ...ok,
-        bodyText: '{"error":"check your email and try again","session":"SENTINEL_SESSION_VALUE"}',
+        bodyText: workerBody({ error: GENERIC_ANONYMOUS_401_MESSAGE, session: 'SENTINEL_SESSION_VALUE' }),
       });
     } catch (error) {
       credentialed = (error as Error).message;
     }
     expect(credentialed, 'credential-shaped keys must fail without echoing values').toMatch(
-      /exactly the single error key/,
+      /exactly the error and request_id keys/,
     );
     expect(credentialed).toContain('session');
     expect(credentialed).not.toContain('SENTINEL_SESSION_VALUE');
@@ -439,7 +464,7 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
     const ok = {
       status: 404,
       headers: {},
-      bodyText: '{"code":"not_found","message":"not found","retryable":false}',
+      bodyText: workerBody({ code: 'not_found', message: 'not found', retryable: false }),
       context: 'offline',
     };
     assertNotFoundEnvelope(ok);
@@ -458,7 +483,7 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
       () =>
         assertNotFoundEnvelope({
           ...ok,
-          bodyText: '{"code":"unauthorized","message":"m","retryable":false}',
+          bodyText: workerBody({ code: 'unauthorized', message: 'm', retryable: false }),
         }),
       'wrong code must fail',
     ).toThrow(/code must be not_found/);
@@ -466,7 +491,7 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
       () =>
         assertNotFoundEnvelope({
           ...ok,
-          bodyText: '{"code":"not_found","message":"m","retryable":true}',
+          bodyText: workerBody({ code: 'not_found', message: 'm', retryable: true }),
         }),
       'retryable 404 must fail',
     ).toThrow(/non-retryable/);
@@ -474,7 +499,7 @@ test.describe('anonymous worker verdicts (offline, no staging)', () => {
       () =>
         assertNotFoundEnvelope({
           ...ok,
-          bodyText: '{"code":"not_found","message":"","retryable":false}',
+          bodyText: workerBody({ code: 'not_found', message: '', retryable: false }),
         }),
       'empty message must fail',
     ).toThrow(/non-empty string/);
