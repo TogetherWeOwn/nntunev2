@@ -609,6 +609,26 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap(),
         StatusOutcome::ActorNotAdmin
     );
+    // The admin queue sweep is gated the same way: with SONG_B now
+    // shared, a fenced admin's sweep writes nothing and req-b2 stays open.
+    client
+        .batch_execute(&format!(
+            "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+             VALUES ('tr-shared-b', 'tr-shared-b', NULL, NULL, ARRAY['{SONG_B}'])"
+        ))
+        .await
+        .unwrap();
+    assert!(!admin_sweep_on(&mut client, ADMIN, NOW + 6).await.unwrap());
+    // A deletion-fenced member's read sweeps nothing either.
+    assert!(!member_sweep_on(&mut client, DELETING, NOW + 6)
+        .await
+        .unwrap());
+    let b2: String = client
+        .query_one("SELECT status FROM track_requests WHERE id = 'req-b2'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(b2, "open");
 
     // The month window is half-open: a row at the next month's first
     // second does not count against this month.

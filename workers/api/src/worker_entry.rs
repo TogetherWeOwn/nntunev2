@@ -7009,8 +7009,17 @@ impl Store for PgStore {
     ) -> Result<u64, StoreError> {
         Self::bounded(
             async {
-                let client = self.connect().await?;
-                crate::track_requests::sweep_fulfilled_on(&client, now, supporter).await
+                let mut client = self.connect().await?;
+                match supporter {
+                    // Member reads sweep only that member's requests, and
+                    // never for a deletion-fenced account.
+                    Some(user_id) => {
+                        crate::track_requests::member_sweep_on(&mut client, user_id, now)
+                            .await
+                            .map(u64::from)
+                    }
+                    None => crate::track_requests::sweep_fulfilled_on(&client, now, None).await,
+                }
             },
             TOTAL_TIMEOUT_MS,
         )
