@@ -144,14 +144,16 @@ async function assertMatrixRefusal(
           message: c.expectedStatus === 403 ? 'insufficient scope' : 'not found',
           retryable: false,
         };
+  const fields = typeof body === 'object' && body !== null && !Array.isArray(body)
+    ? (body as Record<string, unknown>)
+    : undefined;
+  const requestId = fields?.request_id;
   if (
-    typeof body !== 'object' ||
-    body === null ||
-    Array.isArray(body) ||
-    Object.keys(body).length !== Object.keys(expected).length ||
-    !Object.entries(expected).every(
-      ([key, value]) => (body as Record<string, unknown>)[key] === value,
-    )
+    !fields ||
+    typeof requestId !== 'string' ||
+    !/^[0-9a-f]{16}$/.test(requestId) ||
+    Object.keys(fields).length !== Object.keys(expected).length + 1 ||
+    !Object.entries(expected).every(([key, value]) => fields[key] === value)
   ) {
     throw new Error(
       '[scoped-credentials-matrix] expected application refusal fields (names only)',
@@ -315,6 +317,7 @@ test.describe('credential contract table (offline, no staging)', () => {
     expect(Object.keys(headers).some((k) => /^(cookie|origin)$/i.test(k))).toBe(false);
   });
 
+  const requestId = '9abe527c11fdcd10';
   for (const c of BEARER_ONLY_MATRIX) {
     const response = (body: string): Pick<APIResponse, 'status' | 'headers' | 'text'> => ({
       status: () => c.expectedStatus,
@@ -331,7 +334,14 @@ test.describe('credential contract table (offline, no staging)', () => {
               message: c.expectedStatus === 403 ? 'insufficient scope' : 'not found',
               retryable: false,
             };
-      await assertMatrixRefusal(response(JSON.stringify(body)), c);
+      const valid = { ...body, request_id: requestId };
+      await assertMatrixRefusal(response(JSON.stringify(valid)), c);
+      const invalidBodies = [body, { ...valid, request_id: 'BODY_SENTINEL' }, { ...valid, extra: true }];
+      for (const invalid of invalidBodies) {
+        await expect(assertMatrixRefusal(response(JSON.stringify(invalid)), c)).rejects.toThrow(
+          /^\[scoped-credentials-matrix\] expected application refusal fields \(names only\)$/,
+        );
+      }
     });
 
     if (c.expectedStatus === 401 || c.expectedStatus === 403) {
@@ -350,10 +360,10 @@ test.describe('credential contract table (offline, no staging)', () => {
         'invalid-json-BODY_SENTINEL',
         'null',
         '[]',
-        '{"code":"BODY_SENTINEL","message":"BODY_SENTINEL","retryable":false}',
-        '{"error":"BODY_SENTINEL"}',
-        '{"error":"check your email and try again","grant":"BODY_SENTINEL"}',
-        '{"code":"forbidden","message":"insufficient scope","retryable":true}',
+        JSON.stringify({ code: 'BODY_SENTINEL', message: 'BODY_SENTINEL', retryable: false, request_id: requestId }),
+        JSON.stringify({ error: 'BODY_SENTINEL', request_id: requestId }),
+        JSON.stringify({ error: 'check your email and try again', grant: 'BODY_SENTINEL', request_id: requestId }),
+        JSON.stringify({ code: 'forbidden', message: 'insufficient scope', retryable: true, request_id: requestId }),
       ];
       for (const body of bodies) {
         await expect(assertMatrixRefusal(response(body), c)).rejects.toThrow(
