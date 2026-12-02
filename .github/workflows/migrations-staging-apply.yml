@@ -154,7 +154,8 @@ jobs:
       - name: Apply migration(s)
         id: apply
         env:
-          PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
+          PLANETSCALE_MIGRATOR_URL_STAGING: ${{ inputs.file != 'programmatic-ingest' && secrets.PLANETSCALE_MIGRATOR_URL_STAGING || '' }}
+          PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING: ${{ inputs.file == 'programmatic-ingest' && secrets.PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING || '' }}
           MIGRATION_FILE: ${{ inputs.file }}
           APPLIED_BY: ${{ inputs.applied_by }}
           APPLY_MODE: ${{ inputs.mode }}

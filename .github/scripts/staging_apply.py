@@ -34,6 +34,7 @@ import migration_history
 
 FILE_RE = migration_history.FILE_RE
 SECRET_ENV = "PLANETSCALE_MIGRATOR_URL_STAGING"
+PROGRAMMATIC_SECRET_ENV = "PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING"
 TRUSTED_DIRNAME = ".github/scripts"
 # Names a trusted-code child is allowed to inherit. DATABASE_URL is
 # added explicitly; everything else (including any dispatcher-supplied
@@ -150,13 +151,15 @@ def apply_overlay(args):
         roots = (args.trusted_root, args.data_root)
         if args.file == "private-trial":
             label = "Private trial"
+            secret_name = SECRET_ENV
             sql, digest = compose(*roots, os.environ.get("TRIAL_WRITER_ROLE", ""),
                                   os.environ.get("TRIAL_READER_ROLE", ""), database=args.expect_database)
         else:
             from staging_programmatic_ingest_schema import compose as programmatic_schema
             label = "Programmatic ingest"
+            secret_name = PROGRAMMATIC_SECRET_ENV
             sql, digest = programmatic_schema(*roots, database=args.expect_database)
-        url = normalize_url(os.environ.get(SECRET_ENV, ""), args.expect_database)
+        url = normalize_url(os.environ.get(secret_name, ""), args.expect_database)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             outcome = install(connection_env(url), sql)
             print(f"{label} schema {outcome} on `{args.expect_database}`. "
