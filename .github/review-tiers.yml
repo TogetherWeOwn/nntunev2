@@ -18,19 +18,18 @@ sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reau
   permission, permissions, role, roles, access, admit, custody, cookie, cookies,
   authorize, authorized, authenticate, authenticated, csrf, password, passwords,
   jwt, hmac, signature, membership, checkout, subscription, subscriptions, webhook,
-  gdpr, entitlement, entitlements, deploys, releases]
+  gdpr, entitlement, entitlements, deploys, releases, launch, production, logout, signin, cert, tls, acl, rbac]
 
 tiers:
   # API and Stream mix access control with product code. List ordinary source files explicitly.
   ordinary: [
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "Cargo.toml", "Cargo.lock",
-    "docs/**", "apps/web/**", "crates/**", "containers/**", "e2e/**",
+    "docs/**", "apps/web/**", "crates/**", "containers/**",
     "workers/api/tests/**", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
     "workers/stream/tests/**", "workers/stream/README.md", "workers/stream/src/choose.rs",
     "workers/stream/src/range.rs", "workers/stream/src/yenc.rs", "workers/ingest/**", "workers/mb/**",
     "workers/observability/**", "workers/repair/**", "workers/transcode/**", "workers/youtube/**",
-    "fixtures/**", "scripts/**",
-    ".github/dependabot.yml",
+    "fixtures/**", "scripts/**", ".github/dependabot.yml",
   ]
   sensitive:
     # Review gates and their controlling policy.
@@ -69,7 +68,11 @@ tiers:
     - "apps/web/src/routes/settings/**"
     - "apps/web/src/lib/api/client*"
     - "apps/web/src/lib/signed-in-email*"
+    - "workers/*/src/lib.rs"
+    - "crates/nntune-subsonic/src/**"
     - "crates/nntune-ssrf-guard/**"
+    - "crates/nntune-logging/**"
+    - "workers/mb/src/snapshot.rs"
     - "crates/nntune-core/src/origin_sealer.rs"
     - "scripts/private_trial_publication_locks.sql"
     - "**/tokens.ts"

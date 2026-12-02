@@ -7,7 +7,6 @@ import sys
 
 import yaml
 
-BASE = "origin/main"
 DATA_SUBJECTS = {"account", "member", "user", "users", "personal", "data", "history", "favorites"}
 DATA_ACTIONS = {"export", "delete", "deletion", "erase", "purge"}
 WORD_BOUNDARY = re.compile(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -41,7 +40,7 @@ def classify(paths, policy):
 def main():
     git = subprocess.check_output
     try:
-        base = git(["git", "rev-parse", "--verify", BASE]).decode("ascii").strip()
+        base = git(["git", "rev-parse", "--verify", "origin/main"]).decode("ascii").strip()
         # Without rename detection, Git supplies the old and new paths.
         diff = git(["git", "diff", "--no-relative", "--name-only", "--no-renames", "-z", f"{base}...HEAD", "--"])
         policy = yaml.safe_load(git(["git", "show", f"{base}:.github/review-tiers.yml"]))
