@@ -1,9 +1,9 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloudflare, HEX, requireMatch } from './production-first-launch-provider.mjs';
+import { cloudflare, HEX, UUID, requireMatch } from './production-first-launch-provider.mjs';
 import { assertSmokeWindow } from './production-first-launch.mjs';
 import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
-import { measureProductionSmoke } from './production-smoke-measure.mjs';
+import { measureProductionSmoke, publishProductionCompanion } from './production-smoke-measure.mjs';
 import { retireProductionSmoke } from './production-smoke-cleanup.mjs';
 
 const env = process.env;
@@ -27,12 +27,13 @@ try {
     cleanup();
   } else {
     await assertSmokeWindow(api, env, plan.account);
-    requireMatch(plan.expiresAt > now + 60 && plan.expiresAt <= now + 1800 &&
+    requireMatch(plan.expiresAt > now + 60 && plan.expiresAt <= now + 1800 && UUID.test(plan.companion) &&
       [plan.ownerSession, plan.listenerSession, plan.outsiderSession].every(
         session => /^[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{43}$/.test(session)) &&
       new Set([plan.ownerSession, plan.listenerSession, plan.outsiderSession]).size === 3,
     'Invalid active synthetic smoke custody');
     const deployments = await runSmokePair(api, plan, {
+      publishCompanion: ({ signal }) => publishProductionCompanion(plan, env, signal),
       measure: ({ signal }) => measureProductionSmoke(api, plan, env, signal),
       cleanup,
     }, AbortSignal.any([signal.signal, AbortSignal.timeout((plan.expiresAt - now) * 1000 - 20_000)]));

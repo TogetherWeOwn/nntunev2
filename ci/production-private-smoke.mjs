@@ -2,6 +2,7 @@ import { API, HEX, SHA, UUID, listing, requireMatch, serving } from './productio
 
 const STREAM = 'nntune-stream';
 const SCOPE = 'PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT';
+const TRIAL_DATABASES = ['APP', 'UPLOAD', 'AUTH', 'PUBLISH', 'ENROLL'];
 
 async function version(api, live, id, label) {
   const { result } = await api(live.path + '/versions/' + id);
@@ -31,7 +32,7 @@ async function restore(api, account, pair) {
     try {
       const current = await serving(api, account, name);
       if (current.version === baseline.version) continue;
-      requireMatch(current.version === armed, 'Newer deployment blocks smoke rollback');
+      requireMatch(armed.includes(current.version), 'Newer deployment blocks smoke rollback');
       await allocate(api, current, baseline.version);
     } catch (error) {
       failures.push(error);
@@ -41,47 +42,68 @@ async function restore(api, account, pair) {
   const workers = await listing(api, `/accounts/${account}/workers/workers`);
   for (const [name, baseline, armed] of pair) {
     const matches = workers.filter(worker => worker.name === name);
-    requireMatch(matches.length === 1 && HEX.test(matches[0].id) && armed !== baseline.version, 'Unknown retirement target');
-    const path = `/accounts/${account}/workers/workers/${matches[0].id}/versions/${armed}`;
-    if (await api(path, 'GET', undefined, true)) await api(path, 'DELETE');
-    requireMatch(await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
+    requireMatch(matches.length === 1 && HEX.test(matches[0].id) && !armed.includes(baseline.version),
+      'Unknown retirement target');
+    for (const id of armed) {
+      const path = `/accounts/${account}/workers/workers/${matches[0].id}/versions/${id}`;
+      if (await api(path, 'GET', undefined, true)) await api(path, 'DELETE');
+      requireMatch(await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
+    }
   }
 }
 
-export async function recoverSmokePair(api, plan) {
-  const { account, apiBaseline, streamBaseline, apiVersion, streamVersion } = plan;
-  requireMatch(HEX.test(account) && [apiBaseline, streamBaseline, apiVersion, streamVersion].every(id => UUID.test(id)),
+function rollbackPins({ account, apiBaseline, streamBaseline, apiVersion, companionApiVersion, streamVersion }) {
+  const ids = [apiBaseline, streamBaseline, apiVersion, companionApiVersion, streamVersion];
+  requireMatch(HEX.test(account) && ids.every(id => UUID.test(id)) && new Set(ids).size === ids.length,
     'Invalid shared smoke rollback pins');
-  await restore(api, account, [[API, { version: apiBaseline }, apiVersion], [STREAM, { version: streamBaseline }, streamVersion]]);
+  return [[API, { version: apiBaseline }, [apiVersion, companionApiVersion]],
+    [STREAM, { version: streamBaseline }, [streamVersion]]];
 }
 
-export async function runSmokePair(api, plan, { measure, cleanup }, signal) {
-  const { account, sha, scope, apiVersion, streamVersion, apiBaseline, streamBaseline } = plan;
-  requireMatch(HEX.test(account) && SHA.test(sha) && HEX.test(scope) &&
-    [apiVersion, streamVersion, apiBaseline, streamBaseline].every(id => UUID.test(id)),
-    'Invalid production smoke identity');
+export async function recoverSmokePair(api, plan) {
+  await restore(api, plan.account, rollbackPins(plan));
+}
+
+export async function runSmokePair(api, plan, { publishCompanion, measure, cleanup }, signal) {
+  const { account, sha, scope, apiVersion, companionApiVersion, streamVersion, apiBaseline, streamBaseline } = plan;
+  const pair = rollbackPins(plan);
+  requireMatch(SHA.test(sha) && HEX.test(scope), 'Invalid production smoke identity');
   const [baseApi, baseStream] = await Promise.all([serving(api, account, API), serving(api, account, STREAM)]);
   requireMatch(baseApi.version === apiBaseline && baseStream.version === streamBaseline, 'Smoke baseline changed');
-  const pair = [[API, baseApi, apiVersion], [STREAM, baseStream, streamVersion]];
-  const [apiOff, streamOff, apiOn, streamOn] = await Promise.all([
+  const [apiOff, streamOff, apiOn, companionOn, streamOn] = await Promise.all([
     version(api, baseApi, baseApi.version, 'resting API'), version(api, baseStream, baseStream.version, 'resting Stream'),
-    version(api, baseApi, apiVersion, 'armed API'), version(api, baseStream, streamVersion, 'armed Stream'),
+    version(api, baseApi, apiVersion, 'armed API'), version(api, baseApi, companionApiVersion, 'companion API'),
+    version(api, baseStream, streamVersion, 'armed Stream'),
   ]);
-  requireMatch([apiOff, apiOn, streamOn, streamOff].every(version => version.get('BUILD_SHA')?.text === sha) &&
+  requireMatch([apiOff, apiOn, companionOn, streamOn, streamOff].every(version => version.get('BUILD_SHA')?.text === sha) &&
     [apiOff, streamOff].every(off => off.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false' && !off.has(SCOPE)) &&
-    [apiOn, streamOn].every(on => on.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'true' &&
+    [apiOn, companionOn, streamOn].every(on => on.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'true' &&
       on.get('ENVIRONMENT')?.text === 'production' && on.get(SCOPE)?.type === 'secret_text' &&
       on.get('PRIVATE_PRODUCTION_SMOKE_SCOPE')?.text === scope &&
       on.get('PRIVATE_PLAYBACK_S3_BUCKET')?.text === 'nntune-prod-smoke') &&
-    !apiOff.has('STREAM') && apiOn.get('STREAM')?.type === 'service' && apiOn.get('STREAM').service === STREAM &&
-    apiOn.get('PRIVATE_TRIAL_APP_DB')?.type === 'hyperdrive' && apiOn.has('PRIVATE_TRIAL_APP_DB_ROLE') &&
-    apiOn.get('PRIVATE_TRIAL_UPLOAD_ENABLED')?.text === 'true' && apiOn.has('PRIVATE_TRIAL_UPLOAD_TARGET') &&
-    apiOn.has('PRIVATE_LISTENING_COHORT') && apiOn.get('INVITES_REQUIRED')?.text === 'true' &&
+    !apiOff.has('STREAM') && [apiOn, companionOn].every(on =>
+      on.get('STREAM')?.type === 'service' && on.get('STREAM').service === STREAM &&
+      on.get('PRIVATE_TRIAL_UPLOAD_ENABLED')?.text === 'true' && on.has('PRIVATE_TRIAL_UPLOAD_TARGET') &&
+      on.has('PRIVATE_LISTENING_COHORT') && on.get('INVITES_REQUIRED')?.text === 'true') &&
+    TRIAL_DATABASES.every(name => {
+      const binding = `PRIVATE_TRIAL_${name}_DB`;
+      const measured = apiOn.get(binding);
+      const companion = companionOn.get(binding);
+      return measured?.type === 'hyperdrive' && HEX.test(measured.id) &&
+        companion?.type === 'hyperdrive' && companion.id === measured.id &&
+        [apiOn, companionOn].every(on => on.get(binding + '_ROLE')?.type === 'secret_text');
+    }) &&
+    !apiOn.has('PRIVATE_TRIAL_COMPANION_UPLOAD') &&
+    companionOn.get('PRIVATE_TRIAL_COMPANION_UPLOAD')?.text === 'true' &&
     streamOn.get('API')?.type === 'service' && streamOn.get('API').service === API &&
     streamOn.has('PRIVATE_PLAYBACK_READ_OBSERVATION'), 'Synthetic arm or resting binding readback differs');
   try {
     signal.throwIfAborted();
     const streamDeployment = await allocate(api, baseStream, streamVersion);
+    signal.throwIfAborted();
+    await allocate(api, baseApi, companionApiVersion);
+    signal.throwIfAborted();
+    await publishCompanion({ signal });
     signal.throwIfAborted();
     const apiDeployment = await allocate(api, baseApi, apiVersion);
     await measure({ apiDeployment, streamDeployment, signal });

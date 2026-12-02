@@ -69,10 +69,10 @@ async function observe(api, plan, signal, run) {
   }
 }
 
-export async function measureProductionSmoke(api, plan, env, signal) {
+function productionRequest(env, signal) {
   const { id, secret } = productionSmokeAccess(env);
   const origin = 'https://' + DOMAIN;
-  const request = (path, session, { method = 'GET', body, headers = {}, cancel } = {}) => {
+  return (path, session, { method = 'GET', body, headers = {}, cancel } = {}) => {
     requireMatch(path.startsWith('/') && !path.startsWith('//'), 'Invalid smoke request path');
     return fetch(origin + path, { method, body, redirect: 'manual',
       signal: AbortSignal.any([signal, AbortSignal.timeout(12_000), ...(cancel ? [cancel.signal] : [])]),
@@ -80,6 +80,21 @@ export async function measureProductionSmoke(api, plan, env, signal) {
         ...(method !== 'GET' && { Origin: origin }),
         'Sec-Fetch-Site': 'same-origin', ...(session && { Cookie: '__Host-nntune-session=' + session }), ...headers } });
   };
+}
+
+export async function publishProductionCompanion(plan, env, signal) {
+  requireMatch(UUID.test(plan.companion), 'Invalid synthetic companion identity');
+  const body = readFileSync(new URL('tone-b.flac', fixtures));
+  const response = await productionRequest(env, signal)('/v1/admin/private-trial/upload', plan.ownerSession, {
+    method: 'POST', body, headers: { 'Content-Type': 'audio/flac' },
+  });
+  const result = response.ok ? await response.json() : null;
+  requireMatch(result?.trackId === plan.companion && result.sha256 === digest(body),
+    'Synthetic companion publication differs');
+}
+
+export async function measureProductionSmoke(api, plan, env, signal) {
+  const request = productionRequest(env, signal);
   const [fresh, companion] = ['tone-a.flac', 'tone-b.flac'].map(file => readFileSync(new URL(file, fixtures)));
   const library = async () => {
     const res = await request('/api/library', plan.listenerSession);
