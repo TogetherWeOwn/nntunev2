@@ -30,14 +30,13 @@ function parseCollections(value: unknown, kind: Collection['kind']): Collection[
 		if (kind === 'Album' && release_type !== 'Album') return [];
 		const source = kind === 'Album' ? art_url : image_url;
 		const artPath = catalogueArt(kind === 'Album' ? 'release' : 'artist', mbid, source);
-		const enable = artPath && typeof source === 'string' && !source.startsWith('/');
 		return {
 			id,
 			kind,
 			title: label.trim() ? label : (kind === 'Album' ? 'Untitled album' : 'Unknown artist'),
 			creator: kind === 'Album' && typeof artist === 'string' ? artist : '',
 			artPath,
-			...(enable ? { artAvailable: true as const } : {})
+			...(artPath && source !== artPath ? { artAvailable: true as const } : {})
 		};
 	});
 }

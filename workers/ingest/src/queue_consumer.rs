@@ -1393,6 +1393,9 @@ trait MatchWriteRuntime {
     async fn resolve(&self, msg: &QueueMsg) -> Result<crate::queue::LibraryWrite, JobError>;
     async fn meter(&self, msg: &QueueMsg, stage: &'static str) -> Result<(), ()>;
     async fn upsert(&self, write: &crate::queue::LibraryWrite) -> Result<(), JobError>;
+    fn artwork_enabled(&self) -> bool {
+        false
+    }
     async fn prewarm(&self, _release: &str) {}
 }
 
@@ -1412,20 +1415,20 @@ impl MatchWriteRuntime for EdgeMatchWrite<'_> {
         crate::try_meter(self.env, msg, stage, crate::metering::MeterOutcome::Ok).map_err(|_| ())
     }
 
-    async fn prewarm(&self, id: &str) {
-        if self
-            .env
+    fn artwork_enabled(&self) -> bool {
+        self.env
             .var("ART_ENABLED")
             .is_ok_and(|value| value.to_string() == "1")
-        {
-            if let Ok(mirror) = self.env.service(crate::matching::MB_API_BINDING) {
-                let warm = mirror.fetch(
-                    format!("https://nntune-mb/internal/art/release/{id}?warm=1"),
-                    None,
-                );
-                let timeout = worker::Delay::from(std::time::Duration::from_secs(2));
-                let _ = futures_util::future::select(Box::pin(warm), timeout).await;
-            }
+    }
+
+    async fn prewarm(&self, id: &str) {
+        if let Ok(mirror) = self.env.service(crate::matching::MB_API_BINDING) {
+            let warm = mirror.fetch(
+                format!("https://nntune-mb/internal/art/release/{id}?warm=1"),
+                None,
+            );
+            let timeout = worker::Delay::from(std::time::Duration::from_secs(2));
+            let _ = futures_util::future::select(Box::pin(warm), timeout).await;
         }
     }
 
@@ -1554,7 +1557,7 @@ async fn run_match_write_with<R: MatchWriteRuntime>(
     if let Some(id) = write
         .release_mbid
         .as_deref()
-        .filter(|id| crate::queue::validate_mbid(id))
+        .filter(|id| crate::queue::validate_mbid(id) && runtime.artwork_enabled())
     {
         runtime.prewarm(id).await;
     }
@@ -2189,6 +2192,7 @@ pub async fn ingest_queue(
 
 #[cfg(test)]
 mod tests {
+    include!("../tests/fixtures/artwork_prewarm.rs");
     use super::*;
     use crate::dispatch::{build_search_dispatch, build_upload_dispatch};
 

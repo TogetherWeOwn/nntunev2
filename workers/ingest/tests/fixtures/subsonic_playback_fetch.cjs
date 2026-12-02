@@ -79,7 +79,8 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
       { type: 'CompiledWasm', path: join(bundle, 'index_bg.wasm') },
     ],
     bindings, serviceBindings,
-    hyperdrives: { HYPERDRIVE: 'postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci?sslmode=disable' },
+    hyperdrives: Object.fromEntries(['HYPERDRIVE', ...(bindings.ART_ENABLED ? ['MB_DB'] : [])]
+      .map(name => [name, 'postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci?sslmode=disable'])),
     outboundService: () => new Response(null, { status: 503 }),
   }), telemetry: { enabled: false } });
   const denied = JSON.stringify({ ...listening, invite_ids: [] });
@@ -159,14 +160,15 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   assert.ok((await blocked.text()).includes(`Service unavailable. (reference ${reference})`));
   assert.equal(streamCalls, beforeRedirect + 1);
 
-  const updateTitle = (expression) => execFileSync('psql', [
-    '-Xq', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'nntune_ci', '-v', 'ON_ERROR_STOP=1',
+  const sql = input => execFileSync('psql', [
+    '-XqAt', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'nntune_ci', '-v', 'ON_ERROR_STOP=1',
     '-v', `track=${track}`,
   ], {
     env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
-    input: `UPDATE public.tracks SET title = ${expression} WHERE id = :'track';`,
+    input,
     timeout: 5000,
-  });
+  }).toString().trim();
+  const updateTitle = expression => sql(`UPDATE public.tracks SET title = ${expression} WHERE id = :'track';`);
   updateTitle("repeat('é', 4097)");
   assert.equal(await errorCode(call('getSong.view', { apiKey: key, id: track })), 0);
   const license = await call('getLicense.view', { apiKey: key });
@@ -174,4 +176,46 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   updateTitle("'Recovered title'");
   const recovered = await call('getSong.view', { apiKey: key, id: track });
   assert.equal((await recovered.json())['subsonic-response'].song.title, 'Recovered title');
+
+  const artist = '8192e243-a688-4e16-951d-da9beb326db9';
+  const release = sql(`SELECT release_id FROM public.tracks WHERE id = :'track';`);
+  assert.match(release, /^[0-9a-f-]{36}$/);
+  sql(`
+    INSERT INTO public.mb_artist (mbid, name) VALUES ('${artist}', 'Featured Fixture Artist');
+    INSERT INTO public.mb_release (mbid, artist_mbid, title)
+      VALUES ('${release}', '${artist}', 'Featured Fixture Album')
+    ON CONFLICT (mbid) DO UPDATE SET artist_mbid=excluded.artist_mbid, title=excluded.title;
+  `);
+  const cover = id => call('getCoverArt.view', { apiKey: key, ...(id === undefined ? {} : { id }), size: '301' });
+  assert.equal(await errorCode(cover(release)), 70);
+  const originArt = 'https://art-staging.nntune.com';
+  const hits = [];
+  const artwork = request => {
+    const url = new URL(request.url);
+    hits.push(url.pathname + url.search);
+    return url.pathname.startsWith('/internal/art/release/')
+      ? new Response('fixture cover', { headers: { 'content-type': 'image/png' } })
+      : new Response(null, { status: 404 });
+  };
+  await runtime.setOptions(options({ ...env, ART_ENABLED: '1', ART_PUBLIC_ORIGIN: originArt },
+    { STREAM: stream, ART_MB: artwork }));
+  assert.equal(await errorCode(cover()), 10);
+  assert.equal(await errorCode(cover('ffffffff-ffff-4fff-8fff-ffffffffffff')), 70);
+  assert.equal(await errorCode(call('getCoverArt.view', { apiKey: key, id: release, size: '0' })), 0);
+  assert.deepEqual(hits, []);
+  assert.equal(await (await cover(release)).text(), 'fixture cover');
+  const miss = await cover(`artist:${artist}`);
+  assert.equal(miss.headers.get('content-type'), 'image/png');
+  assert.equal(miss.headers.get('cache-control'), 'private, max-age=60');
+  assert.deepEqual(hits, [`/internal/art/release/${release}?size=500`, `/internal/art/artist/${artist}?size=500`]);
+
+  const result = async (endpoint, id) => (await (await call(endpoint, { apiKey: key, id })).json())['subsonic-response'];
+  const song = (await result('getSong.view', track)).song;
+  assert.equal(song.artist, 'Featured Fixture Artist');
+  assert.equal(song.album, 'Featured Fixture Album');
+  for (const [kind, endpoint, id] of [['artist', 'getArtistInfo', artist], ['release', 'getAlbumInfo', release]]) {
+    const info = (await result(endpoint, id))[kind === 'artist' ? 'artistInfo' : 'albumInfo'];
+    assert.deepEqual([info.smallImageUrl, info.mediumImageUrl, info.largeImageUrl],
+      [250, 500, 1200].map(size => `${originArt}/v1/art/${kind}/${id}/${size}`));
+  }
 });

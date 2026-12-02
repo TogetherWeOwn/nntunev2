@@ -17,6 +17,7 @@
 	const layout = $derived(chosenLayout ?? (filter === 'albums' ? 'grid' : 'list'));
 	let status = $state<'loading' | 'ready' | 'sign-in' | 'error' | 'unverified'>('loading');
 	let rows = $state<Collection[]>([]);
+	let credits = $state<Record<string, Promise<{ author: string; license: string; source: string } | null>>>({});
 	let active: AbortController | undefined;
 	const visible = $derived(displayCollections(rows, query, sort, reverse));
 
@@ -42,6 +43,7 @@
 		if (result && await run?.(() => {
 			if (!current()) return;
 			rows = result.rows ?? [];
+			credits = {};
 			status = result.rows ? 'ready' : result.error instanceof ApiError && result.error.status === 401 ? 'sign-in' : 'error';
 			if (status === 'sign-in') query = '';
 			if (!result.rows) request.abort();
@@ -104,6 +106,9 @@
 				{#each visible as row (`${row.kind}:${row.id}`)}
 					<li data-kind={row.kind}>
 						<img width="40" height="40" alt="" src={row.artAvailable && row.artPath ? `${row.artPath}?size=250` : ARTWORK_PLACEHOLDER_SRC} loading="lazy" referrerpolicy="no-referrer"
+								onload={() => { if (row.kind === 'Artist' && row.artAvailable && row.artPath) {
+									credits[row.id] ??= fetch(`${row.artPath}?size=250&credit=1`).then((reply) => reply.ok ? reply.json() : null).catch(() => null);
+								} }}
 							onerror={({ currentTarget }) => {
 								if (currentTarget.getAttribute('src') !== ARTWORK_PLACEHOLDER_SRC) {
 									currentTarget.setAttribute('src', ARTWORK_PLACEHOLDER_SRC);
@@ -112,9 +117,11 @@
 						<div>
 							<strong>{row.title}</strong>
 							<p>{row.kind}{row.creator ? ` · ${row.creator}` : ''}</p>
-							{#if row.kind === 'Artist' && row.artPath}
-								<a href={`${row.artPath}?size=250&credit=1`} aria-label={`Image credit for ${row.title}`}>Image credit</a>
-							{/if}
+								{#await credits[row.id] then credit}
+									{#if credit && /^https:\/\/commons\.wikimedia\.org\/\?curid=\d+$/.test(credit.source)}
+										<a href={credit.source}>{credit.author} · {credit.license}</a>
+									{/if}
+								{/await}
 						</div>
 					</li>
 				{/each}

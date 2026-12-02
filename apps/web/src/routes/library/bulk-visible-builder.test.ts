@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import ts from 'typescript';
 import { displayArtist, displayTitle, orderLibraryItems, type LibraryOrder } from '#lib/library/order.js';
+import { libraryArt } from '#lib/library/art.js';
 import { selectFavoriteItems } from '#lib/library/favorites.js';
 import { filterLibraryItems } from '#lib/library/filter.js';
 import { groupLibraryItems } from '#lib/library/group.js';
@@ -48,7 +49,7 @@ function actions(view: 'all' | 'favorites', favorites: string[], queue: QueueSta
 		view, favorites, queue, findQuery, findScope: 'both', order, groupByArtist, items: ITEMS,
 		queuedIds: new Set(queue.tracks.map((track) => track.id)),
 		libraryUnavailable: false,
-		displayArtist, displayTitle, selectFavoriteItems, orderLibraryItems, filterLibraryItems,
+		displayArtist, displayTitle, libraryArt, selectFavoriteItems, orderLibraryItems, filterLibraryItems,
 		groupLibraryItems, resolveStreamUrl,
 		createQueue: () => queue, getAppPlayer: () => createPlayerController(queue, { flush: () => Promise.resolve() }),
 		$state: <T>(value: T) => value,

@@ -8591,18 +8591,16 @@ pub async fn subsonic_mount(
                 Ok(snapshot) => snapshot,
                 Err(response) => return respond_document(&response),
             };
-            let app = SubsonicApp::production(
-                core::ProductionStore::new(
-                    identity,
-                    account,
-                    artists,
-                    albums,
-                    songs,
-                    track_rows,
-                    now_millis as i64,
-                )
-                .with_art_origin(art_origin),
+            let snapshot = core::ProductionStore::new(
+                identity,
+                account,
+                artists,
+                albums,
+                songs,
+                track_rows,
+                now_millis as i64,
             );
+            let app = SubsonicApp::production(snapshot.with_art_origin(art_origin));
             respond_document(&app.handle(method, path, query, body))
         })
         .await

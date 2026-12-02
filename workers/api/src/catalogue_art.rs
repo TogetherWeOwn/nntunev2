@@ -321,13 +321,8 @@ pub(super) async fn subsonic(
 pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Response) {
     let (kind, key, field) = match path {
         "/v1/artists" => ("artist", "mbid", "image_url"),
-        path if path == "/v1/releases"
-            || path
-                .strip_prefix("/v1/releases/")
-                .is_some_and(crate::catalogue::is_catalogue_mbid) =>
-        {
-            ("release", "mbid", "art_url")
-        }
+        "/v1/releases" => ("release", "mbid", "art_url"),
+        detail if detail.starts_with("/v1/releases/") => ("release", "mbid", "art_url"),
         "/v1/tracks" | "/v1/library" | "/api/library" => ("release", "release_mbid", "art_url"),
         _ => return,
     };

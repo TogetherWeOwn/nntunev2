@@ -367,12 +367,8 @@ impl Library for ProductionStore {
     fn image_url(&self, id: &str, artist: bool, size: u16) -> Option<String> {
         let origin = self.art_origin.as_deref()?;
         let kind = if artist { "artist" } else { "release" };
-        Some(crate::catalogue::public_art_url(
-            origin,
-            kind,
-            id,
-            &size.to_string(),
-        ))
+        let variant = size.to_string();
+        Some(crate::catalogue::public_art_url(origin, kind, id, &variant))
     }
 
     fn user_account(&self, username: &str) -> Option<UserAccount> {
