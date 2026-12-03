@@ -5,16 +5,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
-const script = resolve('ci/production-stream-deploy.sh');
+const script = resolve('ci/production-stream-deploy.sh'), restore = resolve('ci/production-restore-prior.sh');
 const prior = '11111111-1111-4111-8111-111111111111';
 const candidate = '22222222-2222-4222-8222-222222222222';
 
 // Runs the script in a scratch tree whose Wrangler and readback are stubs over one "serving" file.
-function run({ deployExit = 0, activates = true, readbackExit = 0, rollbackSticks = true, remaining = 5400 }) {
+function run({ deployExit = 0, activates = true, readbackExit = 0, rollbackSticks = true, remaining = 5400, worker, start = prior }) {
   const root = mkdtempSync(join(tmpdir(), 'stream-deploy-'));
   mkdirSync(join(root, 'ci/locked-wrangler'), { recursive: true });
   const serving = join(root, 'serving'), log = join(root, 'log'), secrets = join(root, 'secrets.json');
-  writeFileSync(serving, prior);
+  writeFileSync(serving, start);
   writeFileSync(log, '');
   writeFileSync(secrets, '{}');
   writeFileSync(join(root, 'ci/locked-wrangler/npx'), `#!/usr/bin/env bash
@@ -24,12 +24,14 @@ if [[ "$2" == rollback ]]; then ${rollbackSticks ? `echo "$3" > "${serving}"` : 
 `, { mode: 0o755 });
   writeFileSync(join(root, 'ci/production-feature-arm.mjs'), `import { appendFileSync, readFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(log)}, 'node ' + process.argv[2] + ' deploy-token=' + (process.env.DEPLOY_TOKEN ?? 'none') + '\\n');
-if (process.argv[2] === 'prior-stream') console.log('STREAM_VERSION=' + readFileSync(${JSON.stringify(serving)}, 'utf8').trim());
+const field = { 'prior-stream': 'STREAM_VERSION=', prior: 'API_VERSION=' }[process.argv[2]];
+if (field) console.log(field + readFileSync(${JSON.stringify(serving)}, 'utf8').trim());
 else process.exitCode = ${readbackExit};
 `);
-  const result = spawnSync('bash', [script, 'arm', join(root, 'config.json'), secrets], { cwd: root, encoding: 'utf8',
+  const args = worker ? [restore, worker] : [script, 'arm', join(root, 'config.json'), secrets];
+  const result = spawnSync('bash', args, { cwd: root, encoding: 'utf8',
     env: { PATH: process.env.PATH, DEPLOY_TOKEN: 'deploy-token', PRIOR_VERSION: prior, RUNNER_TEMP: root,
-      JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + remaining), STREAM_RECONCILE_INTERVAL: '0' } });
+      JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + remaining), STREAM_RECONCILE_INTERVAL: '0', RECONCILE_INTERVAL: '0' } });
   const outcome = { status: result.status, out: result.stdout, log: readFileSync(log, 'utf8'),
     serving: readFileSync(serving, 'utf8').trim(), secretsLeft: existsSync(secrets) };
   rmSync(root, { recursive: true });
@@ -71,4 +73,18 @@ test('too little job time refuses before anything is activated', () => {
   assert.equal(outcome.status, 1);
   assert.equal(outcome.log, '');
   assert.equal(outcome.serving, prior);
+});
+
+test('after a cancelled phase, an activated candidate on either Worker is restored and confirmed', () => {
+  for (const worker of ['nntune-api', 'nntune-stream']) {
+    const outcome = run({ worker, start: candidate });
+    assert.equal(outcome.status, 0);
+    assert.equal(outcome.serving, prior);
+    assert.equal(outcome.log.match(/wrangler rollback token=deploy-token/g).length, 1);
+    assert.doesNotMatch(outcome.log, /deploy-token=deploy-token/);
+  }
+  const untouched = run({ worker: 'nntune-stream' });
+  assert.equal(untouched.status, 0);
+  assert.doesNotMatch(untouched.log, /rollback/);
+  assert.equal(untouched.log.match(/node prior-stream/g).length, 3);
 });

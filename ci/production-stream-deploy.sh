@@ -25,29 +25,7 @@ if [[ -n "$secrets" && -e "$secrets" ]] && ! rm -- "$secrets"; then deployed=fal
 if [[ "$deployed" == true ]] && timeout 180 node ci/production-feature-arm.mjs "stream-readback:$state"; then
   exit 0
 fi
-# A single read is not proof: require the prior version on three consecutive reads, restoring it up to
-# three times whenever something else serves.
-restores=0 stable=0
-for _ in $(seq 1 12); do
-  serving="$(timeout 60 node ci/production-feature-arm.mjs prior-stream | sed -n 's/^STREAM_VERSION=//p' || true)"
-  if [[ "$serving" == "$PRIOR_VERSION" ]]; then
-    stable=$(( stable + 1 ))
-    if (( stable >= 3 )); then break; fi
-  else
-    stable=0
-    if [[ -n "$serving" ]] && (( restores < 3 )); then
-      restores=$(( restores + 1 ))
-      echo '::error::Stream playback state not confirmed. Restoring the prior serving version.'
-      CLOUDFLARE_API_TOKEN="$deploy_token" timeout 300 ci/locked-wrangler/npx wrangler rollback "$PRIOR_VERSION" \
-        --name nntune-stream --message "feature-arm restore ${GITHUB_RUN_ID:-local}" -y \
-        > "$RUNNER_TEMP/production-stream-wrangler-rollback" 2>&1 || true
-    fi
-  fi
-  sleep "$interval"
-done
-if (( stable >= 3 )); then
+if DEPLOY_TOKEN="$deploy_token" RECONCILE_INTERVAL="$interval" "$(dirname "$0")/production-restore-prior.sh" nntune-stream; then
   echo "::error::$state was not confirmed. The prior Stream version serves at 100% on three consecutive reads."
-else
-  echo '::error::The prior Stream version is not confirmed serving after reconciliation. Reconcile immediately.'
 fi
 exit 1

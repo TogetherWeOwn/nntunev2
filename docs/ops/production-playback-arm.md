@@ -49,3 +49,10 @@ The lane cannot open real media, because no owner upload is published to
 Library yet. After the first published upload, the release operator proves an
 authenticated playback open and a bounded range read on the apex before
 treating playback as live.
+
+If an API or Stream phase is cancelled or times out after recording its prior
+version, a final `cancelled()` step runs `ci/production-restore-prior.sh`. It
+restores that version and requires it on three consecutive reads. The 50-minute
+reserve before activation keeps a job timeout from cutting the in-step recovery
+short. If the final step cannot confirm the prior version either, reconcile the
+Worker by hand before the next dispatch.

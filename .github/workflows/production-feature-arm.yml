@@ -295,6 +295,14 @@ jobs:
           set -euo pipefail
           node ci/production-feature-arm.mjs "stream-verify:$STATE"
           node ci/production-feature-arm.mjs prior-stream | grep -E '^STREAM_VERSION=[0-9a-f-]{36}$' | sed 's/^STREAM_VERSION=/version=/' >> "$GITHUB_OUTPUT"
+      - name: Prove both production Kofra pairs before the Stream arm
+        if: inputs.phase == 'stream-arm'
+        env:
+          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
+          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
+        run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       - name: Install pinned Worker Rust for Stream
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
@@ -356,3 +364,18 @@ jobs:
           export EXPECTED_CUSTODY_FINGERPRINT
           DEPLOY_TOKEN="$deploy_token" ci/production-stream-deploy.sh "$STATE" "$config" "${deploy[@]}"
           echo "Production Stream playback $STATE confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
+      # A cancelled or timed-out job skips the in-step reconciliation, and Wrangler can still publish
+      # after its process is killed. Put the version recorded under the lock back and prove it.
+      - name: Restore the recorded prior version after a cancelled phase
+        if: cancelled() && (steps.prior.outputs.version != '' || steps.stream-prior.outputs.version != '')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          DEPLOY_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
+          API_PRIOR: ${{ steps.prior.outputs.version }}
+          STREAM_PRIOR: ${{ steps.stream-prior.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$API_PRIOR" ]]; then worker=nntune-api PRIOR_VERSION="$API_PRIOR"; else worker=nntune-stream PRIOR_VERSION="$STREAM_PRIOR"; fi
+          export PRIOR_VERSION
+          ci/production-restore-prior.sh "$worker"
+          echo "Cancelled: the prior $worker version \`$PRIOR_VERSION\` serves at 100% on three consecutive reads." >> "$GITHUB_STEP_SUMMARY"
