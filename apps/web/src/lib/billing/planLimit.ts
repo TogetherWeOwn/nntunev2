@@ -85,6 +85,8 @@ export interface PaywallModel {
 	countdownText: string | null;
 	/** Explicit UI retry only; omitted when dismissal should just restore focus. Never analytics. */
 	retry?: () => void;
+	/** `x-plan-limit` dimension, set only where a page may withdraw its own prompt. */
+	dimension?: string;
 }
 
 export interface LimitResponseLike {
@@ -354,6 +356,7 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 			...base,
 			ctaHref: PRICING_HREF,
 			ctaLabel: 'See plans',
+			dimension: TRACK_REQUESTS_DIMENSION,
 			headline: "You've used this month's track requests",
 			detail: trackRequestsSpentMessage(nextUtcMonthStart())
 		};
@@ -396,11 +399,11 @@ export function trackPaywallShown(track: TrackFn, model: PaywallModel): void {
 type PaywallListener = (model: PaywallModel) => void;
 
 const listeners = new Set<PaywallListener>();
-const withdrawals = new Set<() => void>();
+const withdrawals = new Set<(dimension?: string) => void>();
 let pendingModel: PaywallModel | null = null;
 
 /** Subscribe to paywall displays (root layout), and with `withdraw` to {@link withdrawPaywall}. Returns the unsubscribe. */
-export function onPaywall(listener: PaywallListener, withdraw?: () => void): () => void {
+export function onPaywall(listener: PaywallListener, withdraw?: (dimension?: string) => void): () => void {
 	listeners.add(listener);
 	if (withdraw) withdrawals.add(withdraw);
 	if (pendingModel !== null) {
@@ -414,10 +417,10 @@ export function onPaywall(listener: PaywallListener, withdraw?: () => void): () 
 	};
 }
 
-/** Close a shown or pending paywall whose limit belonged to a session the caller saw replaced. */
-export function withdrawPaywall(): void {
-	pendingModel = null;
-	for (const withdraw of withdrawals) withdraw();
+/** Close a shown or pending paywall the caller owns: any, or only one for `dimension`. */
+export function withdrawPaywall(dimension?: string): void {
+	if (!dimension || pendingModel?.dimension === dimension) pendingModel = null;
+	for (const withdraw of withdrawals) withdraw(dimension);
 }
 
 function notifyListener(listener: PaywallListener, model: PaywallModel): void {

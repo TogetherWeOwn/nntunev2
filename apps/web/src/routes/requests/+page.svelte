@@ -8,7 +8,7 @@
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { nextUtcMonthStart, withdrawPaywall } from '#lib/billing/planLimit.js';
+	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
 		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
@@ -55,6 +55,7 @@
 		summary = results = release = null;
 		notice = actionError = queryError = query = opener = '';
 		limitHit = false;
+		withdrawPaywall(TRACK_REQUESTS_DIMENSION);
 		signedOut = signIn;
 		error = message;
 	}
@@ -125,7 +126,7 @@
 			if (binding !== expected || data.binding !== expected) return invalidate();
 			owner = guard;
 			// Allowance is back (the monthly reset): withdraw the refusal and the paywall a 402 showed.
-			if (limitHit && !quotaSpent(data.quota)) { limitHit = false; withdrawPaywall(); if (actionError === spentText) actionError = ''; }
+			if (limitHit && !quotaSpent(data.quota)) { limitHit = false; withdrawPaywall(TRACK_REQUESTS_DIMENSION); if (actionError === spentText) actionError = ''; }
 			summary = data;
 			restarted = false;
 		}, fail);

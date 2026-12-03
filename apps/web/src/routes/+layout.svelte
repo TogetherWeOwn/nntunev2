@@ -150,7 +150,7 @@
 					? active : lastFocused;
 			}
 			paywall = model;
-		}, () => { paywall = null; });
+		}, (dimension) => { if (!dimension || paywall?.dimension === dimension) paywall = null; });
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);
 			lifetime.abort();
