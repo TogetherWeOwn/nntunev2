@@ -47,6 +47,13 @@ pub trait PrivateSource {
 
     async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>>;
     async fn lease_live(&self, grant: &Grant) -> bool;
+    /// Overlap independent round trips before the first byte: the first
+    /// lease check with resolve, the first sidecar page with the media GET,
+    /// and the first part's lease check with its frame open. Every part is
+    /// still released only after its own lease check passes.
+    fn pipelined(&self) -> bool {
+        false
+    }
     async fn media(&self, request: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>>;
     /// Return the observed version and exactly `length` bytes from a 200 with
     /// unambiguous Content-Length, no Content-Range and no Content-Encoding.
@@ -91,14 +98,18 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         return Err(ApiError::forbidden());
     }
     let source = source.ok_or_else(ApiError::not_found)?;
+    let pipelined = source.pipelined();
+    let (resolved, early_lease) = if pipelined {
+        let (resolved, live) = join(source.resolve(&grant), source.lease_live(&grant)).await;
+        (resolved, Some(live))
+    } else {
+        (source.resolve(&grant).await, None)
+    };
     let CatalogueMedia {
         reference,
         mut pins,
         media,
-    } = source
-        .resolve(&grant)
-        .await
-        .ok_or_else(ApiError::not_found)?;
+    } = resolved.ok_or_else(ApiError::not_found)?;
     let cutoff = UNIX_EPOCH
         .checked_add(Duration::from_secs(grant.exp_unix))
         .ok_or_else(ApiError::unauthorized)?;
@@ -114,7 +125,10 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         || digest != resolved_digest
         || len == 0
         || now() >= until
-        || !source.lease_live(&grant).await
+        || !match early_lease {
+            Some(live) => live,
+            None => source.lease_live(&grant).await,
+        }
     {
         return Err(ApiError::not_found());
     }
@@ -141,16 +155,55 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             return Ok(());
         }
     };
-    let mut play = play
-        .ok_or_else(unavailable)?
-        .open_s3(&now, async |get| source.media(get).await)
-        .await
-        .map_err(|_| unavailable())?;
     let geometry = DigestGeometry::new(len).ok_or_else(unavailable)?;
     let object = locator
         .key()
         .strip_prefix("media/")
         .ok_or_else(unavailable)?;
+    let load_page = async |index: u32| {
+        let version = &page_versions[index as usize];
+        if matches!(version.as_str(), "" | "null")
+            || version.len() > 1024
+            || !version
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b',')
+        {
+            return Err(unavailable());
+        }
+        let key = format!("media-digests/{object}/{map:032x}/{index:08x}");
+        let size = geometry.page(index).ok_or_else(unavailable)?.encoded_len;
+        let pin = ReadbackPin {
+            configuration,
+            object_key: &key,
+            version: Some(version),
+        };
+        let (observed, bytes) = source
+            .page(locator.bucket(), pin, size, until)
+            .await
+            .map_err(|_| unavailable())?;
+        if &observed != version || bytes.len() != size as usize {
+            return Err(unavailable());
+        }
+        Ok((index, observed, bytes))
+    };
+    let mut play = play.ok_or_else(unavailable)?;
+    let first_page = if pipelined {
+        play.first_page(now()).map_err(|_| unavailable())?
+    } else {
+        None
+    };
+    let (opened, prefetched) = join(
+        play.open_s3(&now, async |get| source.media(get).await),
+        async {
+            match first_page {
+                Some(index) => Some(load_page(index).await),
+                None => None,
+            }
+        },
+    )
+    .await;
+    let mut play = opened.map_err(|_| unavailable())?;
+    let mut cached = prefetched.transpose()?;
     let mut start = Some(|| {
         start(ResponseRange {
             status,
@@ -170,45 +223,32 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         })
     });
     let result = async {
-        let mut cached = None;
         while let Some(index) = play.next_page(now()).map_err(|_| unavailable())? {
+            // Later parts keep the check after their read, so a revocation
+            // during a slow read still stops that part.
+            let overlap = pipelined && writer.is_none();
             let next = async {
-                if cached
-                    .as_ref()
-                    .is_none_or(|(loaded, _, _)| *loaded != index)
-                {
-                    let version = &page_versions[index as usize];
-                    if matches!(version.as_str(), "" | "null")
-                        || version.len() > 1024
-                        || !version
-                            .bytes()
-                            .all(|byte| byte.is_ascii_graphic() && byte != b',')
+                let open = async {
+                    if cached
+                        .as_ref()
+                        .is_none_or(|(loaded, _, _)| *loaded != index)
                     {
-                        return Err(unavailable());
+                        cached = Some(load_page(index).await?);
                     }
-                    let key = format!("media-digests/{object}/{map:032x}/{index:08x}");
-                    let size = geometry.page(index).ok_or_else(unavailable)?.encoded_len;
-                    let pin = ReadbackPin {
-                        configuration,
-                        object_key: &key,
-                        version: Some(version),
-                    };
-                    let (observed, bytes) = source
-                        .page(locator.bucket(), pin, size, until)
+                    let (_, version, page) = cached.as_ref().expect("selected page");
+                    play.next((version, page), &now)
                         .await
-                        .map_err(|_| unavailable())?;
-                    if &observed != version || bytes.len() != size as usize {
-                        return Err(unavailable());
-                    }
-                    cached = Some((index, observed, bytes));
-                }
-                let (_, version, page) = cached.as_ref().expect("selected page");
-                let part = play
-                    .next((version, page), &now)
-                    .await
-                    .map_err(|_| unavailable())?
-                    .ok_or_else(unavailable)?;
-                if !source.lease_live(&grant).await {
+                        .map_err(|_| unavailable())?
+                        .ok_or_else(unavailable)
+                };
+                let (part, live) = if overlap {
+                    let (part, live) = join(open, source.lease_live(&grant)).await;
+                    (part?, live)
+                } else {
+                    let part = open.await?;
+                    (part, source.lease_live(&grant).await)
+                };
+                if !live {
                     return Err(ApiError::not_found());
                 }
                 if now() >= until {
@@ -269,4 +309,30 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         writer.abort();
     }
     result
+}
+
+/// Poll both futures on the same task until each completes.
+async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+    let (mut a, mut b) = (pin!(a), pin!(b));
+    let (mut left, mut right) = (None, None);
+    poll_fn(|cx| {
+        if left.is_none() {
+            if let Poll::Ready(value) = a.as_mut().poll(cx) {
+                left = Some(value);
+            }
+        }
+        if right.is_none() {
+            if let Poll::Ready(value) = b.as_mut().poll(cx) {
+                right = Some(value);
+            }
+        }
+        match (left.take(), right.take()) {
+            (Some(left), Some(right)) => Poll::Ready((left, right)),
+            (l, r) => {
+                (left, right) = (l, r);
+                Poll::Pending
+            }
+        }
+    })
+    .await
 }

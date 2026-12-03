@@ -25,6 +25,7 @@ pub(super) struct WorkerSource<'a> {
     root_version: [u8; 16],
     root: Zeroizing<[u8; 32]>,
     resolved: OnceCell<Resolved>,
+    pipelined: bool,
 }
 
 struct Resolved {
@@ -91,6 +92,7 @@ impl<'a> WorkerSource<'a> {
             root_version: uuid(&var("PRIVATE_PLAYBACK_ROOT_VERSION")?)?,
             root: Zeroizing::new(decode_hex(&secret("PRIVATE_PLAYBACK_ROOT_KEY")?)?),
             resolved: OnceCell::new(),
+            pipelined: var("PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE").as_deref() == Some("true"),
         })
     }
 
@@ -206,6 +208,10 @@ impl PrivateSource for WorkerSource<'_> {
         self.request(LEASE_PATH, grant)
             .await
             .is_some_and(|(response, _)| response.status_code() == 204)
+    }
+
+    fn pipelined(&self) -> bool {
+        self.pipelined
     }
 
     async fn media(&self, get: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>> {
