@@ -20,7 +20,7 @@ pipeline tests. No network listener, no new dependencies, injected clock.
   `seen()` records each request for assertions.
 
 The default catalogue is album `alb-1` (UPC `000000026123`, two tracks)
-and the single `trk-3`, which has only an ISRC. Each FLAC is an original
-synthesized ~2 s sine tone tagged with ISRC, BARCODE, TITLE, ARTIST,
-ALBUM, DISCNUMBER and TRACKNUMBER. No audio file is committed and all
-identifiers are synthetic.
+and the single `trk-3`, which has only an ISRC. Each track's `flac` is an
+original synthesized ~2 s sine tone tagged with ISRC, BARCODE, TITLE,
+ARTIST, ALBUM, DISCNUMBER and TRACKNUMBER. No audio file is committed and
+all identifiers are synthetic.

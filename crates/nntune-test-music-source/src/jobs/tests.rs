@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +37,13 @@ fn start(s: &MusicSourceStub, kind: &str, id: &str, now: u64) -> Response {
     post(s, KEY, &body, None, now)
 }
 
+/// Each file as `disc.track=file_id`, in response order.
+#[rustfmt::skip]
+fn positions(job: &Value) -> Vec<String> {
+    let files = job["files"].as_array().unwrap().iter();
+    files.map(|f| format!("{}.{}={}", f["disc_number"], f["track_number"], f["file_id"])).collect()
+}
+
 #[test]
 fn track_job_progresses_to_tagged_file() {
     let s = stub();
@@ -70,14 +75,11 @@ fn track_job_progresses_to_tagged_file() {
 fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     let template = config.catalogue[0].clone();
-    // Catalogue order differs from (disc, track) order; "x" is on another album.
-    let rows = [
-        ("a", "alb-1", 2, 1),
-        ("x", "alb-9", 1, 1),
-        ("b", "alb-1", 1, 2),
-        ("c", "alb-1", 2, 0),
-        ("d", "alb-1", 1, 1),
-    ];
+    // Catalogue order differs from (disc, track) order. "x" is on another
+    // album, and a second "a" row must not reach a track job for "a".
+    #[rustfmt::skip]
+    let rows = [("a", "alb-1", 2, 1), ("x", "alb-9", 3, 3), ("a", "alb-8", 4, 4),
+                ("b", "alb-1", 1, 2), ("c", "alb-1", 2, 0), ("d", "alb-1", 1, 1)];
     config.catalogue = rows
         .into_iter()
         .map(|(id, album, disc, track)| {
@@ -90,14 +92,15 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let s = MusicSourceStub::new(config);
     start(&s, "album", "alb-1", 0);
     let done = get(&s, "/v1/jobs/job-1", 3).json();
-    let files = done["files"].as_array().unwrap();
-    let pos = |f: &Value| format!("{}.{}", f["disc_number"], f["track_number"]);
+    // Distinct file ids, one per track in (disc, track) order.
+    #[rustfmt::skip]
+    let ids = ["1.1=\"job-1.0\"", "1.2=\"job-1.1\"", "2.0=\"job-1.2\"", "2.1=\"job-1.3\""];
+    assert_eq!(positions(&done), ids);
+    start(&s, "track", "a", 3);
     assert_eq!(
-        files.iter().map(pos).collect::<Vec<_>>(),
-        ["1.1", "1.2", "2.0", "2.1"]
+        positions(&get(&s, "/v1/jobs/job-2", 6).json()),
+        ["2.1=\"job-2.0\""]
     );
-    let ids: BTreeSet<_> = files.iter().map(|f| f["file_id"].to_string()).collect();
-    assert_eq!(ids.len(), 4, "file ids are distinct");
 }
 
 #[test]
@@ -147,7 +150,11 @@ fn idempotency_is_per_key_and_validates_first() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.api_keys.push("other".into());
     let s = MusicSourceStub::new(config);
-    let job = |key| post(&s, key, TRK1, Some("request-7"), 0).json()["job_id"].clone();
+    let job = |key| {
+        let created = post(&s, key, TRK1, Some("request-7"), 0);
+        assert_eq!(created.status, 202);
+        created.json()["job_id"].as_str().unwrap().to_string()
+    };
     let (mine, theirs) = (job(KEY), job("other"));
     assert_ne!(
         mine, theirs,
