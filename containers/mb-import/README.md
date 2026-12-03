@@ -425,13 +425,38 @@ matching, catalogue and art reads use primary keys, `mb_track`, the
 release title trigram and the release artist and group indexes, all of
 which remain.
 
-**Apply path: none yet, so `0065` ships dormant.** Merging it changes no
-database. No protected workflow can apply it today: `staging_apply.py`
-and the production schema lane select only `app` migrations, and the
-protected `mb-replay-staging.yml` dispatch is pinned to `0064`. Do not
-run `apply_migration.py` against the mirror by hand. The steps below
-start only after a reviewed change adds `0065` to a protected mirror
-apply path, and only after the Rank 168 production release is confirmed
+**Apply path: the protected `mb-replay-staging.yml` mirror modes.**
+`staging_apply.py` and the production schema lane select only `app`
+migrations; never run `apply_migration.py` against the mirror by hand.
+The forced command reads the manifest's `mirror` entries from the
+dispatched `main` SHA and checks every file against its SHA-256. It
+refuses while any applier unit is active and compares a digest of the
+live `public.mb_*` schema with the digest pinned in `MIRROR_SCHEMA` for
+each mirror migration. The digests come from applying the exact files
+in order to an empty PostgreSQL 18 database. A new mirror migration
+therefore needs a reviewed digest pin before this path will apply it.
+
+- `mirror-plan` is read only. It prints the plan digest, the schema
+  state, the recorded receipts, the receipts still to `record`, the
+  migrations to `apply`, and the database and largest-table sizes. It
+  refuses when the database plus its largest table exceeds the 50 GiB
+  cap.
+- `mirror-record` (plan digest required) writes only the missing
+  receipts, through the runner's `--record-only`. It runs only when the
+  live schema already equals the pinned digest of the last migration it
+  records. That digest match is the independent verification. The
+  Rank 157 mirror has no `public.schema_migrations` at all, so its first
+  run records `0001` through `0064`.
+- `mirror-apply` (a new plan digest required) runs only with no receipt
+  missing. It applies each pending entry in manifest order through
+  `apply_migration.py` from the same SHA. After each one it reads back
+  the receipt and the pinned schema digest.
+
+Each digest is single use and bound to the SHA, the manifest entries,
+the receipts, the schema, the replay checkpoint and the migrator. A
+restored backup converges forward: run `mirror-plan` again, and record
+or apply whatever it reports as missing.
+Run these steps only after the Rank 168 production release is confirmed
 finished.
 Production reuses this mirror through a read-only Hyperdrive
 ([personal production](../../docs/ops/personal-production.md)), so
@@ -441,16 +466,11 @@ SHA and the `0065` manifest SHA-256, recorded in the task thread, with an
 announced catalogue read window, before step 1. Steps 0 to 7 then run
 through that protected path.
 
-0. Preflight, read only: `public.schema_migrations` on the mirror must
-   hold a receipt with the manifest SHA-256 for every mirror migration
-   before `0065`. The replay deploy creates `0064` without a receipt, and
-   the runner refuses `0065` while one is missing. Stop if any receipt is
-   missing or differs. Record a missing `0064` only through the
-   protected path's `--record-only` mode, after independently verifying its table matches
-   the exact file bytes, as a separately approved step; never use it to
-   skip a refusal. Check provider free disk: it must exceed the largest
-   table's total size plus its indexes and WAL for the rewrite, with the
-   50 GiB cap in mind.
+0. Preflight, read only: dispatch `mirror-plan`. If it lists receipts to
+   record, have the release reviewer approve that digest and dispatch
+   `mirror-record` as its own step, then plan again. Stop on any refusal.
+   Check provider free disk: it must exceed the largest table's total
+   size plus its indexes and WAL for the rewrite.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.
@@ -460,7 +480,8 @@ through that protected path.
 3. As the observer, run `mirror-size.sql` and keep the output as the
    before measurement. Also record exact `count(*)` for the ten catalogue
    tables; with writers stopped they must not change during the window.
-4. Apply `0065` through the protected path, only inside the announced read window: while its exclusive
+4. Dispatch `mirror-apply` with the approved plan digest, only inside
+   the announced read window: while its exclusive
    lock request waits (the runner allows up to 10 s), later catalogue reads
    queue behind it, past the Worker's 1500 ms database deadline. If it
    refuses or the client loses its connection, read back
