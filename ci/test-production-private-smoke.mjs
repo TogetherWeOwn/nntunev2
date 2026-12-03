@@ -106,6 +106,28 @@ test('arm retirement verifies absence after an unusable delete response', async 
   }
 });
 
+test('paired smoke can restore the explicitly pinned older resting Stream build', async () => {
+  const olderSha = '4'.repeat(40);
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase, streamBaselineSha: olderSha };
+  const fixture = provider();
+  fixture.bindings[streamBase] = [plain('PRIVATE_PLAYBACK_ENABLED', 'false'), plain('BUILD_SHA', olderSha)];
+  let cleaned = false;
+  const smoke = {
+    publishCompanion: async () => {},
+    measure: async () => {},
+    cleanup: async () => { cleaned = true; },
+  };
+  const signal = new AbortController().signal;
+  await assert.rejects(runSmokePair(fixture.mock, { ...plan, streamBaselineSha: sha }, smoke, signal),
+    /Synthetic arm or resting binding readback differs/);
+  assert.deepEqual(fixture.changes, []);
+  await runSmokePair(fixture.mock, plan, smoke, signal);
+  assert.deepEqual(fixture.changes, [streamVersion, companionApiVersion, apiVersion, apiBase, streamBase]);
+  assert.deepEqual(fixture.retired, new Set([apiVersion, companionApiVersion, streamVersion]));
+  assert.equal(cleaned, true);
+});
+
 test('production smoke disarms API and Stream before cleanup on success, failure and cancellation', async () => {
   for (const result of ['success', 'failure', 'cancel', 'companion-failure']) {
     const { mock, changes, retired } = provider();

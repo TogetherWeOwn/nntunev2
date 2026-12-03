@@ -38,6 +38,12 @@ function ownedArm(bindings, plan, name, id) {
     (name === API && id === plan.companionApiVersion ? companion?.text === 'true' : !companion);
 }
 
+function restingVersion(bindings, sha) {
+  return bindings.get('BUILD_SHA')?.text === sha &&
+    bindings.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false' &&
+    !bindings.has(SCOPE) && !bindings.has('PRIVATE_PRODUCTION_SMOKE_SCOPE');
+}
+
 async function restore(api, plan, pair) {
   const { account } = plan;
   const failures = [];
@@ -45,9 +51,7 @@ async function restore(api, plan, pair) {
     try {
       const current = await serving(api, account, name);
       const resting = await version(api, current, baseline.version, 'resting rollback target');
-      requireMatch(resting.get('BUILD_SHA')?.text === plan.sha &&
-        resting.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false' && !resting.has(SCOPE),
-      'Smoke rollback target is not the pinned resting version');
+      requireMatch(restingVersion(resting, baseline.sha), 'Smoke rollback target is not the pinned resting version');
       if (current.version === baseline.version) continue;
       requireMatch(armed.includes(current.version), 'Newer deployment blocks smoke rollback');
       requireMatch(ownedArm(await version(api, current, current.version, 'active smoke'), plan, name, current.version),
@@ -88,13 +92,16 @@ async function restore(api, plan, pair) {
   }
 }
 
-function rollbackPins({ account, sha, scope, apiBaseline, streamBaseline, apiVersion, companionApiVersion, streamVersion }) {
+function rollbackPins({
+  account, sha, scope, apiBaseline, streamBaseline, streamBaselineSha = sha, apiVersion, companionApiVersion, streamVersion,
+}) {
   const ids = [apiBaseline, streamBaseline, apiVersion, companionApiVersion, streamVersion];
   requireMatch(HEX.test(account) && SHA.test(sha) && HEX.test(scope) &&
+    typeof streamBaselineSha === 'string' && SHA.test(streamBaselineSha) &&
     ids.every(id => UUID.test(id)) && new Set(ids).size === ids.length,
     'Invalid shared smoke rollback pins');
-  return [[API, { version: apiBaseline }, [apiVersion, companionApiVersion]],
-    [STREAM, { version: streamBaseline }, [streamVersion]]];
+  return [[API, { version: apiBaseline, sha }, [apiVersion, companionApiVersion]],
+    [STREAM, { version: streamBaseline, sha: streamBaselineSha }, [streamVersion]]];
 }
 
 export async function recoverSmokePair(api, plan) {
@@ -102,8 +109,9 @@ export async function recoverSmokePair(api, plan) {
 }
 
 export async function runSmokePair(api, plan, { publishCompanion, measure, cleanup }, signal) {
-  const { account, sha, apiVersion, companionApiVersion, streamVersion, apiBaseline, streamBaseline } = plan;
+  const { account, apiVersion, companionApiVersion, streamVersion, apiBaseline, streamBaseline } = plan;
   const pair = rollbackPins(plan);
+  const [[, restingApi], [, restingStream]] = pair;
   const [baseApi, baseStream] = await Promise.all([serving(api, account, API), serving(api, account, STREAM)]);
   requireMatch(baseApi.version === apiBaseline && baseStream.version === streamBaseline, 'Smoke baseline changed');
   const [apiOff, streamOff, apiOn, companionOn, streamOn] = await Promise.all([
@@ -111,8 +119,7 @@ export async function runSmokePair(api, plan, { publishCompanion, measure, clean
     version(api, baseApi, apiVersion, 'armed API'), version(api, baseApi, companionApiVersion, 'companion API'),
     version(api, baseStream, streamVersion, 'armed Stream'),
   ]);
-  requireMatch([apiOff, streamOff].every(version => version.get('BUILD_SHA')?.text === sha) &&
-    [apiOff, streamOff].every(off => off.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false' && !off.has(SCOPE)) &&
+  requireMatch(restingVersion(apiOff, restingApi.sha) && restingVersion(streamOff, restingStream.sha) &&
     ownedArm(apiOn, plan, API, apiVersion) && ownedArm(companionOn, plan, API, companionApiVersion) &&
     ownedArm(streamOn, plan, STREAM, streamVersion) &&
     !apiOff.has('STREAM') && [apiOn, companionOn].every(on =>
