@@ -1681,7 +1681,7 @@ jobs:
   # path goes red. The parse step executes no network calls but runs each
   # entry point the same way CI does, so a broken entrypoint goes red too.
       - name: Verify the production Hyperdrive target guard
-        run: node --test ci/test-production-first-launch-provider.mjs
+        run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs
       - name: Unit-test the promotion receipt proof
         run: node --test ci/test-release-promotion-proof.cjs
       - name: Exercise first-release admission, maintenance seed and rollback (offline)
