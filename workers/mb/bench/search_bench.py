@@ -1,47 +1,20 @@
 #!/usr/bin/env python3
 """Read-only release-search benchmark and plan check for the MB mirror.
 
-Usage:
-    search_bench.py run --queries FILE [--queries FILE ...] [--sample N]
-        [--seed S] [--limit 25] [--baseline] [--analyze N] --out DIR
+Usage: search_bench.py run --queries FILE [...] [--sample N] [--seed S]
+    [--limit 25] [--baseline] [--analyze N] [--dsn-file PATH] --out DIR
 
-Connection: standard libpq environment (`PGHOST`, `PGUSER`, ...), or
-`--dsn-file PATH` holding a `postgresql://` URL (read here, never printed).
-Use a read-only role. The script also forces read-only three ways:
-`PGOPTIONS=-c default_transaction_read_only=on`, an asserted
-`transaction_read_only = on`, and `BEGIN READ ONLY ... ROLLBACK` around
-every query. It never issues DDL or DML.
-
-Each `--queries` file is a JSON list of strings, or an object with a
-`searches` list. Queries are normalized like the Worker
-(`normalize_query`: whitespace-collapsed, lowercase), deduplicated, and
-sampled with `--seed`.
-
-Per query the script replays the Worker's search (`PgRepo::search`):
-one read-only transaction, the release `search_sql` page prepared once,
-then `SET LOCAL pg_trgm.similarity_threshold` to each tier floor in
-`SEARCH_SIMILARITY_TIERS` order, stopping at the first full page.
-It records:
-
-- `ms`: client wall time from the first floor to the final page (SET
-  and EXECUTE round trips included). `rtt_ms` in the summary is the
-  median `SELECT 1` round trip from this host, so a reader can subtract
-  the network distance between this host and the database.
-- `plan`: `EXPLAIN (FORMAT JSON)` of every tier the query ran. The check
-  fails if any node is a sequential scan, if `mb_release` is read
-  without an index, or if the artist name is not read through an index.
-- `parity` (`--baseline`): the pre-change release SQL (artist join, no
-  tiers, `pg_trgm` default floor) under the same `LIMIT`/`OFFSET`. The
-  check fails unless both return the same `(mbid, score, artist)` rows
-  in the same order.
-- `--analyze N`: `EXPLAIN (ANALYZE, BUFFERS)` for the first N queries'
-  final tier, kept verbatim in `plans.json`. It also asserts that the
-  artist subquery ran at most `limit` times, so the artist lookup stays
-  after the top-N sort.
-
-The `summary.json` file holds p50/p95/p99 over `ms`, the count over the
-Worker's 1500 ms deadline (a 503 in production), errors, and any parity
-or plan violations. The exit status is non-zero if any check failed.
+Uses libpq env or a `postgresql://` URL in `--dsn-file` (never printed).
+Read-only three ways: `PGOPTIONS` default_transaction_read_only, an
+asserted `transaction_read_only = on`, and `BEGIN READ ONLY ... ROLLBACK`
+per query. Queries (a JSON list or `{"searches": [...]}`) are normalized
+like the Worker, deduplicated and sampled. Each query replays
+`PgRepo::search` (tier floors in `SEARCH_SIMILARITY_TIERS` order, stop at
+the first full page) and records wall `ms`, an index-only plan check per
+tier, `--baseline` parity with the pre-change SQL, and `--analyze N`
+buffers plus an artist-SubPlan loop bound. `summary.json` holds
+p50/p95/p99, the count over the 1500 ms deadline and `rtt_ms`; the exit
+status is non-zero if any check failed.
 """
 
 from __future__ import annotations
