@@ -2041,6 +2041,21 @@ pub trait Store {
             crate::catalogue::page_tracks(rows, cursor, limit).ok_or(StoreError)
         }
     }
+    /// The caller's first member occurrence of one recording (`None` when
+    /// the recording is unknown or not a member — indistinguishable 404s).
+    fn catalogue_track(
+        &self,
+        user_id: &str,
+        recording_mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::catalogue::TrackDbRow>, StoreError>> {
+        async move {
+            let rows = self.catalogue_tracks(user_id).await?;
+            Ok(crate::catalogue::first_member_occurrence(
+                rows,
+                recording_mbid,
+            ))
+        }
+    }
     /// One release by MBID (`None` when unknown or non-member — the detail
     /// handler answers 404 for both, indistinguishably).
     fn catalogue_release(
@@ -5178,6 +5193,37 @@ where
         "items": items,
         "next_cursor": page.next.as_ref().map(crate::catalogue::TrackCursor::encode),
     }))
+}
+
+/// `GET /v1/tracks/{recording_mbid}`: the caller's first member occurrence
+/// of one recording, in the `/v1/tracks` item shape. Only single-segment,
+/// well-formed MBIDs reach the store; malformed, unknown and non-member
+/// recordings are the same plain 404 (no oracle). Authentication posture
+/// matches [`catalogue_artists`].
+async fn catalogue_track<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<&str>,
+    mbid: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user_id = match catalogue_caller(ctx, req, bearer).await {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
+    };
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return not_found();
+    }
+    match ctx.store.catalogue_track(&user_id, mbid).await {
+        Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
+        Ok(None) => not_found(),
+        Err(_) => unavailable(),
+    }
 }
 
 /// `GET /v1/releases/{mbid}`: one member release plus its tracks in album
@@ -9251,6 +9297,14 @@ where
         // The entry preserves this list's query string (cursor, limit).
         ("GET", _) if bare_path == "/v1/tracks" => {
             catalogue_tracks(ctx, req, bearer_user.as_deref(), query).await
+        }
+        ("GET", path)
+            if path
+                .strip_prefix("/v1/tracks/")
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
+        {
+            let mbid = &path["/v1/tracks/".len()..];
+            catalogue_track(ctx, req, bearer_user.as_deref(), mbid).await
         }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)
@@ -32592,6 +32646,81 @@ pub(crate) mod tests {
             Some(ORIGIN),
         );
         assert_eq!(resp.status, 503, "{}", resp.body);
+    }
+
+    #[test]
+    fn track_read_is_member_scoped_for_sessions_and_scoped_bearers() {
+        let h = peppered_harness();
+        seed_user(&h, "u1", "a@example.com");
+        seed_user(&h, "u2", "b@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        // 0xab gives a recording MBID with hex letters, so case matters.
+        let (release, recording) = paged_ids(0xab);
+        own_paged_track(&h, "u1", &release, &recording, 1, 1);
+        let (other_release, other_recording) = paged_ids(91);
+        own_paged_track(&h, "u2", &other_release, &other_recording, 1, 1);
+        let path = format!("/v1/tracks/{recording}");
+        assert_eq!(
+            h.call_full("GET", &path, None, None, Some(ORIGIN)).status,
+            401
+        );
+        let session = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(session.status, 200, "{}", session.body);
+        let item: serde_json::Value = serde_json::from_str(&session.body).unwrap();
+        assert_eq!(item["mbid"], recording.as_str());
+        assert_eq!(item["release_mbid"], release.as_str());
+        // Uppercase spelling reads the same member track.
+        let upper = h.call_full(
+            "GET",
+            &format!("/v1/tracks/{}", recording.to_ascii_uppercase()),
+            None,
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(upper.status, 200, "{}", upper.body);
+        assert_ne!(recording.to_ascii_uppercase(), recording);
+        assert_eq!(upper.body, session.body);
+        let library = mint_call(
+            &h,
+            &cookie,
+            serde_json::json!({"scopes": ["library:read"], "ttl_secs": 3600}),
+        );
+        let library = mint_secret(&serde_json::from_str(&library.body).unwrap());
+        let bearer = h.call_bearer("GET", &path, Some(format!("Bearer {library}")));
+        assert_eq!(bearer.status, 200, "{}", bearer.body);
+        assert_eq!(bearer.body, session.body);
+        let stream = mint_call(
+            &h,
+            &cookie,
+            serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
+        );
+        let stream = mint_secret(&serde_json::from_str(&stream.body).unwrap());
+        assert_eq!(
+            h.call_bearer("GET", &path, Some(format!("Bearer {stream}")))
+                .status,
+            403
+        );
+        // Another member's track, an unknown recording, malformed and
+        // nested shapes are one indistinguishable 404.
+        for missing in [
+            format!("/v1/tracks/{other_recording}"),
+            "/v1/tracks/00000000-0000-4000-8000-000000000000".to_string(),
+            "/v1/tracks/not-an-mbid".to_string(),
+            format!("/v1/tracks/{recording}/extra"),
+        ] {
+            let resp = h.call_bearer("GET", &missing, Some(format!("Bearer {library}")));
+            assert_eq!(
+                (resp.status, &resp.body),
+                (404, &not_found().body),
+                "{missing}"
+            );
+            let resp = h.call_full("GET", &missing, None, Some(cookie.clone()), Some(ORIGIN));
+            assert_eq!(
+                (resp.status, &resp.body),
+                (404, &not_found().body),
+                "{missing}"
+            );
+        }
     }
 
     #[test]

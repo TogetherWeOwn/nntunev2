@@ -2662,3 +2662,34 @@ async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
     assert_eq!(all.rows.len(), members.len());
     assert_eq!(all.next, None);
 }
+
+#[tokio::test]
+async fn track_read_store_returns_the_first_member_occurrence_only() {
+    // Recording 77 sits at positions 35 and 25 for u1 and at 11 for u2:
+    // the read returns u1's lowest key (25), never u2's release.
+    let rows = [
+        ("u1", 35, 77),
+        ("u1", 25, 77),
+        ("u2", 11, 77),
+        ("u2", 12, 12),
+    ];
+    let recording = keyset_ids(77).1;
+    let row = keyset_store(&rows)
+        .await
+        .catalogue_track("u1", &recording.to_ascii_uppercase())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.recording_mbid, row.release_mbid),
+        (recording, keyset_ids(25).0)
+    );
+    for missing in [keyset_ids(12).1, keyset_ids(99).1] {
+        let found = keyset_store(&rows)
+            .await
+            .catalogue_track("u1", &missing)
+            .await
+            .unwrap();
+        assert_eq!(found, None, "{missing}");
+    }
+}

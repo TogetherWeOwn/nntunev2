@@ -95,7 +95,9 @@ ADR 0006; default issuance is `library:read` only:
 **Route map is exhaustive and default-deny.** A bearer key is accepted only
 for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 `/v1/releases`, `/v1/tracks`, `/v1/search`, and read operations on
-`/v1/playlists` require `library:read`; playlist create/edit/delete require
+`/v1/playlists` require `library:read`. So does `GET
+/v1/tracks/{recording_mbid}`, which serves only the caller's own or shared
+member occurrences and returns the same 404 for every other id; playlist create/edit/delete require
 `playlists:write`; grant requests on `POST /v1/plays` check `plays:write` for
 presented bearers but still require cookie authentication (see below);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires

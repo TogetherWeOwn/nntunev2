@@ -324,8 +324,10 @@ pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Respo
         "/v1/releases" => ("release", "mbid", "art_url"),
         detail if detail.starts_with("/v1/releases/") => ("release", "mbid", "art_url"),
         "/v1/tracks" | "/v1/library" | "/api/library" => ("release", "release_mbid", "art_url"),
+        track if track.starts_with("/v1/tracks/") => ("release", "release_mbid", "art_url"),
         _ => return,
     };
+    let single = path.starts_with("/v1/tracks/");
     if response.status != 200 {
         return;
     }
@@ -334,6 +336,7 @@ pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Respo
     };
     let rows = match &mut body {
         serde_json::Value::Array(rows) => rows.as_mut_slice(),
+        item if single => std::slice::from_mut(item),
         list if list["items"].is_array() => list["items"]
             .as_array_mut()
             .map(Vec::as_mut_slice)

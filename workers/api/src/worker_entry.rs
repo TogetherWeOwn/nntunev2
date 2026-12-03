@@ -6316,6 +6316,41 @@ impl Store for PgStore {
         .await
     }
 
+    /// Per-track read: the caller's member releases carrying the
+    /// recording, then the first mirror occurrence of those exact pairs.
+    async fn catalogue_track(
+        &self,
+        user_id: &str,
+        recording_mbid: &str,
+    ) -> Result<Option<crate::catalogue::TrackDbRow>, StoreError> {
+        Self::bounded(
+            async {
+                let Some(key) = crate::catalogue::enrichment_key(recording_mbid) else {
+                    return Ok(None);
+                };
+                let client = self.connect().await?;
+                let member = client
+                    .query_typed(
+                        crate::catalogue::catalogue_member_recording_pairs_statement(),
+                        &[(&user_id, Type::TEXT), (&key, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                    })?;
+                let member: Vec<crate::catalogue::MembershipTrackPairRow> = member
+                    .iter()
+                    .map(catalogue_member_pair_from_row)
+                    .collect::<Result<_, _>>()?;
+                let pairs = crate::catalogue::member_pair_arrays(&member);
+                let page = self.mirror_track_page(&pairs, None, 1).await?;
+                Ok(page.rows.into_iter().next())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -8289,6 +8324,11 @@ fn served_display_path(path: &str) -> String {
         // Single-segment release ids only: nested shapes stay `unknown`
         // (they 404 in dispatch), so probe paths never reach the log.
         "/v1/releases/{mbid}".to_string()
+    } else if bare
+        .strip_prefix("/v1/tracks/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "/v1/tracks/{mbid}".to_string()
     } else if crate::native_rest::like_track_target(bare).is_some() {
         "/v1/me/likes/track/{target_id}".to_string()
     } else {
@@ -10117,7 +10157,49 @@ mod tests {
         ] {
             assert_eq!(served_display_path(&path), "unknown", "{path}");
         }
+        assert_eq!(
+            served_display_path(&format!("/v1/tracks/{mbid}")),
+            "/v1/tracks/{mbid}"
+        );
         assert_eq!(served_display_path("/v1/tracks?cursor=abc"), "/v1/tracks");
+        for path in ["/v1/tracks/".to_string(), format!("/v1/tracks/{mbid}/x")] {
+            assert_eq!(served_display_path(&path), "unknown", "{path}");
+        }
+    }
+
+    #[test]
+    fn art_advertising_covers_paged_tracks_and_the_track_read() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
+        for (path, body) in [
+            ("/v1/tracks", serde_json::json!([row.clone()])),
+            (
+                "/v1/tracks",
+                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
+            ),
+            (
+                "/v1/tracks/11111111-2222-3333-4444-555555555555",
+                row.clone(),
+            ),
+        ] {
+            let mut response = handlers::Response {
+                status: 200,
+                body: body.to_string(),
+                set_cookie: None,
+                retry_after: None,
+                extra_headers: Vec::new(),
+            };
+            catalogue_art::advertise("https://art.nntune.com", path, &mut response);
+            let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+            let url = body
+                .get("items")
+                .map(|items| &items[0])
+                .or_else(|| body.get(0))
+                .unwrap_or(&body)["art_url"]
+                .clone();
+            assert_eq!(url, want.as_str(), "{path}");
+        }
     }
 
     #[test]
