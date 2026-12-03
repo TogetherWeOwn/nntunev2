@@ -8,7 +8,7 @@ exits 0. Secrets come from the environment and are never printed. Staging:
     NNTUNE_ACCEPTANCE_TRACK_ID=<own-library recording MBID> CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... \\
     python3 -I workers/api/tests/api_acceptance.py --max-streams <plan cap> --require-stream
 """
-import argparse, json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
+import argparse, contextlib, json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
 
 # Mirrors workers/api/src/handlers.rs STREAM_PUBLIC_ORIGINS: a grant goes
 # only to the stream origin paired with the API origin under test.
@@ -34,6 +34,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class Client:
     def __init__(self, base, key, access=None, stream_origins=None, timeout=20):
         self.base, self.key, self.access, self.timeout = base.rstrip("/"), key, access or {}, timeout
+        url = urllib.parse.urlsplit(self.base)
+        check(url.scheme == "https" or url.hostname == "127.0.0.1", "credentials go only to https or 127.0.0.1")
         origins = STREAM_ORIGINS if stream_origins is None else stream_origins
         self.stream_origin = origins.get(self.base)
         self.opener = urllib.request.build_opener(NoRedirect)
@@ -65,12 +67,12 @@ def tracks_sweep(c, limit=1, max_pages=500):
         q = {"limit": str(limit), **({"cursor": cursor} if cursor else {})}
         status, _, doc = c.api("GET", "/v1/tracks?" + urllib.parse.urlencode(q))
         check(status == 200 and isinstance(doc, dict), f"GET /v1/tracks page answered {status}")
-        items, cursor = doc.get("items"), doc.get("next_cursor")
+        items, cursor = doc.get("items"), doc.get("next_cursor", "")
         check(isinstance(items, list) and len(items) <= limit, "page items missing or over limit")
-        seen += [(i["release_mbid"], i["medium_no"], i["track_no"]) for i in items]
+        seen += [(i["release_mbid"], i["medium_no"], i["track_no"], i["mbid"]) for i in items]
         if cursor is None:
             break
-        check(isinstance(cursor, str) and cursor, "non-terminal page needs a string cursor")
+        check(isinstance(cursor, str) and cursor, "page needs next_cursor: null or a cursor")
     else:
         raise Failure("cursor sweep did not terminate")
     check(len(seen) == len(set(seen)), "cursor sweep repeated a row")
@@ -129,16 +131,17 @@ def stream_ranges(c, track_id, play):
         check(status == 206, f"Range read answered {status}, want 206")
         unit, _, rest = (headers.get("content-range") or "").partition(" ")
         span, _, size = rest.partition("/")
-        check(unit == "bytes" and span == f"{lo}-{lo + len(body) - 1}" and size.isdigit(), "bad Content-Range")
-        check(len(body) == RANGE or int(size) == lo + len(body), "short Range body")
+        check(unit == "bytes" and span == f"{lo}-{lo + len(body) - 1}" and size.isdigit() and 0 < len(body) <= RANGE
+              and int(size) >= lo + len(body) and (len(body) == RANGE or int(size) == lo + len(body)),
+              "Content-Range does not match the requested range and body")
         check("no-store" in (headers.get("cache-control") or ""), "stream response is cacheable")
     return "streamed"
 
 
-def plays_suite(c, track_id, max_streams):
-    """N1 heartbeat, N6 release/handoff, N2 concurrent leases."""
-    a, b = (f"acceptance-{uuid.uuid4()}" for _ in range(2))
-    first = started(c, track_id, a)
+def plays_suite(c, track_id, max_streams, live):
+    """N1 heartbeat, N6 release/handoff, N2 concurrent leases. `live` holds plays for cleanup."""
+    a = f"acceptance-{uuid.uuid4()}"
+    first = live[a] = started(c, track_id, a)
     stream = stream_ranges(c, track_id, first)
     check(heartbeat(c, a, first) == "active", "heartbeat on a live play is not active")
     renewed = started(c, track_id, a, play_id=first["play_id"])
@@ -146,21 +149,20 @@ def plays_suite(c, track_id, max_streams):
           "renewal did not continue the play")
     check(end(c, a, first) == "released", "end of a live play did not release it")
     check(end(c, a, first) == "expired", "repeated end is not idempotent")
-    check(heartbeat(c, a, first) != "active", "released play revived by heartbeat")
+    check(heartbeat(c, a, first) == "expired", "heartbeat after end is not expired")
     status, _, _ = start(c, track_id, a, play_id=first["play_id"])
     check(status == 409, f"renewal of an ended play answered {status}, want 409")
-    second = started(c, track_id, a)
-    third = started(c, track_id, a)
+    second = live[a] = started(c, track_id, a)
+    third = live[a] = started(c, track_id, a)
     check(heartbeat(c, a, second) == "superseded", "same-session start did not supersede")
-    plays = [(a, third)]
-    if max_streams >= 2:
-        plays.append((b, started(c, track_id, b)))
-        check(heartbeat(c, a, third) == "active", "second session displaced the first")
-    if max_streams == len(plays):
-        status, headers, _ = start(c, track_id, f"acceptance-{uuid.uuid4()}")
-        check(status == 429 and headers.get("retry-after"), f"start over the cap answered {status}, want 429")
-    for sid, play in plays:
-        check(end(c, sid, play) == "released", "cleanup end did not release")
+    for sid in (f"acceptance-{uuid.uuid4()}" for _ in range(max_streams - 1)):
+        live[sid] = started(c, track_id, sid)
+    check(heartbeat(c, a, third) == "active", "other sessions displaced the first")
+    status, headers, _ = start(c, track_id, f"acceptance-{uuid.uuid4()}")
+    check(status == 429 and headers.get("retry-after") and "concurrent_streams" in (headers.get("x-plan-limit") or ""),
+          f"start over the concurrent-stream cap answered {status}, want 429 with x-plan-limit")
+    for sid in list(live):
+        check(end(c, sid, live.pop(sid)) == "released", "cleanup end did not release")
     return stream
 
 
@@ -168,10 +170,14 @@ def run(base, key, track_id, max_streams, access=None, stream_origins=None, requ
     c = Client(base, key, access, stream_origins)
     rows = tracks_sweep(c)
     check(rows, "the key's library has no tracks to sweep")
-    status, _, doc = c.api("GET", "/v1/tracks?limit=1")
-    check(status == 200, f"GET /v1/tracks?limit=1 answered {status}")
-    track_read(c, doc["items"][0]["mbid"])
-    stream = plays_suite(c, track_id, max_streams)
+    track_read(c, max(rows, key=lambda row: any(ch.isalpha() for ch in row[3]))[3])  # prefer a lettered MBID
+    live = {}
+    try:
+        stream = plays_suite(c, track_id, max_streams, live)
+    finally:
+        for sid, play in live.items():  # best effort: free leases a failed check left behind
+            with contextlib.suppress(Failure, OSError, ValueError):
+                end(c, sid, play)
     check(stream == "streamed" or not require_stream, "stream_url is null; Range leg required")
     return {"tracks": len(rows), "stream": stream, "max_streams": max_streams}
 
@@ -195,8 +201,9 @@ def main(argv=None, env=None):
         check(env.get("NNTUNE_ACCEPTANCE_TRACK_ID"), "NNTUNE_ACCEPTANCE_TRACK_ID is required")
         out = run(base, key, env["NNTUNE_ACCEPTANCE_TRACK_ID"], args.max_streams, access,
                   require_stream=args.require_stream)
-    except (Failure, OSError, KeyError, TypeError) as err:
-        print(f"FAIL: {type(err).__name__}: {err}", file=sys.stderr)
+    except (Failure, OSError, KeyError, TypeError, ValueError) as err:
+        detail = f": {err}" if isinstance(err, (Failure, KeyError)) else ""  # others may echo a header value
+        print(f"FAIL: {type(err).__name__}{detail}", file=sys.stderr)
         return 1
     print("api acceptance: PASS " + json.dumps(out, sort_keys=True))
     return 0
