@@ -198,10 +198,15 @@ fn lookup_sql(kind: Kind) -> &'static str {
             // A bare recording lookup has no release context, so it has
             // no medium: NULL keeps the shared row shape (the canonical
             // mb_recording row stores neither medium nor a complete
-            // release list; mb_track does).
-            "SELECT mbid::text AS mbid, release_mbid::text AS release_mbid, title, \
-             track_no, duration_ms, NULL::smallint AS medium_no \
-             FROM mb_recording WHERE mbid = $1::text::uuid"
+            // release list; mb_track does). Migration 0065 dropped the
+            // release FK, so the canonical release is joined: a stored id
+            // whose release no longer exists is served as NULL, with its
+            // position, never as a dangling MBID.
+            "SELECT r.mbid::text AS mbid, p.mbid::text AS release_mbid, r.title, \
+             CASE WHEN p.mbid IS NULL THEN NULL ELSE r.track_no END AS track_no, \
+             r.duration_ms, NULL::smallint AS medium_no \
+             FROM mb_recording r LEFT JOIN mb_release p ON p.mbid = r.release_mbid \
+             WHERE r.mbid = $1::text::uuid"
         }
     }
 }
@@ -3386,6 +3391,15 @@ mod tests {
             assert!(!sql.contains("= $1::uuid"), "{sql}");
             assert!(sql.contains("mbid::text AS mbid"), "{sql}");
         }
+    }
+
+    #[test]
+    fn recording_lookup_never_serves_a_missing_release() {
+        let sql = lookup_sql(Kind::Recording);
+        assert!(sql.contains("LEFT JOIN mb_release p ON p.mbid = r.release_mbid"), "{sql}");
+        assert!(sql.contains("p.mbid::text AS release_mbid"), "{sql}");
+        assert!(!sql.contains("r.release_mbid::text"), "{sql}");
+        assert!(sql.contains("CASE WHEN p.mbid IS NULL THEN NULL ELSE r.track_no END AS track_no"), "{sql}");
     }
 
     #[test]

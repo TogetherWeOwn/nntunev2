@@ -428,32 +428,51 @@ which remain.
 **Apply path.** This is an Operator release task, not a staging
 migration: `staging_apply.py` accepts only `app` targets and the
 protected `mb-replay-staging.yml` dispatch applies only `0064`. Start
-only after the Rank 168 production release is confirmed finished. A
-release reviewer must answer APPROVE for the exact merged `main` SHA and
-the `0065` manifest SHA-256, recorded in the task thread, before step 1.
+only after the Rank 168 production release is confirmed finished.
+Production reuses this mirror through a read-only Hyperdrive
+([personal production](../../docs/ops/personal-production.md)), so
+follow the [production release](../../CONTRIBUTING.md#production-releases)
+gate: a release reviewer must answer APPROVE for the exact merged `main`
+SHA and the `0065` manifest SHA-256, recorded in the task thread, with an
+announced catalogue read window, before step 1.
 The Operator then applies the file with the scoped mirror migrator, as
 for the ordered mirror migrations in
 [docs/ops.md](../../docs/ops.md#operator-runbook-enabling-staging-mb--staging-ingest).
 
+0. Preflight, read only: `public.schema_migrations` on the mirror must
+   hold a receipt with the manifest SHA-256 for every mirror migration
+   before `0065`. The replay deploy creates `0064` without a receipt, and
+   the runner refuses `0065` while one is missing. Stop if any receipt is
+   missing or differs. Record a missing `0064` with `apply_migration.py
+   --record-only` only after independently verifying its table matches
+   the exact file bytes, as a separately approved step; never use it to
+   skip a refusal. Check provider free disk: it must exceed the largest
+   table's total size plus its indexes and WAL for the rewrite, with the
+   50 GiB cap in mind.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.
-2. Take a fresh PlanetScale backup of the mirror branch and record its
-   ID. In the same quiet period, copy the replay state directory's
+2. Take a fresh PlanetScale backup of the mirror branch, record its ID
+   and wait until the provider reports it complete. In the same quiet period, copy the replay state directory's
    `source.sqlite` and checkpoint so both can be restored together.
 3. As the observer, run `mirror-size.sql` and keep the output as the
-   before measurement.
+   before measurement. Also record exact `count(*)` for the ten catalogue
+   tables; with writers stopped they must not change during the window.
 4. Apply `0065` with `.github/scripts/apply_migration.py` as the mirror
    migrator. The file sets a 500 ms lock timeout so a waiting lock cannot
    hold catalogue reads past the Worker's 1500 ms database deadline. If
    it refuses, retry when reads are quiet; nothing was changed.
 5. Reclaim space table by table, smallest first, as the table owner:
-   `VACUUM (FULL, ANALYZE) public.mb_<table>;`. Each run needs free
+   `SET lock_timeout = '500ms'; VACUUM (FULL, ANALYZE) public.mb_<table>;`
+   (retry a refused table when reads are quiet). Each run needs free
    disk at least the table's total size from step 3 and blocks reads of
    that table while it runs, so do this only while the mirror read
    binding is unset or in an announced read window.
-6. Run `mirror-size.sql` again, then `check-readiness.py` and its
-   probes. Post both measurements.
+6. Run `mirror-size.sql` again. Compare the ten exact counts with step 3
+   (they must match; `check-readiness.py` compares against the original
+   import evidence, so it can reject a mirror replay has since moved).
+   Run its release search and ordered recording probes. Post both
+   measurements.
 7. Ask for allocated disk to be reduced to about 1.3 times the measured
    database size. Re-enable only the applier recorded in step 1 and
    confirm its next packet applies.
@@ -479,8 +498,9 @@ ALTER TABLE public.mb_recording VALIDATE CONSTRAINT mb_recording_release_mbid_fk
 
 If the catalogue itself must be restored, restore the step 2 backup and
 the matching step 2 replay state together before re-enabling the
-applier; restoring the database alone makes replay stop on a diverged
-checkpoint. The mirror can also be re-imported from the pinned CC0
+applier. The replay outbox can recover only one packet, so restoring the
+database alone, or pairing it with a later replay state, makes replay
+stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
 export.
 
 ## Dormant CC0 export refresh
