@@ -137,17 +137,18 @@ refuses while another request for the same target is open.
 Fulfilment talks to one generic music-source API through
 `workers/api/src/music_source_runtime.rs`. It is dormant: the source exists
 only when the API Worker var `REQUEST_FULFILMENT_ENABLED` is exactly `"1"`
-and both `MUSIC_SOURCE_BASE_URL` (var, `https://<host>`) and
-`MUSIC_SOURCE_API_KEY` (Worker secret) are set and valid. Requests through
-it refuse redirects, abort at the configured timeout and never log the key,
-a URL or a response body. Members never reach the source while
+and the Worker secrets `MUSIC_SOURCE_BASE_URL` (`https://<host>`) and
+`MUSIC_SOURCE_API_KEY` are set and valid. Both settings are read only after
+the flag check. Requests through it refuse redirects, abort at the
+configured timeout, read at most 1 MiB plus one byte of a response body and
+never log the key, the URL or a body. Members never reach the source while
 `paid_member_requests` stays off.
 
-Staging: the protected GitHub `staging` environment holds the
-`MUSIC_SOURCE_BASE_URL` variable and the `MUSIC_SOURCE_API_KEY` secret. The
-staging API deploy adds both only when the repository variable
-`REQUEST_FULFILMENT_STAGING_ENABLED` is `true`; the key joins the deploy's
-single `--secrets-file`. Switch-off: unset that variable and redeploy, which
-drops the var and makes the source unavailable. The Worker keeps an uploaded
-secret across deploys, so also revoke the key at the source and delete the
-Worker secret.
+Staging: the protected GitHub `staging` environment holds both values as
+secrets. One deploy step arms fulfilment only when the repository variable
+`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`. An armed deploy adds
+the var, merges both secrets into the deploy's single `--secrets-file` and
+refuses to deploy if that step did not succeed. Switch-off: unset that
+variable and redeploy, which drops the var and makes the source
+unavailable. The Worker keeps uploaded secrets across deploys, so also
+revoke the key at the source and delete both Worker secrets.

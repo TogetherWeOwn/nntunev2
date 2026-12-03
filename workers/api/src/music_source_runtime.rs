@@ -1,16 +1,18 @@
 //! Worker runtime for the generic music source (161q). Dormant: the source
-//! exists only when `REQUEST_FULFILMENT_ENABLED` is exactly `"1"` and both
-//! `MUSIC_SOURCE_BASE_URL` (var) and `MUSIC_SOURCE_API_KEY` (secret) are
-//! set and valid. Nothing here logs the key, a URL or a response body.
+//! exists only when `REQUEST_FULFILMENT_ENABLED` is exactly `"1"` and the
+//! Worker secrets `MUSIC_SOURCE_BASE_URL` and `MUSIC_SOURCE_API_KEY` are set
+//! and valid. Nothing here logs the key, a URL or a response body.
 
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
+use futures_util::{Stream, StreamExt};
+use nntune_music_source::client::MAX_RESPONSE_BYTES;
 use nntune_music_source::transport::{HttpRequest, HttpResponse, Method, TransportError};
 use nntune_music_source::{HttpMusicSource, HttpTransport, MusicSourceConfig};
 
 pub const FLAG_VAR: &str = "REQUEST_FULFILMENT_ENABLED";
-pub const BASE_URL_VAR: &str = "MUSIC_SOURCE_BASE_URL";
+pub const BASE_URL_SECRET: &str = "MUSIC_SOURCE_BASE_URL";
 pub const API_KEY_SECRET: &str = "MUSIC_SOURCE_API_KEY";
 
 /// Why the source is unavailable. Fixed codes only, never a setting value.
@@ -49,10 +51,15 @@ pub fn source_config(
         .map_err(|_| SourceUnavailable::InvalidConfig)
 }
 
-/// Reads the gate from the Worker environment.
+/// Reads the gate from the Worker environment. The provider settings are
+/// read only once the flag is on, so a retained secret stays untouched while
+/// the feature is off.
 pub fn source_config_from_env(env: &worker::Env) -> Result<MusicSourceConfig, SourceUnavailable> {
     let flag = env.var(FLAG_VAR).ok().map(|v| v.to_string());
-    let base_url = env.var(BASE_URL_VAR).ok().map(|v| v.to_string());
+    if flag.as_deref() != Some("1") {
+        return Err(SourceUnavailable::Disabled);
+    }
+    let base_url = env.secret(BASE_URL_SECRET).ok().map(|v| v.to_string());
     let api_key = env.secret(API_KEY_SECRET).ok().map(|v| v.to_string());
     source_config(flag.as_deref(), base_url.as_deref(), api_key.as_deref())
 }
@@ -109,15 +116,37 @@ async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
         .await
         .map_err(|_| TransportError::Network)?;
     let headers = response.headers().entries().collect();
-    let body = response
-        .bytes()
-        .await
-        .map_err(|_| TransportError::Network)?;
+    let body = match response.stream() {
+        Ok(stream) => read_capped(stream, MAX_RESPONSE_BYTES).await?,
+        // A response without a body stream (for example 204) has no bytes.
+        Err(_) => Vec::new(),
+    };
     Ok(HttpResponse {
         status: response.status_code(),
         headers,
         body,
     })
+}
+
+/// Reads at most `cap + 1` bytes, so the client sees an oversized body as
+/// too large without the Worker buffering all of it. Status and headers are
+/// kept, so an oversized error body still carries its retry signal. The
+/// caller's abort-on-drop cancels the unread rest.
+async fn read_capped<S, E>(mut stream: S, cap: usize) -> Result<Vec<u8>, TransportError>
+where
+    S: Stream<Item = Result<Vec<u8>, E>> + Unpin,
+{
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| TransportError::Network)?;
+        let room = cap + 1 - body.len();
+        if chunk.len() >= room {
+            body.extend_from_slice(&chunk[..room]);
+            return Ok(body);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 impl HttpTransport for WorkerTransport {
@@ -177,12 +206,45 @@ mod tests {
         );
     }
 
+    fn read(chunks: Vec<Result<Vec<u8>, ()>>, cap: usize) -> Result<Vec<u8>, TransportError> {
+        crate::request_fulfilment::fixtures::block_on(read_capped(
+            futures_util::stream::iter(chunks),
+            cap,
+        ))
+    }
+
+    #[test]
+    fn reads_a_body_within_the_cap_whole() {
+        let body = read(vec![Ok(vec![1, 2]), Ok(vec![3])], 3).unwrap();
+        assert_eq!(body, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn stops_one_byte_past_the_cap_on_an_unsized_oversized_body() {
+        let endless = std::iter::repeat_with(|| Ok(vec![7u8; 4096])).take(1024);
+        let body = read(endless.collect(), 10_000).unwrap();
+        assert_eq!(body.len(), 10_001);
+        // The real cap is what the client checks against.
+        let big = std::iter::repeat_with(|| Ok(vec![0u8; 65_536])).take(32);
+        let body = read(big.collect(), MAX_RESPONSE_BYTES).unwrap();
+        assert_eq!(body.len(), MAX_RESPONSE_BYTES + 1);
+    }
+
+    #[test]
+    fn a_stream_error_is_a_network_failure() {
+        assert_eq!(
+            read(vec![Ok(vec![1]), Err(())], 10).unwrap_err(),
+            TransportError::Network
+        );
+    }
+
     #[test]
     fn builds_the_config_when_switched_on() {
         let key = "key-value-never-shown";
         let config =
             source_config(Some("1"), Some("https://source.example.com/"), Some(key)).unwrap();
         assert_eq!(config.base_url(), URL);
-        assert!(!format!("{:?}", config.api_key()).contains(key));
+        let shown = format!("{config:?}");
+        assert!(!shown.contains(key) && !shown.contains("source.example.com"));
     }
 }
