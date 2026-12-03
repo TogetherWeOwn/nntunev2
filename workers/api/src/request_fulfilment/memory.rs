@@ -197,8 +197,9 @@ pub struct MemorySource {
     pub errors: RefCell<Vec<MusicSourceError>>,
     pub start_errors: RefCell<Vec<MusicSourceError>>,
     pub link_errors: RefCell<BTreeMap<String, MusicSourceError>>,
-    /// The clock each link request was judged against.
-    pub link_clock: RefCell<Vec<u64>>,
+    /// Each link request's file and clock, and a fixed expiry.
+    pub links: RefCell<Vec<(String, u64)>>,
+    pub link_expiry: Option<u64>,
     pub searches: RefCell<Vec<SearchQuery>>,
 }
 
@@ -251,7 +252,7 @@ impl MusicSource for MemorySource {
         file: &FileId,
         now_unix: u64,
     ) -> Result<SignedLink, MusicSourceError> {
-        self.link_clock.borrow_mut().push(now_unix);
+        self.links.borrow_mut().push((file.to_string(), now_unix));
         if let Some(e) = self.link_errors.borrow_mut().remove(file.as_str()) {
             return Err(e);
         }
@@ -266,7 +267,7 @@ impl MusicSource for MemorySource {
         }
         Ok(SignedLink {
             url: format!("https://source.invalid/{job}/{file}?sig=secret-token"),
-            expires_at_unix: now_unix + 60,
+            expires_at_unix: self.link_expiry.unwrap_or(now_unix + 60),
         })
     }
 }

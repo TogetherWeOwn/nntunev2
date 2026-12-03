@@ -36,7 +36,8 @@ pub struct MemoryDeps {
     pub store: MemoryStore,
     pub mirror: MemoryMirror,
     pub ingest: FakeIngest,
-    pub clock: Option<u64>,
+    /// Trusted clock reads, last first; the final one repeats.
+    pub clock: std::cell::RefCell<Vec<u64>>,
 }
 
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
@@ -61,6 +62,8 @@ impl FulfilmentDeps for MemoryDeps {
         &self.ingest
     }
     fn now_unix(&self) -> Option<u64> {
-        self.clock
+        let mut clock = self.clock.borrow_mut();
+        let last = clock.last().copied();
+        (clock.len() > 1).then(|| clock.pop()).flatten().or(last)
     }
 }
