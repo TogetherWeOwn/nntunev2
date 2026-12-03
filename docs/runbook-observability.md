@@ -136,6 +136,18 @@ attachment state in the private deployment record. Never record secret values.
    Rolling back past the failure-only runtime is safe mid-window: that build
    keeps its windows under `windows:v2`, which the previous build never reads,
    and mirrors its alert cooldown into the `windows:v1` record that build uses.
+   Two bounded staging-only effects remain. The previous build never reads
+   or deletes `rows:v2:*`, so up to 2,048 failure rows can sit beside its own
+   2,048 until a re-upgraded alarm consumes them. And if the previous build
+   consumes the shared alarm while quiet, a closed v2 window is evaluated on
+   the first receipt after re-upgrade, so at most one alert per rollback can
+   arrive late. Both are accepted: the runtime cannot tell a rollback from
+   a running or abandoned alarm, and dropping windows on that guess could
+   suppress a real alert. To reduce them, when Tail is attached, detach it
+   under its own contract and wait at least 3 minutes (one window plus
+   Cloudflare's documented alarm delay) before rolling back. This drain is
+   best effort and cannot be verified from outside the object; do not claim
+   the 2,048-row cap held through a rollback.
 3. On the first deployment there is no pre-creation version to restore. Keep the
    consumer unattached, pause the lane and preserve the Worker/namespace. Fix
    forward through an exact-head reviewed PR; do not invent a rollback ID.
