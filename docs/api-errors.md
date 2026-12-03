@@ -94,7 +94,7 @@ emit the code.
 | `transport_port_not_allowed` | 502 | false | stream | The pinned NNTP endpoint policy refused the provider dial (off-allowlist port) before any connection; redialing the same endpoint can never succeed. |
 | `upstream_unavailable` | 502 | true | ingest, stream | A provider/indexer connection failed or an upstream request failed. |
 | `upstream_circuit_open` | 503 | true | stream | The user's provider pool circuit breaker is open; retry after the supplied `Retry-After` delay. |
-| `service_unavailable` | 503 | true | api, ingest | A backing binding (queue, payload store) is unavailable; nothing was accepted. |
+| `service_unavailable` | 503 | true | api, ingest, mb | A backing binding (queue, payload store) is unavailable; nothing was accepted. MB: the mirror read missed its deadline or refused the connection. |
 
 ## Pool error-wire codes (stream NntpPool → ingest, Lane::Ingest)
 

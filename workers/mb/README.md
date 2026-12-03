@@ -39,11 +39,13 @@ malformed `:mbid` (must be UUID), unknown `type`, and short/long/control-charact
 are `400` (`invalid_request`); empty/whitespace `q` is a stable coded `400`
 (`MB_SEARCH_EMPTY_QUERY`, registry: `docs/api-errors.md`), never a scan;
 a well-formed MBID with no row and unknown routes are `404`
-(`not_found`); mirror read failures are a generic `500` (`internal_error`, fixed
-`"unexpected error"` message — no DB detail leaves the worker).
+(`not_found`); a mirror read that misses its deadline or cannot connect is a
+retryable `503` (`service_unavailable`), any other mirror read failure a generic
+`500` (`internal_error`); both carry the fixed `"unexpected error"` message, so
+no DB detail leaves the worker.
 Every Hyperdrive connect and every repository query runs under its own
 1500 ms deadline (`DB_OPERATION_DEADLINE_MS`, covering the 600 ms search
-SLO with headroom for a cold start); a timeout stays the generic `500`,
+SLO with headroom for a cold start); a timeout is the retryable `503`,
 never a 404. Connect also sets `statement_timeout` to the same budget,
 so a timed-out query is aborted server-side instead of holding its
 pooled backend connection. Each failed repository call emits one staged
@@ -115,12 +117,11 @@ Hyperdrive-only reads `lib.rs:816-895`.)
 - Only successes are cached (a successful search with zero hits counts).
   400/404/500 responses are `no-store` and written to neither cache.
   KV failures degrade to plain DB reads; a missing `MB_CACHE` binding
-  disables KV, a missing/unreachable `MB_DB` yields the generic `500` —
-  as does any connect or query that exceeds its deadline (stayed 500,
-  staged `timeout`, never cached).
+  disables KV, a missing/unreachable `MB_DB` or a deadline expiry yields
+  the retryable `503` (staged `connect`/`timeout`, never cached).
   (Sources: success-only envelope `lib.rs:398-422`; KV degrade/no-op
-  `lib.rs:772-805`; connect/query errors map to the generic 500
-  `lib.rs:816-872` and `src/api_error.rs:101-103`.)
+  `lib.rs:772-805`; `repo_error_response` maps repository stages to
+  503/500 and `src/api_error.rs` registers both codes.)
 - Cached bodies must stay compatible with the fresh DTOs or they are
   treated as misses and fall through to the repository. Numeric optionals
   must fit the fresh signed width (`year`/`track_no`/`medium_no` are

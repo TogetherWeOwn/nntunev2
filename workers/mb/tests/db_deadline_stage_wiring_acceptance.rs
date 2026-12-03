@@ -320,3 +320,26 @@ fn readme_documents_the_deadline_and_staged_failure_line() {
         "README must explain the failure stage labels"
     );
 }
+
+/// Tiered search (Rank 157): the wasm-only path must set each floor.
+#[test]
+fn search_sets_each_tier_floor_inside_a_bounded_read_only_transaction() {
+    let http = http_layer_source();
+    let search = slice_between(&http, "async fn search(", "async fn release_recordings(");
+    let mut last = 0;
+    for needle in [
+        "impl SearchTier for PgSearchTier",
+        ".batch_execute(&search_floor_sql(floor))",
+        ".query(self.statement, &[&self.normalized_q])",
+        ".read_only(true)",
+        ".batch_execute(&search_tx_timeout_sql())",
+        "tx.prepare(sql.as_str())",
+        "search_by_tiers(&mut tier, limit)",
+        "tx.commit()",
+    ] {
+        assert_eq!(search.matches(needle).count(), 1, "exactly one `{needle}`");
+        let at = search.find(needle).unwrap();
+        assert!(at > last, "`{needle}` is out of order in PgRepo::search");
+        last = at;
+    }
+}

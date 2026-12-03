@@ -260,7 +260,7 @@ fn docs_registry_matches_all_worker_registries() {
     // the registries today; bump them when a worker registers a code, even
     // if another worker already declares it in docs/api-errors.md.
     assert_eq!(rows.len(), 21, "docs registry row count");
-    for (worker, expected) in [("api", 15), ("ingest", 10), ("mb", 4), ("stream", 13)] {
+    for (worker, expected) in [("api", 15), ("ingest", 10), ("mb", 5), ("stream", 13)] {
         let count = decls.iter().filter(|d| d.worker == worker).count();
         assert_eq!(count, expected, "{worker} REGISTRY entry count");
     }
@@ -279,6 +279,7 @@ fn mb_wire_mapping_redacts_server_and_foreign_errors() {
         let mapped = match row.code.as_str() {
             "invalid_request" => mb_error::ApiError::invalid_request(DETAIL),
             "not_found" => mb_error::ApiError::not_found(DETAIL),
+            "service_unavailable" => mb_error::ApiError::service_unavailable(),
             _ => mb_error::ApiError::by_code(&row.code, DETAIL),
         };
         let (code, status, retryable, message) = if row.owners.iter().any(|owner| owner == "mb") {
