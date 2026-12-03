@@ -100,9 +100,10 @@ pub mod worker {
 
     use super::StagePolicy;
     use crate::{
-        handlers::{private_trial::registration::connect_stage_role_with_phase, StoreError},
+        handlers::{private_trial::registration::connect_role_in_database, StoreError},
         ingest_session_auth::{Action, Grant},
         ingest_session_caller::{CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
+        ingest_session_http::DatabaseTarget,
         ingest_session_key::CreateScope,
         native_rest::Pepper,
         storage_digest_read::uuid_text,
@@ -159,21 +160,13 @@ pub mod worker {
         }
 
         pub async fn connect_reader(env: &Env) -> Result<Client, StoreError> {
-            connect_role(
-                env,
-                "PROGRAMMATIC_INGEST_AUTH_DB",
-                "nntune_ingest_session_auth",
-            )
-            .await
+            let target = database_target(env).ok_or(StoreError)?;
+            connect_role(env, "PROGRAMMATIC_INGEST_AUTH_DB", target.reader, target).await
         }
 
         pub async fn connect_writer(env: &Env) -> Result<Client, StoreError> {
-            connect_role(
-                env,
-                "PROGRAMMATIC_INGEST_WRITER_DB",
-                "nntune_ingest_session_writer",
-            )
-            .await
+            let target = database_target(env).ok_or(StoreError)?;
+            connect_role(env, "PROGRAMMATIC_INGEST_WRITER_DB", target.writer, target).await
         }
 
         pub async fn read_authority(
@@ -246,12 +239,28 @@ pub mod worker {
         }
     }
 
-    async fn connect_role(env: &Env, binding: &str, role: &str) -> Result<Client, StoreError> {
+    fn database_target(env: &Env) -> Option<&'static DatabaseTarget> {
+        crate::ingest_session_http::database_target(
+            var(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref(),
+            var(env, "INGEST_STAGING_ENABLED").as_deref(),
+            var(env, "RP_ORIGIN").as_deref(),
+            var(env, "PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
+            var(env, "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
+        )
+    }
+
+    async fn connect_role(
+        env: &Env,
+        binding: &str,
+        role: &str,
+        target: &DatabaseTarget,
+    ) -> Result<Client, StoreError> {
         let oid = secret(env, "PROGRAMMATIC_INGEST_DATABASE_OID")
             .and_then(|raw| raw.parse::<u32>().ok())
             .filter(|oid| *oid != 0)
             .ok_or(StoreError)?;
-        connect_stage_role_with_phase(env, binding, role, Some(oid), &std::cell::Cell::new(""))
+        let phase = std::cell::Cell::new("");
+        connect_role_in_database(env, binding, role, Some(oid), target.database, &phase)
             .await
             .map_err(|_| StoreError)
     }

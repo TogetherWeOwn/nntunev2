@@ -132,6 +132,18 @@ module.exports = (dispatch) => {
       assert.equal(request_id, response.headers.get('x-request-id'));
       assert.deepEqual(error, { error: 'unavailable' });
     }
+    const { SUBSONIC_MEASUREMENT_STAGE: _stage, INGEST_STAGING_ENABLED: _flag, ...shared } = env;
+    const production = { ...shared, RP_ORIGIN: 'https://nntune.com', PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true',
+      PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod', PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app',
+      PROGRAMMATIC_INGEST_S3_REGION: 'us-east-1', KOFRA_S3_RW_ACCESS_KEY_ID: 'PROGRAMMATICFIXTURE',
+      KOFRA_S3_RW_SECRET_ACCESS_KEY: 'programmatic-fixture-secret' };
+    const crossed = await dispatch(new Request('https://nntune.com/v1/ingest/sessions', { method: 'POST',
+      headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: JSON.stringify(source),
+    }), production);
+    // The armed production route must refuse the staging database and staging logins.
+    assert.equal(crossed.status, 503);
+    assert.equal((await crossed.json()).error, 'unavailable');
     const otherLibrary = 'f45d15d0-18e3-4007-9056-ac48395310f8';
     assert.deepEqual(await call('POST', '', 403, { ...source, library_id: otherLibrary }), { error: 'forbidden' });
     assert.deepEqual(await call('POST', '', 400, source, { 'content-type': 'text/plain' }), { error: 'invalid_request' });

@@ -91,6 +91,45 @@ pub fn production_enabled(
         && flag == Some("true")
 }
 
+/// Logical database and the dedicated logins for one armed environment.
+/// Roles are cluster-wide, so production uses its own names and passwords.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DatabaseTarget {
+    pub database: &'static str,
+    pub reader: &'static str,
+    pub writer: &'static str,
+}
+
+pub const STAGING_TARGET: DatabaseTarget = DatabaseTarget {
+    database: "nntunev2_staging",
+    reader: "nntune_ingest_session_auth",
+    writer: "nntune_ingest_session_writer",
+};
+
+pub const PRODUCTION_TARGET: DatabaseTarget = DatabaseTarget {
+    database: "nntunev2_production",
+    reader: "nntune_ingest_session_auth_production",
+    writer: "nntune_ingest_session_writer_production",
+};
+
+/// Exactly one armed environment selects a target; anything else is refused.
+pub fn database_target(
+    stage: Option<&str>,
+    staging_flag: Option<&str>,
+    origin: Option<&str>,
+    bucket: Option<&str>,
+    production_flag: Option<&str>,
+) -> Option<&'static DatabaseTarget> {
+    match (
+        staging_enabled(stage, staging_flag),
+        production_enabled(stage, origin, bucket, production_flag),
+    ) {
+        (true, false) => Some(&STAGING_TARGET),
+        (false, true) => Some(&PRODUCTION_TARGET),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum WireError {
     Invalid,
@@ -283,6 +322,47 @@ mod tests {
         );
         assert!(uuid(&ID.to_ascii_uppercase()).is_none());
         assert!(!Route::claims("/v1/ingest/sessions-extra"));
+    }
+
+    #[test]
+    fn selects_one_database_target_per_armed_environment() {
+        let prod = (
+            Some("https://nntune.com"),
+            Some("nntune-prod"),
+            Some("true"),
+        );
+        assert_eq!(
+            database_target(Some("staging"), Some("true"), None, None, None),
+            Some(&STAGING_TARGET)
+        );
+        assert_eq!(
+            database_target(None, None, prod.0, prod.1, prod.2),
+            Some(&PRODUCTION_TARGET)
+        );
+        assert_eq!(
+            database_target(Some("staging"), Some("true"), prod.0, prod.1, prod.2),
+            Some(&STAGING_TARGET)
+        );
+        assert_eq!(
+            database_target(None, Some("true"), prod.0, prod.1, None),
+            None
+        );
+        assert_eq!(
+            database_target(
+                None,
+                None,
+                Some("https://staging.nntune.com"),
+                prod.1,
+                prod.2
+            ),
+            None
+        );
+        assert_eq!(
+            database_target(None, None, prod.0, Some("nntune-staging"), prod.2),
+            None
+        );
+        assert_ne!(STAGING_TARGET.reader, PRODUCTION_TARGET.reader);
+        assert_ne!(STAGING_TARGET.writer, PRODUCTION_TARGET.writer);
     }
 
     #[test]

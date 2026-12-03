@@ -143,12 +143,21 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
   }
 }
 
+// Each armed environment has one API origin and its admitted storage buckets.
+const TARGETS = {
+  staging: { base: 'https://staging.nntune.com', buckets: ['nntunev2-programmatic-ingest-staging', 'nntune-staging'] },
+  production: { base: 'https://nntune.com', buckets: ['nntune-prod'] },
+};
+
 async function main() {
-  const base = 'https://staging.nntune.com';
+  const name = process.env.RANK158_TARGET || 'staging';
+  requireThat(Object.hasOwn(TARGETS, name), 'known target');
+  const target = TARGETS[name];
+  const { base } = target;
   const access = {};
   const accessId = process.env.CF_ACCESS_CLIENT_ID;
   const accessSecret = process.env.CF_ACCESS_CLIENT_SECRET;
-  requireThat(Boolean(accessId) === Boolean(accessSecret), 'staging Access credential pair');
+  requireThat(Boolean(accessId) === Boolean(accessSecret), 'Access credential pair');
   if (accessId) {
     access['cf-access-client-id'] = accessId;
     access['cf-access-client-secret'] = accessSecret;
@@ -170,11 +179,13 @@ async function main() {
     return;
   }
   const { RANK158_BEARER: bearer, RANK158_LIBRARY: library, RANK158_S3_ORIGIN: origin } = process.env;
+  const bucket = process.env.RANK158_S3_BUCKET || target.buckets[0];
+  requireThat(target.buckets.includes(bucket), 'admitted bucket');
   requireThat(process.argv[2] === 'verify' && uuid.test(library ?? '') &&
     /^ntk_[A-Za-z0-9_-]{43}$/.test(bearer ?? '') && /^https:\/\/[a-z0-9.-]+$/.test(origin ?? ''),
   'Window 3 inputs');
   const plaintext = readFileSync(join(__dirname, '../fixtures/synthetic-flac/private-staging/tone-b.flac'));
-  await exercise({ sendApi: fetch, sendS3: fetch, base, origin, bucket: 'nntunev2-programmatic-ingest-staging',
+  await exercise({ sendApi: fetch, sendS3: fetch, base, origin, bucket,
     bearer, library, plaintext, access, report, checkAbort: true });
 }
 

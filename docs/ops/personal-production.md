@@ -91,6 +91,15 @@ API's read-write or Stream's read-only pair. Confirm the effective scopes and
 remove the secret input after its individual deploy. Keep matching root and
 custody configuration in protected Worker secrets.
 
+The armed production ingest route connects only to `nntunev2_production` at
+the pinned `PROGRAMMATIC_INGEST_DATABASE_OID`. It uses the dedicated logins
+`nntune_ingest_session_auth_production` and
+`nntune_ingest_session_writer_production`. Roles are cluster-wide, so the
+staging logins never receive production access. The overlay composer grants
+only to the production logins when given the production database and its
+pinned OID. The verifier `scripts/programmatic_ingest_smoke.cjs` selects the apex with
+`RANK158_TARGET=production` and admits only `nntune-prod`.
+
 Require the exact staging application's conditional create, SHA-256 readback,
 custody, authenticated digest pages and range playback before any storage arm.
 The provider version is used when observed. Kofra objects are retained on

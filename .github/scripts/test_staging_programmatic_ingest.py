@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 render = runpy.run_path(str(Path(__file__).with_name("staging_programmatic_ingest.py")))["render"]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class ProgrammaticConfigTest(unittest.TestCase):
@@ -92,6 +93,44 @@ class ProgrammaticConfigTest(unittest.TestCase):
                     expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
                     self.assertEqual(result.returncode, 0 if expected else 1, result.stderr.decode())
                     self.assertEqual(output.read_text(), expected)
+
+
+class ProgrammaticOverlayTargetTest(unittest.TestCase):
+    def setUp(self):
+        import sys
+        sys.path.insert(0, str(ROOT / ".github/scripts"))
+        import staging_programmatic_ingest_schema as overlay
+        self.overlay = overlay
+
+    def compose(self, **target):
+        return self.overlay.compose(ROOT, ROOT, **target)
+
+    def test_staging_keeps_its_logins_and_isolated_database(self):
+        sql, digest = self.compose(database="nntunev2_staging")
+        self.assertIn("'nntunev2_staging'", sql)
+        self.assertIn(f"oid = {self.overlay.ISOLATED_DATABASE_OID})", sql)
+        self.assertNotIn("_production", sql)
+        self.assertIn("TO nntune_ingest_session_writer;", sql)
+        self.assertIn(f"'programmatic-ingest {digest}'", sql)
+
+    def test_production_uses_only_production_logins_and_pinned_oid(self):
+        sql, digest = self.compose(database="nntunev2_production", production_oid=24680)
+        self.assertEqual(digest, self.compose(database="nntunev2_staging")[1])
+        self.assertIn("'nntunev2_production'", sql)
+        self.assertIn("oid = 24680)", sql)
+        self.assertNotIn(f"oid = {self.overlay.ISOLATED_DATABASE_OID})", sql)
+        roles = set(self.overlay.re.findall(r"nntune_ingest_session_\w+", sql))
+        self.assertEqual(roles, {"nntune_ingest_session_auth_production",
+                                 "nntune_ingest_session_writer_production"})
+
+    def test_target_and_oid_must_agree(self):
+        for target in ({"database": "nntunev2_production"},
+                       {"database": "nntunev2_production", "production_oid": 0},
+                       {"database": "nntunev2_production", "production_oid": "24680"},
+                       {"database": "nntunev2_production", "production_oid": True},
+                       {"database": "nntunev2_staging", "production_oid": 24680}):
+            with self.assertRaises(self.overlay.migrator.ApplyError):
+                self.compose(**target)
 
 
 if __name__ == "__main__":
