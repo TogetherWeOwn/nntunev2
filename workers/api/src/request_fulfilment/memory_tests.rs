@@ -55,8 +55,8 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
     let (f1, f2) = (FileId::parse("f1").unwrap(), FileId::parse("f2").unwrap());
     let unfinished = now(source.signed_link(&first.job_id, &f1, 1_000));
     assert_eq!(unfinished, Err(MusicSourceError::NotFound));
-    let wire = r#"{"job_id":"sj-r1","kind":"track","source_id":"t1","status":"completed",
-        "files":[{"file_id":"f1"}]}"#;
+    let wire = r#"{"id":"sj-r1","type":"track","catalog_id":"t1","status":"done",
+        "tracks":[{"status":"done","file":"f1","bytes":1}]}"#;
     let done = FetchJob::try_from(serde_json::from_str::<WireJob>(wire).unwrap()).unwrap();
     source.jobs.borrow_mut().insert("sj-r1".into(), done);
     let replay = now(source.start_fetch(&start(FetchKind::Track, "t1"))).unwrap();
@@ -88,11 +88,10 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
     assert_eq!(ingest.submitted.borrow().len(), 1);
     assert_eq!(now(ingest.poll(&ticket)), Ok(IngestStatus::Playable));
     assert_eq!(now(ingest.poll("nope")).unwrap_err().code, "unknown_ticket");
-    for (bytes, sha256) in [
-        (None, Some("ab".repeat(32))),
-        (Some(1), Some("ab".into())),
-        (Some(1), None),
-    ] {
+    let mut undigested = pulled.clone();
+    undigested.file.sha256 = None;
+    assert!(now(ingest.submit(&undigested)).is_ok(), "the ingest hashes");
+    for (bytes, sha256) in [(None, Some("ab".repeat(32))), (Some(1), Some("ab".into()))] {
         let mut bare = pulled.clone();
         (bare.file.bytes, bare.file.sha256) = (bytes, sha256);
         let code = now(ingest.submit(&bare)).unwrap_err().code;

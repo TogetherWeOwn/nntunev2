@@ -44,21 +44,20 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
     }
 
     async fn start_fetch(&self, fetch: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
-        if let Some(url) = &fetch.callback_url {
-            if !config::signed_url_is_safe(url) || url.contains('?') {
-                let why = "callback url must be a public https url without a query";
-                return Err(MusicSourceError::InvalidInput(why));
-            }
+        if fetch.callback_url.is_some() {
+            let why = "completion callbacks are not used; poll the job";
+            return Err(MusicSourceError::InvalidInput(why));
         }
-        let body = serde_json::to_vec(&fetch.to_wire())
+        let body = serde_json::to_vec(&fetch.to_wire(self.config().quality()))
             .map_err(|_| MusicSourceError::InvalidInput("unencodable job"))?;
         let mut request = self.request(Method::Post, "/v1/jobs");
-        request.headers.extend([
-            ("Content-Type".into(), "application/json".into()),
-            ("Idempotency-Key".into(), fetch.client_ref.to_string()),
-        ]);
+        request
+            .headers
+            .push(("Content-Type".into(), "application/json".into()));
         request.body = Some(body);
-        let job = FetchJob::try_from(self.call::<WireJob>(request).await?)?;
+        // No idempotency key in the contract: a resent start could open a
+        // second job, so never resend it.
+        let job = FetchJob::try_from(self.call_once::<WireJob>(request).await?)?;
         if job.kind != fetch.kind || job.source_id != fetch.source_id {
             return Err(MusicSourceError::BadResponse(
                 "job does not match the request",
@@ -109,7 +108,8 @@ mod tests {
     use crate::client::tests::{client, reply, run, script};
     use crate::{FetchKind, JobState, SourceId};
 
-    const JOB: &str = r#"{"job_id":"j1","kind":"track","source_id":"t1","status":"queued"}"#;
+    const JOB: &str =
+        r#"{"id":"j1","type":"track","catalog_id":"t1","status":"queued","tracks":[]}"#;
 
     fn fetch(callback_url: Option<&str>) -> FetchRequest {
         FetchRequest {
@@ -174,39 +174,40 @@ mod tests {
     }
 
     #[test]
-    fn start_fetch_sends_idempotency_key_and_checks_the_echo() {
+    fn start_fetch_sends_type_id_quality_once_and_checks_the_echo() {
         let s = script(vec![reply(202, JOB)]);
-        let job = run(client(&s).start_fetch(&fetch(Some("https://app.example.com/cb"))));
+        let job = run(client(&s).start_fetch(&fetch(None)));
         assert_eq!(job.unwrap().state, JobState::Queued);
         let sent = &s.sent.borrow()[0];
         assert_eq!(sent.method, Method::Post);
-        assert!(sent
-            .headers
-            .contains(&("Idempotency-Key".into(), "req-42".into())));
+        assert!(!sent.headers.iter().any(|(k, _)| k == "Idempotency-Key"));
         let body: serde_json::Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
-        let want =
-            r#"{"kind":"track","source_id":"t1","callback_url":"https://app.example.com/cb"}"#;
         assert_eq!(
             body,
-            serde_json::from_str::<serde_json::Value>(want).unwrap()
+            serde_json::json!({"type": "track", "id": "t1", "quality": 6})
         );
 
         let s = script(vec![reply(202, &JOB.replace("\"t1\"", "\"t2\""))]);
         let echo = run(client(&s).start_fetch(&fetch(None)));
         assert!(matches!(echo, Err(MusicSourceError::BadResponse(_))));
 
-        for bad in [
-            "http://a.example.com/cb",
-            "https://100.64.0.1/cb",
-            "https://a.example.com/cb?x",
-        ] {
-            let s = script(vec![]);
-            let res = run(client(&s).start_fetch(&fetch(Some(bad))));
-            assert!(
-                matches!(res, Err(MusicSourceError::InvalidInput(_))),
-                "{bad}"
-            );
-        }
+        let s = script(vec![Err(crate::TransportError::Timeout)]);
+        let res = run(client(&s).start_fetch(&fetch(None)));
+        assert_eq!(
+            (res, s.sent.borrow().len()),
+            (Err(MusicSourceError::Timeout), 1)
+        );
+
+        let s = script(vec![]);
+        let res = run(client(&s).start_fetch(&fetch(Some("https://app.example.com/cb"))));
+        assert!(matches!(res, Err(MusicSourceError::InvalidInput(_))));
+
+        let s = script(vec![reply(202, JOB)]);
+        let config = client(&s).config().clone().with_quality(7);
+        let _ = run(HttpMusicSource::new(config, &s).start_fetch(&fetch(None)));
+        let body: serde_json::Value =
+            serde_json::from_slice(s.sent.borrow()[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["quality"], 7);
     }
 
     #[test]
