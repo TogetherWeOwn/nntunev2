@@ -24,10 +24,7 @@ pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub use deps::MemoryDeps;
 
-pub use queue::{
-    enqueue_request, on_source_callback, review, EnqueueOutcome, Requester, ReviewDecision,
-    ReviewOutcome,
-};
+pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};

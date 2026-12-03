@@ -1,8 +1,8 @@
-//! Entry points: enqueue, the source callback hint and super-admin review.
+//! Entry points: enqueue and the source callback hint.
 
 use super::{
-    auto_popular_request_id, Chosen, FetchScope, FulfilmentDeps, FulfilmentJob, FulfilmentSettings,
-    FulfilmentStore, Origin, State, StoreError, Target, TargetKind,
+    auto_popular_request_id, FulfilmentDeps, FulfilmentJob, FulfilmentStore, Origin, State,
+    StoreError, Target,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,103 +70,16 @@ pub async fn on_source_callback<D: FulfilmentDeps>(
     let Some(mut job) = deps.store().find_by_source_job(source_job_id).await? else {
         return Ok(false);
     };
+    // Only a fetch on its normal poll is woken. A backoff or wait (which sets
+    // `last_error`) and a pull keep their schedule, so duplicates cannot
+    // repeatedly jump a delayed job ahead of others.
+    if !matches!(job.state, State::Fetching { .. }) || job.last_error.is_some() {
+        return Ok(false);
+    }
     if job.due_at <= now {
         return Ok(true);
     }
     let expected = job.version;
     job.due_at = now;
     deps.store().save(&job, expected).await
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReviewDecision {
-    /// Accept one listed candidate as the requested target.
-    Approve {
-        source_id: String,
-    },
-    /// Search and match again from scratch.
-    Requeue,
-    Reject,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReviewOutcome {
-    Applied,
-    Conflict,
-    NotFound,
-}
-
-/// A super admin's decision on a job waiting in review.
-pub async fn review<D: FulfilmentDeps>(
-    deps: &D,
-    request_id: &str,
-    decision: ReviewDecision,
-    expected_version: u64,
-    now: i64,
-) -> Result<ReviewOutcome, StoreError> {
-    let Some(mut job) = deps.store().get(request_id).await? else {
-        return Ok(ReviewOutcome::NotFound);
-    };
-    let State::NeedsReview { candidates, .. } = &job.state else {
-        return Ok(ReviewOutcome::Conflict);
-    };
-    if job.version != expected_version {
-        return Ok(ReviewOutcome::Conflict);
-    }
-    job.state = match decision {
-        ReviewDecision::Approve { source_id } => {
-            let Some(candidate) = candidates.iter().find(|c| c.source_id == source_id) else {
-                return Ok(ReviewOutcome::Conflict);
-            };
-            let (release_mbid, recording_mbid) = match job.target.kind {
-                TargetKind::Recording => (None, Some(job.target.mbid.clone())),
-                TargetKind::Release => (Some(job.target.mbid.clone()), None),
-            };
-            fetch_state(
-                deps.settings(),
-                &job,
-                Chosen {
-                    candidate: candidate.clone(),
-                    release_mbid,
-                    recording_mbid,
-                },
-            )
-        }
-        ReviewDecision::Requeue => State::Queued,
-        ReviewDecision::Reject => State::Failed {
-            reason: "rejected_in_review".into(),
-        },
-    };
-    job.attempts = 0;
-    job.due_at = now;
-    job.updated_at = now;
-    job.last_error = None;
-    Ok(if deps.store().save(&job, expected_version).await? {
-        ReviewOutcome::Applied
-    } else {
-        ReviewOutcome::Conflict
-    })
-}
-
-/// A release target fetches its album. The full-album option widens only
-/// human recording requests; auto-popular scope follows the target kind.
-pub(super) fn fetch_state(
-    settings: &FulfilmentSettings,
-    job: &FulfilmentJob,
-    chosen: Chosen,
-) -> State {
-    let widen = settings.fetch_full_album && job.origin == Origin::Human;
-    let album = chosen.candidate.album_source_id.is_some()
-        && (job.target.kind == TargetKind::Release || widen);
-    let scope = if album {
-        FetchScope::Album
-    } else {
-        FetchScope::Track
-    };
-    State::Fetching {
-        scope,
-        chosen,
-        slot_reserved: false,
-        source_job_id: None,
-    }
 }

@@ -1,4 +1,4 @@
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track};
+use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, REC};
 use super::*;
 
 #[test]
@@ -39,25 +39,41 @@ fn auto_feed_enqueues_only_its_deterministic_id() {
 }
 
 #[test]
-fn review_applies_only_a_listed_candidate_at_the_current_version() {
+fn a_callback_only_makes_its_job_due_now() {
     let d = deps(isrc_match());
     enqueue(&d, "r1", recording());
     let mut job = d.store.job("r1").unwrap();
-    let candidates = vec![Candidate::from(&track("t1", 1))];
-    job.state = State::NeedsReview {
-        reasons: vec![],
-        candidates,
+    let (candidate, recording_mbid) = (Candidate::from(&track("t1", 1)), Some(REC.into()));
+    let chosen = Chosen {
+        candidate,
+        release_mbid: None,
+        recording_mbid,
     };
+    let (scope, source_job_id) = (FetchScope::Track, Some("sj-r1".into()));
+    job.state = State::Fetching {
+        scope,
+        chosen,
+        slot_reserved: false,
+        source_job_id,
+    };
+    job.due_at = 99;
     assert!(block_on(d.store.save(&job, 0)).unwrap());
-    let approve = |s: &str| ReviewDecision::Approve {
-        source_id: s.into(),
+    let hint = |id: &str| block_on(on_source_callback(&d, id, 20));
+    assert_eq!(hint("sj-other"), Ok(false));
+    assert_eq!(hint("sj-r1"), Ok(true));
+    let woken = d.store.job("r1").unwrap();
+    assert_eq!(
+        (woken.due_at, woken.version, &woken.state),
+        (20, 2, &job.state)
+    );
+
+    // A backed-off fetch keeps its delay, however often the hint repeats.
+    let backoff = FulfilmentJob {
+        due_at: 99,
+        last_error: Some("x".into()),
+        ..woken
     };
-    let decide = |dec, version| block_on(review(&d, "r1", dec, version, 10)).unwrap();
-    assert_eq!(decide(approve("t1"), 0), ReviewOutcome::Conflict);
-    assert_eq!(decide(approve("nope"), 1), ReviewOutcome::Conflict);
-    assert_eq!(decide(approve("t1"), 1), ReviewOutcome::Applied);
-    assert!(matches!(
-        d.store.job("r1").unwrap().state,
-        State::Fetching { .. }
-    ));
+    assert!(block_on(d.store.save(&backoff, 2)).unwrap());
+    assert_eq!(hint("sj-r1"), Ok(false));
+    assert_eq!(d.store.job("r1").unwrap().due_at, 99);
 }
