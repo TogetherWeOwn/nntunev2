@@ -84,6 +84,11 @@ and `KOFRA_S3_BUCKET` from the protected `production` Environment. It expects
 Use path-style addressing for every request. Staging uses its own Environment
 and the `nntune-staging` bucket.
 
+`nntune-prod` holds one deliberate non-member object,
+`.nntune-launch-proof/kofra-probe-v1`. It is a 69-byte fixed text that the arm
+probe creates once and then only re-reads, so no run adds another. Retain it
+for the life of the bucket and delete it with the bucket.
+
 Private playback and programmatic ingest are off by default. The `api` and
 `stream` renderers select the production bucket when their protected arms are
 set. `--kofra-secrets-file` writes a fresh restricted Wrangler input with the

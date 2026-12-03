@@ -40,11 +40,11 @@ root key over the other three secrets, so readback can prove they match.
    lock the owner out of Library. Other disarmed secrets stay inert, and Kofra
    objects are retained.
 
-Before `stream-arm` deploys, `ci/production-kofra-probe.sh` proves both
-production pairs against `nntune-prod`: the writer creates one synthetic
-object under `.nntune-launch-proof/` only if absent, a conflicting create is
-refused, and the read-only pair reads back the same SHA-256. A read key for
-the wrong bucket, endpoint or region fails there, before any version changes.
+Before `stream-arm` deploys, `ci/production-kofra-probe.sh` proves the
+production pairs against `nntune-prod`. The writer conditionally creates the
+one fixed probe object, and a conflicting create must be refused. The
+read-only pair must read it back with the same SHA-256. A key for the wrong
+bucket, endpoint or region fails there, before any version changes.
 The lane cannot open real media, because no owner upload is published to
 Library yet. After the first published upload, the release operator proves an
 authenticated playback open and a bounded range read on the apex before
