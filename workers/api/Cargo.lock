@@ -859,6 +859,7 @@ dependencies = [
  "nntune-ingest",
  "nntune-logging",
  "nntune-music-source",
+ "nntune-popular-feed",
  "nntune-ssrf-guard",
  "nntune-subsonic",
  "p256",
@@ -933,6 +934,15 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "nntune-popular-feed"
+version = "0.1.0"
+dependencies = [
+ "nntune-music-source",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

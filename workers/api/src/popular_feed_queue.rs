@@ -4,16 +4,13 @@
 //! matched`, in pick order) and queues each as an `auto-popular` fulfilment
 //! job under its deterministic id, so the job always runs below human
 //! requests. A recording that already has a job of any origin or state is
-//! left alone. The lookup and insert are separate calls, so a human
-//! request racing the feed can still leave a low-priority auto job beside
-//! it; ruling that out (and a later human request on an auto-queued
-//! recording) needs an atomic per-target rule in the 161q-B store, not
-//! here. Dormant: nothing calls this yet, and the queue refuses
-//! every enqueue while fulfilment is disabled.
+//! left alone: the store admits per target atomically and answers
+//! `AlreadyQueued` for it. Dormant: only the dormant feed run calls this,
+//! and the queue refuses every enqueue while fulfilment is disabled.
 
 use crate::request_fulfilment::{
-    auto_popular_request_id, enqueue_request, EnqueueOutcome, FulfilmentDeps, FulfilmentStore,
-    Requester, StoreError, Target, TargetKind,
+    auto_popular_request_id, enqueue_request, EnqueueOutcome, FulfilmentDeps, Requester,
+    StoreError, Target, TargetKind,
 };
 
 #[cfg(test)]
@@ -66,10 +63,6 @@ pub async fn enqueue_matched<D: FulfilmentDeps>(
         if !deps.settings().enabled {
             out.disabled = true;
             break;
-        }
-        if deps.store().has_job_for_target(&target).await? {
-            out.existing += 1;
-            continue;
         }
         let id = auto_popular_request_id(&target);
         match enqueue_request(deps, &id, target, Requester::AutoFeed, now).await? {

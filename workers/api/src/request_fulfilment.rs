@@ -344,6 +344,12 @@ pub trait FulfilmentStore {
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
     /// Any job on this target, in any state and of any origin.
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
+    /// Jobs the popular feed created (request id under the
+    /// `auto-popular.` prefix) with `created_at > since`, in any state,
+    /// including ones a human request has since joined. Feed runs never
+    /// overlap (the cron holds one run lock), which makes this count and
+    /// the run's inserts atomic against the daily cap.
+    async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
     /// Jobs whose state [holds a source slot](State::holds_source_slot).
     /// Ticks never overlap (the cron holds one tick lock), which makes the
     /// count and the reserving save in the same tick atomic.
