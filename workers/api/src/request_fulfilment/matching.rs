@@ -10,17 +10,19 @@ use super::{
 
 const MAX_REVIEW_CANDIDATES: usize = 20;
 
+/// Barcodes first: only a barcode hit can confirm a release, and a source id
+/// seen once is not looked up again.
 fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
-    let isrcs = hints.isrcs.iter().filter_map(|v| Isrc::parse(v).ok());
     let upcs = hints.barcodes.iter().filter_map(|v| Upc::parse(v).ok());
+    let isrcs = hints.isrcs.iter().filter_map(|v| Isrc::parse(v).ok());
     let text = |a: &str| SearchQuery::artist_title(a, &hints.title).ok();
-    let mut out: Vec<_> = isrcs.map(SearchQuery::Isrc).collect();
-    out.extend(upcs.map(SearchQuery::Upc));
+    let mut out: Vec<_> = upcs.map(SearchQuery::Upc).collect();
+    out.extend(isrcs.map(SearchQuery::Isrc));
     out.extend(hints.artist.as_deref().and_then(text));
     out
 }
 
-/// Searches the source with the strongest identifiers first and accepts a
+/// Searches the source (barcode, ISRC, then text) and accepts a
 /// candidate only when the matcher confirms the requested MBID. Returns
 /// the job's next state without saving it; the caller saves by version.
 pub async fn match_target<D: FulfilmentDeps>(
@@ -34,12 +36,15 @@ pub async fn match_target<D: FulfilmentDeps>(
     };
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut reasons: Vec<String> = Vec::new();
-    for query in queries(&hints) {
+    'search: for query in queries(&hints) {
         let found = match deps.source().search(&query).await {
             Ok(found) => found,
             Err(e) => return Ok(source_failure(settings, job, e, now)),
         };
         for track in found {
+            if candidates.len() >= MAX_REVIEW_CANDIDATES {
+                break 'search;
+            }
             let candidate = Candidate::from(&track);
             if candidates
                 .iter()
@@ -69,16 +74,11 @@ pub async fn match_target<D: FulfilmentDeps>(
     }
     reasons.sort();
     reasons.dedup();
-    candidates.truncate(MAX_REVIEW_CANDIDATES);
-    Ok(transition(
-        job,
-        State::NeedsReview {
-            reasons,
-            candidates,
-        },
-        now,
-        now,
-    ))
+    let review = State::NeedsReview {
+        reasons,
+        candidates,
+    };
+    Ok(transition(job, review, now, now))
 }
 
 /// A recording target accepts either match kind; a release only a release.
@@ -107,7 +107,8 @@ fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> 
 
 /// A release target fetches its album, so a candidate without a source album
 /// cannot serve it (`None`). The full-album option widens only human
-/// recording requests; auto-popular scope follows the target kind.
+/// recording requests whose barcode match confirmed the release; auto-popular
+/// scope follows the target kind.
 pub(super) fn fetch_state(
     settings: &FulfilmentSettings,
     job: &FulfilmentJob,
@@ -118,7 +119,8 @@ pub(super) fn fetch_state(
     if release && !has_album {
         return None;
     }
-    let widen = settings.fetch_full_album && job.origin == Origin::Human;
+    let human = job.origin == Origin::Human && chosen.release_mbid.is_some();
+    let widen = settings.fetch_full_album && human;
     let scope = match has_album && (release || widen) {
         true => FetchScope::Album,
         false => FetchScope::Track,

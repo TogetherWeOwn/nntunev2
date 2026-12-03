@@ -2,6 +2,7 @@ use nntune_music_source::{MatchBasis, MatchOutcome, MusicSourceError, ReviewReas
 
 use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REC, REL};
 use super::matching::match_target;
+use super::transitions::THROTTLE_DEADLINE_SECS;
 use super::*;
 
 const OTHER: &str = "33333333-3333-4333-8333-333333333333";
@@ -19,13 +20,31 @@ fn release() -> Target {
     }
 }
 
-fn album_match() -> MatchOutcome {
+/// A barcode match placing the requested recording on `release_mbid`.
+fn album_on(release_mbid: &str) -> MatchOutcome {
+    let (release_mbid, recording_mbid) = (release_mbid.into(), REC.into());
     MatchOutcome::Match {
-        release_mbid: REL.into(),
-        recording_mbid: REC.into(),
+        release_mbid,
+        recording_mbid,
         medium_no: 1,
         track_no: 1,
     }
+}
+
+/// The scope and confirmed release of a job moved to fetching.
+fn fetching(job: &FulfilmentJob) -> (FetchScope, Option<&str>) {
+    let State::Fetching { scope, chosen, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    (*scope, chosen.release_mbid.as_deref())
+}
+
+/// The reasons of a job waiting for review.
+fn reasons(job: &FulfilmentJob) -> Vec<&str> {
+    let State::NeedsReview { reasons, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    reasons.iter().map(String::as_str).collect()
 }
 
 #[test]
@@ -42,81 +61,69 @@ fn a_confirmed_recording_match_moves_to_fetching_the_track() {
     };
     assert_eq!(*scope, FetchScope::Track);
     assert_eq!(chosen.candidate.source_id, "t1");
-    let mbids = (
-        chosen.recording_mbid.as_deref(),
-        chosen.release_mbid.as_deref(),
-    );
-    assert_eq!(mbids, (Some(REC), None));
+    assert_eq!(chosen.recording_mbid.as_deref(), Some(REC));
+    assert_eq!(chosen.release_mbid, None);
     assert_eq!(job.due_at, 3);
 }
 
 #[test]
-fn a_release_match_fetches_the_album_and_full_album_widens_recordings() {
-    let job = matched(&deps(album_match()), release(), 0);
-    let State::Fetching { scope, .. } = job.state else {
-        panic!("{job:?}")
-    };
-    assert_eq!(scope, FetchScope::Album);
-
-    let mut d = deps(album_match());
+fn a_release_match_fetches_the_album_and_full_album_widens_human_recordings() {
+    let job = matched(&deps(album_on(REL)), release(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+    let mut d = deps(album_on(REL));
     d.settings.fetch_full_album = true;
     let job = matched(&d, recording(), 0);
-    let State::Fetching { scope, chosen, .. } = &job.state else {
-        panic!("{job:?}")
-    };
-    assert_eq!(
-        (*scope, chosen.release_mbid.as_deref()),
-        (FetchScope::Album, Some(REL))
-    );
+    assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));
+
+    // Neither an auto-popular job nor a recording-only match widens.
+    let mut d = deps(album_on(REL));
+    d.settings.fetch_full_album = true;
+    let id = auto_popular_request_id(&recording());
+    let auto = enqueue_request(&d, &id, recording(), Requester::AutoFeed, 0);
+    assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
+    let job = block_on(match_target(&d, d.store.job(&id).unwrap(), 0)).unwrap();
+    assert_eq!(fetching(&job), (FetchScope::Track, Some(REL)));
+    let mut d = deps(isrc_match());
+    d.settings.fetch_full_album = true;
+    let job = matched(&d, recording(), 0);
+    assert_eq!(fetching(&job), (FetchScope::Track, None));
 }
 
 #[test]
-fn unsure_matches_wait_for_review_with_reasons_and_candidates() {
+fn unsure_matches_wait_for_review_with_reasons() {
     let unsure = MatchOutcome::NeedsReview {
         reasons: vec![ReviewReason::IsrcLengthMismatch],
     };
     let job = matched(&deps(unsure), recording(), 0);
-    let State::NeedsReview {
-        reasons,
-        candidates,
-    } = &job.state
-    else {
-        panic!("{job:?}")
-    };
-    assert_eq!(reasons, &vec!["isrc_length_mismatch".to_string()]);
-    assert_eq!(candidates.len(), 1);
-
+    assert_eq!(reasons(&job), ["isrc_length_mismatch"]);
     let other = MatchOutcome::RecordingMatch {
         recording_mbid: OTHER.into(),
         basis: MatchBasis::ArtistTitleLength,
     };
     let job = matched(&deps(other), recording(), 0);
-    let State::NeedsReview { reasons, .. } = &job.state else {
-        panic!("{job:?}")
-    };
-    assert_eq!(reasons, &vec!["matched_other_mbid".to_string()]);
-
-    // A release needs a release-level match; a recording match is unsure.
+    assert_eq!(reasons(&job), ["matched_other_mbid"]);
+    // A release needs a release-level match on that very release.
     let job = matched(&deps(isrc_match()), release(), 0);
-    assert!(matches!(job.state, State::NeedsReview { .. }), "{job:?}");
+    assert_eq!(reasons(&job), ["matched_other_mbid"]);
+    let job = matched(&deps(album_on(OTHER)), release(), 0);
+    assert_eq!(reasons(&job), ["matched_other_mbid"]);
 }
 
 #[test]
-fn no_candidates_wait_for_review_and_unknown_targets_fail() {
+fn review_lists_are_bounded_and_unknown_targets_fail() {
     let mut d = deps(isrc_match());
     d.source.results.clear();
     let job = matched(&d, recording(), 0);
-    let State::NeedsReview {
-        reasons,
-        candidates,
-    } = &job.state
-    else {
+    assert_eq!(reasons(&job), ["no_source_candidates"]);
+    // 25 unconfirmed hits: only the first 20 are looked up and listed.
+    let mut d = deps(isrc_match());
+    let hits = (0..25).map(|n| track(&format!("u{n}"), 1)).collect();
+    d.source.results.insert("GBAAA0000001".into(), hits);
+    let job = matched(&d, recording(), 0);
+    let State::NeedsReview { candidates, .. } = &job.state else {
         panic!("{job:?}")
     };
-    assert_eq!(
-        (reasons.clone(), candidates.len()),
-        (vec!["no_source_candidates".to_string()], 0)
-    );
+    assert_eq!(candidates.len(), 20);
 
     let unknown = Target {
         kind: TargetKind::Recording,
@@ -129,54 +136,55 @@ fn no_candidates_wait_for_review_and_unknown_targets_fail() {
 
 #[test]
 fn search_errors_back_off_wait_or_fail() {
-    let d = deps(isrc_match());
-    *d.source.errors.borrow_mut() = vec![MusicSourceError::Transport];
-    let job = matched(&d, recording(), 0);
-    assert_eq!(
-        (job.state.as_str(), job.attempts, job.due_at),
-        ("queued", 1, 2 * POLL_SECS)
-    );
+    let mut d = deps(isrc_match());
+    d.settings.max_attempts = 99;
+    *d.source.errors.borrow_mut() = vec![MusicSourceError::Transport; 6];
+    let mut job = matched(&d, recording(), 0);
+    assert_eq!(job.state, State::Queued);
+    assert_eq!((job.attempts, job.due_at), (1, 2 * POLL_SECS));
     assert_eq!(job.last_error.as_deref(), Some("source_unavailable"));
+    // Each retry doubles the delay, up to one hour; a cap spends no attempt.
+    for _ in 1..6 {
+        job = block_on(match_target(&d, job, 0)).unwrap();
+    }
+    assert_eq!((job.attempts, job.due_at), (6, 3600));
+    let cap = MusicSourceError::ConcurrencyCapReached {
+        retry_after_s: None,
+    };
+    d.source.errors.borrow_mut().push(cap);
+    let job = block_on(match_target(&d, job, 0)).unwrap();
+    assert_eq!((job.attempts, job.due_at), (6, POLL_SECS));
 
-    let d = deps(isrc_match());
-    *d.source.errors.borrow_mut() = vec![MusicSourceError::RateLimited {
+    let limited = MusicSourceError::RateLimited {
         retry_after_s: Some(30),
-    }];
+    };
+    let d = deps(isrc_match());
+    *d.source.errors.borrow_mut() = vec![limited; 2];
     let job = matched(&d, recording(), 0);
     assert_eq!((job.attempts, job.due_at), (0, 30));
+    let job = block_on(match_target(&d, job, THROTTLE_DEADLINE_SECS)).unwrap();
+    let reason = "source_throttled".to_string();
+    assert_eq!(job.state, State::Failed { reason });
 
     let d = deps(isrc_match());
     *d.source.errors.borrow_mut() = vec![MusicSourceError::Unauthorized];
-    let job = matched(&d, recording(), 0);
     let reason = "source_rejected".to_string();
-    assert_eq!(job.state, State::Failed { reason });
-}
-
-#[test]
-fn retries_stop_after_max_attempts() {
+    assert_eq!(matched(&d, recording(), 0).state, State::Failed { reason });
     let mut d = deps(isrc_match());
-    d.settings.max_attempts = 2;
-    *d.source.errors.borrow_mut() = vec![MusicSourceError::Transport; 2];
-    let job = matched(&d, recording(), 0);
-    assert_eq!(job.attempts, 1);
-    let job = block_on(match_target(&d, job, 1)).unwrap();
+    d.settings.max_attempts = 1;
+    *d.source.errors.borrow_mut() = vec![MusicSourceError::Transport];
     let reason = "source_unavailable".to_string();
-    assert_eq!((job.state, job.attempts), (State::Failed { reason }, 0));
+    assert_eq!(matched(&d, recording(), 0).state, State::Failed { reason });
 }
 
 #[test]
 fn a_release_match_without_a_source_album_waits_for_review() {
-    let mut d = deps(album_match());
+    let mut d = deps(album_on(REL));
     let albumless = SourceTrack {
         album_source_id: None,
         ..track("t1", 1)
     };
-    d.source
-        .results
-        .insert("GBAAA0000001".into(), vec![albumless]);
-    let job = matched(&d, release(), 0);
-    let State::NeedsReview { reasons, .. } = &job.state else {
-        panic!("{job:?}")
-    };
-    assert_eq!(reasons, &vec!["no_source_album".to_string()]);
+    let isrc = "GBAAA0000001".to_string();
+    d.source.results.insert(isrc, vec![albumless]);
+    assert_eq!(reasons(&matched(&d, release(), 0)), ["no_source_album"]);
 }
