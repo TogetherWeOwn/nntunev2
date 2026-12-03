@@ -14,12 +14,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod callback;
 pub mod config;
 pub mod ids;
 pub mod matching;
 pub mod transport;
 pub mod wire;
 
+pub use callback::verify_callback;
 pub use config::{ApiKey, MusicSourceConfig};
 pub use ids::{FileId, Isrc, JobId, SourceId, Upc};
 pub use matching::{

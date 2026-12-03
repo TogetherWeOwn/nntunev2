@@ -159,9 +159,10 @@ enum Step {
 pub fn match_track(source: &crate::SourceTrack, evidence: &MbEvidence) -> MatchOutcome {
     let mut reasons = Vec::new();
     let lengths = all_lengths(evidence);
-    let steps: [&dyn Fn() -> Step; 2] = [
+    let steps: [&dyn Fn() -> Step; 3] = [
         &|| barcode_step(source, &evidence.releases_for_barcode, &lengths),
         &|| isrc_step(source, &evidence.recordings_for_isrc, &lengths),
+        &|| artist_title_step(source, &evidence.recordings_for_artist_title, &lengths),
     ];
     for step in steps {
         match step() {
@@ -336,6 +337,73 @@ fn isrc_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths: &Length
             }),
         },
         _ => Step::Conflict(ReviewReason::IsrcAmbiguous),
+    }
+}
+
+/// Near-exact text form: lowercase, typographic quotes and dashes folded
+/// to ASCII, whitespace collapsed. Nothing else is stripped.
+fn fold(text: &str) -> String {
+    let mapped: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{02bc}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{2010}'..='\u{2015}' => '-',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        })
+        .collect();
+    mapped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn artist_title_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths: &Lengths) -> Step {
+    let (artist, title) = (fold(&source.artist), fold(&source.title));
+    let same_text = |r: &&MbRecording| fold(&r.artist_name) == artist && fold(&r.title) == title;
+    let candidates = recordings(rows.iter().filter(same_text));
+    if candidates.is_empty() {
+        return Step::Inconclusive(None);
+    }
+    let Some(duration) = source.duration_ms else {
+        return Step::Inconclusive(Some(ReviewReason::ArtistTitleLengthUnknown));
+    };
+    let (mut close, mut unknown, mut mixed, mut isrc_conflict) = (Vec::new(), false, false, false);
+    for m in candidates {
+        let length_fit = fit(
+            lengths,
+            m.mbid,
+            Some(duration),
+            ARTIST_TITLE_LENGTH_TOLERANCE_MS,
+        );
+        if length_fit == Fit::Far {
+            continue;
+        }
+        // A plausible candidate that carries only other ISRCs is a
+        // different edit or master: never pick it by text.
+        if source
+            .isrc
+            .as_ref()
+            .is_some_and(|i| !m.isrcs.is_empty() && !m.isrcs.contains(i))
+        {
+            isrc_conflict = true;
+        } else if length_fit == Fit::Unknown {
+            unknown = true;
+        } else if length_fit == Fit::Mixed {
+            mixed = true;
+        } else {
+            close.push(m);
+        }
+    }
+    match close.as_slice() {
+        _ if isrc_conflict => Step::Inconclusive(Some(ReviewReason::ArtistTitleIsrcConflict)),
+        _ if mixed => Step::Inconclusive(Some(ReviewReason::ArtistTitleAmbiguous)),
+        [m] if !unknown => Step::Decided(MatchOutcome::RecordingMatch {
+            recording_mbid: m.mbid.to_owned(),
+            basis: MatchBasis::ArtistTitleLength,
+        }),
+        [_, _, ..] => Step::Inconclusive(Some(ReviewReason::ArtistTitleAmbiguous)),
+        _ if unknown => Step::Inconclusive(Some(ReviewReason::ArtistTitleLengthUnknown)),
+        _ => Step::Inconclusive(None),
     }
 }
 
