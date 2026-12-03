@@ -173,7 +173,7 @@ mod wasm_test {
     use super::*;
     use worker::wasm_bindgen::{self, prelude::*};
 
-    /// One keyed GET; returns `status:<code>:<body bytes>` or `error:<kind>`.
+    /// One keyed GET: `status:<code>:<body bytes>:<Retry-After>` or `error:<kind>`.
     #[wasm_bindgen]
     pub async fn music_source_transport_test(url: String, timeout_ms: u32) -> String {
         let request = HttpRequest {
@@ -183,7 +183,12 @@ mod wasm_test {
             body: None,
         };
         match WorkerTransport.send(request, timeout_ms).await {
-            Ok(response) => format!("status:{}:{}", response.status, response.body.len()),
+            Ok(r) => format!(
+                "status:{}:{}:{}",
+                r.status,
+                r.body.len(),
+                r.header("Retry-After").unwrap_or("-")
+            ),
             Err(error) => format!("error:{error:?}"),
         }
     }
