@@ -6,7 +6,7 @@
       "ref": "f59f3775640077e124a82d52d74a09a9db02cf98",
       "verdict": "approve",
       "model": "gpt-6.2-sol",
-      "reference": "FLOOR-INFRA/Rank 78 release review of mirror-record, task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, verdict posted on this PR"
+      "reference": "FLOOR-INFRA/Rank 78 release review of mirror-record, task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, round 2 after the rehearsed host re-pin rollback, verdict posted on this PR"
     },
     {
       "mode": "mirror-apply",
@@ -14,7 +14,7 @@
       "ref": "46177efd291796fbcf1d77863ceabd6407eb664e",
       "verdict": "approve",
       "model": "gpt-6.2-sol",
-      "reference": "FLOOR-INFRA/Rank 78 release review of mirror-apply (0065), task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, verdict posted on this PR"
+      "reference": "FLOOR-INFRA/Rank 78 release review of mirror-apply (0065), task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, round 2 after the rehearsed host re-pin rollback, verdict posted on this PR"
     }
   ]
 }
