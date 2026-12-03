@@ -117,3 +117,71 @@ fn decode_keeps_invalid_escapes_and_never_panics() {
         200
     );
 }
+
+#[test]
+fn crcs_match_the_published_check_values() {
+    // CRC-8 (poly 0x07) and CRC-16/UMTS (poly 0x8005), both over "123456789".
+    assert_eq!(flac::crc8(b"123456789"), 0xF4);
+    assert_eq!(flac::crc16(b"123456789"), 0xFEE8);
+}
+
+/// Walks the whole stream: metadata block headers, the Vorbis comment
+/// structure, and every frame's sync, number, CRC-8 and CRC-16.
+#[test]
+fn synthetic_flac_parses_end_to_end() {
+    let s = stub();
+    let flac = &s.config.catalogue[1].flac;
+    assert_eq!(&flac[..4], b"fLaC");
+    let be = |b: &[u8]| b.iter().fold(0u64, |n, x| n << 8 | u64::from(*x));
+    let le = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
+    let (mut at, mut total, mut tags) = (4, 0, Vec::new());
+    loop {
+        let (last, kind, len) = (
+            flac[at] & 0x80 != 0,
+            flac[at] & 0x7F,
+            be(&flac[at + 1..at + 4]) as usize,
+        );
+        let block = &flac[at + 4..at + 4 + len];
+        if kind == 0 {
+            total = be(&block[10..18]) & 0xF_FFFF_FFFF;
+            assert_eq!(be(&block[10..13]) >> 4, 44_100);
+        } else if kind == 4 {
+            let mut p = 4 + le(&block[..4]);
+            for _ in 0..le(&block[p..p + 4]) {
+                let n = le(&block[p + 4..p + 8]);
+                tags.push(String::from_utf8(block[p + 8..p + 8 + n].to_vec()).unwrap());
+                p += 8 + n;
+            }
+            assert_eq!(p + 4, len, "comment block is fully consumed");
+        }
+        at += 4 + len;
+        if last {
+            break;
+        }
+    }
+    let frame = 6 + 1 + 4096 * 2 + 2;
+    assert_eq!((flac.len() - at) % frame, 0);
+    for (n, f) in flac[at..].chunks(frame).enumerate() {
+        assert_eq!((f[0], f[1], f[4] as usize), (0xFF, 0xF8, n));
+        assert_eq!(f[5], flac::crc8(&f[..5]));
+        assert_eq!(be(&f[frame - 2..]) as u16, flac::crc16(&f[..frame - 2]));
+    }
+    assert_eq!(
+        total,
+        ((flac.len() - at) / frame * 4096) as u64,
+        "STREAMINFO sample count"
+    );
+    let expected = [
+        "ISRC=ZZNNT2600002",
+        "TITLE=Second Wind",
+        "ARTIST=Stub Artist",
+        "ALBUM=Stub Album",
+    ];
+    assert!(
+        expected.iter().all(|e| tags.contains(&e.to_string())),
+        "{tags:?}"
+    );
+    assert!(["DISCNUMBER=1", "TRACKNUMBER=2", "BARCODE=000000026123"]
+        .iter()
+        .all(|e| tags.contains(&e.to_string())));
+}
