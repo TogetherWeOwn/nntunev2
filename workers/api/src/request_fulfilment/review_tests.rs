@@ -42,6 +42,11 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
     // A reviewer on an older version loses at the compare-and-set save.
     assert_eq!(decide(&d, approve("t1"), 0), ReviewOutcome::Conflict);
     assert_eq!(decide(&d, approve("nope"), 1), ReviewOutcome::Conflict);
+    // A version the admin never saw is refused before any decision.
+    assert_eq!(
+        decide(&d, ReviewDecision::Reject, 2),
+        ReviewOutcome::Conflict
+    );
     let missing = review(&d, "nope", approve("t1"), 1, 10);
     assert_eq!(block_on(missing), Ok(ReviewOutcome::NotFound));
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
@@ -64,6 +69,20 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
     assert_eq!((job.attempts, job.due_at, job.last_error), (0, 10, None));
     // A second reviewer holding the same version finds the job out of review.
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
+}
+
+#[test]
+fn review_refuses_a_source_id_listed_twice() {
+    let d = in_review(recording(), true);
+    let mut job = d.store.job("r1").unwrap();
+    if let State::NeedsReview { candidates, .. } = &mut job.state {
+        let mut other = candidates[0].clone();
+        other.album_source_id = Some("alb-2".into());
+        candidates.push(other);
+    }
+    assert!(block_on(d.store.save(&job, 1)).unwrap());
+    assert_eq!(decide(&d, approve("t1"), 2), ReviewOutcome::Conflict);
+    assert_eq!(d.store.job("r1").unwrap().state, job.state);
 }
 
 #[test]

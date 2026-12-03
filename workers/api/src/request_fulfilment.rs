@@ -320,11 +320,16 @@ pub struct StoreError;
 /// fulfilled and queue one notice per supporter.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait FulfilmentStore {
-    /// Inserts a queued job, atomically per target. `false` when the request
-    /// id is known, or for an auto-popular job whose target has any job. A
-    /// human request whose target has an unfinished job joins it instead,
-    /// raising it to human origin and priority (and bumping its version),
-    /// so one fetch serves every request on a target.
+    /// Inserts a queued job, atomically per target: a target is its kind
+    /// plus its MBID compared without case, and admission serializes per
+    /// target even when no job row exists yet. `false` when the request id
+    /// is known, or for an auto-popular job whose target has any job. A
+    /// human request whose target has an unfinished job (not `Playable` or
+    /// `Failed`) joins it instead, raising it to human origin and priority
+    /// and bumping its version, so one fetch serves every request on a
+    /// target. A join and a `save` of that job serialize: either the join
+    /// lands first and the stale save loses, or the join sees the terminal
+    /// state and inserts a fresh human job.
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     /// Workable jobs with `due_at <= now`: slot holders and ingests first (so

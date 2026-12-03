@@ -32,13 +32,18 @@ pub async fn review<D: FulfilmentDeps>(
     let Some(mut job) = deps.store().get(request_id).await? else {
         return Ok(ReviewOutcome::NotFound);
     };
-    // A stale version is refused by the compare-and-set save below.
+    // Decide only on the version the admin saw; the save re-checks it.
     let State::NeedsReview { candidates, .. } = &job.state else {
         return Ok(ReviewOutcome::Conflict);
     };
+    if job.version != expected_version {
+        return Ok(ReviewOutcome::Conflict);
+    }
     job.state = match decision {
         ReviewDecision::Approve { source_id } => {
-            let Some(candidate) = candidates.iter().find(|c| c.source_id == source_id) else {
+            // A source id listed twice is ambiguous, so it is refused.
+            let mut listed = candidates.iter().filter(|c| c.source_id == source_id);
+            let (Some(candidate), None) = (listed.next(), listed.next()) else {
                 return Ok(ReviewOutcome::Conflict);
             };
             let (release_mbid, recording_mbid) = match job.target.kind {
