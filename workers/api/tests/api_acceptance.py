@@ -41,8 +41,10 @@ class Client:
         self.opener = urllib.request.build_opener(NoRedirect)
 
     def send(self, method, url, token, body=None, headers=None):
+        """Access headers belong to the API origin only; stream requests carry just the grant."""
         data = None if body is None else json.dumps(body).encode()
-        h = {"authorization": f"Bearer {token}", **self.access, **(headers or {}),
+        access = self.access if url.startswith(self.base + "/") else {}
+        h = {"authorization": f"Bearer {token}", **access, **(headers or {}),
              **({} if data is None else {"content-type": "application/json"})}
         req = urllib.request.Request(url, data=data, method=method, headers=h)
         try:
@@ -158,11 +160,15 @@ def plays_suite(c, track_id, max_streams, live):
     for sid in (f"acceptance-{uuid.uuid4()}" for _ in range(max_streams - 1)):
         live[sid] = started(c, track_id, sid)
     check(heartbeat(c, a, third) == "active", "other sessions displaced the first")
-    status, headers, _ = start(c, track_id, f"acceptance-{uuid.uuid4()}")
+    over = f"acceptance-{uuid.uuid4()}"
+    status, headers, doc = start(c, track_id, over)
+    if status == 200 and isinstance(doc, dict) and "play_id" in doc:
+        live[over] = doc  # an unexpected grant still gets ended
     check(status == 429 and headers.get("retry-after") and "concurrent_streams" in (headers.get("x-plan-limit") or ""),
           f"start over the concurrent-stream cap answered {status}, want 429 with x-plan-limit")
-    for sid in list(live):
-        check(end(c, sid, live.pop(sid)) == "released", "cleanup end did not release")
+    for sid, play in list(live.items()):
+        check(end(c, sid, play) == "released", "cleanup end did not release")
+        del live[sid]
     return stream
 
 

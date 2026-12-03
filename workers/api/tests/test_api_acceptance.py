@@ -20,7 +20,7 @@ class FakeStream(BaseHTTPRequestHandler):
 
     def do_GET(self):
         lo, hi = map(int, self.headers["range"].removeprefix("bytes=").split("-"))
-        self.seen.append((self.path, self.headers.get("authorization")))
+        self.seen.append((self.path, self.headers.get("authorization"), self.headers.get("cf-access-client-id")))
         body = AUDIO[lo:hi + 1]
         self.send_response(206)
         self.send_header("content-range", self.content_range or f"bytes {lo}-{hi}/{len(AUDIO)}")
@@ -36,8 +36,10 @@ class StreamLegTest(unittest.TestCase):
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         FakeStream.seen, FakeStream.content_range = [], None
-        self.client = acc.Client(self.base, "ntk_fake", stream_origins={self.base: self.base})
-        self.play = {"grant": GRANT, "stream_url": f"{self.base}/play/{TRACK}"}
+        self.stream = f"http://localhost:{self.server.server_address[1]}"  # another origin, same fake
+        self.client = acc.Client(self.base, "ntk_fake", {"cf-access-client-id": "api-only"},
+                                 stream_origins={self.base: self.stream})
+        self.play = {"grant": GRANT, "stream_url": f"{self.stream}/play/{TRACK}"}
 
     def tearDown(self):
         self.server.shutdown()
@@ -45,13 +47,13 @@ class StreamLegTest(unittest.TestCase):
 
     def test_two_ranges_with_the_grant_only(self):
         self.assertEqual(acc.stream_ranges(self.client, TRACK, self.play), "streamed")
-        self.assertEqual(FakeStream.seen, [(f"/play/{TRACK}", f"Bearer {GRANT}")] * 2)
+        self.assertEqual(FakeStream.seen, [(f"/play/{TRACK}", f"Bearer {GRANT}", None)] * 2)
 
     def test_null_stream_url_is_unavailable(self):
         self.assertEqual(acc.stream_ranges(self.client, TRACK, {**self.play, "stream_url": None}), "unavailable")
 
     def test_grant_never_sent_to_another_url(self):
-        for url in ("https://stream.example.test/play/track-1", f"{self.base}/play/other"):
+        for url in ("https://stream.example.test/play/track-1", f"{self.stream}/play/other"):
             with self.subTest(url=url), self.assertRaisesRegex(acc.Failure, "paired stream origin"):
                 acc.stream_ranges(self.client, TRACK, {**self.play, "stream_url": url})
         with self.assertRaisesRegex(acc.Failure, "no paired stream origin"):
