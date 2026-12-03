@@ -91,7 +91,7 @@ fn unmounted_history_receiver_keeps_bearer_admission_out_of_the_router() {
     for path in [CLEAR_PATH, CONTEXT_PATH] {
         assert_eq!(scope_for_operation("POST", path), Deny);
     }
-    assert!(!options_preflight_served(CONTEXT_PATH));
+    assert!(!options_preflight_served(CONTEXT_PATH, false));
     assert_history_rejections(&h, req);
     let (h, cookie, secret) = play_bearer_harness("library:read", false);
     let mut req = receive_request(Some(cookie));
