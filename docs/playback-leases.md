@@ -1,0 +1,134 @@
+# Playback leases
+
+This is the native play-grant lifecycle for headless API clients and
+native apps. The web player uses a separate private-browser variant of
+`POST /v1/plays`, with its own receipt and media route, which this guide
+does not describe. `POST /v1/plays` is the single enforcement point. The stream Worker has no database, so subscription,
+monthly hours, concurrency and the lease are all checked there before a
+play grant is minted.
+
+Headless playback is behind the API Worker's `HEADLESS_PLAYBACK` var, which
+is off by default. While it is off, the play routes accept only a session
+cookie, the end route does not exist, and a cookie renewal for a play that
+is no longer live may start a new play unless the session has a verified
+binding. Everything below about `ntk_` keys, ending a play and the `409` for
+stale renewals applies once it is on.
+
+## Authentication
+
+Each route below accepts either:
+
+- a session cookie with the exact configured `Origin`, or
+- an `ntk_` API key with the `stream:read` scope, sent as
+  `Authorization: Bearer ntk_...`. No cookie or `Origin` is needed. The
+  key acts only for its own account.
+
+A presented bearer is the only auth mode for that request. A wrong scope
+gets 403, including a `plays:write` key, which covers play events only.
+A key can start plays only for tracks in its account's own library; any
+other track gets 404.
+An invalid, revoked or expired key gets a plain 404, even when a valid
+cookie is also sent. Each key may make 300 playback calls a minute across
+all addresses. Past that, calls get `429` with `Retry-After`. Bearer lookups
+are also limited to 300 a minute per client address, shared by every key
+and client on it, and that limit answers with a plain 404 before the
+per-key budget is checked. A `429` therefore comes only from requests that
+clear the address limit.
+
+Grants from `POST /v1/plays` stream through the stream Worker's
+`GET /play/{track_id}` route at the returned `stream_url`. Send a grant only
+to that URL, never to an origin you configured yourself. A `null`
+`stream_url` means this environment has no approved stream origin, so
+playback is unavailable. Tracks that are only in opt-in private
+music storage play only in the web player today. If a start succeeds but
+the stream request cannot serve the track, end the play to free its
+lease.
+
+## Lifecycle
+
+1. **Start:** `POST /v1/plays` with
+   `{"track_id": "...", "session_id": "<player id>"}`. The `session_id`
+   names the lease holder. Pick one random value per player or device, at
+   most 128 bytes, with no personal data. The response is
+   `{grant, play_id, lease_epoch, expires_at, lease_expires_at,
+   heartbeat_interval_secs, stream_url}`.
+2. **Stream:** `GET` the returned `stream_url` with
+   `Authorization: Bearer <grant>`, using single `bytes=` ranges.
+3. **Renew the grant:** before `expires_at`, send `POST /v1/plays` again
+   with the same `track_id`, `session_id` and `play_id`. This continues the
+   same play and epoch and skips the start gates. A key's renewal first
+   rechecks that the track is still in the account's library and gets 404
+   if it is not, whether or not the play is live. Otherwise a renewal for a
+   play that is no longer live gets `409 conflict` and never starts a new
+   play; start one without `play_id` instead.
+4. **Heartbeat:** every `heartbeat_interval_secs` (15 s), send
+   `POST /v1/plays/heartbeat` with
+   `{"session_id", "play_id", "lease_epoch"}`. The lease lapses 45 s after
+   the last start, renewal or heartbeat, and never later than the play's
+   fixed deadline: the track's duration plus 120 s, or 15 minutes when the
+   duration is unknown. Heartbeats cannot extend a play past that deadline;
+   start a new play to keep listening. The reply carries `lease_epoch` and
+   a `lease` of `active` (extended to `lease_expires_at`), `superseded`
+   (another holder or a newer start with the same `session_id` took the
+   lease; stop) or `expired` (start a new play).
+5. **End:** when the track finishes or the player stops, send
+   `POST /v1/plays/{play_id}/end` with `{"session_id", "lease_epoch"}`.
+   The lease is freed at once, so the next `POST /v1/plays` can start
+   without waiting for the 45 s TTL. Once the request is authorized, the
+   lease outcome is a 200 carrying `lease_epoch` and `lease`. An account
+   that is being deleted gets `409 account_deleting` instead. A `429`
+   means the end never ran and the lease is unchanged: wait for
+   `Retry-After`, then retry before starting the next play.
+   - `released`: this call freed the lease. Heartbeats or renewals for
+     that play that arrive later cannot revive it.
+   - `expired`: the lease had already ended, including by an earlier end.
+     Retrying an end after a network error is safe.
+   - `superseded`: another holder, or a newer start with the same
+     `session_id`, owns the lease. It was not changed.
+
+   Stop reading with the old grant before you end the play. The grant is
+   not revoked, and it stays valid until its own `expires_at`, as after a
+   takeover.
+
+## Handoff between tracks
+
+Clients should **release, then start**: end the old play, then start the
+next one. The server does not require it. A start with the same
+`session_id` while the old play is live replaces the lease at once, and the
+old play's heartbeats then report `superseded`. Either way, the old grant
+is not revoked and can still fetch audio until its own `expires_at`, so stop
+reading with it first. There is one lease per account, so the next track
+cannot hold a lease of its own while the current one plays.
+
+If an end fails ambiguously, retry it. If the retry also fails, the lease
+lapses 45 s after its last heartbeat or renewal, or at the play's deadline
+if that is sooner.
+
+## Concurrency
+
+Each account holds one lease. A plan's `max_concurrent_streams` of zero
+refuses every start, and a value above one is still enforced as one. While
+another holder's lease is live, a new start gets `429` with `Retry-After`
+(when that lease lapses), unless it sends `"takeover": true` to displace
+the holder. Two players with different `session_id` values are separate
+holders.
+
+## Monthly hours (`stream_seconds_month`)
+
+- Usage is metered from the audio bytes the stream Worker actually
+  delivers for each play, converted to seconds from the track's size and
+  duration, or at a nominal rate when the track has no usable size or
+  duration. Client-reported time is never an input, and heartbeats or ends
+  never add or refund time.
+- Each play is metered once, by its `play_id`. Renewing a grant continues
+  the same play. A new start is a new play.
+- Each play accumulates the unique byte ranges delivered, so fetching a
+  range again adds nothing.
+- Ending a play stops nothing on the stream side. New ranges fetched later
+  with the old grant still count against the same play, so stop reading
+  before you end.
+- The monthly cap is checked when a play starts, against the usage
+  already recorded. The stream Worker reports delivered bytes in batches,
+  so recent seconds can post after a quick handoff. A play that crosses
+  the cap finishes, and a start made once that usage is recorded gets
+  `402 plan_limit_exceeded`.

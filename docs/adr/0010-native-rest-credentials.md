@@ -88,7 +88,8 @@ ADR 0006; default issuance is `library:read` only:
   restore rules in ADR 0006 apply unchanged).
 - `plays:write` — scrobble / play events.
 - `stream:read` — playback via the signed-grant transport in the threat
-  model §5 (cost-bearing: drives provider egress and metering like any other grant).
+  model §5 (cost-bearing: drives provider egress and metering like any other grant),
+  including play grants, heartbeats and ends (see the play-grant boundary below).
 - `ingest:submit` — ingest job submission (cost-bearing: plan-capped per
   ADR 0004).
 
@@ -98,8 +99,8 @@ for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 `/v1/playlists` require `library:read`. So does `GET
 /v1/tracks/{recording_mbid}`, which serves only the caller's own or shared
 member occurrences and returns the same 404 for every other id; playlist create/edit/delete require
-`playlists:write`; grant requests on `POST /v1/plays` check `plays:write` for
-presented bearers but still require cookie authentication (see below);
+`playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
+`POST /v1/plays/{play_id}/end` require `stream:read` (ADR 0017);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires
 `ingest:submit`. Every other operation, including an unlisted method on a
 listed route, is denied to bearer keys and must use session auth. In
@@ -125,23 +126,14 @@ gate. A bearer key also cannot mint stream grants for
 another user or read another user's vault rows — owner checks apply
 inside every path (threat-model §6 defense in depth).
 
-### Current play-grant boundary (implementation clarification)
+### Play-grant boundary
 
-The `plays:write` vocabulary above describes scrobble / play-event writes,
-not entitlement-bound play-grant issuance. The current `POST /v1/plays`
-handler issues grants and requires an authenticated cookie session plus
-an exact configured `Origin`. Its `PlaysWrite` scope-map entry admits a
-valid in-scope bearer through the scope gate only; it does not authenticate
-that bearer as a session or establish native play-event/grant support.
-
-For this route, a valid in-scope bearer without Origin/session receives
-exactly 401 at handler authentication, before grant configuration, body
-validation, subscription, meter, cap or lease processing. A valid bearer
-with the wrong scope receives 403 before dispatch. Invalid, revoked,
-expired or unknown presented bearers receive the uniform plain 404 before
-dispatch, even alongside a valid session cookie and Origin: cookies never
-rescue an invalid bearer. With no bearer presented, the existing session
-issuance, heartbeat, entitlement and lease rules are unchanged.
+[ADR 0017](0017-headless-play-grants.md) widens `stream:read` to the play
+grant lifecycle on `POST /v1/plays`, `POST /v1/plays/heartbeat` and
+`POST /v1/plays/{play_id}/end`, behind the default-off `HEADLESS_PLAYBACK`
+var. While that var is off, the grant route checks `plays:write` but serves
+only a session cookie, the heartbeat is denied to bearers, and the end
+route does not exist.
 
 Native bearer play-event recording remains separate implementation work.
 `POST /v1/plays/export` and `DELETE /v1/plays/events` require a cookie session
@@ -266,4 +258,4 @@ widening of the Subsonic subset, no implementation in this card.
   response atomically revoke every unrevoked native REST credential, and
   that email change sends the revocation notice to the old address.
 - Widening scopes, raising the 365-day cap, or granting bearer keys any
-  session-only action needs a new ADR.
+  session-only action needs a new ADR. ADR 0017 is that record for play grants.
