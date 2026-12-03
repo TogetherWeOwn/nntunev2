@@ -23,6 +23,8 @@ Each route below accepts either:
 
 A presented bearer is the only auth mode for that request. A wrong scope
 gets 403, including a `plays:write` key, which covers play events only.
+A key can start plays only for tracks in its account's own library; any
+other track gets 404.
 An invalid, revoked or expired key gets a plain 404, even when a valid
 cookie is also sent. Each key may make 300 playback calls a minute across
 all addresses. Past that, calls get `429` with `Retry-After`.
@@ -45,9 +47,9 @@ lease.
    `Authorization: Bearer <grant>`, using single `bytes=` ranges.
 3. **Renew the grant:** before `expires_at`, send `POST /v1/plays` again
    with the same `track_id`, `session_id` and `play_id`. This continues the
-   same play and epoch and skips the start gates. A bearer renewal for a
-   play that is no longer live gets `409 conflict` and never starts a new
-   play; start one without `play_id` instead.
+   same play and epoch and skips the start gates. A renewal for a play
+   that is no longer live gets `409 conflict` and never starts a new play;
+   start one without `play_id` instead.
 4. **Heartbeat:** every `heartbeat_interval_secs` (15 s), send
    `POST /v1/plays/heartbeat` with
    `{"session_id", "play_id", "lease_epoch"}`. The lease lapses 45 s after
