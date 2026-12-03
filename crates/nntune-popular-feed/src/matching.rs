@@ -165,3 +165,16 @@ pub async fn resolve_all<M: Mirror>(
     }
     Ok(out)
 }
+
+/// Matched recording MBIDs in pick order, each once: the enqueue input.
+pub fn matched(resolved: &[Resolved]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for r in resolved {
+        if let Resolution::Matched { recording_mbid, .. } = &r.resolution {
+            if !out.contains(&recording_mbid.as_str()) {
+                out.push(recording_mbid);
+            }
+        }
+    }
+    out
+}

@@ -188,7 +188,7 @@ fn the_blocklist_covers_the_full_mb_credit_and_the_chart_credit() {
 }
 
 #[test]
-fn resolve_all_keeps_order_and_stops_on_a_mirror_failure() {
+fn resolve_all_keeps_order_lists_each_match_once_and_stops_on_a_mirror_failure() {
     let mut mirror = Fake::default();
     mirror.credits.push((REC, credit(REC, &[ARTIST])));
     let picked = vec![candidate(None, Some(REC)), candidate(None, None)];
@@ -197,6 +197,8 @@ fn resolve_all_keeps_order_and_stops_on_a_mirror_failure() {
     let review = Resolution::Review(vec![ReviewReason::NoCandidate]);
     assert_eq!(resolutions, [&matched(REC, Basis::Mbid), &review]);
     assert_eq!(out[0].candidate, picked[0]);
+    let twice = [out[0].clone(), out[1].clone(), out[0].clone()];
+    assert_eq!(matched(&twice), [REC]);
 
     mirror.fail = true;
     let err = block_on(resolve_all(picked, &Settings::default(), &mirror));
