@@ -4434,6 +4434,24 @@ impl Store for PgStore {
         .await
     }
 
+    async fn owned_track_target(&self, user_id: &str, target: &str) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let rows = client
+                    .query_typed(
+                        crate::catalogue::owned_track_target_statement(),
+                        &[(&user_id, Type::TEXT), (&target, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| self.statement_failed("api.db.statement_failed.owned_track"))?;
+                Ok(!rows.is_empty())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn resolve_member_track(
         &self,
         user_id: &str,
