@@ -13,7 +13,7 @@ use crate::{
     ingest_session_caller::{Authorization, UploadError, AUTHORITY_TIMEOUT_MS},
     ingest_session_complete::CompleteRequest,
     ingest_session_complete_worker::{complete_active, CompleteStorage, CompletionError},
-    ingest_session_http::{staging_enabled, Operation, Route, WireError},
+    ingest_session_http::{Operation, Route, WireError, PRODUCTION_TARGET},
     ingest_session_key::{create, CreateResult},
     ingest_session_lifecycle::{abort, status, LifecycleError, State, Status},
     ingest_session_part::{confirm_delivery, register, PartCommitment, PartError, PartScope},
@@ -39,17 +39,23 @@ const UNAVAILABLE: Problem = Problem(503, "unavailable");
 pub(crate) async fn dispatch(mut req: Request, env: &Env) -> worker::Result<Response> {
     let var = |name| env.var(name).ok().map(|v| v.to_string());
     let stage = var("SUBSONIC_MEASUREMENT_STAGE");
-    let enabled = var("INGEST_STAGING_ENABLED");
-    let production = crate::ingest_session_http::production_enabled(
+    // Dispatch and database access share one target decision.
+    let target = crate::ingest_session_http::database_target(
         stage.as_deref(),
+        var("INGEST_STAGING_ENABLED").as_deref(),
         var("RP_ORIGIN").as_deref(),
         var("PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
         var("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
-    ) && req
-        .url()
-        .ok()
-        .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com");
-    let result = if staging_enabled(stage.as_deref(), enabled.as_deref()) || production {
+    );
+    let admitted = match target {
+        Some(target) if target == &PRODUCTION_TARGET => req
+            .url()
+            .ok()
+            .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com"),
+        Some(_) => true,
+        None => false,
+    };
+    let result = if admitted {
         handle(&mut req, env).await
     } else {
         Err(NOT_FOUND)

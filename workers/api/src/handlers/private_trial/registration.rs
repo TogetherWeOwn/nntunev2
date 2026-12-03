@@ -355,6 +355,7 @@ pub(crate) async fn connect_stage_role_with_phase(
 }
 
 /// Connects through `binding` and proves the exact login and logical database.
+#[cfg(target_arch = "wasm32")]
 pub(crate) async fn connect_role_in_database(
     env: &worker::Env,
     binding: &str,

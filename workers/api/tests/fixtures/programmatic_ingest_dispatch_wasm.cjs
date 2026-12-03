@@ -49,11 +49,45 @@ function seed() {
   });
 }
 
+const production = { database: 'nntunev2_production', reader: 'nntune_ingest_session_auth_production',
+  writer: 'nntune_ingest_session_writer_production' };
+
+// The CI step creates nntunev2_production from the migrated template. Install the
+// production overlay against its OID with the dedicated production logins.
+function seedProduction(oid) {
+  const root = join(__dirname, '../../../..');
+  const psql = (input) => execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
+    '-U', 'postgres', '-d', production.database], { env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' }, input });
+  const baseline = execFileSync('python3', ['-B', '-c', `import sys; sys.path.insert(0, ".github/scripts")
+from staging_trial_schema import BASELINE
+import apply_migration as m
+entry = next(e for e in m.load_manifest("migrations/manifest.toml") if e["file"] == BASELINE)
+print(BASELINE, entry["sha256"])`], { cwd: root }).toString().trim().split(' ');
+  psql(`BEGIN;
+    CREATE ROLE ${production.reader} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
+    CREATE ROLE ${production.writer} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
+    CREATE TABLE public.schema_migrations (file text PRIMARY KEY, sha256 text NOT NULL);
+    INSERT INTO public.schema_migrations VALUES ('${baseline[0]}', '${baseline[1]}');
+    INSERT INTO public.users (id, email, created_at)
+      VALUES ('programmatic-fixture-owner', 'programmatic-fixture@example.invalid', 1);
+    INSERT INTO public.storage_environments VALUES ('${environment}');
+    INSERT INTO public.storage_library_namespaces VALUES ('${library}', '${environment}', 'programmatic-fixture-owner');
+    INSERT INTO public.native_rest_credentials
+      (id, user_id, key_prefix, key_hmac, pepper_version, scopes, created_at, expires_at, created_from_ip)
+      VALUES ('${credential}', 'programmatic-fixture-owner', 'synthetic', '${keyHmac}', 1,
+        ARRAY['ingest:submit'], extract(epoch FROM clock_timestamp())::bigint - 10,
+        extract(epoch FROM clock_timestamp())::bigint + 300, '127.0.0.1');
+    COMMIT;`);
+  psql(execFileSync('python3', ['-B', '-c', `import sys; sys.path.insert(0, ".github/scripts")
+from staging_programmatic_ingest_schema import compose
+print(compose(".", ".", database="nntunev2_production", production_oid=${Number(oid)})[0])`], { cwd: root }));
+}
+
 class Hyperdrive {
-  database = database;
   password = 'ci-throwaway';
 
-  constructor(user, t, beforeWrite) {
+  constructor(user, t, beforeWrite, name = database) {
+    this.database = name;
     this.user = user;
     this.t = t;
     this.beforeWrite = beforeWrite;
@@ -132,18 +166,6 @@ module.exports = (dispatch) => {
       assert.equal(request_id, response.headers.get('x-request-id'));
       assert.deepEqual(error, { error: 'unavailable' });
     }
-    const { SUBSONIC_MEASUREMENT_STAGE: _stage, INGEST_STAGING_ENABLED: _flag, ...shared } = env;
-    const production = { ...shared, RP_ORIGIN: 'https://nntune.com', PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true',
-      PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod', PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app',
-      PROGRAMMATIC_INGEST_S3_REGION: 'us-east-1', KOFRA_S3_RW_ACCESS_KEY_ID: 'PROGRAMMATICFIXTURE',
-      KOFRA_S3_RW_SECRET_ACCESS_KEY: 'programmatic-fixture-secret' };
-    const crossed = await dispatch(new Request('https://nntune.com/v1/ingest/sessions', { method: 'POST',
-      headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
-      body: JSON.stringify(source),
-    }), production);
-    // The armed production route must refuse the staging database and staging logins.
-    assert.equal(crossed.status, 503);
-    assert.equal((await crossed.json()).error, 'unavailable');
     const otherLibrary = 'f45d15d0-18e3-4007-9056-ac48395310f8';
     assert.deepEqual(await call('POST', '', 403, { ...source, library_id: otherLibrary }), { error: 'forbidden' });
     assert.deepEqual(await call('POST', '', 400, source, { 'content-type': 'text/plain' }), { error: 'invalid_request' });
@@ -190,6 +212,53 @@ module.exports = (dispatch) => {
       assert.equal(result.state, 'completed');
       assert.equal(s3.mock.callCount(), 9);
     });
+  });
+
+  test('armed production Worker opens only the production database with production logins', async (t) => {
+    const oid = process.env.PROGRAMMATIC_PRODUCTION_OID ?? '';
+    assert.match(oid, /^[1-9][0-9]*$/);
+    seedProduction(oid);
+    const env = {
+      RP_ORIGIN: 'https://nntune.com', PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true',
+      NATIVE_REST_PEPPER_BASE64: pepper.toString('base64url'), NATIVE_REST_PEPPER_VERSION: '1',
+      PROGRAMMATIC_INGEST_POLICY: JSON.stringify({ environment, library,
+        configuration: '76d9de7a-ae9e-4583-8880-7e7b12fe74eb',
+        root_version: 'd0805bfc-0850-40bc-af89-e42ce550d2a8',
+        credentials: [{ id: credential, hmac_sha256: keyHmac }],
+      }),
+      PROGRAMMATIC_INGEST_AUTH_DB: new Hyperdrive(production.reader, t, undefined, production.database),
+      PROGRAMMATIC_INGEST_WRITER_DB: new Hyperdrive(production.writer, t, undefined, production.database),
+      PROGRAMMATIC_INGEST_MEDIA_ROOT: '3b'.repeat(32), PROGRAMMATIC_INGEST_DATABASE_OID: oid,
+      PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod', PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app',
+      PROGRAMMATIC_INGEST_S3_REGION: 'us-east-1', KOFRA_S3_RW_ACCESS_KEY_ID: 'PROGRAMMATICFIXTURE',
+      KOFRA_S3_RW_SECRET_ACCESS_KEY: 'programmatic-fixture-secret',
+    };
+    const source = { library_id: library, plaintext_bytes: 1,
+      plaintext_sha256: '15'.repeat(32), title: 'fixture', artist: 'fixture' };
+    const create = (variant) => {
+      const req = new Request('https://nntune.com/v1/ingest/sessions', { method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json',
+          'idempotency-key': 'programmatic-production-fixture' },
+        body: JSON.stringify(source),
+      });
+      return dispatch(req, { ...env, ...variant }).then(response => ({ req, response }));
+    };
+    // Each identity element is varied alone; every refusal happens before the body is read.
+    for (const variant of [
+      { PROGRAMMATIC_INGEST_AUTH_DB: new Hyperdrive(reader, t, undefined, production.database) },
+      { PROGRAMMATIC_INGEST_AUTH_DB: new Hyperdrive(production.reader, t, undefined, database) },
+      { PROGRAMMATIC_INGEST_DATABASE_OID: oid === '1' ? '2' : '1' },
+      { INGEST_STAGING_ENABLED: 'true' },
+    ]) {
+      const { req, response } = await create(variant);
+      assert.equal(req.bodyUsed, false);
+      assert.ok([404, 503].includes(response.status));
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+    const { response } = await create({});
+    assert.equal(response.status, 201);
+    const issued = await response.json();
+    assert.ok(/^[0-9a-f]{64}$/.test(issued.file_key));
   });
 };
 

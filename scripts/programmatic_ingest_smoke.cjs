@@ -93,8 +93,10 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
         { ciphertext_sha256: checksum });
       const url = new URL(signed.url);
       const keyPrefix = `/${bucket}/media/${session.replaceAll('-', '')}/`;
+      // Kofra buckets append the content-derived media address after the generation.
+      const objectTail = KOFRA_BUCKETS.includes(bucket) ? /^[0-9a-f]{32}\/[0-9a-f]{64}$/ : /^[0-9a-f]{32}$/;
       requireThat(url.origin === origin && !url.username && !url.password && !url.hash &&
-        url.pathname.startsWith(keyPrefix) && /^[0-9a-f]{32}$/.test(url.pathname.slice(keyPrefix.length)),
+        url.pathname.startsWith(keyPrefix) && objectTail.test(url.pathname.slice(keyPrefix.length)),
       'presigned URL target');
       requireThat(Object.keys(signed.headers).sort().join(',') === 'content-length,x-amz-checksum-sha256' &&
         signed.headers['content-length'] === String(bytes.length) &&
@@ -142,6 +144,8 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
     }
   }
 }
+
+const KOFRA_BUCKETS = ['nntune-staging', 'nntune-prod'];
 
 // Each armed environment has one API origin and its admitted storage buckets.
 const TARGETS = {

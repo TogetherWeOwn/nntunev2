@@ -112,7 +112,8 @@ pub const PRODUCTION_TARGET: DatabaseTarget = DatabaseTarget {
     writer: "nntune_ingest_session_writer_production",
 };
 
-/// Exactly one armed environment selects a target; anything else is refused.
+/// Exactly one armed environment selects a target. A Worker carrying both
+/// arm flags is refused, so a mixed configuration opens neither database.
 pub fn database_target(
     stage: Option<&str>,
     staging_flag: Option<&str>,
@@ -120,12 +121,11 @@ pub fn database_target(
     bucket: Option<&str>,
     production_flag: Option<&str>,
 ) -> Option<&'static DatabaseTarget> {
-    match (
-        staging_enabled(stage, staging_flag),
-        production_enabled(stage, origin, bucket, production_flag),
-    ) {
-        (true, false) => Some(&STAGING_TARGET),
-        (false, true) => Some(&PRODUCTION_TARGET),
+    match (staging_flag, production_flag) {
+        (Some(_), None) if staging_enabled(stage, staging_flag) => Some(&STAGING_TARGET),
+        (None, Some(_)) if production_enabled(stage, origin, bucket, production_flag) => {
+            Some(&PRODUCTION_TARGET)
+        }
         _ => None,
     }
 }
@@ -341,7 +341,11 @@ mod tests {
         );
         assert_eq!(
             database_target(Some("staging"), Some("true"), prod.0, prod.1, prod.2),
-            Some(&STAGING_TARGET)
+            None
+        );
+        assert_eq!(
+            database_target(None, Some("false"), prod.0, prod.1, prod.2),
+            None
         );
         assert_eq!(
             database_target(None, Some("true"), prod.0, prod.1, None),
