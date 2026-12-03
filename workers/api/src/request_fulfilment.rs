@@ -46,10 +46,7 @@ pub use deps::MemoryDeps;
 
 pub use matching::match_target;
 pub use postgres::PgFulfilmentStore;
-pub use pull::{
-    download_request, ticket_for, verify_stream, Download, IngestSink, SourceHandoff, VerifiedFile,
-    MAX_FILE_BYTES,
-};
+pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use review::{review, ReviewDecision, ReviewOutcome};
 pub use transitions::POLL_SECS;
