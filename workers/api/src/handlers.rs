@@ -7305,6 +7305,7 @@ async fn play_issue<S, M, D, N>(
     req: &Request,
     user_id: &str,
     binding_verified: bool,
+    bearer: bool,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -7314,7 +7315,7 @@ where
 {
     let body = parse_body::<PlayIssueBody>(req);
     let issued = if binding_verified {
-        issue_play(ctx, user_id, body, true).await
+        issue_play(ctx, user_id, body, true, bearer).await
     } else {
         issue_play_for_user(ctx, user_id, body).await
     };
@@ -7341,7 +7342,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    issue_play(ctx, user_id, body, false).await
+    issue_play(ctx, user_id, body, false, false).await
 }
 
 async fn issue_play<S, M, D, N>(
@@ -7349,6 +7350,7 @@ async fn issue_play<S, M, D, N>(
     user_id: &str,
     body: Option<PlayIssueBody>,
     strict_continuation: bool,
+    third_party: bool,
 ) -> Result<IssuedPlay, Response>
 where
     S: Store + SingleUseStore,
@@ -7395,7 +7397,9 @@ where
     if crate::ledger::derive_play_idempotency_key(user_id, &body.track_id, "play").is_err() {
         return Err(validation_failed("invalid track_id"));
     }
-    if private_deadline.is_some()
+    // Private listening, and third-party playback by an API key (ADR 0006),
+    // need the track in the caller's own library.
+    if (private_deadline.is_some() || third_party)
         && !ctx
             .store
             .catalogue_member_target(
@@ -7420,7 +7424,6 @@ where
     // touch either re-extends the same epoch or reports the caller
     // lost the lease between the read and now. Only legacy callers
     // fall through to new-start gates after a lost continuation.
-    let mut lost_continuation = false;
     if let (Some(play_id), Some(row)) = (body.play_id.as_deref(), lease.as_ref()) {
         if row.is_continuation(&body.session_id, play_id, &body.track_id, ctx.now) {
             if is_private_play_id(play_id) && private_deadline.is_none() {
@@ -7457,31 +7460,15 @@ where
                         deadline,
                     );
                 }
-                // The touch lost to a concurrent end, takeover or expiry:
-                // never fall through to a new start on a stale read.
-                Ok(false) => lost_continuation = true,
+                Ok(false) => {}
                 Err(_) => return Err(internal()),
             }
         }
     }
-    // A renewal that missed its continuation never replaces a play the
-    // same session has since started, nor revives one it ended. Only
-    // unbound legacy callers whose own play simply lapsed fall through to
-    // the new-start gates. Headless playback only: off, a lost renewal
-    // falls through as before.
-    let stale_renewal = ctx.cfg.headless_playback
-        && (lost_continuation
-            || body.play_id.as_deref().is_some_and(|play_id| {
-                lease.as_ref().is_some_and(|row| {
-                    row.session_id == body.session_id
-                        && if row.play_id == play_id {
-                            row.expires_at == 0
-                        } else {
-                            row.is_live(ctx.now)
-                        }
-                })
-            }));
-    if (strict_continuation && body.play_id.is_some()) || stale_renewal {
+    // With headless playback on, every renewal is strict: one that missed
+    // its exact continuation answers 409 and never starts a new play that
+    // could displace another holder or revive an ended play.
+    if (strict_continuation || ctx.cfg.headless_playback) && body.play_id.is_some() {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
         }
@@ -7802,12 +7789,25 @@ where
             Ok(true) => LeaseEnd::Released,
             // Zero rows: the lease was displaced or ended between the read
             // and the write, or the deletion fence closed. Either way this
-            // caller holds nothing; the fence race answers the typed 409.
+            // caller holds nothing; the fence race answers the typed 409, and
+            // a re-read tells an overlapping end (expired) from a takeover.
             Ok(false) => {
                 if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
                     return account_deleting_response();
                 }
-                LeaseEnd::Superseded
+                let Ok(row) = ctx.store.playback_lease(user_id).await else {
+                    return internal();
+                };
+                match LeaseHeartbeat::classify(
+                    row.as_ref(),
+                    &body.session_id,
+                    play_id,
+                    body.lease_epoch,
+                    ctx.now,
+                ) {
+                    LeaseHeartbeat::Expired => LeaseEnd::Expired,
+                    _ => LeaseEnd::Superseded,
+                }
             }
             Err(_) => return internal(),
         },
@@ -9449,7 +9449,7 @@ where
         // Strict continuation: a renewal naming a play that is no longer
         // live answers 409 instead of starting a new play, so a delayed
         // renewal cannot displace the session's next track.
-        return dispatch_playback(ctx, req, route, user_id, true).await;
+        return dispatch_playback(ctx, req, route, user_id, true, true).await;
     }
     let authenticated = if playback {
         ctx.authenticate(req, true).await
@@ -9496,7 +9496,7 @@ where
         PrivateSession => me_private_session(ctx, req, claims).await,
         PlayIssue | PlayHeartbeat | PlayEnd(_) => {
             let strict = binding.is_some();
-            dispatch_playback(ctx, req, route, &claims.user_id, strict).await
+            dispatch_playback(ctx, req, route, &claims.user_id, strict, false).await
         }
     }
 }
@@ -9514,6 +9514,7 @@ fn dispatch_playback<'a, S, M, D, N>(
     route: crate::native_rest::BrowserSessionRoute<'a>,
     user_id: &'a str,
     strict_continuation: bool,
+    bearer: bool,
 ) -> std::pin::Pin<Box<dyn Future<Output = Response> + 'a>>
 where
     S: Store + SingleUseStore,
@@ -9523,7 +9524,7 @@ where
 {
     use crate::native_rest::BrowserSessionRoute::{PlayEnd, PlayHeartbeat, PlayIssue};
     match route {
-        PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation)),
+        PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation, bearer)),
         PlayHeartbeat => Box::pin(play_heartbeat(ctx, req, user_id)),
         PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id)),
         _ => unreachable!("playback routes only"),
