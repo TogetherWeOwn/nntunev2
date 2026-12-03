@@ -1307,8 +1307,9 @@ staged as the `staging` environment secret `HEADLESS_ACCEPTANCE_KEY`. One of
 its recordings has a generated test tone in `nntunev2-audio-staging` under
 the legacy `track/{recording}` pointer. Dispatch
 `headless-staging-acceptance.yml` on `main` with that recording and the
-plan's `max_concurrent_streams`. To disarm, unset the variable, push, and
-detach the custom domain.
+plan's `max_concurrent_streams`. To disarm, unset the variable and push.
+Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
+only after an art-disarmed staging API deploy has succeeded.
 
 ### Gate incident reporting
 

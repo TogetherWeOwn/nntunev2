@@ -48,6 +48,8 @@ PRIVATE_CONFIG = ".github/scripts/staging_stream_config.py"
 PROGRAMMATIC_CONFIG = ".github/scripts/staging_programmatic_ingest.py"
 OBSERVATION = "1" * 32 + ":" + "2" * 64
 STAGING_API_WORKER = "nntune-api-staging"
+ART_HOST = "stream-staging.nntune.com"
+ART_ORIGIN = f"https://{ART_HOST}"
 DISARMED_IDENTITY_SECRET_OPTION = (
     "steps.trial-identity-secret.outcome == 'success' && "
     "format('--secrets-file {0}/trial-identity-runner.json', runner.temp)"
@@ -349,6 +351,9 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                            API_RP_ORIGIN_STAGING="https://staging.nntune.com")
         if mirror:
             summary_env["HYPERDRIVE_ID_MB"] = workers["api"]["MB_DB"]["staging"]
+        if not api_private:
+            # Armed art: routed with the mirror, inert without it.
+            summary_env["ART_STAGING_ENABLED"] = "true"
     elif worker == "mb":
         summary_env["HYPERDRIVE_ID_MB"] = workers["mb"]["MB_DB"]["staging"]
     elif worker == "ingest":
@@ -537,6 +542,16 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             expected_bindings["MB_DB"] = summary_env["HYPERDRIVE_ID_MB"]
         check(staging["hyperdrive"] == [{"binding": name, "id": value} for name, value in expected_bindings.items()],
               f"{label}: staging API Hyperdrive bindings drifted")
+        art = mirror and not api_private
+        check({key: staging["vars"].get(key) for key in ("ART_ENABLED", "ART_PUBLIC_ORIGIN")}
+              == ({"ART_ENABLED": "1", "ART_PUBLIC_ORIGIN": ART_ORIGIN} if art
+                  else {"ART_ENABLED": None, "ART_PUBLIC_ORIGIN": None}), f"{label}: art variables drifted")
+        art_routes = [route for route in staging.get("routes", [])
+                      if "/v1/art/" in route["pattern"] or route["pattern"].startswith(ART_HOST)]
+        check(art_routes == ([{"pattern": f"{ART_HOST}/v1/art/*", "zone_name": "nntune.com"}] if art else []),
+              f"{label}: art route must be exactly the public art path on the shared host")
+        check(("ART_MB" in {service["binding"] for service in staging.get("services", [])}) == art,
+              f"{label}: ART_MB binding does not match the art mode")
         mirror_verdict = "configured" if mirror else "absent"
         check(f"mirror: {mirror_verdict}" in summary, f"{label}: expected mirror summary to say {mirror_verdict}")
 
