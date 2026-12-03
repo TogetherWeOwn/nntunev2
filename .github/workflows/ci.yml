@@ -861,6 +861,8 @@ jobs:
         run: python3 workers/mb/spike/test_recall.py
       - name: Run R2 snapshot spike gate 2 verdict tests
         run: python3 workers/mb/spike/test_bench.py
+      - name: Run MB release-search bench plan-check tests
+        run: python3 -I workers/mb/bench/test_search_bench.py
 
   database-bootstrap-fixture:
     name: database-bootstrap-fixture

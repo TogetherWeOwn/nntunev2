@@ -159,6 +159,10 @@ Hyperdrive-only reads `lib.rs:816-895`.)
   `docs/ops.md:63-64,330,373`;
   `docs/adr/0003-cache-scope.md:69-77`; JSON-only routes `lib.rs:1132-1159`.)
 
+## Search access path
+
+`PgRepo::search` tries `SEARCH_SIMILARITY_TIERS` (0.7, 0.5, 0.4, 0.3) via `SET LOCAL` in one read-only, `statement_timeout`-bounded transaction and stops at the first full page, so common words never hand the title GIN index's full default-floor candidate set to the recheck. That is exact: rows below a floor rank below every row above it. `bench/search_bench.py` replays it read-only with parity, plan and latency checks.
+
 ## p95 methodology (acceptance input)
 
 Staging measures, per endpoint, over 1k requests (50 concurrent) against
