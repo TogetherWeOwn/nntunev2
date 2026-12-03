@@ -16,7 +16,7 @@ use nntune_music_source::{
 #[cfg(test)]
 mod tests;
 
-/// A mirror recording with every artist on its credit.
+/// A recording and every artist MBID on its credit, merged-away IDs too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Credit {
     /// The canonical MBID, after any merge redirect.
