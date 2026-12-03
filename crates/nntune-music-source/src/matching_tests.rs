@@ -1,0 +1,184 @@
+//! Table tests over mirror-shaped rows (`mb_release`/`mb_track`,
+//! `mb_recording`, `mb_recording_isrc`). Synthetic MBIDs and codes.
+
+use super::*;
+use crate::{Isrc, SourceId, SourceTrack, Upc};
+
+const REL_A: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const REL_B: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+const REC_1: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+const REC_2: &str = "bbbbbbbb-0000-4000-8000-000000000002";
+const ISRC: &str = "GBAAA2400001";
+const OTHER_ISRC: &str = "GBAAA2400002";
+
+fn source() -> SourceTrack {
+    SourceTrack {
+        source_id: SourceId::parse("t1").unwrap(),
+        album_source_id: None,
+        isrc: Some(Isrc::parse(ISRC).unwrap()),
+        upc: Some(Upc::parse("012345678905").unwrap()),
+        artist: "The Example Band".into(),
+        title: "Don\u{2019}t Stop".into(),
+        album: None,
+        disc_number: Some(1),
+        track_number: Some(3),
+        duration_ms: Some(200_000),
+    }
+}
+
+fn track(medium_no: u32, track_no: u32, rec: &str, isrc: &str) -> MbReleaseTrack {
+    MbReleaseTrack {
+        medium_no,
+        track_no,
+        recording_mbid: rec.into(),
+        length_ms: Some(200_500),
+        isrcs: vec![isrc.into()],
+    }
+}
+
+fn release(mbid: &str, barcode: &str, tracks: Vec<MbReleaseTrack>) -> MbRelease {
+    MbRelease {
+        release_mbid: mbid.into(),
+        barcode: barcode.into(),
+        tracks,
+    }
+}
+
+fn rec(mbid: &str, artist: &str, title: &str, length_ms: Option<u32>, isrc: &str) -> MbRecording {
+    MbRecording {
+        recording_mbid: mbid.into(),
+        artist_name: artist.into(),
+        title: title.into(),
+        length_ms,
+        isrcs: vec![isrc.into()],
+    }
+}
+
+fn matched(release: &str, recording: &str) -> MatchOutcome {
+    MatchOutcome::Match {
+        release_mbid: release.into(),
+        recording_mbid: recording.into(),
+        medium_no: 1,
+        track_no: 3,
+    }
+}
+
+fn by(recording: &str, basis: MatchBasis) -> MatchOutcome {
+    MatchOutcome::RecordingMatch {
+        recording_mbid: recording.into(),
+        basis,
+    }
+}
+
+fn review(reasons: &[ReviewReason]) -> MatchOutcome {
+    MatchOutcome::NeedsReview {
+        reasons: reasons.to_vec(),
+    }
+}
+
+type Case = (&'static str, SourceTrack, MbEvidence, MatchOutcome);
+
+/// Every case must hold for its evidence in both orders, nested lists too.
+fn check(cases: Vec<Case>) {
+    for (name, src, evidence, want) in cases {
+        assert_eq!(match_track(&src, &evidence), want, "{name}");
+        let mut reversed = evidence.clone();
+        reversed.releases_for_barcode.reverse();
+        for release in &mut reversed.releases_for_barcode {
+            release.tracks.reverse();
+            release.tracks.iter_mut().for_each(|t| t.isrcs.reverse());
+        }
+        reversed.recordings_for_isrc.reverse();
+        reversed.recordings_for_artist_title.reverse();
+        let recs = reversed.recordings_for_isrc.iter_mut();
+        recs.chain(&mut reversed.recordings_for_artist_title)
+            .for_each(|r| r.isrcs.reverse());
+        assert_eq!(match_track(&src, &reversed), want, "{name} (reversed)");
+    }
+}
+
+fn good_release() -> MbRelease {
+    let tracks = vec![track(1, 2, REC_2, OTHER_ISRC), track(1, 3, REC_1, ISRC)];
+    release(REL_A, "0012345678905", tracks)
+}
+
+fn isrc_rec() -> MbRecording {
+    rec(
+        REC_1,
+        "The Example Band",
+        "Don't Stop",
+        Some(201_000),
+        "gbaaa-24-00001",
+    )
+}
+
+fn no_upc() -> SourceTrack {
+    SourceTrack {
+        upc: None,
+        ..source()
+    }
+}
+
+#[test]
+fn matcher_table() {
+    use ReviewReason::*;
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("upc+position+isrc confirms one release", source(),
+            MbEvidence { releases_for_barcode: vec![good_release()], ..Default::default() }, matched(REL_A, REC_1)),
+        ("barcode rows for another product are ignored", source(),
+            MbEvidence { releases_for_barcode: vec![release(REL_B, "999999999999", vec![])], recordings_for_isrc: vec![isrc_rec()], ..Default::default() },
+            by(REC_1, MatchBasis::Isrc)),
+        ("isrc confirms only one of two barcode releases", source(),
+            MbEvidence { releases_for_barcode: vec![good_release(), release(REL_B, "012345678905", vec![track(1, 3, REC_2, OTHER_ISRC)])], ..Default::default() },
+            review(&[BarcodeAmbiguous])),
+        ("two releases confirm the same position", source(),
+            MbEvidence { releases_for_barcode: vec![good_release(), release(REL_B, "012345678905", vec![track(1, 3, REC_1, ISRC)])], ..Default::default() },
+            review(&[BarcodeAmbiguous])),
+        ("duplicate release rows collapse", source(),
+            MbEvidence { releases_for_barcode: vec![good_release(), good_release()], ..Default::default() }, matched(REL_A, REC_1)),
+        ("position recording lacks the isrc", source(),
+            MbEvidence { releases_for_barcode: vec![release(REL_A, "012345678905", vec![track(1, 3, REC_2, OTHER_ISRC)])], recordings_for_isrc: vec![isrc_rec()], ..Default::default() },
+            review(&[BarcodeIsrcMismatch])),
+        ("position not on release", source(),
+            MbEvidence { releases_for_barcode: vec![release(REL_A, "012345678905", vec![track(1, 2, REC_2, OTHER_ISRC)])], ..Default::default() },
+            review(&[BarcodePositionNotOnRelease])),
+        ("no position falls back to isrc", SourceTrack { track_number: None, ..source() },
+            MbEvidence { releases_for_barcode: vec![good_release()], recordings_for_isrc: vec![isrc_rec()], ..Default::default() },
+            by(REC_1, MatchBasis::Isrc)),
+        ("no isrc to confirm and no other evidence", SourceTrack { isrc: None, ..source() },
+            MbEvidence { releases_for_barcode: vec![good_release()], ..Default::default() }, review(&[BarcodeIsrcMissing])),
+        ("isrc-only recording match (empty barcode evidence)", source(),
+            MbEvidence { recordings_for_isrc: vec![isrc_rec()], ..Default::default() }, by(REC_1, MatchBasis::Isrc)),
+        ("isrc rows that do not carry the isrc are ignored", no_upc(),
+            MbEvidence { recordings_for_isrc: vec![rec(REC_2, "x", "y", None, OTHER_ISRC)], ..Default::default() }, review(&[NoCandidate])),
+        ("isrc on two recordings", no_upc(),
+            MbEvidence { recordings_for_isrc: vec![isrc_rec(), rec(REC_2, "x", "y", None, ISRC)], ..Default::default() }, review(&[IsrcAmbiguous])),
+        ("isrc length disagrees", SourceTrack { duration_ms: Some(260_000), ..no_upc() },
+            MbEvidence { recordings_for_isrc: vec![isrc_rec()], recordings_for_artist_title: vec![rec(REC_1, "The Example Band", "Don't Stop", Some(260_000), ISRC)], ..Default::default() },
+            review(&[IsrcLengthMismatch])),
+        ("isrc length exactly at the 5 s limit matches", no_upc(),
+            MbEvidence { recordings_for_isrc: vec![rec(REC_1, "x", "y", Some(205_000), ISRC)], ..Default::default() }, by(REC_1, MatchBasis::Isrc)),
+        ("isrc with unknown length still matches", SourceTrack { duration_ms: None, ..no_upc() },
+            MbEvidence { recordings_for_isrc: vec![isrc_rec()], ..Default::default() }, by(REC_1, MatchBasis::Isrc)),
+        ("duplicate isrc rows: any far length is a conflict", no_upc(),
+            MbEvidence { recordings_for_isrc: vec![isrc_rec(), rec(REC_1, "x", "y", Some(260_000), ISRC)], ..Default::default() },
+            review(&[IsrcLengthMismatch])),
+        ("duplicate row without the isrc does not hide it", no_upc(),
+            MbEvidence { recordings_for_isrc: vec![rec(REC_1, "x", "y", None, OTHER_ISRC), isrc_rec()], ..Default::default() },
+            by(REC_1, MatchBasis::Isrc)),
+        ("duplicate release rows merge their tracklists", source(),
+            MbEvidence { releases_for_barcode: vec![release(REL_A, "012345678905", vec![track(1, 2, REC_2, OTHER_ISRC)]),
+                release(REL_A, "012345678905", vec![track(1, 3, REC_1, ISRC)])], ..Default::default() }, matched(REL_A, REC_1)),
+        ("barcode position with a far duplicate length", source(),
+            MbEvidence { releases_for_barcode: vec![release(REL_A, "012345678905", vec![track(1, 3, REC_1, ISRC),
+                MbReleaseTrack { length_ms: Some(260_000), ..track(1, 3, REC_1, ISRC) }])], ..Default::default() },
+            review(&[IsrcLengthMismatch])),
+        ("barcode match blocked by a far length in the isrc list", source(),
+            MbEvidence { releases_for_barcode: vec![good_release()],
+                recordings_for_isrc: vec![rec(REC_1, "x", "y", Some(260_000), ISRC)], ..Default::default() },
+            review(&[IsrcLengthMismatch])),
+        ("no evidence at all", source(), MbEvidence::default(), review(&[NoCandidate])),
+    ];
+    check(cases);
+}

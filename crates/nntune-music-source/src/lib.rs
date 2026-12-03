@@ -23,7 +23,8 @@ pub mod wire;
 pub use config::{ApiKey, MusicSourceConfig};
 pub use ids::{FileId, Isrc, JobId, SourceId, Upc};
 pub use matching::{
-    MatchBasis, MatchOutcome, MbEvidence, MbRecording, MbRelease, MbReleaseTrack, ReviewReason,
+    match_track, MatchBasis, MatchOutcome, MbEvidence, MbRecording, MbRelease, MbReleaseTrack,
+    ReviewReason,
 };
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 pub use wire::{FetchJob, FetchKind, FetchRequest, JobFile, JobState, SearchQuery, SourceTrack};
