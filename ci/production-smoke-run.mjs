@@ -16,7 +16,9 @@ try {
   const plan = JSON.parse(raw);
   const now = Math.floor(Date.now() / 1000);
   requireMatch(env.GITHUB_REPOSITORY === 'TogetherWeOwn/nntunev2' && env.GITHUB_REF === 'refs/heads/main' &&
-    env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_SHA === env.DEPLOY_SHA && plan.sha === env.DEPLOY_SHA &&
+    env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    /^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? '') && env.GITHUB_SHA === env.GITHUB_WORKFLOW_SHA &&
+    plan.sha === env.DEPLOY_SHA &&
     plan.account === env.CLOUDFLARE_ACCOUNT_ID && HEX.test(plan.account) &&
     HEX.test(plan.scope) && plan.scope === env.SMOKE_SCOPE &&
     Number.isSafeInteger(plan.expiresAt), 'Protected production smoke identity differs');

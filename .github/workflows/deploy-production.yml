@@ -97,12 +97,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ inputs.production_smoke_run_id != '' && '0' || '1' }}
           persist-credentials: false
       - name: Resolve and validate the promotion target
         id: target
         env:
           INPUT_SHA: ${{ inputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
+          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
+          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           PRODUCTION_DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
           PRODUCTION_APP_PROMOTION_ENABLED: ${{ vars.PRODUCTION_APP_PROMOTION_ENABLED }}
@@ -140,8 +143,14 @@ jobs:
           elif [ "$DEPLOY_MODE" = promote ]; then
             [[ "${PRODUCTION_APP_PROMOTION_ENABLED:-}" == true && "$domain" == nntune.com ]] ||
               { echo '::error::Application promotion is disabled'; exit 1; }
-            [[ "$INPUT_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]] ||
-              { echo '::error::Use a fresh dispatch at the exact candidate main commit'; exit 1; }
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
+              test "$TRUSTED_MAIN" = true
+              git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
+              git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
+            else
+              test "$INPUT_SHA" = "$GITHUB_SHA"
+            fi
           elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
               { echo '::error::Bootstrap SHA must match the dispatched main commit'; exit 1; }
@@ -162,11 +171,12 @@ jobs:
       name: staging
       deployment: false
     steps:
-      # Verifier and approval policy come from the dispatch's reviewed main
-      # source, never from an artifact or an arbitrary selected candidate.
+      # Use the verified main ancestor for a first launch and the dispatch
+      # commit for ordinary staging admission.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.mode != 'recover-worker'
         with:
+          ref: ${{ inputs.production_smoke_run_id != '' && needs.preflight.outputs.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check production Access credential custody

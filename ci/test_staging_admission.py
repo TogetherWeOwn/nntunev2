@@ -3025,9 +3025,52 @@ class ProductionSmokeCandidateTests(unittest.TestCase):
                                ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "push")):
                 with self.subTest(key=key), self.assertRaises(SmokeAdmissionRefused):
                     smoke_admission.verify_dispatch_checkout({**env, key: value})
+            advanced = {**env, "GITHUB_SHA": OTHER_SHA, "GITHUB_WORKFLOW_SHA": OTHER_SHA}
+            self.assertEqual(smoke_admission.verify_dispatch_checkout(advanced), SHA)
+            git.assert_called_with("merge-base", "--is-ancestor", SHA, OTHER_SHA)
+            git.side_effect = [(SHA + "\n").encode(), SmokeAdmissionRefused("not on main")]
+            with self.assertRaisesRegex(SmokeAdmissionRefused, "not on main"):
+                smoke_admission.verify_dispatch_checkout(advanced)
+            git.side_effect = None
             git.return_value = (OTHER_SHA + "\n").encode()
             with self.assertRaises(SmokeAdmissionRefused):
                 smoke_admission.verify_dispatch_checkout(env)
+
+    def test_smoke_receipt_separates_workflow_run_from_candidate(self):
+        run_id, staging_id, dispatch = "13", "11", "e" * 40
+        repository = {"full_name": smoke_admission.REPO}
+        run = dict(id=13, head_sha=OTHER_SHA, path=smoke_admission.PRODUCER, event="workflow_dispatch",
+                   head_branch="main", run_attempt=1, status="completed", conclusion="success",
+                   repository=repository, head_repository=repository)
+        steps = [{"name": name, "number": index, "status": "completed", "conclusion": "success"}
+                 for index, name in enumerate(("Run paired production smoke", "Upload production smoke receipt"), 1)]
+        job = dict(id=19, name="Run the authorized production phase", head_sha=OTHER_SHA,
+                   conclusion="success", steps=steps)
+        deployments = dict.fromkeys(("apiDeployment", "streamDeployment", "apiBaseline", "streamBaseline"),
+                                    "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12)
+        proof = smoke_admission.receipt(SHA, run_id, staging_id, deployments)
+        archive = make_zip([("staging-admission.json", json.dumps(proof))])
+        artifact = dict(name=f"production-smoke-{SHA}-{run_id}-1", expired=False, id=22,
+                        workflow_run=dict(id=13, head_sha=OTHER_SHA), size_in_bytes=len(archive),
+                        digest="sha256:" + smoke_admission.digest(archive))
+        actions = FakeActions({
+            "runs/13": run, "runs/13/attempts/1/jobs?per_page=100&page=1": page("jobs", [job]),
+            f"runs/13/artifacts?name={artifact['name']}&per_page=100&page=1": page("artifacts", [artifact]),
+            "artifacts/22/zip": archive,
+        })
+        with patch.object(smoke_admission, "closure_staging", return_value=staging_id), \
+                patch.object(smoke_admission, "git", return_value=b"") as git, \
+                patch.object(smoke_admission, "git_file", return_value=b"protected workflow") as git_file:
+            smoke_admission.verify_smoke(actions, SHA, run_id, dispatch)
+            git.assert_any_call("merge-base", "--is-ancestor", SHA, OTHER_SHA)
+            git.assert_any_call("merge-base", "--is-ancestor", OTHER_SHA, dispatch)
+            git_file.side_effect = [b"new workflow", b"reviewed workflow"]
+            with self.assertRaisesRegex(SmokeAdmissionRefused, "workflow source differs"):
+                smoke_admission.verify_smoke(actions, SHA, run_id, dispatch)
+            git_file.side_effect = None
+            artifact["workflow_run"]["head_sha"] = SHA
+            with self.assertRaisesRegex(SmokeAdmissionRefused, "artifact provenance differs"):
+                smoke_admission.verify_smoke(actions, SHA, run_id, dispatch)
 
     def test_both_pinned_staging_journey_identities_are_required(self):
         opening = f"timestamp [build-identity] build identity: web = API = head = {SHA}\n".encode()

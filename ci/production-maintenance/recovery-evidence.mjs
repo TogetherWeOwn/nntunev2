@@ -29,12 +29,16 @@ export function admitRecovery(env, evidence = proof.productionEvidence) {
   const [intent, ...duplicates] = step('Preserve sealed rollback intent before shifting traffic');
   const [promote, ...extraPromotions] = step('Gradual promotion 5-50-100 with automatic rollback');
   const restores = step(restoreStep);
-  if (run.status !== 'completed' || !terminal.includes(run.conclusion) || run.head_sha !== env.DEPLOY_SHA ||
+  if (run.status !== 'completed' || !terminal.includes(run.conclusion) ||
       !terminal.includes(job.conclusion) || intent?.status !== 'completed' || intent.conclusion !== 'success' ||
       duplicates.length || extraPromotions.length || restores.length > 1 ||
       !Number.isSafeInteger(intent.number) || !Number.isSafeInteger(promote?.number) ||
       intent.number >= promote.number || promote.status !== 'completed' || !terminal.includes(promote.conclusion)) {
     throw new Error('Unverified production recovery source');
+  }
+  if (run.head_sha !== env.DEPLOY_SHA) {
+    command('git', ['merge-base', '--is-ancestor', env.DEPLOY_SHA, run.head_sha], 4096);
+    command('git', ['diff', '--quiet', env.DEPLOY_SHA, run.head_sha, '--', workflow], 4096);
   }
   const { artifact, archive } = artifactFor(run, `production-rollback-intent-${env.RECOVERY_RUN_ID}-1`);
   if (`sha256:${createHash('sha256').update(archive).digest('hex')}` !== artifact.digest) {

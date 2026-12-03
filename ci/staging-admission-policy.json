@@ -4,19 +4,19 @@
   "approvals": [],
   "production_smoke": {
     "basis_sha256": "2e096d83dcc76593735a783e7c53ef3fa845ce5336150bb2f3db66b626b95a96",
-    "reviewed_sha": "d73e886856eec8e2db90d866ee2d0f6ba493ef3e",
-    "pr": 2593,
+    "reviewed_sha": "0e7d8e42f22ba17fef51ae1a760411787918cff2",
+    "pr": 2598,
     "product": {
       "model": "claude-opus-5-5",
       "verdict": "approve",
-      "sha": "d73e886856eec8e2db90d866ee2d0f6ba493ef3e",
-      "reference": "pr-2593-product"
+      "sha": "0e7d8e42f22ba17fef51ae1a760411787918cff2",
+      "reference": "pr-2598-product"
     },
     "qa": {
       "model": "gpt-6.2-sol",
       "verdict": "approve",
-      "sha": "d73e886856eec8e2db90d866ee2d0f6ba493ef3e",
-      "reference": "pr-2593-qa"
+      "sha": "0e7d8e42f22ba17fef51ae1a760411787918cff2",
+      "reference": "pr-2598-qa"
     }
   }
 }
