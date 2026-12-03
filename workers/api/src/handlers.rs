@@ -24597,7 +24597,7 @@ pub(crate) mod tests {
 
     #[test]
     fn bearer_playback_is_scoped_to_its_own_account() {
-        let (h, _, owner_secret) = play_bearer_harness("stream:read", false);
+        let (h, _, owner_secret) = headless_bearer_harness("stream:read", false);
         seed_user(&h, "user-plays-2", "plays2@example.com");
         let other_cookie = magic_login(&h, "plays2@example.com");
         let minted = mint_call(
@@ -24655,7 +24655,7 @@ pub(crate) mod tests {
             ("plays:write", "/v1/plays/heartbeat"),
             ("plays:write", "/v1/plays/someplay/end"),
         ] {
-            let (h, cookie, secret) = play_bearer_harness(scope, true);
+            let (h, cookie, secret) = headless_bearer_harness(scope, true);
             let leases = h.store.playback_leases.borrow().clone();
             let (status, _) = bearer_play_at(
                 &h,
@@ -24688,7 +24688,7 @@ pub(crate) mod tests {
 
     #[test]
     fn bearer_playback_spends_a_per_key_budget_across_ips() {
-        let (h, _, secret) = play_bearer_harness("stream:read", false);
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
         let beat = |ip: &str| {
             let mut ctx = h.ctx();
             ctx.source_ip = ip.to_string();

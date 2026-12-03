@@ -137,6 +137,11 @@ this amendment the `/v1/plays` scope-map entry named `plays:write`, but no
 bearer could mint a grant, so a key minted for play events never gains
 playback authority: the owner must mint a `stream:read` key.
 
+This boundary takes effect with the API Worker's `HEADLESS_PLAYBACK` var,
+which is off by default. While it is off, the earlier map applies: the
+grant route checks `plays:write` but serves only a session cookie, the
+heartbeat is denied to bearers, and the end route does not exist.
+
 On these three routes a valid in-scope bearer is the only auth mode. The
 handler reads no cookie, Origin or session binding, and runs the same
 subscription, monthly-hour, concurrency, lease and account-deletion gates

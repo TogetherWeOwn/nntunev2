@@ -6,6 +6,12 @@ enforcement point. The stream Worker has no database, so subscription,
 monthly hours, concurrency and the lease are all checked there before a
 play grant is minted.
 
+Headless playback is behind the API Worker's `HEADLESS_PLAYBACK` var, which
+is off by default. While it is off, the play routes accept only a session
+cookie, the end route does not exist, and a renewal for a play that is no
+longer live may start a new play. Everything below about `ntk_` keys, ending
+a play and the `409` for stale renewals applies once it is on.
+
 ## Authentication
 
 Each route below accepts either:
