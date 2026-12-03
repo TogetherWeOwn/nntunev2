@@ -9826,7 +9826,6 @@ pub(crate) mod tests {
         include!("paid_invite_clock_tests.rs");
     }
 
-    #[allow(dead_code)] // Helpers for the request tests that follow.
     mod track_requests_http {
         include!("track_requests_http_tests.rs");
     }
