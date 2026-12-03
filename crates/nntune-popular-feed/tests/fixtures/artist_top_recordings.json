@@ -1,0 +1,326 @@
+[
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "8caee4aa-bc6e-454d-b8ab-16695a398c75",
+  "recording_name": "Enjoy the Silence",
+  "release_mbid": "f534d67f-8da8-485f-9758-f92edab6d4ee",
+  "release_name": "Violator",
+  "total_listen_count": 2195598,
+  "total_user_count": 185254,
+  "tags": [
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "c4a72fcd-e291-43c8-a546-9ce1764ff31b"
+   },
+   {
+    "genre_mbid": "8301f73c-9166-4108-bfeb-4fd22dc19083"
+   },
+   {
+    "genre_mbid": "6f411023-a59f-4546-b8a3-ae8127911cec"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+   }
+  ]
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "695d0c34-e5da-4f0a-b27c-67ae9ae0e8f4",
+  "recording_name": "Personal Jesus",
+  "release_mbid": "d05ed3bb-ff2a-330f-b0af-ef6c3e0bf7e8",
+  "release_name": "Violator",
+  "total_listen_count": 1228261,
+  "total_user_count": 133225,
+  "tags": [
+   {
+    "genre_mbid": "8301f73c-9166-4108-bfeb-4fd22dc19083"
+   },
+   {
+    "genre_mbid": "93244085-20e5-4f16-9067-1d19143b3810"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "2c473395-9cd5-465d-8d85-c308de067c04"
+   },
+   {
+    "genre_mbid": "56407f9d-3398-4bf3-bbbd-ea372fa5adeb"
+   },
+   {
+    "genre_mbid": "060beed7-e597-4c42-8e25-5bf8bd5dd3cb"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "911c7bbb-172d-4df8-9478-dbff4296e791"
+   },
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   },
+   {
+    "genre_mbid": "2afc2320-384f-43a4-a71e-1b763c485045"
+   },
+   {
+    "genre_mbid": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+   }
+  ]
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "06ff8b7e-a9a1-4804-8cc1-49b731bce172",
+  "recording_name": "Precious",
+  "release_mbid": "705bf00c-3030-4b89-bf6d-d2da6795e24b",
+  "release_name": "Playing the Angel",
+  "total_listen_count": 1058525,
+  "total_user_count": 98964,
+  "tags": [
+   {
+    "genre_mbid": "c4a69842-f891-4569-9506-1882aa5db433"
+   },
+   {
+    "genre_mbid": "95c57cd7-7fb8-4405-ade1-775c2d27e54e"
+   },
+   {
+    "genre_mbid": "8301f73c-9166-4108-bfeb-4fd22dc19083"
+   },
+   {
+    "genre_mbid": "50e3ff0e-1abb-4577-9bf3-95d5c539ce2d"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "2c473395-9cd5-465d-8d85-c308de067c04"
+   },
+   {
+    "genre_mbid": "52faa157-6bad-4d86-a0ab-d4dec7d2513c"
+   },
+   {
+    "genre_mbid": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+   },
+   {
+    "genre_mbid": "56407f9d-3398-4bf3-bbbd-ea372fa5adeb"
+   },
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   },
+   {
+    "genre_mbid": "68c81274-5770-4e7b-a4bf-ab0d7d425d99"
+   },
+   {
+    "genre_mbid": "608b0471-7531-4854-a348-e698c69cb699"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "911c7bbb-172d-4df8-9478-dbff4296e791"
+   }
+  ]
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "ebc10daf-6e7b-4a89-b481-6834ed98b5ce",
+  "recording_name": "Never Let Me Down Again",
+  "release_mbid": "ff3c37f8-3b42-484f-9cb7-a5c1ed868bf3",
+  "release_name": "Music for the Masses",
+  "total_listen_count": 843639,
+  "total_user_count": 84854,
+  "tags": [
+   {
+    "genre_mbid": "911c7bbb-172d-4df8-9478-dbff4296e791"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "8301f73c-9166-4108-bfeb-4fd22dc19083"
+   },
+   {
+    "genre_mbid": "56407f9d-3398-4bf3-bbbd-ea372fa5adeb"
+   },
+   {
+    "genre_mbid": "a715278f-1580-409f-8078-4ffbc800e08b"
+   },
+   {
+    "genre_mbid": "608b0471-7531-4854-a348-e698c69cb699"
+   },
+   {
+    "genre_mbid": "060beed7-e597-4c42-8e25-5bf8bd5dd3cb"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+   },
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   }
+  ]
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "df8de119-743c-40b2-bb55-bfa26ebbd354",
+  "recording_name": "Wrong",
+  "release_mbid": "af8b2dcd-c670-3fe3-b128-3c560cb62d61",
+  "release_name": "Sounds of the Universe",
+  "total_listen_count": 831276,
+  "total_user_count": 69885,
+  "tags": []
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "dfac3d5d-a114-4bbb-a8fd-0ebf08ac5741",
+  "recording_name": "Strangelove",
+  "release_mbid": "ff3c37f8-3b42-484f-9cb7-a5c1ed868bf3",
+  "release_name": "Music for the Masses",
+  "total_listen_count": 808748,
+  "total_user_count": 88260,
+  "tags": [
+   {
+    "genre_mbid": "a715278f-1580-409f-8078-4ffbc800e08b"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+   },
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   },
+   {
+    "genre_mbid": "56407f9d-3398-4bf3-bbbd-ea372fa5adeb"
+   },
+   {
+    "genre_mbid": "608b0471-7531-4854-a348-e698c69cb699"
+   },
+   {
+    "genre_mbid": "060beed7-e597-4c42-8e25-5bf8bd5dd3cb"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "911c7bbb-172d-4df8-9478-dbff4296e791"
+   }
+  ]
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "8897f48f-7e5e-44ad-b814-325dc32edd4a",
+  "recording_name": "Policy of Truth",
+  "release_mbid": "d05ed3bb-ff2a-330f-b0af-ef6c3e0bf7e8",
+  "release_name": "Violator",
+  "total_listen_count": 788729,
+  "total_user_count": 90273,
+  "tags": [
+   {
+    "genre_mbid": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+   },
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   },
+   {
+    "genre_mbid": "911c7bbb-172d-4df8-9478-dbff4296e791"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "608b0471-7531-4854-a348-e698c69cb699"
+   },
+   {
+    "genre_mbid": "a715278f-1580-409f-8078-4ffbc800e08b"
+   },
+   {
+    "genre_mbid": "e5bba957-8c91-496a-a675-c6d0c6b51c33"
+   },
+   {
+    "genre_mbid": "56407f9d-3398-4bf3-bbbd-ea372fa5adeb"
+   },
+   {
+    "genre_mbid": "c4a72fcd-e291-43c8-a546-9ce1764ff31b"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "53ceafec-ced4-4bec-ac57-d00cbf3a0c29"
+   },
+   {
+    "genre_mbid": "8301f73c-9166-4108-bfeb-4fd22dc19083"
+   }
+  ]
+ },
+ {
+  "artist_mbids": [
+   "8538e728-ca0b-4321-b7e5-cff6565dd4c0"
+  ],
+  "artist_name": "Depeche Mode",
+  "recording_mbid": "6b2a7ad3-7bee-43ca-9c5c-689c3c43dea1",
+  "recording_name": "It’s No Good",
+  "release_mbid": "cee151fc-8f87-4454-88d9-f71a42c7a146",
+  "release_name": "Ultra",
+  "total_listen_count": 774026,
+  "total_user_count": 82950,
+  "tags": [
+   {
+    "genre_mbid": "ffbc9907-c9be-4ace-876b-b7fd5b9d51f9"
+   },
+   {
+    "genre_mbid": "ceeaa283-5d7b-4202-8d1d-e25d116b2a18"
+   },
+   {
+    "genre_mbid": "911c7bbb-172d-4df8-9478-dbff4296e791"
+   },
+   {
+    "genre_mbid": "89255676-1f14-4dd8-bbad-fca839d6aff4"
+   },
+   {
+    "genre_mbid": "988e91a3-3341-416d-b7f8-7dbef6848dac"
+   },
+   {
+    "genre_mbid": "797e2e85-5ffd-495c-a757-8b4079052f0e"
+   },
+   {
+    "genre_mbid": "8301f73c-9166-4108-bfeb-4fd22dc19083"
+   },
+   {
+    "genre_mbid": "d3ebe947-7c03-43f5-b333-09379881b0f6"
+   }
+  ]
+ }
+]

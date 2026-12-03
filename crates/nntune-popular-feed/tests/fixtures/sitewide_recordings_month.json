@@ -1,0 +1,121 @@
+{
+ "payload": {
+  "count": 10,
+  "from_ts": 1793491200,
+  "last_updated": 1796237786,
+  "offset": 0,
+  "range": "month",
+  "recordings": [
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 258972,
+    "recording_mbid": "6f33dc05-cdc0-4a2f-8039-e8fed082eec6",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "SWIM"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 248743,
+    "recording_mbid": "6f33dc05-cdc0-4a2f-8039-e8fed082eec6",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "SWIM"
+   },
+   {
+    "artist_mbids": [
+     "f09d2950-e3c6-47b2-b21c-2bad2cd3f616"
+    ],
+    "artist_name": "Agust D",
+    "listen_count": 237841,
+    "recording_mbid": "079a54bb-1a59-4e40-8456-7695b644d059",
+    "release_mbid": "a44bdae7-959e-4f9f-820d-3358021793db",
+    "release_name": "D‐DAY",
+    "track_name": "해금"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 207995,
+    "recording_mbid": "98faaa53-eb11-4a49-9b69-33262055efb7",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "NORMAL"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 205775,
+    "recording_mbid": "98faaa53-eb11-4a49-9b69-33262055efb7",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "NORMAL"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 177963,
+    "recording_mbid": "53b9351d-c7af-4755-9f16-5549bb91d125",
+    "release_mbid": "efb0cfe1-ac49-449d-bbe2-2121cac844d8",
+    "release_name": "ARIRANG",
+    "track_name": "Come Over"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 161356,
+    "recording_mbid": "a045f252-ea1a-42c3-b7a5-f69979e39394",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "Hooligan"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 160202,
+    "recording_mbid": "1d6222e0-77eb-4047-b4fb-045a0c5636d3",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "2.0"
+   },
+   {
+    "artist_mbids": [],
+    "artist_name": "RM, youjeen",
+    "listen_count": 160000,
+    "recording_mbid": null,
+    "release_mbid": null,
+    "release_name": "Indigo",
+    "track_name": "Wild Flower (with youjeen)"
+   },
+   {
+    "artist_mbids": [
+     "0d79fe8e-ba27-4859-bb8c-2f255f346853"
+    ],
+    "artist_name": "BTS",
+    "listen_count": 159911,
+    "recording_mbid": "370cb956-910e-4fde-87b4-fdce053168e9",
+    "release_mbid": "bfa4553e-fa39-44b2-b17e-14f2875d352f",
+    "release_name": "ARIRANG",
+    "track_name": "Aliens"
+   }
+  ],
+  "to_ts": 1796083200,
+  "total_recording_count": 9021384
+ }
+}
