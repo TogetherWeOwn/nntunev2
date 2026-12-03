@@ -80,6 +80,7 @@ pub mod plan_limits;
 pub mod play_grant;
 pub mod playback;
 pub mod playlist_import_preview;
+pub mod popular_feed_queue;
 pub mod postgres;
 pub mod preference_rows;
 pub mod private_catalogue_read;
@@ -93,7 +94,6 @@ pub mod private_playback;
 ))]
 #[path = "../tests/fixtures/private_trial_dispatch_wasm.rs"]
 mod private_trial_dispatch_wasm;
-pub mod popular_feed_queue;
 pub mod random;
 pub mod rate_limit;
 pub mod realtime_presence;
