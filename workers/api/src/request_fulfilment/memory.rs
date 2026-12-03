@@ -43,7 +43,11 @@ impl Mirror for MemoryMirror {
 pub struct MemoryStore {
     jobs: RefCell<BTreeMap<String, FulfilmentJob>>,
     notices: RefCell<Vec<String>>,
+    /// Human request ids each job fulfils when it turns playable.
+    joined: RefCell<BTreeMap<String, Vec<String>>>,
     fulfilled: RefCell<Vec<String>>,
+    /// Set: the next `get` is followed by another writer's save.
+    pub race_after_get: std::cell::Cell<bool>,
 }
 
 impl MemoryStore {
@@ -61,15 +65,46 @@ impl MemoryStore {
 impl FulfilmentStore for MemoryStore {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
         let mut jobs = self.jobs.borrow_mut();
-        if jobs.contains_key(&job.request_id) {
+        let mut joined = self.joined.borrow_mut();
+        let id = &job.request_id;
+        let same = |j: &FulfilmentJob| {
+            j.target.kind == job.target.kind && j.target.mbid.eq_ignore_ascii_case(&job.target.mbid)
+        };
+        let auto = job.origin == Origin::AutoPopular;
+        if jobs.contains_key(id)
+            || joined.values().flatten().any(|r| r == id)
+            || (auto && jobs.values().any(same))
+        {
             return Ok(false);
         }
-        jobs.insert(job.request_id.clone(), job.clone());
+        let live = jobs
+            .values_mut()
+            .find(|j| same(j) && !matches!(j.state, State::Playable | State::Failed { .. }));
+        if let Some(live) = live {
+            live.origin = Origin::Human;
+            live.priority = live.priority.max(job.priority);
+            let unreserved = live.state.as_str() == "fetching" && !live.state.holds_source_slot();
+            if unreserved {
+                live.state = State::Matching;
+            }
+            let list = joined.entry(live.request_id.clone()).or_default();
+            list.push(id.clone());
+            return Ok(true);
+        }
+        if !auto {
+            joined.insert(id.clone(), vec![id.clone()]);
+        }
+        jobs.insert(id.clone(), job.clone());
         Ok(true)
     }
 
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
-        Ok(self.job(request_id))
+        let job = self.job(request_id);
+        let mut jobs = self.jobs.borrow_mut();
+        if let (true, Some(j)) = (self.race_after_get.take(), jobs.get_mut(request_id)) {
+            j.version += 1;
+        }
+        Ok(job)
     }
 
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
@@ -109,22 +144,26 @@ impl FulfilmentStore for MemoryStore {
         let Some(current) = jobs.get(&job.request_id) else {
             return Ok(false);
         };
-        if current.version != expected_version {
+        let replan = current.state == State::Matching && current.origin != job.origin;
+        if current.version != expected_version || replan {
             return Ok(false);
         }
-        let became_playable = job.state == State::Playable
-            && current.state != State::Playable
-            && job.origin == Origin::Human;
-        jobs.insert(
-            job.request_id.clone(),
-            FulfilmentJob {
-                version: expected_version + 1,
-                ..job.clone()
-            },
-        );
+        let became_playable = job.state == State::Playable && current.state != State::Playable;
+        // A join changes no version, so a save never lowers what it raised.
+        let human = current.origin == Origin::Human;
+        let saved = FulfilmentJob {
+            origin: if human { Origin::Human } else { job.origin },
+            priority: current.priority.max(job.priority),
+            version: expected_version + 1,
+            ..job.clone()
+        };
+        jobs.insert(job.request_id.clone(), saved);
         if became_playable {
-            self.fulfilled.borrow_mut().push(job.request_id.clone());
-            self.notices.borrow_mut().push(job.request_id.clone());
+            let joined = self.joined.borrow();
+            for id in joined.get(&job.request_id).into_iter().flatten() {
+                self.fulfilled.borrow_mut().push(id.clone());
+                self.notices.borrow_mut().push(id.clone());
+            }
         }
         Ok(true)
     }

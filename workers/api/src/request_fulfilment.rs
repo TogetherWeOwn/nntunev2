@@ -4,6 +4,8 @@
 //! review. Dormant: [`FulfilmentSettings::default`] is disabled, and members
 //! enqueue only when the separate paid-member switch is on.
 
+#[cfg(test)]
+mod dedupe_tests;
 mod deps;
 #[cfg(test)]
 mod fixtures;
@@ -19,6 +21,9 @@ mod model_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+mod review;
+#[cfg(test)]
+mod review_tests;
 mod seams;
 mod transitions;
 mod worker;
@@ -35,6 +40,7 @@ pub use deps::MemoryDeps;
 
 pub use matching::match_target;
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
+pub use review::{review, ReviewDecision, ReviewOutcome};
 pub use transitions::POLL_SECS;
 pub use worker::{run_tick, TickReport};
 
@@ -309,12 +315,27 @@ pub fn auto_popular_request_id(target: &Target) -> String {
 pub struct StoreError;
 
 /// Durable job storage. `save` is a compare-and-set on `version`, and a
-/// save that moves a [`Origin::Human`] job into [`State::Playable`] must,
-/// in the same transaction, mark the `track_requests` row fulfilled and
-/// queue one notice per supporter. Auto-popular jobs do neither.
+/// save that moves a job into [`State::Playable`] must, in the same
+/// transaction, mark every joined human request's `track_requests` row
+/// that is still open (never one an admin declined) fulfilled and queue
+/// one notice per supporter of each row it marked.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait FulfilmentStore {
-    /// Inserts a queued job; `false` when one already exists.
+    /// Inserts a queued job, atomically per target: a target is its kind
+    /// plus its MBID compared without case, and admission serializes per
+    /// target even when no job row exists yet. `false` when the request id
+    /// is known, or for an auto-popular job whose target has any job. A
+    /// human request whose target has an unfinished job (not `Playable` or
+    /// `Failed`) joins it instead, raising it to human origin and priority,
+    /// so one fetch serves every request on a target. A join keeps the
+    /// job's version, so an in-flight save (which may hold handoff tickets)
+    /// still lands; `save` never lowers origin or priority, and refuses a
+    /// save from `Matching` whose origin predates a join, so the fetch
+    /// scope is chosen for the joined origin; a join likewise returns a
+    /// fetch not yet holding a slot to `Matching`. A join and a
+    /// `save` of that job serialize: either the join lands first and a
+    /// playable save fulfils it too, or the join sees the finished job and
+    /// inserts a fresh human job.
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
     /// Workable jobs with `due_at <= now`: slot holders and ingests first (so
