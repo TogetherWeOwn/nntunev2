@@ -19,10 +19,10 @@ MODULES = tuple(
     for name in ("runtime", "project-tail-event", "evaluate-error-window", "render-verdict-alert")
 )
 FROZEN_MODULE_SHA256 = {
-    "workers/observability/runtime.mjs": "2f1f33e518c5ca6b23a6262b0e695d0e0b9906706ac07708d17cfa5713350837",
+    "workers/observability/runtime.mjs": "4e0e7be567c302b3388293559ccfe79e7412f00ac12faa7aa223db7196036286",
     "workers/observability/project-tail-event.mjs": "8f9361d7398f686bebf881e58ec241cb25cd0e77b7df31e4c837715bbdb4de8e",
     "workers/observability/evaluate-error-window.mjs": "b23968f59efea9f78508e8380b603ad0887da5dd071ff1cd6bd2f2f0fe4d4a2e",
-    "workers/observability/render-verdict-alert.mjs": "b15ef420bfc471223ae61c0e825d7443d98b4691a22cbfca4c7a0bdc3854ee62",
+    "workers/observability/render-verdict-alert.mjs": "5fa14fd1e14587e5cb278eef269c570f93aac125003fe099e39d4f8753e982b7",
 }
 WORKER = "nntune-alerts-staging"
 PRODUCER = "nntune-api-staging"
