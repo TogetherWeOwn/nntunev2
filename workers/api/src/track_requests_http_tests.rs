@@ -510,11 +510,22 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
         ]
     );
     // A deletion-fenced admin's queue read is the plain 404 and sweeps
-    // nothing.
+    // nothing: an open request whose shared audio has landed stays open
+    // at its revision.
+    assert_eq!(ask(&h, &admin, "recording", SONG_B).status, 201);
+    h.store.track_shared_audio.borrow_mut().insert(SONG_B.to_string());
+    let open_b = |h: &Harness| {
+        let rows = h.store.track_requests.borrow();
+        let row = rows.iter().find(|r| r.mbid == SONG_B).unwrap();
+        (row.status.clone(), row.revision)
+    };
+    let before = open_b(&h);
+    assert_eq!(before.0, "open");
     let binding = binding_of(&h, &admin);
     h.store.deleting_users.borrow_mut().insert("admin1".into());
     let fenced = call(&h, "GET", "/v1/admin/track-requests", None, &admin, Some(&binding));
     assert_eq!((fenced.status, &fenced.body), (404, &unknown.body));
+    assert_eq!(open_b(&h), before);
 }
 
 fn put(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str) -> Response {
@@ -693,8 +704,10 @@ fn payload_of(raw: Option<String>) -> Option<serde_json::Value> {
     raw.map(|raw| serde_json::from_str(&raw).unwrap())
 }
 
+/// Pins no rate slot, sweep or write before the binding check. Reads are
+/// not instrumented, and admin authentication reads the role first.
 #[test]
-fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_read() {
+fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_write() {
     let h = enabled();
     seed_user(&h, "plus1", "plus@example.com");
     paid(&h, "plus1", "plus");

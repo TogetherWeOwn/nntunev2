@@ -58,6 +58,9 @@ describe('readTrackRequests', () => {
 		const unlimited = { limit: null, used: 9, remaining: null, resets_at: 1_796_083_200 };
 		const read = (body: object) => client(200, { ...body, session_binding: BINDING }).api.readTrackRequests(signal());
 		await expect(read({ eligible: true, quota: unlimited, requests: [] })).resolves.toMatchObject({ quota: unlimited });
+		// A quota lowered below this month's usage reports none left.
+		const lowered = { limit: 2, used: 5, remaining: 0, resets_at: 1_796_083_200 };
+		await expect(read({ eligible: true, quota: lowered, requests: [] })).resolves.toMatchObject({ quota: lowered });
 		await expect(read({ eligible: false, quota: null, requests: [] }))
 			.resolves.toEqual({ eligible: false, quota: null, requests: [], binding: BINDING });
 	});
@@ -74,6 +77,9 @@ describe('readTrackRequests', () => {
 		['eligible without quota', { eligible: true, quota: null, requests: [] }],
 		['ineligible with quota', { eligible: false, quota, requests: [] }],
 		['remaining above limit', { eligible: true, quota: { ...quota, remaining: 6 }, requests: [] }],
+		['remaining at limit despite usage', { eligible: true, quota: { ...quota, remaining: 5 }, requests: [] }],
+		['remaining below limit minus used', { eligible: true, quota: { ...quota, remaining: 2 }, requests: [] }],
+		['remaining left over past the limit', { eligible: true, quota: { ...quota, used: 7, remaining: 1 }, requests: [] }],
 		['half-null quota', { eligible: true, quota: { ...quota, limit: null }, requests: [] }],
 		['unknown status', { eligible: true, quota, requests: [row({ status: 'pending' })] }],
 		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
@@ -189,6 +195,8 @@ describe('createTrackRequest', () => {
 			expect(error).toMatchObject({ status: 402, code: 'plan_limit_exceeded' });
 			expect((error as ApiError).paywall?.headline).toBe("You've used this month's track requests");
 			expect(fetchFn).toHaveBeenCalledTimes(1);
+			expect(shown).toHaveLength(1);
+			expect(shown[0]).toMatchObject({ dimension: 'track_requests_month', headline: "You've used this month's track requests" });
 		} finally {
 			stop();
 		}

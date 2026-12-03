@@ -146,7 +146,7 @@
 		document.addEventListener('focusin', rememberFocus);
 		// A limit belongs to the account that hit it: an invalidated or switched session drops the modal.
 		const lifetime = new AbortController();
-		subscribeAuthFenceInvalidation(() => { paywall = null; }, lifetime.signal);
+		subscribeAuthFenceInvalidation(closePaywall, lifetime.signal);
 		const unsubscribe = onPaywall((model) => {
 			if (!untrack(() => paywall)) {
 				const active = document.activeElement;
@@ -154,7 +154,7 @@
 					? active : lastFocused;
 			}
 			paywall = model;
-		}, (dimension) => { if (!dimension || paywall?.dimension === dimension) paywall = null; });
+		}, (dimension) => { if (!dimension || untrack(() => paywall)?.dimension === dimension) closePaywall(); });
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);
 			lifetime.abort();
@@ -184,6 +184,12 @@
 		await tick();
 		if (paywall !== null) return; // A new limit response now owns focus.
 		restoreFocus();
+	}
+
+	// Closing without a user action (auth boundary, withdrawal) unmounts the
+	// dialog too, so focus goes back the same way it does on dismissal.
+	function closePaywall(): void {
+		if (untrack(() => paywall) !== null) void dismissPaywall();
 	}
 
 	// App shell (roadmap W10): a top bar, a left rail and the main view on
@@ -354,7 +360,7 @@
 	function clearShellAtAuthBoundary(): void {
 		clearMiniPlayerHint();
 		clearToasts();
-		paywall = null;
+		closePaywall();
 	}
 
 	$effect(() => {

@@ -484,10 +484,14 @@ describe('member track-request page', () => {
 		expect(page.read()).toMatchObject({ summary: null, results: null, release: null, error: expect.stringMatching(/Reload/) });
 
 		// A cross-origin preflight refused by a switched-off flag looks the same after a search.
+		// The flag is on at mount, so the search is what meets the switch-off.
+		enabled = true;
 		const again = await mount({ readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : blocked(), searchTrackRequestReleases: blocked });
+		expect(again.page.read().summary).toEqual(SUMMARY);
 		enabled = false;
 		again.page.type('low tide');
 		await again.page.search({ preventDefault() {} });
+		expect(again.calls.slice(-2)).toEqual(['searchTrackRequestReleases', 'readTrackRequests']);
 		expect(again.page.read()).toMatchObject({ summary: null, error: expect.stringMatching(/Reload/) });
 		enabled = true;
 		again.page.window('pageshow', { persisted: true });

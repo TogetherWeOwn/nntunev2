@@ -12257,6 +12257,26 @@ mod tests {
     }
 
     #[test]
+    fn track_requests_flag_is_on_only_for_exactly_one() {
+        for (value, expected) in [
+            (Some("1"), true),
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("true"), false),
+            (Some(" 1"), false),
+            (Some("1 "), false),
+        ] {
+            let enabled = track_requests_enabled(|name| {
+                (name == "TRACK_REQUESTS_ENABLED")
+                    .then(|| value.map(str::to_owned))
+                    .flatten()
+            });
+            assert_eq!(enabled, expected, "{value:?}");
+        }
+    }
+
+    #[test]
     fn worker_paid_config_stays_closed_under_private_listening_or_open_signup() {
         let cohort = crate::private_listening::PrivateListening::parse(
             r#"{"owner_user_id":"owner","invite_ids":[1],"expires_at":1800000000}"#,

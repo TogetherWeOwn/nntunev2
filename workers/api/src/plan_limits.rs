@@ -145,11 +145,14 @@ pub struct PlanCaps {
 
 /// Which cap refused the attempt. `IngestDay` is the fixed non-plan
 /// ingest limit ([`DAILY_INGEST_LIMIT`]), not a plan dimension.
+/// `TrackRequestsMonth` is the plan feature's monthly request quota
+/// (`crate::track_requests`), which lives outside [`PlanCaps`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitDimension {
     IngestDay,
     StreamHours,
     Concurrent,
+    TrackRequestsMonth,
 }
 
 impl LimitDimension {
@@ -159,6 +162,7 @@ impl LimitDimension {
             LimitDimension::IngestDay => "ingest_today",
             LimitDimension::StreamHours => "stream_hours_month",
             LimitDimension::Concurrent => "concurrent_streams",
+            LimitDimension::TrackRequestsMonth => "track_requests_month",
         }
     }
 
@@ -170,6 +174,7 @@ impl LimitDimension {
             LimitDimension::IngestDay => "next-utc-day",
             LimitDimension::StreamHours => "next-utc-month",
             LimitDimension::Concurrent => "on-release",
+            LimitDimension::TrackRequestsMonth => "next-utc-month",
         }
     }
 
@@ -180,6 +185,9 @@ impl LimitDimension {
             LimitDimension::IngestDay => u64::from(DAILY_INGEST_LIMIT),
             LimitDimension::StreamHours => caps.stream_seconds_month / 3600,
             LimitDimension::Concurrent => u64::from(caps.max_concurrent_streams),
+            // Not a `PlanCaps` field: [`deny_track_requests_month`] passes
+            // the plan feature's quota in directly.
+            LimitDimension::TrackRequestsMonth => 0,
         }
     }
 }
@@ -358,6 +366,16 @@ pub fn deny_concurrent_lease(caps: &PlanCaps, retry_after_secs: u64) -> Denial {
         LimitDimension::Concurrent.cap_value(caps),
         LimitDimension::Concurrent.reset_hint(),
         retry_after_secs.max(1),
+    )
+}
+
+/// Spent monthly track-request quota: 402 `plan_limit_exceeded` naming the
+/// plan feature's `monthly_quota` (`crate::track_requests`).
+pub fn deny_track_requests_month(monthly_quota: u32) -> Denial {
+    Denial::plan_limited(
+        LimitDimension::TrackRequestsMonth,
+        u64::from(monthly_quota),
+        LimitDimension::TrackRequestsMonth.reset_hint(),
     )
 }
 
