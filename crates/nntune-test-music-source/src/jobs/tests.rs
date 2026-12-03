@@ -56,7 +56,9 @@ fn track_job_progresses_to_a_named_file() {
     );
     let running = get(&s, "/v1/jobs/job-1", 101).json();
     assert_eq!(running["status"], "running");
-    assert_eq!(running["tracks"][0]["file"], Value::Null);
+    let tracks = running["tracks"].as_array().unwrap();
+    assert_eq!((tracks.len(), &tracks[0]["track_id"]), (1, &json!("trk-1")));
+    assert_eq!(tracks[0].get("file"), Some(&Value::Null));
 
     let done = get(&s, "/v1/jobs/job-1", 103).json();
     assert_eq!(done["status"], "done");
@@ -169,10 +171,18 @@ fn jobs_are_scoped_to_their_key_and_can_fail() {
 
 #[test]
 fn repeated_starts_open_new_jobs() {
-    let s = stub();
+    let mut config = StubConfig::with_default_catalogue(KEY);
+    config.concurrency_cap = 2;
+    let s = MusicSourceStub::new(config);
     let id = |r: Response| r.json()["id"].as_str().unwrap().to_string();
-    let first = id(post(&s, KEY, TRK1, 0));
-    assert_ne!(id(post(&s, KEY, TRK1, 3)), first, "no idempotency key");
+    let keyed = || {
+        let mut r = req("POST", "/v1/jobs", KEY, TRK1);
+        r.headers.push(("Idempotency-Key".into(), "same".into()));
+        r
+    };
+    let (first, second) = (s.handle(&keyed(), 0), s.handle(&keyed(), 0));
+    assert_eq!((first.status, second.status), (202, 202));
+    assert_ne!(id(first), id(second), "an Idempotency-Key does not replay");
 }
 
 #[test]

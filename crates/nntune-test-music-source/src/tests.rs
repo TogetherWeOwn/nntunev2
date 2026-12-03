@@ -63,6 +63,11 @@ fn search_by_isrc_upc_and_artist_title() {
     assert_eq!(ids, ["trk-1", "trk-2"]);
     let one = get(&s, &format!("/v1/match?upc={DEFAULT_UPC}&limit=1")).json();
     assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    let max = get(&s, &format!("/v1/match?upc={DEFAULT_UPC}&limit=50"));
+    assert_eq!(
+        (max.status, max.json()["items"].as_array().unwrap().len()),
+        (200, 2)
+    );
 
     let by_name = get(&s, "/v1/match?artist=stub+artist&title=Lone%20Single").json();
     assert_eq!(by_name["items"][0]["track_id"], "trk-3");
@@ -81,6 +86,11 @@ fn errors_carry_code_and_message() {
         ("/v1/match?artist=only", 400, "invalid_match_query"),
         (
             "/v1/match?isrc=ZZNNT2600001&limit=51",
+            400,
+            "invalid_pagination",
+        ),
+        (
+            "/v1/match?isrc=ZZNNT2600001&limit=",
             400,
             "invalid_pagination",
         ),

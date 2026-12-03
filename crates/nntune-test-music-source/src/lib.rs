@@ -291,7 +291,7 @@ impl MusicSourceStub {
 
     fn search(&self, query: &BTreeMap<String, String>) -> Response {
         let get = |k: &str| query.get(k).filter(|v| !v.is_empty());
-        let limit = match get("limit").map(|l| l.parse::<usize>()) {
+        let limit = match query.get("limit").map(|l| l.parse::<usize>()) {
             None => 10,
             Some(Ok(l)) if (1..=50).contains(&l) => l,
             Some(_) => return error(400, "invalid_pagination", "limit must be 1..=50"),
@@ -320,7 +320,7 @@ impl MusicSourceStub {
                     "version": null, "artists": [{ "name": t.artist }],
                     "album": { "id": t.album_source_id, "title": t.album },
                     "disc_number": t.disc_number, "track_number": t.track_number,
-                    "duration": (t.duration_ms + 500) / 1_000,
+                    "duration": (u64::from(t.duration_ms) + 500) / 1_000,
                 })
             })
             .collect();
