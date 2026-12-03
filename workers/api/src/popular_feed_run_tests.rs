@@ -152,16 +152,17 @@ fn repeated_runs_never_pass_the_daily_cap() {
 
 #[test]
 fn a_slow_run_dates_its_jobs_at_admission() {
-    let (d, s, m) = (deps(), settings(1, 1), Fake::default());
-    // The run starts at 0 but admits its job 30 s later.
-    *d.clock.borrow_mut() = vec![30];
-    assert_eq!(queued(&run(&d, &s, &m, 0)), [id(RECS[0])]);
-    assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 30);
+    let (d, s, m) = (deps(), settings(2, 2), Fake::default());
+    // The run starts at 0 and admits its jobs at 30 s and 60 s.
+    *d.clock.borrow_mut() = vec![60, 30];
+    assert_eq!(queued(&run(&d, &s, &m, 0)), [id(RECS[0]), id(RECS[1])]);
+    assert_eq!(d.store.job(&id(RECS[1])).unwrap().created_at, 60);
 
-    *d.clock.borrow_mut() = vec![DAY as u64 + 1];
-    let next = run(&d, &s, &m, DAY).unwrap();
-    assert_eq!((next.created_before, next.budget), (1, 0));
-    assert!(next.enqueue.queued.is_empty());
+    // A day after the first admission, only the second job still counts.
+    *d.clock.borrow_mut() = vec![DAY as u64 + 31];
+    let next = run(&d, &s, &m, DAY + 30).unwrap();
+    assert_eq!((next.created_before, next.budget), (1, 1));
+    assert_eq!(next.enqueue.queued, [id(RECS[2])]);
 }
 
 #[test]
