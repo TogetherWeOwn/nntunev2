@@ -42,26 +42,34 @@ for (const key of ['nntune.auth.generation.v1', 'nntune.library.auth-transition.
 }
 
 test('a track-request paywall withdrawn by the monthly reset restores focus to its Request button', async ({ page }) => {
-	await page.clock.install({ time: T0 });
+	// An hour before a real UTC month boundary.
+	const resetsAt = Date.UTC(2026, 10, 1) / 1000;
+	await page.clock.install({ time: new Date((resetsAt - 3600) * 1000) });
 	const binding = `${'b'.repeat(42)}A`;
 	const release = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
-	const resetsAt = T0.getTime() / 1000 + 3600;
-	const quota = (used: number, limit = 5, resets_at = resetsAt) =>
+	const quota = (used: number, resets_at = resetsAt, limit = 5) =>
 		({ limit, used, remaining: Math.max(0, limit - used), resets_at });
 	let phase: 'open' | 'spent' | 'reset' = 'open';
+	const served = { spent: 0, reset: 0, releases: 0 };
 	const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
 		({ status, headers: { ...OK, ...headers }, body: JSON.stringify(body) });
 	await page.route('**/v1/me/likes/session', (route) => route.fulfill(json({ session_binding: binding })));
-	await page.route('**/v1/me/track-requests', (route) => route.fulfill(json({
-		eligible: true, requests: [], session_binding: binding,
-		quota: phase === 'open' ? quota(4) : phase === 'spent' ? quota(5) : quota(0, 5, resetsAt + 30 * 86_400)
-	})));
+	await page.route('**/v1/me/track-requests', (route) => {
+		if (phase !== 'open') served[phase] += 1;
+		return route.fulfill(json({
+			eligible: true, requests: [], session_binding: binding,
+			quota: phase === 'open' ? quota(4) : phase === 'spent' ? quota(5) : quota(0, Date.UTC(2026, 11, 1) / 1000)
+		}));
+	});
 	await page.route('**/v1/track-requests/search', (route) => route.fulfill(json({
 		releases: [{ mbid: release, title: 'Low Tide', artist_name: null, year: null }]
 	})));
-	await page.route('**/v1/track-requests/release', (route) => route.fulfill(json({
-		release: { mbid: release, title: 'Low Tide', artist_name: null, year: null, available: false }, tracks: []
-	})));
+	await page.route('**/v1/track-requests/release', (route) => {
+		served.releases += 1;
+		return route.fulfill(json({
+			release: { mbid: release, title: 'Low Tide', artist_name: null, year: null, available: false }, tracks: []
+		}));
+	});
 	await page.route('**/v1/track-requests', (route) => {
 		phase = 'spent';
 		return route.fulfill(json({ code: 'plan_limit_exceeded', message: 'plan limit reached', retryable: false }, 402, {
@@ -76,12 +84,18 @@ test('a track-request paywall withdrawn by the monthly reset restores focus to i
 	await opener.click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
-	await expect(page.getByRole('status').filter({ hasText: /used this month/i })).toBeVisible();
+	// Let the post-402 refresh settle on the spent quota (summary, then the release) before the reset.
+	await expect.poll(() => served.spent).toBe(1);
+	await expect.poll(() => served.releases).toBe(2);
+	await expect(page.getByText('Working…')).toHaveCount(0);
+	await expect(dialog).toBeVisible();
 
-	// The month turns over while the dialog is open: the page's reset refresh withdraws it.
+	// The month turns over while the dialog is open: only the page's reset refresh can withdraw it.
 	phase = 'reset';
 	await page.clock.fastForward(3_600_000 + 2_000);
 
+	await expect.poll(() => served.reset).toBeGreaterThan(0);
 	await expect(dialog).toBeHidden();
 	await expect(opener).toBeFocused();
+	expect(served.spent).toBe(1);
 });
