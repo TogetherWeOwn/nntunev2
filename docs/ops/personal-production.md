@@ -84,6 +84,11 @@ and `KOFRA_S3_BUCKET` from the protected `production` Environment. It expects
 Use path-style addressing for every request. Staging uses its own Environment
 and the `nntune-staging` bucket.
 
+`nntune-prod` holds one deliberate non-member object,
+`.nntune-launch-proof/kofra-probe-v1`. It is a 69-byte fixed text that the arm
+probe creates once and then only re-reads, so no run adds another. Retain it
+for the life of the bucket and delete it with the bucket.
+
 Private playback and programmatic ingest are off by default. The `api` and
 `stream` renderers select the production bucket when their protected arms are
 set. `--kofra-secrets-file` writes a fresh restricted Wrangler input with the
@@ -151,7 +156,8 @@ endpoints. Reissue it with a new seed and policy through the same phases. After
 any database restore, disarm first, reconcile revoked credentials, and replace
 the media root and its `root_version` before arming again.
 
-This lane keeps playback, MusicBrainz and Subsonic off. Disarm leaves the
+This lane keeps MusicBrainz and Subsonic off; private playback follows
+[its own arm order](production-playback-arm.md). Disarm leaves the
 inert ingest secrets in place. Rotate the media root before any later rearm
 that follows a database restore.
 
