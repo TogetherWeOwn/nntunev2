@@ -8,7 +8,7 @@
 //! lock). Dormant: nothing calls this yet, and both the feed's master
 //! switch and fulfilment are off by default.
 
-use crate::popular_feed_queue::{enqueue_matched, FeedEnqueue};
+use crate::popular_feed_queue::{enqueue_matched, EnqueueError, FeedEnqueue};
 use crate::request_fulfilment::{FulfilmentDeps, FulfilmentStore, StoreError};
 use nntune_popular_feed::matching::{matched, resolve, Mirror, Resolution, Resolved};
 use nntune_popular_feed::plan::{plan, rank, Chart, History};
@@ -43,11 +43,22 @@ pub struct FeedRun {
 pub enum RunError {
     Feed(FeedError),
     Store(StoreError),
+    /// No trusted clock reading at admission.
+    NoClock,
 }
 
 impl From<FeedError> for RunError {
     fn from(e: FeedError) -> Self {
         Self::Feed(e)
+    }
+}
+
+impl From<EnqueueError> for RunError {
+    fn from(e: EnqueueError) -> Self {
+        match e {
+            EnqueueError::Store(e) => Self::Store(e),
+            EnqueueError::NoClock => Self::NoClock,
+        }
     }
 }
 

@@ -35,6 +35,8 @@ fn deps() -> MemoryDeps {
             enabled: true,
             ..FulfilmentSettings::default()
         },
+        // Behind every run start, so each job is dated at its run's `now`.
+        clock: std::cell::RefCell::new(vec![0]),
         ..MemoryDeps::default()
     }
 }
@@ -170,6 +172,16 @@ fn a_slow_run_dates_its_jobs_at_admission() {
     *d.clock.borrow_mut() = vec![5];
     run(&d, &s, &m, 50);
     assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 50);
+}
+
+#[test]
+fn without_a_trusted_clock_nothing_is_queued() {
+    let (d, m) = (deps(), Fake::default());
+    d.clock.borrow_mut().clear();
+    let history = Queued(&d.store);
+    let out = block_on(run_feed(&d, &settings(3, 25), charts(), &history, &m, 0));
+    assert_eq!(out, Err(RunError::NoClock));
+    assert!(d.store.job(&id(RECS[0])).is_none());
 }
 
 #[test]

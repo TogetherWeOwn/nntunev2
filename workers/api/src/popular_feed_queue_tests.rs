@@ -20,6 +20,8 @@ fn deps(enabled: bool) -> MemoryDeps {
             enabled,
             ..FulfilmentSettings::default()
         },
+        // Behind every run start, so each job is dated at its run's `now`.
+        clock: std::cell::RefCell::new(vec![0]),
         ..MemoryDeps::default()
     }
 }

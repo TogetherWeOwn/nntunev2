@@ -30,6 +30,19 @@ pub struct FeedEnqueue {
     pub disabled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnqueueError {
+    Store(StoreError),
+    /// No trusted clock reading to date a job with; nothing more is queued.
+    NoClock,
+}
+
+impl From<StoreError> for EnqueueError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
 /// Lowercase hyphenated UUID, the only MBID form the queue accepts.
 fn is_mbid(s: &str) -> bool {
     s.len() == 36
@@ -39,17 +52,18 @@ fn is_mbid(s: &str) -> bool {
         })
 }
 
-/// Queues up to `budget` matched recordings. Each job is stamped with the
-/// trusted clock as it is admitted, never before `now` (the run's start),
-/// so a slow run can't date its jobs early and free daily-cap room before
-/// they are 24 hours old. A store error stops the run; jobs already queued
-/// stay (each insert is idempotent on its id).
+/// Queues up to `budget` matched recordings. Each job is stamped with a
+/// fresh trusted clock reading as it is admitted, never before `now` (the
+/// run's start), so a slow run can't date its jobs early and free daily-cap
+/// room before they are 24 hours old; without a reading it stops with
+/// `NoClock`. A store error stops it too; jobs already queued stay (each
+/// insert is idempotent on its id).
 pub async fn enqueue_matched<D: FulfilmentDeps>(
     deps: &D,
     recording_mbids: &[&str],
     budget: u32,
     now: i64,
-) -> Result<FeedEnqueue, StoreError> {
+) -> Result<FeedEnqueue, EnqueueError> {
     let mut out = FeedEnqueue::default();
     for &mbid in recording_mbids {
         if out.queued.len() as u32 >= budget {
@@ -68,10 +82,8 @@ pub async fn enqueue_matched<D: FulfilmentDeps>(
             break;
         }
         let id = auto_popular_request_id(&target);
-        let clock = deps
-            .now_unix()
-            .map(|t| i64::try_from(t).unwrap_or(i64::MAX));
-        let at = clock.map_or(now, |t| t.max(now));
+        let clock = deps.now_unix().ok_or(EnqueueError::NoClock)?;
+        let at = i64::try_from(clock).unwrap_or(i64::MAX).max(now);
         match enqueue_request(deps, &id, target, Requester::AutoFeed, at).await? {
             EnqueueOutcome::Queued => out.queued.push(id),
             EnqueueOutcome::AlreadyQueued => out.existing += 1,
