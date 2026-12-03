@@ -28,39 +28,39 @@ impl MusicSourceStub {
         request: &Request,
         now: u64,
     ) -> Response {
-        let idempotency =
-            header(&request.headers, "idempotency-key").map(|i| (key.to_string(), i.to_string()));
-        if let Some(index) = idempotency.as_ref().and_then(|i| state.idempotency.get(i)) {
-            return respond(202, self.job_json(&state.jobs[*index], now));
-        }
+        // Validate the request shape first, so a replayed token cannot smuggle
+        // a malformed body past the 400s.
         let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
             return error(400, "bad_request", "body must be JSON");
         };
+        // The client's id rule: 1..=128 of [A-Za-z0-9._-], but not "." or "..".
         let valid = |id: &&str| {
             (1..=128).contains(&id.len())
+                && !matches!(*id, "." | "..")
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         };
         let Some(source_id) = body["source_id"].as_str().filter(valid).map(str::to_string) else {
-            return error(
-                400,
-                "bad_request",
-                "source_id must match [A-Za-z0-9._-]{1,128}",
-            );
+            return error(400, "bad_request", "source_id must be a valid id");
         };
-        let catalogue = &self.config.catalogue;
-        let (kind, mut tracks): (&'static str, Vec<usize>) = match body["kind"].as_str() {
-            Some("track") => {
-                let id = |t: &crate::CatalogueTrack| t.source_id == source_id;
-                ("track", catalogue.iter().position(id).into_iter().collect())
-            }
-            Some("album") => {
-                let id = |i: &usize| catalogue[*i].album_source_id == source_id;
-                ("album", (0..catalogue.len()).filter(id).collect())
-            }
+        let kind: &'static str = match body["kind"].as_str() {
+            Some("track") => "track",
+            Some("album") => "album",
             _ => return error(400, "bad_request", "kind must be track or album"),
         };
+        let idempotency =
+            header(&request.headers, "idempotency-key").map(|i| (key.to_string(), i.to_string()));
+        if let Some(index) = idempotency.as_ref().and_then(|i| state.idempotency.get(i)) {
+            return respond(202, self.job_json(&state.jobs[*index], now));
+        }
+        let catalogue = &self.config.catalogue;
+        let mut tracks: Vec<usize> = (0..catalogue.len())
+            .filter(|i| match kind {
+                "track" => catalogue[*i].source_id == source_id,
+                _ => catalogue[*i].album_source_id == source_id,
+            })
+            .collect();
         if tracks.is_empty() {
             return error(404, "not_found", "unknown source_id");
         }

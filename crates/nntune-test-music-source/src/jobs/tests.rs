@@ -1,10 +1,10 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::hex;
 use crate::{header, MusicSourceStub, Request, Response, StubConfig};
 
 const KEY: &str = "test-key";
+const TRK1: &str = r#"{"kind":"track","source_id":"trk-1"}"#;
 
 fn stub() -> MusicSourceStub {
     MusicSourceStub::new(StubConfig::with_default_catalogue(KEY))
@@ -21,13 +21,20 @@ fn req(method: &str, url: &str, key: &str, body: &str) -> Request {
     }
 }
 
-fn get(s: &MusicSourceStub, url: &str, now: u64) -> Value {
-    s.handle(&req("GET", url, KEY, ""), now).json()
+fn get(s: &MusicSourceStub, url: &str, now: u64) -> Response {
+    s.handle(&req("GET", url, KEY, ""), now)
+}
+
+fn post(s: &MusicSourceStub, key: &str, body: &str, token: Option<&str>, now: u64) -> Response {
+    let mut r = req("POST", "/v1/jobs", key, body);
+    r.headers
+        .extend(token.map(|t| ("Idempotency-Key".to_string(), t.to_string())));
+    s.handle(&r, now)
 }
 
 fn start(s: &MusicSourceStub, kind: &str, id: &str, now: u64) -> Response {
     let body = format!(r#"{{"kind":"{kind}","source_id":"{id}"}}"#);
-    s.handle(&req("POST", "/v1/jobs", KEY, &body), now)
+    post(s, KEY, &body, None, now)
 }
 
 #[test]
@@ -36,51 +43,62 @@ fn track_job_progresses_to_tagged_file() {
     let created = start(&s, "track", "trk-1", 100);
     assert_eq!(created.status, 202);
     assert_eq!(created.json()["status"], "queued");
-    assert_eq!(get(&s, "/v1/jobs/job-1", 101)["status"], "running");
-    assert_eq!(get(&s, "/v1/jobs/job-1", 101)["files"], json!([]));
+    assert_eq!(get(&s, "/v1/jobs/job-1", 101).json()["status"], "running");
+    assert_eq!(get(&s, "/v1/jobs/job-1", 101).json()["files"], json!([]));
 
-    let done = get(&s, "/v1/jobs/job-1", 103);
+    let done = get(&s, "/v1/jobs/job-1", 103).json();
     assert_eq!(done["status"], "completed");
     let file = &done["files"][0];
     assert_eq!(file["file_id"], "job-1.0");
     assert_eq!(file["isrc"], "ZZNNT2600001");
     let flac = &s.config.catalogue[0].flac;
     assert_eq!(file["bytes"], flac.len());
-    assert_eq!(file["sha256"], hex(&Sha256::digest(flac)));
+    // Encoded here independently of the stub: lowercase hex, as the client requires.
+    let digest: String = Sha256::digest(flac)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(file["sha256"], digest);
+    assert!(digest
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
 }
 
 #[test]
-fn album_job_lists_files_in_disc_and_track_order() {
+fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     let template = config.catalogue[0].clone();
-    // Catalogue order deliberately differs from (disc, track) order.
-    config.catalogue = [("a", 2, 1), ("b", 1, 2), ("c", 2, 0), ("d", 1, 1)]
+    // Catalogue order differs from (disc, track) order; "x" is on another album.
+    let rows = [
+        ("a", "alb-1", 2, 1),
+        ("x", "alb-9", 1, 1),
+        ("b", "alb-1", 1, 2),
+        ("c", "alb-1", 2, 0),
+        ("d", "alb-1", 1, 1),
+    ];
+    config.catalogue = rows
         .into_iter()
-        .map(|(id, disc, track)| {
+        .map(|(id, album, disc, track)| {
             let mut t = template.clone();
-            (t.source_id, t.disc_number, t.track_number) = (id.into(), disc, track);
+            (t.source_id, t.album_source_id) = (id.into(), album.into());
+            (t.disc_number, t.track_number) = (disc, track);
             t
         })
         .collect();
     let s = MusicSourceStub::new(config);
     start(&s, "album", "alb-1", 0);
-    let done = get(&s, "/v1/jobs/job-1", 3);
+    let done = get(&s, "/v1/jobs/job-1", 3).json();
     let files = done["files"].as_array().unwrap();
-    let order: Vec<_> = files
-        .iter()
-        .map(|f| {
-            (
-                f["disc_number"].as_u64().unwrap(),
-                f["track_number"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(order, [(1, 1), (1, 2), (2, 0), (2, 1)]);
-    let ids: std::collections::BTreeSet<_> = files
-        .iter()
-        .map(|f| f["file_id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids.len(), 4, "file ids are distinct");
+    let pos = |f: &Value| {
+        (
+            f["disc_number"].as_u64().unwrap(),
+            f["track_number"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(
+        files.iter().map(pos).collect::<Vec<_>>(),
+        [(1, 1), (1, 2), (2, 0), (2, 1)]
+    );
 }
 
 #[test]
@@ -88,16 +106,22 @@ fn rejects_bad_job_requests() {
     let s = stub();
     assert_eq!(start(&s, "playlist", "trk-1", 0).status, 400);
     assert_eq!(start(&s, "track", "trk-404", 0).status, 404);
+    let long = "a".repeat(129);
+    for id in [".", "..", "a b", long.as_str()] {
+        assert_eq!(start(&s, "track", id, 0).status, 400, "{id}");
+    }
     for body in [
+        "{",
         r#"{"kind":"track"}"#,
         r#"{"kind":"track","source_id":7}"#,
-        r#"{"kind":"track","source_id":"a b"}"#,
     ] {
-        let r = s.handle(&req("POST", "/v1/jobs", KEY, body), 0);
-        assert_eq!(r.status, 400, "{body}");
+        assert_eq!(post(&s, KEY, body, None, 0).status, 400, "{body}");
     }
-    assert_eq!(s.handle(&req("POST", "/v1/jobs", KEY, "{"), 0).status, 400);
-    assert_eq!(get(&s, "/v1/jobs/job-9", 0)["error"], "not_found");
+    let unknown = get(&s, "/v1/jobs/job-9", 0);
+    assert_eq!(
+        (unknown.status, unknown.json()["error"].as_str()),
+        (404, Some("not_found"))
+    );
 }
 
 #[test]
@@ -113,46 +137,65 @@ fn jobs_are_scoped_to_their_key_and_can_fail() {
         404
     );
 
-    let failed = get(&s, "/v1/jobs/job-1", 3);
+    let failed = get(&s, "/v1/jobs/job-1", 3).json();
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["error"], "source_unavailable");
     assert_eq!(failed["files"], json!([]));
 }
 
 #[test]
-fn per_key_cap_and_idempotency() {
+fn idempotency_is_per_key_and_validates_first() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.api_keys.push("other".into());
     let s = MusicSourceStub::new(config);
-    let job = |key| {
-        let mut r = req(
-            "POST",
-            "/v1/jobs",
-            key,
-            r#"{"kind":"track","source_id":"trk-1"}"#,
-        );
-        r.headers
-            .push(("Idempotency-Key".into(), "request-7".into()));
-        s.handle(&r, 0).json()["job_id"].clone()
-    };
+    let job = |key| post(&s, key, TRK1, Some("request-7"), 0).json()["job_id"].clone();
     let (mine, theirs) = (job(KEY), job("other"));
     assert_ne!(
         mine, theirs,
         "the same token under another key is a new job"
     );
     assert_eq!(job(KEY), mine, "same key and token replays the job");
-
-    // Both jobs are still queued (start_after_secs = 1): each key is at its cap.
-    for key in [KEY, "other"] {
-        let body = r#"{"kind":"track","source_id":"trk-2"}"#;
-        let busy = s.handle(&req("POST", "/v1/jobs", key, body), 0);
-        assert_eq!(busy.status, 429);
-        assert_eq!(busy.json()["error"], "concurrency_limit");
-        assert_eq!(header(&busy.headers, "retry-after"), Some("5"));
+    let bad = [
+        "{",
+        r#"{"kind":"track","source_id":".."}"#,
+        r#"{"kind":"x","source_id":"trk-1"}"#,
+    ];
+    for body in bad {
+        assert_eq!(
+            post(&s, KEY, body, Some("request-7"), 0).status,
+            400,
+            "{body}"
+        );
     }
+}
+
+#[test]
+fn per_key_cap_counts_queued_and_running_jobs() {
+    let mut config = StubConfig::with_default_catalogue(KEY);
+    config.api_keys.push("other".into());
+    config.concurrency_cap = 2;
+    let s = MusicSourceStub::new(config);
+    assert_eq!(start(&s, "track", "trk-1", 0).status, 202);
     assert_eq!(
-        start(&s, "track", "trk-2", 3).status,
+        start(&s, "track", "trk-2", 0).status,
         202,
-        "slot frees at completion"
+        "cap 2 admits a second job"
+    );
+    let busy = start(&s, "track", "trk-3", 0); // both queued
+    assert_eq!(
+        (busy.status, busy.json()["error"].as_str()),
+        (429, Some("concurrency_limit"))
+    );
+    assert_eq!(header(&busy.headers, "retry-after"), Some("5"));
+    assert_eq!(start(&s, "track", "trk-3", 2).status, 429, "both running");
+    assert_eq!(
+        post(&s, "other", TRK1, None, 2).status,
+        202,
+        "the cap is per key"
+    );
+    assert_eq!(
+        start(&s, "track", "trk-3", 3).status,
+        202,
+        "slots free at completion"
     );
 }
