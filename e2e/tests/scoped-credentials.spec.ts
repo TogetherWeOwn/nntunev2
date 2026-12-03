@@ -66,6 +66,19 @@ const SESSION_ONLY_PATHS = [
 const ISSUE_PATH = '/v1/credentials';
 
 /**
+ * Mirrors the deploy's `HEADLESS_PLAYBACK_STAGING_ENABLED` arm (same
+ * values, same fail-closed rule as the generated API config).
+ */
+function headlessPlaybackArmed(): boolean {
+  const raw = process.env.HEADLESS_PLAYBACK_STAGING_ENABLED ?? '';
+  if (raw === '' || raw === 'false') return false;
+  if (raw === 'true') return true;
+  throw new Error(
+    '[scoped-credentials] HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true',
+  );
+}
+
+/**
  * Bearer-only route/stage matrix (explicit, exact statuses, no accepted
  * lists). The requests under test carry the bearer and nothing else.
  *  - plays:write on POST /v1/plays: grant issuance there is session-only,
@@ -92,15 +105,27 @@ const BEARER_ONLY_MATRIX: ReadonlyArray<{
     expectedStatus: 404,
     reason: 'library own-scope /v1/search must be exactly 404',
   },
-  {
-    id: 'plays-own',
-    name: 'POST /v1/plays with plays:write: 401 (session-only grant stage, no Origin/session)',
-    credentialScope: 'plays:write',
-    method: 'POST',
-    path: '/v1/plays',
-    expectedStatus: 401,
-    reason: 'plays:write bearer without Origin/session must be exactly 401 at the grant stage',
-  },
+  // Headless playback armed (the deploy's own flag), the grant takes
+  // stream:read, so plays:write is refused by name at the scope gate.
+  headlessPlaybackArmed()
+    ? {
+        id: 'plays-own',
+        name: 'POST /v1/plays with plays:write: 403 (headless armed, grant needs stream:read)',
+        credentialScope: 'plays:write',
+        method: 'POST',
+        path: '/v1/plays',
+        expectedStatus: 403,
+        reason: 'with headless playback armed, a plays:write grant request must be exactly 403',
+      }
+    : {
+        id: 'plays-own',
+        name: 'POST /v1/plays with plays:write: 401 (session-only grant stage, no Origin/session)',
+        credentialScope: 'plays:write',
+        method: 'POST',
+        path: '/v1/plays',
+        expectedStatus: 401,
+        reason: 'plays:write bearer without Origin/session must be exactly 401 at the grant stage',
+      },
   {
     id: 'plays-wrong-scope',
     name: 'POST /v1/plays with library:read: 403 (wrong scope by name)',
