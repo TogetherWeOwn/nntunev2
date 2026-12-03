@@ -8,7 +8,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const { initiationReceipt } = require('../../../ingest/tests/fixtures/s3_fixture_protocol.cjs');
-const { exercise, partTarget } = require('../../../../scripts/programmatic_ingest_smoke.cjs');
+const { exercise, partTarget, selectTarget } = require('../../../../scripts/programmatic_ingest_smoke.cjs');
 
 const database = 'nntunev2_staging';
 const reader = 'nntune_ingest_session_auth';
@@ -241,6 +241,14 @@ module.exports = (dispatch) => {
     });
   });
 
+  test('verifier defaults to staging only when the target is unset', () => {
+    assert.equal(selectTarget({}).base, 'https://staging.nntune.com');
+    assert.equal(selectTarget({ RANK158_TARGET: 'production' }).base, 'https://nntune.com');
+    for (const name of ['', 'Production', 'prod', 'constructor']) {
+      assert.throws(() => selectTarget({ RANK158_TARGET: name }), /known target/);
+    }
+  });
+
   test('verifier admits only each bucket family part key shape', () => {
     const session = '12345678-1234-4123-8123-123456789abc';
     const generation = 'a'.repeat(32);
@@ -302,11 +310,13 @@ module.exports = (dispatch) => {
       assert.ok(auth.sent.includes('pg_catalog.pg_database'));
       assert.ok(!auth.sent.includes('native_rest_credentials'));
     }
-    // A present staging arm of any type beside the production arm opens nothing.
-    for (const flag of ['true', 'false', false]) {
+    // A present staging arm or stage marker of any type beside the production arm opens nothing.
+    for (const extra of [{ INGEST_STAGING_ENABLED: 'true' }, { INGEST_STAGING_ENABLED: 'false' },
+      { INGEST_STAGING_ENABLED: false }, { SUBSONIC_MEASUREMENT_STAGE: true },
+      { SUBSONIC_MEASUREMENT_STAGE: null }, { SUBSONIC_MEASUREMENT_STAGE: '' }]) {
       const auth = new Hyperdrive(production.reader, t, undefined, production.database);
       const writer = new Hyperdrive(production.writer, t, undefined, production.database);
-      const { req, response } = await create({ INGEST_STAGING_ENABLED: flag, PROGRAMMATIC_INGEST_AUTH_DB: auth,
+      const { req, response } = await create({ ...extra, PROGRAMMATIC_INGEST_AUTH_DB: auth,
         PROGRAMMATIC_INGEST_WRITER_DB: writer });
       assert.equal(response.status, 404);
       assert.equal((await response.json()).error, 'not_found');

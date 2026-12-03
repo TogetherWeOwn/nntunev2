@@ -155,10 +155,15 @@ const TARGETS = {
   production: { base: 'https://nntune.com', buckets: ['nntune-prod'] },
 };
 
-async function main() {
-  const name = process.env.RANK158_TARGET || 'staging';
+// Default to staging only when the target is unset; an empty or unknown value never falls back.
+function selectTarget(env) {
+  const name = env.RANK158_TARGET ?? 'staging';
   requireThat(Object.hasOwn(TARGETS, name), 'known target');
-  const target = TARGETS[name];
+  return TARGETS[name];
+}
+
+async function main() {
+  const target = selectTarget(process.env);
   const { base } = target;
   const access = {};
   const accessId = process.env.CF_ACCESS_CLIENT_ID;
@@ -195,7 +200,7 @@ async function main() {
     bearer, library, plaintext, access, report, checkAbort: true });
 }
 
-module.exports = { exercise, partTarget };
+module.exports = { exercise, partTarget, selectTarget };
 if (require.main === module) {
   main().catch(() => {
     process.stderr.write('Window 3 verification failed. Reconcile the last reported step before retrying.\n');
