@@ -425,6 +425,8 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
+/** Admin queue rows carry the revision a status write echoes. */
+export type AdminTrackRequest = TrackRequest & { revision: number };
 /** `revision` is 0 for an untouched plan; a plan write echoes the one it was shown. */
 export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
 
@@ -455,10 +457,15 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 }
 
-function toTrackRequestList(value: unknown, max: number): TrackRequest[] | null {
+function toAdminTrackRequest(value: unknown): AdminTrackRequest | null {
+	const row = toTrackRequest(value), revision = (value as { revision?: unknown } | null)?.revision;
+	return row && isCount(revision) ? { ...row, revision } : null;
+}
+
+function toTrackRequestList<T extends TrackRequest>(value: unknown, max: number, parse: (row: unknown) => T | null): T[] | null {
 	if (!Array.isArray(value) || value.length > max) return null;
-	const rows = value.map(toTrackRequest);
-	if (!rows.every((row): row is TrackRequest => row !== null)) return null;
+	const rows = value.map(parse);
+	if (!rows.every((row): row is T => row !== null)) return null;
 	return new Set(rows.map(({ id }) => id)).size === rows.length ? rows : null;
 }
 
@@ -527,7 +534,7 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	const route = path.split('?', 1)[0];
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
-		(method === 'GET' && route === ME_TRACK_REQUESTS) ||
+		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
 		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route)) ||
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
@@ -808,7 +815,7 @@ export class ApiClient {
 		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary | 'session_binding', unknown>> | null>(
 			ME_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
-		const requests = toTrackRequestList(data?.requests, 100);
+		const requests = toTrackRequestList(data?.requests, 100, toTrackRequest);
 		const quota = data?.quota === null ? null : toTrackRequestQuota(data?.quota);
 		const binding = data?.session_binding;
 		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests || !validSessionBinding(binding) ||
@@ -866,11 +873,11 @@ export class ApiClient {
 	}
 
 	/** The admin queue (open first, most supported first) and the session binding its writes must echo. */
-	async readAdminTrackRequests(signal: AbortSignal): Promise<{ requests: TrackRequest[]; binding: string }> {
+	async readAdminTrackRequests(signal: AbortSignal): Promise<{ requests: AdminTrackRequest[]; binding: string }> {
 		const { data, status } = await this.requestWithStatus<{ requests?: unknown; session_binding?: unknown } | null>(
 			ADMIN_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
-		const rows = toTrackRequestList(data?.requests, 200);
+		const rows = toTrackRequestList(data?.requests, 200, toAdminTrackRequest);
 		const binding = data?.session_binding;
 		if (status !== 200 || !rows || !validSessionBinding(binding)) throw invalidTrackRequests(status);
 		return { requests: rows, binding };
@@ -881,7 +888,7 @@ export class ApiClient {
 	 * The Worker enforces role, Origin, fresh session and the queue read's session binding. Do not retry.
 	 */
 	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus,
-		expected: Pick<TrackRequest, 'status' | 'revision'>, signal: AbortSignal): Promise<TrackRequestStatus> {
+		expected: Pick<AdminTrackRequest, 'status' | 'revision'>, signal: AbortSignal): Promise<TrackRequestStatus> {
 		if (!isTrackRequestId(id) || !isStatus(next) || !isStatus(expected.status) || !isCount(expected.revision))
 			throw new TypeError('Invalid track request status change');
 		const { data, status } = await this.requestWithStatus<{ id?: unknown; status?: unknown; previous_status?: unknown } | null>(

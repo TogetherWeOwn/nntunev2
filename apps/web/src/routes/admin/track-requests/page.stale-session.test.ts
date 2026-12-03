@@ -35,6 +35,7 @@ const down = () => Promise.reject(new ApiError(503, 'unavailable', 'Down'));
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 async function mount(api: Record<string, Call>) {
+	api = { readSessionBinding: () => Promise.resolve(BINDING), ...api };
 	const source = sources['./+page.svelte'];
 	const start = source.indexOf('>', source.indexOf('<script')) + 1;
 	const parsed = ts.createSourceFile('admin.ts', source.slice(start, source.indexOf('</script', start)), ts.ScriptTarget.Latest, true);
@@ -125,7 +126,7 @@ const cleared = { queue: null, plans: [], unsettled: [], plansError: '', queueEr
 describe('admin track-request page', () => {
 	it('talks to the API on its own origin', async () => {
 		const { bases } = await mount({ readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS() });
-		expect(bases).toEqual(['', '']);
+		expect(bases).toEqual(['', '', '']);
 	});
 
 	it('hides the controls on a stale-session 404 from a plan save and sends the write once', async () => {
@@ -155,7 +156,7 @@ describe('admin track-request page', () => {
 		await page.setStatus(ROW, 'fulfilled');
 
 		expect(page.read()).toMatchObject({ queue: null, plans: [], error: unavailable });
-		expect(calls).toEqual(['readAdminTrackRequests', 'readAdminPlanFeatures', 'setAdminTrackRequestStatus']);
+		expect(calls).toEqual(['readSessionBinding', 'readAdminTrackRequests', 'readAdminPlanFeatures', 'setAdminTrackRequestStatus']);
 	});
 
 	it('locks a plan’s checkbox and quota field while its save is pending', async () => {
@@ -268,9 +269,9 @@ describe('admin track-request page', () => {
 		else await form.submit();
 
 		expect(page.read()).toMatchObject({ ...cleared, error: sessionChanged });
-		expect(calls.slice(2)).toHaveLength(1);
+		expect(calls.slice(3)).toHaveLength(1);
 		await form.submit();
-		expect(calls.slice(2)).toHaveLength(1);
+		expect(calls.slice(3)).toHaveLength(1);
 	});
 
 	it('clears the plan drafts when the queue reloads under another session', async () => {
@@ -290,6 +291,13 @@ describe('admin track-request page', () => {
 		expect(page.read()).toMatchObject({ ...cleared, error: sessionChanged });
 		await form.submit();
 		expect(calls).not.toContain('writeAdminPlanFeature');
+	});
+
+	it('reads the binding first, sends it on every read and clears on a 412 queue read', async () => {
+		const { sent } = await mount({ readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS() });
+		expect(sent).toEqual([['readSessionBinding', undefined], ['readAdminTrackRequests', BINDING], ['readAdminPlanFeatures', BINDING]]);
+		const { page } = await mount({ readAdminTrackRequests: replaced, readAdminPlanFeatures: PLANS() });
+		expect(page.read()).toMatchObject({ ...cleared, error: sessionChanged });
 	});
 
 	it('clears the page when the plans are read under another session than the queue', async () => {

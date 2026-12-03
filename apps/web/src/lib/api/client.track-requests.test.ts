@@ -62,6 +62,14 @@ describe('readTrackRequests', () => {
 			.resolves.toEqual({ eligible: false, quota: null, requests: [], binding: BINDING });
 	});
 
+	it('refuses every member read without a binding', async () => {
+		const { api, fetchFn } = client(200, {}, {}, null);
+		await expect(api.readTrackRequests(signal())).rejects.toThrow('Missing verified session binding');
+		await expect(api.searchTrackRequestReleases('album', signal())).rejects.toThrow('Missing verified session binding');
+		await expect(api.readTrackRequestRelease(RELEASE, signal())).rejects.toThrow('Missing verified session binding');
+		expect(fetchFn).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		['eligible without quota', { eligible: true, quota: null, requests: [] }],
 		['ineligible with quota', { eligible: false, quota, requests: [] }],
@@ -177,12 +185,13 @@ describe('createTrackRequest', () => {
 
 describe('admin track requests', () => {
 	it('reads the queue with its binding and puts a bound status from the expected one', async () => {
-		await expect(client(200, { requests: [row()], session_binding: BINDING }).api.readAdminTrackRequests(signal()))
-			.resolves.toEqual({ requests: [row()], binding: BINDING });
-		await expectInvalid(client(200, { requests: [row({ supporters: -1 })], session_binding: BINDING })
+		const queue = client(200, { requests: [row({ revision: 3 })], session_binding: BINDING });
+		await expect(queue.api.readAdminTrackRequests(signal())).resolves.toEqual({ requests: [row({ revision: 3 })], binding: BINDING });
+		expect([queue.calls[0].init.method, bindingOf(queue.calls[0])]).toEqual(['GET', BINDING]);
+		await expectInvalid(client(200, { requests: [row({ supporters: -1, revision: 3 })], session_binding: BINDING })
 			.api.readAdminTrackRequests(signal()), 200);
-		await expectInvalid(client(200, { requests: [row()] }).api.readAdminTrackRequests(signal()), 200);
-		await expectInvalid(client(200, { requests: [row({ revision: null })], session_binding: BINDING })
+		await expectInvalid(client(200, { requests: [row({ revision: 3 })] }).api.readAdminTrackRequests(signal()), 200);
+		await expectInvalid(client(200, { requests: [row()], session_binding: BINDING })
 			.api.readAdminTrackRequests(signal()), 200);
 
 		const { api, calls } = client(200, { id: ID, status: 'declined', previous_status: 'open' });
@@ -211,13 +220,15 @@ describe('admin track requests', () => {
 			{ plan_id: 'free', features: { track_requests: { enabled: false, monthly_quota: null, updated_at: 0, revision: 0 } } },
 			{ plan_id: 'plus', features: { track_requests: { enabled: true, monthly_quota: 5, updated_at: 0, revision: 4 } } }
 		];
-		await expect(client(200, { plans, session_binding: BINDING }).api.readAdminPlanFeatures(signal())).resolves.toEqual({
+		const listed = client(200, { plans, session_binding: BINDING });
+		await expect(listed.api.readAdminPlanFeatures(signal())).resolves.toEqual({
 			plans: [
 				{ plan_id: 'free', enabled: false, monthly_quota: null, updated_at: 0, revision: 0 },
 				{ plan_id: 'plus', enabled: true, monthly_quota: 5, updated_at: 0, revision: 4 }
 			],
 			binding: BINDING
 		});
+		expect(bindingOf(listed.calls[0])).toBe(BINDING);
 		const read = (body: object) => client(200, body).api.readAdminPlanFeatures(signal());
 		await expectInvalid(read({ plans: [plans[1], plans[1]], session_binding: BINDING }), 200);
 		await expectInvalid(read({ plans: [{ plan_id: 'plus', features: { track_requests: { enabled: true,

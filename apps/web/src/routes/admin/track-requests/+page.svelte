@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import {
 		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX,
-		type PlanTrackRequestFeature, type TrackRequest, type TrackRequestStatus
+		type AdminTrackRequest as TrackRequest, type PlanTrackRequestFeature, type TrackRequestStatus
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -18,7 +18,7 @@
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	let owner: Fence | undefined;
 	let queue = $state.raw<TrackRequest[] | null>(null);
-	/** The queue read's session binding; every write echoes it. */
+	/** The session binding read before the queue; every read and write echoes it. */
 	let binding: string | undefined;
 	/** Rows written since the last queue read; their actions wait for a reload with the new revision. */
 	let unsettled = $state.raw<string[]>([]);
@@ -53,7 +53,7 @@
 		return false;
 	}
 
-	/** Every read must come from the queue read's session; another one clears the page. */
+	/** Every read must come from the session the binding read saw; another one clears the page. */
 	function sameSession(read: { binding: string }): boolean {
 		if (read.binding === binding) return true;
 		clear(sessionChanged);
@@ -75,10 +75,13 @@
 	onMount(() => {
 		const unsubscribe = subscribeLocalAuthTransition(() => clear());
 		void (async () => {
-			await run(undefined, (client, signal) => client.readAdminTrackRequests(signal), (read, fence) => {
+			await run(undefined, (client, signal) => client.readSessionBinding(signal), (read, fence) => {
 				owner = fence;
-				queue = read.requests;
-				binding = read.binding;
+				binding = read;
+			}, (cause) => denied(cause) || clear());
+			if (!owner) return;
+			await run(owner, (client, signal) => client.readAdminTrackRequests(signal), (read) => {
+				if (sameSession(read)) queue = read.requests;
 			}, (cause) => denied(cause) || clear());
 			if (!owner) return;
 			await run(owner, (client, signal) => client.readAdminPlanFeatures(signal), applyPlans, (cause) => denied(cause) || clear());
