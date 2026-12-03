@@ -1063,7 +1063,9 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const paywall = paywallFromResponse({ status: response.status, headers: response.headers, body });
+				// The member track-request throttle is the same on every plan: the page says to wait, no upgrade prompt.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
+				const paywall = throttled ? null : paywallFromResponse({ status: response.status, headers: response.headers, body });
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 			}
 			try {
