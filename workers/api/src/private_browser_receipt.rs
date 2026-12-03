@@ -5,7 +5,7 @@ use crate::{
     private_catalogue_read::{lookup_scoped, PublicationScope},
     storage_digest_read::DigestReadTarget,
     worker_entry::{
-        acquire_playback_lease_with_expiry, classify_play_privacy, lock_playback_account,
+        acquire_sole_playback_lease_with_expiry, classify_play_privacy, lock_playback_account,
         playback_privacy_mark, query_playback_lease_row,
     },
 };
@@ -501,7 +501,7 @@ impl PrivatePlayback<'_> {
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
             // Native <audio> has no heartbeat. Bound this immutable grant
             // and lease to one track's window and the existing v4 TTL cap.
-            let LeaseAcquire::Acquired { epoch } = acquire_playback_lease_with_expiry(
+            let LeaseAcquire::Acquired { epoch } = acquire_sole_playback_lease_with_expiry(
                 &tx, user, tab, track, &pins.play, start, end, end, false,
             )
             .await?

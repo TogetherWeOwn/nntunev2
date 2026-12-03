@@ -692,6 +692,122 @@ pub(crate) async fn acquire_playback_lease_with_expiry(
     }
 }
 
+/// Under the account lock, make every lapsed lease row terminal (expiry 0)
+/// in both tables before admission counts leases, so a touch carrying an
+/// earlier timestamp cannot revive one beside the lease admitted here.
+/// Rolled back with the transaction when nothing is admitted.
+pub(crate) async fn seal_lapsed_leases(
+    client: &impl PgQuery,
+    user_id: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    for statement in [
+        crate::playback::playback_lease_seal_statement(),
+        crate::playback::playback_lease_slots_seal_statement(),
+    ] {
+        client
+            .execute_typed(
+                statement,
+                &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+    }
+    Ok(())
+}
+
+/// One-lease acquisition (private listening, browser and Subsonic
+/// playback) on slot 0. Call under the account lock: while any extra slot
+/// is still live from an ordinary multi-stream plan, the account already
+/// holds its one stream, so this reads as `Held` until that lease lapses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_sole_playback_lease_with_expiry(
+    client: &impl PgQuery,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    expires_at: u64,
+    takeover: bool,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    seal_lapsed_leases(client, user_id, now).await?;
+    let lapse: Option<i64> = client
+        .query_typed_one(
+            crate::playback::playback_lease_slots_live_statement(),
+            &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+        .try_get("lapse")
+        .map_err(|_| StoreError)?;
+    if let Some(lapse) = lapse {
+        return Ok(crate::playback::LeaseAcquire::Held {
+            retry_after_secs: u64_of(lapse)?.saturating_sub(now),
+        });
+    }
+    acquire_playback_lease_with_expiry(
+        client,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        expires_at,
+        takeover,
+    )
+    .await
+}
+
+/// [`acquire_sole_playback_lease_with_expiry`] with the ordinary idle expiry.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_sole_playback_lease_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    takeover: bool,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    acquire_sole_playback_lease_with_expiry(
+        client,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        crate::playback::lease_expiry(now, continuation_deadline),
+        takeover,
+    )
+    .await
+}
+
+/// Run a holder-exact lease UPDATE on slot 0, then on the extra slots.
+/// Play ids are unique per account, so at most one row can match.
+async fn holder_lease_update(
+    client: &impl PgQuery,
+    statements: [&str; 2],
+    params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)],
+) -> Result<bool, StoreError> {
+    for statement in statements {
+        let rows = client
+            .query_typed(statement, params)
+            .await
+            .map_err(|_| StoreError)?;
+        match rows.len() {
+            0 => continue,
+            1 => return Ok(true),
+            _ => return Err(StoreError),
+        }
+    }
+    Ok(false)
+}
+
 /// Share the same exclusive account fence with privacy toggles and deletion.
 pub(crate) async fn lock_playback_account(
     db: &impl PgQuery,
@@ -1211,6 +1327,28 @@ pub async fn private_aware_lease_for_postgres_test(
         now,
         continuation_deadline,
         takeover,
+    )
+    .await
+}
+
+/// The one-lease private acquisition on a disposable connection.
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+pub async fn sole_lease_for_postgres_test(
+    client: &tokio_postgres::Client,
+    user_id: &str,
+    session_id: &str,
+    play_id: &str,
+    now: u64,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    acquire_sole_playback_lease_on(
+        client,
+        user_id,
+        session_id,
+        "track",
+        play_id,
+        now,
+        now + 900,
+        false,
     )
     .await
 }
@@ -5367,24 +5505,22 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                let rows = client
-                    .query_typed(
+                holder_lease_update(
+                    &client,
+                    [
                         crate::playback::playback_lease_touch_statement(),
-                        &[
-                            (&user_id, Type::TEXT),
-                            (&session_id, Type::TEXT),
-                            (&play_id, Type::TEXT),
-                            (&i64_of(epoch)?, Type::INT8),
-                            (&i64_of(expires_at)?, Type::INT8),
-                            (&i64_of(now)?, Type::INT8),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                if rows.len() > 1 {
-                    return Err(StoreError);
-                }
-                Ok(rows.len() == 1)
+                        crate::playback::playback_lease_slot_touch_statement(),
+                    ],
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&session_id, Type::TEXT),
+                        (&play_id, Type::TEXT),
+                        (&i64_of(epoch)?, Type::INT8),
+                        (&i64_of(expires_at)?, Type::INT8),
+                        (&i64_of(now)?, Type::INT8),
+                    ],
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5402,23 +5538,21 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                let rows = client
-                    .query_typed(
+                holder_lease_update(
+                    &client,
+                    [
                         crate::playback::playback_lease_release_statement(),
-                        &[
-                            (&user_id, Type::TEXT),
-                            (&session_id, Type::TEXT),
-                            (&play_id, Type::TEXT),
-                            (&i64_of(epoch)?, Type::INT8),
-                            (&i64_of(now)?, Type::INT8),
-                        ],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                if rows.len() > 1 {
-                    return Err(StoreError);
-                }
-                Ok(rows.len() == 1)
+                        crate::playback::playback_lease_slot_release_statement(),
+                    ],
+                    &[
+                        (&user_id, Type::TEXT),
+                        (&session_id, Type::TEXT),
+                        (&play_id, Type::TEXT),
+                        (&i64_of(epoch)?, Type::INT8),
+                        (&i64_of(now)?, Type::INT8),
+                    ],
+                )
+                .await
             },
             TOTAL_TIMEOUT_MS,
         )
