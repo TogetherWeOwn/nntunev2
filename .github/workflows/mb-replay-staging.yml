@@ -6,7 +6,7 @@ on:
       mode:
         description: Plan, apply a verified plan, or disable replay
         type: choice
-        options: [plan, apply, rollback]
+        options: [plan, apply, rollback, mirror-plan, mirror-record, mirror-apply]
         required: true
       ref:
         description: Full current protected main SHA
@@ -49,8 +49,8 @@ jobs:
           set -euo pipefail
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$ ]]
           case "$ACTION" in
-            apply) [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] ;;
-            plan|rollback) [[ -z "$PLAN" ]] ;;
+            apply|mirror-record|mirror-apply) [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] ;;
+            plan|rollback|mirror-plan) [[ -z "$PLAN" ]] ;;
             *) exit 2 ;;
           esac
           [[ -n "$KEY" && -n "$KNOWN_HOSTS" ]]

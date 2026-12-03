@@ -9,9 +9,12 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-from contextlib import closing
+import tomllib
+import urllib.parse
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+APPLIER_LOCKS = (Path("/var/lib/nntunev2-mb-replay/replay.lock"), Path("/var/lib/nntunev2-mb-refresh/refresh.lock"))
 REPOSITORY = "https://github.com/TogetherWeOwn/nntunev2.git"
 DEPLOY = Path("/var/lib/nntunev2-mb-staging")
 CONFIG = Path("/etc/nntunev2/mb-replay-deploy.json")
@@ -34,6 +37,31 @@ TABLES = ("artist", "release_group", "release", "recording", "track", "url", "ar
 CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(concat_ws('|',table_name,dump_id,lines_done), E'\n' ORDER BY table_name COLLATE "C")
     FROM public.mb_import_cursor), 'UTF8')), 'hex')"""
+# Digest of the public.mb_* schema (columns, constraints, indexes, triggers) after each mirror migration,
+# taken with search_path=pg_catalog after applying the exact manifest files in order to an empty PostgreSQL 18 database.
+MIRROR_SCHEMA = {
+    "0064_mb_cc0_refresh_state.sql": "01c4e5389b2a8f7a3c06e3d72e45a4e8e65818b8861f720574b123182b440df9",
+    "0065_mb_mirror_slim.sql": "c0e8c4fe4c13a9fe1f0255d93fcd115cd7a879906d3503844def8132b285a93d",
+}
+DISK_CAP = 50 * 1024 ** 3
+RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")
+APPROVALS = "containers/mb-import/mirror-approvals.json"
+SELF = "containers/mb-import/staging_replay_deploy.py"
+MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply")
+MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
+SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
+    SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
+    SELECT concat_ws('|','col',c.relname,a.attnum,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
+        a.attnotnull,pg_catalog.pg_get_expr(d.adbin,d.adrelid)) line
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+    LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE {MB} AND c.relkind IN ('r','p')
+    UNION ALL SELECT concat_ws('|','con',c.relname,o.conname,pg_catalog.pg_get_constraintdef(o.oid))
+    FROM pg_catalog.pg_constraint o JOIN pg_catalog.pg_class c ON c.oid=o.conrelid WHERE {MB}
+    UNION ALL SELECT concat_ws('|','idx',c.relname,pg_catalog.pg_get_indexdef(x.indexrelid))
+    FROM pg_catalog.pg_index x JOIN pg_catalog.pg_class c ON c.oid=x.indrelid WHERE {MB}
+    UNION ALL SELECT concat_ws('|','trg',c.relname,pg_catalog.pg_get_triggerdef(t.oid))
+    FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid WHERE {MB} AND NOT t.tgisinternal
+    ) lines), 'UTF8')), 'hex')"""
 
 
 class Refused(Exception):
@@ -45,8 +73,8 @@ def require(condition, reason):
         raise Refused(reason)
 
 
-def command(*args, env=ENV, data=None, timeout=30):
-    result = subprocess.run(args, input=data, capture_output=True, env=env, timeout=timeout)
+def command(*args, env=ENV, data=None, timeout=30, cwd=None):
+    result = subprocess.run(args, input=data, capture_output=True, env=env, timeout=timeout, cwd=cwd)
     if result.returncode:
         raise Refused(f"{Path(args[0]).name}_failed")
     return result.stdout
@@ -54,10 +82,10 @@ def command(*args, env=ENV, data=None, timeout=30):
 
 def parse(request):
     parts = request.split()
-    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback"), "invalid_request")
+    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES), "invalid_request")
     mode, ref, *proof = parts
     require(re.fullmatch(r"[a-f0-9]{40}", ref), "invalid_ref")
-    require((mode == "apply") == bool(proof), "incorrect_plan_argument")
+    require((mode in ("apply", "mirror-record", "mirror-apply")) == bool(proof), "incorrect_plan_argument")
     if proof:
         require(re.fullmatch(r"[a-f0-9]{64}", proof[0]), "invalid_plan_digest")
     return mode, ref, proof[0] if proof else None
@@ -207,6 +235,152 @@ def install(read, runtime):
     command("systemctl", "start", SERVICE, timeout=1900)
 
 
+def mirror_entries(read):
+    entries = [(entry["file"], entry["sha256"]) for entry in
+               tomllib.loads(read("migrations/manifest.toml").decode())["migration"] if entry["target"] == "mirror"]
+    for file, digest in entries:
+        require(hashlib.sha256(read(f"migrations/{file}")).hexdigest() == digest, "manifest_mismatch")
+    return entries
+
+
+def mirror_plan(env, entries):
+    """Read-only: map the live schema and receipts onto the manifest's mirror entries."""
+    # A fixed search_path keeps deparsed names (public.gin_trgm_ops) independent of the role's default.
+    exists, seeded, schema, size, largest = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
+        SET LOCAL search_path = pg_catalog;
+        SELECT to_regclass('public.schema_migrations') IS NOT NULL,
+            (SELECT count(*) FROM public.mb_import_state WHERE id = 1), {SCHEMA},
+            pg_catalog.pg_database_size(current_database()),
+            (SELECT max(pg_catalog.pg_total_relation_size(c.oid)) FROM pg_catalog.pg_class c
+             WHERE {MB} AND c.relkind='r');
+        ROLLBACK;""").split("|")
+    rows = sql(env, """BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+        SELECT file || ' ' || sha256 FROM public.schema_migrations ORDER BY file COLLATE "C";
+        ROLLBACK;""") if exists == "t" else ""
+    recorded = [tuple(row.split(" ")) for row in rows.splitlines()]
+    files = [file for file, _ in entries]
+    state = next((file for file in files[max(len(recorded) - 1, 0):] if MIRROR_SCHEMA.get(file) == schema), None)
+    require(state in files, "unexpected_mirror_schema")
+    # 0001 also seeds the import singleton; a schema-only match must not certify it.
+    require(seeded == "1", "import_state_singleton_missing")
+    done = files.index(state) + 1
+    require(recorded == entries[:len(recorded)] and len(recorded) <= done, "ledger_does_not_match_schema")
+    require(all(file in MIRROR_SCHEMA for file in files[done:]), "unpinned_mirror_migration")
+    require(int(size) + int(largest) <= DISK_CAP, "insufficient_disk_headroom")
+    return {"schema": state, "recorded": recorded, "record": entries[len(recorded):done],
+            "apply": entries[done:], "database_bytes": int(size), "largest_table_bytes": int(largest)}
+
+
+def apply_migration(read, ref, env, file, record_only):
+    """Run the tracked runner from the exact revision; it refuses gaps, drift and conflicting receipts."""
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        for path in (*RUNNER, f"migrations/{file}"):
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(read(path))
+        user, password = (urllib.parse.quote(env[key], safe="") for key in ("PGUSER", "PGPASSWORD"))
+        url = f"postgresql://{user}:{password}@{env['PGHOST']}:5432/postgres?sslmode=verify-full"
+        args = ["python3", "-E", "-s", "-B", ".github/scripts/apply_migration.py", "--file", f"migrations/{file}",
+                "--applied-by", f"mb-mirror-migrate {ref}", "--expect-database", "postgres"]
+        result = subprocess.run(args + (["--record-only"] if record_only else []), capture_output=True, text=True,
+                                env={**ENV, "DATABASE_URL": url}, cwd=root, timeout=300)
+        print((result.stdout + result.stderr).strip())
+        require(result.returncode == 0, f"runner_refused_{file}")
+
+
+def quiet(migrator, remote):
+    for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
+        require(unit_off(unit), "competing_service_active")
+    require(remote is None or mirror_state(migrator) == remote, "replay_checkpoint_moved")
+
+
+def approved(read, mode, digest, planned_ref):
+    """The release approval for this exact plan and candidate SHA merges to main through a reviewed PR."""
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        require(len(keys) == len(set(keys)), "invalid_approvals")
+        return dict(pairs)
+    document = json.loads(read(APPROVALS), object_pairs_hook=unique)
+    require(isinstance(document, dict) and set(document) == {"approvals"} and
+            isinstance(document["approvals"], list), "invalid_approvals")
+    fields = {"mode", "plan", "ref", "verdict", "model", "reference"}
+    for item in document["approvals"]:
+        require(isinstance(item, dict) and set(item) == fields and all(isinstance(v, str) for v in item.values())
+                and item["mode"] in MIRROR_MODES[1:] and re.fullmatch(r"[a-f0-9]{64}", item["plan"])
+                and re.fullmatch(r"[a-f0-9]{40}", item["ref"]) and item["verdict"] == "approve"
+                and item["model"].strip() and item["reference"].strip(), "invalid_approvals")
+    return any(item["mode"] == mode and item["plan"] == digest and item["ref"] == planned_ref
+               for item in document["approvals"])
+
+
+def applier_locks():
+    """Hold the appliers' own host locks, so neither can start until the step ends."""
+    stack = ExitStack()
+    for path, unit in zip(APPLIER_LOCKS, (SERVICE, "nntunev2-mb-refresh.service")):
+        if not path.parent.is_dir():
+            # Without its state directory a job can only start if its unit is installed.
+            state = command("systemctl", "show", "--property=LoadState", unit).decode().strip()
+            require(state == "LoadState=not-found", "applier_lock_unavailable")
+        else:
+            handle = stack.enter_context(path.open("a"))
+            # A lock created here must stay usable by the applier that owns the state directory.
+            os.fchown(handle.fileno(), path.parent.stat().st_uid, path.parent.stat().st_gid)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                stack.close()
+                raise Refused("applier_running") from None
+    return stack
+
+
+def mirror(mode, ref, proof, read, migrator):
+    # The installed command must be the reviewed one at this SHA; its bytes join the plan digest.
+    require(Path(__file__).read_bytes() == read(SELF),
+            "installed_command_differs_from_main")
+    receipt = DEPLOY / "mirror-plan.json"
+    issued = {"nonce": os.urandom(16).hex(), "ref": ref}
+    if mode != "mirror-plan":
+        # Each issuance is unique and consumed by the first write attempt, so any refusal needs a new approval.
+        require(receipt.is_file(), "stale_plan")
+        issued = json.loads(receipt.read_text())
+        require(proof == issued["plan"], "stale_plan")
+        receipt.unlink()
+    with applier_locks():
+        locked_mirror(mode, ref, read, migrator, issued, receipt)
+
+
+def locked_mirror(mode, ref, read, migrator, issued, receipt):
+    entries = mirror_entries(read)
+    quiet(migrator, None)
+    remote = mirror_state(migrator)
+    owner = sql(migrator, "SELECT current_user;")
+    plan = mirror_plan(migrator, entries)
+    sizes = ("database_bytes", "largest_table_bytes")
+    state = {key: value for key, value in plan.items() if key not in sizes}
+    # Bound to the code that writes, not the SHA, so an approval can merge before the write.
+    code = [hashlib.sha256(read(path)).hexdigest() for path in (*RUNNER, SELF)]
+    branch = [migrator["PGHOST"], migrator["PGUSER"]]
+    digest = hashlib.sha256(json.dumps(
+        ["mirror", issued["nonce"], issued["ref"], branch, code, entries, state, remote, owner]).encode()).hexdigest()
+    if mode == "mirror-plan":
+        publish(receipt, json.dumps({**issued, "plan": digest}).encode(), 0o600)
+        print(json.dumps({"plan": digest, "ref": ref, **plan}))
+        return
+    require(digest == issued["plan"], "stale_plan")
+    require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
+    step = plan["record"] if mode == "mirror-record" else plan["apply"]
+    require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
+    for file, sha in step:
+        quiet(migrator, remote)
+        apply_migration(read, ref, migrator, file, mode == "mirror-record")
+        after = mirror_plan(migrator, entries)
+        require(after["schema"] == (plan["schema"] if mode == "mirror-record" else file) and
+                after["recorded"][-1:] == [(file, sha)], "readback_mismatch")
+    # An applier started mid-step breaks the backup and replay-state pairing; never report success.
+    quiet(migrator, remote)
+    print(json.dumps({"applied": [file for file, _ in step], **after}))
+
+
 def run(request):
     mode, ref, proof = parse(request)
     with (DEPLOY / "deploy.lock").open("a") as lock:
@@ -221,6 +395,9 @@ def run(request):
         config = json.loads(CONFIG.read_bytes())
         migrator, runtime = (connection(config, role) for role in ("migrator", "replay"))
         require(migrator["PGUSER"] != runtime["PGUSER"], "shared_database_identity")
+        if mode in MIRROR_MODES:
+            mirror(mode, ref, proof, read, migrator)
+            return
         for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
             require(unit_off(unit), "competing_service_active")
         check_credentials()

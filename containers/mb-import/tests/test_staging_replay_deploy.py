@@ -1,4 +1,6 @@
 import hashlib
+import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -51,6 +53,133 @@ class StagingTest(unittest.TestCase):
                 migrate.assert_not_called()
                 install.assert_not_called()
 
+    def test_mirror_plan_maps_schema_and_receipts(self):
+        entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
+                   ("0065_mb_mirror_slim.sql", "3" * 64)]
+        base = deploy.MIRROR_SCHEMA["0064_mb_cc0_refresh_state.sql"]
+        def plan(schema, rows=None, size="1|1", seeded="1"):
+            replies = [f"{'f' if rows is None else 't'}|{seeded}|{schema}|{size}"] + ([] if rows is None else [rows])
+            with patch.object(deploy, "sql", side_effect=replies):
+                return deploy.mirror_plan({}, entries)
+        fresh = plan(base)
+        self.assertEqual((fresh["record"], fresh["apply"]), (entries[:2], entries[2:]))
+        done = plan(deploy.MIRROR_SCHEMA["0065_mb_mirror_slim.sql"], "\n".join(" ".join(e) for e in entries))
+        self.assertEqual((done["record"], done["apply"]), ([], []))
+        rollback = entries + [("0066_restore.sql", "4" * 64)]
+        ledger = "\n".join(" ".join(entry) for entry in rollback)
+        with (patch.dict(deploy.MIRROR_SCHEMA, {"0066_restore.sql": base}),
+              patch.object(deploy, "sql", side_effect=[f"t|1|{base}|1|1", ledger])):
+            self.assertEqual(deploy.mirror_plan({}, rollback)["schema"], "0066_restore.sql")
+        for schema, rows, reason in ((base, f"0065_mb_mirror_slim.sql {'3' * 64}", "ledger_does_not_match_schema"),
+                                     (base, f"0001_a.sql {'9' * 64}", "ledger_does_not_match_schema"),
+                                     ("0" * 64, None, "unexpected_mirror_schema")):
+            with self.assertRaisesRegex(deploy.Refused, reason):
+                plan(schema, rows)
+        with self.assertRaisesRegex(deploy.Refused, "import_state_singleton_missing"):
+            plan(base, seeded="0")
+        with self.assertRaisesRegex(deploy.Refused, "insufficient_disk_headroom"):
+            plan(base, size=f"{deploy.DISK_CAP}|1")
+        with patch.dict(deploy.MIRROR_SCHEMA, clear=True, values={"0064_mb_cc0_refresh_state.sql": base}):
+            with self.assertRaisesRegex(deploy.Refused, "unpinned_mirror_migration"):
+                plan(base)
+
+    def test_mirror_steps_need_a_fresh_plan_and_stay_separate(self):
+        entries = [("0001_mb_mirror.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
+                   ("0065_mb_mirror_slim.sql", "3" * 64)]
+        db = {"schema": deploy.MIRROR_SCHEMA[entries[1][0]], "ledger": [], "fail": None}
+        files = {path: b"runner" for path in deploy.RUNNER}
+        files[deploy.SELF] = Path(deploy.__file__).read_bytes()
+        approvals = []
+        def read(path):
+            return json.dumps({"approvals": approvals}).encode() if path == deploy.APPROVALS else files[path]
+        def sql(env, statement, **_):
+            if "current_user;" in statement:
+                return "migrator"
+            if "to_regclass" in statement:
+                return f"{'t' if db['ledger'] else 'f'}|1|{db['schema']}|1|1"
+            return "\n".join(" ".join(row) for row in db["ledger"])
+        def runner(read, ref, env, file, record_only):
+            if db["fail"] == "silent":
+                return
+            if not record_only:
+                db["schema"] = deploy.MIRROR_SCHEMA[file]
+            db["ledger"].append(next(entry for entry in entries if entry[0] == file))
+            if db["fail"] == file:
+                raise deploy.Refused("client_lost_after_commit")
+        def plan(*modes, ref="a" * 40):
+            with patch("builtins.print") as printed:
+                deploy.mirror("mirror-plan", "a" * 40, None, read, env)
+            digest = json.loads(printed.call_args.args[0])["plan"]
+            approvals.extend({"mode": mode, "plan": digest, "ref": ref, "verdict": "approve",
+                              "model": "m", "reference": "r"} for mode in modes)
+            return digest
+        def refused(mode, digest, reason):
+            with self.assertRaisesRegex(deploy.Refused, reason):
+                deploy.mirror(mode, "c" * 40, digest, read, env)
+        env = {"PGHOST": "mirror", "PGUSER": "migrator"}
+        work = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, work)
+        lock = Path(work) / "replay.lock"
+        with (
+            patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "mirror_entries", return_value=entries),
+            patch.object(deploy, "unit_off", return_value=True), patch.object(deploy, "mirror_state", return_value="x"),
+            patch.object(deploy, "sql", side_effect=sql), patch.object(deploy, "apply_migration", side_effect=runner),
+            patch.object(deploy, "APPLIER_LOCKS", (lock, Path(work) / "absent" / "refresh.lock")),
+            patch.object(deploy, "command", return_value=b"LoadState=not-found\n"),
+        ):
+            refused("mirror-record", "b" * 64, "stale_plan")
+            self.assertNotEqual(plan(), plan(), "every issuance is unique")
+            refused("mirror-record", "b" * 64, "stale_plan")
+            digest = plan("mirror-apply")
+            refused("mirror-record", digest, "plan_not_approved_on_main")
+            refused("mirror-record", digest, "stale_plan")  # consumed by the refused attempt
+            refused("mirror-apply", plan("mirror-apply"), "nothing_to_do_in_this_step")
+            refused("mirror-record", plan("mirror-record", ref="c" * 40), "plan_not_approved_on_main")
+            digest = plan("mirror-record")
+            approvals.append({"mode": "mirror-record", "plan": digest, "verdict": "approve"})
+            refused("mirror-record", digest, "invalid_approvals")
+            approvals.pop()
+            with self.assertRaisesRegex(deploy.Refused, "invalid_approvals"):
+                deploy.approved(lambda path: b'{"approvals": [], "approvals": []}', "mirror-apply", digest, "a" * 40)
+            digest = plan("mirror-record")
+            files[deploy.RUNNER[0]] = b"changed runner"
+            refused("mirror-record", digest, "stale_plan")
+            files[deploy.RUNNER[0]] = b"runner"
+            digest = plan("mirror-record")
+            with lock.open("a") as held:
+                deploy.fcntl.flock(held, deploy.fcntl.LOCK_EX)
+                refused("mirror-record", digest, "applier_running")
+            refused("mirror-record", digest, "stale_plan")  # consumed before the applier locks
+            digest = plan("mirror-record")
+            with patch.object(deploy, "command", return_value=b"LoadState=loaded\n"):
+                refused("mirror-record", digest, "applier_lock_unavailable")
+            files[deploy.SELF] = b"other command"
+            refused("mirror-record", "b" * 64, "installed_command_differs_from_main")
+            files[deploy.SELF] = Path(deploy.__file__).read_bytes()
+            digest = plan("mirror-record")
+            with patch.object(deploy, "unit_off", return_value=False):
+                refused("mirror-record", digest, "competing_service_active")
+            digest = plan("mirror-record")
+            with patch.object(deploy, "mirror_state", side_effect=["x", "moved"]):
+                refused("mirror-record", digest, "replay_checkpoint_moved")
+            db["fail"] = "silent"
+            refused("mirror-record", plan("mirror-record"), "readback_mismatch")
+            # An interrupted backfill resumes from the receipts it left.
+            db["fail"] = entries[0][0]
+            refused("mirror-record", plan("mirror-record"), "client_lost_after_commit")
+            deploy.mirror("mirror-record", "c" * 40, plan("mirror-record"), read, env)
+            self.assertEqual((db["ledger"], db["schema"]), (entries[:2], deploy.MIRROR_SCHEMA[entries[1][0]]))
+            # A checkpoint that moves while 0065 commits fails the step; the next plan shows it applied.
+            digest = plan("mirror-apply")
+            with patch.object(deploy, "mirror_state", side_effect=["x", "x", "moved"]):
+                refused("mirror-apply", digest, "replay_checkpoint_moved")
+            with patch("builtins.print") as printed:
+                deploy.mirror("mirror-plan", "a" * 40, None, read, env)
+            final = json.loads(printed.call_args.args[0])
+            self.assertEqual((final["schema"], final["record"], final["apply"]), (entries[2][0], [], []))
+            self.assertEqual(deploy.parse(f"mirror-plan {'a' * 40}"), ("mirror-plan", "a" * 40, None))
+            with self.assertRaisesRegex(deploy.Refused, "incorrect_plan_argument"):
+                deploy.parse(f"mirror-apply {'a' * 40}")
 
 if __name__ == "__main__":
     unittest.main()

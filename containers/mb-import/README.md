@@ -425,32 +425,39 @@ matching, catalogue and art reads use primary keys, `mb_track`, the
 release title trigram and the release artist and group indexes, all of
 which remain.
 
-**Apply path: none yet, so `0065` ships dormant.** Merging it changes no
-database. No protected workflow can apply it today: `staging_apply.py`
-and the production schema lane select only `app` migrations, and the
-protected `mb-replay-staging.yml` dispatch is pinned to `0064`. Do not
-run `apply_migration.py` against the mirror by hand. The steps below
-start only after a reviewed change adds `0065` to a protected mirror
-apply path, and only after the Rank 168 production release is confirmed
-finished.
+**Apply path: the protected `mb-replay-staging.yml` mirror modes.**
+Never run `apply_migration.py` against the mirror by hand. The forced
+command checks the manifest's `mirror` entries at the dispatched `main`
+SHA, holds the replay and refresh jobs' host locks for its whole run,
+and compares the live `public.mb_*` schema digest with the reviewed pins
+in `MIRROR_SCHEMA` (exact files applied in order to empty PostgreSQL 18).
+
+- `mirror-plan` is read only. It prints a single-use plan digest, the
+  receipts to `record`, the migrations to `apply` and the sizes. It
+  refuses near the 50 GiB cap or without the `0001` import singleton.
+- `mirror-record` writes only missing receipts (`--record-only`), and
+  only when the live schema equals the pin of the last one. The Rank 157
+  mirror has no `public.schema_migrations`, so it records `0001`–`0064`.
+- `mirror-apply` applies pending entries in order, reading back each
+  receipt and schema pin.
+
+Each write needs the latest plan's digest and a merged
+[`mirror-approvals.json`](mirror-approvals.json) entry: exactly `mode`,
+`plan`, the plan's `ref`, `verdict: "approve"`, the release reviewer's
+`model` and a `reference` to the review in the task thread. A plan binds
+a nonce, the mirror login, the command and runner bytes, receipts,
+schema and checkpoint; the first write dispatch consumes it. After any
+refusal or a restored backup, plan again and continue from its report.
+
+Run these steps only after the Rank 168 production release has finished.
 Production reuses this mirror through a read-only Hyperdrive
 ([personal production](../../docs/ops/personal-production.md)), so
 follow the [production release](../../CONTRIBUTING.md#production-releases)
-gate: a release reviewer must answer APPROVE for the exact merged `main`
-SHA and the `0065` manifest SHA-256, recorded in the task thread, with an
-announced catalogue read window, before step 1. Steps 0 to 7 then run
-through that protected path.
+gate with an announced catalogue read window.
 
-0. Preflight, read only: `public.schema_migrations` on the mirror must
-   hold a receipt with the manifest SHA-256 for every mirror migration
-   before `0065`. The replay deploy creates `0064` without a receipt, and
-   the runner refuses `0065` while one is missing. Stop if any receipt is
-   missing or differs. Record a missing `0064` only through the
-   protected path's `--record-only` mode, after independently verifying its table matches
-   the exact file bytes, as a separately approved step; never use it to
-   skip a refusal. Check provider free disk: it must exceed the largest
-   table's total size plus its indexes and WAL for the rewrite, with the
-   50 GiB cap in mind.
+0. After any change to it, install `staging_replay_deploy.py` from `main`
+   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; mirror
+   modes refuse unless it matches the dispatched SHA's blob.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.
@@ -460,25 +467,30 @@ through that protected path.
 3. As the observer, run `mirror-size.sql` and keep the output as the
    before measurement. Also record exact `count(*)` for the ten catalogue
    tables; with writers stopped they must not change during the window.
-4. Apply `0065` through the protected path, only inside the announced read window: while its exclusive
+   Check provider free disk: it must exceed the largest table's total
+   size plus its indexes and WAL for the rewrite.
+4. Dispatch `mirror-plan`. If it lists receipts to record, get the
+   release approval for that digest, merge it, and dispatch
+   `mirror-record`; then plan again. Stop on any refusal.
+5. Get the release approval for the new plan, merge it, and dispatch
+   `mirror-apply` only inside the announced read window: while its exclusive
    lock request waits (the runner allows up to 10 s), later catalogue reads
    queue behind it, past the Worker's 1500 ms database deadline. If it
-   refuses or the client loses its connection, read back
-   `public.schema_migrations` for the exact `0065` receipt and check all
-   three objects before retrying or continuing: a commit can land after
-   the client gave up.
-5. Reclaim space table by table, smallest first, as the table owner:
+   refuses or the client loses its connection, plan again: a commit can
+   land after the client gave up, and the plan shows whether `0065` and
+   its receipt are in place.
+6. Reclaim space table by table, smallest first, as the table owner:
    `SET lock_timeout = '500ms'; VACUUM (FULL, ANALYZE) public.mb_<table>;`
    (retry a refused table when reads are quiet). Each run needs free
    disk at least the table's total size from step 3 and blocks reads of
    that table while it runs, so do this only while the mirror read
    binding is unset or in an announced read window.
-6. Run `mirror-size.sql` again. Compare the ten exact counts with step 3
+7. Run `mirror-size.sql` again. Compare the ten exact counts with step 3
    (they must match; `check-readiness.py` compares against the original
    import evidence, so it can reject a mirror replay has since moved).
    Run its release search and ordered recording probes. Post both
    measurements.
-7. Ask for allocated disk to be reduced to about 1.3 times the measured
+8. Ask for allocated disk to be reduced to about 1.3 times the measured
    database size. Re-enable only the applier recorded in step 1 and
    confirm its next packet applies.
 
