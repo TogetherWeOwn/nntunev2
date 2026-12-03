@@ -60,7 +60,9 @@ unconnected; this runtime is not a health probe, synthetic or auto-rollback.
   use, so a rollback finds only the cooldown and never a failure-only sample to
   misread. On re-upgrade, if the previous build opened windows meanwhile,
   pending v2 windows are discarded too, and the later cooldown is kept (capped
-  at one cooldown ahead).
+  at one cooldown ahead). If the previous build only consumed the shared
+  alarm, the next receipt finds closed v2 windows with no alarm armed and
+  deletes them and their rows unevaluated, so no alert arrives late.
   Only an eligible breach rendered by the existing renderer may attempt delivery.
   Closed shards/tombstones are cleaned and no alarm is rearmed when idle.
 - The alarm transaction removes closed windows and reserves a **global 300000ms

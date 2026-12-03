@@ -265,6 +265,15 @@ export class ErrorRateAlerts extends DurableObject {
     try {
       await this.ctx.storage.transaction(async (tx) => {
         const state = await readState(tx);
+        // Pending windows always keep the alarm armed. A closed window with no
+        // alarm means the previous build consumed it during a rollback, so drop
+        // the window and its rows instead of sending its alert late.
+        if (await tx.getAlarm() === null) {
+          const closed = state.windows.filter((item) => item.end <= receivedAt);
+          const closedKeys = closed.flatMap(shardKeys);
+          if (closedKeys.length) await tx.delete(closedKeys);
+          state.windows = state.windows.filter((item) => item.end > receivedAt);
+        }
         // A bounded coverage tombstone outlives capacity refusal and restart.
         // Receipts in it cannot later create a misleading complete prefix.
         if (state.lost !== null && receivedAt < state.lost.end) {

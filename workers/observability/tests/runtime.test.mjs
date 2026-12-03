@@ -650,6 +650,21 @@ test('re-upgrade drops windows the previous build saw traffic for and caps a far
   bounded(h);
 });
 
+test('re-upgrade after a quiet rollback drops a closed window instead of alerting late', async () => {
+  const h = await harness();
+  await ingestBreach(h);
+  assert.ok(h.storage.data.has(`rows:v2:${START}:0`), 'control: a pending breach window with rows');
+  // Rollback: the previous build's alarm saw no v1 window and cleared the shared alarm.
+  h.storage.alarm = null;
+  h.clock.now = START + 600000; await h.ingest(input([observation(true)]));
+  const state = h.storage.data.get('windows:v2');
+  assert.deepEqual(state.windows.map((window) => window.start), [START + 600000], 'only the fresh window remains');
+  assert.equal(h.storage.data.has(`rows:v2:${START}:0`), false, 'stranded rows are deleted');
+  await h.restart(); await h.close(START + 660000);
+  assert.equal(h.calls.fetch.length, 0, 'the closed pre-rollback breach is never delivered late');
+  bounded(h);
+});
+
 test('a 257-observation RPC batch is incomplete; its complete 256-row prefix cannot alert', async () => {
   const h = await harness();
   const reply = await h.ingest(input(batch(257, 257)));
