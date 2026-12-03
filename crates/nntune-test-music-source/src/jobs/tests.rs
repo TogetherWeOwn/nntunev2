@@ -70,7 +70,7 @@ fn track_job_progresses_to_a_named_file() {
     assert_eq!(track["isrc"], "ZZNNT2600001");
     assert_eq!(track["bytes"], s.config.catalogue[0].flac.len());
     assert_eq!(
-        (&done["assets"], &done["progress"]["tracks_done"]),
+        (&done["assets"], &done["progress"]["files"]),
         (&json!([]), &json!(1))
     );
     let default = post(&s, KEY, r#"{"type":"track","id":"trk-2"}"#, 103).json();
@@ -105,6 +105,7 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let ids = ["1.1=\"01-01.flac\"", "1.1=\"track-002.flac\"", "1.2=\"01-02.flac\"",
                "2.0=\"track-004.flac\"", "2.1=\"02-01.flac\""];
     assert_eq!(positions(&done), ids);
+    assert_eq!(done["assets"][0]["file"], "cover.jpg");
     start(&s, "track", "a", 3);
     assert_eq!(
         positions(&get(&s, "/v1/jobs/job-2", 6).json()),
