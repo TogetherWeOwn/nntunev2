@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use futures_util::stream::{LocalBoxStream, Stream, StreamExt};
 use nntune_music_source::transport::HttpRequest;
@@ -7,10 +7,19 @@ use super::fixtures::block_on;
 use super::pull_tests::{body, code, config, link, ABC, NOW};
 use super::{
     ticket_for, Download, FileProgress, FileStatus, HandoffError, IngestHandoff, IngestSink,
-    IngestStatus, PulledFile, SinkFile, SourceHandoff, VerifiedFile, MAX_FILE_BYTES,
+    IngestStatus, PulledFile, Regrant, SinkFile, SourceHandoff, VerifiedFile, MAX_FILE_BYTES,
 };
+use nntune_music_source::SignedLink;
 
-/// Serves `bodies` last first, then `abc`.
+thread_local! {
+    static CLOCK: Cell<u64> = const { Cell::new(NOW) };
+}
+fn clock() -> u64 {
+    CLOCK.with(Cell::get)
+}
+
+/// Serves `bodies` last first, then `abc`; each transfer takes 65 s, longer
+/// than the 60 s test grant.
 #[derive(Default)]
 struct FakeDownload {
     opened: RefCell<Vec<HttpRequest>>,
@@ -21,8 +30,25 @@ impl Download for FakeDownload {
     type Body = LocalBoxStream<'static, Result<Vec<u8>, ()>>;
     async fn open(&self, request: HttpRequest) -> Result<Self::Body, HandoffError> {
         self.opened.borrow_mut().push(request);
+        CLOCK.with(|c| c.set(c.get() + 65));
         let next = self.bodies.borrow_mut().pop();
         Ok(body(next.unwrap_or(&["ab", "c"])).boxed_local())
+    }
+}
+
+/// Grants `/f/2` for 60 s from `now`, or `stale` already expired.
+#[derive(Default)]
+struct FakeRegrant {
+    asked: RefCell<Vec<String>>,
+    stale: Cell<bool>,
+}
+
+impl Regrant for FakeRegrant {
+    async fn regrant(&self, file: &PulledFile, now: u64) -> Result<SignedLink, HandoffError> {
+        self.asked.borrow_mut().push(file.request_id.clone());
+        let mut fresh = link("https://src.example/f/2");
+        fresh.expires_at_unix = if self.stale.get() { now } else { now + 60 };
+        Ok(fresh)
     }
 }
 
@@ -59,15 +85,16 @@ impl IngestSink for FakeSink {
     }
 }
 
-type Handoff = SourceHandoff<FakeDownload, FakeSink, fn() -> u64>;
+type Handoff = SourceHandoff<FakeDownload, FakeRegrant, FakeSink, fn() -> u64>;
 
 fn handoff() -> Handoff {
-    let (download, sink) = Default::default();
+    let (download, regrant, sink) = Default::default();
     SourceHandoff {
         config: config("https://src.example/api"),
         download,
+        regrant,
         sink,
-        now_unix: || NOW,
+        now_unix: clock,
     }
 }
 
@@ -75,9 +102,11 @@ fn pulled(request: &str, file: &str, bytes: Option<u64>, sha256: Option<&str>) -
     let (file_id, sha256) = (file.into(), sha256.map(Into::into));
     let (isrc, disc_number, track_number, recording_mbid, ticket) = Default::default();
     let status = FileStatus::Pending;
+    let mut first = link("https://src.example/f/1");
+    first.expires_at_unix = clock() + 60;
     PulledFile {
         request_id: request.into(),
-        link: link("https://src.example/f/1"),
+        link: first,
         file: FileProgress {
             file_id,
             isrc,
@@ -100,6 +129,19 @@ fn submit_verifies_then_streams_into_the_sink_once_per_request_file() {
     let file = pulled("r-1", "f-1", Some(3), Some(&ABC.to_ascii_uppercase()));
     let ticket = block_on(h.submit(&file)).unwrap();
     assert_eq!((ticket.as_str(), opened()), (ticket_for(&file).as_str(), 2));
+    let urls: Vec<_> = h
+        .download
+        .opened
+        .borrow()
+        .iter()
+        .map(|r| r.url.clone())
+        .collect();
+    assert_eq!(urls, ["https://src.example/f/1", "https://src.example/f/2"]);
+    assert_eq!(
+        *h.regrant.asked.borrow(),
+        ["r-1"],
+        "pass two outlives the first grant"
+    );
     let verified = VerifiedFile {
         bytes: 3,
         sha256: ABC.into(),
@@ -143,5 +185,12 @@ fn submit_refuses_bad_sizes_and_digests_and_holds_pass_two_to_pass_one() {
         let r = block_on(h.submit(&pulled("r-9", "f-9", Some(3), None)));
         assert_eq!(code(r), ("body_differs", true), "{second:?}");
     }
+    h.regrant.stale.set(true);
+    let r = block_on(h.submit(&pulled("r-9", "f-9", Some(3), None)));
+    assert_eq!(
+        code(r),
+        ("link_expired", true),
+        "a stale regrant opens nothing"
+    );
     assert!(h.sink.accepted.borrow().is_empty());
 }

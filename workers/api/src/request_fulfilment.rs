@@ -47,7 +47,7 @@ pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub use deps::MemoryDeps;
 
-pub use handoff::{ticket_for, Download, IngestSink, SinkFile, SourceHandoff};
+pub use handoff::{ticket_for, Download, IngestSink, Regrant, SinkFile, SourceHandoff};
 pub use matching::match_target;
 pub use postgres::PgFulfilmentStore;
 pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
