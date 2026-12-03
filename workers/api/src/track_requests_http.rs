@@ -8,12 +8,19 @@
 //! non-enumerable.
 
 use super::*;
-use crate::track_requests::{self as tr, Allowance, CreateOutcome, TargetKind};
+use crate::track_requests::{
+    self as tr, Allowance, CreateOutcome, PlanFeatureOutcome, RequestStatus, StatusOutcome,
+    TargetKind,
+};
 
 pub(super) const ME_PATH: &str = "/v1/me/track-requests";
 pub(super) const CREATE_PATH: &str = "/v1/track-requests";
 pub(super) const SEARCH_PATH: &str = "/v1/track-requests/search";
 pub(super) const RELEASE_PATH: &str = "/v1/track-requests/release";
+pub(super) const ADMIN_PATH: &str = "/v1/admin/track-requests";
+pub(super) const ADMIN_ITEM_PREFIX: &str = "/v1/admin/track-requests/";
+pub(super) const ADMIN_PLAN_FEATURES_PATH: &str = "/v1/admin/plan-features";
+pub(super) const ADMIN_PLAN_FEATURE_PREFIX: &str = "/v1/admin/plan-features/";
 
 const SEARCHES_PER_MINUTE: u64 = 30;
 const CREATES_PER_MINUTE: u64 = 20;
@@ -40,6 +47,24 @@ struct ReleaseBody {
 struct CreateBody {
     kind: String,
     mbid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusBody {
+    status: String,
+    expected_status: String,
+    /// The request revision the page last saw.
+    expected_revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanFeatureBody {
+    enabled: bool,
+    monthly_quota: Option<u32>,
+    /// The plan feature revision the page last saw (0 for no row).
+    expected_revision: u64,
 }
 
 fn coded(code: &str, message: &str) -> Response {
@@ -436,4 +461,245 @@ where
             "artist_name": target.artist_name,
         }),
     )
+}
+
+/// `GET /v1/admin/track-requests` — the queue, open first, with the
+/// session binding the page's admin writes must echo. The custom binding
+/// header keeps its sweep out of reach of a cross-site navigation.
+pub(super) async fn admin_list<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let claims = match ctx.authenticate_admin(req, false).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    // Gated like the admin writes, with the sweep and the queue read in
+    // that one transaction: a deletion-fenced or demoted admin gets the
+    // plain 404 and sweeps nothing, and a failed check fails closed.
+    match ctx
+        .store
+        .admin_track_requests(&claims.user_id, ctx.now)
+        .await
+    {
+        Ok(Some(requests)) => json_response(
+            200,
+            serde_json::json!({"requests": requests, "session_binding": session_binding(&claims)}),
+        ),
+        Ok(None) | Err(_) => not_found(),
+    }
+}
+
+fn valid_request_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `PUT /v1/admin/track-requests/{id}` — decline, fulfil or reopen, only
+/// from `expected_status` at `expected_revision` and under the page's session binding.
+pub(super) async fn admin_set_status<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let claims = match ctx.authenticate_admin(req, true).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    let Some(id) = req
+        .path
+        .strip_prefix(ADMIN_ITEM_PREFIX)
+        .filter(|id| valid_request_id(id))
+    else {
+        return not_found();
+    };
+    let Some(body) = object_body::<StatusBody>(req) else {
+        return validation_failed("invalid request");
+    };
+    let (Some(status), Some(prior)) = (
+        RequestStatus::parse(&body.status),
+        RequestStatus::parse(&body.expected_status),
+    ) else {
+        return validation_failed("status must be open, fulfilled or declined");
+    };
+    match ctx
+        .store
+        .admin_set_track_request_status(
+            &claims.user_id,
+            id,
+            prior,
+            body.expected_revision,
+            status,
+            &ctx.source_ip,
+            ctx.now,
+        )
+        .await
+    {
+        Ok(StatusOutcome::Applied { previous }) => json_response(
+            200,
+            serde_json::json!({
+                "id": id, "status": status.as_str(), "previous_status": previous.as_str(),
+            }),
+        ),
+        Ok(StatusOutcome::NotFound | StatusOutcome::ActorNotAdmin) => not_found(),
+        Ok(StatusOutcome::OpenConflict) => {
+            coded("conflict", "another request for this item is open")
+        }
+        Ok(StatusOutcome::Stale { .. }) => coded("conflict", "this request's status changed"),
+        Err(_) => internal(),
+    }
+}
+
+/// `GET /v1/admin/plan-features` — every plan's track-request settings,
+/// with the session binding the page's writes must echo.
+pub(super) async fn admin_plan_features<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let claims = match ctx.authenticate_admin(req, false).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    // The role check and the read share one transaction, like the queue.
+    match ctx
+        .store
+        .admin_track_request_plan_features(&claims.user_id)
+        .await
+    {
+        Ok(Some(rows)) => {
+            let plans: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|row| {
+                    serde_json::json!({
+                        "plan_id": row.plan_id,
+                        "features": {
+                            tr::FEATURE_TRACK_REQUESTS: {
+                                "enabled": row.enabled,
+                                "monthly_quota": row.monthly_quota,
+                                "updated_at": row.updated_at,
+                                "revision": row.revision,
+                            },
+                        },
+                    })
+                })
+                .collect();
+            json_response(
+                200,
+                serde_json::json!({"plans": plans, "session_binding": session_binding(&claims)}),
+            )
+        }
+        Ok(None) | Err(_) => not_found(),
+    }
+}
+
+/// `PUT /v1/admin/plan-features/{plan}/track_requests` — switch the
+/// feature for one paid plan and set its monthly quota, only from
+/// `expected_revision` and under the page's session binding.
+pub(super) async fn admin_set_plan_feature<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let claims = match ctx.authenticate_admin(req, true).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    let Some((plan_id, feature)) = req
+        .path
+        .strip_prefix(ADMIN_PLAN_FEATURE_PREFIX)
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return not_found();
+    };
+    if feature != tr::FEATURE_TRACK_REQUESTS
+        || plan_id.is_empty()
+        || plan_id.len() > 32
+        || !plan_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return not_found();
+    }
+    let Some(body) = object_body::<PlanFeatureBody>(req) else {
+        return validation_failed("invalid request");
+    };
+    if plan_id == crate::plan_limits::PlanId::Free.as_str() {
+        return validation_failed("the reserved free plan carries no features");
+    }
+    if body
+        .monthly_quota
+        .is_some_and(|quota| quota > tr::MAX_MONTHLY_QUOTA)
+    {
+        return validation_failed("monthly_quota must be 0 to 10000");
+    }
+    match ctx
+        .store
+        .admin_set_track_request_plan_feature(
+            &claims.user_id,
+            plan_id,
+            body.expected_revision,
+            body.enabled,
+            body.monthly_quota,
+            &ctx.source_ip,
+            ctx.now,
+        )
+        .await
+    {
+        Ok(PlanFeatureOutcome::Applied { previous }) => json_response(
+            200,
+            serde_json::json!({
+                "plan_id": plan_id,
+                "feature": tr::FEATURE_TRACK_REQUESTS,
+                "enabled": body.enabled,
+                "monthly_quota": body.monthly_quota,
+                "previous": previous.map(|(enabled, quota)| serde_json::json!({
+                    "enabled": enabled, "monthly_quota": quota,
+                })),
+            }),
+        ),
+        Ok(PlanFeatureOutcome::PlanMissing | PlanFeatureOutcome::ActorNotAdmin) => not_found(),
+        Ok(PlanFeatureOutcome::Stale) => coded("conflict", "this plan's settings changed"),
+        Err(_) => internal(),
+    }
 }

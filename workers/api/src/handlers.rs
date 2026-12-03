@@ -1626,6 +1626,15 @@ pub trait Store {
     {
         async { Err(StoreError) }
     }
+    /// Every plan's feature row, read in one transaction gated like the
+    /// admin writes (`None`: the actor no longer qualifies).
+    fn admin_track_request_plan_features(
+        &self,
+        _actor_user_id: &str,
+    ) -> impl Future<Output = Result<Option<Vec<crate::track_requests::PlanFeatureRow>>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
     /// Claim a member rate slot in one transaction under the user-row
     /// deletion fence (`None`: missing or fenced account; no slot written).
     fn reserve_member_rate_limit(
@@ -9824,6 +9833,23 @@ where
         ("POST", requests::RELEASE_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::release(ctx, req, expected_session_binding)).await
         }
+        ("GET", requests::ADMIN_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::admin_list(ctx, req, expected_session_binding)).await
+        }
+        ("PUT", path)
+            if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_ITEM_PREFIX) =>
+        {
+            heap_route(|| requests::admin_set_status(ctx, req, expected_session_binding)).await
+        }
+        ("GET", requests::ADMIN_PLAN_FEATURES_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::admin_plan_features(ctx, req, expected_session_binding)).await
+        }
+        ("PUT", path)
+            if ctx.cfg.track_requests && path.starts_with(requests::ADMIN_PLAN_FEATURE_PREFIX) =>
+        {
+            heap_route(|| requests::admin_set_plan_feature(ctx, req, expected_session_binding))
+                .await
+        }
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served
         // native paths); unserved shapes stay 404 on preflight too.
@@ -12769,6 +12795,18 @@ pub(crate) mod tests {
                     .then(a.id.cmp(&b.id))
             });
             Ok(Some(rows))
+        }
+        async fn admin_track_request_plan_features(
+            &self,
+            actor_user_id: &str,
+        ) -> Result<Option<Vec<crate::track_requests::PlanFeatureRow>>, StoreError> {
+            let admin = crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) && !self.deleting_users.borrow().contains(actor_user_id);
+            Ok(admin.then(|| self.track_plan_features.borrow().clone()))
         }
         async fn reserve_member_rate_limit(
             &self,
