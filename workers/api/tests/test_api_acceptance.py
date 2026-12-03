@@ -77,7 +77,7 @@ class StreamLegTest(unittest.TestCase):
             live["s1"] = live["s2"] = {"play_id": "p"}
             raise acc.Failure("boom")
         rows = [("r", 1, 1, "a1b2c3d4-0000-4000-8000-000000000000")]
-        with mock.patch.object(acc, "tracks_sweep", return_value=rows), mock.patch.object(acc, "track_read"), \
+        with mock.patch.object(acc, "tracks_sweep", return_value=(rows, False)), mock.patch.object(acc, "track_read"), \
                 mock.patch.object(acc, "plays_suite", failing_suite), mock.patch.object(acc, "end") as end:
             with self.assertRaisesRegex(acc.Failure, "boom"):
                 acc.run(self.base, "ntk_x", TRACK, 2)

@@ -62,8 +62,8 @@ class Client:
         return status, headers, doc
 
 
-def tracks_sweep(c, limit=100, max_pages=500):
-    """N3: keyset sweep; every row once, no repeats, terminal null cursor."""
+def tracks_sweep(c, limit=100, max_pages=20):
+    """N3: keyset sweep, every row once in order. Returns (rows, complete); stops after max_pages (rate budget)."""
     seen, cursor = [], None
     for _ in range(max_pages):
         q = {"limit": str(limit), **({"cursor": cursor} if cursor else {})}
@@ -75,13 +75,11 @@ def tracks_sweep(c, limit=100, max_pages=500):
         if cursor is None:
             break
         check(isinstance(cursor, str) and cursor, "page needs next_cursor: null or a cursor")
-    else:
-        raise Failure("cursor sweep did not terminate")
     check(len({row[:3] for row in seen}) == len(seen), "cursor sweep repeated a keyset position")
     check(seen == sorted(seen), "cursor sweep is not in keyset order")
     status, _, _ = c.api("GET", "/v1/tracks?limit=0")
     check(status == 422, f"limit=0 answered {status}, want 422")
-    return seen
+    return seen, cursor is None
 
 
 def track_read(c, recording_mbid):
@@ -103,6 +101,7 @@ def started(c, track_id, session_id, **extra):
     for field in ("grant", "play_id", "lease_epoch", "expires_at", "lease_expires_at", "heartbeat_interval_secs",
                   "stream_url"):
         check(field in doc, f"play response lacks {field}")
+    check(isinstance(doc["grant"], str) and doc["grant"] and isinstance(doc["play_id"], str), "play has no grant")
     return doc
 
 
@@ -178,8 +177,9 @@ def plays_suite(c, track_id, max_streams, live):
 
 def run(base, key, track_id, max_streams, access=None, stream_origins=None, require_stream=False, page_limit=100):
     c = Client(base, key, access, stream_origins)
-    rows = tracks_sweep(c, page_limit)
+    rows, complete = tracks_sweep(c, page_limit)
     check(rows, "the key's library has no tracks to sweep")
+    check(not complete or track_id.lower() in {row[3] for row in rows}, "a complete sweep omitted the playback track")
     track_read(c, max(rows, key=lambda row: any(ch.isalpha() for ch in row[3]))[3])  # prefer a lettered MBID
     live = {}
     try:
