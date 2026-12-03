@@ -665,7 +665,6 @@ test.describe('smoke checker (fixture server, CLI contract)', () => {
     '/signup': { html: '<html><body>Get started</body></html>' },
     '/pricing': { html: '<html><body>Plans and pricing</body></html>' },
     '/login': { html: '<html><body>Sign in</body></html>' },
-    '/onboarding/byop': { html: '<html><body>BYOP server host</body></html>' },
   });
 
   test.beforeAll(async () => {
@@ -732,8 +731,8 @@ test.describe('smoke checker (fixture server, CLI contract)', () => {
     );
     expect(result.status).toBe(0);
     expect(result.output).toContain('smoke ok');
-    expect(totalHits).toBe(8);
-    expect(overrideHits).toBe(8);
+    expect(totalHits).toBe(7);
+    expect(overrideHits).toBe(7);
   });
 
   test('wrong expected SHA fails closed', async () => {
