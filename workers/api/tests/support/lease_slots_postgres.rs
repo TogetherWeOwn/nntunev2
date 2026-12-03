@@ -2,7 +2,7 @@
 //! statements: a live extra slot holds the one-lease acquisition, holder
 //! writes reach the extra slot, and a heartbeat queued behind the account
 //! lock cannot revive a slot the acquisition sealed. Ordinary starts fill
-//! slots up to the plan cap.
+//! slots up to the plan cap the account holds under the lock.
 use super::{blocker_observer::observe_blocked, disposable_accounts};
 use nntune_api::handlers::Store;
 use nntune_api::playback::LeaseAcquire;
@@ -161,7 +161,9 @@ async fn start(user: &str, session: &str, play: &str, now: u64) -> LeaseAcquire 
         play,
         now,
         false,
-        2,
+        // A stale, wider cap from before the lock: admission must still
+        // honour the plan the account holds now (two streams below).
+        3,
     )
     .await
     .unwrap()
@@ -186,6 +188,20 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         .unwrap()
         .get(0);
     let now = now as u64;
+    // Only this test uses the `max` plan; give it two streams and an
+    // active subscription for the account. Restored below.
+    raw.execute(
+        "UPDATE public.plans SET max_concurrent_streams = 2 WHERE id = 'max'",
+        &[],
+    )
+    .await
+    .unwrap();
+    raw.execute(
+        "INSERT INTO public.subscriptions (user_id,stripe_subscription_id,stripe_customer_id,stripe_subscription_item_id,stripe_price_id,plan_id,status,paid_through_at) VALUES ($1,$1,$1,$1,'synthetic-price','max','active',now() + interval '1 hour')",
+        &[&user],
+    )
+    .await
+    .unwrap();
     let user = user.as_str();
     assert_eq!(
         start(user, "a", "play-a", now).await,
@@ -224,6 +240,35 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
         other => panic!("a one-stream start must be held, got {other:?}"),
     }
+    // A downgrade to one stream committed after the caller read two: the
+    // slot 0 holder's start is held while slot 1 is live, even on takeover.
+    let set_cap = |cap: i32| {
+        let raw = &raw;
+        async move {
+            raw.execute(
+                "UPDATE public.plans SET max_concurrent_streams = $1 WHERE id = 'max'",
+                &[&cap],
+            )
+            .await
+            .unwrap();
+        }
+    };
+    set_cap(1).await;
+    let downgraded = acquire(
+        disposable_accounts::connect_guarded().await.unwrap(),
+        user,
+        "a",
+        "track",
+        "play-a1",
+        now,
+        true,
+        2,
+    );
+    match downgraded.await.unwrap() {
+        LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
+        other => panic!("a downgraded start must be held, got {other:?}"),
+    }
+    set_cap(2).await;
     // Ending a play frees its slot at once for the next start.
     assert!(store()
         .await
@@ -259,5 +304,17 @@ async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
         LeaseAcquire::Acquired { epoch: 2 }
     );
     assert!(!touch(now + 49).await);
+    raw.execute(
+        "UPDATE public.plans SET max_concurrent_streams = 1 WHERE id = 'max'",
+        &[],
+    )
+    .await
+    .unwrap();
+    raw.execute(
+        "DELETE FROM public.subscriptions WHERE user_id = $1",
+        &[&user],
+    )
+    .await
+    .unwrap();
     accounts.cleanup().await;
 }

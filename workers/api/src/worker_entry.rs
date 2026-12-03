@@ -716,6 +716,72 @@ pub(crate) async fn seal_lapsed_leases(
     Ok(())
 }
 
+/// The account's concurrent-stream cap read inside the locked admission
+/// transaction: the live subscription's effective plan, then its `plans`
+/// row. A missing row or an unentitled account reads as the `free` caps.
+async fn locked_concurrency_cap(
+    client: &impl PgQuery,
+    user_id: &str,
+    now: u64,
+) -> Result<u32, StoreError> {
+    let rows = client
+        .query_typed(
+            crate::billing::subscription_live_select_statement(),
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if rows.len() > 1 {
+        return Err(StoreError);
+    }
+    let subscription = rows
+        .first()
+        .map(|row| {
+            Ok::<_, StoreError>(crate::playback::SubscriptionRow {
+                plan_id: row.try_get("plan_id").map_err(|_| StoreError)?,
+                status: row.try_get("status").map_err(|_| StoreError)?,
+                cancel_at_period_end: row
+                    .try_get("cancel_at_period_end")
+                    .map_err(|_| StoreError)?,
+                paid_through_at_unix: row
+                    .try_get("paid_through_at_unix")
+                    .map_err(|_| StoreError)?,
+                grace_until_unix: row.try_get("grace_until_unix").map_err(|_| StoreError)?,
+                current_period_end_unix: row
+                    .try_get("current_period_end_unix")
+                    .map_err(|_| StoreError)?,
+            })
+        })
+        .transpose()?;
+    let effective = crate::billing::resolve_effective_plan(
+        subscription.as_ref().map(|row| row.as_view()),
+        i64::try_from(now).unwrap_or(i64::MAX),
+    );
+    if !effective.entitled {
+        return Ok(crate::plan_limits::PlanId::Free
+            .caps()
+            .max_concurrent_streams);
+    }
+    let rows = client
+        .query_typed(
+            crate::plan_limits::plan_caps_select_statement(),
+            &[(&effective.plan.as_str(), Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    match rows.as_slice() {
+        [] => Ok(crate::plan_limits::PlanId::Free
+            .caps()
+            .max_concurrent_streams),
+        [row] => u32::try_from(
+            row.try_get::<_, i32>("max_concurrent_streams")
+                .map_err(|_| StoreError)?,
+        )
+        .map_err(|_| StoreError),
+        _ => Err(StoreError),
+    }
+}
+
 /// One-lease acquisition (private listening, browser and Subsonic
 /// playback) on slot 0. Call under the account lock: while any extra slot
 /// is still live from an ordinary multi-stream plan, the account already
@@ -1809,6 +1875,14 @@ impl PgStore {
                     return Err(StoreError);
                 }
                 classify_play_privacy(&tx, user_id, session_id, &key, now).await?;
+                // The caller read the plan before the lock; a newer request
+                // may have committed under a lowered cap since. Never widen
+                // past the plan the account holds now.
+                let max_streams = if max_streams > 1 {
+                    max_streams.min(locked_concurrency_cap(&tx, user_id, now).await?)
+                } else {
+                    max_streams
+                };
                 // One stream (the private path, or a cap-1 plan) means one
                 // live lease in all: refuse while any extra slot is live.
                 if max_streams <= 1 {
