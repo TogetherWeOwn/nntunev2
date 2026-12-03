@@ -343,10 +343,12 @@ fn a_link_expired_on_arrival_is_never_handed_off() {
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
     complete(&d, "r1", vec![file("f1", 1)]);
-    // Valid when requested (clock 900), expired by the reply (clock 1000).
+    // Valid when requested (clock 900), expired by the reply (clock 1000);
+    // the tick's own time (900) would still call it usable.
     (d.clock, d.source.link_expiry) = (vec![1_000, 900].into(), Some(1_000));
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    block_on(run_tick(&d, 900)).unwrap();
     let job = d.store.job("r1").unwrap();
+    assert_eq!(job.state.as_str(), "pulling");
     assert_eq!(job.last_error.as_deref(), Some("link_unusable"));
     assert!(d.ingest.submitted.borrow().is_empty());
 }
