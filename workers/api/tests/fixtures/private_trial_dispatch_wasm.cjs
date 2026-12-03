@@ -164,6 +164,10 @@ test('only releases and relationships in the session library may fill artwork', 
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
   ]);
   calls.length = 0;
+  const { ART_ENABLED: _, ...disabled } = env;
+  const plain = await dispatch(new Request(`${origin}/v1/releases/${id(11)}`, { headers: { cookie } }), disabled);
+  assert.equal((await plain.json()).release.cover_dominant_color, null, 'artwork off: no colour read');
+  assert.deepEqual(calls, []);
   const colour = async () => (await (await art(`releases/${id(11)}`)).json()).release.cover_dominant_color;
   assert.equal(await colour(), null, 'a failed colour read leaves the field null');
   colours = { [id(11)]: '#2080c0', [id(21)]: '#ffffff' };
