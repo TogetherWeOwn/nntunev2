@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { rootCertificates } from 'node:tls';
 import { test } from 'node:test';
 import {
@@ -168,6 +173,33 @@ test('api-arm preflight refuses an over-cap writer while the auth pool passes', 
   await featureArm('verify:arm', accepted, { api: withZone(provider(base)) });
   await assert.rejects(featureArm('verify:arm', accepted,
     { api: withZone(provider(base, streamOff, { [app]: 60, [auth]: 5, [writer]: 6 })) }), /pool exceeds/);
+});
+
+test('a malformed plan refuses ingest checks with fixed text and leaves disarm and rollback modes working', async () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const tmp = mkdtempSync(join(tmpdir(), 'feature-arm-plan-'));
+  try {
+    for (const file of ['ci/production-feature-arm.mjs', 'ci/production-first-launch-provider.mjs',
+      'ci/production-maintenance/seed.mjs', 'bin/smoke.mjs']) cpSync(join(root, file), join(tmp, file));
+    writeFileSync(join(tmp, 'ci/production-ingest-connection-plan.json'), '{ not json');
+    const copy = await import(pathToFileURL(join(tmp, 'ci/production-feature-arm.mjs')).href);
+    const zone = '9'.repeat(32);
+    const phase = name => ({ ...env, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+      ACCEPTED_MODE: name, PHASE: name });
+    const api = async (path, ...rest) => (path === '/zones/' + zone
+      ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } }
+      : provider(base)(path, ...rest));
+    await copy.featureArm('verify:off', phase('api-disarm'), { api });
+    assert.equal((await copy.featureArm('prior', phase('api-disarm'), { api })).version, version);
+    assert.equal((await copy.featureArm('prior-stream', phase('stream-disarm'), { api })).version, streamVersion);
+    await assert.rejects(copy.featureArm('verify:arm', phase('api-arm'), { api }), SyntaxError);
+    // At the CLI boundary the failure is the fixed diagnostic alone, never the parser's text.
+    assert.throws(() => execFileSync(process.execPath, [join(tmp, 'ci/production-feature-arm.mjs'), 'hyperdrive'],
+      { env: { PATH: process.env.PATH }, stdio: 'pipe' }), error => error.stderr.toString() ===
+      'Feature-arm operation refused. Reconcile protected records and provider audit before retrying.\n');
+  } finally {
+    rmSync(tmp, { recursive: true });
+  }
 });
 
 test('off readback refuses any remaining ingest arm or binding', async () => {
