@@ -646,9 +646,11 @@ dependencies = [
 name = "nntune-music-source"
 version = "0.1.0"
 dependencies = [
+ "hmac",
  "nntune-ssrf-guard",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

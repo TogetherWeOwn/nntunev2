@@ -182,3 +182,89 @@ fn matcher_table() {
     ];
     check(cases);
 }
+
+#[test]
+fn matcher_table_artist_title() {
+    use ReviewReason::*;
+    let at_rec = |mbid, len| {
+        rec(
+            mbid,
+            "the  example band",
+            "DON\u{2019}T STOP",
+            len,
+            OTHER_ISRC,
+        )
+    };
+    let no_ids = || SourceTrack {
+        upc: None,
+        isrc: None,
+        ..source()
+    };
+    #[rustfmt::skip]
+    let cases: Vec<Case> = vec![
+        ("artist+title+length near-exact", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_2, Some(201_900))], ..Default::default() },
+            by(REC_2, MatchBasis::ArtistTitleLength)),
+        ("artist+title length exactly at the 2 s limit", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_2, Some(202_000))], ..Default::default() },
+            by(REC_2, MatchBasis::ArtistTitleLength)),
+        ("artist+title length too far", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_2, Some(202_100))], ..Default::default() }, review(&[NoCandidate])),
+        ("artist+title two close recordings", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_1, Some(200_000)), at_rec(REC_2, Some(199_000))], ..Default::default() },
+            review(&[ArtistTitleAmbiguous])),
+        ("artist+title with an unknown-length twin", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_1, Some(200_000)), at_rec(REC_2, None)], ..Default::default() },
+            review(&[ArtistTitleLengthUnknown])),
+        ("artist+title without a source duration", SourceTrack { duration_ms: None, ..no_ids() },
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_2, Some(200_000))], ..Default::default() }, review(&[ArtistTitleLengthUnknown])),
+        ("artist+title is near-exact, not fuzzy", SourceTrack { title: "Dont Stop".into(), ..no_ids() },
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_2, Some(200_000))], ..Default::default() }, review(&[NoCandidate])),
+        ("artist+title rows for another artist are ignored", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![rec(REC_2, "Someone Else", "Don't Stop", Some(200_000), OTHER_ISRC)], ..Default::default() },
+            review(&[NoCandidate])),
+        ("inconclusive barcode then artist+title", SourceTrack { isrc: None, ..source() },
+            MbEvidence { releases_for_barcode: vec![good_release()], recordings_for_artist_title: vec![at_rec(REC_2, Some(200_000))], ..Default::default() },
+            by(REC_2, MatchBasis::ArtistTitleLength)),
+        ("reasons accumulate across inconclusive paths", SourceTrack { isrc: None, duration_ms: None, ..source() },
+            MbEvidence { releases_for_barcode: vec![good_release()], recordings_for_artist_title: vec![at_rec(REC_2, Some(200_000))], ..Default::default() },
+            review(&[BarcodeIsrcMissing, ArtistTitleLengthUnknown])),
+        ("text candidate carrying another isrc", no_upc(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_2, Some(200_000))], ..Default::default() }, review(&[ArtistTitleIsrcConflict])),
+        ("text candidate without isrcs may match an isrc source", no_upc(),
+            MbEvidence { recordings_for_artist_title: vec![rec(REC_2, "The Example Band", "Don't Stop", Some(200_000), "")], ..Default::default() },
+            by(REC_2, MatchBasis::ArtistTitleLength)),
+        ("text candidate with conflicting duplicate lengths beside a clean one", no_ids(),
+            MbEvidence { recordings_for_artist_title: vec![at_rec(REC_1, Some(200_000)), at_rec(REC_1, Some(260_000)), at_rec(REC_2, Some(200_000))], ..Default::default() },
+            review(&[ArtistTitleAmbiguous])),
+    ];
+    check(cases);
+}
+
+#[test]
+fn reason_codes_are_stable_and_unique() {
+    use ReviewReason::*;
+    // These strings are persisted by the fulfilment queue: never change one.
+    #[rustfmt::skip]
+    let all = [
+        (NoCandidate, "no_candidate"),
+        (BarcodeAmbiguous, "barcode_ambiguous"),
+        (BarcodePositionMissing, "barcode_position_missing"),
+        (BarcodePositionNotOnRelease, "barcode_position_not_on_release"),
+        (BarcodeIsrcMismatch, "barcode_isrc_mismatch"),
+        (BarcodeIsrcMissing, "barcode_isrc_missing"),
+        (IsrcAmbiguous, "isrc_ambiguous"),
+        (IsrcLengthMismatch, "isrc_length_mismatch"),
+        (ArtistTitleAmbiguous, "artist_title_ambiguous"),
+        (ArtistTitleLengthUnknown, "artist_title_length_unknown"),
+        (ArtistTitleIsrcConflict, "artist_title_isrc_conflict"),
+    ];
+    for (reason, code) in all {
+        assert_eq!(reason.as_str(), code);
+    }
+    assert_eq!(MatchBasis::Isrc.as_str(), "isrc");
+    assert_eq!(
+        MatchBasis::ArtistTitleLength.as_str(),
+        "artist_title_length"
+    );
+}
