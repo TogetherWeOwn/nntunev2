@@ -59,6 +59,7 @@ fn enabled() -> Harness {
         enabled,
         monthly_quota: quota,
         updated_at: 0,
+        revision: 0,
     })
     .collect();
     let mut mirror = h.store.track_mirror.borrow_mut();
