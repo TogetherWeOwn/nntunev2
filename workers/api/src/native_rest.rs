@@ -553,6 +553,7 @@ pub fn scope_for_operation(method: &str, path: &str) -> RouteDecision {
                 || path == "/v1/releases"
                 || one_segment_after("/v1/releases/", path)
                 || path == "/v1/tracks"
+                || one_segment_after("/v1/tracks/", path)
                 || path == "/v1/search"
                 || path == "/v1/playlists"
                 || target_after("/v1/playlists/", path)
