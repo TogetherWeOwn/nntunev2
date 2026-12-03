@@ -40,9 +40,7 @@ pub const REGISTRY: &[CodeSpec] = &[
         status: 500,
         retryable: true,
     },
-    // The mirror did not answer in budget (deadline expiry) or refused
-    // the connection: overload, not a defect, so callers back off and
-    // retry instead of treating the read as failed.
+    // Mirror overload (deadline expiry or refused connection): retryable.
     CodeSpec {
         code: "service_unavailable",
         status: 503,

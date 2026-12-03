@@ -38,12 +38,9 @@
 //!   real `nntune-logging` emitter, with the stage string as the only
 //!   operational field beyond the build identity — no SQL, parameters,
 //!   connection details, driver text or user input (sentinel scan);
-//! - handlers map a deadline expiry or refused connection (`Timeout`,
-//!   `Connect`) to the retryable 503 `service_unavailable` body and a
-//!   rejected query or undecodable row (`Query`, `Decode`) to the
-//!   generic 500 `internal_error` body; never a 404, never cached
-//!   (anti-enumeration unchanged). Rank 157 changed timeouts from 500 to
-//!   503: overload is not a defect, and callers retry a 503.
+//! - handlers map `Timeout`/`Connect` to the retryable 503
+//!   `service_unavailable` and `Query`/`Decode` to the generic 500
+//!   `internal_error`; never a 404, never cached (Rank 157).
 //!
 //! No real database, Hyperdrive or network.
 
@@ -421,8 +418,6 @@ impl SuccessCache for FakeCache {
     }
 }
 
-/// The wire mapping each stage must render: overload stages are the
-/// retryable 503, defect stages the generic 500.
 fn assert_stage_mapping(stage: RepoStage, resp: &nntune_mb::ApiResponse) {
     let (status, code) = match stage {
         RepoStage::Timeout | RepoStage::Connect => (503, "service_unavailable"),

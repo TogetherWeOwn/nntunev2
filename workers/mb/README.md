@@ -46,8 +46,7 @@ no DB detail leaves the worker.
 Every Hyperdrive connect and every repository query runs under its own
 1500 ms deadline (`DB_OPERATION_DEADLINE_MS`, covering the 600 ms search
 SLO with headroom for a cold start); a timeout is the retryable `503`,
-never a 500 or a 404. A search runs every similarity tier (below) under
-that one deadline. Connect also sets `statement_timeout` to the same budget,
+never a 404. Connect also sets `statement_timeout` to the same budget,
 so a timed-out query is aborted server-side instead of holding its
 pooled backend connection. Each failed repository call emits one staged
 `mb.db.failed` log line (`stage` of `connect`/`query`/`decode`/`timeout`
@@ -118,10 +117,8 @@ Hyperdrive-only reads `lib.rs:816-895`.)
 - Only successes are cached (a successful search with zero hits counts).
   400/404/500 responses are `no-store` and written to neither cache.
   KV failures degrade to plain DB reads; a missing `MB_CACHE` binding
-  disables KV, a missing/unreachable `MB_DB` yields the retryable `503`
-  (`service_unavailable`), as does any connect or query that exceeds its
-  deadline (staged `timeout`, never cached); a rejected query or
-  undecodable row is the generic `500`.
+  disables KV, a missing/unreachable `MB_DB` or a deadline expiry yields
+  the retryable `503` (staged `connect`/`timeout`, never cached).
   (Sources: success-only envelope `lib.rs:398-422`; KV degrade/no-op
   `lib.rs:772-805`; `repo_error_response` maps repository stages to
   503/500 and `src/api_error.rs` registers both codes.)
@@ -159,25 +156,6 @@ Hyperdrive-only reads `lib.rs:816-895`.)
   `workers/mb/wrangler.toml:53-58,75-77,100-102`;
   `docs/ops.md:63-64,330,373`;
   `docs/adr/0003-cache-scope.md:69-77`; JSON-only routes `lib.rs:1132-1159`.)
-
-## Search access path
-
-`search_sql` filters with `pg_trgm`'s `%` through the title GIN index and
-orders by `score DESC, label, mbid`. `%` admits rows at or above
-`pg_trgm.similarity_threshold`, and the GIN index can only discard rows
-that share too few of the query's trigrams. At the default floor (0.3) a
-common word such as "the" already shares enough trigrams, so on the
-6M-release mirror one query can send hundreds of thousands of rows to the
-heap recheck.
-
-`PgRepo::search` therefore deepens the floor (`SEARCH_SIMILARITY_TIERS`:
-0.7, 0.5, 0.4, then the 0.3 default) inside one read-only transaction
-with `SET LOCAL`, and stops at the first tier that fills the page. The
-result is exact: rows below a floor score lower than every row above it,
-so a full page at a higher floor is the page the 0.3 query returns. All
-tiers share the one 1500 ms deadline. Release hits read the artist name
-through a scalar subquery that Postgres evaluates after the top-N sort,
-one primary-key probe per returned hit.
 
 ## p95 methodology (acceptance input)
 

@@ -104,7 +104,7 @@ impl SuccessCache for FakeCache {
 /// group, so envelope shapes, TTLs and keys are pinned end to end.
 #[derive(Default)]
 struct W6bRepo {
-    fail: bool,
+    fail: Option<RepoStage>,
 }
 
 impl W6bRepo {
@@ -141,15 +141,15 @@ impl MbRepo for W6bRepo {
     }
 
     async fn release_group(&self, _mbid: &str) -> Result<Option<ReleaseGroup>, RepoError> {
-        if self.fail {
-            return Err(RepoError::new(RepoStage::Query));
+        if let Some(stage) = self.fail {
+            return Err(RepoError::new(stage));
         }
         Ok(Some(Self::group()))
     }
 
     async fn group_releases(&self, _group_mbid: &str) -> Result<Option<Vec<Release>>, RepoError> {
-        if self.fail {
-            return Err(RepoError::new(RepoStage::Query));
+        if let Some(stage) = self.fail {
+            return Err(RepoError::new(stage));
         }
         Ok(Some(vec![Release {
             mbid: MBID.to_string(),
@@ -162,8 +162,8 @@ impl MbRepo for W6bRepo {
     }
 
     async fn artist_urls(&self, _artist_mbid: &str) -> Result<Option<Vec<ArtistUrl>>, RepoError> {
-        if self.fail {
-            return Err(RepoError::new(RepoStage::Query));
+        if let Some(stage) = self.fail {
+            return Err(RepoError::new(stage));
         }
         Ok(Some(vec![ArtistUrl {
             url_mbid: MBID.to_string(),
@@ -176,8 +176,8 @@ impl MbRepo for W6bRepo {
         &self,
         _recording_mbid: &str,
     ) -> Result<Option<Vec<RecordingVideo>>, RepoError> {
-        if self.fail {
-            return Err(RepoError::new(RepoStage::Query));
+        if let Some(stage) = self.fail {
+            return Err(RepoError::new(stage));
         }
         Ok(Some(vec![RecordingVideo {
             recording_mbid: MBID.to_string(),
@@ -190,8 +190,8 @@ impl MbRepo for W6bRepo {
         &self,
         _recording_mbid: &str,
     ) -> Result<Option<Vec<String>>, RepoError> {
-        if self.fail {
-            return Err(RepoError::new(RepoStage::Query));
+        if let Some(stage) = self.fail {
+            return Err(RepoError::new(stage));
         }
         Ok(Some(vec!["USABC2400001".to_string()]))
     }
@@ -359,10 +359,10 @@ fn w6b_envelopes_ttl_and_keys() {
     }
 }
 
-/// Failures stay the generic 500 and are never cached.
-#[test]
-fn w6b_failures_are_generic_500s() {
-    let repo = W6bRepo { fail: true };
+/// Overload (deadline, connect) is the retryable 503; defects (query,
+/// decode) stay the generic 500. Failures are never cached.
+fn assert_w6b_failures(stage: RepoStage, status: u16, code: &str) {
+    let repo = W6bRepo { fail: Some(stage) };
     let cache = FakeCache::default();
     for resp in [
         block_on(handle_release_group(&repo, &cache, MBID)),
@@ -371,10 +371,18 @@ fn w6b_failures_are_generic_500s() {
         block_on(handle_recording_videos(&repo, &cache, MBID)),
         block_on(handle_recording_isrcs(&repo, &cache, MBID)),
     ] {
-        assert_eq!(resp.status, 500);
+        assert_eq!(resp.status, status);
         assert_eq!(resp.cache_ttl, None);
         let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["code"], "internal_error");
+        assert_eq!(body["code"], code);
     }
     assert_eq!(*cache.puts.borrow(), 0);
+}
+
+#[test]
+fn w6b_failures_map_overload_to_503_and_defects_to_500() {
+    assert_w6b_failures(RepoStage::Timeout, 503, "service_unavailable");
+    assert_w6b_failures(RepoStage::Connect, 503, "service_unavailable");
+    assert_w6b_failures(RepoStage::Query, 500, "internal_error");
+    assert_w6b_failures(RepoStage::Decode, 500, "internal_error");
 }
