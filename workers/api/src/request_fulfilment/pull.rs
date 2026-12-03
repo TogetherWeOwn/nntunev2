@@ -78,14 +78,14 @@ pub struct VerifiedFile {
 }
 
 /// Counts and hashes bytes, refusing any past `want`.
-struct Meter {
+pub(super) struct Meter {
     want: u64,
     seen: u64,
     hasher: Sha256,
 }
 
 impl Meter {
-    fn new(want: u64) -> Self {
+    pub(super) fn new(want: u64) -> Self {
         let hasher = Sha256::new();
         Self {
             want,
@@ -93,14 +93,18 @@ impl Meter {
             hasher,
         }
     }
-    /// False once the bytes overrun `want`.
-    fn take(&mut self, chunk: &[u8]) -> bool {
-        self.seen = self.seen.saturating_add(chunk.len() as u64);
+    /// False, without hashing it, for a chunk that would overrun `want`.
+    pub(super) fn take(&mut self, chunk: &[u8]) -> bool {
+        let seen = self.seen.saturating_add(chunk.len() as u64);
+        if seen > self.want {
+            return false;
+        }
+        self.seen = seen;
         self.hasher.update(chunk);
-        self.seen <= self.want
+        true
     }
     /// The hex digest, when exactly `want` bytes arrived.
-    fn finish(self) -> Option<String> {
+    pub(super) fn finish(self) -> Option<String> {
         (self.seen == self.want).then(|| hex(&self.hasher.finalize()))
     }
 }

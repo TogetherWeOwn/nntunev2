@@ -114,3 +114,12 @@ fn pass_two_is_held_to_the_verified_bytes() {
         Some(&Err(()))
     );
 }
+
+#[test]
+fn a_chunk_that_would_overrun_is_refused_before_it_is_hashed() {
+    let mut meter = super::pull::Meter::new(3);
+    assert!(meter.take(b"ab"));
+    assert!(!meter.take(b"cd"), "an overrun is refused");
+    assert!(meter.take(b"c"), "and left uncounted");
+    assert_eq!(meter.finish().as_deref(), Some(ABC), "and unhashed");
+}
