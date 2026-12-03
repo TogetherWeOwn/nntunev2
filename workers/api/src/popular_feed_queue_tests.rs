@@ -1,5 +1,5 @@
 use super::*;
-use crate::request_fulfilment::memory::MemoryDeps;
+use crate::request_fulfilment::MemoryDeps;
 use crate::request_fulfilment::{FulfilmentSettings, Origin, State};
 
 const A: &str = "a1111111-1111-4111-8111-11111111111a";
