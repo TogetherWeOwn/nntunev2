@@ -1,9 +1,7 @@
-//! Polite, source-neutral HTTP reads for one feed run: request spacing,
-//! bounded `429`/`503` retries after `Retry-After` (seconds) or
-//! `X-RateLimit-Reset-In`, a pause after `X-RateLimit-Remaining: 0`, and
-//! one wait budget. URLs are set at runtime; the User-Agent is generic.
-//! Only parsed results are cached, so data a parser drops (such as
-//! ListenBrainz tags) is never stored.
+//! Polite, source-neutral HTTP reads for one feed run: spacing, bounded
+//! `429`/`503` retries after `Retry-After` or `X-RateLimit-Reset-In`, a
+//! pause after `X-RateLimit-Remaining: 0` and one wait budget. Only parsed
+//! results are cached, never what a parser drops (ListenBrainz tags).
 
 use crate::{FeedError, MAX_BODY};
 use serde::{de::DeserializeOwned, Serialize};
@@ -27,19 +25,15 @@ pub struct Response {
 
 impl Response {
     fn secs(&self, name: &str) -> Option<u64> {
-        let (_, v) = self
-            .headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))?;
-        v.trim().parse().ok()
+        let named = |(k, _): &&(String, String)| k.eq_ignore_ascii_case(name);
+        self.headers.iter().find(named)?.1.trim().parse().ok()
     }
 
     /// The server's requested pause. A `Retry-After` date is not parsed
     /// and falls back to the default.
     fn backoff_ms(&self) -> u64 {
-        let secs = self
-            .secs("retry-after")
-            .or_else(|| self.secs("x-ratelimit-reset-in"));
+        let reset = self.secs("x-ratelimit-reset-in");
+        let secs = self.secs("retry-after").or(reset);
         secs.unwrap_or(DEFAULT_BACKOFF_SECS).min(MAX_BACKOFF_SECS) * 1_000
     }
 }
@@ -89,7 +83,7 @@ impl fmt::Debug for Secret {
 pub struct Request<'a> {
     pub url: &'a str,
     /// Parser inputs besides the body (such as the genre blocklist); the
-    /// cache key is the URL plus this.
+    /// cache key is the URL and this.
     pub variant: &'a str,
     pub ttl_secs: u32,
     pub auth: Option<&'a Secret>,
@@ -136,7 +130,12 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
         request: &Request<'_>,
         parse: impl FnOnce(&[u8]) -> Result<V, FeedError>,
     ) -> Result<V, FeedError> {
-        let key = format!("pf:v1:{}#{}", request.url, request.variant);
+        let Request { url, variant, .. } = *request;
+        if request.auth.is_some_and(|s| !url.starts_with(&s.origin)) {
+            return Err(FeedError::Malformed);
+        }
+        // The URL's length keeps URL and variant apart.
+        let key = format!("pf:v1:{}:{url}{variant}", url.len());
         if let Some(hit) = self.cache.get(&key).await {
             if let Ok(value) = serde_json::from_str(&hit) {
                 return Ok(value);
@@ -159,7 +158,7 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
         if ms == 0 {
             return Ok(());
         }
-        if self.waited_ms + ms > self.policy.wait_budget_ms {
+        if ms > self.policy.wait_budget_ms - self.waited_ms {
             return Err(FeedError::RateLimited);
         }
         self.waited_ms += ms;
@@ -170,9 +169,6 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
     async fn fetch(&mut self, request: &Request<'_>) -> Result<Response, FeedError> {
         let mut headers = vec![("User-Agent", USER_AGENT)];
         if let Some(secret) = request.auth {
-            if !request.url.starts_with(&secret.origin) {
-                return Err(FeedError::Malformed);
-            }
             headers.push(("Authorization", &secret.header));
         }
         let mut retries = 0;

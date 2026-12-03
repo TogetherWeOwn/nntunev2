@@ -83,7 +83,7 @@ fn request<'a>(variant: &'a str, auth: Option<&'a Secret>) -> Request<'a> {
 }
 
 fn key(variant: &str) -> String {
-    format!("pf:v1:{URL}#{variant}")
+    format!("pf:v1:{}:{URL}{variant}", URL.len())
 }
 
 /// Fetches each variant in turn with a fresh client.
@@ -94,7 +94,7 @@ fn run(net: &Net, cache: &Mem, policy: Policy, keys: &[&str]) -> Vec<Result<Vec<
 }
 
 #[test]
-fn spaces_requests_sends_a_generic_user_agent_and_caches_parsed_values() {
+fn spaces_requests_and_caches_only_parsed_values() {
     let (net, cache) = (Net::with(vec![reply(200, &[], b"[7]")]), Mem::default());
     let out = run(&net, &cache, Policy::DEFAULT, &["a", "a", "b"]);
     assert_eq!(out, [Ok(vec![7]), Ok(vec![7]), Ok(vec![])]);
@@ -117,10 +117,7 @@ fn spaces_requests_sends_a_generic_user_agent_and_caches_parsed_values() {
     let rows = block_on(fetcher.get(&request("lb", None), parse));
     assert_eq!(rows.map(|r| r.len()), Ok(1));
     assert!(!cache.0.borrow()[&key("lb")].0.contains("genre"));
-}
-
-#[test]
-fn caches_empty_results_but_not_errors() {
+    // Empty results are cached; errors and oversized bodies are not.
     let mut fits = vec![b' '; MAX_BODY - 2];
     fits.splice(0..0, *b"[]");
     let big = [&fits[..], b" "].concat();
@@ -171,6 +168,13 @@ fn honours_server_windows_and_the_wait_budget() {
     assert_eq!(out[3], Err(FeedError::RateLimited));
     assert_eq!(*net.sleeps.borrow(), [400, 400]);
 
+    let huge = Policy {
+        spacing_ms: 1 << 63,
+        wait_budget_ms: u64::MAX,
+    };
+    let out = run(&Net::default(), &Mem::default(), huge, &["a", "b", "c"]);
+    assert_eq!(out[2], Err(FeedError::RateLimited));
+
     // A window too long for the budget still holds for later requests.
     let net = Net::with(vec![reply(429, &[("Retry-After", "10")], b"")]);
     let out = run(&net, &Mem::default(), policy, &["a", "b"]);
@@ -190,7 +194,8 @@ fn sends_a_valid_token_only_to_its_origin_and_never_prints_it() {
     assert_eq!(format!("{secret:?}"), "Secret(..)");
     let mut fetcher = Fetcher::new(&net, &cache, Policy::DEFAULT);
     block_on(fetcher.get(&request("a", Some(&secret)), numbers)).unwrap();
-    let out = block_on(fetcher.get(&request("b", other.as_ref()), numbers));
+    // Checked before the cache, so a warm entry doesn't bypass it.
+    let out = block_on(fetcher.get(&request("a", other.as_ref()), numbers));
     assert_eq!(
         (out, net.sent.borrow().len()),
         (Err(FeedError::Malformed), 1)
