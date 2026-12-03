@@ -108,8 +108,8 @@ jobs:
         env:
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
-          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
-          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
