@@ -93,13 +93,15 @@ async function restore(api, plan, pair) {
 
 async function deploymentHistory(api, live) {
   const rows = [];
+  let pages;
   for (let page = 1; page <= 50; page += 1) {
     const { result, result_info: info } = await api(`${live.path}/deployments?page=${page}`);
     requireMatch(Array.isArray(result?.deployments), 'Deployment history unavailable');
     rows.push(...result.deployments);
-    requireMatch(info?.page === page && Number.isSafeInteger(info.total_pages) && info.total_pages >= page,
+    pages ??= info?.total_pages;
+    requireMatch(info?.page === page && Number.isSafeInteger(pages) && info.total_pages === pages && pages >= page,
       'Deployment history page differs');
-    if (page === info.total_pages) return rows;
+    if (page === pages) return rows;
   }
   throw new Error('Deployment history incomplete');
 }

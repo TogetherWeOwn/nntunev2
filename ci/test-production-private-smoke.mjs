@@ -144,6 +144,15 @@ test('arm retirement deletes each past deployment before its version, after a pa
   await assert.rejects(recoverSmokePair(single, plan), /Deployment history page differs/);
   assert.deepEqual(unpaged.removed, []);
 
+  // Page 1 claims three pages and page 2 claims two; the unread third page must not be skipped.
+  const shrinking = provider({}, { 'nntune-api': Array.from({ length: 4 }, () => [companionApiVersion]) });
+  const contradictory = async (path, ...rest) => {
+    const reply = await shrinking.mock(path, ...rest);
+    return path.endsWith('/deployments?page=2') ? { ...reply, result_info: { page: 2, total_pages: 2 } } : reply;
+  };
+  await assert.rejects(recoverSmokePair(contradictory, plan), /Deployment history page differs/);
+  assert.deepEqual(shrinking.removed, []);
+
   const lingering = provider({}, { 'nntune-api': [[companionApiVersion]] });
   const [, stale] = lingering.history['nntune-api'];
   const hidden = async (path, method, ...rest) => {
