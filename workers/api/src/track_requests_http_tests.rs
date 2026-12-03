@@ -511,35 +511,18 @@ fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
     );
     // A deletion-fenced admin's queue read is the plain 404 and sweeps
     // nothing.
+    let binding = binding_of(&h, &admin);
     h.store.deleting_users.borrow_mut().insert("admin1".into());
-    let fenced = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
+    let fenced = call(&h, "GET", "/v1/admin/track-requests", None, &admin, Some(&binding));
     assert_eq!((fenced.status, &fenced.body), (404, &unknown.body));
 }
 
-/// An admin PUT under the binding the admin page's reads hand its session.
 fn put(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str) -> Response {
-    let plans = send(h, "GET", "/v1/admin/plan-features", None, cookie);
-    let binding = body(&plans)["session_binding"].as_str().map(str::to_string);
-    put_bound(h, path, payload, cookie, binding.as_deref())
+    send(h, "PUT", path, payload, cookie)
 }
 
-fn put_bound(
-    h: &Harness,
-    path: &str,
-    payload: Option<serde_json::Value>,
-    cookie: &str,
-    binding: Option<&str>,
-) -> Response {
-    let req = Request {
-        method: "PUT".into(),
-        path: path.into(),
-        cookie: Some(cookie.to_string()),
-        origin: Some(ORIGIN.into()),
-        authorization: None,
-        stripe_signature: None,
-        body: payload.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
-    };
-    block_on(handle_with_session_binding(&h.ctx(), &req, binding))
+fn put_bound(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str, binding: Option<&str>) -> Response {
+    call(h, "PUT", path, payload, cookie, binding)
 }
 
 #[test]

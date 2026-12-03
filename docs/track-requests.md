@@ -58,10 +58,13 @@ requests for fulfilment at most four times a minute.
 Member routes require a cookie session. A presented bearer gets the
 404, and mutations require the exact Origin.
 
-The summary and both admin reads return a `session_binding`. The member
-request and both admin writes must echo it in the
-`x-nntune-session-binding` header. A missing binding, or one from a session
-that was since replaced, answers `412` and writes nothing.
+Every route, member and admin, read or write, requires the
+`x-nntune-session-binding` header. The page gets it first from
+`GET /v1/me/likes/session`; the summary and both admin reads also return
+it as `session_binding`. A missing binding, or one from a session that was
+since replaced, answers `412` before any rate slot, sweep or read. A
+navigation cannot send the header, so it cannot reach the queue read's
+sweep. Member rows carry no `revision`.
 
 | Route | Purpose |
 |---|---|
@@ -79,6 +82,8 @@ Request outcomes:
   `x-plan-reset: next-utc-month`. Both headers are exposed to the
   configured web origin.
 - `403 forbidden` when the caller is not eligible.
+- `409 account_deleting` on any member POST while the account is in
+  deletion grace. No rate slot is claimed.
 
 Admin routes keep the non-enumerable admin posture:
 
@@ -98,8 +103,9 @@ change.
 
 An open request is fulfilled when a shared library ledger row (`library`
 with a NULL owner) carries its release MBID or recording MBID, compared
-case-insensitively. The admin queue read sweeps every open request. A
-member read sweeps only that member's requests. The ingest write path is
+case-insensitively. The admin queue read sweeps every open request and
+reads the queue in the transaction that rechecks the admin. A member read
+sweeps only that member's requests. The ingest write path is
 unchanged. Admins can also fulfil or decline by hand. Reopening a request
 refuses while another request for the same target is open.
 

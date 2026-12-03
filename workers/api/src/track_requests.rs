@@ -868,6 +868,21 @@ pub async fn admin_queue_on(
     Ok(Some(queue))
 }
 
+/// Every plan's feature row for the admin page, read under the same actor
+/// gate as the admin writes (`None`: the actor no longer qualifies).
+pub async fn admin_plan_features_on(
+    client: &mut impl PgConnect,
+    actor_user_id: &str,
+) -> Result<Option<Vec<PlanFeatureRow>>, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if !actor_is_admin(&tx, actor_user_id).await? {
+        return Ok(None);
+    }
+    let rows = plan_features_on(&tx).await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(Some(rows))
+}
+
 /// Set one request's status with its audit row, only from the caller's
 /// `expected` prior status and revision. Reopening takes the per-target lock first so
 /// it cannot race a member's create into a second open row.

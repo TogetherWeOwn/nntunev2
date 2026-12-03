@@ -7011,6 +7011,20 @@ impl Store for PgStore {
         .await
     }
 
+    async fn admin_track_request_plan_features(
+        &self,
+        actor_user_id: &str,
+    ) -> Result<Option<Vec<crate::track_requests::PlanFeatureRow>>, StoreError> {
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                crate::track_requests::admin_plan_features_on(&mut client, actor_user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn reserve_member_rate_limit(
         &self,
         user_id: &str,

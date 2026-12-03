@@ -464,8 +464,13 @@ where
 }
 
 /// `GET /v1/admin/track-requests` — the queue, open first, with the
-/// session binding the page's admin writes must echo.
-pub(super) async fn admin_list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+/// session binding the page's admin writes must echo. The custom binding
+/// header keeps its sweep out of reach of a cross-site navigation.
+pub(super) async fn admin_list<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -476,24 +481,22 @@ where
         Ok(claims) => claims,
         Err(resp) => return resp,
     };
-    // Gated like the admin writes: a deletion-fenced or demoted admin
-    // gets the plain 404 and sweeps nothing. The queue is served only
-    // after that gate succeeds: a failed check fails closed, like any
-    // unconfirmed admin.
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    // Gated like the admin writes, with the sweep and the queue read in
+    // that one transaction: a deletion-fenced or demoted admin gets the
+    // plain 404 and sweeps nothing, and a failed check fails closed.
     match ctx
         .store
-        .admin_sweep_track_requests(&claims.user_id, ctx.now)
+        .admin_track_requests(&claims.user_id, ctx.now)
         .await
     {
-        Ok(true) => {}
-        Ok(false) | Err(_) => return not_found(),
-    }
-    match ctx.store.admin_track_requests().await {
-        Ok(requests) => json_response(
+        Ok(Some(requests)) => json_response(
             200,
             serde_json::json!({"requests": requests, "session_binding": session_binding(&claims)}),
         ),
-        Err(_) => internal(),
+        Ok(None) | Err(_) => not_found(),
     }
 }
 
@@ -574,6 +577,7 @@ where
 pub(super) async fn admin_plan_features<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
+    expected: Option<&str>,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -585,8 +589,16 @@ where
         Ok(claims) => claims,
         Err(resp) => return resp,
     };
-    match ctx.store.track_request_plan_features().await {
-        Ok(rows) => {
+    if let Err(resp) = require_session_binding(&claims, expected) {
+        return resp;
+    }
+    // The role check and the read share one transaction, like the queue.
+    match ctx
+        .store
+        .admin_track_request_plan_features(&claims.user_id)
+        .await
+    {
+        Ok(Some(rows)) => {
             let plans: Vec<serde_json::Value> = rows
                 .iter()
                 .map(|row| {
@@ -608,7 +620,7 @@ where
                 serde_json::json!({"plans": plans, "session_binding": session_binding(&claims)}),
             )
         }
-        Err(_) => internal(),
+        Ok(None) | Err(_) => not_found(),
     }
 }
 
