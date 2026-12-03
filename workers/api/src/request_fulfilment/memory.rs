@@ -13,7 +13,8 @@ use super::{
     PulledFile, State, StoreError, Target, TargetHints,
 };
 
-/// Mirror fake: hints by MBID, outcomes by source id (else no candidate).
+/// Mirror fake: hints by MBID, outcomes by `id@upc` then source id (else no
+/// candidate).
 #[derive(Default)]
 pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
@@ -29,8 +30,12 @@ impl Mirror for MemoryMirror {
         let fallback = MatchOutcome::NeedsReview {
             reasons: vec![ReviewReason::NoCandidate],
         };
-        let found = self.outcomes.get(track.source_id.as_str()).cloned();
-        Ok(found.unwrap_or(fallback))
+        let id = track.source_id.as_str();
+        let with_upc = track.upc.as_ref().map(|u| format!("{id}@{}", u.as_str()));
+        let found = with_upc
+            .and_then(|k| self.outcomes.get(&k))
+            .or(self.outcomes.get(id));
+        Ok(found.cloned().unwrap_or(fallback))
     }
 }
 
