@@ -359,6 +359,11 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     // string bytes, never base64-decoded (see the helper). Absent (or
     // the minter's minimum length not met at issue time) fails the
     // play routes closed per-request; every other route keeps serving.
+    // Public stream origin advertised in play responses; anything but a
+    // reviewed NNTune stream host leaves `stream_url` null.
+    let config = config.with_stream_public_origin(
+        stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),
+    );
     let config = match play_grant_secret_from_lookup(|name| env_string(env, name)) {
         Some(secret) => config.with_play_grant_secret(secret),
         None => config,
@@ -408,6 +413,12 @@ const RATE_LIMIT_VAR_NAMES: [&str; 5] = [
 /// decoding would silently desynchronize the two sides and refuse
 /// every grant stream-side. Pure over a lookup so the no-decode rule
 /// is unit-pinned below.
+/// The raw `STREAM_PUBLIC_ORIGIN` var. `Config::with_stream_public_origin`
+/// admits it only when paired with the Config's own API origin.
+fn stream_origin_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    get("STREAM_PUBLIC_ORIGIN")
+}
+
 fn play_grant_secret_from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Vec<u8>> {
     get(crate::play_grant::PLAY_GRANT_SECRET_VAR).map(String::into_bytes)
 }
@@ -10809,6 +10820,32 @@ mod tests {
     }
 
     #[test]
+    fn config_from_env_applies_the_stream_origin() {
+        // `config_from_env` needs a wasm Env: pin its call site in the
+        // pre-test source, like the KEK wiring test below.
+        let source = include_str!("worker_entry.rs");
+        let production = source.split_once("#[cfg(test)]").unwrap().0;
+        let body = production
+            .split_once("fn config_from_env(")
+            .unwrap()
+            .1
+            .split_once("\nfn ")
+            .unwrap()
+            .0;
+        assert!(body.contains(
+            ".with_stream_public_origin(\n        stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),"
+        ));
+        let lookup = production
+            .split_once("fn stream_origin_from_lookup(")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert!(lookup.contains("get(\"STREAM_PUBLIC_ORIGIN\")"));
+    }
+
+    #[test]
     fn config_from_env_provisions_the_kek_set() {
         // `config_from_env` needs a wasm Env, so pin its KEK wiring the
         // same way the keyring matrix pins its call site: slice ONLY the
@@ -11020,6 +11057,13 @@ mod tests {
             assert!(cors_headers(200, origin, cfg).is_empty(), "{origin:?}");
             assert!(cors_headers(204, origin, cfg).is_empty(), "{origin:?}");
         }
+    }
+
+    #[test]
+    fn stream_origin_reads_only_the_stream_public_origin_var() {
+        let lookup = |name: &str| (name == "STREAM_PUBLIC_ORIGIN").then(|| "value".to_string());
+        assert_eq!(stream_origin_from_lookup(lookup).as_deref(), Some("value"));
+        assert_eq!(stream_origin_from_lookup(|_| None), None);
     }
 
     #[test]

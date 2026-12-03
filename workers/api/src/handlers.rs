@@ -306,6 +306,32 @@ pub struct Config {
     /// public `BUILD_SHA` var via [`Config::with_build_sha`], which
     /// normalizes through the shared validator so nothing else can leak.
     pub build_sha: String,
+    /// Public https origin of this environment's stream Worker, from the
+    /// `STREAM_PUBLIC_ORIGIN` var. `POST /v1/plays` advertises
+    /// `stream_url = {origin}/play/{track_id}` only when this is set, and
+    /// [`Config::with_stream_public_origin`] admits only the reviewed
+    /// NNTune stream hosts, so a grant is never pointed at another host.
+    pub stream_public_origin: Option<String>,
+}
+
+/// The only stream origins a play response may name, each bound to the
+/// API origin of its environment: (production, staging). A stream origin
+/// is admitted only on its own environment's API, so a copied value can
+/// never send one environment's grants to the other's stream Worker.
+pub const STREAM_PUBLIC_ORIGINS: [(&str, &str); 2] = [
+    ("https://nntune.com", "https://stream.nntune.com"),
+    (
+        "https://staging.nntune.com",
+        "https://stream-staging.nntune.com",
+    ),
+];
+
+/// The configured stream origin when it is exactly the one paired with
+/// `api_origin` in [`STREAM_PUBLIC_ORIGINS`], or `None`.
+pub(crate) fn admitted_stream_origin(api_origin: &str, origin: Option<&str>) -> Option<String> {
+    origin
+        .filter(|origin| STREAM_PUBLIC_ORIGINS.contains(&(api_origin, origin)))
+        .map(str::to_string)
 }
 
 impl Config {
@@ -362,6 +388,7 @@ impl Config {
             qa_code_seam: false,
             qa_auth_token: None,
             build_sha: crate::logging::BUILD_SHA_UNKNOWN.to_string(),
+            stream_public_origin: None,
         })
     }
 
@@ -449,6 +476,21 @@ impl Config {
     /// enforced by the minter per request (fail closed), so this
     /// setter accepts whatever the entry staged; native tests pass
     /// synthetic secrets directly.
+    pub fn with_stream_public_origin(mut self, origin: Option<&str>) -> Self {
+        self.stream_public_origin = admitted_stream_origin(&self.origin, origin);
+        self
+    }
+
+    /// Absolute stream location for one issued play, when configured.
+    /// Issued track ids already pass the ledger key rule
+    /// (`[A-Za-z0-9_-]`), the same rule the stream route parses, so the
+    /// id needs no escaping.
+    pub(crate) fn stream_url(&self, track_id: &str) -> Option<String> {
+        self.stream_public_origin
+            .as_deref()
+            .map(|origin| format!("{origin}/play/{track_id}"))
+    }
+
     pub fn with_play_grant_secret(mut self, secret: Vec<u8>) -> Self {
         self.play_grant_secret = Some(secret);
         self
@@ -6865,13 +6907,18 @@ fn subscription_refusal(refusal: crate::playback::SubscriptionRefusal) -> Respon
 /// forward the grant privately without parsing or exposing a JSON response.
 pub(crate) struct IssuedPlay {
     pub(crate) grant: crate::play_grant::IssuedGrant,
+    pub(crate) track_id: String,
     pub(crate) play_id: String,
     pub(crate) lease_epoch: u64,
     pub(crate) lease_expires_at: u64,
 }
 
 impl IssuedPlay {
-    fn into_response(self) -> Response {
+    /// The native wire. `stream_url` is the absolute `GET /play/{track_id}`
+    /// location on the configured stream origin (send the grant there as
+    /// `Authorization: Bearer`), or null where no public stream origin is
+    /// configured.
+    fn into_response(self, cfg: &Config) -> Response {
         json_response(
             200,
             serde_json::json!({
@@ -6881,6 +6928,7 @@ impl IssuedPlay {
                 "expires_at": self.grant.exp_unix,
                 "lease_expires_at": self.lease_expires_at,
                 "heartbeat_interval_secs": crate::playback::HEARTBEAT_INTERVAL_SECS,
+                "stream_url": cfg.stream_url(&self.track_id),
             }),
         )
     }
@@ -6906,6 +6954,7 @@ fn mint_play(
     ) {
         Ok(grant) => Ok(IssuedPlay {
             grant,
+            track_id: track_id.to_string(),
             play_id: play_id.to_string(),
             lease_epoch: epoch,
             lease_expires_at: crate::playback::lease_expiry(now, continuation_deadline),
@@ -7012,7 +7061,7 @@ where
         issue_play_for_user(ctx, &claims.user_id, body).await
     };
     match issued {
-        Ok(issued) => issued.into_response(),
+        Ok(issued) => issued.into_response(ctx.cfg),
         Err(response) => response,
     }
 }
@@ -22218,7 +22267,7 @@ pub(crate) mod tests {
         assert_eq!(issued.grant, expected);
         assert_eq!(issued.lease_epoch, 1);
         assert_eq!(issued.lease_expires_at, NOW + 45);
-        let native_wire = issued.into_response();
+        let native_wire = issued.into_response(&h.config);
         assert_eq!(native_wire.status, 200);
         assert!(native_wire.set_cookie.is_none());
         assert!(h.store.sessions.borrow().is_empty());
@@ -22366,6 +22415,96 @@ pub(crate) mod tests {
         assert_eq!(lease.track_id, "track-9");
         assert_eq!(lease.play_id, play_id);
         assert_eq!(lease.continuation_deadline, NOW + 900);
+    }
+
+    #[test]
+    fn play_issue_advertises_an_absolute_stream_url_only_for_reviewed_origins() {
+        let (prod, staging) = ("https://nntune.com", "https://staging.nntune.com");
+        let (prod_stream, staging_stream) = (
+            "https://stream.nntune.com",
+            "https://stream-staging.nntune.com",
+        );
+        for (api, configured, want) in [
+            (prod, None, None),
+            (
+                prod,
+                Some(prod_stream),
+                Some("https://stream.nntune.com/play/track-9"),
+            ),
+            (
+                staging,
+                Some(staging_stream),
+                Some("https://stream-staging.nntune.com/play/track-9"),
+            ),
+            // Never across environments, in either direction.
+            (prod, Some(staging_stream), None),
+            (staging, Some(prod_stream), None),
+            (ORIGIN, Some(prod_stream), None),
+            (prod, Some("http://stream.nntune.com"), None),
+            (prod, Some("https://stream.nntune.com/"), None),
+            (prod, Some("https://stream.example"), None),
+            (prod, Some(""), None),
+        ] {
+            let mut h = play_harness();
+            h.config.stream_public_origin = admitted_stream_origin(api, configured);
+            let cookie = play_user(&h);
+            seed_entitled(&h, "user-plays-1", "plus", 100);
+            let resp = play_call(
+                &h,
+                &cookie,
+                serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+            );
+            assert_eq!(resp.status, 200, "{}", resp.body);
+            let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
+            match want {
+                Some(url) => assert_eq!(body["stream_url"], url, "{api} {configured:?}"),
+                None => assert_eq!(
+                    body.get("stream_url"),
+                    Some(&serde_json::Value::Null),
+                    "{api} {configured:?}"
+                ),
+            }
+        }
+        // The Config setter binds to the Config's own API origin.
+        let config = |origin| {
+            Config::new(
+                "nntune.com",
+                origin,
+                vec![7; 32],
+                [9; 32],
+                1,
+                60,
+                false,
+                false,
+                None,
+            )
+            .unwrap()
+        };
+        let staging_cfg = Config::new(
+            "staging.nntune.com",
+            staging,
+            vec![7; 32],
+            [9; 32],
+            1,
+            60,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            config(prod)
+                .with_stream_public_origin(Some(prod_stream))
+                .stream_public_origin
+                .as_deref(),
+            Some(prod_stream)
+        );
+        assert_eq!(
+            staging_cfg
+                .with_stream_public_origin(Some(prod_stream))
+                .stream_public_origin,
+            None
+        );
     }
 
     #[test]
