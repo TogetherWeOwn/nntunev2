@@ -99,21 +99,26 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
        AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
      RETURNING r.id";
 
-/// One notice per supporter of each request just marked.
+/// One notice per supporter of each request just marked, skipping any a
+/// concurrent erasure deletes.
 const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
      SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
-     WHERE s.request_id = ANY($1) ON CONFLICT (request_id, user_id) DO NOTHING";
+     WHERE s.request_id = ANY($1) FOR KEY SHARE OF s \
+     ON CONFLICT (request_id, user_id) DO NOTHING";
 
 impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
         let mut client = self.client.lock().await;
-        let tx = db(client.transaction().await)?;
-        let (id, target) = (&job.request_id, db(serde_json::to_string(&job.target))?);
-        let target: [Param<'_>; 1] = [(&target, Type::TEXT)];
+        let tx = db(client.read_committed().await)?;
+        let (id, doc) = (&job.request_id, db(serde_json::to_string(&job.target))?);
+        let target: [Param<'_>; 1] = [(&doc, Type::TEXT)];
         db(tx.execute_typed(TARGET_LOCK_SQL, &target).await)?;
+        // A known id, or a request row of that id on another target.
         let known = "SELECT EXISTS (SELECT 1 FROM fulfilment_jobs WHERE request_id = $1) \
-                     OR EXISTS (SELECT 1 FROM fulfilment_job_requests WHERE request_id = $1)";
-        if one::<bool>(&tx, known, &[(id, Type::TEXT)]).await? {
+             OR EXISTS (SELECT 1 FROM fulfilment_job_requests WHERE request_id = $1) \
+             OR EXISTS (SELECT 1 FROM track_requests WHERE id = $1 AND (target_kind <> \
+               $2::jsonb->>'kind' OR target_mbid <> lower($2::jsonb->>'mbid')))";
+        if one::<bool>(&tx, known, &[(id, Type::TEXT), (&doc, Type::TEXT)]).await? {
             return Ok(false);
         }
         // Re-read under the row lock, so a job a save just finished reads done.
@@ -183,7 +188,7 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
 
     async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError> {
         let mut client = self.client.lock().await;
-        let tx = db(client.transaction().await)?;
+        let tx = db(client.read_committed().await)?;
         let sql = "SELECT job::text FROM fulfilment_jobs WHERE request_id = $1 FOR UPDATE";
         let found = jobs(&tx, sql, &[(&job.request_id, Type::TEXT)]).await?;
         let Some(current) = found.into_iter().next() else {

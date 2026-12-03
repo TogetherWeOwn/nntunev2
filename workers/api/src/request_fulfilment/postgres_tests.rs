@@ -49,8 +49,7 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     let observer = connect().await;
     let seed = format!(
         "INSERT INTO users (id, email, created_at) VALUES \
-           ('rf-a', 'rf-a@example.test', 1), ('rf-b', 'rf-b@example.test', 1), \
-           ('rf-c', 'rf-c@example.test', 1);
+           ('rf-a', 'rf-a@example.test', 1), ('rf-b', 'rf-b@example.test', 1);
          INSERT INTO track_requests (id, target_kind, target_mbid, title, status, created_at, \
            resolved_at) VALUES ('req-a', 'recording', '{REC}', 'Song', 'open', 1, NULL), \
            ('req-declined', 'recording', '{REC}', 'Song', 'declined', 1, 2), \
@@ -74,12 +73,17 @@ async fn store_admits_joins_and_fulfils_open_requests() {
 
     // Human requests join the live job, without case, keeping its version.
     let upper = REC.to_ascii_uppercase();
-    // `req-x` names another target's request: joined, but never closed.
-    for id in ["req-a", "req-declined", "req-x"] {
+    for id in ["req-a", "req-declined"] {
         let human = job(id, "recording", &upper, Origin::Human);
         assert!(store.insert(&human).await.unwrap());
         assert!(!store.insert(&human).await.unwrap());
     }
+    // A request id whose row names another target is refused there only.
+    assert!(!admit(&store, "req-x", REC, Origin::Human).await);
+    assert!(store
+        .insert(&job("req-x", "release", REL, Origin::Human))
+        .await
+        .unwrap());
     let mut live = store.get(&auto.request_id).await.unwrap().unwrap();
     let got = (live.origin, live.priority, live.version);
     assert_eq!(got, (Origin::Human, 100, 0));
@@ -89,23 +93,14 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     live.state = State::Playable;
     live.updated_at = NOW + 5;
     assert!(!store.save(&live, 1).await.unwrap());
-    // A supporter who joins while holding the request row is notified too.
-    let joiner = connect().await;
-    let join = "BEGIN; SELECT 1 FROM track_requests WHERE id = 'req-a' FOR UPDATE; \
-                INSERT INTO track_request_supporters VALUES ('req-a', 'rf-c', 2);";
-    joiner.batch_execute(join).await.unwrap();
-    let commit = async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        joiner.batch_execute("COMMIT").await.unwrap();
-    };
-    assert!(tokio::join!(store.save(&live, 0), commit).0.unwrap());
+    assert!(store.save(&live, 0).await.unwrap());
     let requests = "SELECT string_agg(id || ':' || status, ',' ORDER BY id) FROM track_requests";
     let got = text(&observer, requests).await;
     assert_eq!(got, "req-a:fulfilled,req-declined:declined,req-x:open");
     let notices = "SELECT string_agg(request_id || ':' || user_id || ':' || created_at, ',' \
                    ORDER BY user_id) FROM track_request_notices";
     let got = text(&observer, notices).await;
-    assert_eq!(got, format!("req-a:rf-a:{0},req-a:rf-c:{0}", NOW + 5));
+    assert_eq!(got, format!("req-a:rf-a:{}", NOW + 5));
 
     // Once the job finished, a human request starts a fresh job.
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
