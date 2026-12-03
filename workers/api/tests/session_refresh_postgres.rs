@@ -17,6 +17,8 @@ mod blocker_observer;
 mod commit_ack_fault;
 #[path = "support/disposable_accounts.rs"]
 mod disposable_accounts;
+#[path = "support/lease_slots_postgres.rs"]
+mod lease_slots_postgres;
 #[path = "support/playback_dispatch.rs"]
 mod playback_dispatch;
 #[path = "support/private_account_fence.rs"]
