@@ -863,6 +863,31 @@ async fn claim_rate_limit_slot(
     }
     Ok(None)
 }
+/// Claim a member rate slot (`budget.scope_key` is the user id) in one
+/// transaction. ADR 0002 rule 3: the share lock holds off a deletion marker
+/// until the slot commits; a missing or fenced account claims none (`None`).
+pub(crate) async fn reserve_member_rate_limit_on(
+    client: &mut impl PgConnect,
+    budget: &RateLimitBudget<'_>,
+    now: u64,
+) -> Result<Option<bool>, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    let live = tx
+        .query_typed_opt(
+            "SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            &[(&budget.scope_key, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if live.is_none() || !rate_limit_budget_admissible(budget) {
+        return Ok(live.map(|_| false));
+    }
+    let now_i = i64_of(now)?;
+    delete_expired_rate_limit_slots(&tx, now_i).await?;
+    let claimed = claim_rate_limit_slot(&tx, budget, now, now_i).await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(Some(claimed.is_some()))
+}
 
 /// Race `future` against a `timeout_ms` budget, returning the caller's
 /// opaque `error` on expiry. [`PgStore::connect`] uses this with the vault
@@ -7042,24 +7067,7 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let mut client = self.connect().await?;
-                let now_i = i64_of(now)?;
-                let tx = client.transaction().await.map_err(|_| StoreError)?;
-                // ADR 0002 rule 3: the share lock holds off a deletion marker
-                // until the slot commits; a fenced account claims no slot.
-                let live = tx
-                    .query_typed_opt(
-                        "SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
-                        &[(&user_id, Type::TEXT)],
-                    )
-                    .await
-                    .map_err(|_| StoreError)?;
-                if live.is_none() || !rate_limit_budget_admissible(&budget) {
-                    return Ok(live.map(|_| false));
-                }
-                delete_expired_rate_limit_slots(&tx, now_i).await?;
-                let claimed = claim_rate_limit_slot(&tx, &budget, now, now_i).await?;
-                tx.commit().await.map_err(|_| StoreError)?;
-                Ok(Some(claimed.is_some()))
+                reserve_member_rate_limit_on(&mut client, &budget, now).await
             },
             TOTAL_TIMEOUT_MS,
         )
