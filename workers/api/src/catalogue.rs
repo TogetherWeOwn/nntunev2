@@ -1048,18 +1048,18 @@ pub fn tracks_page_statement() -> &'static str {
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6"
 }
 
-/// One page's bounded member batch: own-or-shared pairs of the first `$3`
-/// well-formed releases at or after the cursor release `$2` (NULL first),
-/// lowercased in mirror key order. Owner user id is `$1`.
+/// One page's bounded member batch: picks the first `$3` well-formed
+/// own-or-shared releases at or after cursor release `$2` (NULL first) in
+/// byte (= UUID) order, then unnests only their arrays. Owner is `$1`.
 pub fn catalogue_member_pair_batch_statement() -> &'static str {
-    "WITH member AS (SELECT lower(l.release_mbid) AS release_mbid, lower(u.value) AS recording_mbid \
-     FROM library l, unnest(l.recording_mbids) AS u(value) \
-     WHERE (l.user_id = $1 OR l.user_id IS NULL) \
-     AND l.release_mbid ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
-     AND ($2::text IS NULL OR lower(l.release_mbid) >= $2)), \
-     batch AS (SELECT DISTINCT release_mbid FROM member ORDER BY release_mbid LIMIT $3) \
-     SELECT DISTINCT m.release_mbid, m.recording_mbid FROM member m JOIN batch USING (release_mbid) \
-     ORDER BY release_mbid, recording_mbid"
+    "WITH batch AS (SELECT DISTINCT lower(release_mbid) COLLATE \"C\" AS release_mbid FROM library \
+     WHERE (user_id = $1 OR user_id IS NULL) AND coalesce(cardinality(recording_mbids), 0) > 0 \
+     AND release_mbid ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+     AND ($2::text IS NULL OR lower(release_mbid) COLLATE \"C\" >= $2) ORDER BY 1 LIMIT $3) \
+     SELECT DISTINCT b.release_mbid, lower(u.value) AS recording_mbid FROM batch b \
+     JOIN library l ON (l.user_id = $1 OR l.user_id IS NULL) \
+     AND lower(l.release_mbid) COLLATE \"C\" = b.release_mbid \
+     CROSS JOIN LATERAL unnest(l.recording_mbids) AS u(value) ORDER BY 1, 2"
 }
 
 /// Resume after every occurrence of `release_mbid` (a full batch whose
@@ -2028,7 +2028,8 @@ mod tests {
         assert!(!page.contains("user_id") && !page.contains("caa_url"));
         let batch = catalogue_member_pair_batch_statement();
         assert!(batch.contains("(l.user_id = $1 OR l.user_id IS NULL)"));
-        assert!(batch.contains("lower(l.release_mbid) >= $2") && batch.contains("LIMIT $3"));
+        assert!(batch.contains("COLLATE \"C\" >= $2) ORDER BY 1 LIMIT $3) "));
+        assert!(batch.find("LIMIT $3").unwrap() < batch.find("unnest").unwrap());
         assert!(!batch.contains("mb_"));
         let skip = after_release("AAAAAAAA-0000-4000-8000-000000000000").unwrap();
         assert_eq!(skip.release_mbid, "aaaaaaaa-0000-4000-8000-000000000000");
