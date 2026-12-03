@@ -425,26 +425,28 @@ matching, catalogue and art reads use primary keys, `mb_track`, the
 release title trigram and the release artist and group indexes, all of
 which remain.
 
-**Apply path.** This is an Operator release task, not a staging
-migration: `staging_apply.py` accepts only `app` targets and the
-protected `mb-replay-staging.yml` dispatch applies only `0064`. Start
-only after the Rank 168 production release is confirmed finished.
+**Apply path: none yet, so `0065` ships dormant.** Merging it changes no
+database. No protected workflow can apply it today: `staging_apply.py`
+and the production schema lane select only `app` migrations, and the
+protected `mb-replay-staging.yml` dispatch is pinned to `0064`. Do not
+run `apply_migration.py` against the mirror by hand. The steps below
+start only after a reviewed change adds `0065` to a protected mirror
+apply path, and only after the Rank 168 production release is confirmed
+finished.
 Production reuses this mirror through a read-only Hyperdrive
 ([personal production](../../docs/ops/personal-production.md)), so
 follow the [production release](../../CONTRIBUTING.md#production-releases)
 gate: a release reviewer must answer APPROVE for the exact merged `main`
 SHA and the `0065` manifest SHA-256, recorded in the task thread, with an
-announced catalogue read window, before step 1.
-The Operator then applies the file with the scoped mirror migrator, as
-for the ordered mirror migrations in
-[docs/ops.md](../../docs/ops.md#operator-runbook-enabling-staging-mb--staging-ingest).
+announced catalogue read window, before step 1. Steps 0 to 7 then run
+through that protected path.
 
 0. Preflight, read only: `public.schema_migrations` on the mirror must
    hold a receipt with the manifest SHA-256 for every mirror migration
    before `0065`. The replay deploy creates `0064` without a receipt, and
    the runner refuses `0065` while one is missing. Stop if any receipt is
-   missing or differs. Record a missing `0064` with `apply_migration.py
-   --record-only` only after independently verifying its table matches
+   missing or differs. Record a missing `0064` only through the
+   protected path's `--record-only` mode, after independently verifying its table matches
    the exact file bytes, as a separately approved step; never use it to
    skip a refusal. Check provider free disk: it must exceed the largest
    table's total size plus its indexes and WAL for the rewrite, with the
@@ -458,11 +460,13 @@ for the ordered mirror migrations in
 3. As the observer, run `mirror-size.sql` and keep the output as the
    before measurement. Also record exact `count(*)` for the ten catalogue
    tables; with writers stopped they must not change during the window.
-4. Apply `0065` with `.github/scripts/apply_migration.py` as the mirror
-   migrator, only inside the announced read window: while its exclusive
+4. Apply `0065` through the protected path, only inside the announced read window: while its exclusive
    lock request waits (the runner allows up to 10 s), later catalogue reads
    queue behind it, past the Worker's 1500 ms database deadline. If it
-   refuses, retry when reads are quiet; nothing was changed.
+   refuses or the client loses its connection, read back
+   `public.schema_migrations` for the exact `0065` receipt and check all
+   three objects before retrying or continuing: a commit can land after
+   the client gave up.
 5. Reclaim space table by table, smallest first, as the table owner:
    `SET lock_timeout = '500ms'; VACUUM (FULL, ANALYZE) public.mb_<table>;`
    (retry a refused table when reads are quiet). Each run needs free
@@ -498,8 +502,11 @@ ALTER TABLE public.mb_recording VALIDATE CONSTRAINT mb_recording_release_mbid_fk
 ```
 
 If the catalogue itself must be restored, restore the step 2 backup and
-the matching step 2 replay state together before re-enabling the
-applier. The replay outbox can recover only one packet, so restoring the
+the matching step 2 replay state together. The backup predates `0065`, so
+before re-enabling the applier, converge the restored mirror forward
+through the same protected path (re-apply `0065` or an approved
+corrective migration) and confirm the readers and the applier target the
+restored mirror. The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
 stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
 export.
