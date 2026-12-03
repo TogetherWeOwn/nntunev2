@@ -1,15 +1,18 @@
-//! Fetch jobs: creation with idempotency and the per-key cap, and
-//! clock-driven progress `queued` -> `running` -> `completed` | `failed`.
+//! Fetch jobs: creation under the per-key cap, and clock-driven progress
+//! `queued` -> `running` -> `done` | `failed`. There is no idempotency key.
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
-use crate::{error, header, respond, MusicSourceStub, Request, Response, State};
+use crate::{error, respond, MusicSourceStub, Request, Response, State};
+
+/// Quality codes a job accepts; 27 is the default.
+const QUALITIES: [u64; 4] = [27, 7, 6, 5];
 
 pub(crate) struct Job {
     pub(crate) id: String,
     kind: &'static str,
     source_id: String,
+    quality: u64,
     pub(crate) key: String,
     created: u64,
     pub(crate) callback_url: Option<String>,
@@ -30,32 +33,41 @@ impl MusicSourceStub {
         request: &Request,
         now: u64,
     ) -> Response {
-        // Validate the request shape first, so a replayed token cannot smuggle
-        // a malformed body past the 400s.
-        let Ok(body) = serde_json::from_slice::<Value>(&request.body) else {
-            return error(400, "bad_request", "body must be JSON");
+        let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&request.body) else {
+            return error(400, "invalid_json", "body must be a JSON object");
         };
+        let known = ["type", "id", "quality", "callback_url"];
+        if body.keys().any(|k| !known.contains(&k.as_str())) {
+            return error(400, "unknown_field", "unknown field");
+        }
         // The client's id rule: 1..=128 of [A-Za-z0-9._-], but not "." or "..".
-        let valid = |id: &&str| {
+        let valid = |id: &String| {
             (1..=128).contains(&id.len())
-                && !matches!(*id, "." | "..")
+                && !matches!(id.as_str(), "." | "..")
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         };
-        let Some(source_id) = body["source_id"].as_str().filter(valid).map(str::to_string) else {
-            return error(400, "bad_request", "source_id must be a valid id");
+        let id = match &body.get("id") {
+            Some(Value::String(id)) => Some(id.clone()),
+            Some(Value::Number(id)) => Some(id.to_string()),
+            _ => None,
         };
-        let kind: &'static str = match body["kind"].as_str() {
+        let Some(source_id) = id.filter(valid) else {
+            return error(400, "invalid_identifier", "id must be a valid id");
+        };
+        let kind: &'static str = match body.get("type").and_then(Value::as_str) {
             Some("track") => "track",
             Some("album") => "album",
-            _ => return error(400, "bad_request", "kind must be track or album"),
+            _ => return error(400, "invalid_job_type", "type must be track or album"),
         };
-        let idempotency =
-            header(&request.headers, "idempotency-key").map(|i| (key.to_string(), i.to_string()));
-        if let Some(index) = idempotency.as_ref().and_then(|i| state.idempotency.get(i)) {
-            return respond(202, self.job_json(&state.jobs[*index], now));
-        }
+        let quality = match body.get("quality") {
+            None | Some(Value::Null) => 27,
+            Some(q) => match q.as_u64().filter(|q| QUALITIES.contains(q)) {
+                Some(q) => q,
+                None => return error(400, "invalid_quality", "unknown quality"),
+            },
+        };
         let catalogue = &self.config.catalogue;
         let mut tracks: Vec<usize> = (0..catalogue.len())
             .filter(|i| match kind {
@@ -66,7 +78,7 @@ impl MusicSourceStub {
         // A track id names one track: take the first catalogue match.
         tracks.truncate(if kind == "track" { 1 } else { usize::MAX });
         if tracks.is_empty() {
-            return error(404, "not_found", "unknown source_id");
+            return error(404, "not_found", "unknown catalogue id");
         }
         tracks.sort_by_key(|i| (catalogue[*i].disc_number, catalogue[*i].track_number));
         let active = state
@@ -76,22 +88,23 @@ impl MusicSourceStub {
             .count();
         if active >= self.config.concurrency_cap {
             let message = "too many active jobs for this key";
-            return error(429, "concurrency_limit", message);
+            return error(429, "jobs_in_flight_limit", message);
         }
         let job = Job {
             id: format!("job-{}", state.jobs.len() + 1),
             kind,
             source_id,
+            quality,
             key: key.to_string(),
             created: now,
-            callback_url: body["callback_url"].as_str().map(str::to_string),
+            callback_url: body
+                .get("callback_url")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             callback_sent: false,
             tracks,
         };
         let response = respond(202, self.job_json(&job, now));
-        if let Some(idempotency) = idempotency {
-            state.idempotency.insert(idempotency, state.jobs.len());
-        }
         state.jobs.push(job);
         response
     }
@@ -113,38 +126,64 @@ impl MusicSourceStub {
         } else if self.config.fail_source_ids.contains(&job.source_id) {
             "failed"
         } else {
-            "completed"
+            "done"
         }
     }
 
     pub(crate) fn terminal(&self, job: &Job, now: u64) -> bool {
-        matches!(self.status(job, now), "completed" | "failed")
+        matches!(self.status(job, now), "done" | "failed")
     }
 
-    /// The wire job object. Files (`file_id` = `<job_id>.<n>`) appear once
-    /// the job has completed.
+    /// Track file names: `<disc>-<track>` (two digits each), or
+    /// `track-<n>` for track 0 or a repeat; then `.flac`.
+    pub(crate) fn track_names(&self, job: &Job) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for (n, i) in job.tracks.iter().enumerate() {
+            let t = &self.config.catalogue[*i];
+            let mut stem = format!("{:02}-{:02}", t.disc_number, t.track_number);
+            if t.track_number == 0 || names.contains(&format!("{stem}.flac")) {
+                stem = format!("track-{:03}", n + 1);
+            }
+            names.push(format!("{stem}.flac"));
+        }
+        names
+    }
+
+    /// The wire job object.
     pub(crate) fn job_json(&self, job: &Job, now: u64) -> Value {
         let status = self.status(job, now);
-        let mut body = json!({
-            "job_id": job.id, "kind": job.kind, "source_id": job.source_id,
-            "status": status, "files": [],
-        });
-        if status == "failed" {
-            body["error"] = json!("source_unavailable");
-        }
-        if status == "completed" {
-            let file = |(n, i): (usize, &usize)| {
+        let names = self.track_names(job);
+        let tracks: Vec<Value> = job
+            .tracks
+            .iter()
+            .zip(&names)
+            .map(|(i, name)| {
                 let t = &self.config.catalogue[*i];
+                let done = status == "done";
                 json!({
-                    "file_id": format!("{}.{n}", job.id), "isrc": t.isrc, "upc": t.upc,
-                    "disc_number": t.disc_number, "track_number": t.track_number,
-                    "duration_ms": t.duration_ms, "bytes": t.flac.len(),
-                    "sha256": hex(&Sha256::digest(&t.flac)),
+                    "track_id": t.source_id, "disc_number": t.disc_number,
+                    "track_number": t.track_number, "title": t.title, "isrc": t.isrc,
+                    "status": status, "attempts": u32::from(status != "queued"),
+                    "file": done.then_some(name), "bytes": done.then_some(t.flac.len()),
+                    "format_id": done.then_some(6),
+                    "error": (status == "failed").then_some("source_unavailable"),
                 })
-            };
-            body["files"] = job.tracks.iter().enumerate().map(file).collect();
-        }
-        body
+            })
+            .collect();
+        let done = if status == "done" {
+            job.tracks.len()
+        } else {
+            0
+        };
+        json!({
+            "id": job.id, "type": job.kind, "catalog_id": job.source_id,
+            "quality": job.quality, "status": status, "title": null, "upc": null,
+            "progress": {
+                "tracks_total": job.tracks.len(),
+                "tracks_done": done,
+            },
+            "tracks": tracks, "assets": [],
+        })
     }
 }
 

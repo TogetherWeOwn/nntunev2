@@ -40,7 +40,7 @@ fn start(s: &MusicSourceStub, key: &str, id: &str, now: u64) -> Response {
 }
 
 fn start_to(s: &MusicSourceStub, key: &str, id: &str, cb: &str, now: u64) -> Response {
-    let body = format!(r#"{{"kind":"track","source_id":"{id}","callback_url":"{cb}"}}"#);
+    let body = format!(r#"{{"type":"track","id":"{id}","callback_url":"{cb}"}}"#);
     s.handle(&req(key, "POST", "/v1/jobs", &body), now)
 }
 
@@ -154,7 +154,7 @@ fn one_signed_callback_per_terminal_job() {
     assert_eq!(callbacks.len(), 2);
     assert!(s.take_callbacks(999).is_empty()); // each is sent once
     let owners = [
-        (KEY, OTHER, CALLBACK, "job-1", "completed"),
+        (KEY, OTHER, CALLBACK, "job-1", "done"),
         (OTHER, KEY, other_cb, "job-2", "failed"),
     ];
     for (cb, (key, wrong, url, job, status)) in callbacks.iter().zip(owners) {
