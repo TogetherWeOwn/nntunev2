@@ -30,11 +30,10 @@ class ReviewTierTest(unittest.TestCase):
                 "docs/adr/0015-standard-s3-storage-boundary.md", "docs/production-database-bootstrap.md",
                 "scripts/account_export.py", "workers/api/tests/support/disposable_accounts.rs",
                 "workers/api/src/playlist_import_preview.rs", "workers/stream/src/range.rs",
-                "workers/stream/src/yenc.rs", "workers/new-worker/src/unclear.rs",
+                "workers/stream/src/yenc.rs", "workers/stream/src/choose.rs", "workers/new-worker/src/unclear.rs",
             ),
             "T1": (
                 "README.md", "docs/authors.md", "docs/artwork.md", "apps/web/static/icons/icon-192.png",
-                "workers/stream/src/choose.rs",
                 "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
                 "fixtures/subsonic/getAlbum.json", "scripts/genre_root_coverage.py",
             ),

@@ -28,7 +28,7 @@ tiers:
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/",
     "apps/web/static/icons/*.png", "apps/web/static/fonts/*.woff2",
     "workers/api/tests/", "workers/api/README.md",
-    "workers/stream/tests/", "workers/stream/README.md", "workers/stream/src/choose.rs",
+    "workers/stream/tests/", "workers/stream/README.md",
     "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
     "fixtures/subsonic/getAlbum.json", "fixtures/synthetic-audio/player-seek/seek-fixture.wav",
     "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
