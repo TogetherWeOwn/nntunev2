@@ -46,7 +46,8 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         let mirror = &mirror;
         async move { mirror.target_hints(&target).await.unwrap() }
     };
-    let rec = hints(TargetKind::Recording, &REC.to_ascii_uppercase()).await;
+    let upper = REC.to_ascii_uppercase();
+    let rec = hints(TargetKind::Recording, &upper).await;
     assert_eq!(
         rec,
         Some(TargetHints {
@@ -67,7 +68,10 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
     };
     let mut by_isrc = track("s-1", 1);
     (by_isrc.isrc, by_isrc.duration_ms) = (Some(Isrc::parse(ISRC).unwrap()), Some(358_000));
-    assert_eq!(mirror.match_track(&by_isrc).await.unwrap(), recording(MatchBasis::Isrc));
+    assert_eq!(
+        mirror.match_track(&by_isrc).await.unwrap(),
+        recording(MatchBasis::Isrc)
+    );
 
     let mut by_text = track("s-2", 1);
     by_text.isrc = None;

@@ -95,7 +95,10 @@ impl<C: PgQuery> PgMirror<C> {
     }
 
     async fn rows(&self, sql: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Res<Vec<Row>> {
-        self.client.query_typed(sql, params).await.map_err(|_| StoreError)
+        self.client
+            .query_typed(sql, params)
+            .await
+            .map_err(|_| StoreError)
     }
 
     async fn by_isrc(&self, isrc: &str) -> Res<Vec<MbRecording>> {

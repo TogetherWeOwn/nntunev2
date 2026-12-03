@@ -16,7 +16,8 @@ fn artist_pattern_escapes_wildcards_and_loosens_quotes_dashes_and_spaces() {
 
 #[test]
 fn sql_title_fold_maps_the_same_characters_as_the_matcher() {
-    let (from, to): (Vec<char>, Vec<char>) = (FOLD_FROM.chars().collect(), FOLD_TO.chars().collect());
+    let (from, to): (Vec<char>, Vec<char>) =
+        (FOLD_FROM.chars().collect(), FOLD_TO.chars().collect());
     assert_eq!(from.len(), to.len());
     for (f, t) in from.iter().zip(&to) {
         assert_eq!(fold(&f.to_string()), t.to_string(), "{f:?}");
@@ -32,8 +33,18 @@ fn every_lookup_is_bound_and_bounded() {
     assert!(recording_hints_sql().contains("WHERE rec.mbid = $1::text::uuid"));
     assert!(isrc_sql().ends_with("WHERE i.isrc = $1 ORDER BY rec.mbid LIMIT $2"));
     let text = artist_title_sql();
-    for needle in ["name ILIKE $1", "LIMIT 20)", "LIMIT 1000)", "= $2", "$3, $4", "LIMIT $5"] {
+    for needle in [
+        "name ILIKE $1",
+        "LIMIT 20)",
+        "LIMIT 1000)",
+        "= $2",
+        "$3, $4",
+        "LIMIT $5",
+    ] {
         assert!(text.contains(needle), "{needle}: {text}");
     }
-    assert!(!text.contains("rec.title ILIKE"), "the title is compared folded, not as a pattern");
+    assert!(
+        !text.contains("rec.title ILIKE"),
+        "the title is compared folded, not as a pattern"
+    );
 }
