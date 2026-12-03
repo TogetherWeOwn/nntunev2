@@ -5,6 +5,7 @@
 //! Matching is exact on MusicBrainz IDs; entries without a recording MBID
 //! are skipped. Nothing calls this crate yet; the feed stays dormant.
 
+pub mod client;
 pub mod listenbrainz;
 
 use serde::{Deserialize, Serialize};
