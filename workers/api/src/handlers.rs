@@ -24230,6 +24230,20 @@ pub(crate) mod tests {
         (resp.status, json)
     }
 
+    /// [`play_bearer_harness`] with headless playback switched on.
+    fn headless_bearer_harness(scope: &str, occupied: bool) -> (Harness, String, String) {
+        let (mut h, cookie, secret) = play_bearer_harness(scope, occupied);
+        h.config = h.config.with_headless_playback(true);
+        (h, cookie, secret)
+    }
+
+    /// [`play_harness`] with headless playback switched on.
+    fn headless_play_harness() -> Harness {
+        let mut h = play_harness();
+        h.config = h.config.with_headless_playback(true);
+        h
+    }
+
     fn end_path(play_id: &str) -> String {
         format!("/v1/plays/{play_id}/end")
     }
@@ -24239,7 +24253,7 @@ pub(crate) mod tests {
         // Any presented cookie or Origin is ignored once the bearer gate
         // admitted the key: the bearer is the only auth mode.
         for (with_cookie, origin) in [(false, None), (true, Some("https://wrong-origin.example"))] {
-            let (h, cookie, secret) = play_bearer_harness("stream:read", false);
+            let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
             let cookie = with_cookie.then_some(cookie.as_str());
             let call = |now, path: &str, body| {
                 bearer_play_at(&h, now, &secret, path, body, cookie, origin)
@@ -24304,7 +24318,7 @@ pub(crate) mod tests {
 
     #[test]
     fn play_end_is_exact_idempotent_and_fenced() {
-        let (h, _, secret) = play_bearer_harness("stream:read", false);
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
         let call = |now, path: &str, body| bearer_play_at(&h, now, &secret, path, body, None, None);
         let (_, issued) = call(
             NOW,
@@ -24422,7 +24436,7 @@ pub(crate) mod tests {
 
     #[test]
     fn play_end_by_session_cookie_frees_the_lease() {
-        let h = play_harness();
+        let h = headless_play_harness();
         let cookie = play_user(&h);
         seed_entitled(&h, "user-plays-1", "plus", 100);
         let issued = play_call(
@@ -24510,28 +24524,28 @@ pub(crate) mod tests {
 
     #[test]
     fn play_end_route_shape_and_scope() {
-        use crate::native_rest::{scope_for_operation, RouteDecision, Scope};
+        use crate::native_rest::{scope_for_operation_with, RouteDecision, Scope};
         for path in ["/v1/plays", "/v1/plays/heartbeat", "/v1/plays/p1/end"] {
             assert_eq!(
-                scope_for_operation("POST", path),
+                scope_for_operation_with("POST", path, true),
                 RouteDecision::Bearer(Scope::StreamRead),
                 "{path}"
             );
         }
         for path in ["/v1/plays//end", "/v1/plays/a/b/end", "/v1/plays/p1/end/"] {
             assert_eq!(
-                scope_for_operation("POST", path),
+                scope_for_operation_with("POST", path, true),
                 RouteDecision::Deny,
                 "{path}"
             );
         }
         for method in ["GET", "PUT", "DELETE"] {
             assert_eq!(
-                scope_for_operation(method, "/v1/plays/p1/end"),
+                scope_for_operation_with(method, "/v1/plays/p1/end", true),
                 RouteDecision::Deny
             );
         }
-        let h = play_harness();
+        let h = headless_play_harness();
         let resp = h.call_full("OPTIONS", "/v1/plays/p1/end", None, None, Some(ORIGIN));
         assert_eq!(resp.status, 204);
     }
