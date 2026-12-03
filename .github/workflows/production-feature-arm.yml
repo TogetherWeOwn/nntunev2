@@ -127,13 +127,21 @@ jobs:
           python3 -EsB .github/scripts/production_ingest_database.py apply >> "$GITHUB_STEP_SUMMARY"
           python3 -EsB .github/scripts/production_ingest_database.py verify-logins >> "$GITHUB_STEP_SUMMARY"
       # Each pool is capped and read back strictly below its login CONNECTION LIMIT with headroom.
+      # verify-logins first proves each live role limit matches the reviewed plan the cap is sized under.
       - name: Provision the two cache-disabled ingest Hyperdrives within the login connection limits
         if: inputs.phase == 'ingest-hyperdrive'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_HYPERDRIVE_API_TOKEN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD }}
-        run: node ci/production-feature-arm.mjs hyperdrive >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+          python3 -EsB .github/scripts/production_ingest_database.py verify-logins >> "$GITHUB_STEP_SUMMARY"
+          node ci/production-feature-arm.mjs hyperdrive >> "$GITHUB_STEP_SUMMARY"
       - name: Verify Hyperdrives and record the serving rollback version
         id: prior
         if: inputs.phase == 'api-arm' || inputs.phase == 'api-disarm'

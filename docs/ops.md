@@ -846,10 +846,10 @@ The rehearsal passed with role limits of 6 and pools of 5. For the production
 ingest logins, the [reviewed connection plan](../ci/production-ingest-connection-plan.json)
 holds both numbers. The
 [feature-arm workflow](../.github/workflows/production-feature-arm.yml) checks
-it twice. `verify-logins` requires each live role's limit to match the plan.
-The `ingest-hyperdrive` and `api-arm` phases refuse a Hyperdrive whose cap is
-absent or not below that limit by the headroom. A config made earlier with
-the default cap must be deleted and recreated through the workflow.
+it twice. `verify-logins` requires each live role's limit to match the plan,
+and `ingest-hyperdrive` and `api-arm` run it before refusing any Hyperdrive
+whose cap is absent or not below that limit by the headroom. A config made
+earlier with the default cap must be deleted and recreated by the workflow.
 
 A future shared MB read config would couple staging/prod load, cache behavior
 and outages. Import must use a separately verified least-privilege importer,

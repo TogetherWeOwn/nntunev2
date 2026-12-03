@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  checkFeatureApi, checkFeatureStream, featureArm, ingestConnectionPlan, poolFitsRole, smokeApex,
+  checkFeatureApi, checkFeatureStream, featureArm, ingestConnectionPlan, ingestHyperdriveRequest, poolFitsRole,
+  smokeApex,
 } from './production-feature-arm.mjs';
 
 const account = 'a'.repeat(32);
@@ -105,8 +106,14 @@ test('arm readback requires both production ingest bindings, the arm and every i
 
 test('each ingest Hyperdrive pool stays below its login connection limit with headroom', async () => {
   // The reviewed plan is the Window 3 rehearsal: role limit 6 over a pool of 5 for both logins.
-  assert.deepEqual(ingestConnectionPlan('AUTH'), { pool: 5, role: 6 });
-  assert.deepEqual(ingestConnectionPlan('WRITER'), { pool: 5, role: 6 });
+  assert.deepEqual(ingestConnectionPlan('AUTH'), { pool: 5, role: 6, headroom: 1 });
+  assert.deepEqual(ingestConnectionPlan('WRITER'), { pool: 5, role: 6, headroom: 1 });
+  // Both create requests carry the planned cap, so Hyperdrive never starts at its default of 60.
+  for (const binding of ['PROGRAMMATIC_INGEST_AUTH_DB', 'PROGRAMMATIC_INGEST_WRITER_DB']) {
+    const request = ingestHyperdriveRequest(env, binding, { host, mtls: {}, password: 'synthetic' });
+    assert.equal(request.origin_connection_limit, 5);
+    assert.equal(request.caching.disabled, true);
+  }
   assert.ok(poolFitsRole(5, 6, 1));
   for (const [pool, role, headroom] of [[60, 4, 1], [6, 6, 1], [5, 6, 0], [5, -1, 1], [undefined, 6, 1], [5.5, 7, 1]]) {
     assert.equal(poolFitsRole(pool, role, headroom), false, `${pool}/${role}/${headroom}`);
@@ -119,7 +126,8 @@ test('each ingest Hyperdrive pool stays below its login connection limit with he
   for (const pool of [60, null, 6]) {
     await assert.rejects(checkFeatureApi(provider(armed, streamOff, pool), env, true), /pool exceeds/);
   }
-  assert.equal((await checkFeatureApi(provider(armed, streamOff, 4), env, true)).version, version);
+  // Cloudflare's minimum cap, the reviewed pool, passes.
+  assert.equal((await checkFeatureApi(provider(armed, streamOff, 5), env, true)).version, version);
 });
 
 test('off readback refuses any remaining ingest arm or binding', async () => {

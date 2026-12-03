@@ -96,27 +96,35 @@ function ingestTarget(env, binding) {
 }
 
 // Reviewed per-login role CONNECTION LIMIT and Hyperdrive pool cap. verify-logins proves the live role limit.
-const CONNECTION_PLAN = JSON.parse(readFileSync(new URL('./production-ingest-connection-plan.json', import.meta.url),
-  'utf8'));
+// Read lazily, inside the CLI's fixed-text handler, so modes that never check an ingest pool never depend on it.
+const PLAN_PATH = new URL('./production-ingest-connection-plan.json', import.meta.url);
 
 // Hyperdrive's origin_connection_limit is a soft cap (Window 3 saw it overshoot by one), and its default of 60
 // exhausted a 4-connection login there. A pool must stay strictly below the role limit by at least the headroom.
-export function poolFitsRole(pool, roleLimit, headroom = CONNECTION_PLAN.headroom) {
+export function poolFitsRole(pool, roleLimit, headroom) {
   return [pool, roleLimit, headroom].every(Number.isSafeInteger) && pool >= 1 && headroom >= 1 &&
     pool + headroom <= roleLimit;
 }
 
-export function ingestConnectionPlan(kind, plan = CONNECTION_PLAN) {
+export function ingestConnectionPlan(kind, plan = JSON.parse(readFileSync(PLAN_PATH, 'utf8'))) {
   const login = plan?.logins?.[kind.toLowerCase()];
   requireMatch(poolFitsRole(login?.hyperdrive_origin_connection_limit, login?.role_connection_limit, plan?.headroom),
     'Production ingest connection plan lacks headroom');
-  return { pool: login.hyperdrive_origin_connection_limit, role: login.role_connection_limit };
+  return { pool: login.hyperdrive_origin_connection_limit, role: login.role_connection_limit, headroom: plan.headroom };
+}
+
+// The create request for one login: cache-disabled, verify-full and capped at the reviewed pool.
+export function ingestHyperdriveRequest(env, binding, { host, mtls, password }) {
+  const { user, kind, name } = ingestTarget(env, binding);
+  return { name, mtls, caching: { disabled: true }, origin_connection_limit: ingestConnectionPlan(kind).pool,
+    origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user, password } };
 }
 
 // The shared checks, then the live pool cap against the login's reviewed role limit.
 async function checkIngestHyperdrive(api, target, env, kind) {
   const config = await checkHyperdrive(api, target, env);
-  requireMatch(poolFitsRole(config.origin_connection_limit, ingestConnectionPlan(kind).role),
+  const { role, headroom } = ingestConnectionPlan(kind);
+  requireMatch(poolFitsRole(config.origin_connection_limit, role, headroom),
     'Production ingest Hyperdrive pool exceeds the login connection limit');
 }
 
@@ -134,9 +142,8 @@ export async function provisionIngestHyperdrives(api, { account, host }, env) {
     const matches = existing.filter(row => row.name === name);
     requireMatch(matches.length <= 1, 'Multiple production ingest Hyperdrive configurations matched');
     requireMatch(matches.length === 1 || (password && password.length <= 2048), 'Production ingest password missing');
-    const config = matches[0] ?? (await api(path, 'POST', { name, mtls, caching: { disabled: true },
-      origin_connection_limit: ingestConnectionPlan(kind).pool,
-      origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user, password } })).result;
+    const config = matches[0] ??
+      (await api(path, 'POST', ingestHyperdriveRequest(env, binding, { host, mtls, password }))).result;
     requireMatch(HEX.test(config?.id), 'Production ingest Hyperdrive identity unavailable');
     await checkIngestHyperdrive(api, { account, host, user, hyperdrive: config.id }, env, kind);
     ids[binding] = config.id;
