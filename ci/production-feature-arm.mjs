@@ -221,7 +221,13 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
   // The serving version before a deploy is the same-job rollback target.
   if (mode === 'prior') return serving(api, account, API);
-  if (mode === 'prior-stream') return serving(api, account, STREAM);
+  // A first launch admitted on a staging receipt never seeded Stream: no rollback target exists, and
+  // nothing routes to it until an API playback arm reads it back armed.
+  if (mode === 'prior-stream') {
+    const deployments = `/accounts/${account}/workers/scripts/${STREAM}/deployments`;
+    if (!(await api(deployments, 'GET', undefined, true))) return { version: 'absent' };
+    return serving(api, account, STREAM);
+  }
   const [check, state] = mode.split(':');
   requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort']
     .includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');

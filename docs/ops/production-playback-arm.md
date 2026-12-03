@@ -52,7 +52,13 @@ treating playback as live.
 
 If an API or Stream phase is cancelled or times out after recording its prior
 version, a final `cancelled()` step runs `ci/production-restore-prior.sh`. It
-restores that version and requires it on three consecutive reads. The 50-minute
+restores that version and requires it on three consecutive reads, within 240
+seconds, because GitHub force-stops a cancelled job soon after. The 50-minute
 reserve before activation keeps a job timeout from cutting the in-step recovery
 short. If the final step cannot confirm the prior version either, reconcile the
 Worker by hand before the next dispatch.
+
+A first launch admitted on a staging receipt may never have deployed Stream.
+Then `stream-arm` records the prior version as `absent`, and an unconfirmed
+first deploy has nothing to restore. It stays inert, because `api-arm` refuses
+playback until Stream reads back armed. Rerun `stream-arm` to replace it.

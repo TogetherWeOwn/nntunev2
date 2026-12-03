@@ -294,7 +294,7 @@ jobs:
         run: |
           set -euo pipefail
           node ci/production-feature-arm.mjs "stream-verify:$STATE"
-          node ci/production-feature-arm.mjs prior-stream | grep -E '^STREAM_VERSION=[0-9a-f-]{36}$' | sed 's/^STREAM_VERSION=/version=/' >> "$GITHUB_OUTPUT"
+          node ci/production-feature-arm.mjs prior-stream | grep -E '^STREAM_VERSION=([0-9a-f-]{36}|absent)$' | sed 's/^STREAM_VERSION=/version=/' >> "$GITHUB_OUTPUT"
       - name: Prove both production Kofra pairs before the Stream arm
         if: inputs.phase == 'stream-arm'
         env:
@@ -341,7 +341,7 @@ jobs:
           PRODUCTION_METER_SINK_SECRET: ${{ inputs.phase == 'stream-arm' && secrets.PRODUCTION_METER_SINK_SECRET || '' }}
         run: |
           set -euo pipefail
-          [[ "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ ]]
+          [[ "$PRIOR_VERSION" =~ ^([0-9a-f-]{36}|absent)$ ]]
           [[ "$STATE" == off || "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]
           echo "Prior serving Stream version: \`$PRIOR_VERSION\` (rollback target)." >> "$GITHUB_STEP_SUMMARY"
           # Only Wrangler receives the deploy token.
@@ -376,6 +376,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$API_PRIOR" ]]; then worker=nntune-api PRIOR_VERSION="$API_PRIOR"; else worker=nntune-stream PRIOR_VERSION="$STREAM_PRIOR"; fi
-          export PRIOR_VERSION
+          if [[ "$PRIOR_VERSION" == absent ]]; then
+            echo '::error::Cancelled before Stream was confirmed. Stream had no prior version, and no API playback routes to it.'
+            exit 1
+          fi
+          # GitHub force-stops a cancelled job about five minutes later, so the restore keeps inside that.
+          export PRIOR_VERSION RESTORE_BUDGET=240 RECONCILE_INTERVAL=10
           ci/production-restore-prior.sh "$worker"
           echo "Cancelled: the prior $worker version \`$PRIOR_VERSION\` serves at 100% on three consecutive reads." >> "$GITHUB_STEP_SUMMARY"

@@ -7,7 +7,7 @@ set -euo pipefail
 state="$1" config="$2" secrets="${3:-}"
 deploy_token="$DEPLOY_TOKEN"
 unset DEPLOY_TOKEN
-[[ "$state" =~ ^(arm|off)$ && "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ && "$JOB_DEADLINE" =~ ^[0-9]+$ ]]
+[[ "$state" =~ ^(arm|off)$ && "$PRIOR_VERSION" =~ ^([0-9a-f-]{36}|absent)$ && "$JOB_DEADLINE" =~ ^[0-9]+$ ]]
 interval="${STREAM_RECONCILE_INTERVAL:-20}"
 [[ "$interval" =~ ^[0-9]+$ ]]
 export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-stream-wrangler.log"
@@ -24,6 +24,10 @@ CLOUDFLARE_API_TOKEN="$deploy_token" timeout 600 ci/locked-wrangler/npx wrangler
 if [[ -n "$secrets" && -e "$secrets" ]] && ! rm -- "$secrets"; then deployed=false; fi
 if [[ "$deployed" == true ]] && timeout 180 node ci/production-feature-arm.mjs "stream-readback:$state"; then
   exit 0
+fi
+if [[ "$PRIOR_VERSION" == absent ]]; then
+  echo "::error::The first Stream $state was not confirmed. No prior version exists, and no API playback routes to it."
+  exit 1
 fi
 if DEPLOY_TOKEN="$deploy_token" RECONCILE_INTERVAL="$interval" "$(dirname "$0")/production-restore-prior.sh" nntune-stream; then
   echo "::error::$state was not confirmed. The prior Stream version serves at 100% on three consecutive reads."

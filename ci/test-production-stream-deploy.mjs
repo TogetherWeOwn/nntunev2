@@ -10,7 +10,7 @@ const prior = '11111111-1111-4111-8111-111111111111';
 const candidate = '22222222-2222-4222-8222-222222222222';
 
 // Runs the script in a scratch tree whose Wrangler and readback are stubs over one "serving" file.
-function run({ deployExit = 0, activates = true, readbackExit = 0, rollbackSticks = true, remaining = 5400, worker, start = prior }) {
+function run({ deployExit = 0, activates = true, readbackExit = 0, rollbackSticks = true, remaining = 5400, worker, start = prior, extra = {} }) {
   const root = mkdtempSync(join(tmpdir(), 'stream-deploy-'));
   mkdirSync(join(root, 'ci/locked-wrangler'), { recursive: true });
   const serving = join(root, 'serving'), log = join(root, 'log'), secrets = join(root, 'secrets.json');
@@ -31,7 +31,7 @@ else process.exitCode = ${readbackExit};
   const args = worker ? [restore, worker] : [script, 'arm', join(root, 'config.json'), secrets];
   const result = spawnSync('bash', args, { cwd: root, encoding: 'utf8',
     env: { PATH: process.env.PATH, DEPLOY_TOKEN: 'deploy-token', PRIOR_VERSION: prior, RUNNER_TEMP: root,
-      JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + remaining), STREAM_RECONCILE_INTERVAL: '0', RECONCILE_INTERVAL: '0' } });
+      JOB_DEADLINE: String(Math.floor(Date.now() / 1000) + remaining), STREAM_RECONCILE_INTERVAL: '0', RECONCILE_INTERVAL: '0', ...extra } });
   const outcome = { status: result.status, out: result.stdout, log: readFileSync(log, 'utf8'),
     serving: readFileSync(serving, 'utf8').trim(), secretsLeft: existsSync(secrets) };
   rmSync(root, { recursive: true });
@@ -87,4 +87,17 @@ test('after a cancelled phase, an activated candidate on either Worker is restor
   assert.equal(untouched.status, 0);
   assert.doesNotMatch(untouched.log, /rollback/);
   assert.equal(untouched.log.match(/node prior-stream/g).length, 3);
+});
+
+test('a cancelled restore stays inside its budget, and an unseeded Stream is never rolled back', () => {
+  const started = Date.now();
+  const stalled = run({ worker: 'nntune-stream', start: candidate, rollbackSticks: false,
+    extra: { RESTORE_BUDGET: '2', RECONCILE_INTERVAL: '1' } });
+  assert.equal(stalled.status, 1);
+  assert.ok(Date.now() - started < 10_000);
+  assert.match(stalled.out, /not confirmed serving after reconciliation/);
+  const first = run({ readbackExit: 1, extra: { PRIOR_VERSION: 'absent' } });
+  assert.equal(first.status, 1);
+  assert.doesNotMatch(first.log, /rollback|prior-stream/);
+  assert.match(first.out, /No prior version exists/);
 });
