@@ -1,8 +1,7 @@
-//! Wire contract v2 and the validated domain types built from it. File
-//! links still use the earlier per-file route.
+//! Wire contract v2 and the validated domain types built from it.
 //!
-//! Auth: `Authorization: Bearer <key>` on every `/v1` call; a signed file
-//! URL carries its own signature and no auth header.
+//! Auth: `Authorization: Bearer <key>` on every `/v1` call, including the
+//! download of a signed file URL, whose signature is bound to that key.
 //!
 //! - `GET  /v1/match?isrc=X` | `?upc=X` | `?artist=A&title=T` (+ `limit`)
 //!   → 200 [`WireMatch`]; `duration` is in seconds.
@@ -10,7 +9,8 @@
 //!   idempotency key, so a start is sent once and never retried inline.
 //! - `GET  /v1/jobs/{id}` → 200 [`WireJob`]; status `queued` | `running`
 //!   | `done` | `partial` | `failed` (the last three are terminal).
-//! - `POST /v1/jobs/{id}/files/{name}/link` → 200 `WireLink` (≤300 s).
+//! - `GET  /v1/jobs/{id}/files` → 200 [`crate::link::WireFileList`]: each
+//!   stored file with a short-lived signed URL (one expiry for the job).
 //! - Errors `{"error": code}`: 400 bad query or body, 401/403 bad key, 404
 //!   unknown job or catalogue entity, 422 unplayable job plan, 429
 //!   `jobs_in_flight_limit` + `Retry-After` at the key's job cap.
