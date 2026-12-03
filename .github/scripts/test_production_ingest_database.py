@@ -174,7 +174,10 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         self.assertEqual(step.role_connection_limit("writer"), 6)
         cases = {"rehearsal": (6, 5, 1, True), "default pool over a 4-limit login": (4, 60, 1, False),
                  "pool equal to the limit": (6, 6, 1, False), "no headroom": (6, 5, 0, False),
-                 "unlimited role": (-1, 5, 1, False), "pool absent": (6, None, 1, False)}
+                 "unlimited role": (-1, 5, 1, False), "pool absent": (6, None, 1, False),
+                 "below Hyperdrive's minimum cap": (6, 4, 1, False), "integral floats": (6.0, 5.0, 1.0, True),
+                 "boolean headroom": (6, 5, True, False), "text pool": (6, "5", 1, False),
+                 "beyond JavaScript integers": (2**53, 5, 1, False)}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "plan.json"
             for name, (role, pool, headroom, fits) in cases.items():

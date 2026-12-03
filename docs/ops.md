@@ -848,8 +848,11 @@ holds both numbers. The
 [feature-arm workflow](../.github/workflows/production-feature-arm.yml) checks
 it twice. `verify-logins` requires each live role's limit to match the plan,
 and `ingest-hyperdrive` and `api-arm` run it before refusing any Hyperdrive
-whose cap is absent or not below that limit by the headroom. A config made
-earlier with the default cap must be deleted and recreated by the workflow.
+whose cap is absent or not below that limit by the headroom. Repair a config
+made earlier with the default cap by changing only its cap in place
+(`wrangler hyperdrive update <id> --origin-connection-limit 5`). That keeps
+the ID serving and rollback versions bind. Then re-dispatch
+`ingest-hyperdrive` so the workflow reads it back.
 
 A future shared MB read config would couple staging/prod load, cache behavior
 and outages. Import must use a separately verified least-privilege importer,

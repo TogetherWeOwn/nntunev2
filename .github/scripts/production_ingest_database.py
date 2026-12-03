@@ -23,6 +23,7 @@ UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 MAX_CREDENTIAL_TTL_SECS = 31_536_000
 ROLES = {"auth": "nntune_ingest_session_auth_production", "writer": "nntune_ingest_session_writer_production"}
 CONNECTION_PLAN = ROOT / "ci/production-ingest-connection-plan.json"
+MIN_POOL = 5  # Hyperdrive's minimum origin_connection_limit
 
 
 def database_oid(env):
@@ -249,10 +250,13 @@ def role_connection_limit(kind, plan_path=CONNECTION_PLAN):
     Window 3 rehearsal. The feature arm enforces the same rule on each live Hyperdrive config.
     """
     plan = json.loads(plan_path.read_text())
-    login, headroom = plan["logins"][kind], plan["headroom"]
-    role, pool = login["role_connection_limit"], login["hyperdrive_origin_connection_limit"]
-    if not all(type(value) is int for value in (role, pool, headroom)) or pool < 1 or headroom < 1 \
-            or pool + headroom > role:
+    login = plan["logins"][kind]
+    # JSON numbers as the feature arm's JavaScript reads them: 5.0 is the integer 5, booleans are not numbers.
+    role, pool, headroom = (int(value) if type(value) in (int, float) and float(value).is_integer() else None
+                            for value in (login["role_connection_limit"], login["hyperdrive_origin_connection_limit"],
+                                          plan["headroom"]))
+    if None in (role, pool, headroom) or pool < MIN_POOL or headroom < 1 or pool + headroom > role \
+            or role > 2**53 - 1:
         raise ValueError("Production ingest connection plan lacks headroom")
     return role
 

@@ -100,9 +100,11 @@ function ingestTarget(env, binding) {
 const PLAN_PATH = new URL('./production-ingest-connection-plan.json', import.meta.url);
 
 // Hyperdrive's origin_connection_limit is a soft cap (Window 3 saw it overshoot by one), and its default of 60
-// exhausted a 4-connection login there. A pool must stay strictly below the role limit by at least the headroom.
+// exhausted a 4-connection login there. A pool must stay strictly below the role limit by at least the headroom,
+// and at or above Hyperdrive's minimum cap of 5.
+const MIN_POOL = 5;
 export function poolFitsRole(pool, roleLimit, headroom) {
-  return [pool, roleLimit, headroom].every(Number.isSafeInteger) && pool >= 1 && headroom >= 1 &&
+  return [pool, roleLimit, headroom].every(Number.isSafeInteger) && pool >= MIN_POOL && headroom >= 1 &&
     pool + headroom <= roleLimit;
 }
 
@@ -114,7 +116,7 @@ export function ingestConnectionPlan(kind, plan = JSON.parse(readFileSync(PLAN_P
 }
 
 // The create request for one login: cache-disabled, verify-full and capped at the reviewed pool.
-export function ingestHyperdriveRequest(env, binding, { host, mtls, password }) {
+function ingestHyperdriveRequest(env, binding, { host, mtls, password }) {
   const { user, kind, name } = ingestTarget(env, binding);
   return { name, mtls, caching: { disabled: true }, origin_connection_limit: ingestConnectionPlan(kind).pool,
     origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user, password } };
