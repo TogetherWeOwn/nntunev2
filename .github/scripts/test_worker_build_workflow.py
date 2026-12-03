@@ -119,9 +119,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         })
         workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
         check = workflow.index("--redacted-upload")
-        readback = workflow.index(".github/scripts/production_web_redaction.py")
+        readback = workflow.index(".github/scripts/production_web_redaction.py\n")
         self.assertLess(workflow.index("deploy --dry-run --env production"), check)
         self.assertLess(check, readback)
+        self.assertLess(workflow.index("production_web_redaction.py apply"), readback)
         self.assertLess(readback, workflow.index("versions upload --env production"))
 
     def test_effective_production_redaction_requires_pinned_worker_and_boolean_true(self):
@@ -141,6 +142,36 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         read = Mock(return_value={**identity, "name": "nntune-web-staging"})
         self.assertFalse(verify(env, read))
         self.assertEqual(read.call_count, 1)
+
+    def test_production_web_observability_applies_the_reviewed_block_to_the_pinned_worker(self):
+        import runpy
+
+        module = runpy.run_path(str(ROOT / ".github/scripts/production_web_redaction.py"))
+        apply, reviewed = module["apply"], module["reviewed_observability"]()
+        self.assertEqual(reviewed, tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
+                         ["env"]["production"]["observability"])
+        self.assertIs(reviewed["redact_query_string"], True)
+        account, worker = "a" * 32, "b" * 32
+        env = {"CLOUDFLARE_ACCOUNT_ID": account, "WORKER_ID": worker, "CLOUDFLARE_API_TOKEN": "synthetic"}
+        prefix = f"/client/v4/accounts/{account}/workers"
+        identity = {"id": worker, "name": "nntune-web"}
+        echoed = {"observability": {**reviewed, "head_sampling_rate": 1, "logs": {**reviewed["logs"], "persist": True}}}
+        patch = Mock(return_value=echoed)
+        self.assertTrue(apply(env, Mock(return_value=identity), patch))
+        patch.assert_called_once_with(f"{prefix}/scripts/nntune-web/script-settings", "synthetic",
+                                      {"observability": reviewed})
+        for drift in ({"traces": {"enabled": False}}, {"redact_query_string": 1}, {"logs": None}):
+            result = {"observability": {**echoed["observability"], **drift}}
+            self.assertFalse(apply(env, Mock(return_value=identity), Mock(return_value=result)), drift)
+        for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
+            patch = Mock()
+            self.assertFalse(apply(env, Mock(return_value=wrong), patch))
+            patch.assert_not_called()
+        with tempfile.TemporaryDirectory() as temp:
+            unredacted = Path(temp, "wrangler.toml")
+            unredacted.write_text("[env.production.observability]\nenabled = true\n")
+            with self.assertRaises(ValueError):
+                module["reviewed_observability"](unredacted)
 
     def test_synthetic_invocation_record(self):
         probe_id = uuid4().hex

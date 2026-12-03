@@ -14,9 +14,9 @@ copying raw log records. Container stdout is configured separately from Workers
 Logs because subprocess failures can include file and album details.
 
 Web observability belongs to the `nntune-web` script, including while its
-maintenance version serves traffic. Apply the reviewed settings as part of
-the protected release and verify them on the script. Wrangler version uploads
-omit these settings.
+maintenance version serves traffic. The protected production web promotion
+applies the reviewed settings from `apps/web/wrangler.toml` and verifies them
+on the script before uploading, because Wrangler version uploads omit them.
 
 Automatic fetch spans can include outbound URL paths. Before enabling
 API traces, verify that each environment's mail endpoint keeps its credential in the

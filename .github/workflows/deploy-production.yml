@@ -417,6 +417,15 @@ jobs:
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: node ci/production-maintenance/final-smoke-rollback.mjs check-seed
+      # Observability is Worker-level metadata that versions upload omits, so
+      # the protected lane applies the reviewed block before it is required.
+      - name: Apply reviewed production observability before upload
+        if: inputs.mode == 'promote'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+        run: exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply
       - name: Require effective production query redaction before upload
         if: inputs.mode == 'promote'
         env:
