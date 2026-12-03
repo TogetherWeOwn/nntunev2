@@ -18,4 +18,4 @@ hmac = "0.13"
 sha2 = "0.11"
 
 [dev-dependencies]
-nntune-music-source = { path = "../nntune-music-source" }
+nntune-music-source = { version = "0.1.0", path = "../nntune-music-source" }
