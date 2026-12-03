@@ -4,10 +4,11 @@
 use serde_json::json;
 use tokio_postgres::{config::Host, Client, Config, NoTls};
 
-use super::fixtures::{REC, REL};
+use super::fixtures::REL;
 use super::{FulfilmentJob, FulfilmentStore, Origin, PgFulfilmentStore, State};
 
 const NOW: i64 = 1_796_212_800;
+const REC: &str = "abcdef12-3456-4789-8abc-def123456789";
 
 async fn connect() -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
@@ -61,7 +62,6 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     let store = PgFulfilmentStore::new(connect().await);
     let auto_id = format!("auto-popular.recording.{REC}");
     let auto = job(&auto_id, "recording", REC, Origin::AutoPopular);
-
     // Auto-popular admission: once per target, counted in the cap window.
     assert!(store.insert(&auto).await.unwrap());
     assert!(!store.insert(&auto).await.unwrap());
