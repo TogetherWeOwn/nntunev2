@@ -56,10 +56,10 @@ test('Worker and custom-domain inventories accept explicit null errors only on s
 });
 
 function provider({ database = 'nntunev2_production', module = true, apiSha = sha, references = { domains: [] },
-  apiPresent = true, maintenanceBindings = [] } = {}) {
-  const routes = [], records = [], apps = [], policies = [], writes = [];
+  apiPresent = true, maintenanceBindings = [], dnsPages = 1 } = {}) {
+  const routes = [], records = [], apps = [], policies = [], writes = [], dnsReads = [];
   let count = 0;
-  return { writes, routes, records, apps, api: async (url, method = 'GET', body) => {
+  return { writes, routes, records, apps, dnsReads, api: async (url, method = 'GET', body) => {
     const path = url.split('?')[0];
     const reply = result => ({ result });
     if (method !== 'GET') writes.push([method, path]);
@@ -92,6 +92,15 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
     if (path.endsWith('/workers/domains')) return reply([]);
     if (path.endsWith('/workers/workers')) return reply([{ name: 'nntune-api', references }]);
     if (path.endsWith('/access/apps/' + version)) return reply(apps[0]);
+    if (path.endsWith('/dns_records') && method === 'GET') {
+      const params = new URLSearchParams(url.split('?')[1]);
+      dnsReads.push(params.get('name.exact'));
+      const page = Number(params.get('page'));
+      const filter = params.get('name.exact');
+      const rows = page === 1 ? records.filter(record => !filter || record.name === filter) : [];
+      return { result: rows, result_info: { page, count: rows.length, total_pages: dnsPages,
+        total_count: records.length ? records.length + 1 : 0 } };
+    }
     const list = path.endsWith('/policies') ? policies : path.includes('/access/apps') ? apps :
       path.includes('/workers/routes') ? routes : records;
     if (method === 'GET') return reply([...list]);
@@ -165,6 +174,7 @@ test('cutover reads back exact apex and refuses recovery with different IDs', as
       new Response(null, { status: 503, headers: { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
   });
   const result = await firstLaunch('cutover', env, state);
+  assert.deepEqual(state.dnsReads, [env.DOMAIN, env.DOMAIN, env.DOMAIN]);
   assert.deepEqual(anonymous, ['/api/build', '/healthz', '/api/library', '/v1/']);
   assert.equal(state.routes.length, 4);
   const cutoverWrites = state.writes.length;
@@ -181,6 +191,12 @@ test('cutover reads back exact apex and refuses recovery with different IDs', as
   assert.equal(state.routes.length + state.records.length, 0);
   assert.equal(state.apps.length, 1);
   await assert.rejects(assertSmokeWindow(state.api, env, env.CLOUDFLARE_ACCOUNT_ID), /DNS or route state/);
+});
+
+test('cutover rejects an incomplete exact apex DNS inventory before mutation', async () => {
+  const state = provider({ dnsPages: 2 });
+  await assert.rejects(firstLaunch('cutover', env, state), /Incomplete or mismatched apex DNS inventory/);
+  assert.deepEqual(state.writes, []);
 });
 
 test('failed authenticated smoke withdraws DNS before routes and retains Access', async () => {
