@@ -657,6 +657,7 @@ dependencies = [
 name = "nntune-popular-feed"
 version = "0.1.0"
 dependencies = [
+ "nntune-music-source",
  "serde",
  "serde_json",
 ]
