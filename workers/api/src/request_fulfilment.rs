@@ -21,6 +21,9 @@ mod queue;
 mod queue_tests;
 mod seams;
 mod transitions;
+mod worker;
+#[cfg(test)]
+mod worker_tests;
 
 pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
 
@@ -31,6 +34,7 @@ pub use deps::MemoryDeps;
 pub use matching::match_target;
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use transitions::POLL_SECS;
+pub use worker::{run_tick, TickReport};
 
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};
