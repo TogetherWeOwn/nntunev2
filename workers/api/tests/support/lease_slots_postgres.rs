@@ -1,12 +1,14 @@
 //! Extra lease slots (`playback_lease_slots`) through the production
 //! statements: a live extra slot holds the one-lease acquisition, holder
 //! writes reach the extra slot, and a heartbeat queued behind the account
-//! lock cannot revive a slot the acquisition sealed.
+//! lock cannot revive a slot the acquisition sealed. Ordinary starts fill
+//! slots up to the plan cap.
 use super::{blocker_observer::observe_blocked, disposable_accounts};
 use nntune_api::handlers::Store;
 use nntune_api::playback::LeaseAcquire;
 use nntune_api::worker_entry::{
-    session_retry_store_for_postgres_test, sole_lease_for_postgres_test as sole,
+    lease_slots_for_postgres_test as acquire, session_retry_store_for_postgres_test,
+    sole_lease_for_postgres_test as sole,
 };
 use std::time::Duration;
 use tokio::time::timeout;
@@ -148,4 +150,114 @@ async fn extra_slots_hold_the_sole_lease_and_resist_a_queued_heartbeat() {
         .unwrap()
         .get(0);
     assert_eq!(left, 0, "slot rows cascade with the user");
+}
+
+async fn start(user: &str, session: &str, play: &str, now: u64) -> LeaseAcquire {
+    acquire(
+        disposable_accounts::connect_guarded().await.unwrap(),
+        user,
+        session,
+        "track",
+        play,
+        now,
+        false,
+        2,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn plan_cap_fills_slots_holds_the_next_and_reuses_a_released_slot() {
+    let accounts = timeout(
+        Duration::from_secs(5),
+        disposable_accounts::Accounts::new(1),
+    )
+    .await
+    .unwrap();
+    let raw = disposable_accounts::connect_guarded().await.unwrap();
+    let user = accounts.id(0).to_string();
+    let now: i64 = raw
+        .query_one(
+            "SELECT extract(epoch from statement_timestamp())::bigint",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let now = now as u64;
+    let user = user.as_str();
+    assert_eq!(
+        start(user, "a", "play-a", now).await,
+        LeaseAcquire::Acquired { epoch: 1 }
+    );
+    assert_eq!(
+        start(user, "b", "play-b", now).await,
+        LeaseAcquire::Acquired { epoch: 1 }
+    );
+    match start(user, "c", "play-c", now).await {
+        LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
+        other => panic!("third start must be held, got {other:?}"),
+    }
+    let slots: Vec<(u32, String)> = store()
+        .await
+        .playback_lease_slots(user)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(slot, row)| (slot, row.session_id))
+        .collect();
+    assert_eq!(slots, [(0, "a".to_string()), (1, "b".to_string())]);
+    // One stream (the private path) refuses while an extra slot is live,
+    // even for the slot 0 holder.
+    let sole_start = acquire(
+        disposable_accounts::connect_guarded().await.unwrap(),
+        user,
+        "a",
+        "track",
+        "play-a1",
+        now,
+        false,
+        1,
+    );
+    match sole_start.await.unwrap() {
+        LeaseAcquire::Held { retry_after_secs } => assert!(retry_after_secs > 0),
+        other => panic!("a one-stream start must be held, got {other:?}"),
+    }
+    // Ending a play frees its slot at once for the next start.
+    assert!(store()
+        .await
+        .release_playback_lease(user, "b", "play-b", 1, now)
+        .await
+        .unwrap());
+    assert_eq!(
+        start(user, "c", "play-c", now).await,
+        LeaseAcquire::Acquired { epoch: 2 }
+    );
+    let touch = |stamp: u64| async move {
+        store()
+            .await
+            .touch_playback_lease(user, "c", "play-c", 2, stamp, stamp + 45)
+            .await
+            .unwrap()
+    };
+    assert!(touch(now + 5).await);
+    let expiry: i64 = raw
+        .query_one(
+            "SELECT expires_at FROM public.playback_lease_slots WHERE user_id = $1 AND slot = 1",
+            &[&user],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(expiry, now as i64 + 50, "the heartbeat extended slot 1");
+    // Once a later start counts slot 1 as lapsed, a heartbeat stamped
+    // before its lapse (proposing an expiry past that start) cannot
+    // revive it beside the new lease.
+    assert_eq!(
+        start(user, "e", "play-e", now + 60).await,
+        LeaseAcquire::Acquired { epoch: 2 }
+    );
+    assert!(!touch(now + 49).await);
+    accounts.cleanup().await;
 }

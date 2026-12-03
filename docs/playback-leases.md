@@ -97,8 +97,9 @@ next one. The server does not require it. A start with the same
 `session_id` while the old play is live replaces the lease at once, and the
 old play's heartbeats then report `superseded`. Either way, the old grant
 is not revoked and can still fetch audio until its own `expires_at`, so stop
-reading with it first. There is one lease per account, so the next track
-cannot hold a lease of its own while the current one plays.
+reading with it first. A player that needs gapless playback must buffer
+within the current play. Prefetching the next track needs a second lease
+under another `session_id` (see concurrency below).
 
 If an end fails ambiguously, retry it. If the retry also fails, the lease
 lapses 45 s after its last heartbeat or renewal, or at the play's deadline
@@ -106,12 +107,21 @@ if that is sooner.
 
 ## Concurrency
 
-Each account holds one lease. A plan's `max_concurrent_streams` of zero
-refuses every start, and a value above one is still enforced as one. While
-another holder's lease is live, a new start gets `429` with `Retry-After`
-(when that lease lapses), unless it sends `"takeover": true` to displace
-the holder. Two players with different `session_id` values are separate
-holders.
+An account may hold as many live leases as its plan's
+`max_concurrent_streams`, one per player. Give each concurrent player its
+own `session_id`. A start from a `session_id` that already holds a lease
+replaces that player's track and does not use another lease.
+
+When every lease is live, a new start gets `429` with `Retry-After` (when
+the first lease lapses), unless it sends `"takeover": true`. A takeover
+displaces the lease that would lapse first. That player's next heartbeat
+reads `superseded`. Ending a play frees its lease for the next start at
+once. A plan with `max_concurrent_streams` of zero refuses every start.
+Private listening sessions keep one lease per account.
+
+Each play is metered on its own `play_id`, as with one lease. Two
+concurrent plays count their delivered seconds separately toward the same
+monthly total.
 
 ## Monthly hours (`stream_seconds_month`)
 
