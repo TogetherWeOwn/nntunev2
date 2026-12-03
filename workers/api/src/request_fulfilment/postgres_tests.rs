@@ -21,6 +21,9 @@ async fn connect() -> Client {
         if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")));
     let (client, connection) = config.connect(NoTls).await.unwrap();
     tokio::spawn(async move { connection.await.unwrap() });
+    // Not the store's isolation: it must open READ COMMITTED itself.
+    let isolation = "SET default_transaction_isolation = 'repeatable read'";
+    client.batch_execute(isolation).await.unwrap();
     client
 }
 
@@ -202,11 +205,14 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
         ..j
     };
     let other = "0f0f0f0f-0000-4000-8000-00000000000f";
+    let album = "0c0c0c0c-0000-4000-8000-00000000000c";
+    // Below the waiting job's priority: only slot precedence runs it first.
     let mut slot = at(job("pg-slot", "recording", other, Origin::Human));
+    slot.priority = 1;
     let auto = at(job(
         "auto-popular.release.x",
         "release",
-        REL,
+        album,
         Origin::AutoPopular,
     ));
     assert!(store.insert(&slot).await.unwrap() && store.insert(&auto).await.unwrap());
@@ -230,7 +236,7 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     };
     assert!(store.save(&planned, 0).await.unwrap());
     assert!(store
-        .insert(&job("pg-join", "release", REL, Origin::Human))
+        .insert(&job("pg-join", "release", album, Origin::Human))
         .await
         .unwrap());
     let joined = store.get(&planned.request_id).await.unwrap().unwrap();
