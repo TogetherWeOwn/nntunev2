@@ -3,21 +3,17 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    let mut f = std::pin::pin!(f);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    match f.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(v) => v,
-        std::task::Poll::Pending => panic!("fakes never pend"),
-    }
+    let std::task::Poll::Ready(v) = std::future::Future::poll(std::pin::pin!(f), &mut cx) else {
+        panic!("fakes never pend")
+    };
+    v
 }
 
 type Headers = Vec<(String, String)>;
 
 fn owned(headers: &[(&str, &str)]) -> Headers {
-    headers
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect()
+    headers.iter().map(|&(k, v)| (k.into(), v.into())).collect()
 }
 
 fn reply(status: u16, headers: &[(&str, &str)], body: &[u8]) -> Response {
@@ -48,14 +44,10 @@ impl Net {
 
 impl Transport for Net {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response, FeedError> {
-        self.sent
-            .borrow_mut()
-            .push((url.to_owned(), owned(headers)));
-        Ok(self
-            .script
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or_else(|| reply(200, &[], b"[]")))
+        let sent = (url.to_owned(), owned(headers));
+        self.sent.borrow_mut().push(sent);
+        let next = self.script.borrow_mut().pop_front();
+        Ok(next.unwrap_or_else(|| reply(200, &[], b"[]")))
     }
     async fn sleep_ms(&self, ms: u64) {
         self.sleeps.borrow_mut().push(ms);
@@ -80,16 +72,21 @@ fn numbers(body: &[u8]) -> Result<Vec<u32>, FeedError> {
 
 const URL: &str = "https://charts.test/top";
 
-fn request<'a>(key: &'a str, auth: Option<&'a Secret>) -> Request<'a> {
+fn request<'a>(variant: &'a str, auth: Option<&'a Secret>) -> Request<'a> {
+    let (url, ttl_secs) = (URL, 3600);
     Request {
-        url: URL,
-        cache_key: key,
-        ttl_secs: 3600,
+        url,
+        variant,
+        ttl_secs,
         auth,
     }
 }
 
-/// Fetches each key in turn with a fresh client.
+fn key(variant: &str) -> String {
+    format!("pf:v1:{URL}#{variant}")
+}
+
+/// Fetches each variant in turn with a fresh client.
 fn run(net: &Net, cache: &Mem, policy: Policy, keys: &[&str]) -> Vec<Result<Vec<u32>, FeedError>> {
     let mut fetcher = Fetcher::new(net, cache, policy);
     let get = |k: &&str| block_on(fetcher.get(&request(k, None), numbers));
@@ -104,43 +101,47 @@ fn spaces_requests_sends_a_generic_user_agent_and_caches_parsed_values() {
     assert_eq!(*net.sleeps.borrow(), [1_000]);
     let sent = (URL.to_string(), owned(&[("User-Agent", USER_AGENT)]));
     assert_eq!(*net.sent.borrow(), [sent.clone(), sent]);
-    assert_eq!(cache.0.borrow()["pf:v1:a"], ("[7]".to_string(), 3600));
+    assert_eq!(cache.0.borrow()[&key("a")], ("[7]".to_string(), 3600));
     // An unreadable entry is a miss.
-    block_on(cache.put("pf:v1:a", "{", 1));
+    block_on(cache.put(&key("a"), "{", 1));
     assert_eq!(run(&net, &cache, Policy::DEFAULT, &["a"]), [Ok(vec![])]);
+
+    // Only what the parser keeps is cached: never a tag.
+    let id = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
+    let row = format!(r#"[{{"recording_mbid":"{id}","tags":[{{"genre_mbid":"{id}"}}]}}]"#);
+    net.script
+        .borrow_mut()
+        .push_back(reply(200, &[], row.as_bytes()));
+    let mut fetcher = Fetcher::new(&net, &cache, Policy::DEFAULT);
+    let parse = |b: &[u8]| crate::listenbrainz::parse_artist_top(b, &[]);
+    let rows = block_on(fetcher.get(&request("lb", None), parse));
+    assert_eq!(rows.map(|r| r.len()), Ok(1));
+    assert!(!cache.0.borrow()[&key("lb")].0.contains("genre"));
 }
 
 #[test]
 fn caches_empty_results_but_not_errors() {
-    let big = vec![b' '; MAX_BODY + 1];
     let mut fits = vec![b' '; MAX_BODY - 2];
     fits.splice(0..0, *b"[]");
-    let net = Net::with(vec![
-        reply(500, &[], b""),
-        reply(200, &[], b"{"),
-        reply(200, &[], &big),
-        reply(200, &[], &fits),
-        reply(404, &[], b"x"),
-        reply(204, &[], b""),
-    ]);
+    let big = [&fits[..], b" "].concat();
+    let bodies: [&[u8]; 6] = [b"", b"{", &big, &fits, b"x", b""];
+    let replies = [500, 200, 200, 200, 404, 204].into_iter().zip(bodies);
+    let net = Net::with(replies.map(|(s, b)| reply(s, &[], b)).collect());
     let (cache, keys) = (Mem::default(), ["a", "b", "c", "d", "e", "f"]);
     let out = run(&net, &cache, Policy::DEFAULT, &keys);
-    let bad = [
-        Err(FeedError::Upstream(500)),
-        Err(FeedError::Malformed),
-        Err(FeedError::Malformed),
-    ];
-    assert_eq!(out[..3], bad);
+    let (upstream, malformed) = (Err(FeedError::Upstream(500)), Err(FeedError::Malformed));
+    assert_eq!(out[..3], [upstream, malformed.clone(), malformed]);
     assert_eq!(out[3..], [Ok(vec![]), Ok(vec![]), Ok(vec![])]);
-    let mut keys: Vec<_> = cache.0.borrow().keys().cloned().collect();
-    keys.sort();
-    assert_eq!(keys, ["pf:v1:d", "pf:v1:e", "pf:v1:f"]);
+    let cached = keys
+        .into_iter()
+        .filter(|k| cache.0.borrow().contains_key(&key(k)));
+    assert_eq!(cached.collect::<String>(), "def");
 }
 
 const RESET: &str = "X-RateLimit-Reset-In";
 
 #[test]
-fn retries_after_the_server_window_then_keeps_honouring_it() {
+fn honours_server_windows_and_the_wait_budget() {
     let net = Net::with(vec![
         reply(429, &[("Retry-After", " 5 ")], b""),
         reply(503, &[("x-ratelimit-reset-in", "3600")], b""),
@@ -158,10 +159,8 @@ fn retries_after_the_server_window_then_keeps_honouring_it() {
     let out = run(&net, &Mem::default(), Policy::DEFAULT, &["a"]);
     assert_eq!(out, [Err(FeedError::RateLimited)]);
     assert_eq!(*net.sleeps.borrow(), [10_000, 10_000]);
-}
 
-#[test]
-fn stops_before_exceeding_the_wait_budget() {
+    // The budget stops waits before they start.
     let policy = Policy {
         spacing_ms: 400,
         wait_budget_ms: 800,
@@ -171,21 +170,31 @@ fn stops_before_exceeding_the_wait_budget() {
     assert_eq!(out[..3], [Ok(vec![]), Ok(vec![]), Ok(vec![])]);
     assert_eq!(out[3], Err(FeedError::RateLimited));
     assert_eq!(*net.sleeps.borrow(), [400, 400]);
+
+    // A window too long for the budget still holds for later requests.
+    let net = Net::with(vec![reply(429, &[("Retry-After", "10")], b"")]);
+    let out = run(&net, &Mem::default(), policy, &["a", "b"]);
+    assert_eq!(out, vec![Err(FeedError::RateLimited); 2]);
+    assert_eq!((net.sent.borrow().len(), net.sleeps.borrow().len()), (1, 0));
 }
 
 #[test]
-fn sends_a_valid_token_and_never_prints_it() {
-    for bad in ["", "  ", "a b", "a\r\nX-Evil: 1", "a\u{7f}"] {
-        assert!(Secret::token(bad).is_none(), "{bad:?}");
+fn sends_a_valid_token_only_to_its_origin_and_never_prints_it() {
+    let bad = [("http://a", "t"), ("https://", "t"), ("https://a/b", "t")];
+    for (origin, raw) in [&bad[..], &[("https://u@a", "t"), ("https://a", "a\r\nb")]].concat() {
+        assert!(Secret::token(origin, raw).is_none(), "{origin} {raw:?}");
     }
-    let secret = Secret::token(" s3cret-value ").unwrap();
-    assert_eq!(format!("{secret:?}"), "Secret(..)");
+    let secret = Secret::token("https://charts.test", " s3cret ").unwrap();
+    let other = Secret::token("https://charts.tes", "t");
     let (net, cache) = (Net::default(), Mem::default());
+    assert_eq!(format!("{secret:?}"), "Secret(..)");
     let mut fetcher = Fetcher::new(&net, &cache, Policy::DEFAULT);
     block_on(fetcher.get(&request("a", Some(&secret)), numbers)).unwrap();
-    let sent = net.sent.borrow();
+    let out = block_on(fetcher.get(&request("b", other.as_ref()), numbers));
     assert_eq!(
-        sent[0].1[1],
-        ("Authorization".into(), "Token s3cret-value".into())
+        (out, net.sent.borrow().len()),
+        (Err(FeedError::Malformed), 1)
     );
+    let auth = &owned(&[("Authorization", "Token s3cret")])[0];
+    assert_eq!(&net.sent.borrow()[0].1[1], auth);
 }

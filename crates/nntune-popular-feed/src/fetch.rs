@@ -21,8 +21,7 @@ const MAX_BACKOFF_SECS: u64 = 60;
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    /// The decoded body. The transport stops reading after
-    /// `MAX_BODY + 1` bytes, so an oversized body is still rejected here.
+    /// Decoded; the transport stops reading after `MAX_BODY + 1` bytes.
     pub body: Vec<u8>,
 }
 
@@ -45,8 +44,9 @@ impl Response {
     }
 }
 
-/// HTTP GET with a timeout and a bounded decoded body, and sleep;
-/// supplied by the Worker or a test fake.
+/// HTTP GET with a timeout, a bounded decoded body and no redirects
+/// followed (a `3xx` is returned as is), and sleep; supplied by the Worker
+/// or a test fake.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait Transport {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Response, FeedError>;
@@ -61,16 +61,22 @@ pub trait Cache {
 }
 
 /// An API token read from a Worker secret, sent as
-/// `Authorization: Token <value>`. It never prints, so it can't reach a log.
-pub struct Secret(String);
+/// `Authorization: Token <value>` only to URLs under its HTTPS origin. It
+/// never prints, so it can't reach a log.
+pub struct Secret {
+    origin: String,
+    header: String,
+}
 
 impl Secret {
-    /// `None` for an empty value or one with whitespace or control
-    /// characters, which could split the header.
-    pub fn token(raw: &str) -> Option<Self> {
-        let raw = raw.trim();
-        let valid = !raw.is_empty() && !raw.chars().any(|c| c.is_whitespace() || c.is_control());
-        valid.then(|| Self(format!("Token {raw}")))
+    /// `None` unless the origin is `https://<host>` and the token is
+    /// non-empty without whitespace, controls, `/` or `@` (no header splits).
+    pub fn token(origin: &str, raw: &str) -> Option<Self> {
+        let (host, raw) = (origin.strip_prefix("https://")?, raw.trim());
+        let bad = |c: char| c.is_whitespace() || c.is_control() || c == '/' || c == '@';
+        let ok = |s: &str| !s.is_empty() && !s.contains(bad);
+        let (origin, header) = (format!("{origin}/"), format!("Token {raw}"));
+        (ok(host) && ok(raw)).then_some(Self { origin, header })
     }
 }
 
@@ -82,8 +88,9 @@ impl fmt::Debug for Secret {
 
 pub struct Request<'a> {
     pub url: &'a str,
-    /// Must cover every input the parser uses besides the body.
-    pub cache_key: &'a str,
+    /// Parser inputs besides the body (such as the genre blocklist); the
+    /// cache key is the URL plus this.
+    pub variant: &'a str,
     pub ttl_secs: u32,
     pub auth: Option<&'a Secret>,
 }
@@ -107,7 +114,6 @@ pub struct Fetcher<'a, T, C> {
     transport: &'a T,
     cache: &'a C,
     policy: Policy,
-    sent: u32,
     next_wait_ms: u64,
     waited_ms: u64,
 }
@@ -118,7 +124,6 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
             transport,
             cache,
             policy,
-            sent: 0,
             next_wait_ms: 0,
             waited_ms: 0,
         }
@@ -131,7 +136,7 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
         request: &Request<'_>,
         parse: impl FnOnce(&[u8]) -> Result<V, FeedError>,
     ) -> Result<V, FeedError> {
-        let key = format!("pf:v1:{}", request.cache_key);
+        let key = format!("pf:v1:{}#{}", request.url, request.variant);
         if let Some(hit) = self.cache.get(&key).await {
             if let Ok(value) = serde_json::from_str(&hit) {
                 return Ok(value);
@@ -164,33 +169,30 @@ impl<'a, T: Transport, C: Cache> Fetcher<'a, T, C> {
 
     async fn fetch(&mut self, request: &Request<'_>) -> Result<Response, FeedError> {
         let mut headers = vec![("User-Agent", USER_AGENT)];
-        if let Some(Secret(value)) = request.auth {
-            headers.push(("Authorization", value));
+        if let Some(secret) = request.auth {
+            if !request.url.starts_with(&secret.origin) {
+                return Err(FeedError::Malformed);
+            }
+            headers.push(("Authorization", &secret.header));
         }
         let mut retries = 0;
         loop {
-            let spacing = if self.sent > 0 {
-                self.policy.spacing_ms
-            } else {
-                0
-            };
-            let pending = std::mem::take(&mut self.next_wait_ms);
-            self.wait(spacing.max(pending)).await?;
-            self.sent += 1;
+            // A refused wait keeps the window for later requests.
+            self.wait(self.next_wait_ms).await?;
+            self.next_wait_ms = self.policy.spacing_ms;
             let response = self.transport.get(request.url, &headers).await?;
-            if matches!(response.status, 429 | 503) {
+            let limited = matches!(response.status, 429 | 503);
+            if limited || response.secs("x-ratelimit-remaining") == Some(0) {
                 // Later requests on this client honour the window too.
-                self.next_wait_ms = response.backoff_ms();
-                if retries == MAX_RETRIES {
-                    return Err(FeedError::RateLimited);
-                }
-                retries += 1;
-                continue;
+                self.next_wait_ms = response.backoff_ms().max(self.policy.spacing_ms);
             }
-            if response.secs("x-ratelimit-remaining") == Some(0) {
-                self.next_wait_ms = response.backoff_ms();
+            if !limited {
+                return Ok(response);
             }
-            return Ok(response);
+            if retries == MAX_RETRIES {
+                return Err(FeedError::RateLimited);
+            }
+            retries += 1;
         }
     }
 }
