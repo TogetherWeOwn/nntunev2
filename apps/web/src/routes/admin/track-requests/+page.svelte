@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
 		ApiClient, ApiError, isTrackRequestQuota, TRACK_REQUEST_QUOTA_MAX,
 		type PlanTrackRequestFeature, type TrackRequest, type TrackRequestStatus
@@ -10,22 +9,25 @@
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import { TRACK_REQUEST_STATUS_LABELS } from '#lib/trackRequests.js';
 
-	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean };
+	/** `stale`: a write moved or may have moved this plan's revision; its controls wait for a fresh read. */
+	type Plan = PlanTrackRequestFeature & { draftEnabled: boolean; draft: string; error: string; saved: boolean; stale: boolean };
 	const account = observeAccountSession(clear);
 	const unavailable = 'Track requests are unavailable. Reload this page to check access again.';
 	const reauth = 'Sign out and sign in again, then reopen this page to make changes.';
+	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 	let owner: Fence | undefined;
 	let queue = $state.raw<TrackRequest[] | null>(null);
 	/** The queue read's session binding; every write echoes it. */
 	let binding: string | undefined;
-	/** Rows whose last write went unconfirmed; their actions wait for a queue reload. */
+	/** Rows written since the last queue read; their actions wait for a reload with the new revision. */
 	let unsettled = $state.raw<string[]>([]);
 	let plans = $state<Plan[]>([]);
 	let request = $state<AbortController>();
 	let busy = $state('');
 	let notice = $state('');
 	let queueError = $state('');
+	let plansError = $state('');
 	let error = $state('');
 	let heading: HTMLHeadingElement;
 
@@ -33,7 +35,7 @@
 		if (queue && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		busy = notice = queueError = '';
+		busy = notice = queueError = plansError = '';
 		owner = binding = undefined;
 		queue = null;
 		unsettled = [];
@@ -46,7 +48,28 @@
 		if (!(cause instanceof ApiError)) return false;
 		if (cause.code === 'reauth_required') return clear(reauth), true;
 		if ([401, 403, 404].includes(cause.status)) return clear(), true;
+		// A replaced session: drop the queue and plan drafts rather than reload them under another admin.
+		if (cause.status === 412) return clear(sessionChanged), true;
 		return false;
+	}
+
+	/** Every read must come from the queue read's session; another one clears the page. */
+	function sameSession(read: { binding: string }): boolean {
+		if (read.binding === binding) return true;
+		clear(sessionChanged);
+		return false;
+	}
+
+	/** Replace the plans with a fresh read, keeping unsaved drafts only for plans that didn't change. */
+	function applyPlans(read: { plans: PlanTrackRequestFeature[]; binding: string }) {
+		if (!sameSession(read)) return;
+		plans = read.plans.map((row) => {
+			const old = plans.find((plan) => plan.plan_id === row.plan_id);
+			const kept = old && !old.stale && old.revision === row.revision ? old : undefined;
+			return { ...row, draftEnabled: kept?.draftEnabled ?? row.enabled, draft: kept?.draft ?? String(row.monthly_quota ?? 0),
+				error: kept?.error ?? '', stale: false,
+				saved: !!old?.saved && old.enabled === row.enabled && old.monthly_quota === row.monthly_quota };
+		});
 	}
 
 	onMount(() => {
@@ -58,9 +81,7 @@
 				binding = read.binding;
 			}, (cause) => denied(cause) || clear());
 			if (!owner) return;
-			await run(owner, (client, signal) => client.readAdminPlanFeatures(signal), (rows) => {
-				plans = rows.map((row) => ({ ...row, draftEnabled: row.enabled, draft: String(row.monthly_quota ?? 0), error: '', saved: false }));
-			}, (cause) => denied(cause) || clear());
+			await run(owner, (client, signal) => client.readAdminPlanFeatures(signal), applyPlans, (cause) => denied(cause) || clear());
 		})();
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
@@ -74,7 +95,8 @@
 			const guard = fence ?? await account.capture();
 			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
+				// Same origin: the API refuses cross-origin preflights for the admin namespace.
+				result: send(new ApiClient({ baseUrl: '', session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
@@ -91,8 +113,8 @@
 
 	function reloadQueue(fence: Fence) {
 		return run(fence, (client, signal) => client.readAdminTrackRequests(signal), (read) => {
+			if (!sameSession(read)) return;
 			queue = read.requests;
-			binding = read.binding;
 			unsettled = [];
 		}, (cause) => { if (!denied(cause)) queueError = 'Couldn’t refresh the queue. Reload to see current statuses.'; });
 	}
@@ -102,11 +124,10 @@
 		const fence = owner;
 		queueError = notice = '';
 		busy = `${row.id}:${next}`;
-		// Lock the row until a write confirms it or the queue reloads with its current status.
+		// Lock the row until the queue reloads: any write, confirmed or not, may move its revision.
 		unsettled = [...unsettled, row.id];
-		await run(fence, (client, signal) => client.setAdminTrackRequestStatus(row.id, next, row.status, signal), () => {
+		await run(fence, (client, signal) => client.setAdminTrackRequestStatus(row.id, next, row, signal), () => {
 			queue = queue?.map((item) => item.id === row.id ? { ...item, status: next } : item) ?? null;
-			unsettled = unsettled.filter((id) => id !== row.id);
 			notice = `“${row.title}” is now ${TRACK_REQUEST_STATUS_LABELS[next].toLowerCase()}.`;
 		}, (cause) => {
 			if (denied(cause)) return;
@@ -120,21 +141,26 @@
 	const parseDraft = (draft: string) => /^[0-9]+$/.test(draft) ? Number(draft) : NaN;
 	const isFree = (plan: Plan) => plan.plan_id === 'free';
 	const dirty = (plan: Plan) => plan.draftEnabled !== plan.enabled || parseDraft(plan.draft) !== (plan.monthly_quota ?? 0);
+	const locked = (plan: Plan) => busy === `plan:${plan.plan_id}` || plan.stale;
 
-	function savePlan(event: SubmitEvent, plan: Plan) {
+	async function savePlan(event: SubmitEvent, plan: Plan) {
 		event.preventDefault();
-		if (request || !owner || isFree(plan)) return;
+		if (request || !owner || isFree(plan) || plan.stale) return;
 		const quota = parseDraft(plan.draft);
 		if (!isTrackRequestQuota(quota)) {
 			plan.error = `Enter a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}.`;
 			return;
 		}
 		if (!dirty(plan)) return;
-		plan.error = '';
+		const fence = owner;
+		plan.error = plansError = '';
 		plan.saved = false;
 		busy = `plan:${plan.plan_id}`;
 		const enabled = plan.draftEnabled;
-		void run(owner, (client, signal) => client.writeAdminPlanFeature(plan.plan_id, { enabled, monthly_quota: quota }, signal), (saved) => {
+		// Sent from the revision shown; locked until a fresh read replaces it, since any write may move it.
+		const input = { enabled, monthly_quota: quota, expected_revision: plan.revision };
+		plan.stale = true;
+		await run(fence, (client, signal) => client.writeAdminPlanFeature(plan.plan_id, input, signal), (saved) => {
 			plan.enabled = saved.enabled;
 			plan.monthly_quota = saved.monthly_quota;
 			plan.draftEnabled = saved.enabled;
@@ -143,11 +169,16 @@
 		}, (cause) => {
 			if (denied(cause)) return;
 			if (cause instanceof ApiError && cause.status === 422) {
+				plan.stale = false;
 				plan.error = 'The server rejected this value. Check the allowed range before saving again.';
 				return;
 			}
-			clear('The server didn’t confirm the change. Reload and check the current value before trying again.');
+			plansError = cause instanceof ApiError && cause.status === 409
+				? `The ${plan.plan_id} plan wasn’t saved: it changed elsewhere. Check its current values before saving again.`
+				: 'The server didn’t confirm the change. Reload and check the current value before trying again.';
 		});
+		if (owner === fence && plan.stale) await run(fence, (client, signal) => client.readAdminPlanFeatures(signal), applyPlans,
+			(cause) => { if (!denied(cause)) plansError = 'Couldn’t refresh the plans. Reload to see current values.'; });
 	}
 
 	const actions: { status: TrackRequestStatus; label: string; when: TrackRequestStatus[] }[] = [
@@ -210,26 +241,27 @@
 			<section aria-labelledby="plans-heading">
 				<h2 id="plans-heading">Plan features</h2>
 				<p>Each paid plan can turn track requests on and set a monthly quota. Save each plan separately.</p>
+				{#if plansError}<p role="alert">{plansError}</p>{/if}
 				{#each plans as plan (plan.plan_id)}
 					<form aria-labelledby={`plan-${plan.plan_id}-legend`} onsubmit={(event) => savePlan(event, plan)}>
 						<fieldset disabled={isFree(plan)}>
 							<legend id={`plan-${plan.plan_id}-legend`}>{plan.plan_id}</legend>
 							{#if isFree(plan)}<p id={`plan-${plan.plan_id}-help`}>The free plan can’t request tracks.</p>{/if}
 							<div class="check">
-								<!-- Locked while this plan saves, so the response can't overwrite a newer edit. -->
+								<!-- Locked while this plan saves and until a fresh read, so a response can't overwrite a newer edit. -->
 								<input id={`plan-${plan.plan_id}-enabled`} type="checkbox" bind:checked={plan.draftEnabled}
-									disabled={busy === `plan:${plan.plan_id}`} onchange={() => { plan.saved = false; }} />
+									disabled={locked(plan)} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>
 							</div>
 							<label for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
 							<div class="controls">
 								<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
-									readonly={busy === `plan:${plan.plan_id}`} aria-invalid={!!plan.error}
+									readonly={locked(plan)} aria-invalid={!!plan.error}
 									aria-describedby={plan.error ? `plan-${plan.plan_id}-error` : undefined}
 									oninput={() => { plan.error = ''; plan.saved = false; }} />
 								{#if !isFree(plan)}
 									<button class="nt-button" aria-label={`Save ${plan.plan_id}`}
-										aria-disabled={!!request || !dirty(plan)}>Save</button>
+										aria-disabled={!!request || !dirty(plan) || plan.stale}>Save</button>
 								{/if}
 							</div>
 							{#if plan.error}<div id={`plan-${plan.plan_id}-error`} role="alert">{plan.error}</div>{/if}

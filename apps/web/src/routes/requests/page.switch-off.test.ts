@@ -227,4 +227,64 @@ describe('member track-request page', () => {
 		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
 		expect(page.read()).toMatchObject({ summary: null, error: 'Your session changed. Reload this page to continue.' });
 	});
+
+	it('re-reads the summary after a request deadline and clears when it is switched off', async () => {
+		let enabled = true;
+		const { page, calls } = await mount({
+			readTrackRequests: () => enabled ? Promise.resolve(SUMMARY) : off(),
+			searchTrackRequestReleases: () => {
+				enabled = false;
+				return Promise.reject(new ApiError(504, 'request_timeout', 'request timed out after 15000ms deadline', null, true));
+			}
+		});
+		page.type('low tide');
+		await page.search({ preventDefault() {} });
+		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
+		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
+	});
+
+	it('keeps the page without a re-check after a server error that is not a deadline', async () => {
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			searchTrackRequestReleases: () => Promise.reject(new ApiError(504, 'unavailable', 'Gateway timeout', null, true))
+		});
+		page.type('low tide');
+		await page.search({ preventDefault() {} });
+		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases']);
+		expect(page.read()).toMatchObject({ summary: SUMMARY, actionError: 'Search didn’t finish. Try again.' });
+	});
+
+	it('clears the release view and results when a re-check reads another session', async () => {
+		let reads = 0;
+		const hit = { mbid: RELEASE_MBID, title: 'Low Tide', artist_name: null, year: null };
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(++reads === 1 ? SUMMARY : { ...SUMMARY, binding: `${'c'.repeat(42)}A` }),
+			searchTrackRequestReleases: () => calls.filter((name) => name === 'searchTrackRequestReleases').length === 1
+				? Promise.resolve([hit]) : Promise.reject(new TypeError('Failed to fetch')),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE)
+		});
+		page.type('low tide');
+		await page.search({ preventDefault() {} });
+		await page.openRelease(hit);
+		expect(page.read()).toMatchObject({ results: [hit], release: RELEASE });
+
+		await page.search({ preventDefault() {} });
+		expect(page.read()).toMatchObject({
+			summary: null, results: null, release: null, notice: '', actionError: '',
+			error: 'Your session changed. Reload this page to continue.'
+		});
+	});
+
+	it('clears the release view instead of refreshing it when the post-request summary reads another session', async () => {
+		let reads = 0;
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(++reads === 1 ? SUMMARY : { ...SUMMARY, binding: `${'c'.repeat(42)}A` }),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.resolve({ id: 'r1', outcome: 'created', kind: 'recording', mbid: TRACK_MBID, title: 'Coral', artist_name: null })
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		expect(page.read()).toMatchObject({ summary: null, release: null, error: 'Your session changed. Reload this page to continue.' });
+		expect(calls.filter((name) => name === 'readTrackRequestRelease')).toHaveLength(1);
+	});
 });

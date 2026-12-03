@@ -182,47 +182,67 @@ describe('admin track requests', () => {
 		await expectInvalid(client(200, { requests: [row({ supporters: -1 })], session_binding: BINDING })
 			.api.readAdminTrackRequests(signal()), 200);
 		await expectInvalid(client(200, { requests: [row()] }).api.readAdminTrackRequests(signal()), 200);
+		await expectInvalid(client(200, { requests: [row({ revision: null })], session_binding: BINDING })
+			.api.readAdminTrackRequests(signal()), 200);
 
 		const { api, calls } = client(200, { id: ID, status: 'declined', previous_status: 'open' });
-		await expect(api.setAdminTrackRequestStatus(ID, 'declined', 'open', signal())).resolves.toBe('declined');
+		await expect(api.setAdminTrackRequestStatus(ID, 'declined', { status: 'open', revision: 3 }, signal())).resolves.toBe('declined');
 		expect(calls[0].url).toBe(`https://api.example.com/v1/admin/track-requests/${ID}`);
 		expect(calls[0].init.method).toBe('PUT');
-		expect(JSON.parse(String(calls[0].init.body))).toEqual({ status: 'declined', expected_status: 'open' });
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ status: 'declined', expected_status: 'open', expected_revision: 3 });
 		expect(bindingOf(calls[0])).toBe(BINDING);
 		await expectInvalid(client(200, { id: ID, status: 'declined', previous_status: 'fulfilled' })
-			.api.setAdminTrackRequestStatus(ID, 'declined', 'open', signal()), 200);
-		await expect(api.setAdminTrackRequestStatus('../x', 'open', 'declined', signal())).rejects.toThrow(TypeError);
+			.api.setAdminTrackRequestStatus(ID, 'declined', { status: 'open', revision: 3 }, signal()), 200);
+		await expect(api.setAdminTrackRequestStatus('../x', 'open', { status: 'declined', revision: 0 }, signal())).rejects.toThrow(TypeError);
+		await expect(api.setAdminTrackRequestStatus(ID, 'open', { status: 'declined', revision: -1 }, signal())).rejects.toThrow(TypeError);
+		const stale = await client(409, { code: 'conflict', message: 'changed' })
+			.api.setAdminTrackRequestStatus(ID, 'open', { status: 'declined', revision: 2 }, signal()).catch((cause: unknown) => cause);
+		expect(stale).toMatchObject({ status: 409 });
 		const unbound = client(200, {}, {}, null);
-		await expect(unbound.api.setAdminTrackRequestStatus(ID, 'open', 'declined', signal()))
+		await expect(unbound.api.setAdminTrackRequestStatus(ID, 'open', { status: 'declined', revision: 0 }, signal()))
 			.rejects.toThrow('Missing verified session binding');
-		await expect(unbound.api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: 1 }, signal()))
+		await expect(unbound.api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: 1, expected_revision: 0 }, signal()))
 			.rejects.toThrow('Missing verified session binding');
 		expect(unbound.fetchFn).not.toHaveBeenCalled();
 	});
 
 	it('reads and writes plan features', async () => {
 		const plans = [
-			{ plan_id: 'free', features: { track_requests: { enabled: false, monthly_quota: null, updated_at: 0 } } },
-			{ plan_id: 'plus', features: { track_requests: { enabled: true, monthly_quota: 5, updated_at: 0 } } }
+			{ plan_id: 'free', features: { track_requests: { enabled: false, monthly_quota: null, updated_at: 0, revision: 0 } } },
+			{ plan_id: 'plus', features: { track_requests: { enabled: true, monthly_quota: 5, updated_at: 0, revision: 4 } } }
 		];
-		await expect(client(200, { plans }).api.readAdminPlanFeatures(signal())).resolves.toEqual([
-			{ plan_id: 'free', enabled: false, monthly_quota: null, updated_at: 0 },
-			{ plan_id: 'plus', enabled: true, monthly_quota: 5, updated_at: 0 }
-		]);
-		await expectInvalid(client(200, { plans: [plans[1], plans[1]] }).api.readAdminPlanFeatures(signal()), 200);
-		await expectInvalid(client(200, { plans: [{ plan_id: 'plus', features: { track_requests: { enabled: true,
-			monthly_quota: 10_001, updated_at: 0 } } }] }).api.readAdminPlanFeatures(signal()), 200);
+		await expect(client(200, { plans, session_binding: BINDING }).api.readAdminPlanFeatures(signal())).resolves.toEqual({
+			plans: [
+				{ plan_id: 'free', enabled: false, monthly_quota: null, updated_at: 0, revision: 0 },
+				{ plan_id: 'plus', enabled: true, monthly_quota: 5, updated_at: 0, revision: 4 }
+			],
+			binding: BINDING
+		});
+		const read = (body: object) => client(200, body).api.readAdminPlanFeatures(signal());
+		await expectInvalid(read({ plans: [plans[1], plans[1]], session_binding: BINDING }), 200);
+		await expectInvalid(read({ plans: [{ plan_id: 'plus', features: { track_requests: { enabled: true,
+			monthly_quota: 10_001, updated_at: 0, revision: 0 } } }], session_binding: BINDING }), 200);
+		await expectInvalid(read({ plans: [{ plan_id: 'plus', features: { track_requests: { enabled: true,
+			monthly_quota: 5, updated_at: 0 } } }], session_binding: BINDING }), 200);
+		await expectInvalid(read({ plans }), 200);
 
 		const { api, calls } = client(200, { plan_id: 'plus', feature: 'track_requests', enabled: false, monthly_quota: 7,
 			previous: { enabled: true, monthly_quota: 5 } });
-		await expect(api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7 }, signal()))
+		await expect(api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 4 }, signal()))
 			.resolves.toEqual({ enabled: false, monthly_quota: 7 });
 		expect(calls[0].url).toBe('https://api.example.com/v1/admin/plan-features/plus/track_requests');
-		expect(JSON.parse(String(calls[0].init.body))).toEqual({ enabled: false, monthly_quota: 7 });
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ enabled: false, monthly_quota: 7, expected_revision: 4 });
 		expect(bindingOf(calls[0])).toBe(BINDING);
-		await expect(api.writeAdminPlanFeature('free', { enabled: true, monthly_quota: 1 }, signal())).rejects.toThrow(TypeError);
-		await expect(api.writeAdminPlanFeature('plus', { enabled: true, monthly_quota: 10_001 }, signal())).rejects.toThrow(TypeError);
+		const write = (input: { enabled: boolean; monthly_quota: number; expected_revision: number }, plan = 'plus') =>
+			api.writeAdminPlanFeature(plan, input, signal());
+		await expect(write({ enabled: true, monthly_quota: 1, expected_revision: 0 }, 'free')).rejects.toThrow(TypeError);
+		await expect(write({ enabled: true, monthly_quota: 10_001, expected_revision: 0 })).rejects.toThrow(TypeError);
+		await expect(write({ enabled: true, monthly_quota: 1, expected_revision: 1.5 })).rejects.toThrow(TypeError);
 		await expectInvalid(client(200, { plan_id: 'plus', feature: 'track_requests', enabled: true, monthly_quota: 7 })
-			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7 }, signal()), 200);
+			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 4 }, signal()), 200);
+		const stale = await client(409, { code: 'conflict', message: 'changed' })
+			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 3 }, signal())
+			.catch((cause: unknown) => cause);
+		expect(stale).toMatchObject({ status: 409, code: 'conflict' });
 	});
 });

@@ -425,7 +425,8 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
-export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number };
+/** `revision` is 0 for an untouched plan; a plan write echoes the one it was shown. */
+export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
 
 const isTrackRequestMbid = (value: unknown): value is string =>
 	typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -502,13 +503,16 @@ function toReleaseTrack(value: unknown): TrackRequestTrack | null {
 }
 
 function toPlanFeature(value: unknown): PlanTrackRequestFeature | null {
-	const row = value as { plan_id?: unknown; features?: { track_requests?: Record<string, unknown> } } | null;
+	const row = value as { plan_id?: unknown; revision?: unknown; features?: { track_requests?: Record<string, unknown> } } | null;
 	const feature = row?.features?.track_requests;
+	// The revision sits beside `updated_at` or on the plan row.
+	const revision = feature?.revision ?? row?.revision;
 	if (!row || !isTrackRequestPlanId(row.plan_id) || feature == null || typeof feature.enabled !== 'boolean' ||
-		(feature.monthly_quota !== null && !isTrackRequestQuota(feature.monthly_quota)) || !isEpoch(feature.updated_at))
+		(feature.monthly_quota !== null && !isTrackRequestQuota(feature.monthly_quota)) || !isEpoch(feature.updated_at) ||
+		!isCount(revision))
 		return null;
 	return { plan_id: row.plan_id, enabled: feature.enabled, monthly_quota: feature.monthly_quota as number | null,
-		updated_at: feature.updated_at };
+		updated_at: feature.updated_at, revision };
 }
 
 const REVOKE_ALL = '/v1/session/revoke-all';
@@ -874,42 +878,49 @@ export class ApiClient {
 	}
 
 	/**
-	 * Audited admin write from the `expected` status the page shows; a changed status answers 409.
+	 * Audited admin write from the status and revision of the row the page shows; a changed row answers 409.
 	 * The Worker enforces role, Origin, fresh session and the queue read's session binding. Do not retry.
 	 */
-	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus, expected: TrackRequestStatus, signal: AbortSignal):
-		Promise<TrackRequestStatus> {
-		if (!isTrackRequestId(id) || !isStatus(next) || !isStatus(expected)) throw new TypeError('Invalid track request status change');
+	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus,
+		expected: Pick<TrackRequest, 'status' | 'revision'>, signal: AbortSignal): Promise<TrackRequestStatus> {
+		if (!isTrackRequestId(id) || !isStatus(next) || !isStatus(expected.status) || !isCount(expected.revision))
+			throw new TypeError('Invalid track request status change');
 		const { data, status } = await this.requestWithStatus<{ id?: unknown; status?: unknown; previous_status?: unknown } | null>(
 			`${ADMIN_TRACK_REQUESTS}/${id}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status: next, expected_status: expected }) }
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ status: next, expected_status: expected.status, expected_revision: expected.revision }) }
 		);
-		if (status !== 200 || data?.id !== id || data.status !== next || data.previous_status !== expected)
+		if (status !== 200 || data?.id !== id || data.status !== next || data.previous_status !== expected.status)
 			throw invalidTrackRequests(status);
 		return next;
 	}
 
-	/** Every plan's `track_requests` switch and monthly quota. */
-	async readAdminPlanFeatures(signal: AbortSignal): Promise<PlanTrackRequestFeature[]> {
-		const { data, status } = await this.requestWithStatus<{ plans?: unknown } | null>(
+	/** Every plan's `track_requests` switch and monthly quota, and the session binding they were read under. */
+	async readAdminPlanFeatures(signal: AbortSignal): Promise<{ plans: PlanTrackRequestFeature[]; binding: string }> {
+		const { data, status } = await this.requestWithStatus<{ plans?: unknown; session_binding?: unknown } | null>(
 			ADMIN_PLAN_FEATURES, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
 		const rows = Array.isArray(data?.plans) && data.plans.length <= 50 ? data.plans.map(toPlanFeature) : null;
+		const binding = data?.session_binding;
 		if (status !== 200 || !rows || !rows.every((row): row is PlanTrackRequestFeature => row !== null) ||
-			new Set(rows.map(({ plan_id }) => plan_id)).size !== rows.length)
+			new Set(rows.map(({ plan_id }) => plan_id)).size !== rows.length || !validSessionBinding(binding))
 			throw invalidTrackRequests(status);
-		return rows;
+		return { plans: rows, binding };
 	}
 
-	/** Audited admin write for one paid plan, under the queue read's session binding. The free plan is refused server-side. Do not retry. */
-	async writeAdminPlanFeature(plan: string, input: { enabled: boolean; monthly_quota: number }, signal: AbortSignal):
-		Promise<{ enabled: boolean; monthly_quota: number }> {
-		const { enabled, monthly_quota } = input;
-		if (!isTrackRequestPlanId(plan) || plan === 'free' || typeof enabled !== 'boolean' || !isTrackRequestQuota(monthly_quota))
+	/**
+	 * Audited admin write for one paid plan from the revision the page shows, under the queue read's session binding.
+	 * A changed plan answers 409; the free plan is refused server-side. Do not retry.
+	 */
+	async writeAdminPlanFeature(plan: string, input: { enabled: boolean; monthly_quota: number; expected_revision: number },
+		signal: AbortSignal): Promise<{ enabled: boolean; monthly_quota: number }> {
+		const { enabled, monthly_quota, expected_revision } = input;
+		if (!isTrackRequestPlanId(plan) || plan === 'free' || typeof enabled !== 'boolean' || !isTrackRequestQuota(monthly_quota) ||
+			!isCount(expected_revision))
 			throw new TypeError('Invalid plan feature change');
 		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
 			`${ADMIN_PLAN_FEATURES}/${plan}/track_requests`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
-				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, monthly_quota }) }
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, monthly_quota, expected_revision }) }
 		);
 		if (status !== 200 || data?.plan_id !== plan || data.feature !== 'track_requests' ||
 			data.enabled !== enabled || data.monthly_quota !== monthly_quota)
