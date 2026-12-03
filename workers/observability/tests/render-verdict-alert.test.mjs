@@ -590,8 +590,14 @@ test('adversarial long rule names, breakdown keys, and SHAs fail closed', () => 
   assert.equal(render(verdict, contextFixture()), null);
 });
 
+test('a failure-only window label suffix is accepted verbatim', () => {
+  const windowLabel = `${WINDOW_LABEL} failures only`;
+  assert.equal(JSON.stringify(render(breachVerdict(), contextFixture({ windowLabel }))).includes(windowLabel), true);
+});
+
 test('invalid window labels fail closed', () => {
   for (const windowLabel of [`window ${LONG}`, CANARIES[1], 'receive-time local window',
+    `${WINDOW_LABEL} failures`, `${WINDOW_LABEL} failures only `,
     WINDOW_LABEL.replace('2026-10-22', '2026-02-30'),
     WINDOW_LABEL.replace('12:01:00', '12:00:00')]) {
     assert.equal(render(breachVerdict(), contextFixture({ windowLabel })), null);

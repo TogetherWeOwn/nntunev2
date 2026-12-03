@@ -11,17 +11,27 @@ const COOLDOWN_MS = 300000;
 const DELIVERY_MS = 5000;
 const SHARD_ROWS = 64;
 const VALUE_BYTES = 65536;
-const STATE_KEY = 'windows:v1';
+// Failure-only windows live under their own keys. The previous build's
+// rate windows (v1) hold healthy rows, so neither build may read the other's
+// windows. v1 keeps only a window-free record carrying the shared cooldown.
+const STATE_KEY = 'windows:v2';
+const LEGACY_STATE_KEY = 'windows:v1';
+const LEGACY_SHARD_LIMIT = Math.ceil(OBSERVATION_LIMIT / SHARD_ROWS);
 const FLAGS = ['http_5xx', 'exception', 'exceeded_cpu', 'exceeded_memory'];
 const OUTCOMES = ['ok', 'exception', 'exceeded_cpu', 'exceeded_memory', 'unknown'];
 const PROJECTION_POLICY = {
   script_name: PRODUCER, service: 'api', environment: 'staging',
   routes: ['GET /health'], error_classes: ['upstream'],
 };
+// Windows hold failed invocations only (no healthy denominator), so the rate is
+// always 100% and this rule alerts iff >= 2 failures land in one window.
 const REDUCER_POLICY = {
-  service: 'api', environment: 'staging', min_invocations: 20,
+  service: 'api', environment: 'staging', min_invocations: 2,
   max_error_rate: { failed: 1, total: 20 }, per_error_class: {}, per_release: {},
 };
+
+// Mirrors evaluate-error-window.mjs: any failure flag marks a failed invocation.
+const isFailed = (row) => FLAGS.some((key) => row.failure_flags[key] === true);
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -73,7 +83,8 @@ function canonicalBatch(input) {
     for (let i = 0; i < Math.min(input.observations.length, BATCH_LIMIT); i += 1) {
       const row = canonicalObservation(input.observations[i]);
       if (row === null) incomplete = true;
-      else observations.push(row);
+      // Drop healthy rows so an older Tail build cannot reintroduce a denominator.
+      else if (isFailed(row)) observations.push(row);
     }
   } catch {
     incomplete = true;
@@ -94,12 +105,13 @@ export default {
           if (event?.scriptName !== PRODUCER) continue;
           const row = projectTailEvent(event, PROJECTION_POLICY);
           if (row === null) incomplete = true;
-          else observations.push(row);
+          else if (isFailed(row)) observations.push(row);
         } catch {
           incomplete = true;
         }
       }
     }
+    // Event-driven: healthy-only complete batches make no binding lookup or RPC.
     if (!observations.length && !incomplete) return;
     try {
       await env.ALERT_WINDOWS.getByName('api:staging').ingest({ observations, incomplete });
@@ -113,15 +125,39 @@ export default {
   },
 };
 
-const shardKey = (window, index) => `rows:${window.start}:${index}`;
+const shardKey = (window, index) => `rows:v2:${window.start}:${index}`;
 const shardKeys = (window) => Array.from({ length: window.shards }, (_, i) => shardKey(window, i));
 
 async function readState(tx) {
-  return await tx.get(STATE_KEY) ?? { windows: [], lost: null, cooldownUntil: 0 };
+  const legacy = await tx.get(LEGACY_STATE_KEY);
+  const state = await tx.get(STATE_KEY) ?? { windows: [], lost: null, cooldownUntil: 0 };
+  if (legacy === undefined) return state;
+  const legacyWindows = Array.isArray(legacy?.windows) ? legacy.windows.slice(0, 2) : [];
+  if (legacyWindows.length || (legacy?.lost ?? null) !== null) {
+    // The previous build ran since this one last wrote: its rate windows are
+    // unreadable here, and pending failure-only windows missed its traffic.
+    const legacyKeys = [];
+    for (const window of legacyWindows) {
+      if (!Number.isSafeInteger(window?.start)) continue;
+      for (let i = 0; i < LEGACY_SHARD_LIMIT; i += 1) legacyKeys.push(`rows:${window.start}:${i}`);
+    }
+    if (legacyKeys.length) await tx.delete(legacyKeys);
+    const pendingKeys = state.windows.flatMap(shardKeys);
+    if (pendingKeys.length) await tx.delete(pendingKeys);
+    state.windows = [];
+    state.lost = null;
+  }
+  // Keep the later cooldown across builds, never more than one cooldown ahead.
+  const carried = Number.isSafeInteger(legacy?.cooldownUntil)
+    ? Math.min(legacy.cooldownUntil, Date.now() + COOLDOWN_MS) : 0;
+  state.cooldownUntil = Math.max(state.cooldownUntil, carried);
+  return state;
 }
 
 async function saveState(tx, state) {
   await tx.put(STATE_KEY, state);
+  // A window-free v1 record carries the cooldown, so a rollback still honours it.
+  await tx.put(LEGACY_STATE_KEY, { windows: [], lost: null, cooldownUntil: state.cooldownUntil });
   const deadlines = state.windows.map((window) => window.end);
   if (state.lost !== null) deadlines.push(state.lost.end);
   if (deadlines.length) await tx.setAlarm(Math.min(...deadlines));
@@ -277,11 +313,12 @@ export class ErrorRateAlerts extends DurableObject {
         if (!window.incomplete) {
           const rows = await readRows(tx, window);
           if (rows !== null) {
-            const verdict = evaluateErrorWindow(rows, REDUCER_POLICY);
+            // A window persisted by an older build can still hold healthy rows.
+            const verdict = evaluateErrorWindow(rows.filter(isFailed), REDUCER_POLICY);
             if (endpoint !== null && logsUrl !== null && verdict?.verdict === 'breach'
               && now >= state.cooldownUntil && reserved === null) {
               const rendered = renderVerdictAlert(verdict, {
-                logsUrl, windowLabel: `DO receive-time [${new Date(window.start).toISOString()}, ${new Date(window.end).toISOString()})`,
+                logsUrl, windowLabel: `DO receive-time [${new Date(window.start).toISOString()}, ${new Date(window.end).toISOString()}) failures only`,
               });
               if (rendered !== null) {
                 state.cooldownUntil = now + COOLDOWN_MS;

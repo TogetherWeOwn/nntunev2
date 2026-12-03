@@ -69,8 +69,9 @@ verification](../workers/observability/README.md#runtime-contract) describe the
 frozen interfaces, retention caps and deterministic local tests. A green local
 suite is not Cloudflare/Discord delivery evidence.
 
-Complete 60-second DO receipt-time windows alert only above a 1/20 failure rate
-with at least 20 invocations. Incomplete/overloaded windows are **lost coverage**,
+Alerting is event-driven: Tail forwards only failed invocations, so healthy
+traffic costs no Durable Object request. A complete 60-second DO receipt-time
+window alerts when it holds at least 2 failures. Incomplete/overloaded windows are **lost coverage**,
 not healthy monitoring: they emit neither a sampled-rate alert nor a pass verdict.
 The renderer includes the configured logs link, original receive-time boundaries
 and producer release identity (or honest `unknown`), never a consumer build SHA.
@@ -132,6 +133,9 @@ attachment state in the private deployment record. Never record secret values.
    [Cloudflare rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
    prohibit crossing a DO lifecycle migration. No new migration, Worker deletion,
    namespace deletion or durable-history deletion is an undo step here.
+   Rolling back past the failure-only runtime is safe mid-window: that build
+   keeps its windows under `windows:v2`, which the previous build never reads,
+   and mirrors its alert cooldown into the `windows:v1` record that build uses.
 3. On the first deployment there is no pre-creation version to restore. Keep the
    consumer unattached, pause the lane and preserve the Worker/namespace. Fix
    forward through an exact-head reviewed PR; do not invent a rollback ID.
