@@ -330,3 +330,9 @@ sha256 = "016fd75a3d8209117e06d5299bc8d57f89862557ba2a4244dd452c0d1124fe28"
 file = "0065_mb_mirror_slim.sql"
 target = "mirror"
 sha256 = "f07de3dfb8d3bd842dc936d7d72a31e48c23c24ff4c813bbab01a4a174a5e597"
+
+[[migration]]
+file = "0066_track_requests.sql"
+target = "app"
+sha256 = "f4e64fdec9533c607e9fe572d6dd9e3adeba102f88da0f942e0b81d6e17b1722"
+renamed_from = [{ file = "0065_track_requests.sql", sha256 = "f4e64fdec9533c607e9fe572d6dd9e3adeba102f88da0f942e0b81d6e17b1722" }]

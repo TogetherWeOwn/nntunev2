@@ -19,9 +19,12 @@
 //! tests run the same functions.
 
 use serde::Serialize;
+use tokio_postgres::{types::Type, Row};
 
 use crate::billing::EffectivePlan;
+use crate::handlers::StoreError;
 use crate::plan_limits::PlanId;
+use crate::postgres::{PgConnect, PgQuery};
 
 /// The only feature `plan_features.feature` may hold today (CHECK in
 /// migration 0065).
@@ -220,6 +223,286 @@ pub fn like_pattern(query: &str) -> String {
     }
     out.push('%');
     out
+}
+
+/// Server-resolved request target: the title and artist come from the
+/// mirror, never from the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestTarget {
+    pub kind: TargetKind,
+    pub mbid: String,
+    pub title: String,
+    pub artist_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateOutcome {
+    /// A new open request with the caller as its first supporter.
+    Created(String),
+    /// The caller joined an existing open request (one quota unit).
+    Joined(String),
+    /// The caller already supports the open request; nothing changed and
+    /// no quota was spent.
+    AlreadySupporting(String),
+    /// The caller can already play the target (own or shared ledger row).
+    AlreadyAvailable,
+    /// The monthly allowance is spent; carries the count used and the
+    /// cap that governed the refusal.
+    QuotaExhausted { used: u32, limit: u32 },
+    /// The plan's feature row was switched off (or removed) before the
+    /// spend transaction read it.
+    NotEligible,
+    /// The caller's account is scheduled for deletion.
+    AccountDeleting,
+}
+
+/// One request as a member or an admin sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrackRequestRow {
+    pub id: String,
+    pub kind: String,
+    pub mbid: String,
+    pub title: String,
+    pub artist_name: Option<String>,
+    pub status: String,
+    pub created_at: u64,
+    pub resolved_at: Option<u64>,
+    pub supporters: u32,
+    /// Bumped by every status change; an admin status write names the
+    /// revision it last saw.
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusOutcome {
+    Applied {
+        previous: RequestStatus,
+    },
+    NotFound,
+    /// Reopening would create a second open request for the same target.
+    OpenConflict,
+    ActorNotAdmin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanFeatureOutcome {
+    Applied {
+        previous: Option<(bool, Option<u32>)>,
+    },
+    PlanMissing,
+    ActorNotAdmin,
+}
+
+/// Availability and request state of one target for the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TargetState {
+    pub mbid: String,
+    pub kind: String,
+    pub available: bool,
+    /// The newest request the caller supports (open first); other
+    /// members' request ids and closed history never surface.
+    pub request_id: Option<String>,
+    pub request_status: Option<String>,
+    pub supporting: bool,
+    /// Some open request with at least one supporter exists, so asking
+    /// joins it.
+    pub open_request: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReleaseHit {
+    pub mbid: String,
+    pub title: String,
+    pub artist_name: Option<String>,
+    pub year: Option<i16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReleaseTrackHit {
+    pub recording_mbid: String,
+    pub title: String,
+    pub duration_ms: Option<i32>,
+    pub medium_no: i16,
+    pub track_no: i16,
+}
+
+fn u64_of(value: i64) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| StoreError)
+}
+
+fn i64_of(value: u64) -> Result<i64, StoreError> {
+    i64::try_from(value).map_err(|_| StoreError)
+}
+
+fn get<'a, T: tokio_postgres::types::FromSql<'a>>(
+    row: &'a Row,
+    name: &str,
+) -> Result<T, StoreError> {
+    row.try_get(name).map_err(|_| StoreError)
+}
+
+// --- App database -----------------------------------------------------------------------
+
+const PLAN_FEATURES_SQL: &str = "SELECT p.id AS plan_id, COALESCE(f.enabled, FALSE) AS enabled, \
+     f.monthly_quota, COALESCE(f.updated_at, 0) AS updated_at, \
+     COALESCE(f.revision, 0) AS revision \
+     FROM plans p LEFT JOIN plan_features f ON f.plan_id = p.id AND f.feature = 'track_requests' \
+     ORDER BY p.price_cents ASC, p.id ASC";
+
+pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRow>, StoreError> {
+    let rows = client
+        .query_typed(PLAN_FEATURES_SQL, &[])
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            let quota: Option<i32> = get(row, "monthly_quota")?;
+            Ok(PlanFeatureRow {
+                plan_id: get(row, "plan_id")?,
+                enabled: get(row, "enabled")?,
+                monthly_quota: quota
+                    .map(|q| u32::try_from(q).map_err(|_| StoreError))
+                    .transpose()?,
+                updated_at: u64_of(get(row, "updated_at")?)?,
+                revision: u64_of(get(row, "revision")?)?,
+            })
+        })
+        .collect()
+}
+
+const USAGE_SQL: &str = "SELECT count(*) AS used FROM track_request_supporters \
+     WHERE user_id = $1 AND requested_at >= $2 AND requested_at < $3";
+
+/// Supporter rows the user created inside `[start, end)`.
+pub async fn usage_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    (start, end): (u64, u64),
+) -> Result<u32, StoreError> {
+    let row = client
+        .query_typed_one(
+            USAGE_SQL,
+            &[
+                (&user_id, Type::TEXT),
+                (&i64_of(start)?, Type::INT8),
+                (&i64_of(end)?, Type::INT8),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    u32::try_from(get::<i64>(&row, "used")?).map_err(|_| StoreError)
+}
+
+fn request_row(row: &Row) -> Result<TrackRequestRow, StoreError> {
+    Ok(TrackRequestRow {
+        id: get(row, "id")?,
+        kind: get(row, "target_kind")?,
+        mbid: get(row, "target_mbid")?,
+        title: get(row, "title")?,
+        artist_name: get(row, "artist_name")?,
+        status: get(row, "status")?,
+        created_at: u64_of(get(row, "created_at")?)?,
+        resolved_at: get::<Option<i64>>(row, "resolved_at")?
+            .map(u64_of)
+            .transpose()?,
+        supporters: u32::try_from(get::<i64>(row, "supporters")?).map_err(|_| StoreError)?,
+        revision: u64_of(get(row, "revision")?)?,
+    })
+}
+
+const MEMBER_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
+     r.status, r.created_at, r.resolved_at, r.revision, \
+     (SELECT count(*) FROM track_request_supporters c WHERE c.request_id = r.id) AS supporters \
+     FROM track_request_supporters s JOIN track_requests r ON r.id = s.request_id \
+     WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id ASC LIMIT $2";
+
+pub async fn member_requests_on(
+    client: &impl PgQuery,
+    user_id: &str,
+) -> Result<Vec<TrackRequestRow>, StoreError> {
+    let rows = client
+        .query_typed(
+            MEMBER_LIST_SQL,
+            &[(&user_id, Type::TEXT), (&MEMBER_LIST_MAX, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter().map(request_row).collect()
+}
+
+const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
+     r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters \
+     FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
+     GROUP BY r.id \
+     ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
+       count(s.user_id) DESC, r.created_at DESC, r.id ASC LIMIT $1";
+
+pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequestRow>, StoreError> {
+    let rows = client
+        .query_typed(ADMIN_LIST_SQL, &[(&ADMIN_LIST_MAX, Type::INT8)])
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter().map(request_row).collect()
+}
+
+/// Fulfil every open request whose target now has a shared ledger row.
+const SWEEP_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
+     resolved_by = NULL, revision = r.revision + 1 \
+     WHERE r.status = 'open' AND EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND \
+       ((r.target_kind = 'release' AND lower(l.release_mbid) = r.target_mbid) OR \
+        (r.target_kind = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
+          WHERE lower(m) = r.target_mbid))))";
+
+/// The admin queue read sweeps every open request; a member read sweeps
+/// only the open requests that member supports, so no member can drive a
+/// queue-wide scan.
+/// A member read's sweep of that member's own requests, skipped (`false`)
+/// for a missing or deletion-fenced account (ADR 0002 rule 3: a fenced
+/// account triggers no writes). The share lock holds off a concurrent
+/// deletion marker until the sweep commits.
+pub async fn member_sweep_on(
+    client: &mut impl PgConnect,
+    user_id: &str,
+    now: u64,
+) -> Result<bool, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    let user = tx
+        .query_typed_opt(
+            "SELECT deleting_at IS NOT NULL AS deleting FROM users WHERE id = $1 FOR SHARE",
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    match user {
+        Some(row) if !get::<bool>(&row, "deleting")? => {}
+        _ => return Ok(false),
+    }
+    sweep_fulfilled_on(&tx, now, Some(user_id)).await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(true)
+}
+
+pub async fn sweep_fulfilled_on(
+    client: &impl PgQuery,
+    now: u64,
+    supporter: Option<&str>,
+) -> Result<u64, StoreError> {
+    match supporter {
+        None => client
+            .execute_typed(SWEEP_SQL, &[(&i64_of(now)?, Type::INT8)])
+            .await
+            .map_err(|_| StoreError),
+        Some(user_id) => client
+            .execute_typed(
+                &format!(
+                    "{SWEEP_SQL} AND r.id IN (SELECT s.request_id FROM track_request_supporters s \
+                     WHERE s.user_id = $2)"
+                ),
+                &[(&i64_of(now)?, Type::INT8), (&user_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError),
+    }
 }
 
 #[cfg(test)]
