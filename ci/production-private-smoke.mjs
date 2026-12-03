@@ -77,19 +77,40 @@ async function restore(api, plan, pair) {
       requireMatch(observed.result?.id === id &&
         ownedArm(await version(api, live, id, 'retirement target'), plan, name, id),
       'Retirement target does not belong to this smoke');
-      retirement.push(path);
+      // Cloudflare refuses to delete a version that a past deployment still references (409, code 10339).
+      retirement.push({ path, live, baseline, id, deployments: await armDeployments(api, live, baseline.version, id) });
     }
   }
-  for (const path of retirement) {
-    try {
-      await api(path, 'DELETE');
-    } catch (error) {
-      // The provider may apply the deletion even when its reply is unusable.
-      if (await api(path, 'GET', undefined, true) === null) continue;
-      throw error;
+  for (const { path, live, baseline, id, deployments } of retirement) {
+    for (const deployment of deployments) {
+      await retire(api, `${live.path}/deployments/${deployment}`,
+        async () => !(await armDeployments(api, live, baseline.version, id)).includes(deployment),
+        'Smoke deployment still exists');
     }
-    requireMatch(await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
+    await retire(api, path, async () => await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
   }
+}
+
+async function armDeployments(api, live, baseline, id) {
+  const { result } = await api(live.path + '/deployments');
+  const [current, ...past] = Array.isArray(result?.deployments) ? result.deployments : [];
+  requireMatch(current?.versions?.length === 1 && current.versions[0].version_id === baseline &&
+    current.versions[0].percentage === 100, 'Retirement no longer rests on the pinned version');
+  const owned = past.filter(row => row?.versions?.some(entry => entry?.version_id === id));
+  requireMatch(owned.every(row => UUID.test(row.id) && row.versions.length === 1),
+    'Smoke deployment is shared with another version');
+  return owned.map(row => row.id);
+}
+
+async function retire(api, path, absent, reason) {
+  try {
+    await api(path, 'DELETE');
+  } catch (error) {
+    // The provider may apply the deletion even when its reply is unusable.
+    if (await absent()) return;
+    throw error;
+  }
+  requireMatch(await absent(), reason);
 }
 
 function rollbackPins({

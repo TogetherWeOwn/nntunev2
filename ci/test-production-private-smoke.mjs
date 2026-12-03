@@ -16,7 +16,7 @@ const plain = (name, text) => ({ name, text, type: 'plain_text' });
 const secret = name => ({ name, type: 'secret_text' });
 const service = (name, value) => ({ name, service: value, type: 'service' });
 
-function provider(initial = {}) {
+function provider(initial = {}, past = {}) {
   const api = 'nntune-api', stream = 'nntune-stream';
   const live = { [api]: apiBase, [stream]: streamBase, ...initial };
   const changes = [];
@@ -37,30 +37,49 @@ function provider(initial = {}) {
     [companionApiVersion]: [...apiArm, plain('PRIVATE_TRIAL_COMPANION_UPLOAD', 'true')],
     [streamVersion]: [...arm, service('API', api), plain('PRIVATE_PLAYBACK_READ_OBSERVATION', 'synthetic')],
   };
-  const readback = name => ({
-    id: live[name], strategy: 'percentage', versions: [{ version_id: live[name], percentage: 100 }],
+  let serial = 0;
+  const deployment = (...versions) => ({
+    id: `${(serial += 1).toString(16).padStart(8, '0')}-2222-4222-8222-222222222222`, strategy: 'percentage',
+    versions: versions.map(version_id => ({ version_id, percentage: 100 / versions.length })),
   });
+  const history = Object.fromEntries([api, stream].map(name =>
+    [name, [deployment(live[name]), ...(past[name] ?? []).map(versions => deployment(...versions))]]));
   const retired = new Set();
-  return { bindings, changes, retired, mock: async (path, method, body) => {
+  const removed = [];
+  return { bindings, changes, history, removed, retired, mock: async (path, method, body) => {
     if (path.includes('/workers/workers?')) return { result: [{ name: api, id: account }, { name: stream, id: account }] };
     if (path.includes('/workers/workers/')) {
       const version = path.split('/').at(-1);
-      if (method === 'DELETE') retired.add(version);
+      if (method === 'DELETE') {
+        // Mirror Cloudflare's 409 (code 10339) while any deployment still references the version.
+        if (Object.values(history).flat().some(row => row.versions.some(entry => entry.version_id === version))) {
+          throw new Error('Cloudflare Worker version retirement refused');
+        }
+        retired.add(version);
+        removed.push(version);
+      }
       return retired.has(version) ? null : { result: { id: version } };
     }
     const [endpoint, query] = path.split('?');
     const [, name, resource, version] = endpoint.match(/\/scripts\/([^/]+)\/([^/]+)(?:\/([^/]+))?$/);
     if (resource === 'subdomain') return { result: { enabled: false, previews_enabled: false } };
     if (resource === 'versions') return { result: { id: version, resources: { bindings: bindings[version] } } };
+    if (method === 'DELETE') {
+      const index = history[name].findIndex(row => row.id === version);
+      assert.ok(index > 0, 'only a past deployment may be deleted');
+      removed.push(...history[name].splice(index, 1));
+      return { result: null };
+    }
     if (method === 'POST') {
       const target = body.versions[0].version_id;
       const restoringBaseline = target === apiBase || target === streamBase;
       assert.equal(query, restoringBaseline ? 'force=true' : undefined);
       live[name] = target;
       changes.push(live[name]);
-      return { result: readback(name) };
+      history[name].unshift(deployment(target));
+      return { result: history[name][0] };
     }
-    return { result: { deployments: [readback(name)] } };
+    return { result: { deployments: history[name] } };
   } };
 }
 
@@ -78,6 +97,22 @@ test('recovery crosses rotated secrets only to restore the pinned resting builds
   await assert.rejects(recoverSmokePair(wrongBaseline.mock, plan), /Unconfirmed paired smoke disarm/);
   assert.deepEqual(wrongBaseline.changes, []);
   assert.equal(wrongBaseline.retired.size, 0);
+});
+
+test('arm retirement deletes each past deployment before its version, after a partial earlier retirement', async () => {
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  const fixture = provider({}, { 'nntune-api': [[companionApiVersion]], 'nntune-stream': [[streamVersion]] });
+  fixture.retired.add(apiVersion);
+  const [companionDeployment, streamDeployment] = [fixture.history['nntune-api'][1], fixture.history['nntune-stream'][1]];
+  await recoverSmokePair(fixture.mock, plan);
+  assert.deepEqual(fixture.removed, [companionDeployment, companionApiVersion, streamDeployment, streamVersion]);
+  assert.deepEqual(fixture.history['nntune-api'].map(row => row.versions[0].version_id), [apiBase]);
+  assert.deepEqual(fixture.changes, []);
+
+  const shared = provider({}, { 'nntune-api': [[companionApiVersion, apiBase]] });
+  await assert.rejects(recoverSmokePair(shared.mock, plan), /Smoke deployment is shared with another version/);
+  assert.deepEqual(shared.removed, []);
 });
 
 test('arm retirement verifies absence after an unusable delete response', async () => {

@@ -54,7 +54,7 @@ try {
   }
 } catch (error) {
   if (process.argv[2] === 'disarm' && error instanceof WorkerVersionRetirementError) {
-    console.error(`::error::Worker version retirement refused with HTTP ${error.status}, codes [${error.codes.join(', ')}].`);
+    console.error(`::error::Worker ${error.target} retirement refused with HTTP ${error.status}, codes [${error.codes.join(', ')}].`);
   }
   console.error('::error::Protected production smoke or recovery refused. Reconcile synthetic custody and both Worker allocations.');
   process.exitCode = 1;
