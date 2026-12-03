@@ -49,14 +49,15 @@ async fn text(client: &Client, sql: &str) -> String {
 async fn store_admits_joins_and_fulfils_open_requests() {
     let observer = connect().await;
     let seed = format!(
-        "INSERT INTO users (id, email, created_at) VALUES \
-           ('rf-a', 'rf-a@example.test', 1), ('rf-b', 'rf-b@example.test', 1);
+        "INSERT INTO users (id, email, created_at, deleting_at) VALUES \
+           ('rf-a', 'rf-a@example.test', 1, NULL), ('rf-b', 'rf-b@example.test', 1, now());
          INSERT INTO track_requests (id, target_kind, target_mbid, title, status, created_at, \
            resolved_at) VALUES ('req-a', 'recording', '{REC}', 'Song', 'open', 1, NULL), \
            ('req-declined', 'recording', '{REC}', 'Song', 'declined', 1, 2), \
            ('req-x', 'release', '{REL}', 'Album', 'open', 1, NULL);
          INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES \
-           ('req-a', 'rf-a', 1), ('req-declined', 'rf-b', 1), ('req-x', 'rf-b', 1);"
+           ('req-a', 'rf-a', 1), ('req-a', 'rf-b', 1), ('req-declined', 'rf-b', 1), \
+           ('req-x', 'rf-b', 1);"
     );
     observer.batch_execute(&seed).await.unwrap();
     let store = PgFulfilmentStore::new(connect().await);
@@ -89,7 +90,7 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     assert_eq!(got, (Origin::Human, 100, 0));
     assert_eq!(store.auto_popular_since(NOW - 1).await.unwrap(), 1);
 
-    // Playable fulfils only the open joined request and notifies its supporters.
+    // Playable fulfils only the open joined request; rf-b, being deleted, gets no notice.
     live.state = State::Playable;
     live.updated_at = NOW + 5;
     assert!(!store.save(&live, 1).await.unwrap());
@@ -101,7 +102,6 @@ async fn store_admits_joins_and_fulfils_open_requests() {
                    ORDER BY user_id) FROM track_request_notices";
     let got = text(&observer, notices).await;
     assert_eq!(got, format!("req-a:rf-a:{}", NOW + 5));
-
     // Once the job finished, a human request starts a fresh job.
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);

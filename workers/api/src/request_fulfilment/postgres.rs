@@ -99,12 +99,12 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
        AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
      RETURNING r.id";
 
-/// One notice per supporter of each request just marked, skipping any a
-/// concurrent erasure deletes.
+/// One notice per supporter of each request just marked, skipping members
+/// scheduled for deletion (ADR 0002) and any a concurrent erasure deletes.
 const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
      SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
-     WHERE s.request_id = ANY($1) FOR KEY SHARE OF s \
-     ON CONFLICT (request_id, user_id) DO NOTHING";
+     JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL WHERE s.request_id = ANY($1) \
+     FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING";
 
 impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
