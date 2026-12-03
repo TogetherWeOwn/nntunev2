@@ -57,14 +57,17 @@ accepts only an assets-only version. After the production apex cutover:
    [production web workflow](../.github/workflows/deploy-production.yml) that
    passes the token from a repository secret with its protected upload
    (Wrangler `--secrets-file`) and lets the rollback verifier accept that one
-   secret binding next to `ASSETS`.
-3. Run the protected production web promotion.
+   secret binding next to `ASSETS`. The workflow always writes the binding,
+   empty when the repository secret is unset, since an upload otherwise
+   inherits the previous value.
+3. Run the protected production web promotion of a commit whose web Worker
+   code differs from the deployed one, so no isolate keeps the old token.
 4. Load public, signed-in, member and admin pages, using an Access-authenticated
    session for protected ones. Confirm one `data-cf-beacon` script per page, no
    CSP violations, no beacon after opening synthetic magic and invite links, and
    page loads and Core Web Vitals in Web Analytics.
 
-To switch RUM off, clear the repository secret, promote again and confirm that
+To switch RUM off, clear the repository secret, promote a new commit and confirm that
 pages carry no `rum-init.js` loader. Staging has no rollback verifier: from
 `apps/web`, run `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env staging`.
 
