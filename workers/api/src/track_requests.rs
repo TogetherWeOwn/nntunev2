@@ -19,7 +19,7 @@
 //! tests run the same functions.
 
 use serde::Serialize;
-use tokio_postgres::{types::Type, Row};
+use tokio_postgres::{error::SqlState, types::Type, Row};
 
 use crate::billing::EffectivePlan;
 use crate::handlers::StoreError;
@@ -281,6 +281,11 @@ pub enum StatusOutcome {
     NotFound,
     /// Reopening would create a second open request for the same target.
     OpenConflict,
+    /// The locked status or revision differs from the one the caller
+    /// last saw.
+    Stale {
+        current: RequestStatus,
+    },
     ActorNotAdmin,
 }
 
@@ -290,6 +295,8 @@ pub enum PlanFeatureOutcome {
         previous: Option<(bool, Option<u32>)>,
     },
     PlanMissing,
+    /// The row's revision differs from the one the caller last saw.
+    Stale,
     ActorNotAdmin,
 }
 
@@ -779,6 +786,281 @@ pub async fn target_states_on(
             })
         })
         .collect()
+}
+
+/// Admin gate shared by both admin writes: the `admin_writes`
+/// serialization lock, then the actor row, as `admin_set_app_setting_on`.
+async fn actor_is_admin(tx: &impl PgQuery, actor_user_id: &str) -> Result<bool, StoreError> {
+    tx.query_typed(
+        "SELECT pg_advisory_xact_lock(hashtext('admin_writes'))",
+        &[],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    let actor = tx
+        .query_typed_opt(
+            "SELECT role, deleting_at IS NOT NULL AS deleting FROM users WHERE id = $1 FOR UPDATE",
+            &[(&actor_user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let Some(actor) = actor else {
+        return Ok(false);
+    };
+    // ADR 0002 rule 3: a deletion-fenced admin writes nothing.
+    let role: String = get(&actor, "role")?;
+    Ok(crate::admin::is_admin_role(Some(&role)) && !get::<bool>(&actor, "deleting")?)
+}
+
+async fn audit(
+    tx: &impl PgQuery,
+    actor_user_id: &str,
+    action: &str,
+    source_ip: &str,
+    now: u64,
+    details: serde_json::Value,
+) -> Result<(), StoreError> {
+    let details = details.to_string();
+    tx.execute_typed(
+        "INSERT INTO audit_log (user_id, action, ok, source_ip, at, subject_user_id, details) \
+         VALUES ($1, $2, TRUE, $3, $4, NULL, $5::text::jsonb)",
+        &[
+            (&actor_user_id, Type::TEXT),
+            (&action, Type::TEXT),
+            (
+                &crate::vault::sanitize_source_ip(Some(source_ip)),
+                Type::TEXT,
+            ),
+            (&i64_of(now)?, Type::INT8),
+            (&details, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    Ok(())
+}
+
+/// The admin queue read: its global fulfilment sweep and the queue itself
+/// in one transaction behind the same actor gate as the admin writes, so
+/// a demoted or deletion-fenced admin sweeps and reads nothing (`None`).
+pub async fn admin_queue_on(
+    client: &mut impl PgConnect,
+    actor_user_id: &str,
+    now: u64,
+) -> Result<Option<Vec<TrackRequestRow>>, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if !actor_is_admin(&tx, actor_user_id).await? {
+        return Ok(None);
+    }
+    sweep_fulfilled_on(&tx, now, None).await?;
+    let queue = admin_requests_on(&tx).await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(Some(queue))
+}
+
+/// Set one request's status with its audit row, only from the caller's
+/// `expected` prior status and revision. Reopening takes the per-target lock first so
+/// it cannot race a member's create into a second open row.
+#[allow(clippy::too_many_arguments)]
+pub async fn admin_set_status_on(
+    client: &mut impl PgConnect,
+    actor_user_id: &str,
+    request_id: &str,
+    expected: RequestStatus,
+    expected_revision: u64,
+    status: RequestStatus,
+    source_ip: &str,
+    now: u64,
+) -> Result<StatusOutcome, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if !actor_is_admin(&tx, actor_user_id).await? {
+        return Ok(StatusOutcome::ActorNotAdmin);
+    }
+    // Target columns never change, so an unlocked read names the lock.
+    let Some(target) = tx
+        .query_typed_opt(
+            "SELECT target_kind, target_mbid FROM track_requests WHERE id = $1",
+            &[(&request_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(StatusOutcome::NotFound);
+    };
+    let kind: String = get(&target, "target_kind")?;
+    let mbid: String = get(&target, "target_mbid")?;
+    tx.query_typed(TARGET_LOCK_SQL, &[(&kind, Type::TEXT), (&mbid, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?;
+    // A member's create may have retired this row (every supporter
+    // erased) while this transaction waited on the target lock.
+    let Some(locked) = tx
+        .query_typed_opt(
+            "SELECT status, revision FROM track_requests WHERE id = $1 FOR UPDATE",
+            &[(&request_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(StatusOutcome::NotFound);
+    };
+    let previous = RequestStatus::parse(&get::<String>(&locked, "status")?).ok_or(StoreError)?;
+    let revision = u64_of(get(&locked, "revision")?)?;
+    if previous != expected || revision != expected_revision {
+        return Ok(StatusOutcome::Stale { current: previous });
+    }
+    if previous == status {
+        return Ok(StatusOutcome::Applied { previous });
+    }
+    let at = i64_of(now)?;
+    let updated = match status {
+        RequestStatus::Open => {
+            tx.execute_typed(
+                "UPDATE track_requests SET status = 'open', resolved_at = NULL, resolved_by = NULL, \
+                 revision = revision + 1 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
+                   WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')",
+                &[
+                    (&request_id, Type::TEXT),
+                    (&kind, Type::TEXT),
+                    (&mbid, Type::TEXT),
+                ],
+            )
+            .await
+        }
+        RequestStatus::Fulfilled | RequestStatus::Declined => {
+            tx.execute_typed(
+                "UPDATE track_requests SET status = $2, resolved_at = $3, resolved_by = $4, \
+                 revision = revision + 1 WHERE id = $1",
+                &[
+                    (&request_id, Type::TEXT),
+                    (&status.as_str(), Type::TEXT),
+                    (&at, Type::INT8),
+                    (&actor_user_id, Type::TEXT),
+                ],
+            )
+            .await
+        }
+    };
+    match updated {
+        Ok(1) => {}
+        Ok(0) => return Ok(StatusOutcome::OpenConflict),
+        Err(error) if error.code() == Some(&SqlState::UNIQUE_VIOLATION) => {
+            return Ok(StatusOutcome::OpenConflict);
+        }
+        _ => return Err(StoreError),
+    }
+    audit(
+        &tx,
+        actor_user_id,
+        STATUS_CHANGED_AUDIT_ACTION,
+        source_ip,
+        now,
+        serde_json::json!({
+            "request_id": request_id,
+            "old": previous.as_str(),
+            "new": status.as_str(),
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(StatusOutcome::Applied { previous })
+}
+
+/// Upsert one plan's `track_requests` feature row with its audit row,
+/// only from the caller's `expected_revision` (0 for an absent row).
+#[allow(clippy::too_many_arguments)]
+pub async fn admin_set_plan_feature_on(
+    client: &mut impl PgConnect,
+    actor_user_id: &str,
+    plan_id: &str,
+    expected_revision: u64,
+    enabled: bool,
+    monthly_quota: Option<u32>,
+    source_ip: &str,
+    now: u64,
+) -> Result<PlanFeatureOutcome, StoreError> {
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if !actor_is_admin(&tx, actor_user_id).await? {
+        return Ok(PlanFeatureOutcome::ActorNotAdmin);
+    }
+    let plan = tx
+        .query_typed_opt(
+            "SELECT id FROM plans WHERE id = $1 FOR SHARE",
+            &[(&plan_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if plan.is_none() {
+        return Ok(PlanFeatureOutcome::PlanMissing);
+    }
+    tx.query_typed(
+        "SELECT pg_advisory_xact_lock(hashtext('plan_features:' || $1 || ':track_requests'))",
+        &[(&plan_id, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    let previous = tx
+        .query_typed_opt(
+            "SELECT enabled, monthly_quota, revision FROM plan_features \
+             WHERE plan_id = $1 AND feature = 'track_requests' FOR UPDATE",
+            &[(&plan_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let revision = match &previous {
+        Some(row) => u64_of(get(row, "revision")?)?,
+        None => 0,
+    };
+    if revision != expected_revision {
+        return Ok(PlanFeatureOutcome::Stale);
+    }
+    let previous = match previous {
+        Some(row) => Some((
+            get::<bool>(&row, "enabled")?,
+            get::<Option<i32>>(&row, "monthly_quota")?
+                .map(|q| u32::try_from(q).map_err(|_| StoreError))
+                .transpose()?,
+        )),
+        None => None,
+    };
+    let quota = monthly_quota
+        .map(|q| i32::try_from(q).map_err(|_| StoreError))
+        .transpose()?;
+    tx.execute_typed(
+        "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, \
+           updated_by, revision) \
+         VALUES ($1, 'track_requests', $2, $3, $4, $5, 1) \
+         ON CONFLICT (plan_id, feature) DO UPDATE SET enabled = EXCLUDED.enabled, \
+           monthly_quota = EXCLUDED.monthly_quota, updated_at = EXCLUDED.updated_at, \
+           updated_by = EXCLUDED.updated_by, revision = plan_features.revision + 1",
+        &[
+            (&plan_id, Type::TEXT),
+            (&enabled, Type::BOOL),
+            (&quota, Type::INT4),
+            (&i64_of(now)?, Type::INT8),
+            (&actor_user_id, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    audit(
+        &tx,
+        actor_user_id,
+        PLAN_FEATURE_CHANGED_AUDIT_ACTION,
+        source_ip,
+        now,
+        serde_json::json!({
+            "plan_id": plan_id,
+            "feature": FEATURE_TRACK_REQUESTS,
+            "old": previous.map(|(enabled, quota)| serde_json::json!({
+                "enabled": enabled, "monthly_quota": quota,
+            })),
+            "new": {"enabled": enabled, "monthly_quota": monthly_quota},
+        }),
+    )
+    .await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(PlanFeatureOutcome::Applied { previous })
 }
 
 #[cfg(test)]
