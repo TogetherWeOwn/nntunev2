@@ -98,30 +98,29 @@ fn a_start_is_never_resent_once_its_outcome_is_unknown() {
     let mut d = deps(isrc_match());
     d.settings.max_attempts = 1;
     let second = with_second(&mut d);
-    let cap = MusicSourceError::ConcurrencyCapReached {
-        retry_after_s: None,
-    };
+    let retry_after_s = None;
+    let cap = MusicSourceError::ConcurrencyCapReached { retry_after_s };
     // Last first: r1 is capped; r2 then loses the reply.
     *d.source.start_errors.borrow_mut() = vec![MusicSourceError::Timeout, cap];
     enqueue(&d, "r1", recording());
     enqueue(&d, "r2", second);
     block_on(run_tick(&d, 0)).unwrap();
     // A cap started nothing, so the slot is kept and the start retried.
-    let mut r1 = d.store.job("r1").unwrap();
+    let r1 = d.store.job("r1").unwrap();
     assert!(r1.state.holds_source_slot() && r1.state.source_job_id().is_none());
     let r2 = d.store.job("r2").unwrap();
     assert_eq!(r2.last_error.as_deref(), Some("waiting_for_slot"));
-    // A tick that saved its start claim, then died or lost its save.
-    r1.last_error = Some("source_start_sent".into());
-    assert!(block_on(d.store.save(&r1, r1.version)).unwrap());
-    block_on(run_tick(&d, r1.due_at)).unwrap();
-    let unconfirmed = State::Failed {
-        reason: "source_start_unconfirmed".into(),
-    };
+    // The source accepts r1's start, then the tick dies before saving it.
+    d.source.crash_after_start.set(true);
+    let tick = std::panic::AssertUnwindSafe(|| block_on(run_tick(&d, r1.due_at)));
+    assert!(std::panic::catch_unwind(tick).is_err());
+    block_on(run_tick(&d, r1.due_at + 1)).unwrap();
+    let reason = "source_start_unconfirmed".to_string();
+    let unconfirmed = State::Failed { reason };
     assert_eq!(d.store.job("r1").unwrap().state, unconfirmed);
     block_on(run_tick(&d, r1.due_at + 3600)).unwrap();
     assert_eq!(d.store.job("r2").unwrap().state, unconfirmed);
-    assert!(d.source.started.borrow().is_empty() && d.source.start_errors.borrow().is_empty());
+    assert!(d.source.started.borrow().len() == 1 && d.source.start_errors.borrow().is_empty());
 }
 
 #[test]

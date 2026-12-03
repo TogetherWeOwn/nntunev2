@@ -242,6 +242,7 @@ fn ticket(file: &PulledFile) -> String {
 
 /// Source fake: `results` by ISRC, UPC or `artist/title`; idempotent `jobs`;
 /// `errors` fail searches and `start_errors` fail starts, last first;
+/// `crash_after_start` accepts one start, then panics as if the tick died;
 /// `link_errors` fail one link request per file id.
 #[derive(Default)]
 pub struct MemorySource {
@@ -250,6 +251,7 @@ pub struct MemorySource {
     pub jobs: RefCell<BTreeMap<String, FetchJob>>,
     pub errors: RefCell<Vec<MusicSourceError>>,
     pub start_errors: RefCell<Vec<MusicSourceError>>,
+    pub crash_after_start: std::cell::Cell<bool>,
     pub link_errors: RefCell<BTreeMap<String, MusicSourceError>>,
     /// Each link request's file and clock, and a fixed expiry.
     pub links: RefCell<Vec<(String, u64)>>,
@@ -276,6 +278,7 @@ impl MusicSource for MemorySource {
             return Err(e);
         }
         self.started.borrow_mut().push(request.clone());
+        assert!(!self.crash_after_start.take(), "tick died after the start");
         let job = FetchJob {
             job_id: JobId::parse(&format!("sj-{}", request.client_ref))?,
             kind: request.kind,
