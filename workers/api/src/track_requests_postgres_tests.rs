@@ -1033,6 +1033,112 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         .unwrap()
         .get(0);
     assert_eq!(old, 0);
+
+    // Kept in this test: CI pins this module at exactly two tests.
+    rate_slot_claim_and_deletion_marker_serialize().await;
+}
+
+/// Poll from a separate autocommit connection until `n` other backends
+/// in this database wait on a lock.
+async fn await_lock_waiters(observer: &Client, n: i64) {
+    let mut waiting = 0;
+    for _ in 0..200 {
+        waiting = observer
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                   AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0);
+        if waiting >= n {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(waiting, n, "the contested lock must be exercised");
+}
+
+/// The production member rate reservation and a deletion marker
+/// serialize on the user row (ADR 0002 rule 3), in both orders. Without
+/// the reservation's `FOR SHARE`, the marker would land under an
+/// in-flight claim, and a claim would read past a pending marker.
+async fn rate_slot_claim_and_deletion_marker_serialize() {
+    use crate::worker_entry::reserve_member_rate_limit_on as reserve;
+    const R: &str = "tr-race-rate";
+    const ACTION: &str = "track_requests.search";
+    let budget = || crate::handlers::RateLimitBudget {
+        scope_key: R,
+        action: ACTION,
+        limit: 5,
+        window_secs: 60,
+    };
+    let spawn_claim = move || {
+        tokio::spawn(async move {
+            let mut client = race_connect().await;
+            reserve(&mut client, &budget(), NOW).await.unwrap()
+        })
+    };
+    let observer = race_connect().await;
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES ('{R}', 'rate@example.test', 1)"
+        ))
+        .await
+        .unwrap();
+    let slots = || async {
+        observer
+            .query_one(
+                "SELECT count(*) FROM auth_rate_limit_slots WHERE scope_key = $1 AND action = $2",
+                &[&R, &ACTION],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let mark = format!("UPDATE users SET deleting_at = now() WHERE id = '{R}'");
+
+    // An in-flight claim (held after its user-row lock, at the slot
+    // table) holds off the deletion marker until the slot commits.
+    let gate = race_connect().await;
+    gate.batch_execute("BEGIN; LOCK TABLE auth_rate_limit_slots IN SHARE MODE")
+        .await
+        .unwrap();
+    let claim = spawn_claim();
+    await_lock_waiters(&observer, 1).await;
+    let marker = race_connect().await;
+    marker
+        .batch_execute("SET lock_timeout = '300ms'")
+        .await
+        .unwrap();
+    let blocked = marker.batch_execute(&mark).await.unwrap_err();
+    assert_eq!(
+        blocked.code(),
+        Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE),
+        "the marker must wait for the claim's share lock: {blocked}"
+    );
+    gate.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(claim.await.unwrap(), Some(true));
+    assert_eq!(slots().await, 1);
+
+    // A pending marker makes the claim wait; once it commits, the claim
+    // sees the fence and writes no slot.
+    marker.batch_execute("RESET lock_timeout").await.unwrap();
+    marker
+        .batch_execute(&format!("BEGIN; {mark}"))
+        .await
+        .unwrap();
+    let claim = spawn_claim();
+    await_lock_waiters(&observer, 1).await;
+    assert!(!claim.is_finished());
+    marker.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(claim.await.unwrap(), None);
+    assert_eq!(slots().await, 1);
+
+    // With the marker already committed, a claim writes nothing either.
+    assert_eq!(spawn_claim().await.unwrap(), None);
+    assert_eq!(slots().await, 1);
 }
 
 async fn supporters_of_request(client: &Client, id: &str) -> i64 {

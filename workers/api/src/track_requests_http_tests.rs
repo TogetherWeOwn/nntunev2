@@ -788,3 +788,35 @@ fn admin_reads_refuse_a_demoted_or_fenced_admin_and_sweep_nothing() {
     refused("fenced");
     assert_eq!(h.store.track_requests.borrow()[0].status, "open");
 }
+
+#[test]
+fn a_fenced_member_who_lost_eligibility_gets_account_deleting_and_claims_no_slot() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let plus = magic_login(&h, "plus@example.com");
+    let binding = binding_of(&h, &plus);
+    let refused = |step: &str, status: u16, code: &str| {
+        for (method, path, payload) in routes().into_iter().filter(|r| r.0 == "POST") {
+            let resp = call(&h, method, &path, payload_of(payload), &plus, Some(&binding));
+            assert_eq!((resp.status, body(&resp)["code"].clone()), (status, json!(code)), "{step} {path}");
+        }
+    };
+    h.store.deleting_users.borrow_mut().insert("plus1".into());
+    h.store.rate_limit_slots.borrow_mut().clear();
+    // The plan lapses: the deletion fence still answers first.
+    h.store.playback_subscriptions.borrow_mut().remove("plus1");
+    refused("plan lapsed", 409, "account_deleting");
+    // The plan returns, but its tier is switched off.
+    paid(&h, "plus1", "plus");
+    for row in h.store.track_plan_features.borrow_mut().iter_mut() {
+        row.enabled = false;
+    }
+    refused("tier disabled", 409, "account_deleting");
+    assert_eq!(track_slots(&h), 0);
+    assert!(h.store.track_supporters.borrow().is_empty());
+    // Unfenced, the same ineligible member is refused as ineligible.
+    h.store.deleting_users.borrow_mut().clear();
+    refused("not fenced", 403, "forbidden");
+    assert_eq!(track_slots(&h), 0);
+}
