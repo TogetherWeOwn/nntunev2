@@ -23,7 +23,8 @@
 // counts sort first, ties break by key), so the capped "Top" fields show
 // the highest-failure entries instead of alphabetical prefixes.
 // context: {logsUrl, windowLabel}, an absolute HTTP(S) log-view URL with a
-// literal path and a DO receive-time interval of canonical UTC timestamps.
+// literal path and a DO receive-time interval of canonical UTC timestamps,
+// optionally suffixed " failures only" when the window holds no healthy rows.
 //
 // Bounds: content <= 2000 chars, exactly one embed, payload total
 // <= 6000 chars, <= 25 fields per embed, field names 1..256 chars,
@@ -38,7 +39,7 @@ const BREACH = 'breach';
 
 const DECIMAL_RE = /^\d+\.\d{4}$/;
 const LOGS_URL_RE = /^https?:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?(?:\/[A-Za-z0-9._~/-]*)?$/;
-const WINDOW_LABEL_RE = /^DO receive-time \[([0-9T.Z:-]{24}), ([0-9T.Z:-]{24})\)$/;
+const WINDOW_LABEL_RE = /^DO receive-time \[([0-9T.Z:-]{24}), ([0-9T.Z:-]{24})\)(?: failures only)?$/;
 const ERROR_CLASS_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const RELEASE_RE = /^(?:[0-9a-f]{40}|unknown)$/;
 const ROUTE_RE = /^(?:[A-Z]+ \/[A-Za-z0-9._~/{}-]*|unknown)$/;

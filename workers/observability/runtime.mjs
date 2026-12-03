@@ -18,10 +18,15 @@ const PROJECTION_POLICY = {
   script_name: PRODUCER, service: 'api', environment: 'staging',
   routes: ['GET /health'], error_classes: ['upstream'],
 };
+// Windows hold failed invocations only (no healthy denominator), so the rate is
+// always 100% and this rule alerts iff >= 2 failures land in one window.
 const REDUCER_POLICY = {
-  service: 'api', environment: 'staging', min_invocations: 20,
+  service: 'api', environment: 'staging', min_invocations: 2,
   max_error_rate: { failed: 1, total: 20 }, per_error_class: {}, per_release: {},
 };
+
+// Mirrors evaluate-error-window.mjs: any failure flag marks a failed invocation.
+const isFailed = (row) => FLAGS.some((key) => row.failure_flags[key] === true);
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -73,7 +78,8 @@ function canonicalBatch(input) {
     for (let i = 0; i < Math.min(input.observations.length, BATCH_LIMIT); i += 1) {
       const row = canonicalObservation(input.observations[i]);
       if (row === null) incomplete = true;
-      else observations.push(row);
+      // Drop healthy rows so an older Tail build cannot reintroduce a denominator.
+      else if (isFailed(row)) observations.push(row);
     }
   } catch {
     incomplete = true;
@@ -94,12 +100,13 @@ export default {
           if (event?.scriptName !== PRODUCER) continue;
           const row = projectTailEvent(event, PROJECTION_POLICY);
           if (row === null) incomplete = true;
-          else observations.push(row);
+          else if (isFailed(row)) observations.push(row);
         } catch {
           incomplete = true;
         }
       }
     }
+    // Event-driven: healthy-only complete batches make no binding lookup or RPC.
     if (!observations.length && !incomplete) return;
     try {
       await env.ALERT_WINDOWS.getByName('api:staging').ingest({ observations, incomplete });
@@ -281,7 +288,7 @@ export class ErrorRateAlerts extends DurableObject {
             if (endpoint !== null && logsUrl !== null && verdict?.verdict === 'breach'
               && now >= state.cooldownUntil && reserved === null) {
               const rendered = renderVerdictAlert(verdict, {
-                logsUrl, windowLabel: `DO receive-time [${new Date(window.start).toISOString()}, ${new Date(window.end).toISOString()})`,
+                logsUrl, windowLabel: `DO receive-time [${new Date(window.start).toISOString()}, ${new Date(window.end).toISOString()}) failures only`,
               });
               if (rendered !== null) {
                 state.cooldownUntil = now + COOLDOWN_MS;

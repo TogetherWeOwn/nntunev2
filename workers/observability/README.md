@@ -21,7 +21,13 @@ unconnected; this runtime is not a health probe, synthetic or auto-rollback.
   `api` / `staging`; other scripts are excluded. Only the first 256 array entries
   are inspected and at most one RPC targets the fixed `api:staging` object.
   Oversized input or rejected configured-producer projections marks coverage
-  incomplete, even when no observation survives. Healthy invocations are kept.
+  incomplete, even when no observation survives. Alerting is event-driven: Tail
+  forwards only failed invocations (any of `http_5xx`, `exception`,
+  `exceeded_cpu`, `exceeded_memory`) and makes no binding lookup or RPC for a
+  complete batch with no failures. Coverage loss is still sent, with an empty
+  observation list if needed. Forwarding every healthy invocation as a rate
+  denominator cost about 26,444 DO requests per 7 days, while staging's ~2.6
+  requests/min rarely reached the old 20-invocation floor.
 - The projector's source-owned grouping allowlists are deliberately narrow:
   `GET /health` and `upstream`; other grouping values become `unknown`, never
   raw URL/message fields. Release identity is the producer's projected SHA or
@@ -35,15 +41,19 @@ unconnected; this runtime is not a health probe, synthetic or auto-rollback.
   each elapsed window at most once across reconstruction/duplicate alarms.
 - Retention is at most two pending windows and 2048 observations total, in
   64-record shards checked against a 65536-byte serialized UTF-8 value limit.
-  If a record, batch or capacity limit loses denominator coverage, the affected
+  If a record, batch or capacity limit loses coverage, the affected
   window discards its observations and stays incomplete: **no sampled rate,
   breach alert or healthy/pass verdict**. A third bucket refused by capacity
   leaves a bounded durable lost-coverage interval (timestamps only); receipts
   within it remain suppressed even after space frees. Continued saturation
   coalesces coverage loss conservatively. Later clean windows can recover.
-- Closed complete windows use the unchanged reducer policy: `min_invocations: 20`,
-  `max_error_rate: { failed: 1, total: 20 }`, empty `per_error_class` /
-  `per_release` maps. Breach is strictly greater than 1/20, not greater-or-equal.
+- Windows hold failed invocations only; the DO also drops any healthy row an
+  older Tail build sends, so an all-healthy complete RPC writes nothing. Closed
+  complete windows use `min_invocations: 2`, `max_error_rate: { failed: 1,
+  total: 20 }` and empty `per_error_class` / `per_release` maps. With no healthy
+  denominator the rate is always 100%, so the rule alerts when at least 2
+  failures land in one window. Two is the fewest failures the old 20-invocation,
+  >1/20 rule could ever breach on. The alert's window label ends `failures only`.
   Only an eligible breach rendered by the existing renderer may attempt delivery.
   Closed shards/tombstones are cleaned and no alarm is rearmed when idle.
 - The alarm transaction removes closed windows and reserves a **global 300000ms
@@ -124,7 +134,7 @@ Production stays passive; no production mutations or incident injection.
 
 `project-tail-event.mjs` exports a pure, deterministic `projectTailEvent(event, policy)`
 that maps one staging API Tail invocation to at most one privacy-safe observation.
-It keeps healthy invocations so a later error-rate reducer has an honest denominator.
+It keeps healthy invocations; the Tail runtime above forwards only failed ones.
 
 The source-only runtime above imports this helper; nothing in this slice is
 configured or deployed for live alerting. The helper itself performs no network,

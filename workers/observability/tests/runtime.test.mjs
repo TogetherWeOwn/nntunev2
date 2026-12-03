@@ -2,7 +2,7 @@
 // file or runtime-harness.mjs. Implement runtime/config/docs/CI, not these tests.
 // node --experimental-vm-modules --test workers/observability/tests/runtime.test.mjs
 //
-// Breaks caught: dropping healthy denominators; wrong producer/labels; prefix
+// Breaks caught: forwarding healthy invocations or RPCs for healthy-only batches; wrong producer/labels; prefix
 // sampling on overflow; event-time or closed-window mixing; lost durable state;
 // double alarm/delivery; holding a transaction across I/O; secret persistence;
 // missing pre-I/O cooldown; unbounded response/deadline; public ingestion; live
@@ -28,7 +28,7 @@ const SHA = '0123456789abcdef0123456789abcdef01234567';
 const OTHER_SHA = 'fedcba9876543210fedcba9876543210fedcba98';
 const LOGS = 'https://logs.example.invalid/view/17';
 const POLICY = {
-  service: 'api', environment: 'staging', min_invocations: 20,
+  service: 'api', environment: 'staging', min_invocations: 2,
   max_error_rate: { failed: 1, total: 20 }, per_error_class: {}, per_release: {},
 };
 const PROJECTION_POLICY = {
@@ -159,7 +159,7 @@ test('fixture controls exercise the actual projector, reducer and renderer', () 
   assert.equal(verdict.counts.failed, 2);
   assert.equal(verdict.rate.decimal, '0.1000');
   assert.equal(evaluateErrorWindow(batch(1), POLICY).verdict, 'pass');
-  assert.equal(evaluateErrorWindow(batch(19, 19), POLICY).verdict, 'unknown');
+  assert.equal(evaluateErrorWindow(batch(1, 1), POLICY).verdict, 'unknown');
   const rendered = renderVerdictAlert(verdict, { logsUrl: LOGS,
     windowLabel: 'DO receive-time [2026-10-22T12:00:00.000Z, 2026-10-22T12:01:00.000Z)' });
   assert.match(rendered.content, /2\/20/);
@@ -200,20 +200,24 @@ test('local deadline and endless-body doubles are deterministic and cancelable',
   assert.equal(reply.audit.cancelled, true);
 });
 
-test('Tail projects healthy, 5xx and exception events into one canonical staging RPC', async () => {
+test('Tail sends only failed invocations, and nothing for a healthy-only complete batch', async () => {
   const h = await harness();
+  await h.tail([event(), event()]);
+  assert.equal(h.calls.binding.length, 0, 'healthy-only complete batches must not look up the binding');
+  assert.equal(h.calls.rpc.length, 0, 'healthy-only complete batches must not RPC');
+  assert.equal(h.storage.data.size, 0);
   await h.tail([event(), event({ status: 503 }), event({ outcome: 'exception' })]);
   assert.deepEqual(h.calls.binding, ['api:staging']);
   assert.equal(h.calls.rpc.length, 1);
   const rpc = h.calls.rpc[0];
   assert.deepEqual(Object.keys(rpc).sort(), ['incomplete', 'observations']);
   assert.equal(rpc.incomplete, false);
-  assert.equal(rpc.observations.length, 3, 'healthy invocations must remain in the denominator');
+  assert.equal(rpc.observations.length, 2, 'healthy invocations must be dropped before the RPC');
   assert.deepEqual(rpc.observations.map((item) => [item.service, item.environment, item.http_status,
     item.failure_flags.http_5xx, item.failure_flags.exception]), [
-    ['api', 'staging', 200, false, false], ['api', 'staging', 503, true, false], ['api', 'staging', 200, false, true],
+    ['api', 'staging', 503, true, false], ['api', 'staging', 200, false, true],
   ]);
-  assert.equal(h.calls.project.length, 3, 'the merged projector must actually execute');
+  assert.equal(h.calls.project.length, 5, 'the merged projector must actually execute');
   for (const item of rpc.observations) {
     assert.deepEqual(Object.keys(item).sort(), Object.keys(observation()).sort());
     assert.equal(item.build_sha, SHA);
@@ -226,8 +230,8 @@ test('one invocation with both a 5xx and an exception is counted once, not twice
   const h = await harness();
   await h.tail([event({ status: 503, outcome: 'exception' }), ...Array.from({ length: 19 }, () => event())]);
   await h.close();
-  assert.equal(h.calls.fetch.length, 0, '1/20 is exactly the threshold even when two failure flags are set');
-  assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === 20 && result.counts.failed === 1
+  assert.equal(h.calls.fetch.length, 0, 'one failure is below the two-failure floor even with two flags set');
+  assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === 1 && result.counts.failed === 1
     && result.counts.by_flag.http_5xx === 1 && result.counts.by_flag.exception === 1));
 });
 
@@ -245,7 +249,7 @@ for (const producer of [undefined, null, '', ' ', 7, [], 'nntune-api-production'
 
 test('wrong producer is excluded rather than relabeled or poisoning a complete batch', async () => {
   const h = await harness();
-  await h.tail([event(), event({ scriptName: 'unrelated-script', status: 503 })]);
+  await h.tail([event({ status: 503 }), event({ scriptName: 'unrelated-script', status: 503 })]);
   assert.equal(h.calls.rpc.length, 1);
   assert.equal(h.calls.rpc[0].observations.length, 1);
   assert.equal(h.calls.rpc[0].incomplete, false);
@@ -301,10 +305,10 @@ test('two Tail calls accumulate durably; the real reducer and renderer drive the
   await h.tail([event({ outcome: 'exception' }), ...Array.from({ length: 9 }, () => event())]);
   await h.close();
   assertPost(h);
-  const reduced = h.calls.evaluate.find(({ result }) => result?.counts.total === 20);
+  const reduced = h.calls.evaluate.find(({ result }) => result?.counts.total === 2);
   assert.ok(reduced, 'accumulated window must go through the real reducer');
   assert.equal(reduced.result.counts.failed, 2);
-  assert.equal(reduced.result.rate.decimal, '0.1000');
+  assert.equal(reduced.result.rate.decimal, '1.0000');
   assert.deepEqual(reduced.args[1], POLICY, 'default policy uses the actual frozen rational/map schema');
   assert.equal(h.calls.render.length, 1);
   assert.deepEqual(JSON.parse(h.calls.fetch[0].body), h.calls.render[0].result);
@@ -312,6 +316,7 @@ test('two Tail calls accumulate durably; the real reducer and renderer drive the
   assert.deepEqual(Object.keys(h.calls.render[0].args[1]).sort(), ['logsUrl', 'windowLabel']);
   const label = h.calls.render[0].args[1].windowLabel;
   assert.match(label, /rece(?:ipt|ive|ived)/i, 'label must honestly identify DO receipt time');
+  assert.match(label, /failures only$/, 'label must say the window holds no healthy denominator');
   assert.equal(serialized(h.calls.render).includes('synthetic-local-only'), false, 'secret endpoint must never reach renderer');
   await h.restart(); await h.close(START + 120000); await h.close(START + 180000);
   assertPost(h);
@@ -320,16 +325,22 @@ test('two Tail calls accumulate durably; the real reducer and renderer drive the
 });
 
 for (const [name, failed, total, posts] of [
-  ['healthy', 0, 20, 0], ['below floor', 19, 19, 0], ['exact threshold', 1, 20, 0],
-  ['above threshold', 2, 20, 1], ['exact larger denominator', 2, 40, 0], ['above larger denominator', 3, 40, 1],
+  ['healthy', 0, 20, 0], ['one failure', 1, 20, 0], ['one failure alone', 1, 1, 0],
+  ['two failures', 2, 2, 1], ['two failures among many healthy', 2, 200, 1], ['three failures', 3, 40, 1],
 ]) {
   test(`default reducer window: ${name}`, async () => {
     const h = await harness();
     await h.ingest(input(batch(failed, total)));
+    const writes = h.storage.history.length;
     await h.close();
     assert.equal(h.calls.fetch.length, posts);
-    assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === total && result.counts.failed === failed),
-      'complete window must use real reducer with the full denominator');
+    if (failed === 0) {
+      assert.equal(h.calls.evaluate.length, 0);
+      assert.equal(writes, 0, 'an all-healthy complete RPC is a no-op without a storage write');
+    } else {
+      assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === failed && result.counts.failed === failed),
+        'complete window must use the real reducer over failed rows only');
+    }
     if (posts) assertPost(h);
     assert.equal(h.storage.alarm, null);
     privateEffects(h);
@@ -347,7 +358,7 @@ test('RPC rebuilds a whitelist and drops unexpected properties at every retained
   const payloadStrings = strings(JSON.parse(h.calls.fetch[0].body));
   assert.ok(payloadStrings.some((value) => value === 'GET /health'), 'renderer must retain canonical route grouping');
   assert.ok(payloadStrings.some((value) => value === 'upstream'), 'renderer must retain canonical error-class grouping');
-  assert.match(JSON.parse(h.calls.fetch[0].body).content, /2\/20/);
+  assert.match(JSON.parse(h.calls.fetch[0].body).content, /2\/2 failed/);
   for (const call of h.calls.evaluate) {
     for (const row of call.args[0]) {
       assert.deepEqual(Object.keys(row).sort(), Object.keys(observation()).sort());
@@ -412,12 +423,12 @@ test('explicit incompleteness survives reconstruction and suppresses even an oth
 for (const [offset, posts] of [[59999, 1], [60000, 0]]) {
   test(`receive-time membership is half-open at ${offset}ms, not Tail timestamps`, async () => {
     const h = await harness();
-    await h.tail(Array.from({ length: 19 }, () => event({ status: 503 })));
+    await h.tail([event({ status: 503 })]);
     h.clock.now = START + offset;
-    const late = event(); late.eventTimestamp = START - 86400000;
+    const late = event({ status: 503 }); late.eventTimestamp = START - 86400000;
     await h.tail([late]);
     await h.close(START + 60000);
-    assert.equal(h.calls.fetch.length, posts, 'deadline receipt must never fill the previous denominator');
+    assert.equal(h.calls.fetch.length, posts, 'deadline receipt must never join the previous window');
     await h.close(START + 120000);
     assert.equal(h.calls.fetch.length, posts);
     if (posts) assertPost(h);
@@ -474,8 +485,8 @@ test('saturated observation storage is sharded/bounded and cannot alert from a r
   const wide = { route: `GET /${'a'.repeat(123)}`, error_class: 'a'.repeat(64) };
   for (let i = 0; i < 8; i += 1) await h.ingest(input(batch(256, 256, wide)));
   bounded(h);
-  // Healthy overflow is denominator loss, not permission to use 2048 failures.
-  await h.ingest(input(batch(0, 256, wide)));
+  // Overflow is coverage loss, not permission to alert on the retained 2048.
+  await h.ingest(input(batch(1, 1, wide)));
   await h.restart(); await h.close();
   assert.equal(h.calls.fetch.length, 0);
   incompleteEffects(h);
@@ -484,23 +495,23 @@ test('saturated observation storage is sharded/bounded and cannot alert from a r
   assert.equal(h.storage.alarm, null);
 });
 
-test('two complete delayed windows keep distinct denominators and share one global cooldown', async () => {
+test('two complete delayed windows keep distinct counts and share one global cooldown', async () => {
   const h = await harness();
   await h.ingest(input(batch(2)));
   h.clock.now = START + 60000;
-  await h.ingest(input(batch(0, 200)));
+  await h.ingest(input(batch(3, 200)));
   await h.restart(); await h.close(START + 120000);
   assertPost(h);
   const counts = h.calls.evaluate.map(({ result }) => [result.counts.total, result.counts.failed]);
-  assert.deepEqual(counts.sort((a, b) => a[0] - b[0]), [[20, 2], [200, 0]], 'never mix receive buckets');
+  assert.deepEqual(counts.sort((a, b) => a[0] - b[0]), [[2, 2], [3, 3]], 'never mix receive buckets');
   assert.equal(h.storage.alarm, null);
   bounded(h);
 });
 
 test('a third delayed receive bucket preserves coverage loss if two pending windows prevent retention', async () => {
   const h = await harness();
-  await h.ingest(input(batch(0)));
-  h.clock.now = START + 60000; await h.ingest(input(batch(0)));
+  await h.ingest(input(batch(1)));
+  h.clock.now = START + 60000; await h.ingest(input(batch(1)));
   const before = serialized(h.storage.snapshot());
   const alreadyClosed = h.calls.evaluate.length;
   h.clock.now = START + 120000; await h.ingest(input(batch(20)));
@@ -520,18 +531,18 @@ test('a third delayed receive bucket preserves coverage loss if two pending wind
   assert.equal(h.storage.alarm, null);
 });
 
-// Lost-coverage fixture: two healthy pending windows, then a breach receipt at
+// Lost-coverage fixture: two single-failure pending windows, then a breach receipt at
 // START+120000 that no pending window can retain (coverage lost until +180000).
 async function tombstone(h) {
-  await h.ingest(input(batch(0)));
-  h.clock.now = START + 60000; await h.ingest(input(batch(0)));
+  await h.ingest(input(batch(1)));
+  h.clock.now = START + 60000; await h.ingest(input(batch(1)));
   h.clock.now = START + 120000; await h.ingest(input(batch(20)));
 }
 
 test('a consumed closed window leaves no retained observation rows in durable storage', async () => {
   const h = await harness();
   await ingestBreach(h);
-  assert.equal(recordCount(h.storage.snapshot()), 20, 'control: pending observations are durable');
+  assert.equal(recordCount(h.storage.snapshot()), 2, 'control: only failed observations are durable');
   await h.restart(); await h.close();
   assertPost(h);
   assert.equal(recordCount(h.storage.snapshot()), 0, 'closed-window observations must be deleted once consumed');
@@ -561,9 +572,9 @@ test('receipts inside a lost-coverage tombstone cannot open a complete window; i
   h.clock.now = START + 180000; await ingestBreach(h);
   await h.restart(); await h.close(START + 240000);
   assertPost(h);
-  const breaches = h.calls.evaluate.filter(({ result }) => result?.counts.failed > 0)
+  const breaches = h.calls.evaluate.filter(({ result }) => result?.verdict === 'breach')
     .map(({ result }) => [result.counts.total, result.counts.failed]);
-  assert.deepEqual(breaches, [[20, 2]], 'only the post-tombstone receipt may form a complete window');
+  assert.deepEqual(breaches, [[2, 2]], 'only the post-tombstone receipt may form a complete window');
   assert.equal(h.storage.alarm, null);
   bounded(h);
 });
@@ -598,7 +609,7 @@ test('alarm reservation is durable before fetch; ingress can proceed while netwo
   await settle(alarm);
   await h.close(START + 120000);
   assert.equal(h.calls.fetch.length, 1, 'new eligible window within cooldown must not attempt');
-  assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === 20 && result.counts.failed === 2));
+  assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === 2 && result.counts.failed === 2));
   assert.equal(h.calls.evaluate.length, 2, 'network completion must not erase appended window');
   assert.equal(h.storage.alarm, null);
   assertPost(h);
@@ -609,7 +620,7 @@ test('simultaneous ingress cannot lose observations before atomic window persist
   await Promise.all([h.ingest(input(batch(1, 10))), h.ingest(input(batch(1, 10)))]);
   await h.restart(); await h.close();
   assertPost(h);
-  assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === 20 && result.counts.failed === 2));
+  assert.ok(h.calls.evaluate.some(({ result }) => result?.counts.total === 2 && result.counts.failed === 2));
 });
 
 for (const kind of ['success', 'http-429', 'http-503', 'redirect', 'network']) {
