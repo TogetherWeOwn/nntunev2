@@ -13,7 +13,7 @@ use super::{
     PulledFile, State, StoreError, Target, TargetHints,
 };
 
-/// Mirror fake: hints by MBID, outcomes by source id (else no candidate).
+/// Mirror fake: hints by MBID; outcomes by `id@upc/disc`, then by source id.
 #[derive(Default)]
 pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
@@ -29,8 +29,13 @@ impl Mirror for MemoryMirror {
         let fallback = MatchOutcome::NeedsReview {
             reasons: vec![ReviewReason::NoCandidate],
         };
-        let found = self.outcomes.get(track.source_id.as_str()).cloned();
-        Ok(found.unwrap_or(fallback))
+        let id = track.source_id.as_str();
+        let disc = track.disc_number.unwrap_or(0);
+        let upc = track.upc.as_ref().map(|u| u.as_str());
+        let with_upc = upc.map(|u| format!("{id}@{u}/{disc}"));
+        let found = with_upc.and_then(|k| self.outcomes.get(&k));
+        let found = found.or(self.outcomes.get(id));
+        Ok(found.cloned().unwrap_or(fallback))
     }
 }
 
@@ -170,10 +175,12 @@ pub struct MemorySource {
     pub started: RefCell<Vec<FetchRequest>>,
     pub jobs: RefCell<BTreeMap<String, FetchJob>>,
     pub errors: RefCell<Vec<MusicSourceError>>,
+    pub searches: RefCell<Vec<SearchQuery>>,
 }
 
 impl MusicSource for MemorySource {
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
+        self.searches.borrow_mut().push(query.clone());
         if let Some(e) = self.errors.borrow_mut().pop() {
             return Err(e);
         }
