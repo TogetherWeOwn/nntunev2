@@ -190,7 +190,8 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertIn("    environment:\n      name: staging\n      deployment: false\n", evidence)
         without_presence_checks = re.sub(
             r"secrets\.PRODUCTION_(?:CLOUDFLARE_(?:API_TOKEN|ACCOUNT_ID)"
-            r"|ACCESS_CLIENT_(?:ID|SECRET)|ROLLBACK_(?:CUSTODY|INTENT_KEY)) != ''",
+            r"|ACCESS_CLIENT_(?:ID|SECRET)|ROLLBACK_(?:CUSTODY|INTENT_KEY)"
+            r"|CF_WEB_ANALYTICS_TOKEN) != ''",
             "", evidence,
         )
         self.assertEqual(
