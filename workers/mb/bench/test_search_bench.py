@@ -35,8 +35,9 @@ class BenchTest(unittest.TestCase):
 
     def test_plan_checks(self):
         self.assertEqual(bench.plan_violations(GOOD, 25, True), [])
-        seq = bench.plan_violations(node("Limit", plans=[node("Seq Scan", "mb_release"), ARTIST]), 25, False)
-        self.assertEqual(seq, ["sequential scan on mb_release", "mb_release is not read through an index"])
+        self.assertEqual(bench.plan_violations(node("Limit", plans=[node("Seq Scan", "mb_release"), ARTIST]), 25, False),
+                         ["sequential scan on mb_release", "mb_release is not read through the title trigram index"])
+        self.assertIn("mb_release is not read through the title trigram index", bench.plan_violations(node("Limit", plans=[node("Index Scan", "mb_release", "mb_release_pkey"), ARTIST]), 25, False))
         hashed = node("Limit", plans=[RELEASE, node("Hash", plans=[node("Seq Scan", "mb_artist")])])
         self.assertIn("mb_artist is not read through an index", bench.plan_violations(hashed, 25, False))
         join = node("Nested Loop", plans=[RELEASE, node("Index Scan", "mb_artist", "mb_artist_pkey", loops=5631)])
@@ -98,13 +99,13 @@ class BenchTest(unittest.TestCase):
         self.assertEqual((bench.pct([7], 0.99), bench.pct([], 0.95)), (7, None))
 
     def test_env_refuses_service_files_and_forces_verified_tls(self):
-        with mock.patch.dict(os.environ, {"PGSERVICE": "other"}), self.assertRaises(SystemExit):
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "PGSERVICE": "other"}, clear=True), self.assertRaises(SystemExit):
             bench.pg_env()
-        with mock.patch.dict(os.environ, {"PGHOST": "db.example", "PGSSLMODE": "disable", "PGOPTIONS": "-c x=1"}):
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "PGHOST": "db.example", "PGSSLMODE": "disable", "PGOPTIONS": "-c x=1"}, clear=True):
             env = bench.pg_env()
         self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"], env["PGGSSENCMODE"]), ("verify-full", "system", "disable"))
         self.assertIn("default_transaction_read_only=on", env["PGOPTIONS"])
-        with mock.patch.dict(os.environ, {"PGHOST": "/run/postgresql,db.example", "PGSSLMODE": "disable"}):
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "PGHOST": "/run/postgresql,db.example", "PGSSLMODE": "disable"}, clear=True):
             self.assertEqual(bench.pg_env()["PGSSLMODE"], "verify-full")
 
 if __name__ == "__main__":

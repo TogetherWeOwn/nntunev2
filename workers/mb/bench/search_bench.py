@@ -122,9 +122,8 @@ def plan_nodes(plan: dict) -> list[dict]:
 def plan_violations(plan: dict, limit: int, analyzed: bool) -> list[str]:
     nodes = plan_nodes(plan)
     problems = [f"sequential scan on {n.get('Relation Name')}" for n in nodes if "Seq Scan" in n["Node Type"]]
-    if not any(n["Node Type"] in ("Bitmap Index Scan", "Index Scan", "Index Only Scan")
-               and n.get("Index Name", "").startswith("mb_release_") for n in nodes):
-        problems.append("mb_release is not read through an index")
+    if not any(n["Node Type"] == "Bitmap Index Scan" and n.get("Index Name") == "mb_release_title_trgm_idx" for n in nodes):
+        problems.append("mb_release is not read through the title trigram index")
     artist = [n for n in nodes if n.get("Relation Name") == "mb_artist"]
     if any(n["Node Type"] not in ("Index Scan", "Index Only Scan") for n in artist):
         problems.append("mb_artist is not read through an index")
