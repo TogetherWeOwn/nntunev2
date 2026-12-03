@@ -77,19 +77,71 @@ async function restore(api, plan, pair) {
       requireMatch(observed.result?.id === id &&
         ownedArm(await version(api, live, id, 'retirement target'), plan, name, id),
       'Retirement target does not belong to this smoke');
-      retirement.push(path);
+      // Cloudflare refuses to delete a version that a past deployment still references (409, code 10339).
+      retirement.push({ path, live, deployments: await armDeployments(api, live, baseline.version, id) });
     }
   }
-  for (const path of retirement) {
-    try {
-      await api(path, 'DELETE');
-    } catch (error) {
-      // The provider may apply the deletion even when its reply is unusable.
-      if (await api(path, 'GET', undefined, true) === null) continue;
-      throw error;
+  for (const { path, live, deployments } of retirement) {
+    for (const deployment of deployments) {
+      const exact = `${live.path}/deployments/${deployment}`;
+      await retire(api, exact, async () => await api(exact, 'GET', undefined, true) === null,
+        'Smoke deployment still exists');
     }
-    requireMatch(await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
+    await retire(api, path, async () => await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
   }
+}
+
+async function deploymentHistory(api, live) {
+  const rows = [];
+  let pages;
+  for (let page = 1; page <= 50; page += 1) {
+    const { result, result_info: info } = await api(`${live.path}/deployments?page=${page}`);
+    requireMatch(Array.isArray(result?.deployments), 'Deployment history unavailable');
+    rows.push(...result.deployments);
+    pages ??= info?.total_pages;
+    requireMatch(info?.page === page && Number.isSafeInteger(pages) && info.total_pages === pages && pages >= page,
+      'Deployment history page differs');
+    if (page === pages) return rows;
+  }
+  throw new Error('Deployment history incomplete');
+}
+
+async function armDeployments(api, live, baseline, id) {
+  const rows = await deploymentHistory(api, live);
+  const ids = rows.map(row => row?.id);
+  requireMatch(ids.every(value => typeof value === 'string' && UUID.test(value)) && new Set(ids).size === ids.length,
+    'Deployment history identity differs');
+  // Each row must allocate exactly 100% across distinct versions, so no arm reference can hide in the remainder.
+  requireMatch(rows.every(row => Array.isArray(row.versions) && row.versions.length > 0 &&
+    row.versions.every(entry => typeof entry?.version_id === 'string' && UUID.test(entry.version_id) &&
+      Number.isFinite(entry.percentage) && entry.percentage > 0 && entry.percentage <= 100) &&
+    new Set(row.versions.map(entry => entry.version_id)).size === row.versions.length &&
+    Math.abs(row.versions.reduce((total, entry) => total + entry.percentage, 0) - 100) < 1e-6),
+  'Deployment history allocation differs');
+  const [current, ...past] = rows;
+  requireMatch(current?.versions?.length === 1 && current.versions[0].version_id === baseline &&
+    current.versions[0].percentage === 100, 'Retirement no longer rests on the pinned version');
+  const owned = past.filter(row => row.versions.some(entry => entry.version_id === id));
+  requireMatch(owned.every(row => row.versions.length === 1 && row.versions[0].percentage === 100),
+    'Smoke deployment is shared with another version');
+  for (const { id: deployment } of owned) {
+    const { result } = await api(`${live.path}/deployments/${deployment}`);
+    requireMatch(result?.id === deployment && result.versions?.length === 1 &&
+      result.versions[0].version_id === id && result.versions[0].percentage === 100,
+      'Smoke deployment readback differs');
+  }
+  return owned.map(row => row.id);
+}
+
+async function retire(api, path, absent, reason) {
+  try {
+    await api(path, 'DELETE');
+  } catch (error) {
+    // The provider may apply the deletion even when its reply is unusable.
+    if (await absent()) return;
+    throw error;
+  }
+  requireMatch(await absent(), reason);
 }
 
 function rollbackPins({

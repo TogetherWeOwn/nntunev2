@@ -10,10 +10,12 @@ export const HEX = /^[0-9a-f]{32}$/;
 export const SHA = /^[0-9a-f]{40}$/;
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const WORKER_VERSION = /^\/accounts\/[0-9a-f]{32}\/workers\/workers\/[0-9a-f]{32}\/versions\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const WORKER_DEPLOYMENT = /^\/accounts\/[0-9a-f]{32}\/workers\/scripts\/nntune-(?:api|stream)\/deployments\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export class WorkerVersionRetirementError extends Error {
-  constructor(status, errors) {
-    super('Cloudflare Worker version retirement refused');
+  constructor(status, errors, target = 'version') {
+    super(`Cloudflare Worker ${target} retirement refused`);
+    this.target = target;
     this.status = status;
     this.codes = Array.isArray(errors) ? errors.map(error => error?.code)
       .filter(code => Number.isSafeInteger(code) && code > 0 && code <= 9_999_999).slice(0, 8) : [];
@@ -33,14 +35,15 @@ export function cloudflare(token, request = fetch) {
       body: body === undefined ? undefined : JSON.stringify(body),
     }).catch(() => { throw new Error('Cloudflare request outcome unknown'); });
     if (reply.status === 404 && allowAbsent) return null;
-    const retirement = method === 'DELETE' && WORKER_VERSION.test(path);
+    const retirement = method === 'DELETE' &&
+      (WORKER_VERSION.test(path) ? 'version' : WORKER_DEPLOYMENT.test(path) && 'deployment');
     requireMatch(reply.ok || retirement, 'Cloudflare refused with HTTP ' + reply.status);
     const data = await reply.json().catch(error => {
       if (error instanceof SyntaxError) return null;
       throw new Error('Cloudflare request outcome unknown', { cause: error });
     });
     const confirmed = reply.ok && data?.success === true && workerRequestHasNoErrors(path, method, data.errors);
-    if (retirement && !confirmed) throw new WorkerVersionRetirementError(reply.status, data?.errors);
+    if (retirement && !confirmed) throw new WorkerVersionRetirementError(reply.status, data?.errors, retirement);
     requireMatch(confirmed, 'Cloudflare result unavailable');
     return data;
   };
@@ -127,6 +130,7 @@ export async function checkHyperdrive(api, { account, hyperdrive, host, user }, 
   'Hyperdrive database, origin, runtime identity or cache policy differs');
   requireMatch(result.mtls?.sslmode === tls.sslmode && result.mtls.ca_certificate_id === tls.ca_certificate_id &&
     result.mtls.mtls_certificate_id == null, 'Production Hyperdrive TLS policy differs');
+  return result;
 }
 
 export async function provisionHyperdrive(api, pins, env) {

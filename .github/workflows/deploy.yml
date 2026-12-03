@@ -497,6 +497,8 @@ jobs:
       outcome: ${{ steps.deployment.outputs.outcome }}
       source_sha: ${{ steps.deployment.outputs.source_sha }}
       private_pin: ${{ steps.private-pin.outputs.pin }}
+      # Empty unless this run deployed the API: the arm is then unknown.
+      headless_playback: ${{ steps.deployment.outputs.deployed == 'true' && steps.headless.outputs.armed || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -611,6 +613,7 @@ jobs:
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}
           ART_STAGING_ENABLED: ${{ vars.ART_STAGING_ENABLED }}
+          HEADLESS_PLAYBACK_STAGING_ENABLED: ${{ vars.HEADLESS_PLAYBACK_STAGING_ENABLED }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
           STREAM_STAGING_DEPLOY_ENABLED: ${{ needs.gate.outputs.private_trial_prepare != '' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
           PRIVATE_MUSIC_STAGING_JOURNEY: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
@@ -697,8 +700,19 @@ jobs:
           art_enabled=""
           if [[ "${ART_STAGING_ENABLED:-}" == true && -n "${HYPERDRIVE_ID_MB:-}" ]]; then
             art_enabled='ART_ENABLED = "1"
-          ART_PUBLIC_ORIGIN = "https://art-staging.nntune.com"'
+          ART_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"'
           fi
+          # Headless playback (docs/playback-leases.md): ntk_ keys on the play
+          # routes and an absolute stream_url on the stream-staging custom
+          # domain (docs/ops.md#headless-playback-staging). Never set in
+          # deploy-production.yml.
+          headless_playback=""
+          case "${HEADLESS_PLAYBACK_STAGING_ENABLED:-}" in
+            true) headless_playback='HEADLESS_PLAYBACK = "1"
+          STREAM_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"' ;;
+            ""|false) ;;
+            *) echo '::error::HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true'; exit 1 ;;
+          esac
           private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)
           programmatic_ingest=$(python3 -I ../../.github/scripts/staging_programmatic_ingest.py vars)
           # Request fulfilment (161q), off unless armed above. The source
@@ -778,6 +792,7 @@ jobs:
           # Identifies this deployment; no measurement enable, lease, or DB binding.
           SUBSONIC_MEASUREMENT_STAGE = "staging"
           ${art_enabled}
+          ${headless_playback}
           ${private_playback}
           ${programmatic_ingest}
           ${request_fulfilment}
@@ -823,7 +838,7 @@ jobs:
           service = "nntune-mb-staging"
 
           [[env.staging.routes]]
-          pattern = "art-staging.nntune.com/v1/art/*"
+          pattern = "stream-staging.nntune.com/v1/art/*"
           zone_name = "nntune.com"
           EOF
           fi
@@ -844,6 +859,19 @@ jobs:
             echo "stream: configured (STREAM bound)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "stream: absent (Subsonic stream answers error 70)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # Read the arm from the generated config this job deploys, so the
+      # post-deploy journey expects what the Worker actually received.
+      - name: Record headless playback arm
+        id: headless
+        if: steps.config.outputs.configured == 'true'
+        working-directory: workers/api
+        run: |
+          set -euo pipefail
+          if grep -Eq '^[[:space:]]*HEADLESS_PLAYBACK = "1"[[:space:]]*$' wrangler.toml; then
+            echo "armed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "armed=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Require uncached private trial connections
         if: steps.config.outputs.configured == 'true' && (needs.gate.outputs.private_trial_upload == '1' || contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode))
@@ -1707,6 +1735,7 @@ jobs:
       api_deployed: ${{ needs.staging-api.outputs.deployed }}
       api_source_sha: ${{ needs.staging-api.outputs.source_sha }}
       api_deploy_outcome: ${{ needs.staging-api.outputs.outcome }}
+      api_headless_playback: ${{ needs.staging-api.outputs.headless_playback }}
     secrets:
       STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}

@@ -1,3 +1,20 @@
 {
-  "approvals": []
+  "approvals": [
+    {
+      "mode": "mirror-record",
+      "plan": "2ddd4f487f562736afb8ffa31ac413f9a4f7146568baf02f56e105372df236fb",
+      "ref": "f59f3775640077e124a82d52d74a09a9db02cf98",
+      "verdict": "approve",
+      "model": "gpt-6.2-sol",
+      "reference": "FLOOR-INFRA/Rank 78 release review of mirror-record, task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, round 2 after the rehearsed host re-pin rollback, verdict posted on this PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "c2fd855ee0a6dddc7e68c55d2799665976e06fd983c39fbce83b8437a13700e7",
+      "ref": "46177efd291796fbcf1d77863ceabd6407eb664e",
+      "verdict": "approve",
+      "model": "gpt-6.2-sol",
+      "reference": "FLOOR-INFRA/Rank 78 release review of mirror-apply (0065), task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, round 2 after the rehearsed host re-pin rollback, verdict posted on this PR"
+    }
+  ]
 }

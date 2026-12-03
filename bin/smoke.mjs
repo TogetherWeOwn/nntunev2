@@ -84,12 +84,12 @@ const JSON_ROUTES = [
   { path: "/api/build", keys: ["sha"] },
 ];
 
-const HTML_ROUTES = [
+// Each path must be a page in apps/web/src/routes (bin/test-smoke-acceptance.mjs).
+export const HTML_ROUTES = [
   { path: "/", marker: /NNTune/ },
   { path: "/signup", marker: /Get started|sign up/i },
   { path: "/pricing", marker: /plan|pricing/i },
   { path: "/login", marker: /Sign in/i },
-  { path: "/onboarding/byop", marker: /byop|server|host/i },
 ];
 
 function parseArgs(argv) {

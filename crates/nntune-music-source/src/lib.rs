@@ -2,9 +2,9 @@
 //!
 //! A music source is any service configured by base URL + API key that can
 //! search by ISRC, UPC or artist+title, run track or album fetch jobs,
-//! report job status (with an optional completion callback) and hand out a
-//! short-lived signed file link. NNTune never names or depends on a
-//! particular provider: everything here is the generic wire contract v1
+//! report job status and list finished files behind short-lived signed
+//! links. NNTune never names or depends on a
+//! particular provider: everything here is the generic wire contract v2
 //! (see [`wire`]) and the matcher's input/output types (see [`matching`]).
 //!
 //! Pure and runtime-free (native + wasm32). The runtime supplies an
@@ -46,11 +46,12 @@ pub enum MusicSourceError {
     InvalidInput(&'static str),
     /// 401/403 from the source: the key is wrong or revoked.
     Unauthorized,
-    /// 404: unknown job, file or search target.
+    /// 404: unknown job or file, or a catalogue entity that is gone.
     NotFound,
-    /// 400: the source rejected the request shape.
+    /// 400: the source rejected the request shape; 422: it cannot plan
+    /// the job (nothing playable).
     BadRequest,
-    /// 429 `concurrency_limit`: the key's active-job cap is reached.
+    /// 429 `jobs_in_flight_limit`: the key's active-job cap is reached.
     ConcurrencyCapReached { retry_after_s: Option<u32> },
     /// Any other 429.
     RateLimited { retry_after_s: Option<u32> },
@@ -106,14 +107,15 @@ impl std::error::Error for MusicSourceError {}
 pub trait MusicSource {
     /// Search the source catalogue. An empty list is a normal "no hit".
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError>;
-    /// Start a track or album fetch job. `request.client_ref` is sent as the
-    /// idempotency key, so a retried start returns the same job.
+    /// Start a track or album fetch job. The contract has no idempotency
+    /// key, so the start is sent once: after a lost reply a job may exist.
     async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError>;
-    /// Authoritative job state. Callers re-read this after any callback.
+    /// Authoritative job state. Callers poll it.
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError>;
-    /// A short-lived signed link for one finished file. `now_unix` is the
-    /// caller's trusted clock: a link that is already expired or declares a
-    /// lifetime over 300 s is rejected on receipt. Check
+    /// A short-lived signed link for one finished file, read from the job's
+    /// file listing. `now_unix` is the caller's trusted clock: a link that is
+    /// already expired or declares a lifetime over
+    /// [`link::MAX_LINK_LIFETIME_S`] is rejected on receipt. Check
     /// [`SignedLink::is_usable`] again before each download.
     async fn signed_link(
         &self,

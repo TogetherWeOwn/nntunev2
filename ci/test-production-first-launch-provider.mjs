@@ -6,12 +6,14 @@ import { checkHyperdrive, cloudflare, provisionHyperdrive, WorkerVersionRetireme
 
 test('Worker version retirement refusal retains only status and bounded numeric error codes', async () => {
   const path = `/accounts/${'a'.repeat(32)}/workers/workers/${'b'.repeat(32)}/versions/c1111111-1111-4111-8111-111111111111`;
+  const deployment = `/accounts/${'a'.repeat(32)}/workers/scripts/nntune-stream/deployments/d1111111-1111-4111-8111-111111111111`;
   const errors = Array.from({ length: 10 }, (_, index) => ({ code: 12000 + index, message: 'synthetic secret' }));
   errors.unshift(null, { code: 'not a number', message: 'synthetic secret' });
-  for (const status of [200, 409]) {
+  for (const [target, status] of [['version', 200], ['version', 409], ['deployment', 409]]) {
     const api = cloudflare('synthetic-token', async () => Response.json({ success: false, errors }, { status }));
-    await assert.rejects(api(path, 'DELETE'), error => {
+    await assert.rejects(api(target === 'version' ? path : deployment, 'DELETE'), error => {
       assert.ok(error instanceof WorkerVersionRetirementError);
+      assert.equal(error.target, target);
       assert.equal(error.status, status);
       assert.deepEqual(error.codes, errors.slice(2, 10).map(row => row.code));
       assert.doesNotMatch(JSON.stringify(error), /synthetic secret/);
@@ -21,6 +23,7 @@ test('Worker version retirement refusal retains only status and bounded numeric 
   const unavailable = cloudflare('synthetic-token', async () => new Response('unusable body', { status: 502 }));
   await assert.rejects(unavailable(path, 'DELETE'), { status: 502, codes: [] });
   await assert.rejects(unavailable(path, 'GET'), /Cloudflare refused with HTTP 502/);
+  await assert.rejects(unavailable(deployment.replace('nntune-stream', 'other'), 'DELETE'), /Cloudflare refused with HTTP 502/);
 });
 
 test('production Hyperdrive requires a dedicated, cache-disabled launch database', async () => {

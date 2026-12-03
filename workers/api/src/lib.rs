@@ -81,6 +81,7 @@ pub mod plan_limits;
 pub mod play_grant;
 pub mod playback;
 pub mod playlist_import_preview;
+pub mod popular_feed_history;
 pub mod popular_feed_queue;
 pub mod popular_feed_run;
 pub mod postgres;

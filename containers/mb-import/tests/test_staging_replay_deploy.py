@@ -53,6 +53,53 @@ class StagingTest(unittest.TestCase):
                 migrate.assert_not_called()
                 install.assert_not_called()
 
+    def test_first_cycle_timeout_leaves_the_service_running(self):
+        def systemctl(*args, timeout=30, **_):
+            if args[1] == "start":
+                raise deploy.subprocess.TimeoutExpired(args, timeout)
+            return b""
+
+        with tempfile.TemporaryDirectory() as code, patch.object(deploy, "CODE", Path(code)), \
+                patch.object(deploy, "publish"), patch.object(deploy, "command", side_effect=systemctl):
+            with self.assertRaisesRegex(deploy.FirstCycleRunning, "first_cycle_still_running"):
+                deploy.install(lambda name: b"", {})
+
+        with tempfile.TemporaryDirectory() as work:
+            config = Mock()
+            config.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=0o600)
+            config.is_symlink.return_value = False
+            config.read_bytes.return_value = b"{}"
+            for failure, stopped in ((deploy.FirstCycleRunning("first_cycle_still_running"), False),
+                                     (deploy.Refused("first_cycle_not_committed"), True)):
+                with (
+                    patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "CONFIG", config),
+                    patch.object(deploy, "revision"), patch.object(deploy, "unit_off", return_value=True),
+                    patch.object(deploy, "check_credentials"),
+                    patch.object(deploy, "connection", side_effect=[{"PGUSER": "migrator"}, {"PGUSER": "replay"}] * 2),
+                    patch.object(deploy, "mirror_state", return_value="190836|31|digest"),
+                    patch.object(deploy, "source_state", return_value="190836|31|digest"),
+                    patch.object(deploy, "runtime_role", return_value="replay"),
+                    patch.object(deploy, "sql", return_value="migrator"), patch.object(deploy, "migrate"),
+                    patch.object(deploy, "install", side_effect=failure), patch.object(deploy, "stop") as stop,
+                    patch.object(deploy, "command") as command,
+                ):
+                    deploy.run(f"plan {'a' * 40}")
+                    digest = (Path(work) / "plan.sha256").read_text()
+                    with self.assertRaisesRegex(deploy.Refused, str(failure)):
+                        deploy.run(f"apply {'a' * 40} {digest}")
+                    self.assertEqual(stop.called, stopped)
+                    command.assert_not_called()
+
+    def test_unit_off_needs_inactive_disabled_and_no_queued_job(self):
+        cases = (("ActiveState=failed\nUnitFileState=static\nJob=\n", True),
+                 ("ActiveState=inactive\nUnitFileState=disabled\nJob=\n", True),
+                 ("ActiveState=inactive\nUnitFileState=static\nJob=4242\n", False),
+                 ("ActiveState=activating\nUnitFileState=static\nJob=4242\n", False),
+                 ("ActiveState=inactive\nUnitFileState=enabled\nJob=\n", False))
+        for shown, off in cases:
+            with patch.object(deploy, "command", return_value=shown.encode()):
+                self.assertEqual(deploy.unit_off(deploy.SERVICE), off, shown)
+
     def test_mirror_plan_maps_schema_and_receipts(self):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]

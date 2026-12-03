@@ -66,15 +66,27 @@ const SESSION_ONLY_PATHS = [
 const ISSUE_PATH = '/v1/credentials';
 
 /**
- * Bearer-only route/stage matrix (explicit, exact statuses, no accepted
- * lists). The requests under test carry the bearer and nothing else.
- *  - plays:write on POST /v1/plays: grant issuance there is session-only,
- *    so a bearer with no Origin/session is rejected 401 at that stage.
- *  - library:read on GET /v1/search: scope gate passes, data route is
- *    still the plain 404 (route-stage verdict, not a feature acceptance).
- *  - wrong scope on either route: 403 by name.
+ * Headless playback arm the same-run staging-api deploy shipped
+ * (`API_HEADLESS_PLAYBACK`, read from its generated config). Empty means
+ * the API did not deploy this run, so the arm is unknown. Empty after a
+ * reported deploy (`API_DEPLOY_OUTCOME=deployed`) and any other value fail
+ * closed.
  */
-const BEARER_ONLY_MATRIX: ReadonlyArray<{
+type HeadlessArm = 'armed' | 'off' | 'unknown';
+function deployedHeadlessArm(env: NodeJS.ProcessEnv = process.env): HeadlessArm {
+  const raw = env.API_HEADLESS_PLAYBACK ?? '';
+  if (raw === 'true') return 'armed';
+  if (raw === 'false') return 'off';
+  if (raw !== '') {
+    throw new Error('[scoped-credentials] API_HEADLESS_PLAYBACK must be empty, false or true');
+  }
+  if (env.API_DEPLOY_OUTCOME === 'deployed') {
+    throw new Error('[scoped-credentials] API_HEADLESS_PLAYBACK is missing after a reported API deploy');
+  }
+  return 'unknown';
+}
+
+type MatrixCase = {
   id: string;
   name: string;
   credentialScope: Scope;
@@ -82,48 +94,99 @@ const BEARER_ONLY_MATRIX: ReadonlyArray<{
   path: string;
   expectedStatus: 401 | 403 | 404;
   reason: string;
-}> = [
-  {
-    id: 'search-own',
-    name: 'GET /v1/search with library:read: plain 404 (data route stage)',
-    credentialScope: 'library:read',
-    method: 'GET',
-    path: '/v1/search',
-    expectedStatus: 404,
-    reason: 'library own-scope /v1/search must be exactly 404',
-  },
-  {
-    id: 'plays-own',
-    name: 'POST /v1/plays with plays:write: 401 (session-only grant stage, no Origin/session)',
-    credentialScope: 'plays:write',
-    method: 'POST',
-    path: '/v1/plays',
-    expectedStatus: 401,
-    reason: 'plays:write bearer without Origin/session must be exactly 401 at the grant stage',
-  },
-  {
-    id: 'plays-wrong-scope',
-    name: 'POST /v1/plays with library:read: 403 (wrong scope by name)',
-    credentialScope: 'library:read',
-    method: 'POST',
-    path: '/v1/plays',
-    expectedStatus: 403,
-    reason: 'wrong-scope /v1/plays must be exactly 403',
-  },
-  {
-    id: 'search-wrong-scope',
-    name: 'GET /v1/search with plays:write: 403 (wrong scope by name)',
-    credentialScope: 'plays:write',
-    method: 'GET',
-    path: '/v1/search',
-    expectedStatus: 403,
-    reason: 'wrong-scope /v1/search must be exactly 403',
-  },
-];
+  /** The verdict depends on the headless arm (see liveMatrixCase). */
+  armDependent?: true;
+};
+
+/**
+ * Bearer-only route/stage matrix (explicit, exact statuses, no accepted
+ * lists). The requests under test carry the bearer and nothing else.
+ *  - plays:write on POST /v1/plays: headless playback off, grant issuance
+ *    there is session-only, so a bearer with no Origin/session is rejected
+ *    401 at that stage. Armed, the grant takes stream:read, so plays:write
+ *    is refused 403 by name at the scope gate.
+ *  - library:read on GET /v1/search: scope gate passes, data route is
+ *    still the plain 404 (route-stage verdict, not a feature acceptance).
+ *  - wrong scope on either route: 403 by name.
+ */
+function bearerOnlyMatrix(headlessArmed: boolean): ReadonlyArray<MatrixCase> {
+  return [
+    {
+      id: 'search-own',
+      name: 'GET /v1/search with library:read: plain 404 (data route stage)',
+      credentialScope: 'library:read',
+      method: 'GET',
+      path: '/v1/search',
+      expectedStatus: 404,
+      reason: 'library own-scope /v1/search must be exactly 404',
+    },
+    headlessArmed
+      ? {
+          id: 'plays-own',
+          name: 'POST /v1/plays with plays:write: 403 (headless armed, grant needs stream:read)',
+          credentialScope: 'plays:write',
+          method: 'POST',
+          path: '/v1/plays',
+          expectedStatus: 403,
+          reason: 'with headless playback armed, a plays:write grant request must be exactly 403',
+          armDependent: true,
+        }
+      : {
+          id: 'plays-own',
+          name: 'POST /v1/plays with plays:write: 401 (session-only grant stage, no Origin/session)',
+          credentialScope: 'plays:write',
+          method: 'POST',
+          path: '/v1/plays',
+          expectedStatus: 401,
+          reason: 'plays:write bearer without Origin/session must be exactly 401 at the grant stage',
+          armDependent: true,
+        },
+    {
+      id: 'plays-wrong-scope',
+      name: 'POST /v1/plays with library:read: 403 (wrong scope by name)',
+      credentialScope: 'library:read',
+      method: 'POST',
+      path: '/v1/plays',
+      expectedStatus: 403,
+      reason: 'wrong-scope /v1/plays must be exactly 403',
+    },
+    {
+      id: 'search-wrong-scope',
+      name: 'GET /v1/search with plays:write: 403 (wrong scope by name)',
+      credentialScope: 'plays:write',
+      method: 'GET',
+      path: '/v1/search',
+      expectedStatus: 403,
+      reason: 'wrong-scope /v1/search must be exactly 403',
+    },
+  ];
+}
+
+const LIVE_HEADLESS_ARM = deployedHeadlessArm();
+const BEARER_ONLY_MATRIX = bearerOnlyMatrix(LIVE_HEADLESS_ARM === 'armed');
+
+/**
+ * The case a live response is judged against. A known arm keeps its own
+ * exact verdict. With the arm unknown (staging-api did not deploy this
+ * run, so an earlier Worker serves), an arm-dependent leg is held to the
+ * exact refusal of whichever mode the status names: 403 must be the armed
+ * scope-gate body, anything else the headless-off 401 grant-stage body.
+ * Either way a grant never passes.
+ */
+function liveMatrixCase(c: MatrixCase, arm: HeadlessArm, status: number): MatrixCase {
+  if (!c.armDependent || arm !== 'unknown') return c;
+  return matrixCase(bearerOnlyMatrix(status === 403), c.id);
+}
+
+function matrixCase(matrix: ReadonlyArray<MatrixCase>, id: string): MatrixCase {
+  const found = matrix.find((m) => m.id === id);
+  if (!found) throw new Error(`[scoped-credentials] no matrix case ${id}`);
+  return found;
+}
 
 async function assertMatrixRefusal(
   res: Pick<APIResponse, 'status' | 'headers' | 'text'>,
-  c: (typeof BEARER_ONLY_MATRIX)[number],
+  c: MatrixCase,
 ): Promise<void> {
   const bodyText = await readApiBody(res, c.path, 'scoped-credentials-matrix');
   expect(res.status(), c.reason).toBe(c.expectedStatus);
@@ -304,15 +367,37 @@ test.describe('credential contract table (offline, no staging)', () => {
   });
 
   test('bearer-only matrix pins explicit exact statuses per route and stage', () => {
-    expect(
-      BEARER_ONLY_MATRIX.map((c) => [c.credentialScope, c.method, c.path, c.expectedStatus]),
-    ).toEqual([
-      ['library:read', 'GET', '/v1/search', 404],
-      ['plays:write', 'POST', '/v1/plays', 401],
-      ['library:read', 'POST', '/v1/plays', 403],
-      ['plays:write', 'GET', '/v1/search', 403],
-    ]);
-    expect(new Set(BEARER_ONLY_MATRIX.map((c) => c.id)).size).toBe(BEARER_ONLY_MATRIX.length);
+    for (const [armed, playsOwn] of [[false, 401], [true, 403]] as const) {
+      const matrix = bearerOnlyMatrix(armed);
+      expect(
+        matrix.map((c) => [c.credentialScope, c.method, c.path, c.expectedStatus]),
+        `headless armed=${armed}`,
+      ).toEqual([
+        ['library:read', 'GET', '/v1/search', 404],
+        ['plays:write', 'POST', '/v1/plays', playsOwn],
+        ['library:read', 'POST', '/v1/plays', 403],
+        ['plays:write', 'GET', '/v1/search', 403],
+      ]);
+      expect(new Set(matrix.map((c) => c.id)).size).toBe(matrix.length);
+      expect(matrix.filter((c) => c.armDependent).map((c) => c.id)).toEqual(['plays-own']);
+    }
+    // Unknown arm: judged by the refusal it names, never accepting a grant.
+    const playsOff = matrixCase(bearerOnlyMatrix(false), 'plays-own');
+    const playsArmed = matrixCase(bearerOnlyMatrix(true), 'plays-own');
+    for (const status of [200, 201, 401, 404, 500]) {
+      expect(liveMatrixCase(playsOff, 'unknown', status).expectedStatus, `unknown ${status}`).toBe(401);
+    }
+    expect(liveMatrixCase(playsOff, 'unknown', 403).expectedStatus).toBe(403);
+    expect(liveMatrixCase(playsArmed, 'off', 401)).toBe(playsArmed);
+    expect(liveMatrixCase(playsOff, 'armed', 403)).toBe(playsOff);
+    const search = matrixCase(bearerOnlyMatrix(false), 'search-own');
+    expect(liveMatrixCase(search, 'unknown', 403)).toBe(search);
+    // The arm is unknown only when the API did not deploy this run.
+    expect(deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'true', API_DEPLOY_OUTCOME: 'deployed' })).toBe('armed');
+    expect(deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'false', API_DEPLOY_OUTCOME: 'deployed' })).toBe('off');
+    expect(deployedHeadlessArm({ API_DEPLOY_OUTCOME: 'unconfigured' })).toBe('unknown');
+    expect(() => deployedHeadlessArm({ API_DEPLOY_OUTCOME: 'deployed' })).toThrow(/missing after a reported API deploy/);
+    expect(() => deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'yes' })).toThrow(/must be empty, false or true/);
     const headers = bearerHeaders('SECRET_SENTINEL');
     expect(Object.keys(headers).some((k) => /^(cookie|origin)$/i.test(k))).toBe(false);
   });
@@ -576,7 +661,7 @@ test.describe('staging credential lifecycle', () => {
                 {},
                 'scoped-credentials-matrix',
               );
-        await assertMatrixRefusal(res, c);
+        await assertMatrixRefusal(res, liveMatrixCase(c, LIVE_HEADLESS_ARM, res.status()));
       } finally {
         await bearerOnly.dispose();
       }

@@ -10,6 +10,8 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 15_000;
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 /// Simultaneous source jobs per key. The owner default is one.
 pub const DEFAULT_MAX_CONCURRENT_JOBS: u32 = 1;
+/// Job quality code for lossless 16-bit FLAC.
+pub const DEFAULT_QUALITY: u8 = 6;
 
 /// The source API key. It is never printed: `Debug` is redacted, there is
 /// no `Display` or `Serialize`, and the only accessor builds the header.
@@ -57,6 +59,7 @@ pub struct MusicSourceConfig {
     timeout_ms: u32,
     max_attempts: u32,
     max_concurrent_jobs: u32,
+    quality: u8,
 }
 
 impl std::fmt::Debug for MusicSourceConfig {
@@ -80,6 +83,7 @@ impl MusicSourceConfig {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_concurrent_jobs: DEFAULT_MAX_CONCURRENT_JOBS,
+            quality: DEFAULT_QUALITY,
         })
     }
 
@@ -95,6 +99,18 @@ impl MusicSourceConfig {
         self.max_attempts = max_attempts.clamp(1, 5);
         self.max_concurrent_jobs = max_concurrent_jobs.clamp(1, 16);
         self
+    }
+
+    /// Override the source's quality code sent with each job start.
+    pub fn with_quality(mut self, quality: u8) -> Self {
+        self.quality = quality;
+        self
+    }
+
+    /// Quality code sent with each job start (default
+    /// [`DEFAULT_QUALITY`], lossless 16-bit FLAC).
+    pub fn quality(&self) -> u8 {
+        self.quality
     }
 
     /// `https://host[:port][/prefix]` without a trailing slash.
@@ -152,6 +168,30 @@ pub(crate) fn signed_url_is_safe(raw: &str) -> bool {
         && !raw.contains(['#', '\\'])
         && !authority.contains('@')
         && check_authority(authority).is_ok()
+}
+
+/// Whether two `https://` URLs share an origin: host compared without case,
+/// port defaulting to 443. Anything without a plain `https://host[:port]`
+/// authority (userinfo, other schemes) never matches.
+pub(crate) fn same_https_origin(a: &str, b: &str) -> bool {
+    fn origin(raw: &str) -> Option<(String, u16)> {
+        let rest = raw.strip_prefix("https://")?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.contains('@') {
+            return None;
+        }
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) if !h.starts_with('[') || h.ends_with(']') => (h, p.parse().ok()?),
+            _ => (authority, 443),
+        };
+        // An IPv6 literal has many spellings; compare its parsed form.
+        let host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(v6) => format!("[{}]", v6.parse::<Ipv6Addr>().ok()?),
+            None => host.to_ascii_lowercase(),
+        };
+        Some((host, port))
+    }
+    origin(a).is_some_and(|o| origin(b) == Some(o))
 }
 
 /// `host[:port]` must name a public DNS host or a public IP literal.

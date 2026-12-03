@@ -34,7 +34,8 @@ GROUP_ID, GROUP_GID, GROUP_NAME, GROUP_CREDIT_ID, GROUP_TYPE_ID = 1, 2, 3, 4, 5
 PRIMARY_TYPE_ID, PRIMARY_TYPE_NAME = 1, 2
 RELEASE_COUNTRY_RELEASE_ID, RELEASE_COUNTRY_YEAR = 1, 3
 RELEASE_UNKNOWN_COUNTRY_RELEASE_ID, RELEASE_UNKNOWN_COUNTRY_YEAR = 1, 2
-RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_LENGTH = 1, 2, 3, 5
+RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_CREDIT_ID, RECORDING_LENGTH = 1, 2, 3, 4, 5
+REDIRECT_GID, REDIRECT_NEW_ID = 1, 2
 MEDIUM_ID, MEDIUM_RELEASE_ID, MEDIUM_POSITION = 1, 2, 3
 TRACK_ID, TRACK_RECORDING_ID, TRACK_MEDIUM_ID, TRACK_POSITION = 1, 3, 4, 5
 URL_ID, URL_GID, URL_URL = 1, 2, 3
@@ -94,6 +95,9 @@ FIELD_COUNTS = {
     "label_alias": 16,
     "label_type": 6,
     "release_label": 5,
+    # (gid, new_id, created): MBIDs merged away and the entity they now name.
+    "recording_gid_redirect": 3,
+    "artist_gid_redirect": 3,
 }
 
 # Allowlisted relationship link-type GIDs (pinned from the MusicBrainz
@@ -606,7 +610,7 @@ def main() -> int:
                     CREATE TABLE release_unknown_country (release INTEGER NOT NULL, year INTEGER);
                     CREATE INDEX release_unknown_country_id ON release_unknown_country(release);
                     CREATE TABLE release (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, credit INTEGER NOT NULL, group_id INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
-                    CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, length INTEGER, canonical_id INTEGER NOT NULL);
+                    CREATE TABLE recording (id INTEGER PRIMARY KEY, gid TEXT NOT NULL, name TEXT NOT NULL, length INTEGER, credit INTEGER NOT NULL, canonical_id INTEGER NOT NULL);
                     CREATE TABLE medium (id INTEGER PRIMARY KEY, release INTEGER NOT NULL, position INTEGER NOT NULL);
                     CREATE TABLE track (id INTEGER PRIMARY KEY, recording INTEGER NOT NULL, medium INTEGER NOT NULL, position INTEGER NOT NULL);
                     CREATE INDEX track_recording_id ON track(recording);
@@ -629,6 +633,8 @@ def main() -> int:
                     CREATE TABLE entity_relation_link (id INTEGER PRIMARY KEY, link_type INTEGER NOT NULL);
                     CREATE TABLE isrc (recording INTEGER NOT NULL, code TEXT NOT NULL);
                     CREATE INDEX isrc_recording ON isrc(recording);
+                    CREATE TABLE recording_gid_redirect (gid TEXT NOT NULL, new_id INTEGER NOT NULL);
+                    CREATE TABLE artist_gid_redirect (gid TEXT NOT NULL, new_id INTEGER NOT NULL);
                     CREATE TABLE work_type (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
                     CREATE TABLE work (id INTEGER PRIMARY KEY, gid TEXT NOT NULL UNIQUE, name TEXT NOT NULL, type_id INTEGER);
                     CREATE TABLE work_alias (
@@ -693,8 +699,9 @@ def main() -> int:
                     counts["release_group_alias"] = load_aliases(db, dump_dir, "release_group")
                 counts["recording"] = load(
                     db, dump_dir / "recording", FIELD_COUNTS["recording"],
-                    (RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_LENGTH),
-                    "recording", "id,gid,name,length,canonical_id", as_ints("recording.id", (0, 3), (3,), mark_canonical_id=True),
+                    (RECORDING_ID, RECORDING_GID, RECORDING_NAME, RECORDING_LENGTH, RECORDING_CREDIT_ID),
+                    "recording", "id,gid,name,length,credit,canonical_id",
+                    as_ints("recording.id", (0, 3, 4), (3,), mark_canonical_id=True),
                 )
                 if not IMPORT_ONLY:
                     counts["recording_alias"] = load_aliases(db, dump_dir, "recording")
@@ -822,6 +829,12 @@ def main() -> int:
                     db, dump_dir / "isrc", FIELD_COUNTS["isrc"], (ISRC_RECORDING_ID, ISRC_CODE),
                     "isrc", "recording,code", as_ints("isrc.recording", (0,)),
                 )
+                for entity in ("recording", "artist"):
+                    redirect = f"{entity}_gid_redirect"
+                    counts[redirect] = load(
+                        db, dump_dir / redirect, FIELD_COUNTS[redirect], (REDIRECT_GID, REDIRECT_NEW_ID),
+                        redirect, "gid,new_id", as_ints(f"{redirect}.new_id", (1,)),
+                    )
                 db.commit()
 
                 if counts["recording"] and counts["track"] == 0:
@@ -974,6 +987,17 @@ def main() -> int:
                 bad_isrc_recording = db.execute("SELECT i.recording FROM isrc i LEFT JOIN recording r ON r.id=i.recording WHERE r.id IS NULL LIMIT 1").fetchone()
                 if bad_isrc_recording:
                     raise ValueError(f"isrc references missing recording {bad_isrc_recording[0]}")
+                bad_recording_credit = db.execute("SELECT r.id FROM recording r LEFT JOIN artist_credit_name c ON c.credit=r.credit WHERE c.credit IS NULL LIMIT 1").fetchone()
+                if bad_recording_credit:
+                    raise ValueError(f"recording {bad_recording_credit[0]} has no artist-credit-name rows")
+                # mb_recording_artist.position is a non-negative SMALLINT.
+                bad_position = db.execute("SELECT r.id,c.position FROM recording r JOIN artist_credit_name c ON c.credit=r.credit WHERE c.position > 32767 LIMIT 1").fetchone()
+                if bad_position:
+                    raise ValueError(f"recording {bad_position[0]} credit position {bad_position[1]} exceeds 32767")
+                for entity in ("recording", "artist"):
+                    bad_redirect = db.execute(f"SELECT r.new_id FROM {entity}_gid_redirect r LEFT JOIN {entity} e ON e.id=r.new_id WHERE e.id IS NULL LIMIT 1").fetchone()
+                    if bad_redirect:
+                        raise ValueError(f"{entity}_gid_redirect references missing {entity} {bad_redirect[0]}")
 
                 artist_query = """
                     SELECT a.gid,a.name,a.sort_name,t.name,i.code
@@ -1166,6 +1190,25 @@ def main() -> int:
                     ORDER BY rec.gid,2
                 """
                 isrc_count = insert_select(db, isrc_query, output_dir / curated_name("recording_isrc"), updated_at)
+                # Every position of the recording's own credit (not the release's).
+                recording_artist_query = """
+                    SELECT rec.gid,c.position,a.gid
+                    FROM recording rec
+                    JOIN artist_credit_name c ON c.credit=rec.credit
+                    JOIN artist a ON a.id=c.artist
+                    ORDER BY rec.id,c.position
+                """
+                recording_artist_count = insert_select(
+                    db, recording_artist_query, output_dir / curated_name("recording_artist"), updated_at,
+                )
+                # Merged-away MBID -> current MBID; bad_redirect made the joins total.
+                redirect_counts = {
+                    entity: insert_select(
+                        db, f"SELECT r.gid,e.gid FROM {entity}_gid_redirect r JOIN {entity} e ON e.id=r.new_id ORDER BY r.gid",
+                        output_dir / curated_name(f"{entity}_redirect"), updated_at,
+                    )
+                    for entity in ("recording", "artist")
+                }
 
                 if not IMPORT_ONLY:
                     work_query = """
@@ -1221,6 +1264,8 @@ def main() -> int:
                     ("recording", counts["recording"], recording_count),
                     ("track", counts["track"], track_count),
                     ("url", counts["url"], url_count),
+                    ("recording_redirect", counts["recording_gid_redirect"], redirect_counts["recording"]),
+                    ("artist_redirect", counts["artist_gid_redirect"], redirect_counts["artist"]),
                 ):
                     if input_count and output_count == 0:
                         raise ValueError(f"{table} input is non-empty but curated output is empty")
@@ -1240,6 +1285,7 @@ def main() -> int:
                     ("recording_music_video", music_video_input, music_video_count),
                     ("recording_recording", 0 if IMPORT_ONLY else counts["l_recording_recording"] - music_video_input, recording_recording_count),
                     ("recording_isrc", counts["isrc"], isrc_count),
+                    ("recording_artist", counts["recording"], recording_artist_count),
                 ):
                     if input_count and output_count == 0:
                         raise ValueError(f"{table} input is non-empty but curated output is empty")
@@ -1264,17 +1310,19 @@ def main() -> int:
             os.symlink(snapshot_name, link_tmp)
             os.replace(link_tmp, curated_link)
 
+        credit_summary = (f"recording_artist={recording_artist_count}, recording_redirect={redirect_counts['recording']}, "
+                          f"artist_redirect={redirect_counts['artist']}")
         if IMPORT_ONLY:
             print(f"etl: published {snapshot_name} via curated (artist={artist_count}, release_group={release_group_count}, "
                   f"release={release_count}, recording={recording_count}, track={track_count}, url={url_count}, "
                   f"artist_url={artist_url_count}, recording_url={recording_url_count}, "
-                  f"recording_music_video={music_video_count}, recording_isrc={isrc_count})")
+                  f"recording_music_video={music_video_count}, recording_isrc={isrc_count}, {credit_summary})")
         else:
             relation_summary = ", ".join(f"{name}={count}" for name, count in relation_outputs.items())
             print(f"etl: published {snapshot_name} via curated (artist={artist_count}, artist_alias={artist_alias_count}, release_group={release_group_count}, release={release_count}, release_credit={release_credit_count}, recording={recording_count}, track={track_count}, url={url_count}, artist_url={artist_url_count}, recording_url={recording_url_count}, recording_music_video={music_video_count}, recording_isrc={isrc_count}, work={work_count}, "
                   f"recording_alias={recording_alias_count}, release_alias={release_alias_count}, release_group_alias={release_group_alias_count}, "
                   f"work_alias={work_alias_count}, label={label_count}, label_alias={label_alias_count}, release_label={release_label_count}, {relation_summary}, "
-                  f"recording_recording={recording_recording_count})")
+                  f"recording_recording={recording_recording_count}, {credit_summary})")
         return 0
     except (OSError, sqlite3.Error, ValueError) as exc:
         print(f"etl: {exc}", file=sys.stderr)
