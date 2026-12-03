@@ -2649,31 +2649,43 @@ class WiringTests(Base):
         import production_smoke_admission as smoke
         from staging_admission import Refused
 
+        test = self
+        opening = f"timestamp [build-identity] build identity: web = API = head = {SHA}\n".encode()
+        closing = f"timestamp [build-identity-final] build identity: web = API = head = {SHA}\n".encode()
+
         class FakeStaging:
-            def __init__(self, api_outcome):
+            def __init__(self, api_outcome, log=opening + closing):
                 self.api_outcome = api_outcome
+                self.log = log
 
             def runs(self, _route):
                 return [{"id": 5}]
 
-            def attempt_jobs(self, _run_id, _attempt):
+            def attempt_jobs(self, run_id, attempt):
+                test.assertEqual((run_id, attempt), ("5", "1"))
                 jobs = {
                     "staging-api": [("Deploy api to staging", self.api_outcome), ("Record API deployment outcome", "success")],
                     "staging-web": [("Deploy to staging", "success")],
-                    "post-deploy-e2e / full journey (signup → library → meter → limits)": [
+                    smoke.JOURNEY: [
                         ("Check staging c***figurati***", "success"), ("Run full journey", "success"),
                         ("Enforce journey evidence gate (all-skipped must fail)", "success"),
                     ],
                 }
-                return [{"name": name, "head_sha": SHA, "status": "completed", "conclusion": "success",
+                return [{"id": job_id, "name": name, "head_sha": SHA, "status": "completed", "conclusion": "success",
                          "steps": [{"name": step, "status": "completed", "conclusion": outcome, "number": i}
                                    for i, (step, outcome) in enumerate(steps, 1)]}
-                        for name, steps in jobs.items()]
+                        for job_id, (name, steps) in enumerate(jobs.items(), 1)]
+
+            def read(self, route, limit):
+                test.assertEqual((route, limit), ("jobs/3/logs", smoke.MAX_JOURNEY_LOG))
+                return self.log
 
         with patch.object(smoke, "trusted_run"):
             with self.assertRaisesRegex(Refused, "deployment or journey step skipped"):
                 smoke.closure_staging(FakeStaging("skipped"), SHA)
             self.assertEqual(smoke.closure_staging(FakeStaging("success"), SHA), "5")
+            with self.assertRaisesRegex(Refused, "Staged journey build identity differs"):
+                smoke.closure_staging(FakeStaging("success", opening), SHA)
 
     def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
         from production_smoke_admission import first_launch_only
