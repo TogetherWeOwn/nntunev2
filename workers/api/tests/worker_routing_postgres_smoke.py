@@ -17,7 +17,7 @@ _USER (postgres), _ADMIN_DB (nntune_ci). Needs node and a host psql client.
 
     python3 -I workers/api/tests/worker_routing_postgres_smoke.py [--wrangler PATH]
 """
-import argparse, base64, hashlib, importlib.util, json, os, re, runpy, secrets, shutil, socket, subprocess
+import argparse, base64, hashlib, hmac, importlib.util, json, os, re, runpy, secrets, shutil, socket, string, subprocess
 import sys, tempfile, time, tomllib, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 from threading import Event
@@ -25,6 +25,10 @@ from threading import Event
 spec = importlib.util.spec_from_file_location("process_group", Path(__file__).resolve().with_name("process_group.py"))
 process_group = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(process_group)
+
+spec = importlib.util.spec_from_file_location("acceptance", Path(__file__).resolve().with_name("api_acceptance.py"))
+acceptance = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(acceptance)
 
 spec = importlib.util.spec_from_file_location("fixture", Path(__file__).resolve().with_name("synthetic_subsonic_fixture.py"))
 fixture = importlib.util.module_from_spec(spec)
@@ -38,6 +42,8 @@ RP_ID = "example.test"
 ORIGIN = f"https://{RP_ID}"
 IDENT = re.compile(r"[A-Za-z0-9_]+")
 NOT_FOUND = "worker-json"
+# Extra member recordings on fixture.REL for the headless cursor sweep (tracks 2 and 3).
+HEADLESS_RECORDINGS = ("c1000000-0000-4000-8000-000000000002", "c1000000-0000-4000-8000-000000000003")
 
 
 class Failure(Exception):
@@ -371,6 +377,43 @@ SUBSONIC_MEASUREMENT_LEASE = "v1:{sha}:{now}:{now + 600}:ci-fixture-active;small
           "the 4025/4024/4023 charge triplet and stalled startup", flush=True)
 
 
+def headless_secrets():
+    """Synthetic ntk_ key, its pepper and a play-grant secret for the HEADLESS_PLAYBACK leg."""
+    return ("ntk_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(43)),
+            secrets.token_bytes(32), secrets.token_hex(32))
+
+
+def headless_acceptance(base, s, db, headless):
+    """HEADLESS_PLAYBACK on: drive api_acceptance.py's tracks and plays legs with a synthetic ntk_ key."""
+    token, pepper, _ = headless
+    digest = hmac.new(pepper, token.encode(), hashlib.sha256).hexdigest()
+    rel, rec, (rec_b, rec_c) = fixture.REL, fixture.REC, HEADLESS_RECORDINGS
+    psql(s, db, stdin=f"""BEGIN;
+INSERT INTO users (id, email, created_at) VALUES ('ci-headless', 'ci-headless@example.test', 1700000000);
+UPDATE plans SET max_concurrent_streams = 2 WHERE id = 'max';
+INSERT INTO subscriptions (user_id, stripe_subscription_id, stripe_customer_id, stripe_subscription_item_id,
+  stripe_price_id, plan_id, status, paid_through_at) VALUES ('ci-headless', 'sub_ci_headless', 'cus_ci_headless',
+  'si_ci_headless', 'price_ci', 'max', 'active', now() + interval '1 day');
+INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) VALUES
+  ('ci-headless-lib', 'ci-job-headless', 'ci-headless', '{rel}', ARRAY['{rec}', '{rec_b}', '{rec_c}']);
+INSERT INTO mb_recording (mbid, release_mbid, title, track_no, duration_ms) VALUES
+  ('{rec_b}', '{rel}', 'CI Track B', 2, 180000), ('{rec_c}', '{rel}', 'CI Track C', 3, 180000);
+INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES
+  ('{rel}', '{rec_b}', 1, 2), ('{rel}', '{rec_c}', 1, 3);
+INSERT INTO native_rest_credentials (id, user_id, key_prefix, key_hmac, pepper_version, scopes, created_at,
+  expires_at, created_from_ip) VALUES ('ci-headless-key', 'ci-headless', '{token[:12]}', '{digest}', 1,
+  ARRAY['stream:read', 'library:read'], extract(epoch FROM now())::bigint - 60,
+  extract(epoch FROM now())::bigint + 86400, '127.0.0.1');
+COMMIT;
+""")
+    try:
+        out = acceptance.run(base, token, rec_b, 2, page_limit=1)
+    except (acceptance.Failure, OSError, KeyError, TypeError, ValueError) as err:
+        raise Failure(f"headless acceptance: {type(err).__name__}: {err}") from None
+    check(out == {"tracks": 3, "stream": "unavailable", "max_streams": 2}, f"headless acceptance: {out}")
+    print(f"ok: HEADLESS_PLAYBACK on, ntk_ key acceptance (N1/N2/N3/N6; no local stream origin): {out}", flush=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--wrangler")
@@ -385,6 +428,7 @@ def main(argv=None):
         print(f"FAIL: {err}", file=sys.stderr)
         return 1
     fx = None if args.no_fixture else fixture.build()
+    headless = headless_secrets() if fx and args.mirror_fixture else None
     db = f"nntune_smoke_{secrets.token_hex(6)}"
     tmp = Path(tempfile.mkdtemp(prefix="nntune-routing-smoke-"))
     proc = None
@@ -393,6 +437,8 @@ def main(argv=None):
     secrets_out = [conn_string(s, db), s["password"]]
     if fx:
         secrets_out += [fixture.pepper_secret(fx), fixture.b64(fx.pepper)] + list(fx.keys.values())
+    if headless:
+        secrets_out += [headless[0], b64(headless[1]), headless[2]]
 
     def redact(text):
         for v in secrets_out:
@@ -408,8 +454,10 @@ def main(argv=None):
         if fx and args.mirror_fixture:
             for name in fixture.mirror_files():
                 psql(s, db, stdin=(ROOT / "migrations" / name).read_text())
-        (tmp / "wrangler.toml").write_text(wrangler_toml(conn_string(s, db), sha, bool(fx and args.mirror_fixture)))
-        (tmp / ".dev.vars").write_text(dev_vars(fx))
+        (tmp / "wrangler.toml").write_text(wrangler_toml(conn_string(s, db), sha, bool(fx and args.mirror_fixture),
+                                                         vars_block='HEADLESS_PLAYBACK = "1"\n' if headless else ""))
+        (tmp / ".dev.vars").write_text(dev_vars(fx) + (f"NATIVE_REST_PEPPER_BASE64={b64(headless[1])}\n"
+                                       f"NATIVE_REST_PEPPER_VERSION=1\nPLAY_GRANT_SECRET={headless[2]}\n" if headless else ""))
         (tmp / "home").mkdir()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -436,6 +484,8 @@ def main(argv=None):
             check(st == 200, f"/healthz answered {st} {b[:160]!r}\n" + tail())
             break
         smoke(base, s, db, fx, args.mirror_fixture)
+        if headless:
+            headless_acceptance(base, s, db, headless)
         if fx:
             # Stop ordinary routing before reusing the test Worker name.
             process_group.shutdown_process_group(proc)
