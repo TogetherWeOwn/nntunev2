@@ -26,6 +26,21 @@ fn routes() -> Vec<(&'static str, String, Option<String>)> {
             "/v1/track-requests/release".into(),
             Some(json!({"mbid": RELEASE}).to_string()),
         ),
+        ("GET", "/v1/admin/track-requests".into(), None),
+        (
+            "PUT",
+            "/v1/admin/track-requests/req".into(),
+            Some(
+                json!({"status": "declined", "expected_status": "open", "expected_revision": 0})
+                    .to_string(),
+            ),
+        ),
+        ("GET", "/v1/admin/plan-features".into(), None),
+        (
+            "PUT",
+            "/v1/admin/plan-features/plus/track_requests".into(),
+            Some(json!({"enabled": true, "monthly_quota": 3, "expected_revision": 0}).to_string()),
+        ),
     ]
 }
 
@@ -358,6 +373,254 @@ fn release_view_marks_availability_and_request_state() {
         &admin,
     );
     assert_eq!(unknown.status, 404);
+}
+
+#[test]
+fn admin_queue_status_and_plan_features_are_admin_only_and_audited() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    let plus = magic_login(&h, "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &plus, "recording", SONG_A))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unknown = h.call_full("GET", "/v1/no-such-route", None, None, None);
+
+    // Members see the admin namespace as the unknown path.
+    for (method, path, payload) in routes()
+        .into_iter()
+        .filter(|r| r.1.starts_with("/v1/admin/"))
+    {
+        let resp = h.call_full(method, &path, payload, Some(plus.clone()), Some(ORIGIN));
+        assert_eq!(
+            (resp.status, &resp.body),
+            (404, &unknown.body),
+            "{method} {path}"
+        );
+    }
+
+    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &admin);
+    assert_eq!(queue.status, 200, "{}", queue.body);
+    assert_eq!(body(&queue)["requests"][0]["id"], json!(id));
+    assert_eq!(body(&queue)["requests"][0]["supporters"], 1);
+
+    let item = format!("/v1/admin/track-requests/{id}");
+    let bad = put(&h, &item, Some(json!({"status": "done", "expected_status": "open", "expected_revision": 0})), &admin);
+    assert_eq!(bad.status, 422);
+    // Positional arrays are not the object contract.
+    let array = put(&h, &item, Some(json!(["declined"])), &admin);
+    assert_eq!(array.status, 422);
+    let declined = put(&h, &item,
+        Some(json!({"status": "declined", "expected_status": "open", "expected_revision": 0})),
+        &admin,
+    );
+    assert_eq!(declined.status, 200, "{}", declined.body);
+    assert_eq!(body(&declined)["previous_status"], "open");
+    let missing = put(&h, "/v1/admin/track-requests/nope",
+        Some(json!({"status": "declined", "expected_status": "open", "expected_revision": 0})),
+        &admin,
+    );
+    assert_eq!(missing.status, 404);
+    // The member sees the outcome.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert_eq!(me["requests"][0]["status"], "declined");
+
+    // Auto-fulfil: shared audio lands, the next queue read sweeps.
+    assert_eq!(
+        put(&h, &item,
+            Some(json!({"status": "open", "expected_status": "declined", "expected_revision": 1})),
+            &admin,
+        )
+        .status,
+        200
+    );
+    h.store
+        .track_shared_audio
+        .borrow_mut()
+        .insert(SONG_A.to_string());
+    let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
+    assert_eq!(queue["requests"][0]["status"], "fulfilled");
+    assert_eq!(queue["requests"][0]["resolved_at"], NOW);
+    // Decline, reopen and the sweep each bumped the revision.
+    assert_eq!(queue["requests"][0]["revision"], 3);
+
+    // Plan features: list, write, validation.
+    let plans = body(&send(&h, "GET", "/v1/admin/plan-features", None, &admin));
+    assert_eq!(plans["plans"][1]["plan_id"], "plus");
+    assert_eq!(
+        plans["plans"][1]["features"]["track_requests"]["monthly_quota"],
+        1
+    );
+    assert_eq!(plans["plans"][1]["features"]["track_requests"]["revision"], 0);
+    let path = "/v1/admin/plan-features/plus/track_requests";
+    let set = put(&h, path,
+        Some(json!({"enabled": true, "monthly_quota": 7, "expected_revision": 0})),
+        &admin,
+    );
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(
+        set_previous(&set),
+        json!({"enabled": true, "monthly_quota": 1})
+    );
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert_eq!(me["quota"]["limit"], 7);
+    for (path, payload, status) in [
+        (path, json!([true, 3]), 422),
+        (path, json!({"enabled": true, "monthly_quota": 10_001, "expected_revision": 1}), 422),
+        (
+            "/v1/admin/plan-features/free/track_requests",
+            json!({"enabled": true, "monthly_quota": 1, "expected_revision": 1}),
+            422,
+        ),
+        (
+            "/v1/admin/plan-features/gold/track_requests",
+            json!({"enabled": true, "monthly_quota": 1, "expected_revision": 1}),
+            404,
+        ),
+        (
+            "/v1/admin/plan-features/plus/other",
+            json!({"enabled": true, "monthly_quota": 1, "expected_revision": 1}),
+            404,
+        ),
+        (
+            path,
+            json!({"enabled": true, "monthly_quota": 1, "expected_revision": 1, "extra": 1}),
+            422,
+        ),
+    ] {
+        let resp = put(&h, path, Some(payload), &admin);
+        assert_eq!(resp.status, status, "{path}: {}", resp.body);
+    }
+    // Switching a tier off removes eligibility immediately.
+    let off = put(&h, path,
+        Some(json!({"enabled": false, "monthly_quota": 7, "expected_revision": 1})),
+        &admin,
+    );
+    assert_eq!(off.status, 200);
+    assert_eq!(ask(&h, &plus, "recording", SONG_B).status, 403);
+    assert_eq!(
+        *h.store.track_audit.borrow(),
+        [
+            crate::track_requests::STATUS_CHANGED_AUDIT_ACTION,
+            crate::track_requests::STATUS_CHANGED_AUDIT_ACTION,
+            crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION,
+            crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION,
+        ]
+    );
+    // A deletion-fenced admin's queue read is the plain 404 and sweeps
+    // nothing.
+    let binding = binding_of(&h, &admin);
+    h.store.deleting_users.borrow_mut().insert("admin1".into());
+    let fenced = call(&h, "GET", "/v1/admin/track-requests", None, &admin, Some(&binding));
+    assert_eq!((fenced.status, &fenced.body), (404, &unknown.body));
+}
+
+fn put(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str) -> Response {
+    send(h, "PUT", path, payload, cookie)
+}
+
+fn put_bound(h: &Harness, path: &str, payload: Option<serde_json::Value>, cookie: &str, binding: Option<&str>) -> Response {
+    call(h, "PUT", path, payload, cookie, binding)
+}
+
+#[test]
+fn admin_writes_need_the_page_binding_and_the_expected_status() {
+    let h = enabled();
+    let first = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &first, "recording", SONG_A))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let queue = send(&h, "GET", "/v1/admin/track-requests", None, &first);
+    let captured = body(&queue)["session_binding"].as_str().unwrap().to_string();
+    // A replacement session for the same admin gets a new binding.
+    let replaced = magic_login(&h, "admin@example.com");
+    let item = format!("/v1/admin/track-requests/{id}");
+    let status = json!({"status": "declined", "expected_status": "open", "expected_revision": 0});
+    let plan = "/v1/admin/plan-features/plus/track_requests";
+    let feature = json!({"enabled": false, "monthly_quota": 9, "expected_revision": 0});
+    for binding in [None, Some(captured.as_str()), Some("not-a-binding")] {
+        for (path, payload) in [(&item, &status), (&plan.to_string(), &feature)] {
+            let refused = put_bound(&h, path, Some(payload.clone()), &replaced, binding);
+            assert_eq!(refused.status, 412, "{path}: {}", refused.body);
+            assert_eq!(body(&refused)["error"], "session binding mismatch");
+        }
+    }
+    // A stale expected status is a conflict: nothing written or audited.
+    let stale = json!({"status": "declined", "expected_status": "fulfilled", "expected_revision": 0});
+    let refused = put(&h, &item, Some(stale), &replaced);
+    assert_eq!((refused.status, body(&refused)["code"].clone()), (409, json!("conflict")));
+    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+    assert_eq!(h.store.track_plan_features.borrow()[1].monthly_quota, Some(1));
+    assert!(h.store.track_audit.borrow().is_empty());
+    assert_eq!(put(&h, &item, Some(status), &replaced).status, 200);
+}
+
+#[test]
+fn admin_writes_refuse_a_stale_revision() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &admin, "recording", SONG_A))["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let item = format!("/v1/admin/track-requests/{id}");
+    let revision = || {
+        body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin))["requests"][0]["revision"]
+            .clone()
+    };
+    let write = |status: &str, expected: &str, revision: u64| {
+        put(&h, &item,
+            Some(json!({"status": status, "expected_status": expected, "expected_revision": revision})),
+            &admin,
+        )
+    };
+    assert_eq!(revision(), 0);
+    // Another tab declines and reopens: each change bumps the revision.
+    assert_eq!(write("declined", "open", 0).status, 200);
+    assert_eq!(write("open", "declined", 1).status, 200);
+    assert_eq!(revision(), 2);
+    // A tab that last saw it open at revision 0 cannot decline it, though
+    // the status reads open again: nothing written or audited.
+    let audits = h.store.track_audit.borrow().len();
+    let stale = write("declined", "open", 0);
+    assert_eq!((stale.status, body(&stale)["code"].clone()), (409, json!("conflict")));
+    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+    assert_eq!(h.store.track_audit.borrow().len(), audits);
+    // The current revision applies and bumps it.
+    assert_eq!(write("declined", "open", 2).status, 200);
+    assert_eq!(revision(), 3);
+
+    // One tab turns plus off; a tab still showing it on edits only the
+    // quota at the old revision and cannot re-enable it.
+    let plan = "/v1/admin/plan-features/plus/track_requests";
+    let plan_revision = || {
+        body(&send(&h, "GET", "/v1/admin/plan-features", None, &admin))["plans"][1]["features"]
+            ["track_requests"]["revision"]
+            .clone()
+    };
+    assert_eq!(plan_revision(), 0);
+    let off = put(&h, plan,
+        Some(json!({"enabled": false, "monthly_quota": 1, "expected_revision": 0})),
+        &admin,
+    );
+    assert_eq!(off.status, 200, "{}", off.body);
+    assert_eq!(plan_revision(), 1);
+    let audits = h.store.track_audit.borrow().len();
+    let stale = put(&h, plan,
+        Some(json!({"enabled": true, "monthly_quota": 9, "expected_revision": 0})),
+        &admin,
+    );
+    assert_eq!((stale.status, body(&stale)["code"].clone()), (409, json!("conflict")));
+    let plus = h.store.track_plan_features.borrow()[1].clone();
+    assert_eq!((plus.enabled, plus.monthly_quota, plus.revision), (false, Some(1), 1));
+    assert_eq!(h.store.track_audit.borrow().len(), audits);
+}
+
+fn set_previous(resp: &Response) -> serde_json::Value {
+    body(resp)["previous"].clone()
 }
 
 #[test]
