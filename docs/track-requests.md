@@ -139,9 +139,7 @@ Fulfilment talks to one generic music-source API through
 only when the API Worker var `REQUEST_FULFILMENT_ENABLED` is exactly `"1"`
 and the Worker secrets `MUSIC_SOURCE_BASE_URL` (`https://<host>`) and
 `MUSIC_SOURCE_API_KEY` are set and valid. Both settings are read only after
-the flag check. Requests through it refuse redirects, abort at the
-configured timeout, read at most 1 MiB plus one byte of a response body and
-never log the key, the URL or a body. Members never reach the source while
+the flag check, and neither is logged. Members never reach the source while
 `paid_member_requests` stays off.
 
 Staging: the protected GitHub `staging` environment holds both values as

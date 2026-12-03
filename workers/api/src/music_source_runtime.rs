@@ -1,15 +1,10 @@
 //! Worker runtime for the generic music source (161q). Dormant: the source
 //! exists only when `REQUEST_FULFILMENT_ENABLED` is exactly `"1"` and the
 //! Worker secrets `MUSIC_SOURCE_BASE_URL` and `MUSIC_SOURCE_API_KEY` are set
-//! and valid. Nothing here logs the key, a URL or a response body.
+//! and valid. Nothing here logs the key or the URL. The Worker HTTP
+//! transport arrives with the first caller.
 
-use std::time::Duration;
-
-use futures_util::future::{select, Either};
-use futures_util::{Stream, StreamExt};
-use nntune_music_source::client::MAX_RESPONSE_BYTES;
-use nntune_music_source::transport::{HttpRequest, HttpResponse, Method, TransportError};
-use nntune_music_source::{HttpMusicSource, HttpTransport, MusicSourceConfig};
+use nntune_music_source::MusicSourceConfig;
 
 pub const FLAG_VAR: &str = "REQUEST_FULFILMENT_ENABLED";
 pub const BASE_URL_SECRET: &str = "MUSIC_SOURCE_BASE_URL";
@@ -64,109 +59,6 @@ pub fn source_config_from_env(env: &worker::Env) -> Result<MusicSourceConfig, So
     source_config(flag.as_deref(), base_url.as_deref(), api_key.as_deref())
 }
 
-/// The music source over the Workers fetch API, when switched on.
-pub fn music_source(
-    env: &worker::Env,
-) -> Result<HttpMusicSource<WorkerTransport>, SourceUnavailable> {
-    source_config_from_env(env).map(|config| HttpMusicSource::new(config, WorkerTransport))
-}
-
-/// `fetch` with a per-request deadline. Redirects are refused (manual mode
-/// surfaces a 3xx, which the client maps to an error), so a request carrying
-/// the bearer key never leaves the configured origin.
-pub struct WorkerTransport;
-
-/// A dropped fetch future does not cancel the request; abort on every exit.
-struct AbortOnDrop(Option<worker::AbortController>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(controller) = self.0.take() {
-            controller.abort();
-        }
-    }
-}
-
-async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
-    let headers = worker::Headers::new();
-    for (name, value) in &request.headers {
-        headers
-            .set(name, value)
-            .map_err(|_| TransportError::Network)?;
-    }
-    let mut init = worker::RequestInit::new();
-    init.with_method(match request.method {
-        Method::Get => worker::Method::Get,
-        Method::Post => worker::Method::Post,
-    })
-    .with_headers(headers)
-    .with_redirect(worker::RequestRedirect::Manual);
-    if let Some(body) = request.body {
-        init.with_body(Some(
-            worker::js_sys::Uint8Array::from(body.as_slice()).into(),
-        ));
-    }
-    let req =
-        worker::Request::new_with_init(&request.url, &init).map_err(|_| TransportError::Network)?;
-    let controller = worker::AbortController::default();
-    let signal = controller.signal();
-    let _abort = AbortOnDrop(Some(controller));
-    let mut response = worker::Fetch::Request(req)
-        .send_with_signal(&signal)
-        .await
-        .map_err(|_| TransportError::Network)?;
-    let headers = response.headers().entries().collect();
-    let body = match response.stream() {
-        Ok(stream) => read_capped(stream, MAX_RESPONSE_BYTES).await?,
-        // A response without a body stream (for example 204) has no bytes.
-        Err(_) => Vec::new(),
-    };
-    Ok(HttpResponse {
-        status: response.status_code(),
-        headers,
-        body,
-    })
-}
-
-/// Reads at most `cap + 1` bytes, so the client sees an oversized body as
-/// too large without the Worker buffering all of it. Status and headers are
-/// kept, so an oversized error body still carries its retry signal. The
-/// caller's abort-on-drop cancels the unread rest.
-async fn read_capped<S, E>(mut stream: S, cap: usize) -> Result<Vec<u8>, TransportError>
-where
-    S: Stream<Item = Result<Vec<u8>, E>> + Unpin,
-{
-    let mut body = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| TransportError::Network)?;
-        let room = cap + 1 - body.len();
-        if chunk.len() >= room {
-            body.extend_from_slice(&chunk[..room]);
-            return Ok(body);
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
-}
-
-impl HttpTransport for WorkerTransport {
-    async fn send(
-        &self,
-        request: HttpRequest,
-        timeout_ms: u32,
-    ) -> Result<HttpResponse, TransportError> {
-        let deadline = worker::Delay::from(Duration::from_millis(timeout_ms.into()));
-        match select(Box::pin(deadline), Box::pin(fetch(request))).await {
-            Either::Left(_) => Err(TransportError::Timeout),
-            Either::Right((result, _)) => result,
-        }
-    }
-
-    async fn sleep_ms(&self, ms: u32) {
-        worker::Delay::from(Duration::from_millis(ms.into())).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,38 +95,6 @@ mod tests {
         assert_eq!(
             source_config(Some("1"), Some("http://source.example.com"), Some("k")).unwrap_err(),
             SourceUnavailable::InvalidConfig
-        );
-    }
-
-    fn read(chunks: Vec<Result<Vec<u8>, ()>>, cap: usize) -> Result<Vec<u8>, TransportError> {
-        crate::request_fulfilment::fixtures::block_on(read_capped(
-            futures_util::stream::iter(chunks),
-            cap,
-        ))
-    }
-
-    #[test]
-    fn reads_a_body_within_the_cap_whole() {
-        let body = read(vec![Ok(vec![1, 2]), Ok(vec![3])], 3).unwrap();
-        assert_eq!(body, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn stops_one_byte_past_the_cap_on_an_unsized_oversized_body() {
-        let endless = std::iter::repeat_with(|| Ok(vec![7u8; 4096])).take(1024);
-        let body = read(endless.collect(), 10_000).unwrap();
-        assert_eq!(body.len(), 10_001);
-        // The real cap is what the client checks against.
-        let big = std::iter::repeat_with(|| Ok(vec![0u8; 65_536])).take(32);
-        let body = read(big.collect(), MAX_RESPONSE_BYTES).unwrap();
-        assert_eq!(body.len(), MAX_RESPONSE_BYTES + 1);
-    }
-
-    #[test]
-    fn a_stream_error_is_a_network_failure() {
-        assert_eq!(
-            read(vec![Ok(vec![1]), Err(())], 10).unwrap_err(),
-            TransportError::Network
         );
     }
 
