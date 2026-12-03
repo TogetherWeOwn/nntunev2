@@ -115,7 +115,23 @@ ARTIST_URL_YOUTUBE_MUSIC_GID = "631712a0-7525-42ba-b7a3-605aa7a238c4"
 ARTIST_URL_FREE_STREAMING_GID = "769085a1-c2f7-4c24-a532-2375a77693bd"
 ARTIST_URL_STREAMING_GID = "63cc5d1f-f096-4c94-a43f-ecb32ea94161"
 RECORDING_URL_FREE_STREAMING_GID = "7e41ef12-a124-4324-afdb-fdbae687a89c"
+# Artist photo sources for the MB Worker's art lookup (CC0 URL relationships),
+# verified against the live web service on 2026-12-03.
+ARTIST_URL_WIKIDATA_GID = "689870a4-a1e4-4912-b17f-7b2664215698"
+ARTIST_URL_IMAGE_GID = "221132e9-e30e-43f2-a741-15afc4c5fa7c"
 MUSIC_VIDEO_LINK_GID = "ce3de655-7451-44d1-9224-87eb948c205d"
+# Every allowlisted link type, by GID, with its MusicBrainz relationship
+# family and link_type.name (the projected link_name).
+ALLOWLISTED_LINKS = {
+    ARTIST_URL_YOUTUBE_GID: ("artist-url", "youtube"),
+    ARTIST_URL_YOUTUBE_MUSIC_GID: ("artist-url", "youtube music"),
+    ARTIST_URL_FREE_STREAMING_GID: ("artist-url", "free streaming"),
+    ARTIST_URL_STREAMING_GID: ("artist-url", "streaming"),
+    ARTIST_URL_WIKIDATA_GID: ("artist-url", "wikidata"),
+    ARTIST_URL_IMAGE_GID: ("artist-url", "image"),
+    RECORDING_URL_FREE_STREAMING_GID: ("recording-url", "free streaming"),
+    MUSIC_VIDEO_LINK_GID: ("recording-recording", "music video"),
+}
 # The "video" link attribute: a free-streaming recording URL carrying it
 # is the music-video -> stream join edge (ADR 0012 section 2).
 VIDEO_ATTR_GID = "112054d5-e706-4dd8-99ea-09aabee36cd6"
@@ -728,12 +744,7 @@ def main() -> int:
 
                 music_video_type_id = link_type_id(MUSIC_VIDEO_LINK_GID, "recording-recording music video")
                 allowlisted_type_ids = {
-                    link_type_id(ARTIST_URL_YOUTUBE_GID, "artist-url youtube"),
-                    link_type_id(ARTIST_URL_YOUTUBE_MUSIC_GID, "artist-url youtube music"),
-                    link_type_id(ARTIST_URL_FREE_STREAMING_GID, "artist-url free streaming"),
-                    link_type_id(ARTIST_URL_STREAMING_GID, "artist-url streaming"),
-                    link_type_id(RECORDING_URL_FREE_STREAMING_GID, "recording-url free streaming"),
-                    music_video_type_id,
+                    link_type_id(gid, f"{family} {name}") for gid, (family, name) in ALLOWLISTED_LINKS.items()
                 }
                 video_attr = db.execute("SELECT id FROM link_attribute_type WHERE gid=?", (VIDEO_ATTR_GID,)).fetchone()
                 if video_attr is None:

@@ -1,17 +1,21 @@
 """Recompute the ten Rank 157 projections for the source owners a packet touches."""
 
 from etl import (
-    ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
+    ALLOWLISTED_LINKS, ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
     ARTIST_URL_YOUTUBE_MUSIC_GID, COPY_ENCODE, MUSIC_VIDEO_LINK_GID, NULL,
     RECORDING_URL_FREE_STREAMING_GID, VIDEO_ATTR_GID,
 )
 from refresh import RefreshError, TABLES, normalized_row
 
-LINKS = (
+LINKS = tuple(ALLOWLISTED_LINKS)
+LINK_GIDS = ",".join(f"'{gid}'" for gid in LINKS)
+# The link types the mirror held before link-type backfills existed. A source
+# store without a projection_link table has published exactly these.
+LEGACY_LINKS = (
     ARTIST_URL_FREE_STREAMING_GID, ARTIST_URL_STREAMING_GID, ARTIST_URL_YOUTUBE_GID,
     ARTIST_URL_YOUTUBE_MUSIC_GID, RECORDING_URL_FREE_STREAMING_GID, MUSIC_VIDEO_LINK_GID,
 )
-LINK_GIDS = ",".join(f"'{gid}'" for gid in LINKS)
+BACKFILL_TABLES = ("url", "artist_url", "recording_url")
 PROJECTION_BYTES = 64 << 20
 
 
@@ -62,16 +66,15 @@ def scopes(db):
     return set(db.execute("SELECT kind, id FROM scope"))
 
 
-def url_edges(kind, scope):
+def url_edges(kind, scope, gids):
     return f"""SELECT e.entity0, e.entity1, e.link, t.name FROM l_{kind}_url e
         JOIN link k ON k.id=e.link JOIN link_type t ON t.id=k.link_type
-        WHERE e.entity1 IN {scope} AND t.gid IN ({LINK_GIDS})"""
+        WHERE e.entity1 IN {scope} AND t.gid IN ({gids})"""
 
 
-def projection_sql():
-    url = scoped("url")
-    artist_edges = url_edges("artist", url)
-    recording_edges = url_edges("recording", url)
+def projection_sql(url=scoped("url"), gids=LINK_GIDS):
+    artist_edges = url_edges("artist", url, gids)
+    recording_edges = url_edges("recording", url, gids)
     video = scoped("video")
     return {
         "artist": f"""SELECT a.gid,a.name,a.sort_name,t.name,i.code FROM artist a
@@ -123,28 +126,45 @@ def projection_sql():
     }
 
 
-def project(db, scope, timestamp):
+def check_lookups(db):
     types = db.execute(f"SELECT count(*) FROM link_type WHERE gid IN ({LINK_GIDS})").fetchone()[0]
     attr = db.execute("SELECT count(*) FROM link_attribute_type WHERE gid=?", (VIDEO_ATTR_GID,)).fetchone()[0]
     if types != len(LINKS) or attr != 1:
         raise RefreshError("projection_lookup_missing")
+
+
+def project(db, scope, timestamp):
+    check_lookups(db)
     db.execute("DELETE FROM scope")
     db.executemany("INSERT INTO scope VALUES (?,?)", scope)
     result = {}
     size = 0
     for table, query in projection_sql().items():
-        names, keys, nullable = TABLES[table]
         keyed = {}
-        for row in db.execute(query):
-            line = "\t".join(NULL if value is None else str(value).translate(COPY_ENCODE) for value in row)
-            raw = f"{line}\t{timestamp.isoformat()}\n".encode()
-            fields = normalized_row(raw, names.split(), nullable, timestamp)
-            key = tuple(fields[i] for i in keys)
+        for key, line, length in curated(db, table, query, timestamp):
             if key in keyed:
                 raise RefreshError("duplicate_curated_key")
-            size += len(raw)
+            size += length
             if size > PROJECTION_BYTES:
                 raise RefreshError("projection_too_large")
-            keyed[key] = b"\t".join(fields) + b"\n"
+            keyed[key] = line
         result[table] = keyed
     return result
+
+
+def link_rows(db, gids, timestamp):
+    """Stream each URL table's rows for links of these types, for a link-type backfill."""
+    check_lookups(db)
+    queries = projection_sql("(SELECT id FROM url)", ",".join(f"'{gid}'" for gid in gids))
+    for table in BACKFILL_TABLES:
+        yield table, (line for _, line, _ in curated(db, table, queries[table], timestamp))
+
+
+def curated(db, table, query, timestamp):
+    names, keys, nullable = TABLES[table]
+    for row in db.execute(query):
+        line = "\t".join(NULL if value is None else str(value).translate(COPY_ENCODE) for value in row)
+        raw = f"{line}\t{timestamp.isoformat()}\n".encode()
+        fields = normalized_row(raw, names.split(), nullable, timestamp)
+        yield tuple(fields[i] for i in keys), b"\t".join(fields) + b"\n", len(raw)
+
