@@ -76,9 +76,9 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     let template = config.catalogue[0].clone();
     // Catalogue order differs from (disc, track) order. "x" is on another
-    // album, and a second "a" row must not reach a track job for "a".
+    // album; a later "a" row sorts first, but a track job takes the first match.
     #[rustfmt::skip]
-    let rows = [("a", "alb-1", 2, 1), ("x", "alb-9", 3, 3), ("a", "alb-8", 4, 4),
+    let rows = [("a", "alb-1", 2, 1), ("x", "alb-9", 3, 3), ("a", "alb-8", 1, 0),
                 ("b", "alb-1", 1, 2), ("c", "alb-1", 2, 0), ("d", "alb-1", 1, 1)];
     config.catalogue = rows
         .into_iter()
