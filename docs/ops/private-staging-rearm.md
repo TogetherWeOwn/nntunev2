@@ -65,8 +65,11 @@ Rollback: delete every Worker binding whose name starts with
 `PRIVATE_TRIAL_` before the restore dispatch (section 6). Wrangler keeps
 secrets across deploys, including the API's Kofra writer pair that bootstrap
 uploads, and the restoration check refuses any `PRIVATE_TRIAL_` binding.
-Keep the shared playback custody secrets, because headless playback also
-uses `PLAY_GRANT_SECRET`.
+Keep `PLAY_GRANT_SECRET`, because headless playback also uses it. At final
+retirement (section 6, step 5), remove `PRIVATE_PLAYBACK_ROOT_KEY` and
+`PRIVATE_PLAYBACK_CUSTODY_SECRET` from both Workers, or put back the
+pre-trial bindings if any existed. Keep the root key in protected custody
+while the retained companion still needs it.
 
 ## 3. Variables
 
@@ -200,7 +203,10 @@ disposable HTTPS S3 origin with injected latency.
    environment inputs, the five Hyperdrive configs, connector, DNS and Tunnel,
    both Access apps and their service tokens, the origin CA, the PostgreSQL
    container and networks, then the dedicated files. Delete the section 3
-   variables and the section 2 trial secrets as part of that order. Record the
+   variables and the section 2 trial secrets as part of that order. On both
+   Workers, remove the trial `PRIVATE_PLAYBACK_ROOT_KEY` and
+   `PRIVATE_PLAYBACK_CUSTODY_SECRET`, or put back their pre-trial bindings,
+   and check by name. Keep `PLAY_GRANT_SECRET`. Record the
    outcome for every original ID. If the lead retains the target instead,
    record that retention decision and its end date.
 
