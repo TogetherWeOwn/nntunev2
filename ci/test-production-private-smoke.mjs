@@ -135,6 +135,27 @@ test('arm retirement deletes each past deployment before its version, after a pa
   };
   await assert.rejects(recoverSmokePair(unrelated, plan), /Smoke deployment readback differs/);
   assert.deepEqual(listed.removed, []);
+
+  const unpaged = provider({}, { 'nntune-api': [[companionApiVersion]] });
+  const single = async (path, ...rest) => {
+    const reply = await unpaged.mock(path, ...rest);
+    return path.includes('/deployments?page=') ? { result: reply.result } : reply;
+  };
+  await assert.rejects(recoverSmokePair(single, plan), /Deployment history page differs/);
+  assert.deepEqual(unpaged.removed, []);
+
+  const lingering = provider({}, { 'nntune-api': [[companionApiVersion]] });
+  const [, stale] = lingering.history['nntune-api'];
+  const hidden = async (path, method, ...rest) => {
+    if (method === 'DELETE' && path.endsWith('/deployments/' + stale.id)) {
+      lingering.history['nntune-api'].splice(1, 1);
+      return { result: null };
+    }
+    const reply = await lingering.mock(path, method, ...rest);
+    return reply === null && path.endsWith('/deployments/' + stale.id) ? { result: stale } : reply;
+  };
+  await assert.rejects(recoverSmokePair(hidden, plan), /Smoke deployment still exists/);
+  assert.deepEqual(lingering.removed, [apiVersion]);
 });
 
 test('arm retirement verifies absence after an unusable delete response', async () => {

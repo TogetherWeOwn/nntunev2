@@ -97,7 +97,6 @@ async function deploymentHistory(api, live) {
     const { result, result_info: info } = await api(`${live.path}/deployments?page=${page}`);
     requireMatch(Array.isArray(result?.deployments), 'Deployment history unavailable');
     rows.push(...result.deployments);
-    if (info === undefined && page === 1) return rows;
     requireMatch(info?.page === page && Number.isSafeInteger(info.total_pages) && info.total_pages >= page,
       'Deployment history page differs');
     if (page === info.total_pages) return rows;
