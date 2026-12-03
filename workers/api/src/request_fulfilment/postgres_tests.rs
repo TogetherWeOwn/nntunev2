@@ -13,12 +13,12 @@ const REC: &str = "abcdef12-3456-4789-8abc-def123456789";
 async fn connect() -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
-    // The track-requests CI step's URL; this test has its own template copy.
+    // The track-requests CI step's URL (numeric loopback); own template copy.
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));
     config.dbname("nntune_fulfilment_ci");
     assert!(config.get_hostaddrs().is_empty());
     assert!(matches!(config.get_hosts(), [Host::Tcp(host)]
-        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")));
+        if matches!(host.as_str(), "127.0.0.1" | "::1")));
     let (client, connection) = config.connect(NoTls).await.unwrap();
     tokio::spawn(async move { connection.await.unwrap() });
     // Not the store's isolation: it must open READ COMMITTED itself.

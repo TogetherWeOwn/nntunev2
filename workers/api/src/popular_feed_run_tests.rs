@@ -243,18 +243,26 @@ fn nothing_runs_while_the_feed_or_fulfilment_is_off() {
     assert!(d.store.job(&id(RECS[0])).is_none());
 }
 
-/// A lease fake that logs each call and refuses while it is held.
+/// A lease fake that refuses while it is held and logs each call with
+/// the cap counts and inserts `store` had seen by then.
 #[derive(Default)]
-struct Lease {
+struct Lease<'a> {
     held: std::cell::RefCell<Option<(String, i64)>>,
     log: std::cell::RefCell<Vec<String>>,
+    store: Option<&'a MemoryStore>,
 }
 
-impl RunLock for Lease {
+impl Lease<'_> {
+    fn note(&self, call: String) {
+        let seen = self.store.map(|s| s.calls.borrow().join(" "));
+        let seen = seen.unwrap_or_default();
+        self.log.borrow_mut().push(format!("{call} after [{seen}]"));
+    }
+}
+
+impl RunLock for Lease<'_> {
     async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError> {
-        self.log
-            .borrow_mut()
-            .push(format!("acquire {holder} {now}..{until}"));
+        self.note(format!("acquire {holder} {now}..{until}"));
         let mut held = self.held.borrow_mut();
         if held.as_ref().is_some_and(|(_, end)| *end > now) {
             return Ok(false);
@@ -263,7 +271,7 @@ impl RunLock for Lease {
         Ok(true)
     }
     async fn release(&self, holder: &str) -> Result<(), StoreError> {
-        self.log.borrow_mut().push(format!("release {holder}"));
+        self.note(format!("release {holder}"));
         let mut held = self.held.borrow_mut();
         if held.as_ref().is_some_and(|(h, _)| h == holder) {
             *held = None;
@@ -273,7 +281,7 @@ impl RunLock for Lease {
 }
 
 /// History that fails the run unless `lease` is held while it plans.
-struct WhileHeld<'a>(&'a Lease, Queued<'a>);
+struct WhileHeld<'a>(&'a Lease<'a>, Queued<'a>);
 
 impl History for WhileHeld<'_> {
     async fn check(&self, c: &Candidate) -> Result<Option<Skip>, FeedError> {
@@ -282,7 +290,7 @@ impl History for WhileHeld<'_> {
     }
 }
 
-fn scheduled(d: &MemoryDeps, lease: &Lease, m: &Fake) -> Result<Scheduled, RunError> {
+fn scheduled(d: &MemoryDeps, lease: &Lease<'_>, m: &Fake) -> Result<Scheduled, RunError> {
     let history = WhileHeld(lease, Queued(&d.store));
     let s = settings(2, 25);
     block_on(run_scheduled(d, lease, "run-1", &s, charts(), &history, m))
@@ -290,15 +298,21 @@ fn scheduled(d: &MemoryDeps, lease: &Lease, m: &Fake) -> Result<Scheduled, RunEr
 
 #[test]
 fn a_scheduled_run_starts_at_the_trusted_clock_and_holds_the_lease_throughout() {
-    let (mut d, lease, m) = (deps(), Lease::default(), Fake::default());
+    let (mut d, m) = (deps(), Fake::default());
     d.clock = std::cell::RefCell::new(vec![7_000]);
+    let lease = Lease {
+        store: Some(&d.store),
+        ..Lease::default()
+    };
     let Ok(Scheduled::Ran(run)) = scheduled(&d, &lease, &m) else {
         panic!("did not run");
     };
     assert_eq!(run.enqueue.queued, [id(RECS[0]), id(RECS[1])]);
     assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 7_000);
     let end = 7_000 + RUN_LEASE_SECS;
-    let want = [format!("acquire run-1 7000..{end}"), "release run-1".into()];
+    // The cap count and both inserts fall strictly inside the lease.
+    let acquire = format!("acquire run-1 7000..{end} after []");
+    let want = [acquire, "release run-1 after [count insert insert]".into()];
     assert_eq!(*lease.log.borrow(), want);
     assert!(lease.held.borrow().is_none());
 }
@@ -306,6 +320,10 @@ fn a_scheduled_run_starts_at_the_trusted_clock_and_holds_the_lease_throughout() 
 #[test]
 fn a_held_lease_or_missing_clock_stops_the_run_and_errors_release_it() {
     let (mut d, lease, m) = (deps(), Lease::default(), Fake::default());
+    d.settings.enabled = false;
+    assert_eq!(scheduled(&d, &lease, &m), Ok(Scheduled::Off));
+    assert!(lease.log.borrow().is_empty(), "acquired while off");
+    d.settings.enabled = true;
     *lease.held.borrow_mut() = Some(("other".into(), 1));
     assert_eq!(scheduled(&d, &lease, &m), Ok(Scheduled::Busy));
     assert_eq!((m.reads.get(), lease.log.borrow().len()), (0, 1));

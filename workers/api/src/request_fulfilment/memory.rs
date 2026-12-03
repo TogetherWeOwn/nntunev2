@@ -48,6 +48,8 @@ pub struct MemoryStore {
     fulfilled: RefCell<Vec<String>>,
     /// Set: the next `get` is followed by another writer's save.
     pub race_after_get: std::cell::Cell<bool>,
+    /// Each cap count and insert, in call order.
+    pub calls: RefCell<Vec<&'static str>>,
 }
 
 impl MemoryStore {
@@ -64,6 +66,7 @@ impl MemoryStore {
 
 impl FulfilmentStore for MemoryStore {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
+        self.calls.borrow_mut().push("insert");
         let mut jobs = self.jobs.borrow_mut();
         let mut joined = self.joined.borrow_mut();
         let id = &job.request_id;
@@ -127,6 +130,7 @@ impl FulfilmentStore for MemoryStore {
     }
 
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
+        self.calls.borrow_mut().push("count");
         let js = self.jobs.borrow();
         let fed = |j: &&FulfilmentJob| j.request_id.starts_with("auto-popular.");
         let recent = |j: &&FulfilmentJob| j.created_at > since;
