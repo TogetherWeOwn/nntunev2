@@ -225,25 +225,50 @@ def custody_fingerprint(env):
                     hashlib.sha256).hexdigest()
 
 
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+
+
 def listening_cohort(env, now=None):
-    """The owner-only private listening policy the API playback route requires."""
+    """The owner-only private listening policy, held to the API's own parser so it never fails to load.
+
+    The Worker requires a key-field owner ID, up to eight positive i64 invites, a nonzero u64
+    deadline and, when present, a lowercase UUID scope. A scope here must also name the playback pins.
+    """
     try:
         cohort = json.loads(env.get("PRODUCTION_PRIVATE_LISTENING_COHORT", ""))
     except json.JSONDecodeError:
         cohort = None
     now = int(time.time()) if now is None else now
+    whole = lambda value, low, high: type(value) is int and low <= value <= high
+    scope = cohort.get("library_scope") if isinstance(cohort, dict) else None
     if not (isinstance(cohort, dict) and {"owner_user_id", "invite_ids", "expires_at"} <= set(cohort)
             <= {"owner_user_id", "invite_ids", "expires_at", "library_scope"}
-            and isinstance(cohort["owner_user_id"], str) and re.fullmatch(r"[!-~]{1,128}", cohort["owner_user_id"])
+            and isinstance(cohort["owner_user_id"], str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", cohort["owner_user_id"])
             and isinstance(cohort["invite_ids"], list) and len(cohort["invite_ids"]) <= 8
-            and all(type(item) is int and item > 0 for item in cohort["invite_ids"])
-            and type(cohort["expires_at"]) is int and cohort["expires_at"] > now
-            and isinstance(cohort.get("library_scope", {}), dict)):
+            and all(whole(item, 1, 2**63 - 1) for item in cohort["invite_ids"])
+            and whole(cohort["expires_at"], now + 1, 2**64 - 1)
+            and (scope is None or (isinstance(scope, dict) and set(scope) == {"environment_id", "library_id"}
+                                   and all(isinstance(value, str) and re.fullmatch(UUID, value)
+                                           for value in scope.values())
+                                   and scope["environment_id"] == env.get("PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT")
+                                   and scope["library_id"] == env.get("PRIVATE_PLAYBACK_PRODUCTION_LIBRARY")))):
         raise ValueError("PRODUCTION_PRIVATE_LISTENING_COHORT is missing or invalid")
     rendered = json.dumps(cohort, separators=(",", ":"), sort_keys=True)
     if len(rendered) > 1024:
         raise ValueError("PRODUCTION_PRIVATE_LISTENING_COHORT is missing or invalid")
     return rendered
+
+
+def shared_namespace(env, secrets):
+    """Ingested objects must play: a co-armed ingest policy shares playback's namespace and root."""
+    admitted = json.loads(secrets["PROGRAMMATIC_INGEST_POLICY"])
+    pins = {name: env.get(f"PRIVATE_PLAYBACK_PRODUCTION_{name.upper()}")
+            for name in ("environment", "library", "configuration", "root_version")}
+    pins["configuration"] = env.get("PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION")
+    if (any(admitted[name] != value for name, value in pins.items())
+            or secrets["PROGRAMMATIC_INGEST_MEDIA_ROOT"] != secrets["PRIVATE_PLAYBACK_ROOT_KEY"]):
+        raise ValueError("Co-armed ingest and playback must share namespace, configuration and root")
 
 
 def kofra_secrets(env, worker, config):
@@ -260,6 +285,8 @@ def kofra_secrets(env, worker, config):
         secrets.update(playback_secrets(env))
     if worker == "api" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
         secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
+        if "PROGRAMMATIC_INGEST_POLICY" in secrets:
+            shared_namespace(env, secrets)
     if not secrets:
         raise ValueError("Kofra secrets require an armed production Worker")
     for role, prefix in pairs:

@@ -45,14 +45,14 @@ INGEST = {
 }
 PLAYBACK = {f"PRIVATE_PLAYBACK_PRODUCTION_{name}": f"00000000-0000-4000-8000-00000000000{index}"
             for index, name in enumerate(("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION"), 1)}
-PLAYBACK_SECRETS = {"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "4c" * 32,
+PLAYBACK_SECRETS = {"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
                     "PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET": "synthetic-custody-" + "k" * 20,
                     "PRODUCTION_PLAY_GRANT_SECRET": "synthetic-grant-" + "g" * 20,
                     "PRODUCTION_METER_SINK_SECRET": "synthetic-meter-" + "m" * 20,
                     "PRODUCTION_PRIVATE_LISTENING_COHORT":
                         '{"owner_user_id":"owner-1","invite_ids":[7],"expires_at":4102444800}'}
 COHORT = '{"expires_at":4102444800,"invite_ids":[7],"owner_user_id":"owner-1"}'
-CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "4c" * 32,
+CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
            "PRIVATE_PLAYBACK_CUSTODY_SECRET": "synthetic-custody-" + "k" * 20,
            "PLAY_GRANT_SECRET": "synthetic-grant-" + "g" * 20,
            "METER_SINK_SECRET": "synthetic-meter-" + "m" * 20}
@@ -158,6 +158,23 @@ class ProductionLaunchConfig(unittest.TestCase):
             with self.subTest(cohort=cohort), self.assertRaisesRegex(ValueError, "COHORT"):
                 launch.kofra_secrets(env | {"PRODUCTION_PRIVATE_LISTENING_COHORT": cohort}, "api", api)
         self.assertNotIn("PRIVATE_LISTENING_COHORT", launch.kofra_secrets(env, "stream", stream))
+        scope = '"library_scope":{"environment_id":"%s","library_id":"%s"}'
+        good = ('{"owner_user_id":"o","invite_ids":[1],"expires_at":4102444800,' +
+                scope % (PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT"], PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"]) + "}")
+        launch.kofra_secrets(env | {"PRODUCTION_PRIVATE_LISTENING_COHORT": good}, "api", api)
+        for cohort in ('{"owner_user_id":"o.wner","invite_ids":[1],"expires_at":4102444800}',
+                       '{"owner_user_id":"o","invite_ids":[9223372036854775808],"expires_at":4102444800}',
+                       '{"owner_user_id":"o","invite_ids":[true],"expires_at":4102444800}',
+                       '{"owner_user_id":"o","invite_ids":[1],"expires_at":4102444800,"library_scope":{}}',
+                       good.replace(PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"], "00000000-0000-4000-8000-000000000009")):
+            with self.subTest(cohort=cohort), self.assertRaisesRegex(ValueError, "COHORT"):
+                launch.kofra_secrets(env | {"PRODUCTION_PRIVATE_LISTENING_COHORT": cohort}, "api", api)
+        # Ingested objects must open under playback's root and namespace.
+        for change in ({"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "5d" * 32},
+                       {"PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION": "00000000-0000-4000-8000-000000000009"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "share namespace"):
+                launch.kofra_secrets(env | change, "api", launch.api_config(
+                    env | change, verified_hyperdrive_ids=(APP_DB, auth, writer)))
         for name in ("PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY", "PRODUCTION_PLAY_GRANT_SECRET", "PRODUCTION_METER_SINK_SECRET"):
             with self.subTest(missing=name), self.assertRaisesRegex(ValueError, name):
                 launch.kofra_secrets(env | {name: "short"}, "stream", stream)
