@@ -1522,7 +1522,7 @@ pub trait Store {
     ) -> impl Future<Output = Result<AdminWriteOutcome, StoreError>> {
         async { Err(StoreError) }
     }
-    // --- Missing-track requests (migration 0065) ------------------------------
+    // --- Missing-track requests (migration 0066) ------------------------------
     //
     // Every seam fails closed (`Err`): an unprovisioned store can never
     // grant a request, spend quota or report availability. `PgStore` runs
@@ -9797,7 +9797,7 @@ pub(crate) mod tests {
         /// Live-slot subscription rows by user (the playback gate's
         /// `resolve_effective_plan` input).
         playback_subscriptions: RefCell<HashMap<String, crate::playback::SubscriptionRow>>,
-        /// Missing-track requests (migration 0065), modelled in memory:
+        /// Missing-track requests (migration 0066), modelled in memory:
         /// feature rows, requests (their `supporters` field unused),
         /// supporter `(request, user, at)` rows, shared-ledger MBIDs,
         /// own-ledger `(user, MBID)` pairs, mirror targets by MBID and

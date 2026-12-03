@@ -1,4 +1,4 @@
-//! Missing-track requests (queue row 161, migration 0065).
+//! Missing-track requests (queue row 161, migration 0066).
 //!
 //! Members on an entitled paid plan whose `plan_features` row enables
 //! `track_requests`, and admins, ask for a MusicBrainz recording or release
@@ -27,9 +27,9 @@ use crate::plan_limits::PlanId;
 use crate::postgres::{PgConnect, PgQuery};
 
 /// The only feature `plan_features.feature` may hold today (CHECK in
-/// migration 0065).
+/// migration 0066).
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
-/// Upper bound for an admin-set monthly quota (CHECK in migration 0065).
+/// Upper bound for an admin-set monthly quota (CHECK in migration 0066).
 pub const MAX_MONTHLY_QUOTA: u32 = 10_000;
 /// Rows the member list returns (most recent first).
 pub const MEMBER_LIST_MAX: i64 = 100;
