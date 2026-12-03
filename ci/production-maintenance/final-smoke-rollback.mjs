@@ -150,6 +150,14 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
   if (command === 'check-seed' || command === 'record') {
     requireFreshCustody();
     if (!isTarget((await live())[0])) throw new Error('Recorded rollback deployment is no longer active');
+    // check-seed probes before the observability write; record again before sealing.
+    if (previous) {
+      const options = { expectedSha: previous.sha, log: () => {} };
+      if (env.SMOKE_PRODUCTION_ACCESS === '1') options.productionAccess = productionSmokeAccess(env);
+      if (await probe(`https://${domain}`, options) !== 0) {
+        throw new Error('Previous build health or identity was not verified');
+      }
+    }
     if (command === 'check-seed') return;
     const inventory = await api(`${pinned}/versions${page}`, 'Candidate version inventory');
     const list = inventory.result;
@@ -158,13 +166,6 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     const candidate = candidates[0]?.id;
     if (list.length > 100 || candidates.length !== 1 || !uuid(candidate) || candidate === target.version) {
       throw new Error('Candidate tag did not resolve uniquely on the pinned Worker');
-    }
-    if (previous) {
-      const options = { expectedSha: previous.sha, log: () => {} };
-      if (env.SMOKE_PRODUCTION_ACCESS === '1') options.productionAccess = productionSmokeAccess(env);
-      if (await probe(`https://${domain}`, options) !== 0) {
-        throw new Error('Previous build health or identity was not verified');
-      }
     }
     requireFreshCustody();
     seal(intentPath, { ...context, maintenance, previous, tag, candidate, nonce: randomBytes(16).toString('hex') });

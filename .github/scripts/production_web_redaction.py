@@ -29,6 +29,10 @@ def reviewed_observability(path=WRANGLER):
     return settings
 
 
+class OutcomeUnknown(Unavailable):
+    """The write may have committed: only the transport failed."""
+
+
 def provider_patch(path, token, body):
     # Fixed TLS origin, one JSON PATCH, no redirects, proxy, retries or response logs.
     conn = http.client.HTTPSConnection(HOST, timeout=10)
@@ -39,8 +43,10 @@ def provider_patch(path, token, body):
         })
         with conn.sock.makefile("rb") as stream:
             raw = read_response(stream, "settings")
-    except (http.client.HTTPException, OSError, ValueError):
-        raise Unavailable("provider-transport") from None
+    except (http.client.HTTPException, OSError, ValueError, Unavailable) as error:
+        if isinstance(error, Unavailable) and str(error) != "provider-transport":
+            raise  # Denied or a non-200 status: the write was refused.
+        raise OutcomeUnknown("provider-transport") from None
     finally:
         conn.close()
     payload = decode(raw, "provider-response-shape")
@@ -94,9 +100,13 @@ def apply(env, read=provider_result, patch=provider_patch, settings=None):
     path = f"{workers}/scripts/{NAME}/script-settings"
     try:
         result = patch(path, token, {"observability": settings})
-    except Unavailable:
-        # The write may have committed with its response lost: decide from a fresh read.
-        result = read(path, token)
+    except OutcomeUnknown:
+        # A lost response may hide a committed write: decide from a fresh read.
+        # A denied or rejected PATCH is final and fails above.
+        try:
+            result = read(path, token)
+        except Unavailable:
+            raise OutcomeUnknown("settings-unverified") from None
     return includes(field(result, "observability"), settings)
 
 
@@ -106,6 +116,9 @@ if __name__ == "__main__":
         raise SystemExit("usage: production_web_redaction.py [verify|apply]")
     try:
         ok = (apply if mode == ["apply"] else verify)(os.environ)
+    except OutcomeUnknown:
+        print("::error::Production Worker observability write unverified; read its settings before retrying")
+        raise SystemExit(1)
     except Exception:
         ok = False
     if mode == ["apply"]:

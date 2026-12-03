@@ -1132,11 +1132,10 @@ and the exact query-free synthetic URL. It reports only a verdict or a fixed
 failure reason.
 
 The protected production workflow checks redaction in a Wrangler `deploy`
-dry run, applies the reviewed `[env.production.observability]` block from
-`apps/web/wrangler.toml` to the pinned `nntune-web` Worker with Cloudflare's
-[script settings API][worker-settings], and then reads back the Worker's
-effective redaction before promotion. Observability is a Worker-level setting.
-Wrangler `versions upload` omits it, and a version rollback keeps it.
+dry run and reads the production web Worker's effective settings before
+promotion. Observability is a Worker-level setting. Wrangler `versions
+upload` omits it, so the workflow first applies the reviewed block with the
+[script settings API][worker-settings]. A version rollback keeps it.
 A future production API lane must verify its own effective
 redaction before issuing production Subsonic credentials.
 

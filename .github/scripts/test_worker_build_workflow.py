@@ -163,11 +163,18 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         for drift in ({"traces": {"enabled": False}}, {"redact_query_string": 1}, {"logs": None}):
             result = {"observability": {**echoed["observability"], **drift}}
             self.assertFalse(apply(env, Mock(return_value=identity), Mock(return_value=result)), drift)
-        lost = Mock(side_effect=module["Unavailable"]("provider-transport"))
+        unknown, unavailable = module["OutcomeUnknown"], module["Unavailable"]
+        lost = Mock(side_effect=unknown("provider-transport"))
         for readback, expected in ((echoed, True), ({"observability": None}, False)):
             read = Mock(side_effect=[identity, readback])
             self.assertIs(apply(env, read, lost), expected)
             self.assertEqual(read.call_args_list[-1].args[0], f"{prefix}/scripts/nntune-web/script-settings")
+        with self.assertRaises(unknown):  # Lost response and failed readback: unverified, never "not applied".
+            apply(env, Mock(side_effect=[identity, unavailable("provider-transport")]), lost)
+        read = Mock(side_effect=[identity, echoed])
+        with self.assertRaises(unavailable):  # A denied PATCH fails even when settings already match.
+            apply(env, read, Mock(side_effect=unavailable("settings-auth-denied")))
+        self.assertEqual(read.call_count, 1)
         for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
             patch = Mock()
             self.assertFalse(apply(env, Mock(return_value=wrong), patch))
@@ -211,20 +218,22 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(sent[-1]["host"], "api.cloudflare.com")
         self.assertEqual((sent[-1]["method"], sent[-1]["target"], sent[-1]["body"]),
                          ("PATCH", "/p", {"observability": {"enabled": True}}))
-        self.assertEqual(sent[-1]["headers"]["Authorization"], "Bearer synthetic")
-        self.assertEqual(sent[-1]["headers"]["Content-Type"], "application/json")
+        self.assertEqual([sent[-1]["headers"][key] for key in ("Authorization", "Content-Type")],
+                         ["Bearer synthetic", "application/json"])
         for status, payload in ((403, ok), (500, ok), (200, {**ok, "success": False}),
                                 (200, {**ok, "errors": [{"code": 1}]}), (200, {**ok, "result": []})):
             with patch("http.client.HTTPSConnection", connection(reply(status, payload))):
-                with self.assertRaises(unavailable, msg=(status, payload)):
+                with self.assertRaises(unavailable, msg=(status, payload)) as raised:
                     module["provider_patch"]("/p", "synthetic", {})
+                self.assertNotIsInstance(raised.exception, module["OutcomeUnknown"])
+        with patch("http.client.HTTPSConnection", connection(b"")), self.assertRaises(module["OutcomeUnknown"]):
+            module["provider_patch"]("/p", "synthetic", {})
         for args in (["apply"], ["verify"], ["bogus"]):
             result = subprocess.run([sys.executable, "-I", str(path), *args], env={"PATH": "/usr/bin:/bin"},
                                     capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0, args)
-        self.assertIn("::error::Reviewed production Worker observability not applied",
-                      subprocess.run([sys.executable, "-I", str(path), "apply"], env={"PATH": "/usr/bin:/bin"},
-                                     capture_output=True, text=True, timeout=10).stdout)
+            if args == ["apply"]:
+                self.assertIn("::error::Reviewed production Worker observability not applied", result.stdout)
 
     def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
         import yaml
@@ -245,11 +254,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(apply["run"],
                          "exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply")
         self.assertEqual(apply["if"], "inputs.mode == 'promote'")
-        write_steps = [step for step in steps[:at["Apply reviewed production observability before upload"]]
-                       if "production_web_redaction.py apply" in str(step.get("run"))]
-        self.assertEqual(write_steps, [])
-        for step in steps:
-            self.assertNotIn("continue-on-error", step, step.get("name"))
+        self.assertEqual(sum("redaction.py apply" in str(step.get("run")) for step in steps), 1)
+        self.assertFalse([step["name"] for step in steps if "continue-on-error" in step])
         early = steps[at["Require a valid production Web Analytics token before any production write"]]
         site_tag = "ab" * 16
         for value, code in (("", 0), (site_tag, 0), (site_tag.upper(), 1), (site_tag[:-1], 1), ("off", 1),
@@ -847,19 +853,16 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             stub = Path(temp, "npx")
             stub.write_text('#!/bin/bash\nwhile [ "$1" != --secrets-file ]; do shift; done\ncat "$2"\n')
             stub.chmod(0o755)
-            site_tag = "ab" * 16
 
             def upload(value):
                 env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40,
                        "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUM_TOKEN": value}
                 return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
 
-            for value, expected in (("", "off"), (site_tag, site_tag)):
+            for value, expected in (("", "off"), ("ab" * 16, "ab" * 16)):
                 result = upload(value)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {"CF_WEB_ANALYTICS_TOKEN": expected})
-            for bad in (site_tag.upper(), site_tag[:-1], site_tag + "0", "off"):
-                self.assertNotEqual(upload(bad).returncode, 0, bad)
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["npx"])
 
 if __name__ == "__main__":

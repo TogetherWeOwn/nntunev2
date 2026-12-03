@@ -48,7 +48,7 @@ test('only exact-main bootstrap uses the protected production job after staging 
   assert.doesNotMatch(preflight[1], /secrets\./);
   const staging = workflow.split('\n  staging-evidence:\n')[1].split('\n  deploy-production:\n')[0];
   assert.match(staging, /needs: \[preflight\][\s\S]*?environment:\n      name: staging\n      deployment: false/);
-  const guard = staging.match(/UNPROTECTED_CF_CONFIG: \$\{\{ secrets\.PRODUCTION_CLOUDFLARE_API_TOKEN != '' \|\| secrets\.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' \}\}\n          UNPROTECTED_ROLLBACK_CONFIG: \$\{\{ inputs\.mode != 'bootstrap-maintenance' && \(secrets\.PRODUCTION_ROLLBACK_CUSTODY != '' \|\| secrets\.PRODUCTION_ROLLBACK_INTENT_KEY != ''\) \}\}\n          # [^\n]*\n          UNPROTECTED_RUM_CONFIG: \$\{\{ secrets\.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' \}\}\n        run: \|\n([\s\S]*?)          python3 -/);
+  const guard = staging.match(/UNPROTECTED_CF_CONFIG: \$\{\{ secrets\.PRODUCTION_CLOUDFLARE_API_TOKEN != '' \|\| secrets\.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' \}\}\n          UNPROTECTED_ROLLBACK_CONFIG: \$\{\{ inputs\.mode != 'bootstrap-maintenance' && \(secrets\.PRODUCTION_ROLLBACK_CUSTODY != '' \|\| secrets\.PRODUCTION_ROLLBACK_INTENT_KEY != ''\) \}\}\n          # [^\n]*\n          UNPROTECTED_RUM_CONFIG: \$\{\{ inputs\.mode == 'promote' && secrets\.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' \}\}\n        run: \|\n([\s\S]*?)          python3 -/);
   assert.ok(guard);
   for (const [credentials, rollback, rum] of [['false', 'false', 'false'], ['true', 'false', 'false'],
     ['', 'false', 'false'], ['false', 'true', 'false'], ['false', '', 'false'], ['false', 'false', 'true'],
@@ -392,6 +392,7 @@ test('only a failed executed final smoke can restore under the production lock',
 
 test('a regression during the release watch restores the verified previous Worker', async (t) => {
   const transport = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
+  await assert.rejects(transport.run('check-seed', {}, now, async () => 1), /Previous build health/);
   await assert.rejects(transport.run('record', {}, now, async () => 1), /Previous build health/);
   await transport.run('record', {}, now, async (url, { expectedSha }) => {
     assert.deepEqual([url, expectedSha], ['https://test.example.com', transport.custody.previous.sha]);
