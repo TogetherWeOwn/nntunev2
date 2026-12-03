@@ -1,8 +1,7 @@
 //! Run planner: merges enabled charts into candidates and picks what to
 //! request. Tracks on two or more charts rank first, then by best
-//! position. The wiring slice supplies [`History`] and applies the artist
-//! blocklist again to each matched recording's full MB artist credits,
-//! since a chart may list only some credits, or none.
+//! position. The wiring slice supplies [`History`] and re-checks the
+//! blocklist against each matched recording's full MB artist credits.
 
 use crate::settings::{Settings, Source};
 use crate::{Entry, FeedError};
@@ -53,7 +52,7 @@ pub struct Plan {
     pub skipped: Vec<(Candidate, Skip)>,
 }
 
-/// Lowercase alphanumeric words before the first credit marker.
+/// Lowercase alphanumeric words before the first of `cuts`.
 fn norm(s: &str, cuts: &[&str]) -> String {
     let lower = s.to_lowercase();
     let end = cuts.iter().filter_map(|c| lower.find(c)).min();
@@ -62,12 +61,26 @@ fn norm(s: &str, cuts: &[&str]) -> String {
     words.join(" ")
 }
 
+const FEAT: [&str; 6] = [" feat.", " feat ", " ft.", " ft ", "(feat", "[feat"];
+
+/// The lowercased title without its guest credit, keeping any version
+/// such as `[Live]` after it.
+fn drop_guest(title: &str) -> String {
+    let lower = title.to_lowercase();
+    let at = FEAT.iter().filter_map(|m| lower.find(m)).min();
+    let rest = &lower[at.unwrap_or(lower.len())..];
+    let end = match rest.as_bytes().first() {
+        Some(b'(' | b'[') => rest.find([')', ']']).map_or(rest.len(), |e| e + 1),
+        _ => rest.find(['(', '[']).unwrap_or(rest.len()),
+    };
+    format!("{}{}", &lower[..lower.len() - rest.len()], &rest[end..])
+}
+
 /// Exact IDs, then the primary artist and the title without guest credits.
-/// Bracketed versions such as `(Live)` stay distinct.
+/// Versions such as `(Live)` stay distinct.
 fn keys(e: &Entry) -> Vec<String> {
-    const FEAT: [&str; 6] = [" feat.", " feat ", " ft.", " ft ", "(feat", "[feat"];
     let artist = norm(&e.artist, &[&FEAT[..], &[",", " & ", " x "]].concat());
-    let title = norm(&e.title, &FEAT);
+    let title = norm(&drop_guest(&e.title), &[]);
     let mut keys = Vec::new();
     keys.extend(e.isrc.as_ref().map(|i| format!("isrc:{i}")));
     keys.extend(e.recording_mbid.as_ref().map(|m| format!("mbid:{m}")));
@@ -93,11 +106,9 @@ fn absorb((e, charts): &mut (Entry, Vec<usize>), (f, more): (Entry, Vec<usize>))
             e.artist_mbids.push(a);
         }
     }
-    for c in more {
-        if !charts.contains(&c) {
-            charts.push(c);
-        }
-    }
+    charts.extend(more);
+    charts.sort_unstable();
+    charts.dedup();
 }
 
 /// The set's first row; every set is rooted at its smallest index.
@@ -127,16 +138,22 @@ pub fn rank(charts: Vec<Chart>, settings: &Settings) -> Vec<Candidate> {
         rows.extend(entries.map(|e| (e, vec![n])));
     }
     let mut root: Vec<usize> = (0..rows.len()).collect();
-    let mut index: HashMap<String, usize> = HashMap::new();
+    // Per key, one row from each group that conflicts with the others.
+    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
     for i in 0..rows.len() {
         for key in keys(&rows[i].0) {
-            let first = *index.entry(key).or_insert(i);
-            let (a, b) = (find(&mut root, first), find(&mut root, i));
-            let (lo, hi) = (a.min(b), a.max(b));
-            if lo != hi && !conflict(&rows[lo].0, &rows[hi].0) {
-                root[hi] = lo;
-                let (head, tail) = rows.split_at_mut(hi);
-                absorb(&mut head[lo], std::mem::take(&mut tail[0]));
+            let earlier = index.entry(key).or_default();
+            for &j in earlier.iter() {
+                let (a, b) = (find(&mut root, j), find(&mut root, i));
+                let (lo, hi) = (a.min(b), a.max(b));
+                if lo != hi && !conflict(&rows[lo].0, &rows[hi].0) {
+                    root[hi] = lo;
+                    let (head, tail) = rows.split_at_mut(hi);
+                    absorb(&mut head[lo], std::mem::take(&mut tail[0]));
+                }
+            }
+            if find(&mut root, i) == i {
+                earlier.push(i);
             }
         }
     }

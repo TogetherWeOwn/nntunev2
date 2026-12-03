@@ -53,7 +53,7 @@ fn ranked(rows: &[Row]) -> Vec<String> {
 }
 
 #[test]
-fn tracks_on_more_charts_rank_first_then_best_position() {
+fn ranks_multi_chart_tracks_first_and_merges_only_compatible_rows() {
     let got = ranked(&[
         (ChartApi, "", 1, "Solo", "Top", "GBAAA0000001"),
         (ChartApi, "", 2, "Duo & G", "Hit", "GBAAA0000002"),
@@ -62,14 +62,15 @@ fn tracks_on_more_charts_rank_first_then_best_position() {
         (RssChart, "us", 9, "duo feat. X", "HIT!", ""),
         (RssChart, "us", 5, "Late", "Low", ""),
         (HtmlChart, "global", 7, "Late", "Low (feat. Y)", ""),
+        // Two charts are enough; a third doesn't outrank a better position.
+        (ChartApi, "", 9, "Tri", "Three", ""),
+        (RssChart, "us", 9, "Tri", "Three", ""),
+        (HtmlChart, "global", 9, "Tri", "Three", ""),
         (RssChart, "gb", 1, "Off", "Country", ""),
         (ScrobbleChart, "", 1, "Off", "Source", ""),
     ]);
-    assert_eq!(got, ["Hit 2x2", "Low 2x5", "Top 1x1"]);
-}
+    assert_eq!(got, ["Hit 2x2", "Low 2x5", "Three 3x9", "Top 1x1"]);
 
-#[test]
-fn merging_respects_exact_ids_and_chart_identity() {
     let got = ranked(&[
         // Conflicting ISRCs and bracketed versions stay apart.
         (ChartApi, "", 1, "A", "Song", "GBAAA0000001"),
@@ -83,38 +84,48 @@ fn merging_respects_exact_ids_and_chart_identity() {
         (HtmlChart, "us", 7, "C", "Twice", ""),
         (RssChart, "us", 8, "D", "Other", ""),
         (HtmlChart, "us", 9, "C", "Twice", ""),
+        // A guest credit doesn't hide a version.
+        (RssChart, "us", 10, "E", "Duet (feat. X)", ""),
+        (HtmlChart, "global", 11, "E", "Duet (feat. X) [Live]", ""),
     ]);
-    let want = [
-        "Color 2x4",
-        "Song 1x1",
-        "Song 1x2",
-        "Song (Live) 1x3",
-        "Twice 1x7",
-        "Other 1x8",
-    ];
-    assert_eq!(got, want);
+    let want = "Color 2x4, Song 1x1, Song 1x2, Song (Live) 1x3, Twice 1x7, Other 1x8, \
+                Duet (feat. X) 1x10, Duet (feat. X) [Live] 1x11";
+    assert_eq!(got.join(", "), want);
 }
 
 #[test]
-fn merged_candidates_keep_every_id_and_artist_credit() {
-    let mut charts = charts(&[
+fn merging_keeps_every_id_and_credit_and_finds_compatible_groups() {
+    let mut found = charts(&[
         (RssChart, "us", 1, "Band", "Song", ""),
         (ArtistTop, "", 3, "Band", "Song", ""),
         (ArtistTop, "", 4, "Band", "Song", ""),
         (ChartApi, "", 2, "BAND", "song", "USAAA0000001"),
     ]);
-    let lb = &mut charts[1].entries;
+    let lb = &mut found[1].entries;
     (lb[0].recording_mbid, lb[0].artist_mbids) = (Some(MBID.into()), vec![MBID.into()]);
     (lb[1].recording_mbid, lb[1].artist_mbids) = (Some(MBID.into()), vec![OTHER.into()]);
-    let ranked = rank(charts, &Settings::default());
-    assert_eq!(
-        (ranked.len(), ranked[0].charts, ranked[0].entry.position),
-        (1, 3, 1)
-    );
-    let e = &ranked[0].entry;
+    let ranked = rank(found, &Settings::default());
+    let (c, e) = (&ranked[0], &ranked[0].entry);
+    assert_eq!((ranked.len(), c.charts, e.position), (1, 3, 1));
     assert_eq!(e.isrc.as_deref(), Some("USAAA0000001"));
     assert_eq!(e.recording_mbid.as_deref(), Some(MBID));
     assert_eq!(e.artist_mbids, [MBID, OTHER]);
+
+    // A conflict with one group doesn't hide another that fits.
+    let mut found = charts(&[
+        (ChartApi, "", 1, "A", "Song", "GBAAA0000001"),
+        (ArtistTop, "", 2, "A", "Song", ""),
+        (ArtistTop, "", 3, "A", "Song", ""),
+        (ChartApi, "", 4, "A", "Song", "GBAAA0000002"),
+    ]);
+    found[1].entries[0].recording_mbid = Some(MBID.into());
+    found[1].entries[1].recording_mbid = Some(OTHER.into());
+    let row = |c: &Candidate| format!("{}x{} {:?}", c.charts, c.entry.position, c.entry.isrc);
+    let got: Vec<_> = rank(found, &Settings::default()).iter().map(row).collect();
+    assert_eq!(
+        got.join(" "),
+        r#"2x1 Some("GBAAA0000001") 2x3 Some("GBAAA0000002")"#
+    );
 }
 
 /// Answers by title and records every check.
@@ -150,11 +161,8 @@ fn plan_skips_blocked_and_known_tracks_within_the_budget() {
     rows[1].entry.artist_mbids = vec![OTHER.into(), MBID.into()];
     let mut settings = Settings::default();
     (settings.blocked_artists, settings.tracks_per_run) = (vec![MBID.into()], 3);
-    let known = [
-        ("C", Some(Catalogued)),
-        ("D", Some(Queued)),
-        ("E", Some(Rejected)),
-    ];
+    let (cat, que, rej) = (Some(Catalogued), Some(Queued), Some(Rejected));
+    let known = [("C", cat), ("D", que), ("E", rej)];
     let fresh = [("A", None), ("F", None), ("G", None), ("H", None)];
     let seen = Seen([&known[..], &fresh[..]].concat(), RefCell::default());
     let got = block_on(plan(rows.clone(), &settings, 0, &seen)).unwrap();
@@ -168,14 +176,13 @@ fn plan_skips_blocked_and_known_tracks_within_the_budget() {
     let none = Seen(Vec::new(), RefCell::default());
     let full = block_on(plan(rows, &settings, 30, &none)).unwrap();
     assert_eq!((full.budget, titles(&full).as_str()), (0, ""));
-    assert!(none.1.borrow().is_empty());
+    assert!(none.1.take().is_empty());
     // Known tracks can't make the run look up more than the cap.
     let known = block_on(plan(candidates(&["C"; 150]), &settings, 0, &seen)).unwrap();
     assert_eq!((known.skipped.len(), seen.1.borrow().len()), (100, 111));
+    let broken = block_on(plan(candidates(&["X"]), &settings, 0, &none));
+    assert_eq!(broken, Err(FeedError::Store));
     settings.tracks_per_run = 101;
     let invalid = block_on(plan(candidates(&["A"]), &settings, 0, &none));
     assert_eq!(invalid, Err(FeedError::Malformed));
-    settings.tracks_per_run = 3;
-    let broken = block_on(plan(candidates(&["X"]), &settings, 0, &none));
-    assert_eq!(broken, Err(FeedError::Store));
 }
