@@ -10820,6 +10820,32 @@ mod tests {
     }
 
     #[test]
+    fn config_from_env_applies_the_stream_origin() {
+        // `config_from_env` needs a wasm Env: pin its call site in the
+        // pre-test source, like the KEK wiring test below.
+        let source = include_str!("worker_entry.rs");
+        let production = source.split_once("#[cfg(test)]").unwrap().0;
+        let body = production
+            .split_once("fn config_from_env(")
+            .unwrap()
+            .1
+            .split_once("\nfn ")
+            .unwrap()
+            .0;
+        assert!(body.contains(
+            ".with_stream_public_origin(\n        stream_origin_from_lookup(|name| env_string(env, name)).as_deref(),"
+        ));
+        let lookup = production
+            .split_once("fn stream_origin_from_lookup(")
+            .unwrap()
+            .1
+            .split_once("\n}\n")
+            .unwrap()
+            .0;
+        assert!(lookup.contains("get(\"STREAM_PUBLIC_ORIGIN\")"));
+    }
+
+    #[test]
     fn config_from_env_provisions_the_kek_set() {
         // `config_from_env` needs a wasm Env, so pin its KEK wiring the
         // same way the keyring matrix pins its call site: slice ONLY the

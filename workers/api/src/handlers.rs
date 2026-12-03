@@ -22440,7 +22440,10 @@ pub(crate) mod tests {
             );
             assert_eq!(resp.status, 200, "{}", resp.body);
             let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-            assert_eq!(body["stream_url"].as_str(), want, "{configured:?}");
+            match want {
+                Some(url) => assert_eq!(body["stream_url"], url, "{configured:?}"),
+                None => assert!(body["stream_url"].is_null(), "{configured:?}"),
+            }
             assert!(body.as_object().unwrap().contains_key("stream_url"));
         }
     }
