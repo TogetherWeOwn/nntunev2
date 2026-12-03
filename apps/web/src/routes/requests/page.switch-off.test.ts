@@ -84,6 +84,7 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 	const bindings = {
 		...presentation, ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
 		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test', withdrawPaywall,
+		TRACK_REQUESTS_DIMENSION: 'track_requests_month',
 		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
 		subscribeLocalAuthTransition: () => () => {},
 		onMount: (work: () => void) => { mounted = work; },
@@ -249,7 +250,7 @@ describe('member track-request page', () => {
 		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'readTrackRequestRelease', 'createTrackRequest',
 			'readSessionBinding', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: SUMMARY, release: null, error: '', notice: '', actionError: '' });
-		expect(withdrawPaywall).toHaveBeenCalledTimes(1);
+		expect(withdrawPaywall).toHaveBeenCalledWith();
 	});
 
 	it('re-reads the summary after a request deadline and clears when it is switched off', async () => {
@@ -352,7 +353,7 @@ describe('member track-request page', () => {
 		server = next;
 		await page.search({ preventDefault() {} });
 		await flush();
-		expect(withdrawPaywall).toHaveBeenCalledTimes(1);
+		expect(withdrawPaywall).toHaveBeenCalledWith();
 		expect(sent.slice(-3)).toEqual([['searchTrackRequestReleases', BINDING, 'low tide'], ['readSessionBinding', undefined],
 			['readTrackRequests', next]]);
 		expect(page.read()).toMatchObject({
@@ -439,7 +440,7 @@ describe('member track-request page', () => {
 		timers.at(-1)!.work();
 		await flush();
 		expect(page.read()).toMatchObject({ summary: fresh, limitHit: false, actionError: '', release: RELEASE });
-		expect(withdrawPaywall).toHaveBeenCalledTimes(1);
+		expect(withdrawPaywall).toHaveBeenCalledExactlyOnceWith('track_requests_month');
 	});
 
 	it('re-arms the reset refresh once a minute after a failed refresh, then applies the retry', async () => {
@@ -513,5 +514,25 @@ describe('member track-request page', () => {
 		await flush();
 		expect(sent.slice(-2)).toEqual([['readSessionBinding', undefined], ['readTrackRequests', next]]);
 		expect(page.read()).toMatchObject({ summary: { ...SUMMARY, binding: next }, error: '' });
+	});
+
+	it('closes a 402 quota prompt when the page clears on leave, so Back never restores it', async () => {
+		let reads = 0;
+		const { page, withdrawPaywall } = await mount({
+			readTrackRequests: () => Promise.resolve(++reads === 1 || reads > 2 ? SUMMARY : SPENT),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.reject(new ApiError(402, 'plan_limit_exceeded', 'limit'))
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		expect(page.read()).toMatchObject({ limitHit: true });
+		expect(withdrawPaywall).not.toHaveBeenCalled();
+
+		page.window('pagehide');
+		expect(withdrawPaywall).toHaveBeenCalledExactlyOnceWith('track_requests_month');
+		page.window('pageshow', { persisted: true });
+		await flush();
+		expect(withdrawPaywall).toHaveBeenLastCalledWith('track_requests_month');
+		expect(page.read()).toMatchObject({ summary: SUMMARY, limitHit: false, error: '' });
 	});
 });
