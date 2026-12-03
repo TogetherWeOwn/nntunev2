@@ -26,12 +26,30 @@ logs with query redaction while that outbound path exists. The staging alert
 consumer has a credential-bearing Discord webhook path. The retired YouTube
 spike has no serving deployment.
 
-For `nntune.com`, enable automatic Cloudflare Web Analytics on the proxied
-hostname. Check the injected beacon and same-origin collector after the
-production apex cutover using public, signed-in, member and admin page loads.
-Also check a magic-link page with a synthetic token and verify its beacon
-payload omits the token. Confirm page loads and Core Web Vitals appear in Web
-Analytics. Use an Access-authenticated session for protected pages.
+The web Worker serves the Cloudflare Web Analytics beacon on every rendered
+page when its runtime `CF_WEB_ANALYTICS_TOKEN` holds a 32-character hex site
+token ([`web-analytics.ts`](../apps/web/src/lib/observability/web-analytics.ts)).
+Unset, empty or malformed means no beacon. The beacon tracks Web Vitals and
+single-page navigations. It strips queries, fragments and URL credentials
+before it reports to `https://cloudflareinsights.com`, which the CSP allows.
+
+To switch RUM on for `nntune.com` after the production apex cutover:
+
+1. Add a Web Analytics site for `nntune.com` with JS snippet installation.
+   Leave automatic injection off so pages carry one beacon, not two.
+2. From `apps/web`, run
+   `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env production` with the
+   site token. A secret binding persists across deploys; a dashboard variable
+   does not. The secret write creates a new `nntune-web` version from the
+   current deployment. Staging uses `--env staging` and its own site.
+3. Load public, signed-in, member and admin pages. Use an Access-authenticated
+   session for protected pages. Confirm one `data-cf-beacon` script per page and
+   no CSP violations. Check a magic-link page with a synthetic token and verify
+   that the beacon payload omits it. Confirm page loads and Core Web Vitals
+   appear in Web Analytics.
+
+To switch RUM off, run `npx wrangler secret delete CF_WEB_ANALYTICS_TOKEN
+--env production` from `apps/web`.
 
 Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
 before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month

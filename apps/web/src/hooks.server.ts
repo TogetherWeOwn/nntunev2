@@ -1,6 +1,8 @@
 import { SECURITY_HEADERS } from '#lib/security/headers.js';
 import { BUILD_SHA } from '#lib/build.js';
 import { rayReference, REQUEST_ID_HEADER } from '#lib/shell/toasts.js';
+import { webAnalyticsBeacon, withWebAnalytics } from '#lib/observability/web-analytics.js';
+import { CF_WEB_ANALYTICS_TOKEN } from '$app/env/private';
 
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
 
@@ -23,7 +25,8 @@ export const handleError: HandleServerError = ({ event }) => ({
  * the per-request nonces; only the static headers belong here. `set` (not
  * `append`) so a route can never weaken or duplicate them, and per-route
  * cache headers (demo audio/artwork, no-store operational endpoints) are
- * left untouched.
+ * left untouched. Rendered pages also get the Cloudflare Web Analytics
+ * beacon when `CF_WEB_ANALYTICS_TOKEN` holds a site token.
  */
 export const handle: Handle = async ({ event, resolve }) => {
 	const start = Date.now();
@@ -31,7 +34,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const traceId = ray ? ray + '0000000000000000' : crypto.randomUUID().replaceAll('-', '');
 	const requestId = traceId.slice(0, 16);
 	event.locals.traceId = traceId;
-	const response = await resolve(event);
+	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
+	const response = beacon
+		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
+		: await resolve(event);
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
 		response.headers.set(name, value);
 	}

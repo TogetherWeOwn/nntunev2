@@ -53,6 +53,7 @@ test('public pages send the expected security headers without CSP violations', a
 		]));
 		expect(directives.get('script-src')).not.toContain('https://static.cloudflareinsights.com');
 		expect(directives.get('connect-src')).toContain("'self'");
+		expect(directives.get('connect-src')).toContain('https://cloudflareinsights.com');
 		expect(directives.get('script-src')).not.toContain("'unsafe-inline'");
 		expect(directives.get('script-src')).not.toContain("'unsafe-eval'");
 
