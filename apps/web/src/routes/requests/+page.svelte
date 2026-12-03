@@ -38,7 +38,7 @@
 	let notice = $state('');
 	let actionError = $state('');
 	let limitHit = $state(false);
-	let heading: HTMLHeadingElement | undefined;
+	let heading: HTMLHeadingElement;
 	let queryInput = $state<HTMLInputElement>();
 	let releaseHeading = $state<HTMLHeadingElement>();
 	let opener = '';
@@ -285,3 +285,165 @@
 
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(undefined); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Track requests</title></svelte:head>
+
+{#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState)}
+	{@const next = trackRequestAction(state)}
+	{@const hint = trackRequestHint(state)}
+	{#if next === 'available'}
+		<span class="state">Available</span>
+	{:else if next === 'requested'}
+		<span class="state">Requested</span>
+	{:else}
+		<span class="request">
+			{#if hint}<span class="hint">{hint}</span>{/if}
+			<button type="button" class="nt-button" aria-label={`Request: ${title}`}
+				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : undefined}
+				onclick={() => ask(kind, mbid, title, state)}>Request</button>
+		</span>
+	{/if}
+{/snippet}
+
+<main class="nt-wrap">
+	<h1 tabindex="-1" bind:this={heading}>Track requests</h1>
+	{#if error}
+		<p role="alert">{error}</p>
+		{#if signedOut}<p><a href="/login">Log in</a></p>{/if}
+	{:else if !summary}
+		<p role="status">Loading…</p>
+	{:else if !summary.eligible}
+		<p role="status">Requesting missing tracks needs a paid plan. <a href="/pricing">See plans</a></p>
+	{:else if summary.quota}
+		<p>Ask for a release or recording that isn’t playable yet. Admins add requested music to the shared catalogue.</p>
+		<p>{quotaSummary(summary.quota)}</p>
+		{#if spent}<p id="quota-spent" role="status">{spentText}</p>{/if}
+
+		<search>
+			<form aria-labelledby="search-label" onsubmit={search}>
+				<label id="search-label" for="release-query">Search releases by title or artist</label>
+				<div class="controls">
+					<input id="release-query" name="query" type="search" required minlength={queryMin}
+						autocomplete="off" bind:value={query} bind:this={queryInput} aria-invalid={!!queryError}
+						aria-describedby={queryError ? 'release-query-error' : undefined} oninput={() => { queryError = ''; }} />
+					<button class="nt-button" aria-disabled={!!request}>Search</button>
+				</div>
+				{#if queryError}<div id="release-query-error" role="alert">{queryError}</div>{/if}
+			</form>
+		</search>
+
+		<div role="status">{request ? 'Working…' : notice}</div>
+		{#if actionError}<p role="alert">{actionError}</p>{/if}
+
+		{#if release}
+			<section aria-labelledby="release-heading">
+				<h2 id="release-heading" tabindex="-1" bind:this={releaseHeading}>{release.release.title}</h2>
+				<p>{release.release.artist_name ?? 'Unknown artist'}{release.release.year ? ` · ${release.release.year}` : ''}</p>
+				<div class="row">
+					<span>Whole release</span>
+					{@render action('release', release.release.mbid, release.release.title, release.release)}
+				</div>
+				{#if release.tracks.length}
+					<ol class="tracks">
+						{#each release.tracks as track (`${track.medium_no}-${track.track_no}-${track.recording_mbid}`)}
+							<li class="row">
+								<span class="num">{track.medium_no > 1 ? `${track.medium_no}-` : ''}{track.track_no}</span>
+								<span class="title">{track.title}</span>
+								<span class="dur">{formatTrackDuration(track.duration_ms)}</span>
+								{@render action('recording', track.recording_mbid, track.title, track)}
+							</li>
+						{/each}
+					</ol>
+				{:else}
+					<p>This release has no listed tracks.</p>
+				{/if}
+				<p><button type="button" class="nt-button nt-button--ghost" onclick={backToResults}>Back to results</button></p>
+			</section>
+		{:else if results}
+			<section aria-labelledby="results-heading">
+				<h2 id="results-heading">Results</h2>
+				{#if results.length}
+					<ul class="results">
+						{#each results as hit (hit.mbid)}
+							<li>
+								<button type="button" id={`result-${hit.mbid}`} class="link" aria-disabled={!!request} onclick={() => openRelease(hit)}>
+									{hit.title}
+								</button>
+								<span>{hit.artist_name ?? 'Unknown artist'}{hit.year ? ` · ${hit.year}` : ''}</span>
+							</li>
+						{/each}
+					</ul>
+				{:else}
+					<p>No releases match that search.</p>
+				{/if}
+			</section>
+		{/if}
+	{/if}
+
+	{#if summary && !error}
+		<section aria-labelledby="mine-heading">
+			<h2 id="mine-heading">Your requests</h2>
+			{#if summary.requests.length}
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
+				<div class="table" tabindex="0" role="region" aria-labelledby="mine-caption">
+					<table>
+						<caption id="mine-caption" class="nt-visually-hidden">Your track requests</caption>
+						<thead>
+							<tr><th scope="col">Title</th><th scope="col">Artist</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Requested</th></tr>
+						</thead>
+						<tbody>
+							{#each summary.requests as row (row.id)}
+								<tr>
+									<th scope="row">{row.title}</th>
+									<td>{row.artist_name ?? '—'}</td>
+									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
+									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}</td>
+									<td>{dateFormat.format(row.created_at * 1000)}</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{:else}
+				<p>You haven’t requested anything yet.</p>
+			{/if}
+		</section>
+	{/if}
+</main>
+
+<style>
+	section { border-top: 1px solid var(--nt-border); padding-block: var(--nt-space-3); margin-top: var(--nt-space-3); }
+	label { display: block; font-weight: 600; }
+	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); margin-block: var(--nt-space-2); }
+	input, button { min-height: 44px; font: inherit; }
+	input {
+		width: 24rem;
+		max-width: 100%;
+		padding-inline: var(--nt-space-2);
+		background: var(--nt-bg);
+		color: var(--nt-fg);
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+	}
+	button { font-weight: 600; }
+	button[aria-disabled='true'] { opacity: 0.65; }
+	ul, ol { list-style: none; padding: 0; margin: 0; }
+	.results li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--nt-space-2); padding-block: var(--nt-space-1); }
+	.results span, .hint, .dur, .num { color: var(--nt-fg-muted); }
+	.link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; text-align: start; }
+	.row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--nt-space-2);
+		padding-block: var(--nt-space-2);
+		border-bottom: 1px solid var(--nt-border);
+	}
+	.title { flex: 1 1 12rem; }
+	.num { min-width: 2.5rem; font-variant-numeric: tabular-nums; }
+	.dur { font-variant-numeric: tabular-nums; }
+	.request { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nt-space-2); margin-inline-start: auto; }
+	.state { margin-inline-start: auto; font-weight: 600; }
+	.table { overflow-x: auto; }
+	table { border-collapse: collapse; width: 100%; }
+	th, td { text-align: start; padding: var(--nt-space-2); border-bottom: 1px solid var(--nt-border); white-space: nowrap; }
+	tbody th { font-weight: 400; }
+</style>

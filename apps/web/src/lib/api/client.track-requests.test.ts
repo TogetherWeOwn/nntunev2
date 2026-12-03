@@ -130,3 +130,47 @@ describe('search and release reads', () => {
 		await expect(api.readTrackRequestRelease('not-an-mbid', signal())).rejects.toThrow(TypeError);
 	});
 });
+
+describe('createTrackRequest', () => {
+	const created = { id: ID, outcome: 'created', kind: 'recording', mbid: RECORDING, title: 'Song', artist_name: null };
+
+	it('accepts 201 created and 200 joined, sending exactly {kind, mbid}', async () => {
+		const { api, calls } = client(201, created);
+		await expect(api.createTrackRequest('recording', RECORDING.toUpperCase(), signal())).resolves.toEqual(created);
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'recording', mbid: RECORDING.toUpperCase() });
+		expect(calls[0].init.method).toBe('POST');
+		expect(bindingOf(calls[0])).toBe(BINDING);
+		await expect(client(200, { ...created, outcome: 'joined' }).api.createTrackRequest('recording', RECORDING, signal()))
+			.resolves.toMatchObject({ outcome: 'joined' });
+	});
+
+	it('refuses to send without the summary binding', async () => {
+		const { api, fetchFn } = client(201, created, {}, null);
+		await expect(api.createTrackRequest('recording', RECORDING, signal())).rejects.toThrow('Missing verified session binding');
+		expect(fetchFn).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['201 joined', 201, { ...created, outcome: 'joined' }],
+		['200 created', 200, created],
+		['other kind', 201, { ...created, kind: 'release' }],
+		['other mbid', 201, { ...created, mbid: RELEASE }]
+	])('rejects %s', async (_name, status, body) => {
+		await expectInvalid(client(status, body).api.createTrackRequest('recording', RECORDING, signal()), status);
+	});
+
+	it('maps the spent quota to the track-request paywall and sends once', async () => {
+		const shown: PaywallModel[] = [];
+		const stop = onPaywall((model) => { shown.push(model); });
+		try {
+			const { api, fetchFn } = client(402, { code: 'plan_limit_exceeded', message: 'limit', retryable: false },
+				{ 'x-plan-limit': 'track_requests_month=5', 'x-plan-reset': 'next-utc-month' });
+			const error = await api.createTrackRequest('release', RELEASE, signal()).catch((cause: unknown) => cause);
+			expect(error).toMatchObject({ status: 402, code: 'plan_limit_exceeded' });
+			expect((error as ApiError).paywall?.headline).toBe("You've used this month's track requests");
+			expect(fetchFn).toHaveBeenCalledTimes(1);
+		} finally {
+			stop();
+		}
+	});
+});
