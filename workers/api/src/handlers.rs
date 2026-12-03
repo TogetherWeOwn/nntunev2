@@ -24234,6 +24234,12 @@ pub(crate) mod tests {
     fn headless_bearer_harness(scope: &str, occupied: bool) -> (Harness, String, String) {
         let (mut h, cookie, secret) = play_bearer_harness(scope, occupied);
         h.config = h.config.with_headless_playback(true);
+        // API-key plays need the track in the caller's library (ADR 0006).
+        let tracks = ["track-9", "track-10", "track-11"].map(unmatched_library_row);
+        h.store
+            .catalogue_library
+            .borrow_mut()
+            .insert("user-plays-1".into(), tracks.to_vec());
         (h, cookie, secret)
     }
 
@@ -24312,6 +24318,12 @@ pub(crate) mod tests {
             assert_eq!(body["lease"], "superseded");
             let (_, body) = call(NOW + 93, &end_path(&play_id), end);
             assert_eq!(body["lease"], "superseded");
+            assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], holder);
+            // A key plays only tracks in its own library (ADR 0006).
+            let outside = serde_json::json!({
+                "track_id": "not-in-library", "session_id": "player-3", "takeover": true,
+            });
+            assert_eq!(call(NOW + 94, "/v1/plays", outside).0, 404);
             assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], holder);
         }
     }
@@ -24520,6 +24532,30 @@ pub(crate) mod tests {
             serde_json::json!({"track_id": "track-10", "session_id": "tab-b"}),
         );
         assert_eq!(other.status, 200, "{}", other.body);
+        // A delayed renewal of tab-a's ended play cannot take tab-b's
+        // lease, even with takeover.
+        let held = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        let stale = serde_json::json!({
+            "track_id": "track-10", "session_id": "tab-a", "play_id": current.play_id,
+            "takeover": true,
+        });
+        assert_eq!(play_call(&h, &cookie, stale).status, 409);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+        // Overlapping ends of tab-b's play: the one whose write finds the
+        // lease already released reports expired, not superseded.
+        let ended_row = crate::playback::LeaseRow {
+            expires_at: 0,
+            ..held.clone()
+        };
+        *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(ended_row);
+        let late = h.call_full(
+            "POST",
+            &end_path(&held.play_id),
+            Some(serde_json::json!({"session_id": "tab-b", "lease_epoch": held.epoch}).to_string()),
+            Some(cookie),
+            Some(ORIGIN),
+        );
+        assert!(late.body.contains("\"expired\""), "{}", late.body);
     }
 
     #[test]
