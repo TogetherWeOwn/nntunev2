@@ -85,7 +85,8 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     // album; a later "a" row sorts first, but a track job takes the first match.
     #[rustfmt::skip]
     let rows = [("a", "alb-1", 2, 1), ("x", "alb-9", 3, 3), ("a", "alb-8", 1, 0),
-                ("b", "alb-1", 1, 2), ("c", "alb-1", 2, 0), ("d", "alb-1", 1, 1)];
+                ("b", "alb-1", 1, 2), ("c", "alb-1", 2, 0), ("d", "alb-1", 1, 1),
+                ("e", "alb-1", 1, 1)];
     config.catalogue = rows
         .into_iter()
         .map(|(id, album, disc, track)| {
@@ -98,9 +99,11 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let s = MusicSourceStub::new(config);
     start(&s, "album", "alb-1", 0);
     let done = get(&s, "/v1/jobs/job-1", 3).json();
-    // Distinct file names, one per track in (disc, track) order.
+    // Distinct file names, one per track in (disc, track) order; a repeated
+    // position or track 0 falls back to its list index.
     #[rustfmt::skip]
-    let ids = ["1.1=\"01-01.flac\"", "1.2=\"01-02.flac\"", "2.0=\"track-003.flac\"", "2.1=\"02-01.flac\""];
+    let ids = ["1.1=\"01-01.flac\"", "1.1=\"track-002.flac\"", "1.2=\"01-02.flac\"",
+               "2.0=\"track-004.flac\"", "2.1=\"02-01.flac\""];
     assert_eq!(positions(&done), ids);
     start(&s, "track", "a", 3);
     assert_eq!(
