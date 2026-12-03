@@ -15,15 +15,19 @@
 #![forbid(unsafe_code)]
 
 pub mod callback;
+pub mod client;
 pub mod config;
 pub mod ids;
+pub mod link;
 pub mod matching;
 pub mod transport;
 pub mod wire;
 
 pub use callback::verify_callback;
+pub use client::HttpMusicSource;
 pub use config::{ApiKey, MusicSourceConfig};
 pub use ids::{FileId, Isrc, JobId, SourceId, Upc};
+pub use link::SignedLink;
 pub use matching::{
     match_track, MatchBasis, MatchOutcome, MbEvidence, MbRecording, MbRelease, MbReleaseTrack,
     ReviewReason,
@@ -94,3 +98,26 @@ impl std::fmt::Display for MusicSourceError {
 }
 
 impl std::error::Error for MusicSourceError {}
+
+/// The operations NNTune needs from a music source. The HTTP client over
+/// an [`HttpTransport`] implements this; tests may implement it directly.
+#[allow(async_fn_in_trait)] // single-threaded Workers runtime: no Send bound wanted
+pub trait MusicSource {
+    /// Search the source catalogue. An empty list is a normal "no hit".
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError>;
+    /// Start a track or album fetch job. `request.client_ref` is sent as the
+    /// idempotency key, so a retried start returns the same job.
+    async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError>;
+    /// Authoritative job state. Callers re-read this after any callback.
+    async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError>;
+    /// A short-lived signed link for one finished file. `now_unix` is the
+    /// caller's trusted clock: a link that is already expired or declares a
+    /// lifetime over 300 s is rejected on receipt. Check
+    /// [`SignedLink::is_usable`] again before each download.
+    async fn signed_link(
+        &self,
+        job: &JobId,
+        file: &FileId,
+        now_unix: u64,
+    ) -> Result<SignedLink, MusicSourceError>;
+}
