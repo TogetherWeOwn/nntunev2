@@ -100,9 +100,8 @@ fn a_start_error_keeps_its_slot_unless_the_source_rejects_it() {
     let mut d = deps(isrc_match());
     d.settings.max_attempts = 1;
     let second = with_second(&mut d);
-    let cap = MusicSourceError::ConcurrencyCapReached {
-        retry_after_s: None,
-    };
+    let retry_after_s = None;
+    let cap = MusicSourceError::ConcurrencyCapReached { retry_after_s };
     let errors = vec![MusicSourceError::BadRequest, cap, MusicSourceError::Timeout];
     *d.source.start_errors.borrow_mut() = errors;
     enqueue(&d, "r1", recording());
@@ -167,10 +166,8 @@ fn an_album_fetch_claims_only_the_matched_slot() {
 fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
     let d = album_deps();
     let expired = MusicSourceError::BadResponse("signed link expired");
-    d.source
-        .link_errors
-        .borrow_mut()
-        .insert("f2".into(), expired);
+    let errs = &d.source.link_errors;
+    errs.borrow_mut().insert("f2".into(), expired);
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
     complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
@@ -181,19 +178,12 @@ fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
     };
     let tickets: Vec<_> = files.iter().map(|f| f.ticket.is_some()).collect();
     assert_eq!(tickets, [true, false]);
-    assert_eq!(
-        (job.attempts, job.last_error.as_deref()),
-        (1, Some("link_unusable"))
-    );
+    let error = job.last_error.as_deref();
+    assert_eq!((job.attempts, error), (1, Some("link_unusable")));
     block_on(run_tick(&d, job.due_at)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
-    let asked: Vec<_> = d
-        .source
-        .links
-        .borrow()
-        .iter()
-        .map(|l| l.0.clone())
-        .collect();
+    let links = d.source.links.borrow();
+    let asked: Vec<_> = links.iter().map(|l| l.0.clone()).collect();
     assert_eq!(asked, ["f1", "f2", "f2"]);
 }
 
@@ -241,6 +231,7 @@ fn a_long_album_pulls_in_batches_and_an_oversized_one_fails() {
     };
     assert_eq!(files.iter().filter(|f| f.ticket.is_some()).count(), 56);
     block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.ingest.submitted.borrow().len(), 100);
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
     let d = album_deps();
     enqueue(&d, "r2", recording());
@@ -287,16 +278,21 @@ fn an_overdue_fetch_keeps_its_slot_and_an_overdue_ingest_fails() {
 
 #[test]
 fn a_status_naming_another_item_fails_the_job() {
-    let d = deps(isrc_match());
-    enqueue(&d, "r1", recording());
-    block_on(run_tick(&d, 0)).unwrap();
-    let other = SourceId::parse("t9").unwrap();
-    let mut jobs = d.source.jobs.borrow_mut();
-    jobs.get_mut("sj-r1").unwrap().source_id = other;
-    drop(jobs);
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
-    let reason = "source_job_mismatch".to_string();
-    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+    // Another source item of the same kind, or the same item as an album.
+    for (kind, id) in [(FetchKind::Track, "t9"), (FetchKind::Album, "t1")] {
+        let d = deps(isrc_match());
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        complete(&d, "r1", vec![file("f1", 1)]);
+        let mut jobs = d.source.jobs.borrow_mut();
+        let job = jobs.get_mut("sj-r1").unwrap();
+        (job.kind, job.source_id) = (kind, SourceId::parse(id).unwrap());
+        drop(jobs);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        let reason = "source_job_mismatch".to_string();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+        assert!(d.ingest.submitted.borrow().is_empty());
+    }
 }
 
 #[test]
