@@ -787,6 +787,39 @@ pub(crate) async fn acquire_sole_playback_lease_on(
     .await
 }
 
+/// Every lease slot the user has, ordered by slot (slot 0 first).
+pub(crate) async fn query_playback_lease_slots(
+    client: &impl PgQuery,
+    user_id: &str,
+) -> Result<Vec<crate::playback::SlotRow>, StoreError> {
+    let rows = client
+        .query_typed(
+            crate::playback::playback_lease_slots_select_statement(),
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            let slot: i32 = row.try_get("slot").map_err(|_| StoreError)?;
+            Ok((
+                u32::try_from(slot).map_err(|_| StoreError)?,
+                crate::playback::LeaseRow {
+                    session_id: row.try_get("session_id").map_err(|_| StoreError)?,
+                    track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+                    play_id: row.try_get("play_id").map_err(|_| StoreError)?,
+                    epoch: u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?,
+                    expires_at: u64_of(row.try_get("expires_at").map_err(|_| StoreError)?)?,
+                    continuation_deadline: u64_of(
+                        row.try_get("continuation_deadline")
+                            .map_err(|_| StoreError)?,
+                    )?,
+                },
+            ))
+        })
+        .collect()
+}
+
 /// Run a holder-exact lease UPDATE on slot 0, then on the extra slots.
 /// Play ids are unique per account, so at most one row can match.
 async fn holder_lease_update(
@@ -5489,6 +5522,20 @@ impl Store for PgStore {
             now,
             continuation_deadline,
             takeover,
+        )
+        .await
+    }
+
+    async fn playback_lease_slots(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<crate::playback::SlotRow>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                query_playback_lease_slots(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
         )
         .await
     }
