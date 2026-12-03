@@ -9429,15 +9429,10 @@ where
             Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
             Err(_) => return unavailable(),
         }
-        return match route {
-            // Strict continuation: a renewal naming a play that is no
-            // longer live answers 409 instead of starting a new play, so a
-            // delayed renewal cannot displace the session's next track.
-            PlayIssue => play_issue(ctx, req, user_id, true).await,
-            PlayHeartbeat => play_heartbeat(ctx, req, user_id).await,
-            PlayEnd(play_id) => play_end(ctx, req, user_id, play_id).await,
-            _ => unreachable!("playback routes only"),
-        };
+        // Strict continuation: a renewal naming a play that is no longer
+        // live answers 409 instead of starting a new play, so a delayed
+        // renewal cannot displace the session's next track.
+        return Box::pin(dispatch_playback(ctx, req, route, user_id, true)).await;
     }
     let authenticated = if playback {
         ctx.authenticate(req, true).await
@@ -9482,9 +9477,35 @@ where
         TastePut { .. } => me_taste_put(ctx, req, claims, binding).await,
         TasteClear { .. } => me_taste_clear(ctx, req, claims, binding).await,
         PrivateSession => me_private_session(ctx, req, claims).await,
-        PlayIssue => play_issue(ctx, req, &claims.user_id, binding.is_some()).await,
-        PlayHeartbeat => play_heartbeat(ctx, req, &claims.user_id).await,
-        PlayEnd(play_id) => play_end(ctx, req, &claims.user_id, play_id).await,
+        PlayIssue | PlayHeartbeat | PlayEnd(_) => {
+            let strict = binding.is_some();
+            Box::pin(dispatch_playback(ctx, req, route, &claims.user_id, strict)).await
+        }
+    }
+}
+
+/// The playback routes for an authenticated account. Boxed at both call
+/// sites so the grant, heartbeat and end futures stay off the stack of
+/// every other browser-session route.
+async fn dispatch_playback<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    route: crate::native_rest::BrowserSessionRoute<'_>,
+    user_id: &str,
+    strict_continuation: bool,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::native_rest::BrowserSessionRoute::{PlayEnd, PlayHeartbeat, PlayIssue};
+    match route {
+        PlayIssue => play_issue(ctx, req, user_id, strict_continuation).await,
+        PlayHeartbeat => play_heartbeat(ctx, req, user_id).await,
+        PlayEnd(play_id) => play_end(ctx, req, user_id, play_id).await,
+        _ => unreachable!("playback routes only"),
     }
 }
 
