@@ -1189,12 +1189,12 @@ pub trait Store {
             Err(StoreError)
         }
     }
-    /// Atomically acquire/replace the user's lease for a NEW play
-    /// (`playback::playback_lease_acquire_statement`): succeeds when
-    /// no row exists, the stored lease has expired at `now`, the same
-    /// client session re-acquires, or `takeover` is set; the epoch
-    /// increments in the store, never from a caller value. Otherwise
-    /// `Held` with the live lease's remaining TTL. Default `Err` fails
+    /// Atomically acquire a lease slot for a NEW play under the account
+    /// lock: `playback::choose_lease_slot` picks the slot for at most
+    /// `max_streams` live leases, then the slot's conditional upsert
+    /// (`playback::playback_lease_acquire_statement` for slot 0) writes it;
+    /// the epoch increments in the store, never from a caller value.
+    /// Otherwise `Held` with the first live lease's remaining TTL. Default `Err` fails
     /// closed like [`Store::live_subscription`].
     fn acquire_playback_lease(
         &self,
@@ -1205,6 +1205,7 @@ pub trait Store {
         now: u64,
         continuation_deadline: u64,
         takeover: bool,
+        max_streams: u32,
     ) -> impl Future<Output = Result<crate::playback::LeaseAcquire, StoreError>> {
         async move {
             let _ = (
@@ -1215,6 +1216,7 @@ pub trait Store {
                 now,
                 continuation_deadline,
                 takeover,
+                max_streams,
             );
             Err(StoreError)
         }
@@ -7541,7 +7543,10 @@ where
             stream_seconds_month: 0,
             max_concurrent_streams: 1,
         };
-        return acquire_new_play(ctx, user_id, body, secret, caps, private_deadline).await;
+        return heap_future(|| {
+            acquire_new_play(ctx, user_id, body, secret, caps, private_deadline)
+        })
+        .await;
     }
     // New start, gate 1: subscription. `now` saturates into i64 rather
     // than wrapping — an absurd clock reads as far-future (closed),
@@ -7599,7 +7604,7 @@ where
             ),
         ));
     }
-    acquire_new_play(ctx, user_id, body, secret, caps, None).await
+    heap_future(|| acquire_new_play(ctx, user_id, body, secret, caps, None)).await
 }
 
 async fn acquire_new_play<S, M, D, N>(
@@ -7632,9 +7637,8 @@ where
         .map_err(|_| internal())?;
     let continuation_deadline = crate::playback::continuation_deadline(ctx.now, meta)
         .min(private_deadline.unwrap_or(u64::MAX));
-    match ctx
-        .store
-        .acquire_playback_lease(
+    let acquired = heap_future(|| {
+        ctx.store.acquire_playback_lease(
             user_id,
             &body.session_id,
             &body.track_id,
@@ -7642,9 +7646,12 @@ where
             ctx.now,
             continuation_deadline,
             body.takeover,
+            // One stream until admission re-reads the plan cap under the lock.
+            caps.max_concurrent_streams.min(1),
         )
-        .await
-    {
+    })
+    .await;
+    match acquired {
         Ok(crate::playback::LeaseAcquire::Acquired { epoch }) => mint_play(
             secret,
             user_id,
@@ -9632,6 +9639,17 @@ where
     Box::pin(make())
 }
 
+/// [`heap_route`] for any output: the play-start steps that grew with
+/// lease slots (admission and its refusal caps) are built here and kept
+/// on the heap, so the grant future above them holds only pointers.
+#[inline(never)]
+fn heap_future<'a, F>(make: impl FnOnce() -> F) -> Pin<Box<dyn Future<Output = F::Output> + 'a>>
+where
+    F: Future + 'a,
+{
+    Box::pin(make())
+}
+
 async fn dispatch_request<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -11404,6 +11422,7 @@ pub(crate) mod tests {
             now: u64,
             continuation_deadline: u64,
             takeover: bool,
+            max_streams: u32,
         ) -> Result<crate::playback::LeaseAcquire, StoreError> {
             // All checks precede the commit of the classification and holder.
             if let Some(marker) = self.mark_deleting_before_next_lease_write.take() {
@@ -11431,6 +11450,7 @@ pub(crate) mod tests {
             if private && *self.fail_private_session_write.borrow() {
                 return Err(StoreError);
             }
+            let _ = max_streams;
             // The one-lease guard: refuse while any extra slot is live.
             if let Some(retry_after_secs) = self
                 .playback_lease_slot_rows
@@ -24056,6 +24076,7 @@ pub(crate) mod tests {
             NOW,
             NOW + 45,
             true,
+            1,
         ));
         assert!(acquired.is_err());
         let touched = block_on(h.store.touch_playback_lease(

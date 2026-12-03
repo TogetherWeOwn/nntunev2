@@ -820,6 +820,66 @@ pub(crate) async fn query_playback_lease_slots(
         .collect()
 }
 
+/// Acquire one extra slot (1..=63) on the caller's connection. The caller
+/// chose the slot under the account lock, so zero rows (the deletion
+/// fence) reads as retry-now.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_playback_lease_slot_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    slot: u32,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    takeover: bool,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    let slot = i32::try_from(slot).map_err(|_| StoreError)?;
+    let rows = client
+        .query_typed(
+            crate::playback::playback_lease_slot_acquire_statement(),
+            &[
+                (&user_id, Type::TEXT),
+                (&session_id, Type::TEXT),
+                (&track_id, Type::TEXT),
+                (&play_id, Type::TEXT),
+                (
+                    &i64_of(crate::playback::lease_expiry(now, continuation_deadline))?,
+                    Type::INT8,
+                ),
+                (&i64_of(now)?, Type::INT8),
+                (&takeover, Type::BOOL),
+                (&i64_of(continuation_deadline)?, Type::INT8),
+                (&slot, Type::INT4),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    match rows.as_slice() {
+        [] => Ok(crate::playback::LeaseAcquire::Held {
+            retry_after_secs: 0,
+        }),
+        [row] => Ok(crate::playback::LeaseAcquire::Acquired {
+            epoch: u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?,
+        }),
+        _ => Err(StoreError),
+    }
+}
+
+/// Commit an admitted lease; roll back everything else (sealing included).
+async fn finish_lease_acquisition(
+    tx: crate::postgres::PgTransaction<'_>,
+    result: crate::playback::LeaseAcquire,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    if matches!(result, crate::playback::LeaseAcquire::Acquired { .. }) {
+        tx.commit().await.map_err(|_| StoreError)?;
+    } else {
+        tx.rollback().await.map_err(|_| StoreError)?;
+    }
+    Ok(result)
+}
+
 /// Run a holder-exact lease UPDATE on slot 0, then on the extra slots.
 /// Play ids are unique per account, so at most one row can match.
 async fn holder_lease_update(
@@ -1360,6 +1420,7 @@ pub async fn private_aware_lease_for_postgres_test(
         now,
         continuation_deadline,
         takeover,
+        1,
     )
     .await
 }
@@ -1382,6 +1443,41 @@ pub async fn sole_lease_for_postgres_test(
         now,
         now + 900,
         false,
+    )
+    .await
+}
+
+/// [`private_aware_lease_for_postgres_test`] for a plan allowing
+/// `max_streams` concurrent leases.
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+#[allow(clippy::too_many_arguments)]
+pub async fn lease_slots_for_postgres_test(
+    client: tokio_postgres::Client,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    takeover: bool,
+    max_streams: u32,
+) -> Result<crate::playback::LeaseAcquire, StoreError> {
+    PgStore {
+        env: None,
+        trace_id: "postgres-lease-slots-test".into(),
+        mirror_binding: MirrorBinding::Configured,
+        test_client: std::cell::RefCell::new(Some(client)),
+        test_connect: None,
+        test_mirror: None,
+    }
+    .acquire_playback_lease(
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        now + 900,
+        takeover,
+        max_streams,
     )
     .await
 }
@@ -1694,6 +1790,7 @@ impl PgStore {
         now: u64,
         continuation_deadline: u64,
         takeover: bool,
+        max_streams: u32,
     ) -> Result<crate::playback::LeaseAcquire, StoreError> {
         Self::bounded(
             async {
@@ -1712,23 +1809,66 @@ impl PgStore {
                     return Err(StoreError);
                 }
                 classify_play_privacy(&tx, user_id, session_id, &key, now).await?;
-                let result = acquire_playback_lease_on(
-                    &tx,
-                    user_id,
-                    session_id,
-                    track_id,
-                    play_id,
-                    now,
-                    continuation_deadline,
-                    takeover,
-                )
-                .await?;
-                if matches!(result, crate::playback::LeaseAcquire::Acquired { .. }) {
-                    tx.commit().await.map_err(|_| StoreError)?;
-                } else {
-                    tx.rollback().await.map_err(|_| StoreError)?;
+                // One stream (the private path, or a cap-1 plan) means one
+                // live lease in all: refuse while any extra slot is live.
+                if max_streams <= 1 {
+                    let result = acquire_sole_playback_lease_on(
+                        &tx,
+                        user_id,
+                        session_id,
+                        track_id,
+                        play_id,
+                        now,
+                        continuation_deadline,
+                        takeover,
+                    )
+                    .await?;
+                    return finish_lease_acquisition(tx, result).await;
                 }
-                Ok(result)
+                // The account lock serializes slot choice with every other
+                // acquisition for this user, so two new plays cannot pick
+                // the same free slot or exceed the cap.
+                seal_lapsed_leases(&tx, user_id, now).await?;
+                let slots = query_playback_lease_slots(&tx, user_id).await?;
+                let result = match crate::playback::choose_lease_slot(
+                    &slots,
+                    session_id,
+                    max_streams,
+                    takeover,
+                    now,
+                ) {
+                    crate::playback::SlotChoice::Held { retry_after_secs } => {
+                        crate::playback::LeaseAcquire::Held { retry_after_secs }
+                    }
+                    crate::playback::SlotChoice::Use(0) => {
+                        acquire_playback_lease_on(
+                            &tx,
+                            user_id,
+                            session_id,
+                            track_id,
+                            play_id,
+                            now,
+                            continuation_deadline,
+                            takeover,
+                        )
+                        .await?
+                    }
+                    crate::playback::SlotChoice::Use(slot) => {
+                        acquire_playback_lease_slot_on(
+                            &tx,
+                            user_id,
+                            slot,
+                            session_id,
+                            track_id,
+                            play_id,
+                            now,
+                            continuation_deadline,
+                            takeover,
+                        )
+                        .await?
+                    }
+                };
+                finish_lease_acquisition(tx, result).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -5513,6 +5653,7 @@ impl Store for PgStore {
         now: u64,
         continuation_deadline: u64,
         takeover: bool,
+        max_streams: u32,
     ) -> Result<crate::playback::LeaseAcquire, StoreError> {
         self.acquire_private_aware_lease(
             user_id,
@@ -5522,6 +5663,7 @@ impl Store for PgStore {
             now,
             continuation_deadline,
             takeover,
+            max_streams,
         )
         .await
     }
