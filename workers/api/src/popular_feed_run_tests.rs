@@ -243,8 +243,7 @@ fn nothing_runs_while_the_feed_or_fulfilment_is_off() {
     assert!(d.store.job(&id(RECS[0])).is_none());
 }
 
-/// A lease fake that refuses while it is held and logs each call with
-/// the cap counts and inserts `store` had seen by then.
+/// Refuses while held; logs each call with the store calls seen by then.
 #[derive(Default)]
 struct Lease<'a> {
     held: std::cell::RefCell<Option<(String, i64)>>,
@@ -309,8 +308,12 @@ fn a_scheduled_run_starts_at_the_trusted_clock_and_holds_the_lease_throughout() 
 #[test]
 fn a_held_lease_or_missing_clock_stops_the_run_and_errors_release_it() {
     let (mut d, lease, m) = (deps(), Lease::default(), Fake::default());
-    d.settings.enabled = false;
-    assert_eq!(scheduled(&d, &lease, &m), Ok(Scheduled::Off));
+    for (feed, fulfil) in [(false, true), (true, false)] {
+        let (mut s, history) = (settings(2, 25), Queued(&d.store));
+        (s.enabled, d.settings.enabled) = (feed, fulfil);
+        let run = run_scheduled(&d, &lease, "run-1", &s, charts(), &history, &m);
+        assert_eq!(block_on(run), Ok(Scheduled::Off));
+    }
     assert!(lease.log.borrow().is_empty(), "acquired while off");
     d.settings.enabled = true;
     *lease.held.borrow_mut() = Some(("other".into(), 1));

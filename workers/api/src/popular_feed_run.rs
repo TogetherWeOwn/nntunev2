@@ -4,10 +4,9 @@
 //!
 //! The daily cap holds across runs. A run's budget is what the cap leaves
 //! after every auto-popular job the store counts in the last 24 hours, so
-//! repeated runs can't pass it. Runs never overlap: [`run_scheduled`]
-//! holds the run lease from the cap count through the last insert or
-//! error. Dormant: both the feed's master switch and fulfilment are off by
-//! default, and the cron entry is behind its own default-off flag.
+//! repeated runs can't pass it. Runs never overlap (the cron holds one run
+//! lock). Dormant: nothing calls this yet, and both the feed's master
+//! switch and fulfilment are off by default.
 
 pub use crate::popular_feed_queue::RunError;
 use crate::popular_feed_queue::{enqueue_matched, FeedEnqueue};
@@ -99,7 +98,6 @@ pub fn cron_armed(flag: Option<&str>) -> bool {
     flag == Some("1")
 }
 
-/// What one scheduled attempt did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scheduled {
     /// The feed or fulfilment is off; no lease was taken.

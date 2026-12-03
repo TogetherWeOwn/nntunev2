@@ -239,8 +239,12 @@ impl<C: PgConnect> RunLock for PgFulfilmentStore<C> {
             (&now, Type::INT8),
             (&until, Type::INT8),
         ];
-        let client = self.client.lock().await;
-        Ok(db(client.execute_typed(sql, &params).await)? == 1)
+        // Read committed: a rival's new lease is re-checked, not a 40001.
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        let taken = db(tx.execute_typed(sql, &params).await)? == 1;
+        db(tx.commit().await)?;
+        Ok(taken)
     }
 
     async fn release(&self, holder: &str) -> Result<(), StoreError> {
