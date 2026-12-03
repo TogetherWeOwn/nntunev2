@@ -161,14 +161,7 @@ Hyperdrive-only reads `lib.rs:816-895`.)
 
 ## Search access path
 
-At the `pg_trgm` default floor (0.3) a common word lets the title GIN index
-pass hundreds of thousands of rows to the recheck, so `PgRepo::search` tries
-`SEARCH_SIMILARITY_TIERS` (0.7, 0.5, 0.4, 0.3) via `SET LOCAL` in one
-read-only transaction with a `statement_timeout` (Hyperdrive resets session
-settings) and stops at the first full page. That is exact: rows below a floor
-rank below every row above it. The artist name is a scalar subquery probed
-after the top-N sort. `bench/search_bench.py` replays this read-only against
-a mirror with parity, plan and latency checks.
+`PgRepo::search` tries `SEARCH_SIMILARITY_TIERS` (0.7, 0.5, 0.4, 0.3) via `SET LOCAL` in one read-only, `statement_timeout`-bounded transaction and stops at the first full page, so common words never hand the title GIN index's full default-floor candidate set to the recheck. That is exact: rows below a floor rank below every row above it. `bench/search_bench.py` replays it read-only with parity, plan and latency checks.
 
 ## p95 methodology (acceptance input)
 

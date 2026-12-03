@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline tests for `search_bench.py`'s pure checks. No database."""
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -30,9 +32,7 @@ def blank():
 
 class BenchTest(unittest.TestCase):
     def test_tiers_and_page_come_from_the_worker_source(self):
-        floors = bench.tiers()
-        self.assertEqual(floors[-1], "0.3")
-        self.assertEqual(floors, sorted(floors, key=float, reverse=True))
+        self.assertEqual(bench.tiers(), ["0.7", "0.5", "0.4", "0.3"])
         self.assertEqual(bench.page_sql(bench.RELEASE_SQL, 25),
                          f"SELECT to_json(p) FROM ({bench.RELEASE_SQL} LIMIT 25 OFFSET 0) p")
 
@@ -51,7 +51,7 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(bench.normalize("  The   Hunter \t"), "the hunter")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "q.json"
-            path.write_text(json.dumps({"searches": ["", "x", " "]}), encoding="utf-8")
+            path.write_text(json.dumps({"searches": ["", "x", " ", "a\tb"]}), encoding="utf-8")
             with self.assertRaises(SystemExit):
                 bench.load_sample([str(path)], 0, 157)
 
@@ -64,6 +64,25 @@ class BenchTest(unittest.TestCase):
             self.assertIsNone(bench.explain(mock.Mock(**{"send.return_value": reply}), "0.3", "ANALYZE, ", "x", record))
             self.assertEqual(record["plan_violations"], ["no plan at floor 0.3"])
             self.assertTrue(bench.record_failed(record))
+
+    def test_bench_exit_status_covers_setup_and_cleanup(self):
+        replies = {"SHOW": ["on"], "SELECT": [], "BEGIN": ["on"], "EXECUTE": ['{"mbid": "x"}'] * 25,
+                   "EXPLAIN": [json.dumps([{"Plan": GOOD}])]}
+
+        def fake(fail_on):
+            def send(sql):
+                step = "BEGIN" if sql.startswith("BEGIN") else sql.splitlines()[-1].split(" ")[0]
+                return ([], [], ["ERROR: canceled"]) if step == fail_on else (replies.get(step, []), [5.0], [])
+            return mock.Mock(send=send)
+        args = mock.Mock(limit=25, baseline=True, analyze=1)
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bench.bench(fake(None), ["0.7"], ["the hunter"], args, Path(tmp)), 0)
+            for step in ("DEALLOCATE", "SET"):
+                self.assertEqual(bench.bench(fake(step), ["0.7"], ["the hunter"], args, Path(tmp)), 1)
+
+    def test_admission_matches_the_worker(self):
+        self.assertEqual([bench.admitted(q) for q in (" ab ", "a\tb", "a" * 100 + "  ", "a  " * 40, "a\x1cb")],
+                         [True, False, True, False, False])
 
     def test_nearest_rank_percentiles(self):
         self.assertEqual([bench.pct(range(1, 1001), p) for p in (0.5, 0.95, 0.99)], [500, 950, 990])

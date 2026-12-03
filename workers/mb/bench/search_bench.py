@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,9 +34,10 @@ RELEASE_SQL = (ROOT / "src" / "release_search.sql").read_text(encoding="utf-8").
 LIB_RS = (ROOT / "src" / "lib.rs").read_text(encoding="utf-8")
 DEADLINE_MS = 1500
 REPLY_TIMEOUT_S = 60  # over the 30 s server statement_timeout
+MARK = "__search_bench_done__"
+RUST_WS = "".join(c for c in map(chr, range(0x3001)) if c.isspace() and c not in "\x1c\x1d\x1e\x1f")
 
-# The release search before Rank 157, verbatim: every trigram match probes
-# mb_artist before the top-N sort, at the pg_trgm default floor.
+# The release search before Rank 157, verbatim: it probes mb_artist for every trigram match.
 PRE_CHANGE_RELEASE_SQL = """SELECT r.mbid::text AS mbid, r.title AS label, similarity(r.title, $1) AS score,
        r.artist_mbid::text AS artist_mbid, a.name AS artist_name
 FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid
@@ -49,6 +51,11 @@ def tiers() -> list[str]:  # read from the Worker source so the bench cannot dri
     if not floors or floors[-1] != "0.3":
         raise SystemExit("SEARCH_SIMILARITY_TIERS in workers/mb/src/lib.rs must end on 0.3")
     return floors
+
+
+def admitted(q: str) -> bool:  # the Worker's trim, 2..=100 chars and no control characters
+    t = q.strip(RUST_WS)
+    return 2 <= len(t) <= 100 and not any(unicodedata.category(c) == "Cc" for c in t)
 
 
 def normalize(q: str) -> str:
@@ -74,14 +81,9 @@ def pg_env() -> dict[str, str]:
 class Psql:
     """One `psql` session driven statement by statement, so the tier loop can stop early."""
 
-    MARK = "__search_bench_done__"
-
     def __init__(self, env: dict[str, str]):
-        self.proc = subprocess.Popen(
-            ["psql", "-XAtq", "--no-password", "-F", "\t"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, env=env, bufsize=1,
-        )
+        self.proc = subprocess.Popen(["psql", "-XAtq", "--no-password", "-F", "\t"], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env, bufsize=1)
         self.lines: queue.Queue = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
 
@@ -92,7 +94,7 @@ class Psql:
 
     def send(self, sql: str) -> tuple[list[str], list[float], list[str]]:
         assert self.proc.stdin and self.proc.stdout
-        self.proc.stdin.write(sql + "\n\\echo " + self.MARK + "\n")
+        self.proc.stdin.write(sql + "\n\\echo " + MARK + "\n")
         self.proc.stdin.flush()
         rows, times, errors = [], [], []
         deadline = time.monotonic() + REPLY_TIMEOUT_S
@@ -105,10 +107,9 @@ class Psql:
             if line is None:
                 break
             line = line.rstrip("\n")
-            if line == self.MARK:
+            if line == MARK:
                 return rows, times, errors
-            timing = re.match(r"^Time: ([0-9.]+) ms", line)
-            if timing:
+            if timing := re.match(r"^Time: ([0-9.]+) ms", line):
                 times.append(float(timing.group(1)))
             elif line.startswith(("ERROR:", "FATAL:", "psql:")):
                 errors.append(line)
@@ -138,13 +139,11 @@ def plan_violations(plan: dict, limit: int, analyzed: bool) -> list[str]:
                        for n in artist if analyzed and n.get("Actual Loops", 0) > limit]
 
 
-def page_sql(sql: str, limit: int) -> str:
-    """One JSON line per row, so catalogue text cannot fake rows, errors or the marker."""
+def page_sql(sql: str, limit: int) -> str:  # one JSON line per row: text cannot fake rows or MARK
     return f"SELECT to_json(p) FROM ({sql} LIMIT {limit} OFFSET 0) p"
 
 
-def pct(values: list[float], p: float) -> float | None:
-    """Nearest rank, the same estimator for tiered and baseline times."""
+def pct(values: list[float], p: float) -> float | None:  # nearest rank, for tiered and baseline
     ordered = sorted(values)
     return round(ordered[max(0, math.ceil(p * len(ordered)) - 1)], 1) if ordered else None
 
@@ -154,17 +153,15 @@ def load_sample(paths: list[str], sample: int, seed: int) -> list[str]:
     for path in paths:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         queries.extend(data["searches"] if isinstance(data, dict) else data)
-    unique = sorted({normalize(q) for q in queries if 2 <= len(normalize(q)) <= 100})
+    unique = sorted({normalize(q) for q in queries if admitted(q)})
     random.Random(seed).shuffle(unique)
-    unique = unique[:sample] if sample else unique
-    if not unique:
+    if not (unique := unique[:sample or None]):
         raise SystemExit("no usable queries; refusing to report an empty run")
     return unique
 
 
 def explain(psql: Psql, floor: str, options: str, lit: str, record: dict) -> dict | None:
-    sql = f"SET LOCAL pg_trgm.similarity_threshold = {floor};\nEXPLAIN ({options}FORMAT JSON) EXECUTE tier_page({lit});"
-    rows, _, errors = psql.send(sql)
+    rows, _, errors = psql.send(f"SET LOCAL pg_trgm.similarity_threshold = {floor};\nEXPLAIN ({options}FORMAT JSON) EXECUTE tier_page({lit});")
     record["errors"].extend(errors)
     if errors or not rows:
         record["plan_violations"].append(f"no plan at floor {floor}")
@@ -173,15 +170,13 @@ def explain(psql: Psql, floor: str, options: str, lit: str, record: dict) -> dic
 
 
 def record_failed(record: dict) -> bool:
-    return bool(record["errors"] or record["plan_violations"] or record.get("baseline_errors")
-                or record.get("parity") is False)
+    return bool(record["errors"] or record["plan_violations"] or record.get("baseline_errors")) or record.get("parity") is False
 
 
 def run(args: argparse.Namespace) -> int:
     floors = tiers()
     sample = load_sample(args.queries, args.sample, args.seed)
-    out = Path(args.out)
-    out.mkdir(mode=0o700, parents=True)  # fresh and private: never clobber earlier reports
+    (out := Path(args.out)).mkdir(mode=0o700, parents=True)  # fresh and private: never clobber earlier reports
     psql = Psql(pg_env())
     try:
         psql.send("\\timing on")
@@ -201,11 +196,12 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
         for index, q in enumerate(sample):
             lit = literal(q)
             record: dict = {"q": q, "tiers": [], "errors": [], "plan_violations": []}
-            # One snapshot for the tiers and the baseline; a statement prepared
-            # per search like the Worker's, so its plan cache starts fresh.
+            # One snapshot for tiers and baseline; statements prepared per search, like the Worker.
             rows, _, errors = psql.send(
                 "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSHOW transaction_read_only;\n"
                 f"PREPARE tier_page(text) AS {page_sql(RELEASE_SQL, args.limit)};"
+                + (f"\nPREPARE pre_change(text) AS {page_sql(PRE_CHANGE_RELEASE_SQL, args.limit)};"
+                   if args.baseline else "")
             )
             if errors or rows != ["on"]:
                 raise SystemExit("transaction is not read-only; refusing to run")
@@ -225,14 +221,13 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
             record.update(ms=round(elapsed, 2), rows=len(page))
             if args.baseline and not record["errors"]:
                 rows, times, errors = psql.send(
-                    "SET LOCAL pg_trgm.similarity_threshold = 0.3;\n"
-                    f"{page_sql(PRE_CHANGE_RELEASE_SQL.replace('$1', lit), args.limit)};"
+                    f"SET LOCAL pg_trgm.similarity_threshold = 0.3;\nEXECUTE pre_change({lit});"
                 )
                 record["baseline_ms"] = round(sum(times), 2)
                 record.update({"baseline_errors": errors} if errors else {"parity": rows == page})
             if not record["errors"] and not record.get("baseline_errors"):
                 # After the timed tiers; custom plans, as the Worker's <= 4 executions get.
-                psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")
+                record["errors"].extend(psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")[2])
                 for tier in record["tiers"]:
                     plan = explain(psql, tier["floor"], "", lit, record)
                     if plan:
@@ -243,7 +238,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
                     if analyzed:
                         plans.append({"q": q, "floor": floor, "explain": analyzed})
                         record["plan_violations"].extend(plan_violations(analyzed["Plan"], args.limit, True))
-            psql.send("ROLLBACK;\nDEALLOCATE tier_page;")
+            record["errors"].extend(psql.send("ROLLBACK;\nDEALLOCATE ALL;")[2])
             failed = record_failed(record)
             failures += failed
             results.append(record)
@@ -256,13 +251,11 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
     summary = {
         "queries": len(results), "limit": args.limit, "tiers": floors,
         "rtt_ms_median": round(statistics.median(rtts), 2),
-        "p50_ms": pct(ms, 0.50), "p95_ms": pct(ms, 0.95), "p99_ms": pct(ms, 0.99),
-        "max_ms": max(ms, default=None),
+        "p50_ms": pct(ms, 0.50), "p95_ms": pct(ms, 0.95), "p99_ms": pct(ms, 0.99), "max_ms": max(ms, default=None),
         "over_deadline": sum(1 for r in results if r["errors"] or r["ms"] > DEADLINE_MS),
         "errors": sum(1 for r in results if r["errors"]), "failed": failures,
         "plan_violations": sum(1 for r in results if r["plan_violations"]),
-        "tier_used": {f: sum(1 for r in results if r["tiers"] and r["tiers"][-1]["floor"] == f)
-                      for f in floors},
+        "tier_used": {f: sum(r["tiers"][-1]["floor"] == f for r in results) for f in floors},
     }
     if args.baseline:
         base = [r["baseline_ms"] for r in results if "baseline_ms" in r and "baseline_errors" not in r]
