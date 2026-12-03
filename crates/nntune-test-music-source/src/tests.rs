@@ -55,25 +55,15 @@ fn search_by_isrc_upc_and_artist_title() {
 
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.catalogue[1].duration_ms = u32::MAX;
-    let long = get(&MusicSourceStub::new(config), "/v1/match?isrc=ZZNNT2600002");
-    assert_eq!(
-        long.json()["items"][0]["duration"],
-        4_294_967,
-        "rounds without overflow"
-    );
+    let long = get(&MusicSourceStub::new(config), "/v1/match?isrc=ZZNNT2600002").json();
+    assert_eq!(long["items"][0]["duration"], 4_294_967, "no overflow");
 
     let mut config = StubConfig::with_default_catalogue(KEY);
     let template = config.catalogue[0].clone();
     config.catalogue = (0..11).map(|_| template.clone()).collect();
-    let many = get(
-        &MusicSourceStub::new(config),
-        &format!("/v1/match?upc={DEFAULT_UPC}"),
-    );
-    assert_eq!(
-        many.json()["items"].as_array().unwrap().len(),
-        10,
-        "default limit"
-    );
+    let url = format!("/v1/match?upc={DEFAULT_UPC}");
+    let many = get(&MusicSourceStub::new(config), &url).json();
+    assert_eq!(many["items"].as_array().unwrap().len(), 10, "default limit");
 
     let album = get(&s, &format!("/v1/match?upc={DEFAULT_UPC}")).json();
     let ids: Vec<_> = album["items"]
