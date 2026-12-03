@@ -354,6 +354,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT="https://objects.example.test",
             PRIVATE_PLAYBACK_STAGING_S3_REGION="test-region",
             PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION,
+            PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE="true",
             PRIVATE_PLAYBACK_STAGING_ROOT_VERSION="22222222-2222-4222-8222-222222222222",
         )
         generator = step_text(job_text(wf_text, "staging-stream"), "Generate staging wrangler.toml")
@@ -489,6 +490,8 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         check(stage["vars"].get("ENVIRONMENT") == "staging", f"{label}: Stream environment mismatch")
         check(stage["vars"].get("PRIVATE_PLAYBACK_READ_OBSERVATION") == (OBSERVATION if mirror else None),
               f"{label}: Stream observation selector mismatch")
+        check(stage["vars"].get("PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE") == ("true" if mirror else None),
+              f"{label}: Stream pipelined first-byte selector mismatch")
     if worker == "api":
         summary = Path(summary_env["GITHUB_STEP_SUMMARY"]).read_text()
         staging = config["env"]["staging"]

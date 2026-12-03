@@ -238,6 +238,11 @@ def render(source, env):
             if not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{64}", observation):
                 raise ValueError("Invalid staged private read observation selector")
             lines.append(f"PRIVATE_PLAYBACK_READ_OBSERVATION = {json.dumps(observation)}")
+        pipelined = env.get("PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE", "")
+        if pipelined not in ("", "false", "true"):
+            raise ValueError("PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE has an invalid value")
+        if pipelined == "true":
+            lines.append('PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE = "true"')
         lines.extend(("", "[env.staging.limits]", "subrequests = 132000"))
     for group, entries in bindings.items():
         if group == "name":

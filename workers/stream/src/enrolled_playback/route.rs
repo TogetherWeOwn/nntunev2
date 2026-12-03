@@ -213,7 +213,15 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             None => Ok(None),
         }
     };
-    let (mut play, mut cached) = try_join(open, prefetch).await?;
+    let (mut play, mut cached) = match try_join(open, prefetch).await {
+        Ok(opened) => opened,
+        // The overlapped lease check may predate resolve; a displaced lease
+        // answers 404 as the serial path would, not a retryable 502.
+        Err(_) if pipelined && !source.lease_live(&grant).await => {
+            return Err(ApiError::not_found());
+        }
+        Err(error) => return Err(error),
+    };
     let mut start = Some(|| {
         start(ResponseRange {
             status,

@@ -427,6 +427,42 @@ async fn pipelined_media_failure_returns_without_waiting_for_the_sidecar() {
     assert!(output.into_inner().is_empty());
 }
 
+#[tokio::test]
+async fn pipelined_media_failure_after_displacement_returns_not_found() {
+    // Displaced: the overlapped first check passes and the next one fails.
+    let source = TracedSource {
+        inner: Source::new(Fault::Displaced),
+        events: RefCell::default(),
+        media_fails: true,
+    };
+    source.inner.pipelined.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: None,
+        trace_id: None,
+    };
+    let mut started = false;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        serve::<_, Writer<'_>>(
+            &req,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || source.inner.time(),
+            |_| {
+                started = true;
+                Ok(None)
+            },
+            |_| panic!("nothing is delivered"),
+        ),
+    )
+    .await
+    .expect("a failed media GET does not wait for its pending sidecar");
+    assert_eq!(outcome.map_err(|error| error.status), Err(404));
+    assert!(!started);
+}
+
 struct DeadlineSource {
     inner: Source,
     snapshot_until: SystemTime,
