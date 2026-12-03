@@ -1538,13 +1538,26 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::track_requests::CreateOutcome, StoreError>> {
         async { Err(StoreError) }
     }
-    /// The admin queue's global sweep, gated like the admin writes
-    /// (`false`: the actor no longer qualifies; nothing swept).
-    fn admin_sweep_track_requests(
+    /// The admin queue after its global sweep, in one transaction gated
+    /// like the admin writes (`None`: the actor no longer qualifies).
+    fn admin_track_requests(
         &self,
         _actor_user_id: &str,
         _now: u64,
-    ) -> impl Future<Output = Result<bool, StoreError>> {
+    ) -> impl Future<Output = Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+    /// Claim a member rate slot in one transaction under the user-row
+    /// deletion fence (`None`: missing or fenced account; no slot written).
+    fn reserve_member_rate_limit(
+        &self,
+        _user_id: &str,
+        _action: &str,
+        _limit: u64,
+        _now: u64,
+        _window_secs: u64,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
         async { Err(StoreError) }
     }
     /// Fulfil open requests whose target now has a shared ledger row:
@@ -1554,12 +1567,6 @@ pub trait Store {
         _now: u64,
         _supporter: Option<&str>,
     ) -> impl Future<Output = Result<u64, StoreError>> {
-        async { Err(StoreError) }
-    }
-    /// The admin queue: open first, most supported first.
-    fn admin_track_requests(
-        &self,
-    ) -> impl Future<Output = Result<Vec<crate::track_requests::TrackRequestRow>, StoreError>> {
         async { Err(StoreError) }
     }
     /// Set one request's status from `expected` at `expected_revision`,
@@ -12205,21 +12212,56 @@ pub(crate) mod tests {
                 .push((id, user_id.to_string(), now));
             Ok(outcome)
         }
-        async fn admin_sweep_track_requests(
+        async fn admin_track_requests(
             &self,
             actor_user_id: &str,
             now: u64,
-        ) -> Result<bool, StoreError> {
-            let admin = crate::admin::is_admin_role(
+        ) -> Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError> {
+            if !crate::admin::is_admin_role(
                 self.user_roles
                     .borrow()
                     .get(actor_user_id)
                     .map(String::as_str),
-            ) && !self.deleting_users.borrow().contains(actor_user_id);
-            if admin {
-                self.sweep_track_requests(now, None).await?;
+            ) || self.deleting_users.borrow().contains(actor_user_id)
+            {
+                return Ok(None);
             }
-            Ok(admin)
+            self.sweep_track_requests(now, None).await?;
+            let supporters = self.track_supporters.borrow();
+            let mut rows: Vec<_> = self
+                .track_requests
+                .borrow()
+                .iter()
+                .map(|row| crate::track_requests::TrackRequestRow {
+                    supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
+                    ..row.clone()
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                (a.status != "open")
+                    .cmp(&(b.status != "open"))
+                    .then(b.supporters.cmp(&a.supporters))
+                    .then(b.created_at.cmp(&a.created_at))
+                    .then(a.id.cmp(&b.id))
+            });
+            Ok(Some(rows))
+        }
+        async fn reserve_member_rate_limit(
+            &self,
+            user_id: &str,
+            action: &str,
+            limit: u64,
+            now: u64,
+            window_secs: u64,
+        ) -> Result<Option<bool>, StoreError> {
+            if !self.users.borrow().contains_key(user_id)
+                || self.deleting_users.borrow().contains(user_id)
+            {
+                return Ok(None);
+            }
+            self.reserve_rate_limit(user_id, action, limit, now, window_secs)
+                .await
+                .map(Some)
         }
         async fn sweep_track_requests(
             &self,
@@ -12240,28 +12282,6 @@ pub(crate) mod tests {
                 }
             }
             Ok(swept)
-        }
-        async fn admin_track_requests(
-            &self,
-        ) -> Result<Vec<crate::track_requests::TrackRequestRow>, StoreError> {
-            let supporters = self.track_supporters.borrow();
-            let mut rows: Vec<_> = self
-                .track_requests
-                .borrow()
-                .iter()
-                .map(|row| crate::track_requests::TrackRequestRow {
-                    supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
-                    ..row.clone()
-                })
-                .collect();
-            rows.sort_by(|a, b| {
-                (a.status != "open")
-                    .cmp(&(b.status != "open"))
-                    .then(b.supporters.cmp(&a.supporters))
-                    .then(b.created_at.cmp(&a.created_at))
-                    .then(a.id.cmp(&b.id))
-            });
-            Ok(rows)
         }
         async fn admin_set_track_request_status(
             &self,

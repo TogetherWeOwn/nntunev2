@@ -850,21 +850,22 @@ async fn audit(
     Ok(())
 }
 
-/// The admin queue's global fulfilment sweep, behind the same actor gate
-/// as the admin writes: a demoted or deletion-fenced admin sweeps
-/// nothing. `false` when the actor no longer qualifies.
-pub async fn admin_sweep_on(
+/// The admin queue read: its global fulfilment sweep and the queue itself
+/// in one transaction behind the same actor gate as the admin writes, so
+/// a demoted or deletion-fenced admin sweeps and reads nothing (`None`).
+pub async fn admin_queue_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
     now: u64,
-) -> Result<bool, StoreError> {
+) -> Result<Option<Vec<TrackRequestRow>>, StoreError> {
     let tx = client.transaction().await.map_err(|_| StoreError)?;
     if !actor_is_admin(&tx, actor_user_id).await? {
-        return Ok(false);
+        return Ok(None);
     }
     sweep_fulfilled_on(&tx, now, None).await?;
+    let queue = admin_requests_on(&tx).await?;
     tx.commit().await.map_err(|_| StoreError)?;
-    Ok(true)
+    Ok(Some(queue))
 }
 
 /// Set one request's status with its audit row, only from the caller's
