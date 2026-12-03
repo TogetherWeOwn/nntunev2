@@ -74,20 +74,23 @@
 
 	onMount(() => {
 		const unsubscribe = subscribeLocalAuthTransition(() => clear());
-		void (async () => {
-			await run(undefined, (client, signal) => client.readSessionBinding(signal), (read, fence) => {
-				owner = fence;
-				binding = read;
-			}, (cause) => denied(cause) || clear());
-			if (!owner) return;
-			await run(owner, (client, signal) => client.readAdminTrackRequests(signal), (read) => {
-				if (sameSession(read)) queue = read.requests;
-			}, (cause) => denied(cause) || clear());
-			if (!owner) return;
-			await run(owner, (client, signal) => client.readAdminPlanFeatures(signal), applyPlans, (cause) => denied(cause) || clear());
-		})();
+		void load();
 		return () => { account.dispose(); unsubscribe(); clear(); };
 	});
+
+	/** Read a fresh session binding, then the queue and plans under it. */
+	async function load() {
+		await run(undefined, (client, signal) => client.readSessionBinding(signal), (read, fence) => {
+			owner = fence;
+			binding = read;
+		}, (cause) => denied(cause) || clear());
+		if (!owner) return;
+		await run(owner, (client, signal) => client.readAdminTrackRequests(signal), (read) => {
+			if (sameSession(read)) queue = read.requests;
+		}, (cause) => denied(cause) || clear());
+		if (!owner) return;
+		await run(owner, (client, signal) => client.readAdminPlanFeatures(signal), applyPlans, (cause) => denied(cause) || clear());
+	}
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
 		apply: (result: T, fence: Fence) => void, fail: (cause: unknown) => void) {
@@ -191,7 +194,7 @@
 	];
 </script>
 
-<svelte:window onpagehide={() => clear()} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
+<svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Track requests</title></svelte:head>
 
 <main class="nt-wrap">
