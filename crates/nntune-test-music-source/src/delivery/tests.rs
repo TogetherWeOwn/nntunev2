@@ -25,6 +25,16 @@ fn req(key: &str, method: &str, url: &str, body: &str) -> Request {
     }
 }
 
+/// A keyless GET, as a signed-link download is sent.
+fn anon(url: &str) -> Request {
+    let (method, url) = ("GET".into(), url.into());
+    Request {
+        method,
+        url,
+        ..Default::default()
+    }
+}
+
 fn start(s: &MusicSourceStub, key: &str, id: &str, now: u64) -> Response {
     start_to(s, key, id, CALLBACK, now)
 }
@@ -49,11 +59,7 @@ fn signed_link_serves_the_flac_until_it_expires() {
     assert_eq!(issued["expires_at"], 410);
     let url = issued["url"].as_str().unwrap();
     assert!(url.starts_with("https://music.example.com/v1/files/job-1.0?") && !url.contains(KEY));
-    let anonymous = Request {
-        method: "GET".into(),
-        url: url.into(),
-        ..Default::default()
-    };
+    let anonymous = anon(url);
     let flac = s.handle(&anonymous, 409);
     assert_eq!(flac.status, 200);
     assert_eq!(header(&flac.headers, "content-type"), Some("audio/flac"));
@@ -63,7 +69,7 @@ fn signed_link_serves_the_flac_until_it_expires() {
         assert_eq!(s.handle(&anonymous, at).status, 403, "expired at {at}");
     }
     // The signature covers the expiry.
-    let tampered = req(KEY, "GET", &url.replace("expires=410", "expires=999"), "");
+    let tampered = anon(&url.replace("expires=410", "expires=999"));
     assert_eq!(s.handle(&tampered, 200).status, 403);
 }
 
@@ -84,7 +90,7 @@ fn links_only_for_files_the_job_published() {
         .as_str()
         .unwrap()
         .replace("/job-2.0?", "/job-1.0?");
-    assert_eq!(s.handle(&req(KEY, "GET", &url, ""), 3).status, 403);
+    assert_eq!(s.handle(&anon(&url), 3).status, 403);
     assert_eq!(link(&s, "job-1", "job-2.0", 3).status, 404); // another job's file
     for alias in ["job-1.00", "job-1.+0", "job-1.1", "job-1"] {
         assert_eq!(link(&s, "job-1", alias, 3).status, 404, "{alias}");
@@ -123,7 +129,7 @@ fn nothing_before_creation_and_edge_inputs_are_refused() {
     assert_eq!(link(&s, "job-1", "job-1.0", 99).status, 404);
     assert_eq!(link(&s, "job-1", "job-1.0", 100).status, 200);
     assert_eq!(s.take_callbacks(100).len(), 1);
-    let malformed = req(KEY, "GET", "/v1/files/job-1.0?expires=soon&sig=00", "");
+    let malformed = anon("/v1/files/job-1.0?expires=soon&sig=00");
     assert_eq!(s.handle(&malformed, 100).status, 403, "malformed expiry");
     start(&s, KEY, "trk-2", u64::MAX - 1);
     let overflow = link(&s, "job-2", "job-2.0", u64::MAX - 1);
