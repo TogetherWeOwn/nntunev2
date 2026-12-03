@@ -159,3 +159,89 @@ async fn mirror_evidence_keeps_ambiguity_visible() {
         "a compilation credit is no evidence"
     );
 }
+
+const C: &str = "c3c3c3c3-0000-4000-8000-0000000000";
+
+/// Text evidence never confirms past what it saw: an alternate take whose
+/// twin's home is a compilation, a title twin spelled with the letter-class
+/// apostrophe, a recording homed on another artist's release, and an artist
+/// whose releases overrun the bound. The source may spell a credit with the
+/// letter-class apostrophe and still match.
+#[tokio::test]
+async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{C}01', 'Credit Fixture'), \
+               ('{C}02', 'Other Performer'), ('{C}03', 'Fixture N'' Credit'), \
+               ('{C}04', 'Prolific Fixture');
+             INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
+               ON CONFLICT DO NOTHING;
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
+               ('{C}10', '{C}01', 'Album'), ('{C}11', '{VARIOUS}', 'Comp'), \
+               ('{C}12', '{C}02', 'Theirs'), ('{C}13', '{C}03', 'Lone'), \
+               ('00000000-0000-4000-8000-0000000000e1', '{C}04', 'First');
+             INSERT INTO mb_release (mbid, artist_mbid, title) \
+               SELECT md5('prolific' || i)::uuid, '{C}04', 'More' FROM generate_series(1, 1000) i;
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{C}20', '{C}11', 'Credit Song', 200000), ('{C}21', '{C}10', 'Credit Song', 200400), \
+               ('{C}22', '{C}10', 'Rock ''n'' Roll', 180000), \
+               ('{C}23', '{C}10', 'Rock \u{2bc}n\u{2bc} Roll', 180300), \
+               ('{C}24', '{C}12', 'Borrowed Song', 150000), ('{C}25', '{C}13', 'Lone Song', 150000), \
+               ('{C}26', '00000000-0000-4000-8000-0000000000e1', 'Only Song', 120000);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{C}10', '{C}20', 1, 1), ('{C}11', '{C}20', 1, 1), ('{C}10', '{C}21', 1, 2), \
+               ('{C}10', '{C}22', 1, 3), ('{C}10', '{C}23', 1, 4), ('{C}10', '{C}24', 1, 5), \
+               ('{C}12', '{C}24', 1, 1), ('{C}13', '{C}25', 1, 1), \
+               ('00000000-0000-4000-8000-0000000000e1', '{C}26', 1, 1);"
+        ))
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
+    let outcome = |artist: &str, title: &str, ms: u32| {
+        let mut t = track("s-6", 1);
+        (t.isrc, t.artist, t.title) = (None, artist.into(), title.into());
+        t.duration_ms = Some(ms);
+        let mirror = &mirror;
+        async move { mirror.match_track(&t).await.unwrap() }
+    };
+    let ambiguous = MatchOutcome::NeedsReview {
+        reasons: vec![ReviewReason::ArtistTitleAmbiguous],
+    };
+    for (artist, title, ms, why) in [
+        (
+            "Credit Fixture",
+            "Credit Song",
+            200_000,
+            "the compilation-homed take is seen",
+        ),
+        (
+            "Credit Fixture",
+            "Rock 'n' Roll",
+            180_000,
+            "the U+02BC twin is seen",
+        ),
+        (
+            "Credit Fixture",
+            "Borrowed Song",
+            150_000,
+            "another artist's recording",
+        ),
+        (
+            "Prolific Fixture",
+            "Only Song",
+            120_000,
+            "past the release bound",
+        ),
+    ] {
+        assert_eq!(outcome(artist, title, ms).await, ambiguous, "{why}");
+    }
+    let lone = MatchOutcome::RecordingMatch {
+        recording_mbid: format!("{C}25"),
+        basis: MatchBasis::ArtistTitleLength,
+    };
+    assert_eq!(
+        outcome("Fixture N\u{2bc} Credit", "Lone Song", 150_000).await,
+        lone
+    );
+}
