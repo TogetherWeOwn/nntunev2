@@ -36,6 +36,7 @@ import subprocess
 import tempfile
 
 import apply_migration
+import production_migrate
 
 
 TEST_URL = "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci"
@@ -64,6 +65,55 @@ def assert_psql_fails(env, sql):
                             capture_output=True, timeout=15)
     # Never print connection details or database stderr.
     assert result.returncode != 0, "expected psql to fail, but it succeeded"
+
+
+def run_owner_invitation_case(env):
+    root = pathlib.Path(__file__).resolve().parents[2] / "migrations"
+    for name in ("0002_auth_vault.sql", "0033_invite_codes.sql", "0060_invite_expiry_observation.sql"):
+        run_psql(env, (root / name).read_text())
+
+    email = "owner@example.test"
+    code = "A" * 22
+
+    def invite(address=email, value=code):
+        production_migrate.ensure_owner_invitation(env, address, value, apply_migration.psql)
+
+    def row():
+        return scalar(env, "SELECT row_to_json(i)::text FROM public.invite_codes i ORDER BY id;")
+
+    def expect_refused(address=email, value=code):
+        before = row()
+        try:
+            invite(address, value)
+        except ValueError:
+            assert row() == before
+        else:
+            raise AssertionError("an ineligible invitation was accepted")
+
+    invite()
+    initial = row()
+    invite()
+    assert row() == initial, "a live invite must not be extended"
+    run_psql(env, "UPDATE public.invite_codes SET expires_at = 1;")
+    expired = row()
+    expect_refused(email, "B" * 22)
+    expect_refused("other@example.test")
+    run_psql(env, "UPDATE public.invite_codes SET used = true;")
+    expect_refused()
+    run_psql(env, "UPDATE public.invite_codes SET used = false, revoked_at = 2;")
+    expect_refused()
+    run_psql(env, "UPDATE public.invite_codes SET revoked_at = NULL;")
+    invite()
+    assert scalar(env, """
+        SELECT count(*) = 1 AND min(expires_at) > extract(epoch FROM statement_timestamp())
+        FROM public.invite_codes;
+    """) == "t"
+    run_psql(env, "UPDATE public.invite_codes SET expires_at = 1;")
+    assert row() == expired, "renewal must change only the expiry"
+
+    run_psql(env, "UPDATE public.invite_codes SET expiry_observed_at = 2;")
+    expect_refused()
+    print("apply-migration-postgres: passed first-owner-invitation")
 
 
 MIGRATIONS = {
@@ -439,6 +489,7 @@ def main():
 
         import apply_migration_runtime_cases
         apply_migration_runtime_cases.run(env, test_env)
+        run_owner_invitation_case(test_env)
     finally:
         run_psql(env, f"DROP DATABASE {TEST_DB};")
 
