@@ -80,6 +80,32 @@ test('recovery crosses rotated secrets only to restore the pinned resting builds
   assert.equal(wrongBaseline.retired.size, 0);
 });
 
+test('arm retirement verifies absence after an unusable delete response', async () => {
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  for (const deleted of [true, false]) {
+    const fixture = provider();
+    const deletes = [];
+    const request = async (path, method, ...options) => {
+      if (method !== 'DELETE') return fixture.mock(path, method, ...options);
+      const version = path.split('/').at(-1);
+      deletes.push(version);
+      if (deleted) await fixture.mock(path, method, ...options);
+      throw new Error('Unusable retirement response');
+    };
+    if (deleted) {
+      await recoverSmokePair(request, plan);
+      assert.deepEqual(deletes, [apiVersion, companionApiVersion, streamVersion]);
+      assert.deepEqual(fixture.retired, new Set(deletes));
+    } else {
+      await assert.rejects(recoverSmokePair(request, plan), /Unusable retirement response/);
+      assert.deepEqual(deletes, [apiVersion]);
+      assert.equal(fixture.retired.size, 0);
+    }
+    assert.deepEqual(fixture.changes, []);
+  }
+});
+
 test('production smoke disarms API and Stream before cleanup on success, failure and cancellation', async () => {
   for (const result of ['success', 'failure', 'cancel', 'companion-failure']) {
     const { mock, changes, retired } = provider();

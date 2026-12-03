@@ -10037,9 +10037,6 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             ) {
                 response
                     .extra_headers
-                    .push(("cache-control".into(), "no-store".into()));
-                response
-                    .extra_headers
                     .push(("x-nntune-smoke-version".into(), version));
             }
         }

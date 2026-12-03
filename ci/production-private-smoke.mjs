@@ -77,7 +77,13 @@ async function restore(api, plan, pair) {
     }
   }
   for (const path of retirement) {
-    await api(path, 'DELETE');
+    try {
+      await api(path, 'DELETE');
+    } catch (error) {
+      // The provider may apply the deletion even when its reply is unusable.
+      if (await api(path, 'GET', undefined, true) === null) continue;
+      throw error;
+    }
     requireMatch(await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
   }
 }
