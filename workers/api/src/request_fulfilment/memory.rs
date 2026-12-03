@@ -43,6 +43,8 @@ impl Mirror for MemoryMirror {
 pub struct MemoryStore {
     jobs: RefCell<BTreeMap<String, FulfilmentJob>>,
     notices: RefCell<Vec<String>>,
+    /// Human request ids each job fulfils when it turns playable.
+    joined: RefCell<BTreeMap<String, Vec<String>>>,
     fulfilled: RefCell<Vec<String>>,
 }
 
@@ -61,10 +63,35 @@ impl MemoryStore {
 impl FulfilmentStore for MemoryStore {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
         let mut jobs = self.jobs.borrow_mut();
-        if jobs.contains_key(&job.request_id) {
+        let mut joined = self.joined.borrow_mut();
+        let id = &job.request_id;
+        let same = |j: &FulfilmentJob| {
+            j.target.kind == job.target.kind && j.target.mbid.eq_ignore_ascii_case(&job.target.mbid)
+        };
+        let auto = job.origin == Origin::AutoPopular;
+        if jobs.contains_key(id)
+            || joined.values().flatten().any(|r| r == id)
+            || (auto && jobs.values().any(same))
+        {
             return Ok(false);
         }
-        jobs.insert(job.request_id.clone(), job.clone());
+        let live = jobs
+            .values_mut()
+            .find(|j| same(j) && !matches!(j.state, State::Playable | State::Failed { .. }));
+        if let Some(live) = live {
+            live.origin = Origin::Human;
+            live.priority = live.priority.max(job.priority);
+            live.version += 1;
+            joined
+                .entry(live.request_id.clone())
+                .or_default()
+                .push(id.clone());
+            return Ok(true);
+        }
+        if !auto {
+            joined.insert(id.clone(), vec![id.clone()]);
+        }
+        jobs.insert(id.clone(), job.clone());
         Ok(true)
     }
 
@@ -112,9 +139,7 @@ impl FulfilmentStore for MemoryStore {
         if current.version != expected_version {
             return Ok(false);
         }
-        let became_playable = job.state == State::Playable
-            && current.state != State::Playable
-            && job.origin == Origin::Human;
+        let became_playable = job.state == State::Playable && current.state != State::Playable;
         jobs.insert(
             job.request_id.clone(),
             FulfilmentJob {
@@ -123,8 +148,16 @@ impl FulfilmentStore for MemoryStore {
             },
         );
         if became_playable {
-            self.fulfilled.borrow_mut().push(job.request_id.clone());
-            self.notices.borrow_mut().push(job.request_id.clone());
+            for id in self
+                .joined
+                .borrow()
+                .get(&job.request_id)
+                .into_iter()
+                .flatten()
+            {
+                self.fulfilled.borrow_mut().push(id.clone());
+                self.notices.borrow_mut().push(id.clone());
+            }
         }
         Ok(true)
     }
