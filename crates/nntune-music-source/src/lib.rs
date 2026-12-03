@@ -14,10 +14,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod config;
 pub mod ids;
+pub mod matching;
 pub mod transport;
 
+pub use config::{ApiKey, MusicSourceConfig};
 pub use ids::{FileId, Isrc, JobId, SourceId, Upc};
+pub use matching::{
+    MatchBasis, MatchOutcome, MbEvidence, MbRecording, MbRelease, MbReleaseTrack, ReviewReason,
+};
 pub use transport::{HttpRequest, HttpResponse, HttpTransport, Method, TransportError};
 
 /// Every failure a [`MusicSource`] call can report. Variants carry no
