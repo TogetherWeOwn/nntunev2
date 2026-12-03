@@ -12,6 +12,7 @@ use crate::request_fulfilment::{
     auto_popular_request_id, enqueue_request, EnqueueOutcome, FulfilmentDeps, Requester,
     StoreError, Target, TargetKind,
 };
+use nntune_popular_feed::FeedError;
 
 #[cfg(test)]
 #[path = "popular_feed_queue_tests.rs"]
@@ -31,13 +32,20 @@ pub struct FeedEnqueue {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EnqueueError {
+pub enum RunError {
+    Feed(FeedError),
     Store(StoreError),
     /// No trusted clock reading to date a job with; nothing more is queued.
     NoClock,
 }
 
-impl From<StoreError> for EnqueueError {
+impl From<FeedError> for RunError {
+    fn from(e: FeedError) -> Self {
+        Self::Feed(e)
+    }
+}
+
+impl From<StoreError> for RunError {
     fn from(e: StoreError) -> Self {
         Self::Store(e)
     }
@@ -63,7 +71,7 @@ pub async fn enqueue_matched<D: FulfilmentDeps>(
     recording_mbids: &[&str],
     budget: u32,
     now: i64,
-) -> Result<FeedEnqueue, EnqueueError> {
+) -> Result<FeedEnqueue, RunError> {
     let mut out = FeedEnqueue::default();
     for &mbid in recording_mbids {
         if out.queued.len() as u32 >= budget {
@@ -82,7 +90,7 @@ pub async fn enqueue_matched<D: FulfilmentDeps>(
             break;
         }
         let id = auto_popular_request_id(&target);
-        let clock = deps.now_unix().ok_or(EnqueueError::NoClock)?;
+        let clock = deps.now_unix().ok_or(RunError::NoClock)?;
         let at = i64::try_from(clock).unwrap_or(i64::MAX).max(now);
         match enqueue_request(deps, &id, target, Requester::AutoFeed, at).await? {
             EnqueueOutcome::Queued => out.queued.push(id),

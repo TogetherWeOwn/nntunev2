@@ -1,4 +1,5 @@
 use super::*;
+use crate::request_fulfilment::fixtures::block_on;
 use crate::request_fulfilment::memory::MemoryStore;
 use crate::request_fulfilment::{
     enqueue_request, FulfilmentSettings, MemoryDeps, Origin, Requester, Target, TargetKind,
@@ -7,7 +8,7 @@ use nntune_music_source::{MbEvidence, SourceTrack};
 use nntune_popular_feed::matching::Credit;
 use nntune_popular_feed::plan::{Candidate, Skip};
 use nntune_popular_feed::settings::Source;
-use nntune_popular_feed::Entry;
+use nntune_popular_feed::{Entry, FeedError};
 use std::cell::Cell;
 
 const RECS: [&str; 5] = [
@@ -21,12 +22,9 @@ const ARTIST: &str = "5b11f4ce-a62d-471e-81fc-a69a8278c7da";
 const BLOCKED: &str = "f27ec8db-af05-4f36-916e-3d57f91ecf5e";
 const DAY: i64 = CAP_WINDOW_SECS;
 
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    let mut cx = std::task::Context::from_waker(futures_util::task::noop_waker_ref());
-    match std::future::Future::poll(std::pin::pin!(f), &mut cx) {
-        std::task::Poll::Ready(v) => v,
-        std::task::Poll::Pending => panic!("fakes never pend"),
-    }
+fn target(mbid: &str) -> Target {
+    let (kind, mbid) = (TargetKind::Recording, mbid.into());
+    Target { kind, mbid }
 }
 
 fn deps() -> MemoryDeps {
@@ -74,14 +72,10 @@ struct Queued<'a>(&'a MemoryStore);
 
 impl History for Queued<'_> {
     async fn check(&self, c: &Candidate) -> Result<Option<Skip>, FeedError> {
-        let Some(mbid) = c.entry.recording_mbid.clone() else {
+        let Some(mbid) = &c.entry.recording_mbid else {
             return Ok(None);
         };
-        let target = Target {
-            kind: TargetKind::Recording,
-            mbid,
-        };
-        let held = self.0.has_job_for_target(&target).await;
+        let held = self.0.has_job_for_target(&target(mbid)).await;
         Ok(held.map_err(|_| FeedError::Store)?.then_some(Skip::Queued))
     }
 }
@@ -161,13 +155,11 @@ fn a_slow_run_dates_its_jobs_at_admission() {
     assert_eq!(queued(&run(&d, &s, &m, 0)), [id(RECS[0])]);
     assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 30);
 
-    // A run starting a day after the first run's start still sees that job.
     *d.clock.borrow_mut() = vec![DAY as u64 + 1];
     let next = run(&d, &s, &m, DAY).unwrap();
     assert_eq!((next.created_before, next.budget), (1, 0));
     assert!(next.enqueue.queued.is_empty());
 
-    // A clock behind the run's start never dates a job before it.
     let (d, m) = (deps(), Fake::default());
     *d.clock.borrow_mut() = vec![5];
     run(&d, &s, &m, 50);
@@ -233,10 +225,7 @@ fn a_mirror_error_stops_the_run_before_anything_is_queued() {
     let out = block_on(run_feed(&d, &settings(3, 25), charts(), &history, &m, 0));
     assert_eq!(out, Err(RunError::Feed(FeedError::Store)));
     assert_eq!(m.reads.get(), 2);
-    assert!(
-        d.store.job(&id(RECS[0])).is_none(),
-        "an earlier match is not queued"
-    );
+    assert!(d.store.job(&id(RECS[0])).is_none(), "earlier match queued");
 }
 
 #[test]

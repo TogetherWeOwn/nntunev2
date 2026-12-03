@@ -8,7 +8,7 @@
 mod dedupe_tests;
 mod deps;
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 mod matching;
 #[cfg(test)]
 mod matching_tests;

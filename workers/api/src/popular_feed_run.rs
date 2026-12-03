@@ -8,12 +8,12 @@
 //! lock). Dormant: nothing calls this yet, and both the feed's master
 //! switch and fulfilment are off by default.
 
-use crate::popular_feed_queue::{enqueue_matched, EnqueueError, FeedEnqueue};
-use crate::request_fulfilment::{FulfilmentDeps, FulfilmentStore, StoreError};
+pub use crate::popular_feed_queue::RunError;
+use crate::popular_feed_queue::{enqueue_matched, FeedEnqueue};
+use crate::request_fulfilment::{FulfilmentDeps, FulfilmentStore};
 use nntune_popular_feed::matching::{matched, resolve, Mirror, Resolution, Resolved};
 use nntune_popular_feed::plan::{plan, rank, Chart, History};
 use nntune_popular_feed::settings::Settings;
-use nntune_popular_feed::FeedError;
 
 #[cfg(test)]
 #[path = "popular_feed_run_tests.rs"]
@@ -37,35 +37,6 @@ pub struct FeedRun {
     /// Picks waiting for admin review, ID conflicts included.
     pub review: u32,
     pub enqueue: FeedEnqueue,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RunError {
-    Feed(FeedError),
-    Store(StoreError),
-    /// No trusted clock reading at admission.
-    NoClock,
-}
-
-impl From<FeedError> for RunError {
-    fn from(e: FeedError) -> Self {
-        Self::Feed(e)
-    }
-}
-
-impl From<EnqueueError> for RunError {
-    fn from(e: EnqueueError) -> Self {
-        match e {
-            EnqueueError::Store(e) => Self::Store(e),
-            EnqueueError::NoClock => Self::NoClock,
-        }
-    }
-}
-
-impl From<StoreError> for RunError {
-    fn from(e: StoreError) -> Self {
-        Self::Store(e)
-    }
 }
 
 /// Runs the feed once over `charts`. `None` when the feed or fulfilment is
