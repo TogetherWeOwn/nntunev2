@@ -77,8 +77,7 @@ fn clean(s: &str) -> Option<String> {
     (!out.is_empty() && !out.chars().any(char::is_control)).then_some(out)
 }
 
-/// A JSON object only. Derived structs also accept a positional array;
-/// this keeps their check for repeated fields.
+/// A JSON object only (derived structs also take arrays); repeats still fail.
 struct Obj<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {

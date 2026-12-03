@@ -60,8 +60,10 @@ fn tokens<'a>(html: &'a str, mut f: impl FnMut(Tok<'a>) -> bool) {
         }
         at = end + 1;
         if !close && (name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style")) {
-            let closing = format!("</{}", name.to_ascii_lowercase());
-            at = lower[at..].find(&closing).map_or(html.len(), |i| at + i);
+            let c = format!("</{}", name.to_ascii_lowercase());
+            let ends = |i: usize| lower[i + c.len()..].starts_with([' ', '\t', '\n', '/', '>']);
+            let mut found = lower[at..].match_indices(&c).map(|(i, _)| at + i);
+            at = found.find(|&i| ends(i)).unwrap_or(html.len());
         }
     }
     f(Tok::Text(&html[at..]));
@@ -174,13 +176,13 @@ pub fn parse(html: &str) -> Result<Vec<Entry>, FeedError> {
         match tok {
             Tok::Open(n) if is(n, "tbody") && !seen_body => (in_body, seen_body) = (true, true),
             _ if !in_body => {}
-            // A table inside a cell is not part of the chart.
+            // A table inside a cell is skipped; `</table>` ends the chart.
             Tok::Open(n) if is(n, "table") => nested += 1,
             Tok::Close(n) if is(n, "table") && nested > 0 => nested -= 1,
             _ if nested > 0 => {}
-            Tok::Open(n) | Tok::Close(n) if is(n, "tr") || is(n, "tbody") => {
+            Tok::Open(n) | Tok::Close(n) if is(n, "tr") || is(n, "tbody") || is(n, "table") => {
                 out.extend(row.take().as_deref().and_then(row_entry));
-                if matches!(tok, Tok::Close(_)) && is(n, "tbody") {
+                if matches!(tok, Tok::Close(_)) && !is(n, "tr") {
                     return false;
                 }
                 row = (matches!(tok, Tok::Open(_)) && is(n, "tr")).then(Vec::new);

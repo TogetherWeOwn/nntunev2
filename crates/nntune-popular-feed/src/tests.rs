@@ -202,7 +202,6 @@ fn html_chart_reads_position_artist_and_title() {
     for no_body in ["<table></table>", "<script><tbody></script>", "<tbody-x>"] {
         assert_eq!(html_chart::parse(no_body), Err(FeedError::Malformed));
     }
-    // Markup is tokenized, not split as strings.
     let html = r#"<!-- <tbody></tbody> --><table><tbody>
         <tr><th scope="row">12</th><td>+3</td>
             <td><a title="Tour > dates">A - B</a> - <a class='t'>Song (w/ Guests)</a> (w/ <a>C</a>)</td></tr>
@@ -223,13 +222,13 @@ fn chart_text_parsers_reject_hostile_input() {
     assert_eq!(html_chart::parse(&big), Err(FeedError::Malformed));
     assert_eq!(rss_chart::parse(big.as_bytes()), Err(FeedError::Malformed));
     // A tbody in a script or a longer tag name doesn't count.
-    let html = "<script>x='<tbody><tr><td>9</td><td>X - Y</td></tr></tbody>'</SCRIPT >\
+    let html = "<script>x='</scripture><tbody><tr><td>9<td>X - Y</tbody>'</SCRIPT >\
                 <tbody-x></tbody-x><tbody><tr><td>1</td><td>A&#0; - B</td></tr>\
                 <tr><td>2</td><td>A - B&#x1b;</td></tr><tr><td>3</td><td>A - B</td></tr></tbody>";
     assert_eq!(names(&html_chart::parse(html).unwrap()), [(3, "A", "B")]);
     // Rows may omit </tr>; a nested table and a lone link give no row.
     let rows = "<tbody><tr><th>1<td>A - B<tr><th>2<td><a>C - D</a>\
-                <tr><td>3</td><td><table><tr><td>9</td><td>X - Y</td></tr></table>E - F</td></tbody>";
+                <tr><td>3</td><td><table><tr><td>9</td><td>X - Y</td></tr></table>E - F</table>";
     assert_eq!(
         names(&html_chart::parse(rows).unwrap()),
         [(1, "A", "B"), (3, "E", "F")]
