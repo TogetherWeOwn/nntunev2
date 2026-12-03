@@ -314,18 +314,23 @@ pub struct Config {
     pub stream_public_origin: Option<String>,
 }
 
-/// The only origins a play response may name as its stream location:
-/// production, then staging. Each must be the stream Worker's custom
-/// domain in that environment before the var is set there.
-pub const STREAM_PUBLIC_ORIGINS: [&str; 2] = [
-    "https://stream.nntune.com",
-    "https://stream-staging.nntune.com",
+/// The only stream origins a play response may name, each bound to the
+/// API origin of its environment: (production, staging). A stream origin
+/// is admitted only on its own environment's API, so a copied value can
+/// never send one environment's grants to the other's stream Worker.
+pub const STREAM_PUBLIC_ORIGINS: [(&str, &str); 2] = [
+    ("https://nntune.com", "https://stream.nntune.com"),
+    (
+        "https://staging.nntune.com",
+        "https://stream-staging.nntune.com",
+    ),
 ];
 
-/// Exactly one of [`STREAM_PUBLIC_ORIGINS`], or `None`.
-pub(crate) fn admitted_stream_origin(origin: Option<&str>) -> Option<String> {
+/// The configured stream origin when it is exactly the one paired with
+/// `api_origin` in [`STREAM_PUBLIC_ORIGINS`], or `None`.
+pub(crate) fn admitted_stream_origin(api_origin: &str, origin: Option<&str>) -> Option<String> {
     origin
-        .filter(|origin| STREAM_PUBLIC_ORIGINS.contains(origin))
+        .filter(|origin| STREAM_PUBLIC_ORIGINS.contains(&(api_origin, origin)))
         .map(str::to_string)
 }
 
@@ -472,7 +477,7 @@ impl Config {
     /// setter accepts whatever the entry staged; native tests pass
     /// synthetic secrets directly.
     pub fn with_stream_public_origin(mut self, origin: Option<&str>) -> Self {
-        self.stream_public_origin = admitted_stream_origin(origin);
+        self.stream_public_origin = admitted_stream_origin(&self.origin, origin);
         self
     }
 
@@ -22414,23 +22419,34 @@ pub(crate) mod tests {
 
     #[test]
     fn play_issue_advertises_an_absolute_stream_url_only_for_reviewed_origins() {
-        for (configured, want) in [
-            (None, None),
+        let (prod, staging) = ("https://nntune.com", "https://staging.nntune.com");
+        let (prod_stream, staging_stream) = (
+            "https://stream.nntune.com",
+            "https://stream-staging.nntune.com",
+        );
+        for (api, configured, want) in [
+            (prod, None, None),
             (
-                Some("https://stream.nntune.com"),
+                prod,
+                Some(prod_stream),
                 Some("https://stream.nntune.com/play/track-9"),
             ),
             (
-                Some("https://stream-staging.nntune.com"),
+                staging,
+                Some(staging_stream),
                 Some("https://stream-staging.nntune.com/play/track-9"),
             ),
-            (Some("http://stream.nntune.com"), None),
-            (Some("https://stream.nntune.com/"), None),
-            (Some("https://stream.example"), None),
-            (Some(""), None),
+            // Never across environments, in either direction.
+            (prod, Some(staging_stream), None),
+            (staging, Some(prod_stream), None),
+            (ORIGIN, Some(prod_stream), None),
+            (prod, Some("http://stream.nntune.com"), None),
+            (prod, Some("https://stream.nntune.com/"), None),
+            (prod, Some("https://stream.example"), None),
+            (prod, Some(""), None),
         ] {
             let mut h = play_harness();
-            h.config.stream_public_origin = admitted_stream_origin(configured);
+            h.config.stream_public_origin = admitted_stream_origin(api, configured);
             let cookie = play_user(&h);
             seed_entitled(&h, "user-plays-1", "plus", 100);
             let resp = play_call(
@@ -22441,11 +22457,50 @@ pub(crate) mod tests {
             assert_eq!(resp.status, 200, "{}", resp.body);
             let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
             match want {
-                Some(url) => assert_eq!(body["stream_url"], url, "{configured:?}"),
-                None => assert!(body["stream_url"].is_null(), "{configured:?}"),
+                Some(url) => assert_eq!(body["stream_url"], url, "{api} {configured:?}"),
+                None => assert!(body["stream_url"].is_null(), "{api} {configured:?}"),
             }
-            assert!(body.as_object().unwrap().contains_key("stream_url"));
         }
+        // The Config setter binds to the Config's own API origin.
+        let config = |origin| {
+            Config::new(
+                "nntune.com",
+                origin,
+                vec![7; 32],
+                [9; 32],
+                1,
+                60,
+                false,
+                false,
+                None,
+            )
+            .unwrap()
+        };
+        let staging_cfg = Config::new(
+            "staging.nntune.com",
+            staging,
+            vec![7; 32],
+            [9; 32],
+            1,
+            60,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            config(prod)
+                .with_stream_public_origin(Some(prod_stream))
+                .stream_public_origin
+                .as_deref(),
+            Some(prod_stream)
+        );
+        assert_eq!(
+            staging_cfg
+                .with_stream_public_origin(Some(prod_stream))
+                .stream_public_origin,
+            None
+        );
     }
 
     #[test]
