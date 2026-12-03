@@ -24236,6 +24236,393 @@ pub(crate) mod tests {
         assert_eq!(*h.store.stream_seconds.borrow(), seconds);
     }
 
+    /// One playback call at `now` with a presented bearer and an optional
+    /// cookie/Origin, through the real gate and dispatch.
+    fn bearer_play_at(
+        h: &Harness,
+        now: u64,
+        secret: &str,
+        path: &str,
+        body: serde_json::Value,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+    ) -> (u16, serde_json::Value) {
+        let mut ctx = h.ctx();
+        ctx.now = now;
+        let req = Request {
+            method: "POST".to_string(),
+            path: path.to_string(),
+            cookie: cookie.map(str::to_string),
+            origin: origin.map(str::to_string),
+            authorization: Some(format!("Bearer {secret}")),
+            stripe_signature: None,
+            body: body.to_string().into_bytes(),
+        };
+        let resp = block_on(handle(&ctx, &req));
+        assert!(
+            resp.set_cookie.is_none(),
+            "bearer playback never sets a cookie"
+        );
+        let json = serde_json::from_str(&resp.body).unwrap_or(serde_json::Value::Null);
+        (resp.status, json)
+    }
+
+    /// [`play_bearer_harness`] with headless playback switched on.
+    fn headless_bearer_harness(scope: &str, occupied: bool) -> (Harness, String, String) {
+        let (mut h, cookie, secret) = play_bearer_harness(scope, occupied);
+        h.config = h.config.with_headless_playback(true);
+        // API-key plays need the track in the caller's library (ADR 0006).
+        let tracks = ["track-9", "track-10", "track-11"].map(unmatched_library_row);
+        h.store
+            .catalogue_library
+            .borrow_mut()
+            .insert("user-plays-1".into(), tracks.to_vec());
+        (h, cookie, secret)
+    }
+
+    /// [`play_harness`] with headless playback switched on.
+    fn headless_play_harness() -> Harness {
+        let mut h = play_harness();
+        h.config = h.config.with_headless_playback(true);
+        h
+    }
+
+    fn end_path(play_id: &str) -> String {
+        format!("/v1/plays/{play_id}/end")
+    }
+
+    #[test]
+    fn bearer_stream_read_issues_heartbeats_and_ends_without_cookie_or_origin() {
+        // Any presented cookie or Origin is ignored once the bearer gate
+        // admitted the key: the bearer is the only auth mode.
+        for (with_cookie, origin) in [(false, None), (true, Some("https://wrong-origin.example"))] {
+            let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
+            let cookie = with_cookie.then_some(cookie.as_str());
+            let call = |now, path: &str, body| {
+                bearer_play_at(&h, now, &secret, path, body, cookie, origin)
+            };
+            let (status, issued) = call(
+                NOW,
+                "/v1/plays",
+                serde_json::json!({"track_id": "track-9", "session_id": "player-1"}),
+            );
+            assert_eq!(status, 200, "{issued}");
+            assert!(issued["grant"].as_str().is_some_and(|g| !g.is_empty()));
+            let play_id = issued["play_id"].as_str().unwrap().to_string();
+            let epoch = issued["lease_epoch"].as_u64().unwrap();
+            assert_eq!(
+                issued["lease_expires_at"],
+                NOW + crate::playback::LEASE_TTL_SECS
+            );
+            assert_eq!(
+                issued["heartbeat_interval_secs"],
+                crate::playback::HEARTBEAT_INTERVAL_SECS
+            );
+            let beat = serde_json::json!({
+                "session_id": "player-1", "play_id": play_id, "lease_epoch": epoch,
+            });
+            // Heartbeats every 30 s keep the lease well past one 45 s TTL.
+            for t in [NOW + 30, NOW + 60, NOW + 90] {
+                let (status, body) = call(t, "/v1/plays/heartbeat", beat.clone());
+                assert_eq!(status, 200, "{body}");
+                assert_eq!(body["lease"], "active");
+                assert_eq!(body["lease_epoch"], epoch);
+                assert_eq!(
+                    body["lease_expires_at"],
+                    t + crate::playback::LEASE_TTL_SECS
+                );
+            }
+            // While held, another player of the same account is refused.
+            let next = serde_json::json!({"track_id": "track-10", "session_id": "player-2"});
+            let (status, _) = call(NOW + 91, "/v1/plays", next.clone());
+            assert_eq!(status, 429);
+            // End frees the lease at once: the next play starts in the
+            // same second without a takeover.
+            let end = serde_json::json!({"session_id": "player-1", "lease_epoch": epoch});
+            let (status, body) = call(NOW + 92, &end_path(&play_id), end.clone());
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                body,
+                serde_json::json!({"lease": "released", "lease_epoch": epoch})
+            );
+            let (status, body) = call(NOW + 92, "/v1/plays", next);
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["lease_epoch"], epoch + 1);
+            // The released player's heartbeat and repeated end report the
+            // new holder and never touch its row.
+            let holder = h.store.playback_leases.borrow()["user-plays-1"].clone();
+            let (_, body) = call(NOW + 93, "/v1/plays/heartbeat", beat);
+            assert_eq!(body["lease"], "superseded");
+            let (_, body) = call(NOW + 93, &end_path(&play_id), end);
+            assert_eq!(body["lease"], "superseded");
+            assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], holder);
+            // A key plays only tracks in its own library (ADR 0006).
+            let outside = serde_json::json!({
+                "track_id": "not-in-library", "session_id": "player-3", "takeover": true,
+            });
+            assert_eq!(call(NOW + 94, "/v1/plays", outside).0, 404);
+            assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], holder);
+        }
+    }
+
+    #[test]
+    fn play_end_is_exact_idempotent_and_fenced() {
+        let (h, _, secret) = headless_bearer_harness("stream:read", false);
+        let call = |now, path: &str, body| bearer_play_at(&h, now, &secret, path, body, None, None);
+        let (_, issued) = call(
+            NOW,
+            "/v1/plays",
+            serde_json::json!({"track_id": "track-9", "session_id": "player-1"}),
+        );
+        let play_id = issued["play_id"].as_str().unwrap().to_string();
+        let epoch = issued["lease_epoch"].as_u64().unwrap();
+        let held = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        // Wrong session, epoch or play leaves the live row untouched.
+        for (session, ep, play) in [
+            ("player-2", epoch, play_id.as_str()),
+            ("player-1", epoch + 1, play_id.as_str()),
+            ("player-1", epoch, "otherPlayId"),
+        ] {
+            let (status, body) = call(
+                NOW + 1,
+                &end_path(play),
+                serde_json::json!({"session_id": session, "lease_epoch": ep}),
+            );
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body["lease"], "superseded");
+            assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+        }
+        // Malformed bodies and ids fail before any lease read or write.
+        for (path, body) in [
+            (
+                end_path(&play_id),
+                serde_json::json!({"session_id": "player-1"}),
+            ),
+            (
+                end_path(&play_id),
+                serde_json::json!({"session_id": "", "lease_epoch": epoch}),
+            ),
+            (
+                end_path(&play_id),
+                serde_json::json!({"session_id": "player-1", "lease_epoch": epoch, "x": 1}),
+            ),
+            (
+                end_path("bad.id"),
+                serde_json::json!({"session_id": "player-1", "lease_epoch": epoch}),
+            ),
+        ] {
+            let (status, _) = call(NOW + 1, &path, body);
+            assert_eq!(status, 422, "{path}");
+        }
+        // Private play ids outside the cohort are hidden like the heartbeat.
+        let private = format!("{PRIVATE_PLAY_PREFIX}{}", "A".repeat(22));
+        let (status, _) = call(
+            NOW + 1,
+            &end_path(&private),
+            serde_json::json!({"session_id": "player-1", "lease_epoch": epoch}),
+        );
+        assert_eq!(status, 404);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+        let end = serde_json::json!({"session_id": "player-1", "lease_epoch": epoch});
+        let (_, body) = call(NOW + 2, &end_path(&play_id), end.clone());
+        assert_eq!(body["lease"], "released");
+        assert_eq!(
+            h.store.playback_leases.borrow()["user-plays-1"].expires_at,
+            0
+        );
+        // A heartbeat or renewal stamped before the release but landing
+        // after it cannot revive the ended play.
+        let stale_beat = serde_json::json!({
+            "session_id": "player-1", "play_id": play_id, "lease_epoch": epoch,
+        });
+        let (_, body) = call(NOW + 1, "/v1/plays/heartbeat", stale_beat);
+        assert_eq!(body["lease"], "expired");
+        let renewal = serde_json::json!({
+            "track_id": "track-9", "session_id": "player-1", "play_id": play_id,
+        });
+        let (status, _) = call(NOW + 1, "/v1/plays", renewal.clone());
+        assert_eq!(status, 409, "stale bearer renewal never starts a new play");
+        assert_eq!(
+            h.store.playback_leases.borrow()["user-plays-1"].expires_at,
+            0
+        );
+        // The same player starts its next track; a delayed renewal of the
+        // ended play is refused and leaves the new lease untouched.
+        let (status, next) = call(
+            NOW + 2,
+            "/v1/plays",
+            serde_json::json!({"track_id": "track-10", "session_id": "player-1"}),
+        );
+        assert_eq!(status, 200, "{next}");
+        let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        assert_eq!(current.play_id, next["play_id"].as_str().unwrap());
+        let (status, _) = call(NOW + 3, "/v1/plays", renewal);
+        assert_eq!(status, 409);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], current);
+        // A retry of the old end after an ambiguous failure is safe and
+        // never touches the new play.
+        let (status, body) = call(NOW + 3, &end_path(&play_id), end.clone());
+        assert_eq!((status, body["lease"].as_str()), (200, Some("superseded")));
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], current);
+        // Ending the new play, then retrying that end, reads expired.
+        let new_end = serde_json::json!({"session_id": "player-1", "lease_epoch": current.epoch});
+        let (_, body) = call(NOW + 3, &end_path(&current.play_id), new_end.clone());
+        assert_eq!(body["lease"], "released");
+        let (status, body) = call(NOW + 3, &end_path(&current.play_id), new_end);
+        assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
+        // A deleting account gets the typed 409 and no write.
+        h.store
+            .deleting_users
+            .borrow_mut()
+            .insert("user-plays-1".into());
+        let (status, body) = call(NOW + 4, &end_path(&play_id), end);
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(
+            h.store.playback_leases.borrow()["user-plays-1"].expires_at,
+            0
+        );
+    }
+
+    #[test]
+    fn play_end_by_session_cookie_frees_the_lease() {
+        let h = headless_play_harness();
+        let cookie = play_user(&h);
+        seed_entitled(&h, "user-plays-1", "plus", 100);
+        let issued = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-9", "session_id": "tab-a"}),
+        );
+        let issued: serde_json::Value = serde_json::from_str(&issued.body).unwrap();
+        // An end landing between a renewal's read and its touch: the
+        // renewal answers 409 and never reacquires the released lease.
+        let mut released = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        released.expires_at = 0;
+        *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(released.clone());
+        let racing = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({
+                "track_id": "track-9", "session_id": "tab-a", "play_id": issued["play_id"],
+            }),
+        );
+        assert_eq!(racing.status, 409, "{}", racing.body);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], released);
+        // Restore the live lease for the end below.
+        h.store.playback_leases.borrow_mut().insert(
+            "user-plays-1".into(),
+            crate::playback::LeaseRow {
+                expires_at: issued["lease_expires_at"].as_u64().unwrap(),
+                ..released
+            },
+        );
+        let path = end_path(issued["play_id"].as_str().unwrap());
+        let body = serde_json::json!({"session_id": "tab-a", "lease_epoch": issued["lease_epoch"]})
+            .to_string();
+        // Cookie mutations keep the exact-Origin pin.
+        let refused = h.call_full(
+            "POST",
+            &path,
+            Some(body.clone()),
+            Some(cookie.clone()),
+            None,
+        );
+        assert_eq!(refused.status, 401);
+        let ended = h.call_full(
+            "POST",
+            &path,
+            Some(body),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert_eq!(ended.status, 200, "{}", ended.body);
+        assert!(ended.body.contains("\"released\""));
+        // An unbound cookie renewal of the ended play cannot revive it.
+        let renewal = serde_json::json!({
+            "track_id": "track-9", "session_id": "tab-a", "play_id": issued["play_id"],
+        });
+        assert_eq!(play_call(&h, &cookie, renewal.clone()).status, 409);
+        // Nor can it replace the same session's next track.
+        let next = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-10", "session_id": "tab-a"}),
+        );
+        assert_eq!(next.status, 200, "{}", next.body);
+        let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        assert_eq!(play_call(&h, &cookie, renewal).status, 409);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], current);
+        // A different player still starts once the lease is free.
+        let next_end =
+            serde_json::json!({"session_id": "tab-a", "lease_epoch": current.epoch}).to_string();
+        let ended = h.call_full(
+            "POST",
+            &end_path(&current.play_id),
+            Some(next_end),
+            Some(cookie.clone()),
+            Some(ORIGIN),
+        );
+        assert!(ended.body.contains("\"released\""), "{}", ended.body);
+        let other = play_call(
+            &h,
+            &cookie,
+            serde_json::json!({"track_id": "track-10", "session_id": "tab-b"}),
+        );
+        assert_eq!(other.status, 200, "{}", other.body);
+        // A delayed renewal of tab-a's ended play cannot take tab-b's
+        // lease, even with takeover.
+        let held = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        let stale = serde_json::json!({
+            "track_id": "track-10", "session_id": "tab-a", "play_id": current.play_id,
+            "takeover": true,
+        });
+        assert_eq!(play_call(&h, &cookie, stale).status, 409);
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+        // Overlapping ends of tab-b's play: the one whose write finds the
+        // lease already released reports expired, not superseded.
+        let ended_row = crate::playback::LeaseRow {
+            expires_at: 0,
+            ..held.clone()
+        };
+        *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(ended_row);
+        let late = h.call_full(
+            "POST",
+            &end_path(&held.play_id),
+            Some(serde_json::json!({"session_id": "tab-b", "lease_epoch": held.epoch}).to_string()),
+            Some(cookie),
+            Some(ORIGIN),
+        );
+        assert!(late.body.contains("\"expired\""), "{}", late.body);
+    }
+
+    #[test]
+    fn play_end_route_shape_and_scope() {
+        use crate::native_rest::{scope_for_operation_with, RouteDecision, Scope};
+        for path in ["/v1/plays", "/v1/plays/heartbeat", "/v1/plays/p1/end"] {
+            assert_eq!(
+                scope_for_operation_with("POST", path, true),
+                RouteDecision::Bearer(Scope::StreamRead),
+                "{path}"
+            );
+        }
+        for path in ["/v1/plays//end", "/v1/plays/a/b/end", "/v1/plays/p1/end/"] {
+            assert_eq!(
+                scope_for_operation_with("POST", path, true),
+                RouteDecision::Deny,
+                "{path}"
+            );
+        }
+        for method in ["GET", "PUT", "DELETE"] {
+            assert_eq!(
+                scope_for_operation_with(method, "/v1/plays/p1/end", true),
+                RouteDecision::Deny
+            );
+        }
+        let h = headless_play_harness();
+        let resp = h.call_full("OPTIONS", "/v1/plays/p1/end", None, None, Some(ORIGIN));
+        assert_eq!(resp.status, 204);
+    }
+
     #[test]
     fn play_issue_in_scope_bearer_requires_origin_and_session() {
         for occupied in [false, true] {
