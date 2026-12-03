@@ -66,12 +66,17 @@ function edge(api, { zone, account }) {
   const domains = `/accounts/${account}/workers/domains`;
 
   async function inventory() {
-    const [{ result }, records, aliases] = await Promise.all([api(routes), listing(api, dns), listing(api, domains)]);
+    const [{ result }, { result: records, result_info: info }, aliases] = await Promise.all([
+      api(routes), api(dns + `?name.exact=${DOMAIN}&page=1&per_page=50`), listing(api, domains),
+    ]);
+    requireMatch(Array.isArray(records) && records.length <= 50 && info?.page === 1 &&
+      info.total_pages === 1 && info.count === records.length && records.every(record => record?.name === DOMAIN),
+    'Incomplete or mismatched apex DNS inventory');
     requireMatch(Array.isArray(result) && !aliases.some(row => touchesApex(row.hostname) || row.service === API) &&
       !result.some(row => row.script === API && ROUTES.get(row.pattern) !== API), 'Unexpected production API route or domain');
     return {
       routes: result.filter(row => touchesApex(row.pattern)),
-      dns: records.filter(row => touchesApex(row.name) && ['A', 'AAAA', 'CNAME'].includes(row.type)),
+      dns: records.filter(row => ['A', 'AAAA', 'CNAME'].includes(row.type)),
     };
   }
 
