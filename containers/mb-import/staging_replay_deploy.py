@@ -259,7 +259,6 @@ def mirror_plan(env, entries):
         ROLLBACK;""") if exists == "t" else ""
     recorded = [tuple(row.split(" ")) for row in rows.splitlines()]
     files = [file for file, _ in entries]
-    # Tracked history decides which pin applies; a later migration may restore an earlier schema.
     state = next((file for file in files[max(len(recorded) - 1, 0):] if MIRROR_SCHEMA.get(file) == schema), None)
     require(state in files, "unexpected_mirror_schema")
     # 0001 also seeds the import singleton; a schema-only match must not certify it.
@@ -285,7 +284,6 @@ def apply_migration(read, ref, env, file, record_only):
                 "--applied-by", f"mb-mirror-migrate {ref}", "--expect-database", "postgres"]
         result = subprocess.run(args + (["--record-only"] if record_only else []), capture_output=True, text=True,
                                 env={**ENV, "DATABASE_URL": url}, cwd=root, timeout=300)
-        # The runner's messages are fixed text with database output redacted.
         print((result.stdout + result.stderr).strip())
         require(result.returncode == 0, f"runner_refused_{file}")
 
@@ -325,6 +323,8 @@ def applier_locks():
             require(state == "LoadState=not-found", "applier_lock_unavailable")
         else:
             handle = stack.enter_context(path.open("a"))
+            # A lock created here must stay usable by the applier that owns the state directory.
+            os.fchown(handle.fileno(), path.parent.stat().st_uid, path.parent.stat().st_gid)
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -368,7 +368,6 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
         return
     require(digest == issued["plan"], "stale_plan")
     require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
-    # Recording historic receipts is its own approved step; it never runs with an apply.
     step = plan["record"] if mode == "mirror-record" else plan["apply"]
     require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
     for file, sha in step:

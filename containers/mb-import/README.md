@@ -449,8 +449,7 @@ a nonce, the mirror login, the command and runner bytes, receipts,
 schema and checkpoint; the first write dispatch consumes it. After any
 refusal or a restored backup, plan again and continue from its report.
 
-Run these steps only after the Rank 168 production release is confirmed
-finished.
+Run these steps only after the Rank 168 production release has finished.
 Production reuses this mirror through a read-only Hyperdrive
 ([personal production](../../docs/ops/personal-production.md)), so
 follow the [production release](../../CONTRIBUTING.md#production-releases)
