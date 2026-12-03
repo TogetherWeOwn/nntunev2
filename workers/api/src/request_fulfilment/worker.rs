@@ -12,8 +12,12 @@ use super::{
     FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, PulledFile,
     State, StoreError, Target, TargetKind,
 };
+use nntune_music_source::MusicSourceError as E;
 
 const MAX_STEPS_PER_JOB: usize = 8;
+/// Saved just before a start is sent; a later tick finding it fails the job
+/// rather than resend a start whose outcome is unknown.
+const START_SENT: &str = "source_start_sent";
 const TICK_BATCH: usize = 16;
 /// Files linked and handed off per step; most files one source job may list.
 const PULL_BATCH: usize = 8;
@@ -34,12 +38,13 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
         return Ok(report);
     }
     for mut job in deps.store().due(now, TICK_BATCH).await? {
+        let mut claimed = false;
         for _ in 0..MAX_STEPS_PER_JOB {
             if !job.state.is_workable() || job.due_at > now {
                 break;
             }
             let expected = job.version;
-            let next = step(deps, job.clone(), now).await?;
+            let next = step(deps, job.clone(), claimed, now).await?;
             if next == job {
                 break;
             }
@@ -48,6 +53,7 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
                 break;
             }
             report.advanced += 1;
+            claimed = next.last_error.as_deref() == Some(START_SENT);
             job = next;
             job.version = expected + 1;
         }
@@ -84,7 +90,6 @@ fn later(mut job: Job, due: i64) -> Job {
 /// A fetch holding its slot frees it only on a rejection. A lost reply may
 /// hide a started source job, so other errors back off (capped) without end.
 fn held_failure(s: &FulfilmentSettings, job: Job, e: MusicSourceError, now: i64) -> Job {
-    use MusicSourceError as E;
     let rejected = matches!(e, E::Unauthorized | E::BadRequest | E::NotFound);
     if rejected || matches!(e, E::InvalidInput(_) | E::InvalidConfig(_)) {
         return source_failure(s, job, e, now);
@@ -105,7 +110,9 @@ fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
     }
 }
 
-async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, StoreError> {
+type Step = Result<Job, StoreError>;
+
+async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64) -> Step {
     let settings = deps.settings();
     Ok(match job.state.clone() {
         State::Queued => transition(job, State::Matching, now, now),
@@ -131,10 +138,21 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
             else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
+            if job.last_error.as_deref() == Some(START_SENT) && !claimed {
+                return Ok(fail(job, "source_start_unconfirmed", now));
+            }
+            if !claimed {
+                job.last_error = Some(START_SENT.to_owned());
+                return Ok(job);
+            }
             match deps.source().start_fetch(&request).await {
                 Ok(fetch) => {
                     let state = held(scope, chosen, Some(fetch.job_id.to_string()));
                     transition(job, state, now, now)
+                }
+                // No idempotency key: a start with an unknown outcome is never resent.
+                Err(E::Timeout | E::Transport | E::Server { .. } | E::BadResponse(_)) => {
+                    fail(job, "source_start_unconfirmed", now)
                 }
                 Err(e) => held_failure(settings, job, e, now),
             }

@@ -49,8 +49,9 @@ pub struct HandoffError {
 /// The existing ingest path, idempotent per (request, file). `submit`
 /// fetches only from the configured source download origin over HTTPS,
 /// refuses redirects, streams under a byte cap, refuses a file without
-/// both `bytes` and `sha256` and verifies both before encrypted
-/// publication, and never logs or returns the link URL.
+/// `bytes`, verifies the size and any `sha256` the source declared (it
+/// hashes while streaming) before encrypted publication, and never logs
+/// or returns the link URL.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait IngestHandoff {
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError>;
