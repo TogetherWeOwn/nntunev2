@@ -151,6 +151,10 @@ where
     T: for<'de> Deserialize<'de>,
 {
     let (claims, allowance) = member(ctx, req, true, expected).await?;
+    let deleting = ctx.store.account_deleting(&claims.user_id).await;
+    if deleting.map_err(|_| internal())? {
+        return Err(account_deleting_response());
+    }
     let allowance = allowance.ok_or_else(not_eligible)?;
     let body = object_body::<T>(req).ok_or_else(|| validation_failed("invalid request"))?;
     match ctx
