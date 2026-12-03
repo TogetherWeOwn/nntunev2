@@ -1048,6 +1048,30 @@ pub fn tracks_page_statement() -> &'static str {
      ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6"
 }
 
+/// One page's bounded member batch: own-or-shared pairs of the first `$3`
+/// well-formed releases at or after the cursor release `$2` (NULL first),
+/// lowercased in mirror key order. Owner user id is `$1`.
+pub fn catalogue_member_pair_batch_statement() -> &'static str {
+    "WITH member AS (SELECT lower(l.release_mbid) AS release_mbid, lower(u.value) AS recording_mbid \
+     FROM library l, unnest(l.recording_mbids) AS u(value) \
+     WHERE (l.user_id = $1 OR l.user_id IS NULL) \
+     AND l.release_mbid ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+     AND ($2::text IS NULL OR lower(l.release_mbid) >= $2)), \
+     batch AS (SELECT DISTINCT release_mbid FROM member ORDER BY release_mbid LIMIT $3) \
+     SELECT DISTINCT m.release_mbid, m.recording_mbid FROM member m JOIN batch USING (release_mbid) \
+     ORDER BY release_mbid, recording_mbid"
+}
+
+/// Resume after every occurrence of `release_mbid` (a full batch whose
+/// rows ran out before the page limit).
+pub fn after_release(release_mbid: &str) -> Option<TrackCursor> {
+    Some(TrackCursor {
+        release_mbid: enrichment_key(release_mbid)?,
+        medium_no: i16::MAX,
+        track_no: i16::MAX,
+    })
+}
+
 /// App-side member releases carrying one recording, for the per-track
 /// read. Parameters: owner user id ($1), recording MBID lowercased through
 /// [`enrichment_key`] ($2). Rows are (release, recording) pairs for
@@ -2002,6 +2026,14 @@ mod tests {
             page.ends_with("ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6")
         );
         assert!(!page.contains("user_id") && !page.contains("caa_url"));
+        let batch = catalogue_member_pair_batch_statement();
+        assert!(batch.contains("(l.user_id = $1 OR l.user_id IS NULL)"));
+        assert!(batch.contains("lower(l.release_mbid) >= $2") && batch.contains("LIMIT $3"));
+        assert!(!batch.contains("mb_"));
+        let skip = after_release("AAAAAAAA-0000-4000-8000-000000000000").unwrap();
+        assert_eq!(skip.release_mbid, "aaaaaaaa-0000-4000-8000-000000000000");
+        assert_eq!(TrackCursor::decode(&skip.encode()), Some(skip.clone()));
+        assert!(after_release("not-an-mbid").is_none());
         let member = catalogue_member_recording_pairs_statement();
         assert!(member.contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
         assert!(!member.contains("mb_"));
