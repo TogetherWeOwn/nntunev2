@@ -85,19 +85,20 @@ impl History for Queued<'_> {
 }
 
 /// Every recording is canonical and credits `ARTIST`, except those in
-/// `blocked` (also `BLOCKED`) and `missing` (unknown to the mirror).
+/// `blocked` (also `BLOCKED`), `missing` (unknown to the mirror) and
+/// `failing` (a mirror error).
 #[derive(Default)]
 struct Fake {
     blocked: Vec<&'static str>,
     missing: Vec<&'static str>,
-    fail: bool,
+    failing: Vec<&'static str>,
     reads: Cell<u32>,
 }
 
 impl Mirror for Fake {
     async fn recording(&self, mbid: &str) -> Result<Option<Credit>, FeedError> {
         self.reads.set(self.reads.get() + 1);
-        if self.fail {
+        if self.failing.contains(&mbid) {
             return Err(FeedError::Store);
         }
         let mut artist_mbids = vec![ARTIST.to_owned()];
@@ -190,14 +191,19 @@ fn blocked_credits_and_unknown_recordings_are_not_queued() {
 #[test]
 fn a_mirror_error_stops_the_run_before_anything_is_queued() {
     let d = deps();
+    // The first pick resolves; the second lookup fails.
     let m = Fake {
-        fail: true,
+        failing: vec![RECS[1]],
         ..Fake::default()
     };
     let history = Queued(&d.store);
     let out = block_on(run_feed(&d, &settings(3, 25), charts(), &history, &m, 0));
     assert_eq!(out, Err(RunError::Feed(FeedError::Store)));
-    assert!(d.store.job(&id(RECS[0])).is_none());
+    assert_eq!(m.reads.get(), 2);
+    assert!(
+        d.store.job(&id(RECS[0])).is_none(),
+        "an earlier match is not queued"
+    );
 }
 
 #[test]
