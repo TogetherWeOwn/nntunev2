@@ -11,9 +11,7 @@ import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from staging_api_identity import (
-    HOST, Unavailable, decode, field, provider_result, read_response, require, valid,
-)
+from staging_api_identity import HOST, Unavailable, decode, field, provider_result, read_response, require, valid
 
 NAME = "nntune-web"
 HEX_ID = re.compile(r"[0-9a-f]{32}")
@@ -22,8 +20,7 @@ WRANGLER = Path(__file__).resolve().parents[2] / "apps/web/wrangler.toml"
 
 def reviewed_observability(path=WRANGLER):
     """The reviewed `[env.production.observability]` block; versions upload omits it."""
-    with Path(path).open("rb") as source:
-        settings = tomllib.load(source)["env"]["production"]["observability"]
+    settings = tomllib.loads(Path(path).read_text())["env"]["production"]["observability"]
     if not isinstance(settings, dict) or settings.get("redact_query_string") is not True:
         raise ValueError("production observability must redact query strings")
     return settings
@@ -48,7 +45,11 @@ def provider_patch(path, token, body):
     except (http.client.HTTPException, OSError, ValueError, Unavailable) as error:
         if isinstance(error, Unavailable) and str(error) != "provider-transport":
             raise  # Denied or a non-200 status: the write was refused.
-        raise (OutcomeUnknown if sent else Unavailable)("provider-transport") from None
+        if not sent:
+            raise Unavailable("provider-transport") from None
+        # Only a timeout or reset may hide a committed write; a malformed reply is never reconciled.
+        lost = isinstance(error, (http.client.HTTPException, OSError))
+        raise OutcomeUnknown("provider-transport" if lost else "settings-unverified") from None
     finally:
         conn.close()
     payload = decode(raw, "provider-response-shape")
@@ -102,8 +103,10 @@ def apply(env, read=provider_result, patch=provider_patch, settings=None):
     path = f"{workers}/scripts/{NAME}/script-settings"
     try:
         result = patch(path, token, {"observability": settings})
-    except OutcomeUnknown:
-        # Only a sent write with a lost response may have committed: decide from a fresh read.
+    except OutcomeUnknown as error:
+        if str(error) != "provider-transport":
+            raise
+        # A sent write whose response was lost may have committed: decide from a fresh read.
         try:
             result = read(path, token)
         except Unavailable:

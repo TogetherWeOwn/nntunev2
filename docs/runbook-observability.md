@@ -14,12 +14,10 @@ copying raw log records. Container stdout is configured separately from Workers
 Logs because subprocess failures can include file and album details.
 
 Web observability belongs to the `nntune-web` script, including while its
-maintenance version serves traffic. Wrangler version uploads omit them, so
-the protected production web promotion applies the reviewed settings from
-`apps/web/wrangler.toml` after every read-only gate and verifies them before
-uploading. They are Worker-level and survive a version rollback. If the job
-reports the write unverified, the next protected promotion reapplies and reads
-them back. To switch web Logs or Traces off, change that block and promote.
+maintenance version serves traffic. The protected production web promotion
+applies the reviewed `apps/web/wrangler.toml` block after every read-only gate
+and verifies it before upload. A rollback keeps it; the next promotion reapplies
+an unverified write. To switch Logs or Traces off, change the block and promote.
 
 Automatic fetch spans can include outbound URL paths. Before enabling
 API traces, verify that each environment's mail endpoint keeps its credential in the

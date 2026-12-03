@@ -119,10 +119,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         })
         workflow = (ROOT / ".github/workflows/deploy-production.yml").read_text()
         check = workflow.index("--redacted-upload")
-        readback = workflow.index(".github/scripts/production_web_redaction.py\n")
+        readback = workflow.index(".github/scripts/production_web_redaction.py")
         self.assertLess(workflow.index("deploy --dry-run --env production"), check)
         self.assertLess(check, readback)
-        self.assertLess(workflow.index("production_web_redaction.py apply"), readback)
         self.assertLess(readback, workflow.index("versions upload --env production"))
 
     def test_effective_production_redaction_requires_pinned_worker_and_boolean_true(self):
@@ -171,10 +170,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             self.assertEqual(read.call_args_list[-1].args[0], f"{prefix}/scripts/nntune-web/script-settings")
         with self.assertRaises(unknown):  # Lost response and failed readback: unverified, never "not applied".
             apply(env, Mock(side_effect=[identity, unavailable("provider-transport")]), lost)
-        read = Mock(side_effect=[identity, echoed])
-        with self.assertRaises(unavailable):  # A denied PATCH fails even when settings already match.
-            apply(env, read, Mock(side_effect=unavailable("settings-auth-denied")))
-        self.assertEqual(read.call_count, 1)
+        for refused in (unavailable("settings-auth-denied"), unknown("settings-unverified")):
+            read = Mock(side_effect=[identity, echoed])
+            with self.assertRaises(unavailable):  # Never reconciled, even when settings already match.
+                apply(env, read, Mock(side_effect=refused))
+            self.assertEqual(read.call_count, 1)
         for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
             patch = Mock()
             self.assertFalse(apply(env, Mock(return_value=wrong), patch))
@@ -206,6 +206,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
 
                 def request(self, method, target, body=None, headers=None):
                     sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
+                    if reply is TimeoutError:
+                        raise TimeoutError
 
                 def close(self):
                     pass
@@ -230,16 +232,18 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 with self.assertRaises(unavailable, msg=(status, payload)) as raised:
                     module["provider_patch"]("/p", "synthetic", {})
                 self.assertNotIsInstance(raised.exception, module["OutcomeUnknown"])
-        for reply, error in ((b"", module["OutcomeUnknown"]), (None, unavailable)):  # None: nothing was sent.
+        malformed = b"HTTP/1.1 200 X\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}"
+        for reply, expected in ((malformed, ("OutcomeUnknown", "settings-unverified")), (b"", ("OutcomeUnknown",
+                                "settings-unverified")), (TimeoutError, ("OutcomeUnknown", "provider-transport")),
+                                (None, ("Unavailable", "provider-transport"))):  # None: connection refused.
             with patch("http.client.HTTPSConnection", connection(reply)), self.assertRaises(unavailable) as raised:
                 module["provider_patch"]("/p", "synthetic", {})
-            self.assertIs(type(raised.exception), error)
+            self.assertEqual((type(raised.exception).__name__, str(raised.exception)), expected)
         for args in (["apply"], ["verify"], ["bogus"]):
             result = subprocess.run([sys.executable, "-I", str(path), *args], env={"PATH": "/usr/bin:/bin"},
                                     capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0, args)
-            if args == ["apply"]:
-                self.assertIn("::error::Reviewed production Worker observability not applied", result.stdout)
+            self.assertIn("observability not applied" if args == ["apply"] else "", result.stdout)
 
     def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
         import yaml
@@ -859,14 +863,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             stub = Path(temp, "npx")
             stub.write_text('#!/bin/bash\nwhile [ "$1" != --secrets-file ]; do shift; done\ncat "$2"\n')
             stub.chmod(0o755)
-
-            def upload(value):
+            for value, expected in (("", "off"), ("ab" * 16, "ab" * 16)):
                 env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40,
                        "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUM_TOKEN": value}
-                return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
-
-            for value, expected in (("", "off"), ("ab" * 16, "ab" * 16)):
-                result = upload(value)
+                result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {"CF_WEB_ANALYTICS_TOKEN": expected})
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["npx"])

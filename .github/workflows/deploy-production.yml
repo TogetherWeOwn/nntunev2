@@ -502,7 +502,7 @@ jobs:
           # Always write the token (validated earlier; unset is off): uploads inherit it otherwise.
           secrets_file="$RUNNER_TEMP/web-secrets.json"
           trap 'rm -- "$secrets_file"' EXIT
-          (umask 077; jq -n --arg token "${RUM_TOKEN:-off}" '{CF_WEB_ANALYTICS_TOKEN: $token}' > "$secrets_file")
+          (umask 077; RUM_TOKEN="${RUM_TOKEN:-off}" jq -n '{CF_WEB_ANALYTICS_TOKEN: env.RUM_TOKEN}' > "$secrets_file")
           npx wrangler versions upload --env production --secrets-file "$secrets_file" \
             --tag "${DEPLOY_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
       - name: Record protected rollback intent before shifting traffic
