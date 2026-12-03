@@ -10,7 +10,7 @@ use super::{FulfilmentJob, FulfilmentStore, Origin, PgFulfilmentStore, State};
 const NOW: i64 = 1_796_212_800;
 const REC: &str = "abcdef12-3456-4789-8abc-def123456789";
 
-pub(super) async fn connect() -> Client {
+async fn connect() -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
     // The track-requests CI step's URL (numeric loopback); own template copy.

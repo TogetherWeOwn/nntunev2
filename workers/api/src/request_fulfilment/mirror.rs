@@ -2,9 +2,12 @@
 //! ask the source for, and the evidence the pure matcher confirms a source
 //! track against. The mirror carries no barcodes, so a release is never
 //! confirmed by barcode and release targets wait for super-admin review.
+//! Evidence is never silently cut short: a lookup that hits a row bound
+//! sends the track to review instead of letting the matcher decide.
 
-use nntune_music_source::matching::fold;
-use nntune_music_source::{match_track, MatchOutcome, MbEvidence, MbRecording, SourceTrack};
+use nntune_music_source::{
+    match_track, MatchBasis, MatchOutcome, MbEvidence, MbRecording, ReviewReason, SourceTrack,
+};
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::Row;
 
@@ -12,16 +15,24 @@ use super::{Mirror, StoreError, Target, TargetHints, TargetKind};
 use crate::catalogue::is_catalogue_mbid;
 use crate::postgres::PgQuery;
 
-/// Rows per evidence list; the matcher reviews anything ambiguous anyway.
+/// Rows per evidence list; one more row means the list was cut short.
 pub(super) const MAX_RECORDINGS: i64 = 50;
 
-/// The recording's ISRCs, bounded.
-const ISRCS: &str = "ARRAY(SELECT o.isrc FROM mb_recording_isrc o \
-     WHERE o.recording_mbid = rec.mbid ORDER BY o.isrc LIMIT 20) AS isrcs";
+/// MusicBrainz's special "Various Artists" credit: never text evidence.
+const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+
+/// Up to 20 ISRCs of `rec`, the source's own (`src`, may be NULL) first.
+fn isrcs(rec: &str, src: &str) -> String {
+    format!(
+        "ARRAY(SELECT o.isrc FROM mb_recording_isrc o WHERE o.recording_mbid = {rec} \
+         ORDER BY coalesce(o.isrc = {src}, false) DESC, o.isrc LIMIT 20) AS isrcs"
+    )
+}
 
 pub(super) fn recording_hints_sql() -> String {
+    let isrcs = isrcs("rec.mbid", "NULL");
     format!(
-        "SELECT rec.title, a.name AS artist_name, {ISRCS} FROM mb_recording rec \
+        "SELECT rec.title, a.name AS artist_name, {isrcs} FROM mb_recording rec \
          LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
          LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid"
     )
@@ -31,62 +42,82 @@ pub(super) const RELEASE_HINTS_SQL: &str =
     "SELECT r.title, a.name AS artist_name, ARRAY[]::text[] AS isrcs FROM mb_release r \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE r.mbid = $1::text::uuid";
 
-const RECORDING_COLUMNS: &str = "rec.mbid::text AS mbid, rec.title, rec.duration_ms";
-
+/// The recordings carrying ISRC `$1`, at most `$2 + 1`.
 pub(super) fn isrc_sql() -> String {
+    let isrcs = isrcs("rec.mbid", "$1");
     format!(
-        "SELECT {RECORDING_COLUMNS}, a.name AS artist_name, {ISRCS} \
-         FROM mb_recording_isrc i JOIN mb_recording rec ON rec.mbid = i.recording_mbid \
+        "SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, a.name AS artist_name, \
+         {isrcs} FROM mb_recording_isrc i JOIN mb_recording rec ON rec.mbid = i.recording_mbid \
          LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
          LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-         WHERE i.isrc = $1 ORDER BY rec.mbid LIMIT $2"
+         WHERE i.isrc = $1 ORDER BY rec.mbid LIMIT $2 + 1"
     )
 }
 
-/// Artists by escaped `ILIKE` pattern (trigram-indexed), their releases,
-/// then tracks whose title folds like [`fold`] does.
+/// Title key both sides share: lowercase alphanumerics only, so every pair
+/// the matcher's fold calls equal is kept (the matcher refilters exactly).
+const TITLE_KEY: &str = "regexp_replace(lower({}), '[^[:alnum:]]+', '', 'g')";
+
+/// Artists by escaped `ILIKE` pattern `$1` (trigram-indexed, never Various
+/// Artists), their releases, then recordings on them titled like `$2` whose
+/// own release is by one of those artists, reported under that artist.
+/// One row always comes back; `over` says a bound was hit.
 pub(super) fn artist_title_sql() -> String {
+    let key = |col: &str| TITLE_KEY.replace("{}", col);
+    let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
     format!(
-        "WITH artists AS (SELECT mbid, name FROM mb_artist WHERE name ILIKE $1 \
-           ORDER BY mbid LIMIT 20), \
-         releases AS (SELECT r.mbid, a.name FROM artists a \
-           JOIN mb_release r ON r.artist_mbid = a.mbid ORDER BY r.mbid LIMIT 1000) \
-         SELECT DISTINCT ON (rec.mbid) {RECORDING_COLUMNS}, rel.name AS artist_name, {ISRCS} \
-         FROM releases rel JOIN mb_track t ON t.release_mbid = rel.mbid \
-         JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-         WHERE regexp_replace(btrim(translate(lower(rec.title), $3, $4)), '\\s+', ' ', 'g') = $2 \
-         ORDER BY rec.mbid, rel.name LIMIT $5"
+        "WITH artists AS (SELECT mbid FROM mb_artist WHERE name ILIKE $1 \
+           AND mbid <> '{VARIOUS_ARTISTS}'::uuid ORDER BY mbid LIMIT 21), \
+         releases AS (SELECT r.mbid FROM mb_release r \
+           WHERE r.artist_mbid IN (SELECT mbid FROM artists) ORDER BY r.mbid LIMIT 1001), \
+         hits AS (SELECT DISTINCT ON (rec.mbid) rec.mbid, rec.title, rec.duration_ms, \
+             ha.name AS artist_name \
+           FROM releases rel JOIN mb_track t ON t.release_mbid = rel.mbid \
+           JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+           JOIN mb_release hr ON hr.mbid = rec.release_mbid \
+           JOIN mb_artist ha ON ha.mbid = hr.artist_mbid \
+           WHERE ha.mbid IN (SELECT mbid FROM artists) AND {rec_key} = {src_key} \
+           ORDER BY rec.mbid LIMIT $3 + 1) \
+         SELECT (SELECT count(*) FROM artists) > 20 OR (SELECT count(*) FROM releases) > 1000 \
+           OR (SELECT count(*) FROM hits) > $3 AS over, \
+           h.mbid::text AS mbid, h.title, h.duration_ms, h.artist_name, {isrcs} \
+         FROM (SELECT 1) one LEFT JOIN hits h ON true"
     )
 }
 
-/// The characters [`fold`] maps to ASCII, and their targets.
-pub(super) const FOLD_FROM: &str = "\u{2018}\u{2019}\u{02bc}\u{201c}\u{201d}\
-     \u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}";
-pub(super) const FOLD_TO: &str = "'''\"\"------";
-
-/// An `ILIKE` pattern for `artist`: wildcards escaped, any quote or dash
-/// (straight or typographic) a one-character wildcard, whitespace runs `%`.
-pub(super) fn artist_pattern(artist: &str) -> String {
-    let mut out = String::new();
+/// An `ILIKE` pattern for `artist`: wildcards escaped, any quote or dash a
+/// one-character wildcard, whitespace runs `%`. `None` unless some run of
+/// three alphanumerics keeps the trigram index selective.
+pub(super) fn artist_pattern(artist: &str) -> Option<String> {
+    let (mut out, mut run, mut selective) = (String::new(), 0, false);
     for word in artist.split_whitespace() {
         if !out.is_empty() {
             out.push('%');
         }
         for c in word.chars() {
+            run = if c.is_alphanumeric() { run + 1 } else { 0 };
+            selective |= run >= 3;
             match c {
                 '%' | '_' | '\\' => out.extend(['\\', c]),
-                '\'' | '"' | '-' => out.push('_'),
-                c if FOLD_FROM.contains(c) => out.push('_'),
+                c if c.is_alphanumeric() => out.push(c),
+                c if matches!(c, '\'' | '"' | '-') || !c.is_ascii() => out.push('_'),
                 c => out.push(c),
             }
         }
+        run = 0;
     }
-    out
+    selective.then_some(out)
 }
 
 pub struct PgMirror<C> {
     client: C,
 }
+
+type Res<T> = Result<T, StoreError>;
+type Param<'a> = (&'a (dyn ToSql + Sync), Type);
+
+/// Evidence rows, and whether a bound cut them short.
+type Found = (Vec<MbRecording>, bool);
 
 impl<C: PgQuery> PgMirror<C> {
     /// `client` is a connection to the mirror cluster (`MB_DB`).
@@ -94,38 +125,43 @@ impl<C: PgQuery> PgMirror<C> {
         Self { client }
     }
 
-    async fn rows(&self, sql: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Res<Vec<Row>> {
-        self.client
-            .query_typed(sql, params)
-            .await
-            .map_err(|_| StoreError)
+    async fn rows(&self, sql: &str, params: &[Param<'_>]) -> Res<Vec<Row>> {
+        let rows = self.client.query_typed(sql, params).await;
+        rows.map_err(|_| StoreError)
     }
 
-    async fn by_isrc(&self, isrc: &str) -> Res<Vec<MbRecording>> {
-        let params: [(&(dyn ToSql + Sync), Type); 2] =
-            [(&isrc, Type::TEXT), (&MAX_RECORDINGS, Type::INT8)];
+    async fn by_isrc(&self, isrc: &str) -> Res<Found> {
+        let params: [Param; 2] = [(&isrc, Type::TEXT), (&MAX_RECORDINGS, Type::INT8)];
         let rows = self.rows(&isrc_sql(), &params).await?;
-        rows.iter().map(recording).collect()
+        let over = rows.len() as i64 > MAX_RECORDINGS;
+        Ok((rows.iter().map(recording).collect::<Res<_>>()?, over))
     }
 
-    async fn by_artist_title(&self, artist: &str, title: &str) -> Res<Vec<MbRecording>> {
-        let (pattern, title) = (artist_pattern(artist), fold(title));
-        if pattern.is_empty() || title.is_empty() {
-            return Ok(Vec::new());
-        }
-        let params: [(&(dyn ToSql + Sync), Type); 5] = [
+    async fn by_artist_title(&self, track: &SourceTrack) -> Res<Found> {
+        let Some(pattern) = artist_pattern(&track.artist) else {
+            return Ok((Vec::new(), false));
+        };
+        let isrc = track.isrc.as_ref().map(|i| i.as_str());
+        let params: [Param; 4] = [
             (&pattern, Type::TEXT),
-            (&title, Type::TEXT),
-            (&FOLD_FROM, Type::TEXT),
-            (&FOLD_TO, Type::TEXT),
+            (&track.title, Type::TEXT),
             (&MAX_RECORDINGS, Type::INT8),
+            (&isrc, Type::TEXT),
         ];
         let rows = self.rows(&artist_title_sql(), &params).await?;
-        rows.iter().map(recording).collect()
+        let over = rows.first().map(|r| get(r, "over")).transpose()?;
+        let hits = rows.iter().filter(|r| {
+            r.try_get::<_, Option<String>>("mbid")
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        Ok((
+            hits.map(recording).collect::<Res<_>>()?,
+            over.unwrap_or(true),
+        ))
     }
 }
-
-type Res<T> = Result<T, StoreError>;
 
 fn get<'a, T: tokio_postgres::types::FromSql<'a>>(row: &'a Row, column: &str) -> Res<T> {
     row.try_get(column).map_err(|_| StoreError)
@@ -143,6 +179,23 @@ fn recording(row: &Row) -> Res<MbRecording> {
         length_ms: length.and_then(|ms| u32::try_from(ms).ok()),
         isrcs: get(row, "isrcs")?,
     })
+}
+
+/// The matcher's verdict, unless a cut-short list could have changed it.
+pub(super) fn judge(track: &SourceTrack, evidence: &MbEvidence, cut: [bool; 2]) -> MatchOutcome {
+    let outcome = match_track(track, evidence);
+    let reason = match (&outcome, cut) {
+        (_, [true, _]) => ReviewReason::IsrcAmbiguous,
+        (MatchOutcome::RecordingMatch { basis, .. }, [_, true])
+            if *basis == MatchBasis::ArtistTitleLength =>
+        {
+            ReviewReason::ArtistTitleAmbiguous
+        }
+        _ => return outcome,
+    };
+    MatchOutcome::NeedsReview {
+        reasons: vec![reason],
+    }
 }
 
 impl<C: PgQuery> Mirror for PgMirror<C> {
@@ -168,15 +221,16 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
     }
 
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError> {
-        let recordings_for_isrc = match &track.isrc {
+        let (by_isrc, isrc_cut) = match &track.isrc {
             Some(isrc) => self.by_isrc(isrc.as_str()).await?,
-            None => Vec::new(),
+            None => (Vec::new(), false),
         };
+        let (by_text, text_cut) = self.by_artist_title(track).await?;
         let evidence = MbEvidence {
             releases_for_barcode: Vec::new(),
-            recordings_for_isrc,
-            recordings_for_artist_title: self.by_artist_title(&track.artist, &track.title).await?,
+            recordings_for_isrc: by_isrc,
+            recordings_for_artist_title: by_text,
         };
-        Ok(match_track(track, &evidence))
+        Ok(judge(track, &evidence, [isrc_cut, text_cut]))
     }
 }
