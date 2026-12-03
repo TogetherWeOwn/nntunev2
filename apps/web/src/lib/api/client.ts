@@ -365,10 +365,13 @@ export function isMemberInviteCode(code: unknown): code is string {
 // plain 404 while the Worker's `TRACK_REQUESTS_ENABLED` switch is off.
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
 const TRACK_REQUESTS = '/v1/track-requests';
+const ADMIN_TRACK_REQUESTS = '/v1/admin/track-requests';
+const ADMIN_PLAN_FEATURES = '/v1/admin/plan-features';
 export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
 export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
 export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
+export const TRACK_REQUEST_QUOTA_MAX = 10_000;
 export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
 /**
  * The Worker's search rule: 3–100 characters after trimming, no control
@@ -422,11 +425,19 @@ export type CreatedTrackRequest = {
 	title: string;
 	artist_name: string | null;
 };
+/** Admin queue rows carry the revision a status write echoes. */
+export type AdminTrackRequest = TrackRequest & { revision: number };
+/** `revision` is 0 for an untouched plan; a plan write echoes the one it was shown. */
+export type PlanTrackRequestFeature = { plan_id: string; enabled: boolean; monthly_quota: number | null; updated_at: number; revision: number };
 
 const isTrackRequestMbid = (value: unknown): value is string =>
 	typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const isTrackRequestId = (value: unknown): value is string =>
 	typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+const isTrackRequestPlanId = (value: unknown): value is string =>
+	typeof value === 'string' && /^[a-z0-9-]{1,32}$/.test(value);
+export const isTrackRequestQuota = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= TRACK_REQUEST_QUOTA_MAX;
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const isStatus = (value: unknown): value is TrackRequestStatus =>
@@ -446,10 +457,15 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 }
 
-function toTrackRequestList(value: unknown, max: number): TrackRequest[] | null {
+function toAdminTrackRequest(value: unknown): AdminTrackRequest | null {
+	const row = toTrackRequest(value), revision = (value as { revision?: unknown } | null)?.revision;
+	return row && isCount(revision) ? { ...row, revision } : null;
+}
+
+function toTrackRequestList<T extends TrackRequest>(value: unknown, max: number, parse: (row: unknown) => T | null): T[] | null {
 	if (!Array.isArray(value) || value.length > max) return null;
-	const rows = value.map(toTrackRequest);
-	if (!rows.every((row): row is TrackRequest => row !== null)) return null;
+	const rows = value.map(parse);
+	if (!rows.every((row): row is T => row !== null)) return null;
 	return new Set(rows.map(({ id }) => id)).size === rows.length ? rows : null;
 }
 
@@ -493,6 +509,18 @@ function toReleaseTrack(value: unknown): TrackRequestTrack | null {
 		duration_ms: row.duration_ms as number | null, medium_no: row.medium_no, track_no: row.track_no };
 }
 
+function toPlanFeature(value: unknown): PlanTrackRequestFeature | null {
+	const row = value as { plan_id?: unknown; features?: { track_requests?: Record<string, unknown> } } | null;
+	const feature = row?.features?.track_requests;
+	const revision = feature?.revision;
+	if (!row || !isTrackRequestPlanId(row.plan_id) || feature == null || typeof feature.enabled !== 'boolean' ||
+		(feature.monthly_quota !== null && !isTrackRequestQuota(feature.monthly_quota)) || !isEpoch(feature.updated_at) ||
+		!isCount(revision))
+		return null;
+	return { plan_id: row.plan_id, enabled: feature.enabled, monthly_quota: feature.monthly_quota as number | null,
+		updated_at: feature.updated_at, revision };
+}
+
 const REVOKE_ALL = '/v1/session/revoke-all';
 const LOGOUT = '/v1/session/logout';
 export class StaleSessionError extends ApiError {}
@@ -506,8 +534,9 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	const route = path.split('?', 1)[0];
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
-		(method === 'GET' && route === ME_TRACK_REQUESTS) ||
-		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route));
+		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
+		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route)) ||
+		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
 
 export class ApiClient {
@@ -786,7 +815,7 @@ export class ApiClient {
 		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary | 'session_binding', unknown>> | null>(
 			ME_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
-		const requests = toTrackRequestList(data?.requests, 100);
+		const requests = toTrackRequestList(data?.requests, 100, toTrackRequest);
 		const quota = data?.quota === null ? null : toTrackRequestQuota(data?.quota);
 		const binding = data?.session_binding;
 		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests || !validSessionBinding(binding) ||
@@ -841,6 +870,68 @@ export class ApiClient {
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };
+	}
+
+	/** The admin queue (open first, most supported first) and the session binding its writes must echo. */
+	async readAdminTrackRequests(signal: AbortSignal): Promise<{ requests: AdminTrackRequest[]; binding: string }> {
+		const { data, status } = await this.requestWithStatus<{ requests?: unknown; session_binding?: unknown } | null>(
+			ADMIN_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const rows = toTrackRequestList(data?.requests, 200, toAdminTrackRequest);
+		const binding = data?.session_binding;
+		if (status !== 200 || !rows || !validSessionBinding(binding)) throw invalidTrackRequests(status);
+		return { requests: rows, binding };
+	}
+
+	/**
+	 * Audited admin write from the status and revision of the row the page shows; a changed row answers 409.
+	 * The Worker enforces role, Origin, fresh session and the queue read's session binding. Do not retry.
+	 */
+	async setAdminTrackRequestStatus(id: string, next: TrackRequestStatus,
+		expected: Pick<AdminTrackRequest, 'status' | 'revision'>, signal: AbortSignal): Promise<TrackRequestStatus> {
+		if (!isTrackRequestId(id) || !isStatus(next) || !isStatus(expected.status) || !isCount(expected.revision))
+			throw new TypeError('Invalid track request status change');
+		const { data, status } = await this.requestWithStatus<{ id?: unknown; status?: unknown; previous_status?: unknown } | null>(
+			`${ADMIN_TRACK_REQUESTS}/${id}`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ status: next, expected_status: expected.status, expected_revision: expected.revision }) }
+		);
+		if (status !== 200 || data?.id !== id || data.status !== next || data.previous_status !== expected.status)
+			throw invalidTrackRequests(status);
+		return next;
+	}
+
+	/** Every plan's `track_requests` switch and monthly quota, and the session binding they were read under. */
+	async readAdminPlanFeatures(signal: AbortSignal): Promise<{ plans: PlanTrackRequestFeature[]; binding: string }> {
+		const { data, status } = await this.requestWithStatus<{ plans?: unknown; session_binding?: unknown } | null>(
+			ADMIN_PLAN_FEATURES, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const rows = Array.isArray(data?.plans) && data.plans.length <= 50 ? data.plans.map(toPlanFeature) : null;
+		const binding = data?.session_binding;
+		if (status !== 200 || !rows || !rows.every((row): row is PlanTrackRequestFeature => row !== null) ||
+			new Set(rows.map(({ plan_id }) => plan_id)).size !== rows.length || !validSessionBinding(binding))
+			throw invalidTrackRequests(status);
+		return { plans: rows, binding };
+	}
+
+	/**
+	 * Audited admin write for one paid plan from the revision the page shows, under the queue read's session binding.
+	 * A changed plan answers 409; the free plan is refused server-side. Do not retry.
+	 */
+	async writeAdminPlanFeature(plan: string, input: { enabled: boolean; monthly_quota: number; expected_revision: number },
+		signal: AbortSignal): Promise<{ enabled: boolean; monthly_quota: number }> {
+		const { enabled, monthly_quota, expected_revision } = input;
+		if (!isTrackRequestPlanId(plan) || plan === 'free' || typeof enabled !== 'boolean' || !isTrackRequestQuota(monthly_quota) ||
+			!isCount(expected_revision))
+			throw new TypeError('Invalid plan feature change');
+		const { data, status } = await this.requestWithStatus<Record<string, unknown> | null>(
+			`${ADMIN_PLAN_FEATURES}/${plan}/track_requests`, { method: 'PUT', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled, monthly_quota, expected_revision }) }
+		);
+		if (status !== 200 || data?.plan_id !== plan || data.feature !== 'track_requests' ||
+			data.enabled !== enabled || data.monthly_quota !== monthly_quota)
+			throw invalidTrackRequests(status);
+		return { enabled, monthly_quota };
 	}
 
 	/**
