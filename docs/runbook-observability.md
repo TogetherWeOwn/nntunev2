@@ -39,7 +39,7 @@ has no loader.
 
 The beacon also reads the browser's navigation timing entry, which keeps the
 URL a document opened with. A document opened from a magic link (`token`
-query) or an invite link (fragment) therefore never starts the beacon, so
+query) or an invite link (`invite` fragment parameter) therefore never starts the beacon, so
 neither credential reaches Cloudflare's script. The next document load starts
 it as usual. Where the beacon runs, the loader also keeps single-page
 navigations to a credential URL from it, such as an invite link pasted into
@@ -49,31 +49,34 @@ The web app reads the token when an isolate starts. After a binding-only
 change, Cloudflare may keep running isolates that still hold the previous
 value. Only a deploy that uploads code guarantees fresh isolates.
 
-Switching RUM on or off for `nntune.com` is a
+Production RUM for `nntune.com` is a
 [production release task](../CONTRIBUTING.md#production-releases) on
-`nntune-web`, after the production apex cutover:
+`nntune-web` that ships the token with the protected web upload. Do not run
+`wrangler secret put` or `secret delete` against production: either one
+deploys a version outside the protected workflow, and the rollback verifier
+([`final-smoke-rollback.mjs`](../ci/production-maintenance/final-smoke-rollback.mjs))
+accepts only an assets-only version. After the production apex cutover:
 
 1. Add a Web Analytics site for `nntune.com` with JS snippet installation.
    Leave automatic injection off so pages carry one beacon, not two.
-2. Confirm that the latest uploaded `nntune-web` production version is the
-   deployed one. Wrangler refuses a secret change otherwise. Record the
-   deployed version as the rollback point.
-3. From `apps/web`, run
-   `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env production` with the
-   site token. The write deploys a new version immediately. Its secret carries
-   into later uploads, while a dashboard variable would not.
-4. Run the protected production web promotion so every isolate starts with the
-   token.
-5. Load public, signed-in, member and admin pages. Use an Access-authenticated
+2. Land a reviewed change to the
+   [production web workflow](../.github/workflows/deploy-production.yml) that
+   passes the site token as `CF_WEB_ANALYTICS_TOKEN` with its protected upload
+   (Wrangler `--secrets-file`) from a repository secret, and lets the rollback
+   verifier accept that one secret binding next to `ASSETS`.
+3. Run the protected production web promotion. Its code upload starts every
+   isolate with the token and records the rollback point.
+4. Load public, signed-in, member and admin pages. Use an Access-authenticated
    session for protected pages. Confirm one `data-cf-beacon` script per page and
    no CSP violations. Open a magic link and an invite link with synthetic
    credentials and confirm that neither document starts the beacon. Confirm
    page loads and Core Web Vitals appear in Web Analytics.
 
-To switch RUM off, follow the same steps with
-`npx wrangler secret delete CF_WEB_ANALYTICS_TOKEN --env production`, then
-confirm that pages carry no `rum-init.js` loader. Staging uses `--env staging` and
-its own site.
+To switch RUM off, clear the repository secret and run the protected
+promotion again, then confirm that pages carry no `rum-init.js` loader.
+Staging has no rollback verifier. From `apps/web`, run
+`npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env staging` with a staging
+site token.
 
 Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
 before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month

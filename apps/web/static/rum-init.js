@@ -1,9 +1,9 @@
 /* Cloudflare Web Analytics loader (same-origin script; strict CSP unchanged).
    hooks.server.ts adds it with the site token. It starts the Cloudflare beacon
    unless this document opened from a credential link: a `token` query (magic
-   link) or a fragment (invite link). The browser keeps that URL in the
-   navigation timing entry, which the beacon reads, so a page cleanup cannot
-   hide it. Such a document never starts the beacon; the next document load
+   link) or an `invite` fragment parameter (invite link). The browser keeps
+   that URL in the navigation timing entry, which the beacon reads, so a page
+   cleanup cannot hide it. Such a document never starts the beacon; the next document load
    does. In a document where it runs, the beacon follows single-page
    navigations through the Navigation API, or a pushState wrapper where that
    API is missing. Navigations to a credential URL bypass both, so an invite
@@ -16,7 +16,8 @@
 		var carriesCredential = function (href) {
 			try {
 				var url = new URL(href, location.href);
-				return url.hash !== '' || url.searchParams.has('token');
+				// Parsed the way the signup page reads its invite fragment.
+				return url.searchParams.has('token') || new URLSearchParams(url.hash.slice(1)).has('invite');
 			} catch (e) {
 				return true;
 			}

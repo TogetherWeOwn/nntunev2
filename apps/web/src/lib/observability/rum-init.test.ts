@@ -85,6 +85,12 @@ describe('rum-init.js', () => {
 		expect(JSON.parse(beacon.attributes['data-cf-beacon'])).toEqual({ token: TOKEN, spa: true });
 	});
 
+	it('starts the beacon on a page opened at an ordinary anchor', () => {
+		expect(load('https://nntune.test/search#main-content')).toHaveLength(1);
+		const { navigation } = loadWindow('https://nntune.test/search');
+		expect(beaconSeesNavigation(navigation, 'https://nntune.test/search#main-content')).toBe(true);
+	});
+
 	it('leaves a document opened from a magic link without the beacon', () => {
 		expect(load('https://nntune.test/auth/magic?token=synthetic')).toEqual([]);
 		// The page scrubs its address bar; the navigation entry keeps the link.
