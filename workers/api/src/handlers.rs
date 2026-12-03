@@ -24688,33 +24688,73 @@ pub(crate) mod tests {
 
     #[test]
     fn bearer_playback_spends_a_per_key_budget_across_ips() {
-        let (h, _, secret) = headless_bearer_harness("stream:read", false);
-        let beat = |ip: &str| {
+        // Pinned, so a changed limit or window fails here, not silently.
+        assert_eq!(
+            (
+                BEARER_PLAYBACK_REQUESTS_PER_MIN,
+                BEARER_PLAYBACK_WINDOW_SECS
+            ),
+            (300, 60)
+        );
+        let (h, cookie, secret) = headless_bearer_harness("stream:read", false);
+        let minted = mint_call(
+            &h,
+            &cookie,
+            serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
+        );
+        let second = mint_secret(&serde_json::from_str(&minted.body).unwrap());
+        let call = |key: &str, n: u64, now: u64| {
+            let (path, body) = match n % 3 {
+                0 => (
+                    "/v1/plays",
+                    serde_json::json!({"track_id": "nope", "session_id": "p"}),
+                ),
+                1 => (
+                    "/v1/plays/heartbeat",
+                    serde_json::json!({"session_id": "p", "play_id": "noPlay", "lease_epoch": 1}),
+                ),
+                _ => (
+                    "/v1/plays/noPlay/end",
+                    serde_json::json!({"session_id": "p", "lease_epoch": 1}),
+                ),
+            };
             let mut ctx = h.ctx();
-            ctx.source_ip = ip.to_string();
+            ctx.now = now;
+            // Spread across addresses so only the per-key budget can bind.
+            ctx.source_ip = format!("198.51.100.{}", n % 4 + 1);
             let req = Request {
                 method: "POST".into(),
-                path: "/v1/plays/heartbeat".into(),
+                path: path.into(),
                 cookie: None,
                 origin: None,
-                authorization: Some(format!("Bearer {secret}")),
+                authorization: Some(format!("Bearer {key}")),
                 stripe_signature: None,
-                body: serde_json::json!({
-                    "session_id": "player-1", "play_id": "noPlay", "lease_epoch": 1,
-                })
-                .to_string()
-                .into_bytes(),
+                body: body.to_string().into_bytes(),
             };
             block_on(handle(&ctx, &req))
         };
-        // Spread across addresses so only the per-key budget can bind.
-        for n in 0..BEARER_PLAYBACK_REQUESTS_PER_MIN {
-            let resp = beat(&format!("198.51.100.{}", n % 4 + 1));
-            assert_eq!(resp.status, 200, "call {n}: {}", resp.body);
+        // Starts, heartbeats and ends all spend the same 300-call budget.
+        for n in 0..300 {
+            let resp = call(&secret, n, NOW);
+            assert_ne!(
+                resp.status,
+                crate::rate_limit::RATE_LIMIT_STATUS,
+                "call {n}"
+            );
         }
-        let refused = beat("203.0.113.7");
-        assert_eq!(refused.status, crate::rate_limit::RATE_LIMIT_STATUS);
-        assert_eq!(refused.retry_after, Some(BEARER_PLAYBACK_WINDOW_SECS));
+        for n in 0..3 {
+            let refused = call(&secret, n, NOW + 59);
+            assert_eq!(
+                refused.status,
+                crate::rate_limit::RATE_LIMIT_STATUS,
+                "route {n}"
+            );
+            assert_eq!(refused.retry_after, Some(60));
+        }
+        // Another key on the same account keeps its own budget.
+        assert_eq!(call(&second, 1, NOW + 59).status, 200);
+        // The window is 60 seconds.
+        assert_eq!(call(&secret, 1, NOW + 60).status, 200);
         assert!(h.store.playback_leases.borrow().is_empty());
     }
 

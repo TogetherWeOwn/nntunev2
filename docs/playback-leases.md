@@ -36,7 +36,10 @@ per-key budget is checked. A `429` therefore comes only from requests that
 clear the address limit.
 
 Grants from `POST /v1/plays` stream through the stream Worker's
-`GET /play/{track_id}` route. Tracks that are only in opt-in private
+`GET /play/{track_id}` route at the returned `stream_url`. Send a grant only
+to that URL, never to an origin you configured yourself. A `null`
+`stream_url` means this environment has no approved stream origin, so
+playback is unavailable. Tracks that are only in opt-in private
 music storage play only in the web player today. If a start succeeds but
 the stream request cannot serve the track, end the play to free its
 lease.
@@ -48,8 +51,8 @@ lease.
    names the lease holder. Pick one random value per player or device, at
    most 128 bytes, with no personal data. The response is
    `{grant, play_id, lease_epoch, expires_at, lease_expires_at,
-   heartbeat_interval_secs, stream_url}`. `stream_url` may be `null`.
-2. **Stream:** `GET /play/{track_id}` on the stream origin with
+   heartbeat_interval_secs, stream_url}`.
+2. **Stream:** `GET` the returned `stream_url` with
    `Authorization: Bearer <grant>`, using single `bytes=` ranges.
 3. **Renew the grant:** before `expires_at`, send `POST /v1/plays` again
    with the same `track_id`, `session_id` and `play_id`. This continues the
@@ -73,7 +76,9 @@ lease.
    The lease is freed at once, so the next `POST /v1/plays` can start
    without waiting for the 45 s TTL. Once the request is authorized, the
    lease outcome is a 200 carrying `lease_epoch` and `lease`. An account
-   that is being deleted gets `409 account_deleting` instead.
+   that is being deleted gets `409 account_deleting` instead. A `429`
+   means the end never ran and the lease is unchanged: wait for
+   `Retry-After`, then retry before starting the next play.
    - `released`: this call freed the lease. Heartbeats or renewals for
      that play that arrive later cannot revive it.
    - `expired`: the lease had already ended, including by an earlier end.

@@ -100,7 +100,7 @@ for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 /v1/tracks/{recording_mbid}`, which serves only the caller's own or shared
 member occurrences and returns the same 404 for every other id; playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
-`POST /v1/plays/{play_id}/end` require `stream:read` (see below);
+`POST /v1/plays/{play_id}/end` require `stream:read` (ADR 0017);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires
 `ingest:submit`. Every other operation, including an unlisted method on a
 listed route, is denied to bearer keys and must use session auth. In
@@ -126,38 +126,14 @@ gate. A bearer key also cannot mint stream grants for
 another user or read another user's vault rows — owner checks apply
 inside every path (threat-model §6 defense in depth).
 
-### Play-grant boundary (amended 2026-12-02)
+### Play-grant boundary
 
-Play grants are cost-bearing playback, so `stream:read` covers the play
-lifecycle on `POST /v1/plays`, `POST /v1/plays/heartbeat` and
-`POST /v1/plays/{play_id}/end` in the native grant flow (the
-[playback lease guide](../playback-leases.md); the web player's
-private-browser variant is separate). A headless client (any API client
-without a browser) can then keep a lease alive by heartbeat up to each
-play's fixed deadline and free it at once between tracks. `plays:write` stays scoped to play events. Before
-this amendment the `/v1/plays` scope-map entry named `plays:write`, but no
-bearer could mint a grant, so a key minted for play events never gains
-playback authority: the owner must mint a `stream:read` key.
-
-This boundary takes effect with the API Worker's `HEADLESS_PLAYBACK` var,
-which is off by default. While it is off, the earlier map applies: the
-grant route checks `plays:write` but serves only a session cookie, the
-heartbeat is denied to bearers, and the end route does not exist.
-
-On these three routes a valid in-scope bearer is the only auth mode. The
-handler reads no cookie, Origin or session binding, and runs the same
-subscription, monthly-hour, concurrency, lease and account-deletion gates
-as a session caller for the key's own account, plus a per-key playback
-request budget across every source IP. A valid bearer with the
-wrong scope receives 403 before dispatch. Invalid, revoked, expired or
-unknown presented bearers receive the uniform plain 404 before dispatch,
-even alongside a valid session cookie and Origin: cookies never rescue an
-invalid bearer. With no bearer presented, the session issuance,
-heartbeat, end, entitlement and lease rules apply with the exact-Origin
-pin.
-
-The play lifecycle contract for every client is in
-[Playback leases](../playback-leases.md).
+[ADR 0017](0017-headless-play-grants.md) widens `stream:read` to the play
+grant lifecycle on `POST /v1/plays`, `POST /v1/plays/heartbeat` and
+`POST /v1/plays/{play_id}/end`, behind the default-off `HEADLESS_PLAYBACK`
+var. While that var is off, the grant route checks `plays:write` but serves
+only a session cookie, the heartbeat is denied to bearers, and the end
+route does not exist.
 
 Native bearer play-event recording remains separate implementation work.
 `POST /v1/plays/export` and `DELETE /v1/plays/events` require a cookie session
@@ -282,4 +258,4 @@ widening of the Subsonic subset, no implementation in this card.
   response atomically revoke every unrevoked native REST credential, and
   that email change sends the revocation notice to the old address.
 - Widening scopes, raising the 365-day cap, or granting bearer keys any
-  session-only action needs a new ADR.
+  session-only action needs a new ADR. ADR 0017 is that record for play grants.
