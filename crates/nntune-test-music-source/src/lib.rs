@@ -4,8 +4,9 @@
 //! clock injected as `now` (unix seconds). See `README.md` for the contract.
 
 pub mod flac;
+mod jobs;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -33,7 +34,14 @@ pub const DEFAULT_UPC: &str = "000000026123";
 #[derive(Clone, Debug)]
 pub struct StubConfig {
     pub api_keys: Vec<String>,
+    /// Maximum queued + running jobs per key.
+    pub concurrency_cap: usize,
     pub catalogue: Vec<CatalogueTrack>,
+    /// Seconds after creation at which a job turns `running`, then terminal.
+    pub start_after_secs: u64,
+    pub complete_after_secs: u64,
+    /// Jobs for these source ids end `failed` instead of `completed`.
+    pub fail_source_ids: Vec<String>,
 }
 
 impl StubConfig {
@@ -81,7 +89,11 @@ impl StubConfig {
             .collect();
         Self {
             api_keys: vec![api_key.into()],
+            concurrency_cap: 1,
             catalogue,
+            start_after_secs: 1,
+            complete_after_secs: 3,
+            fail_source_ids: Vec::new(),
         }
     }
 }
@@ -120,6 +132,9 @@ pub struct Seen {
 #[derive(Default)]
 struct State {
     seen: Vec<Seen>,
+    jobs: Vec<jobs::Job>,
+    /// `(key, Idempotency-Key)` to the index of the job it created.
+    idempotency: HashMap<(String, String), usize>,
 }
 
 pub struct MusicSourceStub {
@@ -128,7 +143,11 @@ pub struct MusicSourceStub {
 }
 
 fn error(status: u16, code: &str, message: &str) -> Response {
-    respond(status, json!({ "error": code, "message": message }))
+    let mut response = respond(status, json!({ "error": code, "message": message }));
+    if status == 429 {
+        response.headers.push(("Retry-After".into(), "5".into()));
+    }
+    response
 }
 
 fn respond(status: u16, body: Value) -> Response {
@@ -203,24 +222,30 @@ impl MusicSourceStub {
     }
 
     /// Serve one request at time `now` (unix seconds).
-    pub fn handle(&self, request: &Request, _now: u64) -> Response {
+    pub fn handle(&self, request: &Request, now: u64) -> Response {
         let mut state = self.state.lock().unwrap();
         let (path, query) = split_url(&request.url);
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let method = request.method.to_ascii_uppercase();
         let key = header(&request.headers, "authorization")
             .and_then(|v| v.strip_prefix("Bearer "))
-            .filter(|k| self.config.api_keys.iter().any(|a| a == k));
+            .filter(|k| self.config.api_keys.iter().any(|a| a == k))
+            .map(str::to_string);
         state.seen.push(Seen {
             method: method.clone(),
             url: request.url.clone(),
             authorized: key.is_some(),
         });
-        if key.is_none() {
+        let Some(key) = key else {
             return error(401, "unauthorized", "missing or unknown API key");
-        }
+        };
         match (segments.as_slice(), method.as_str()) {
             (["v1", "search"], "GET") => self.search(&query),
+            (["v1", "jobs"], "POST") => self.create_job(&mut state, &key, request, now),
+            (["v1", "jobs", id], "GET") => match self.find(&state, &key, id) {
+                Some(job) => respond(200, self.job_json(job, now)),
+                None => error(404, "not_found", "unknown job"),
+            },
             _ => error(404, "not_found", "unknown route"),
         }
     }
