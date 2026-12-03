@@ -1,0 +1,161 @@
+//! The mirror lookup against real mirror tables, on the fulfilment CI
+//! step's template copy of the migrated `nntune_ci`.
+
+use nntune_music_source::{Isrc, MatchBasis, MatchOutcome, ReviewReason};
+
+use super::fixtures::track;
+use super::{Mirror, PgMirror, Target, TargetHints, TargetKind};
+
+const ARTIST: &str = "a1a1a1a1-0000-4000-8000-000000000001";
+const RELEASE: &str = "a1a1a1a1-0000-4000-8000-000000000002";
+const REC: &str = "a1a1a1a1-0000-4000-8000-000000000003";
+const OTHER: &str = "a1a1a1a1-0000-4000-8000-000000000004";
+const ISRC: &str = "USAAA8700001";
+
+async fn mirror() -> PgMirror<tokio_postgres::Client> {
+    let client = super::postgres_tests::connect().await;
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{ARTIST}', 'Fixture N'' Roses');
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
+               ('{RELEASE}', '{ARTIST}', 'Fixture Album');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{REC}', '{RELEASE}', 'Sweet  Fixture o\u{2019} Mine', 356000), \
+               ('{OTHER}', '{RELEASE}', 'Another Fixture', 100000);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{RELEASE}', '{REC}', 1, 1), ('{RELEASE}', '{OTHER}', 1, 2);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}');"
+        ))
+        .await
+        .unwrap();
+    PgMirror::new(client)
+}
+
+fn target(kind: TargetKind, mbid: &str) -> Target {
+    Target {
+        kind,
+        mbid: mbid.into(),
+    }
+}
+
+#[tokio::test]
+async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
+    let mirror = mirror().await;
+    let hints = |kind, mbid| {
+        let target = target(kind, mbid);
+        let mirror = &mirror;
+        async move { mirror.target_hints(&target).await.unwrap() }
+    };
+    let upper = REC.to_ascii_uppercase();
+    let rec = hints(TargetKind::Recording, &upper).await;
+    assert_eq!(
+        rec,
+        Some(TargetHints {
+            isrcs: vec![ISRC.into()],
+            barcodes: vec![],
+            artist: Some("Fixture N' Roses".into()),
+            title: "Sweet  Fixture o\u{2019} Mine".into(),
+        })
+    );
+    let rel = hints(TargetKind::Release, RELEASE).await.unwrap();
+    assert_eq!((rel.title.as_str(), rel.isrcs.len()), ("Fixture Album", 0));
+    assert_eq!(hints(TargetKind::Release, REC).await, None);
+    assert_eq!(hints(TargetKind::Recording, "not-an-mbid").await, None);
+
+    let recording = |basis| MatchOutcome::RecordingMatch {
+        recording_mbid: REC.into(),
+        basis,
+    };
+    let mut by_isrc = track("s-1", 1);
+    (by_isrc.isrc, by_isrc.duration_ms) = (Some(Isrc::parse(ISRC).unwrap()), Some(358_000));
+    assert_eq!(
+        mirror.match_track(&by_isrc).await.unwrap(),
+        recording(MatchBasis::Isrc)
+    );
+
+    let mut by_text = track("s-2", 1);
+    by_text.isrc = None;
+    by_text.artist = "fixture n\u{2019} roses".into();
+    by_text.title = "Sweet Fixture O' Mine".into();
+    by_text.duration_ms = Some(356_500);
+    let text = mirror.match_track(&by_text).await.unwrap();
+    assert_eq!(text, recording(MatchBasis::ArtistTitleLength));
+
+    let mut unknown = track("s-3", 1);
+    unknown.isrc = Some(Isrc::parse("USAAA8799999").unwrap());
+    unknown.artist = "50%_\\".into();
+    let none = MatchOutcome::NeedsReview {
+        reasons: vec![ReviewReason::NoCandidate],
+    };
+    assert_eq!(mirror.match_track(&unknown).await.unwrap(), none);
+}
+
+const TWIN: [&str; 5] = [
+    "b2b2b2b2-0000-4000-8000-000000000001",
+    "b2b2b2b2-0000-4000-8000-000000000002",
+    "b2b2b2b2-0000-4000-8000-000000000003",
+    "b2b2b2b2-0000-4000-8000-000000000004",
+    "b2b2b2b2-0000-4000-8000-000000000005",
+];
+const VARIOUS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+const SHARED_ISRC: &str = "USBBB8700001";
+
+/// Ambiguity the bounds and filters must not hide: a second recording whose
+/// title has a leading tab, an ISRC that sorts after 20 others on one of two
+/// recordings, and a Various Artists compilation that is never evidence.
+#[tokio::test]
+async fn mirror_evidence_keeps_ambiguity_visible() {
+    let client = super::postgres_tests::connect().await;
+    let [artist, release, one, two, comp] = TWIN;
+    let earlier: Vec<_> = (1..=20)
+        .map(|n| format!("('{two}', 'AAAAA00000{n:02}')"))
+        .collect();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', 'Twin Fixture');
+             INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
+               ON CONFLICT DO NOTHING;
+             INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
+               ('{release}', '{artist}', 'Twin Album'), ('{comp}', '{VARIOUS}', 'Comp');
+             INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
+               ('{one}', '{release}', 'Same Song', 200000), \
+               ('{two}', '{release}', E'\\tSame Song', 200500);
+             INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
+               ('{release}', '{one}', 1, 1), ('{release}', '{two}', 1, 2), ('{comp}', '{one}', 1, 1);
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES \
+               ('{one}', '{SHARED_ISRC}'), ('{two}', '{SHARED_ISRC}'), {};",
+            earlier.join(", ")
+        ))
+        .await
+        .unwrap();
+    let mirror = PgMirror::new(client);
+    let review = |r| MatchOutcome::NeedsReview { reasons: vec![r] };
+
+    let mut text = track("s-4", 1);
+    (text.isrc, text.artist, text.title) = (None, "Twin Fixture".into(), "Same Song".into());
+    text.duration_ms = Some(200_000);
+    let got = mirror.match_track(&text).await.unwrap();
+    assert_eq!(
+        got,
+        review(ReviewReason::ArtistTitleAmbiguous),
+        "the tab title is kept"
+    );
+
+    let mut by_isrc = track("s-5", 1);
+    (by_isrc.isrc, by_isrc.artist) = (Some(Isrc::parse(SHARED_ISRC).unwrap()), "Nobody".into());
+    by_isrc.duration_ms = Some(200_000);
+    let got = mirror.match_track(&by_isrc).await.unwrap();
+    assert_eq!(
+        got,
+        review(ReviewReason::IsrcAmbiguous),
+        "the 21st ISRC still counts"
+    );
+
+    text.artist = "Various Artists".into();
+    let got = mirror.match_track(&text).await.unwrap();
+    assert_eq!(
+        got,
+        review(ReviewReason::NoCandidate),
+        "a compilation credit is no evidence"
+    );
+}
