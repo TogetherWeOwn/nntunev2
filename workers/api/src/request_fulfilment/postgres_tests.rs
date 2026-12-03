@@ -53,9 +53,10 @@ async fn store_admits_joins_and_fulfils_open_requests() {
            ('rf-c', 'rf-c@example.test', 1);
          INSERT INTO track_requests (id, target_kind, target_mbid, title, status, created_at, \
            resolved_at) VALUES ('req-a', 'recording', '{REC}', 'Song', 'open', 1, NULL), \
-           ('req-declined', 'recording', '{REC}', 'Song', 'declined', 1, 2);
+           ('req-declined', 'recording', '{REC}', 'Song', 'declined', 1, 2), \
+           ('req-x', 'release', '{REL}', 'Album', 'open', 1, NULL);
          INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES \
-           ('req-a', 'rf-a', 1), ('req-declined', 'rf-b', 1);"
+           ('req-a', 'rf-a', 1), ('req-declined', 'rf-b', 1), ('req-x', 'rf-b', 1);"
     );
     observer.batch_execute(&seed).await.unwrap();
     let store = PgFulfilmentStore::new(connect().await);
@@ -73,7 +74,8 @@ async fn store_admits_joins_and_fulfils_open_requests() {
 
     // Human requests join the live job, without case, keeping its version.
     let upper = REC.to_ascii_uppercase();
-    for id in ["req-a", "req-declined"] {
+    // `req-x` names another target's request: joined, but never closed.
+    for id in ["req-a", "req-declined", "req-x"] {
         let human = job(id, "recording", &upper, Origin::Human);
         assert!(store.insert(&human).await.unwrap());
         assert!(!store.insert(&human).await.unwrap());
@@ -99,7 +101,7 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     assert!(tokio::join!(store.save(&live, 0), commit).0.unwrap());
     let requests = "SELECT string_agg(id || ':' || status, ',' ORDER BY id) FROM track_requests";
     let got = text(&observer, requests).await;
-    assert_eq!(got, "req-a:fulfilled,req-declined:declined");
+    assert_eq!(got, "req-a:fulfilled,req-declined:declined,req-x:open");
     let notices = "SELECT string_agg(request_id || ':' || user_id || ':' || created_at, ',' \
                    ORDER BY user_id) FROM track_request_notices";
     let got = text(&observer, notices).await;

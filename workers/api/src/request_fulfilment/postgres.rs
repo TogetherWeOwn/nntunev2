@@ -90,12 +90,13 @@ const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
         THEN '{\"state\": {\"state\": \"matching\"}}'::jsonb ELSE '{}'::jsonb END \
      WHERE request_id = $1";
 
-/// Marks the job's still-open joined requests fulfilled. Its own statement,
-/// so the notices below see supporters that committed while it waited.
+/// Fulfils the job's still-open joined requests on its own target; its own
+/// statement, so the notices below see supporters committed meanwhile.
 const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
        resolved_by = NULL, revision = r.revision + 1 \
-     WHERE r.status = 'open' AND r.id IN \
-       (SELECT m.request_id FROM fulfilment_job_requests m WHERE m.job_id = $1) \
+     FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+     WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
+       AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
      RETURNING r.id";
 
 /// One notice per supporter of each request just marked.
