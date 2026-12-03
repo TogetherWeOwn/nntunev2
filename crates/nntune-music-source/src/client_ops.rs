@@ -1,7 +1,7 @@
 //! [`MusicSource`] operations for [`HttpMusicSource`] (wire contract v2).
 
 use crate::client::encode;
-use crate::link::WireLink;
+use crate::link::WireFileList;
 use crate::wire::{WireJob, WireMatch};
 use crate::{
     config, FetchJob, FetchRequest, FileId, HttpMusicSource, HttpTransport, JobId, Method,
@@ -81,17 +81,29 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         file: &FileId,
         now_unix: u64,
     ) -> Result<SignedLink, MusicSourceError> {
-        let request = self.request(Method::Post, &format!("/v1/jobs/{job}/files/{file}/link"));
-        // Link issuance is not idempotent by contract: never resend it.
-        let link: WireLink = self.call_once(request).await?;
-        if !config::signed_url_is_safe(&link.url) {
+        let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
+        let list: WireFileList = self.call(request).await?;
+        if list.job != job.as_str() {
+            return Err(MusicSourceError::BadResponse("job id does not match"));
+        }
+        let Some(found) = list.files.into_iter().find(|f| f.name == file.as_str()) else {
+            return Err(MusicSourceError::NotFound);
+        };
+        if !found.content_type.starts_with("audio/") {
+            return Err(MusicSourceError::BadResponse("listed file is not audio"));
+        }
+        // The download carries the key, so it must stay on the source's origin.
+        let base = self.config().base_url();
+        let origin = base[8..].find('/').map_or(base, |i| &base[..8 + i]);
+        if !config::signed_url_is_safe(&found.url) || !found.url.starts_with(&format!("{origin}/"))
+        {
             return Err(MusicSourceError::BadResponse(
-                "signed url is not a public https url",
+                "signed url is not on the source origin",
             ));
         }
         let link = SignedLink {
-            url: link.url,
-            expires_at_unix: link.expires_at,
+            url: found.url,
+            expires_at_unix: list.expires_at,
         };
         if !link.is_usable(now_unix) {
             return Err(MusicSourceError::BadResponse(
@@ -221,61 +233,61 @@ mod tests {
         );
     }
 
+    fn listing(job: &str, exp: u64, url: &str, kind: &str) -> String {
+        format!(
+            r#"{{"job":"{job}","status":"done","expires_at":{exp},"files":[
+            {{"name":"cover.jpg","bytes":5,"content_type":"image/jpeg","url":"https://music.example.com/c"}},
+            {{"name":"01-03.flac","bytes":9,"content_type":"{kind}","url":"{url}"}}]}}"#
+        )
+    }
+
+    fn link(
+        s: &crate::client::tests::Script,
+        file: &str,
+        now: u64,
+    ) -> Result<SignedLink, MusicSourceError> {
+        let (job, file) = (JobId::parse("j1").unwrap(), FileId::parse(file).unwrap());
+        run(client(s).signed_link(&job, &file, now))
+    }
+
     #[test]
-    fn signed_link_must_be_public_https() {
-        let (job, file) = (JobId::parse("j1").unwrap(), FileId::parse("f1").unwrap());
-        let ok =
-            r#"{"url":"https://files.example.com/v1/files/f1?expires=9&sig=abc","expires_at":9}"#;
-        let s = script(vec![reply(200, ok)]);
-        assert_eq!(
-            run(client(&s).signed_link(&job, &file, 0))
-                .unwrap()
-                .expires_at_unix,
-            9
-        );
+    fn signed_link_comes_from_the_listing_and_must_be_public_https() {
+        let ok = "https://music.example.com/v1/jobs/j1/files/01-03.flac?expires=9&signature=abc";
+        let s = script(vec![reply(200, &listing("j1", 900, ok, "audio/flac"))]);
+        assert_eq!(link(&s, "01-03.flac", 0).unwrap().url, ok);
         let url = &s.sent.borrow()[0].url;
-        assert_eq!(
-            url,
-            "https://music.example.com/api/v1/jobs/j1/files/f1/link"
+        assert_eq!(url, "https://music.example.com/api/v1/jobs/j1/files");
+
+        let s = script(vec![reply(200, &listing("j1", 900, ok, "audio/flac"))]);
+        assert_eq!(link(&s, "02-01.flac", 0), Err(MusicSourceError::NotFound));
+        let s = script(vec![reply(200, &listing("j1", 900, ok, "audio/flac"))]);
+        assert!(
+            link(&s, "cover.jpg", 0).is_err(),
+            "cover art is not a track"
         );
+        let s = script(vec![reply(200, &listing("j2", 900, ok, "audio/flac"))]);
+        assert!(link(&s, "01-03.flac", 0).is_err(), "another job's listing");
+        let s = script(vec![reply(200, &listing("j1", 900, ok, "text/html"))]);
+        assert!(link(&s, "01-03.flac", 0).is_err());
         for bad in [
-            "http://f.example.com/x",
+            "http://music.example.com/x",
             "https://127.0.0.1/x",
-            "https://u@f.example.com/x",
-            "https://metadata/x",
+            "https://u@music.example.com/x",
+            "https://music.example.com.evil.test/x",
+            "https://files.example.com/x",
         ] {
-            let s = script(vec![reply(
-                200,
-                &format!(r#"{{"url":"{bad}","expires_at":9}}"#),
-            )]);
-            assert!(
-                run(client(&s).signed_link(&job, &file, 0)).is_err(),
-                "{bad}"
-            );
+            let s = script(vec![reply(200, &listing("j1", 900, bad, "audio/flac"))]);
+            assert!(link(&s, "01-03.flac", 0).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn signed_link_lifetime_is_checked_on_receipt() {
-        let (job, file) = (JobId::parse("j1").unwrap(), FileId::parse("f1").unwrap());
-        let link = |exp: u64| format!(r#"{{"url":"https://f.example.com/x","expires_at":{exp}}}"#);
-        for (exp, ok) in [(1_300, true), (1_000, false), (4_600, false)] {
-            let s = script(vec![reply(200, &link(exp))]);
-            assert_eq!(
-                run(client(&s).signed_link(&job, &file, 1_000)).is_ok(),
-                ok,
-                "{exp}"
-            );
+        let url = "https://music.example.com/x";
+        for (exp, ok) in [(1_900, true), (1_000, false), (4_600, false)] {
+            let s = script(vec![reply(200, &listing("j1", exp, url, "audio/flac"))]);
+            assert_eq!(link(&s, "01-03.flac", 1_000).is_ok(), ok, "{exp}");
         }
-    }
-
-    #[test]
-    fn signed_link_is_issued_once() {
-        let (job, file) = (JobId::parse("j1").unwrap(), FileId::parse("f1").unwrap());
-        let s = script(vec![Err(crate::TransportError::Timeout)]);
-        let res = run(client(&s).signed_link(&job, &file, 0));
-        assert_eq!(res, Err(MusicSourceError::Timeout));
-        assert_eq!(s.sent.borrow().len(), 1);
     }
 
     #[test]
