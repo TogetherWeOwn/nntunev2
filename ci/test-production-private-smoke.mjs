@@ -127,6 +127,11 @@ test('arm retirement deletes each past deployment before its version, after a pa
   await assert.rejects(recoverSmokePair(duplicate.mock, plan), /Deployment history identity differs/);
   assert.deepEqual(duplicate.removed, []);
 
+  const malformed = provider({}, { 'nntune-api': [[companionApiVersion], [streamVersion]] });
+  delete malformed.history['nntune-api'][1].versions;
+  await assert.rejects(recoverSmokePair(malformed.mock, plan), /Deployment history allocation differs/);
+  assert.deepEqual(malformed.removed, []);
+
   const listed = provider({}, { 'nntune-api': [[companionApiVersion]] });
   const unrelated = async (path, method, ...rest) => {
     const reply = await listed.mock(path, method, ...rest);
@@ -165,6 +170,32 @@ test('arm retirement deletes each past deployment before its version, after a pa
   };
   await assert.rejects(recoverSmokePair(hidden, plan), /Smoke deployment still exists/);
   assert.deepEqual(lingering.removed, [apiVersion]);
+});
+
+test('deployment retirement verifies exact absence after an unusable reply and a rerun completes', async () => {
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  for (const applied of [true, false]) {
+    const fixture = provider({}, { 'nntune-stream': [[streamVersion]] });
+    const [, stale] = fixture.history['nntune-stream'];
+    const request = async (path, method, ...rest) => {
+      if (method !== 'DELETE' || !path.endsWith('/deployments/' + stale.id)) return fixture.mock(path, method, ...rest);
+      if (applied) await fixture.mock(path, method, ...rest);
+      throw new Error('Unusable deployment retirement response');
+    };
+    if (applied) {
+      await recoverSmokePair(request, plan);
+      assert.deepEqual(fixture.removed, [apiVersion, companionApiVersion, stale, streamVersion]);
+    } else {
+      await assert.rejects(recoverSmokePair(request, plan), /Unusable deployment retirement response/);
+      assert.deepEqual(fixture.removed, [apiVersion, companionApiVersion]);
+      // The same plan rerun skips the absent arms and finishes the remaining deployment and version.
+      await recoverSmokePair(fixture.mock, plan);
+      assert.deepEqual(fixture.removed, [apiVersion, companionApiVersion, stale, streamVersion]);
+    }
+    assert.deepEqual(fixture.history['nntune-stream'].map(row => row.versions[0].version_id), [streamBase]);
+    assert.deepEqual(fixture.retired, new Set([apiVersion, companionApiVersion, streamVersion]));
+  }
 });
 
 test('arm retirement verifies absence after an unusable delete response', async () => {

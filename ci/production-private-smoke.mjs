@@ -111,10 +111,13 @@ async function armDeployments(api, live, baseline, id) {
   const ids = rows.map(row => row?.id);
   requireMatch(ids.every(value => typeof value === 'string' && UUID.test(value)) && new Set(ids).size === ids.length,
     'Deployment history identity differs');
+  requireMatch(rows.every(row => Array.isArray(row.versions) && row.versions.length > 0 &&
+    row.versions.every(entry => typeof entry?.version_id === 'string' && UUID.test(entry.version_id) &&
+      Number.isFinite(entry.percentage))), 'Deployment history allocation differs');
   const [current, ...past] = rows;
   requireMatch(current?.versions?.length === 1 && current.versions[0].version_id === baseline &&
     current.versions[0].percentage === 100, 'Retirement no longer rests on the pinned version');
-  const owned = past.filter(row => row.versions?.some(entry => entry?.version_id === id));
+  const owned = past.filter(row => row.versions.some(entry => entry.version_id === id));
   requireMatch(owned.every(row => row.versions.length === 1 && row.versions[0].percentage === 100),
     'Smoke deployment is shared with another version');
   for (const { id: deployment } of owned) {
