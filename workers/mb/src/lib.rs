@@ -3551,16 +3551,12 @@ mod tests {
 
     #[test]
     fn search_tiers_descend_to_the_pg_trgm_default() {
-        assert_eq!(SEARCH_SIMILARITY_TIERS.last(), Some(&"0.3"));
-        let floors: Vec<f64> = SEARCH_SIMILARITY_TIERS
-            .iter()
-            .map(|f| f.parse().expect("floor is a decimal literal"))
-            .collect();
-        assert!(floors.windows(2).all(|w| w[0] > w[1]), "{floors:?}");
-        assert_eq!(
-            search_floor_sql("0.7"),
-            "SET LOCAL pg_trgm.similarity_threshold = 0.7"
-        );
+        // Strictly descending, ending on the pg_trgm default 0.3.
+        assert_eq!(SEARCH_SIMILARITY_TIERS, ["0.7", "0.5", "0.4", "0.3"]);
+        for floor in SEARCH_SIMILARITY_TIERS {
+            let want = format!("SET LOCAL pg_trgm.similarity_threshold = {floor}");
+            assert_eq!(search_floor_sql(floor), want);
+        }
         assert_eq!(
             search_tx_timeout_sql(),
             format!("SET LOCAL statement_timeout = {DB_OPERATION_DEADLINE_MS}")
