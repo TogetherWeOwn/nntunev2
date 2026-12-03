@@ -210,6 +210,14 @@ impl PrivateSource for WorkerSource<'_> {
             .is_some_and(|(response, _)| response.status_code() == 204)
     }
 
+    async fn lease_state(&self, grant: &Grant) -> Option<bool> {
+        match self.request(LEASE_PATH, grant).await?.0.status_code() {
+            204 => Some(true),
+            404 => Some(false),
+            _ => None,
+        }
+    }
+
     fn pipelined(&self) -> bool {
         self.pipelined
     }

@@ -700,6 +700,31 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
     }]);
   });
 
+  await t.test('a pipelined first-read failure answers 404 only on an authoritative lease denial', async (t) => {
+    const firstReport = reports.length;
+    const headers = { range: 'bytes=65535-65536' };
+    t.after(() => { mediaUnavailableOnce = false; });
+    for (const [recheck, expected] of [[503, 502], [404, 404], [204, 502]]) {
+      const leases = [];
+      const API = new (class ServiceStub extends Fetcher {
+        async fetch(req) {
+          if (new URL(req.url).pathname.endsWith('/lease')) {
+            // The overlapped check passes; the post-failure recheck answers `recheck`.
+            leases.push(recheck);
+            return new Response(null, { status: leases.length === 1 ? 204 : recheck });
+          }
+          return super.fetch(req);
+        }
+      })();
+      mediaUnavailableOnce = true;
+      const failed = await request({ API, PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE: 'true' }, '/play/track', bearer, headers);
+      assert.equal(failed.response.status, expected, `recheck ${recheck}`);
+      assert.equal(failed.response.headers.get('content-range'), null);
+      assert.equal(leases.length, 2, `recheck ${recheck}`);
+    }
+    assert.deepEqual(reports.slice(firstReport), []);
+  });
+
   await t.test('a wrong encrypted object length delivers and counts no media', { timeout: 5_000 }, async (t) => {
     const firstFetch = fetches.length;
     const firstReport = reports.length;

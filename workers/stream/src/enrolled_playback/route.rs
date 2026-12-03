@@ -47,6 +47,11 @@ pub trait PrivateSource {
 
     async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>>;
     async fn lease_live(&self, grant: &Grant) -> bool;
+    /// `Some(false)` only for an authoritative lease denial; `None` when the
+    /// lease could not be checked.
+    async fn lease_state(&self, grant: &Grant) -> Option<bool> {
+        Some(self.lease_live(grant).await)
+    }
     /// Overlap independent round trips before the first byte: the first
     /// lease check with resolve and the first sidecar page with the media
     /// GET. Each part's own lease check still runs after its read.
@@ -213,7 +218,20 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             None => Ok(None),
         }
     };
-    let (mut play, mut cached) = try_join(open, prefetch).await?;
+    // The overlapped lease check may predate resolve. Before the response
+    // starts, a failure under an authoritatively denied lease answers 404 as
+    // the serial path would; an unavailable recheck keeps the original error.
+    let displaced = async |error: ApiError| {
+        if pipelined && error.status != 404 && source.lease_state(&grant).await == Some(false) {
+            ApiError::not_found()
+        } else {
+            error
+        }
+    };
+    let (mut play, mut cached) = match try_join(open, prefetch).await {
+        Ok(opened) => opened,
+        Err(error) => return Err(displaced(error).await),
+    };
     let mut start = Some(|| {
         start(ResponseRange {
             status,
@@ -306,10 +324,14 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         .map_err(|_| unavailable())
     }
     .await;
-    if let Some(writer) = writer.as_mut().filter(|_| result.is_err()) {
-        writer.abort();
+    match (writer.as_mut(), result) {
+        (_, Ok(())) => Ok(()),
+        (Some(writer), Err(error)) => {
+            writer.abort();
+            Err(error)
+        }
+        (None, Err(error)) => Err(displaced(error).await),
     }
-    result
 }
 
 /// Poll both futures on the same task. Return the first error at once and
