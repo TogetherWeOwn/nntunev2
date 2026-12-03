@@ -13,6 +13,7 @@ pub mod fetch;
 pub mod html_chart;
 pub mod listenbrainz;
 pub mod rss_chart;
+pub mod settings;
 #[cfg(test)]
 mod tests;
 
