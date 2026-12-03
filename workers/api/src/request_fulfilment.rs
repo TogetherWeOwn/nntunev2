@@ -4,8 +4,15 @@
 //! review. Dormant: [`FulfilmentSettings::default`] is disabled, and members
 //! enqueue only when the separate paid-member switch is on.
 
+#[cfg(any(test, feature = "request-fulfilment-test-support"))]
+pub mod memory;
+#[cfg(test)]
+mod memory_tests;
 #[cfg(test)]
 mod model_tests;
+mod seams;
+
+pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
 
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};

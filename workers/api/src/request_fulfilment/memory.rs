@@ -1,0 +1,234 @@
+//! In-memory store and fakes for native tests of the fulfilment worker.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use nntune_music_source::{
+    FetchJob, FetchRequest, FileId, JobId, JobState, MatchOutcome, MusicSource, MusicSourceError,
+    ReviewReason, SearchQuery, SignedLink, SourceTrack,
+};
+
+use super::{
+    FulfilmentJob, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror, Origin,
+    PulledFile, State, StoreError, Target, TargetHints,
+};
+
+/// Mirror fake: hints by MBID, outcomes by source id (else no candidate).
+#[derive(Default)]
+pub struct MemoryMirror {
+    pub hints: BTreeMap<String, TargetHints>,
+    pub outcomes: BTreeMap<String, MatchOutcome>,
+}
+
+impl Mirror for MemoryMirror {
+    async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError> {
+        Ok(self.hints.get(&target.mbid).cloned())
+    }
+
+    async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError> {
+        let fallback = MatchOutcome::NeedsReview {
+            reasons: vec![ReviewReason::NoCandidate],
+        };
+        let found = self.outcomes.get(track.source_id.as_str()).cloned();
+        Ok(found.unwrap_or(fallback))
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryStore {
+    jobs: RefCell<BTreeMap<String, FulfilmentJob>>,
+    notices: RefCell<Vec<String>>,
+    fulfilled: RefCell<Vec<String>>,
+}
+
+impl MemoryStore {
+    pub fn job(&self, request_id: &str) -> Option<FulfilmentJob> {
+        self.jobs.borrow().get(request_id).cloned()
+    }
+    pub fn notices(&self) -> Vec<String> {
+        self.notices.borrow().clone()
+    }
+    pub fn fulfilled(&self) -> Vec<String> {
+        self.fulfilled.borrow().clone()
+    }
+}
+
+impl FulfilmentStore for MemoryStore {
+    async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
+        let mut jobs = self.jobs.borrow_mut();
+        if jobs.contains_key(&job.request_id) {
+            return Ok(false);
+        }
+        jobs.insert(job.request_id.clone(), job.clone());
+        Ok(true)
+    }
+
+    async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        Ok(self.job(request_id))
+    }
+
+    async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let ready = |j: &&FulfilmentJob| j.due_at <= now && j.state.is_workable();
+        let js = self.jobs.borrow();
+        let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
+        // Stable: ties keep request-id order from the map.
+        due.sort_by_key(|j| (std::cmp::Reverse(j.priority), j.due_at, j.created_at));
+        due.truncate(limit);
+        Ok(due)
+    }
+
+    async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError> {
+        Ok(self.jobs.borrow().values().any(|j| {
+            j.target.kind == target.kind && j.target.mbid.eq_ignore_ascii_case(&target.mbid)
+        }))
+    }
+
+    async fn source_slots_held(&self) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        Ok(js.values().filter(|j| j.state.holds_source_slot()).count() as u32)
+    }
+
+    async fn find_by_source_job(
+        &self,
+        source_job_id: &str,
+    ) -> Result<Option<FulfilmentJob>, StoreError> {
+        let (js, id) = (self.jobs.borrow(), Some(source_job_id));
+        Ok(js.values().find(|j| j.state.source_job_id() == id).cloned())
+    }
+
+    async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError> {
+        let mut jobs = self.jobs.borrow_mut();
+        let Some(current) = jobs.get(&job.request_id) else {
+            return Ok(false);
+        };
+        if current.version != expected_version {
+            return Ok(false);
+        }
+        let became_playable = job.state == State::Playable
+            && current.state != State::Playable
+            && job.origin == Origin::Human;
+        jobs.insert(
+            job.request_id.clone(),
+            FulfilmentJob {
+                version: expected_version + 1,
+                ..job.clone()
+            },
+        );
+        if became_playable {
+            self.fulfilled.borrow_mut().push(job.request_id.clone());
+            self.notices.borrow_mut().push(job.request_id.clone());
+        }
+        Ok(true)
+    }
+}
+
+/// Ingest fake: idempotent per (request, file), refuses unverifiable files;
+/// known tickets poll as `outcome` (default playable).
+#[derive(Default)]
+pub struct FakeIngest {
+    pub submitted: RefCell<Vec<PulledFile>>,
+    pub outcome: Option<IngestStatus>,
+}
+
+impl IngestHandoff for FakeIngest {
+    async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError> {
+        let hex = |d: &str| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
+        if file.file.bytes.is_none() || !file.file.sha256.as_deref().is_some_and(hex) {
+            let code = "unverifiable_file";
+            return Err(HandoffError {
+                retryable: false,
+                code,
+            });
+        }
+        let mut submitted = self.submitted.borrow_mut();
+        if !submitted.iter().any(|f| ticket(f) == ticket(file)) {
+            submitted.push(file.clone());
+        }
+        Ok(ticket(file))
+    }
+
+    async fn poll(&self, ticket_id: &str) -> Result<IngestStatus, HandoffError> {
+        let submitted = self.submitted.borrow();
+        let known = submitted.iter().any(|f| ticket(f) == ticket_id);
+        let outcome = self.outcome.clone().unwrap_or(IngestStatus::Playable);
+        known.then_some(outcome).ok_or(HandoffError {
+            retryable: false,
+            code: "unknown_ticket",
+        })
+    }
+}
+
+fn ticket(file: &PulledFile) -> String {
+    format!("{}:{}", file.request_id, file.file.file_id)
+}
+
+/// Source fake: `results` by ISRC, UPC or `artist/title`; idempotent `jobs`;
+/// `errors` fail searches, last first.
+#[derive(Default)]
+pub struct MemorySource {
+    pub results: BTreeMap<String, Vec<SourceTrack>>,
+    pub started: RefCell<Vec<FetchRequest>>,
+    pub jobs: RefCell<BTreeMap<String, FetchJob>>,
+    pub errors: RefCell<Vec<MusicSourceError>>,
+}
+
+impl MusicSource for MemorySource {
+    async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError> {
+        if let Some(e) = self.errors.borrow_mut().pop() {
+            return Err(e);
+        }
+        let key = match query {
+            SearchQuery::Isrc(v) => v.as_str().to_owned(),
+            SearchQuery::Upc(v) => v.as_str().to_owned(),
+            SearchQuery::ArtistTitle { artist, title } => format!("{artist}/{title}"),
+        };
+        Ok(self.results.get(&key).cloned().unwrap_or_default())
+    }
+
+    async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
+        self.started.borrow_mut().push(request.clone());
+        let job = FetchJob {
+            job_id: JobId::parse(&format!("sj-{}", request.client_ref))?,
+            kind: request.kind,
+            source_id: request.source_id.clone(),
+            state: JobState::Running,
+        };
+        let mut jobs = self.jobs.borrow_mut();
+        let held = jobs.entry(job.job_id.to_string()).or_insert(job.clone());
+        // The source replays the held job; the client refuses the mismatch.
+        match (held.kind, &held.source_id) == (job.kind, &job.source_id) {
+            true => Ok(held.clone()),
+            false => Err(MusicSourceError::BadResponse(
+                "job does not match the request",
+            )),
+        }
+    }
+
+    async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError> {
+        let jobs = self.jobs.borrow();
+        jobs.get(job.as_str())
+            .cloned()
+            .ok_or(MusicSourceError::NotFound)
+    }
+
+    async fn signed_link(
+        &self,
+        job: &JobId,
+        file: &FileId,
+        now_unix: u64,
+    ) -> Result<SignedLink, MusicSourceError> {
+        // Like the source: only a file listed on a completed job has a link.
+        let jobs = self.jobs.borrow();
+        let listed = match jobs.get(job.as_str()).map(|j| &j.state) {
+            Some(JobState::Completed { files }) => files.iter().any(|f| &f.file_id == file),
+            _ => false,
+        };
+        if !listed {
+            return Err(MusicSourceError::NotFound);
+        }
+        Ok(SignedLink {
+            url: format!("https://source.invalid/{job}/{file}?sig=secret-token"),
+            expires_at_unix: now_unix + 60,
+        })
+    }
+}
