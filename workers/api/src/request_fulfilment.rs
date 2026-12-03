@@ -1,0 +1,303 @@
+//! Missing-track request fulfilment (queue row 161q): a durable job per
+//! request walks queued → matching → (needs_review) → fetching → pulling →
+//! ingesting → playable | failed. Unsure matches wait for super-admin
+//! review. Dormant: [`FulfilmentSettings::default`] is disabled, and members
+//! enqueue only when the separate paid-member switch is on.
+
+#[cfg(test)]
+mod model_tests;
+
+use nntune_music_source::SourceTrack;
+use serde::{Deserialize, Serialize};
+
+/// Super-admin settings. Stored by the settings store; defaults are inert.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FulfilmentSettings {
+    pub enabled: bool,
+    /// Source fetch jobs in flight at once, 1..=8.
+    pub max_simultaneous: u32,
+    /// Fetch the whole album when a single recording is requested.
+    pub fetch_full_album: bool,
+    /// Paid members' requests enter the queue. Off: super admin only.
+    pub paid_member_requests: bool,
+    pub max_attempts: u32,
+}
+
+impl Default for FulfilmentSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_simultaneous: 1,
+            fetch_full_album: false,
+            paid_member_requests: false,
+            max_attempts: 5,
+        }
+    }
+}
+
+impl FulfilmentSettings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !(1..=8).contains(&self.max_simultaneous) {
+            return Err("max_simultaneous");
+        }
+        if !(1..=20).contains(&self.max_attempts) {
+            return Err("max_attempts");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Recording,
+    Release,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    pub kind: TargetKind,
+    pub mbid: String,
+}
+
+/// The stored copy of a source search result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub source_id: String,
+    pub album_source_id: Option<String>,
+    pub isrc: Option<String>,
+    pub upc: Option<String>,
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub disc_number: Option<u32>,
+    pub track_number: Option<u32>,
+    pub duration_ms: Option<u32>,
+}
+
+impl From<&SourceTrack> for Candidate {
+    fn from(t: &SourceTrack) -> Self {
+        Self {
+            source_id: t.source_id.to_string(),
+            album_source_id: t.album_source_id.as_ref().map(ToString::to_string),
+            isrc: t.isrc.as_ref().map(|v| v.as_str().to_owned()),
+            upc: t.upc.as_ref().map(|v| v.as_str().to_owned()),
+            artist: t.artist.clone(),
+            title: t.title.clone(),
+            album: t.album.clone(),
+            disc_number: t.disc_number,
+            track_number: t.track_number,
+            duration_ms: t.duration_ms,
+        }
+    }
+}
+
+/// The candidate chosen for a request and the MusicBrainz identity it was
+/// confirmed against.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chosen {
+    pub candidate: Candidate,
+    pub release_mbid: Option<String>,
+    pub recording_mbid: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FetchScope {
+    Track,
+    Album,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Pending,
+    Playable,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileProgress {
+    pub file_id: String,
+    pub isrc: Option<String>,
+    pub disc_number: Option<u32>,
+    pub track_number: Option<u32>,
+    pub bytes: Option<u64>,
+    pub sha256: Option<String>,
+    /// Set only on the file confirmed as the requested recording.
+    pub recording_mbid: Option<String>,
+    pub ticket: Option<String>,
+    pub status: FileStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum State {
+    Queued,
+    Matching,
+    NeedsReview {
+        reasons: Vec<String>,
+        candidates: Vec<Candidate>,
+    },
+    /// `slot_reserved` is set before the fetch starts and stays set until
+    /// the source definitely refused it, so an uncertain start (timeout,
+    /// lost response) keeps counting against the cap. `source_job_id` is
+    /// `None` until the source returns the job id.
+    Fetching {
+        scope: FetchScope,
+        chosen: Chosen,
+        #[serde(default)]
+        slot_reserved: bool,
+        source_job_id: Option<String>,
+    },
+    Pulling {
+        source_job_id: String,
+        chosen: Chosen,
+        files: Vec<FileProgress>,
+    },
+    Ingesting {
+        files: Vec<FileProgress>,
+    },
+    Playable,
+    Failed {
+        reason: String,
+    },
+}
+
+impl State {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Matching => "matching",
+            Self::NeedsReview { .. } => "needs_review",
+            Self::Fetching { .. } => "fetching",
+            Self::Pulling { .. } => "pulling",
+            Self::Ingesting { .. } => "ingesting",
+            Self::Playable => "playable",
+            Self::Failed { .. } => "failed",
+        }
+    }
+
+    /// Jobs the worker advances: not terminal and not waiting for review.
+    pub fn is_workable(&self) -> bool {
+        !matches!(
+            self,
+            Self::NeedsReview { .. } | Self::Playable | Self::Failed { .. }
+        )
+    }
+
+    /// Whether this job occupies one of the simultaneous source slots.
+    pub fn holds_source_slot(&self) -> bool {
+        matches!(
+            self,
+            Self::Fetching {
+                slot_reserved: true,
+                ..
+            } | Self::Fetching {
+                source_job_id: Some(_),
+                ..
+            } | Self::Pulling { .. }
+        )
+    }
+
+    pub fn source_job_id(&self) -> Option<&str> {
+        match self {
+            Self::Fetching {
+                source_job_id: Some(id),
+                ..
+            }
+            | Self::Pulling {
+                source_job_id: id, ..
+            } => Some(id),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FulfilmentJob {
+    pub request_id: String,
+    pub target: Target,
+    #[serde(default)]
+    pub origin: Origin,
+    /// Higher runs first among due jobs.
+    #[serde(default = "human_priority")]
+    pub priority: i16,
+    pub state: State,
+    pub attempts: u32,
+    pub due_at: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Compare-and-set token; the store bumps it on every save.
+    pub version: u64,
+    pub last_error: Option<String>,
+}
+
+/// Who asked for a job. Auto-popular jobs have no `track_requests` row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Origin {
+    #[default]
+    Human,
+    AutoPopular,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::AutoPopular => "auto-popular",
+        }
+    }
+
+    pub fn priority(self) -> i16 {
+        match self {
+            Self::Human => 100,
+            Self::AutoPopular => 10,
+        }
+    }
+}
+
+fn human_priority() -> i16 {
+    Origin::Human.priority()
+}
+
+/// The deterministic job id for an auto-popular target. Dots, not
+/// colons: the id is the source `client_ref` and must parse as a
+/// `SourceId`.
+pub fn auto_popular_request_id(target: &Target) -> String {
+    let kind = match target.kind {
+        TargetKind::Recording => "recording",
+        TargetKind::Release => "release",
+    };
+    format!("auto-popular.{kind}.{}", target.mbid.to_ascii_lowercase())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreError;
+
+/// Durable job storage. `save` is a compare-and-set on `version`, and a
+/// save that moves a [`Origin::Human`] job into [`State::Playable`] must,
+/// in the same transaction, mark the `track_requests` row fulfilled and
+/// queue one notice per supporter. Auto-popular jobs do neither.
+#[allow(async_fn_in_trait)] // Isolate-local I/O.
+pub trait FulfilmentStore {
+    /// Inserts a queued job; `false` when one already exists.
+    async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
+    async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
+    /// Workable jobs with `due_at <= now`, by `priority` descending, then
+    /// `due_at`, then `created_at`.
+    async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
+    /// Any job on this target, in any state and of any origin.
+    async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;
+    /// Jobs whose state [holds a source slot](State::holds_source_slot).
+    /// Ticks never overlap (the cron holds one tick lock), which makes the
+    /// count and the reserving save in the same tick atomic.
+    async fn source_slots_held(&self) -> Result<u32, StoreError>;
+    async fn find_by_source_job(
+        &self,
+        source_job_id: &str,
+    ) -> Result<Option<FulfilmentJob>, StoreError>;
+    /// `false` when `expected_version` is stale; nothing is written then.
+    async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError>;
+}
