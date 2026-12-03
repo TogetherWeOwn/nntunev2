@@ -100,6 +100,61 @@ only to the production logins when given the production database and its
 pinned OID. The verifier `scripts/programmatic_ingest_smoke.cjs` selects the apex with
 `RANK158_TARGET=production` and admits only `nntune-prod`.
 
+After the apex is live, arm ingest through the protected
+[feature-arm workflow](../../.github/workflows/production-feature-arm.yml).
+Dispatch one phase at a time from main. The production Environment's
+`PRODUCTION_FEATURE_ARM_SHA` and `PRODUCTION_FEATURE_ARM_MODE` must match
+that dispatch.
+
+1. `ingest-database` installs the production overlay, the owner namespace and
+   one `ingest:submit` credential row from `PRODUCTION_PROGRAMMATIC_INGEST_SEED`.
+   It refuses if PUBLIC or a staging login can connect to the launch database.
+   It then signs in as each dedicated login and checks its database, OID,
+   attributes and narrow reach.
+2. `ingest-hyperdrive` creates or verifies the two cache-disabled verify-full
+   configurations. Record them as `PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID` and
+   `PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID`.
+3. `api-arm` first rechecks both logins, the reviewed overlay receipt and the
+   live credential row. The credential must be ingest-only, created in the
+   past and inside the native lifetime ceiling. A read-only migrator check
+   proves the namespace and credential share one owner. It then builds the
+   exact SHA and deploys the API with the arm, both
+   bindings and the ingest secrets: policy, media root, database OID, native
+   pepper and the Kofra RW pair. It refuses to activate unless 50 minutes of
+   the 90-minute job remain for deploy, checks and recovery. It reads back the serving version and checks
+   for `401` from the apex create route through the Access service token.
+   The arm also requires a `403` when
+   `PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER` names a library outside the
+   policy. `api-disarm` redeploys without the arm and expects `404`. Each phase
+   checks the serving deployment, not the Wrangler exit code. If the new state
+   is not confirmed, it restores the recorded prior version and requires that
+   version at 100% on three consecutive reads.
+
+The custodian generates the bearer (`ntk_` followed by 43 base62 characters,
+`A-Z`, `a-z` and `0-9`).
+They compute `key_hmac` as HMAC-SHA256 over the bearer, keyed with the decoded
+production pepper, and give the same credential ID, HMAC, namespace and pepper
+version to `PRODUCTION_PROGRAMMATIC_INGEST_SEED` and
+`PRODUCTION_PROGRAMMATIC_INGEST_POLICY`. Before deploying, the renderer
+refuses a mismatch, and refuses a smoke bearer whose HMAC is not the policy's. The
+bearer goes only to owner custody and the smoke secret. The pepper must be
+canonical unpadded base64url of 32 to 256 bytes. It also enables the owner's
+native REST credential endpoints, and it stays in place after disarm. That needs
+its own release approval: `api-arm` requires `PRODUCTION_NATIVE_REST_KEYRING_SHA`
+to equal the dispatched SHA. It also signs in again as both logins before it
+deploys.
+
+Before `ingest-database`, record a fresh provider snapshot. Before `api-arm`,
+record the prior API version. The bearer expires within the native one-year
+limit. Revoke it by setting `revoked_at` through the owner's credential
+endpoints. Reissue it with a new seed and policy through the same phases. After
+any database restore, disarm first, reconcile revoked credentials, and replace
+the media root and its `root_version` before arming again.
+
+This lane keeps playback, MusicBrainz and Subsonic off. Disarm leaves the
+inert ingest secrets in place. Rotate the media root before any later rearm
+that follows a database restore.
+
 Require the exact staging application's conditional create, SHA-256 readback,
 custody, authenticated digest pages and range playback before any storage arm.
 The provider version is used when observed. Kofra objects are retained on
