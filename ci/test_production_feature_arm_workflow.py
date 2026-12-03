@@ -41,6 +41,8 @@ echo '{}'
 case "$2" in
   readback:*) [[ "$SCENARIO" != readback-fail ]] ;;
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
+  custody:*) ;;
+  drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
   prior) n=$(( $(cat "$STUB/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/reads"
          [[ "$SCENARIO" == late-activation && "$n" == 2 ]] && echo {NEW} > "$STUB/serving"
          echo "API_VERSION=$(cat "$STUB/serving")" ;;
@@ -99,7 +101,8 @@ class FeatureArmReconciliationTest(unittest.TestCase):
         self.assertNotIn("rollback", calls)
 
     def test_every_unconfirmed_activation_restores_the_prior_version(self):
-        for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation"):
+        for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation",
+                         "drop-cohort-fail"):
             with self.subTest(scenario=scenario):
                 code, serving, calls, leftover, out = self.run_step(scenario)
                 self.assertEqual(code, 1)

@@ -4,9 +4,7 @@ name: production-feature-arm
 # protected dispatch from main, admitted by the production Environment's
 # PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch
 # workflow refuses once the apex is routed, so this lane owns later API arms.
-# Playback order: stream-arm, then api-arm with PRIVATE_PLAYBACK_PRODUCTION_ENABLED;
-# undo with api-disarm, then stream-disarm. Both Stream phases need the API playback
-# route off, so a custody rotation is api-disarm, stream-arm, api-arm.
+# Playback phase order and custody rotation: docs/ops/production-playback-arm.md.
 on:
   workflow_dispatch:
     inputs:
@@ -79,7 +77,6 @@ jobs:
       PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
-      # Only an arm phase can enable playback; both disarm phases render it off.
       PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED || 'false' }}
       PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT }}
       PRIVATE_PLAYBACK_PRODUCTION_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_LIBRARY }}
