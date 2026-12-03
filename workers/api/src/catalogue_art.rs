@@ -459,15 +459,9 @@ async fn stored_colors(env: &Env, releases: &[String]) -> HashMap<String, String
             reply.json::<HashMap<String, String>>().await.ok()
         }
     });
-    let all = futures_util::future::join_all(batches);
-    let deadline = worker::Delay::from(std::time::Duration::from_millis(COLOR_DEADLINE_MS));
-    let outcome = futures_util::future::select(Box::pin(all), Box::pin(deadline)).await;
-    match outcome {
-        futures_util::future::Either::Left((found, _)) => {
-            found.into_iter().flatten().flatten().collect()
-        }
-        futures_util::future::Either::Right(_) => HashMap::new(),
-    }
+    let all = async { Ok::<_, ()>(futures_util::future::join_all(batches).await) };
+    let found = with_deadline(all, COLOR_DEADLINE_MS, ()).await;
+    found.into_iter().flatten().flatten().flatten().collect()
 }
 
 /// Fills `cover_dominant_color` on release and track rows from the values
