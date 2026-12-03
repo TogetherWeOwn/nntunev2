@@ -643,6 +643,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nntune-music-source"
+version = "0.1.0"
+dependencies = [
+ "nntune-ssrf-guard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nntune-repair-server"
 version = "0.1.0"
 dependencies = [

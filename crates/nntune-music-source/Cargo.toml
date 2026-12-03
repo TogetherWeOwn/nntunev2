@@ -1,0 +1,16 @@
+[package]
+name = "nntune-music-source"
+version = "0.1.0"
+edition = "2021"
+description = "Generic music-source API client types and MusicBrainz match types for missing-track requests (native + wasm32)"
+license = "MIT"
+repository = "https://github.com/TogetherWeOwn/nntunev2"
+
+[lib]
+name = "nntune_music_source"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+nntune-ssrf-guard = { version = "0.1.0", path = "../nntune-ssrf-guard" }
