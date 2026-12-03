@@ -8,7 +8,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const { initiationReceipt } = require('../../../ingest/tests/fixtures/s3_fixture_protocol.cjs');
-const { exercise } = require('../../../../scripts/programmatic_ingest_smoke.cjs');
+const { exercise, partTarget } = require('../../../../scripts/programmatic_ingest_smoke.cjs');
 
 const database = 'nntunev2_staging';
 const reader = 'nntune_ingest_session_auth';
@@ -23,10 +23,15 @@ const pepper = Buffer.alloc(32, 91);
 const credential = 'programmatic_fixture_credential';
 const keyHmac = createHmac('sha256', pepper).update(bearer).digest('hex');
 
-function seed() {
+// Privileged fixture writes run only against the hosted runner's disposable PostgreSQL.
+function requireDisposableRunner() {
   assert.equal(process.env.GITHUB_ACTIONS, 'true');
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(process.env.DATABASE_URL, 'postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci');
+}
+
+function seed() {
+  requireDisposableRunner();
   execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
     '-U', 'postgres', '-d', database], {
     env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' },
@@ -52,20 +57,36 @@ function seed() {
 const production = { database: 'nntunev2_production', reader: 'nntune_ingest_session_auth_production',
   writer: 'nntune_ingest_session_writer_production' };
 
+const AUTHORITY_COLUMNS = 'id, user_id, label, key_prefix, key_hmac, pepper_version, scopes, created_at, ' +
+  'expires_at, revoked_at, created_from_ip, last_used_at';
+
 // The CI step creates nntunev2_production from the migrated template. Install the
-// production overlay against its OID with the dedicated production logins.
+// production overlay against its OID with the dedicated production logins. Each
+// crossed login also receives the authority read in the other database, so only
+// the identity probe can refuse it.
 function seedProduction(oid) {
+  requireDisposableRunner();
   const root = join(__dirname, '../../../..');
-  const psql = (input) => execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
-    '-U', 'postgres', '-d', production.database], { env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' }, input });
+  const psql = (name, input) => execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
+    '-U', 'postgres', '-d', name], { env: { PATH: process.env.PATH, PGPASSWORD: 'ci-throwaway' }, input });
   const baseline = execFileSync('python3', ['-B', '-c', `import sys; sys.path.insert(0, ".github/scripts")
 from staging_trial_schema import BASELINE
 import apply_migration as m
 entry = next(e for e in m.load_manifest("migrations/manifest.toml") if e["file"] == BASELINE)
 print(BASELINE, entry["sha256"])`], { cwd: root }).toString().trim().split(' ');
-  psql(`BEGIN;
-    CREATE ROLE ${production.reader} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
-    CREATE ROLE ${production.writer} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
+  const login = (role) => `DO $role$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '${role}') THEN
+        CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD 'ci-throwaway';
+      END IF;
+    END $role$;`;
+  psql(production.database, `BEGIN;
+    DO $target$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_catalog.pg_database
+                     WHERE datname = pg_catalog.current_database() AND oid = ${Number(oid)}) THEN
+        RAISE EXCEPTION 'unexpected fixture database';
+      END IF;
+    END $target$;
+    ${login(production.reader)} ${login(production.writer)} ${login(reader)}
     CREATE TABLE public.schema_migrations (file text PRIMARY KEY, sha256 text NOT NULL);
     INSERT INTO public.schema_migrations VALUES ('${baseline[0]}', '${baseline[1]}');
     INSERT INTO public.users (id, email, created_at)
@@ -77,10 +98,12 @@ print(BASELINE, entry["sha256"])`], { cwd: root }).toString().trim().split(' ');
       VALUES ('${credential}', 'programmatic-fixture-owner', 'synthetic', '${keyHmac}', 1,
         ARRAY['ingest:submit'], extract(epoch FROM clock_timestamp())::bigint - 10,
         extract(epoch FROM clock_timestamp())::bigint + 300, '127.0.0.1');
+    GRANT SELECT (${AUTHORITY_COLUMNS}) ON public.native_rest_credentials TO ${reader};
     COMMIT;`);
-  psql(execFileSync('python3', ['-B', '-c', `import sys; sys.path.insert(0, ".github/scripts")
+  psql(production.database, execFileSync('python3', ['-B', '-c', `import sys; sys.path.insert(0, ".github/scripts")
 from staging_programmatic_ingest_schema import compose
 print(compose(".", ".", database="nntunev2_production", production_oid=${Number(oid)})[0])`], { cwd: root }));
+  psql(database, `GRANT SELECT (${AUTHORITY_COLUMNS}) ON public.native_rest_credentials TO ${production.reader};`);
 }
 
 class Hyperdrive {
@@ -93,13 +116,17 @@ class Hyperdrive {
     this.beforeWrite = beforeWrite;
   }
 
+  connections = 0;
+  sent = '';
+
   connect() {
+    this.connections += 1;
     const socket = connect({ hostname: '127.0.0.1', port: 5432 }, { secureTransport: 'off' });
     this.t.after(() => socket.close());
-    if (!this.beforeWrite) return { ...socket, opened: Promise.resolve({}) };
     const writer = socket.writable.getWriter();
     const writable = new WritableStream({ write: async (chunk) => {
-      await this.beforeWrite(Buffer.from(chunk));
+      this.sent += Buffer.from(chunk).toString('latin1');
+      await this.beforeWrite?.(Buffer.from(chunk));
       await writer.write(chunk);
     } });
     return { ...socket, writable, opened: Promise.resolve({}) };
@@ -214,6 +241,20 @@ module.exports = (dispatch) => {
     });
   });
 
+  test('verifier admits only each bucket family part key shape', () => {
+    const session = '12345678-1234-4123-8123-123456789abc';
+    const generation = 'a'.repeat(32);
+    const address = 'b'.repeat(64);
+    const origin = 'https://s3.kofra.app';
+    const url = (name, tail) => new URL(`${origin}/${name}/media/${session.replaceAll('-', '')}/${tail}`);
+    for (const name of ['nntune-prod', 'nntune-staging']) {
+      assert.ok(partTarget(url(name, `${generation}/${address}`), { origin, bucket: name, session }));
+      assert.ok(!partTarget(url(name, generation), { origin, bucket: name, session }));
+    }
+    assert.ok(partTarget(url(bucket, generation), { origin, bucket, session }));
+    assert.ok(!partTarget(url(bucket, `${generation}/${address}`), { origin, bucket, session }));
+  });
+
   test('armed production Worker opens only the production database with production logins', async (t) => {
     const oid = process.env.PROGRAMMATIC_PRODUCTION_OID ?? '';
     assert.match(oid, /^[1-9][0-9]*$/);
@@ -243,17 +284,34 @@ module.exports = (dispatch) => {
       });
       return dispatch(req, { ...env, ...variant }).then(response => ({ req, response }));
     };
-    // Each identity element is varied alone; every refusal happens before the body is read.
-    for (const variant of [
-      { PROGRAMMATIC_INGEST_AUTH_DB: new Hyperdrive(reader, t, undefined, production.database) },
-      { PROGRAMMATIC_INGEST_AUTH_DB: new Hyperdrive(production.reader, t, undefined, database) },
-      { PROGRAMMATIC_INGEST_DATABASE_OID: oid === '1' ? '2' : '1' },
-      { INGEST_STAGING_ENABLED: 'true' },
+    const stagingOid = (process.env.TRIAL_IDENTITY_OIDS ?? '').split('|')[0];
+    assert.match(stagingOid, /^[1-9][0-9]*$/);
+    // Each identity element is varied alone. The probe runs, refuses before the
+    // authority query and leaves the body unread.
+    for (const [auth, variant] of [
+      [new Hyperdrive(reader, t, undefined, production.database), {}],
+      [new Hyperdrive(production.reader, t, undefined, database), { PROGRAMMATIC_INGEST_DATABASE_OID: stagingOid }],
+      [new Hyperdrive(production.reader, t, undefined, production.database),
+        { PROGRAMMATIC_INGEST_DATABASE_OID: stagingOid }],
     ]) {
-      const { req, response } = await create(variant);
+      const { req, response } = await create({ ...variant, PROGRAMMATIC_INGEST_AUTH_DB: auth });
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).error, 'unavailable');
       assert.equal(req.bodyUsed, false);
-      assert.ok([404, 503].includes(response.status));
-      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(auth.connections, 1);
+      assert.ok(auth.sent.includes('pg_catalog.pg_database'));
+      assert.ok(!auth.sent.includes('native_rest_credentials'));
+    }
+    // A present staging arm of any type beside the production arm opens nothing.
+    for (const flag of ['true', 'false', false]) {
+      const auth = new Hyperdrive(production.reader, t, undefined, production.database);
+      const writer = new Hyperdrive(production.writer, t, undefined, production.database);
+      const { req, response } = await create({ INGEST_STAGING_ENABLED: flag, PROGRAMMATIC_INGEST_AUTH_DB: auth,
+        PROGRAMMATIC_INGEST_WRITER_DB: writer });
+      assert.equal(response.status, 404);
+      assert.equal((await response.json()).error, 'not_found');
+      assert.equal(req.bodyUsed, false);
+      assert.equal(auth.connections + writer.connections, 0);
     }
     const { response } = await create({});
     assert.equal(response.status, 201);

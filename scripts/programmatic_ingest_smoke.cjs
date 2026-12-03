@@ -7,6 +7,7 @@ const { join } = require('node:path');
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const partBytes = 5_244_160;
 const chunkBytes = 65_536;
+const KOFRA_BUCKETS = ['nntune-staging', 'nntune-prod'];
 const sha = (bytes, encoding) => createHash('sha256').update(bytes).digest(encoding);
 
 function requireThat(valid, step) {
@@ -63,6 +64,14 @@ function assertStatus(reply, session, state) {
     Number.isSafeInteger(reply.expires_at), `${state} status shape`);
 }
 
+// Kofra buckets append the content-derived media address after the generation.
+function partTarget(url, { origin, bucket, session }) {
+  const keyPrefix = `/${bucket}/media/${session.replaceAll('-', '')}/`;
+  const objectTail = KOFRA_BUCKETS.includes(bucket) ? /^[0-9a-f]{32}\/[0-9a-f]{64}$/ : /^[0-9a-f]{32}$/;
+  return url.origin === origin && !url.username && !url.password && !url.hash &&
+    url.pathname.startsWith(keyPrefix) && objectTail.test(url.pathname.slice(keyPrefix.length));
+}
+
 async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library, plaintext,
   access = {}, report = () => {}, checkAbort = false }) {
   const anonymous = client(sendApi, base, access);
@@ -92,12 +101,7 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
       const signed = await api('part URL', 'POST', `${path}/parts/${number}`, 200,
         { ciphertext_sha256: checksum });
       const url = new URL(signed.url);
-      const keyPrefix = `/${bucket}/media/${session.replaceAll('-', '')}/`;
-      // Kofra buckets append the content-derived media address after the generation.
-      const objectTail = KOFRA_BUCKETS.includes(bucket) ? /^[0-9a-f]{32}\/[0-9a-f]{64}$/ : /^[0-9a-f]{32}$/;
-      requireThat(url.origin === origin && !url.username && !url.password && !url.hash &&
-        url.pathname.startsWith(keyPrefix) && objectTail.test(url.pathname.slice(keyPrefix.length)),
-      'presigned URL target');
+      requireThat(partTarget(url, { origin, bucket, session }), 'presigned URL target');
       requireThat(Object.keys(signed.headers).sort().join(',') === 'content-length,x-amz-checksum-sha256' &&
         signed.headers['content-length'] === String(bytes.length) &&
         signed.headers['x-amz-checksum-sha256'] === checksum &&
@@ -145,8 +149,6 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
   }
 }
 
-const KOFRA_BUCKETS = ['nntune-staging', 'nntune-prod'];
-
 // Each armed environment has one API origin and its admitted storage buckets.
 const TARGETS = {
   staging: { base: 'https://staging.nntune.com', buckets: ['nntunev2-programmatic-ingest-staging', 'nntune-staging'] },
@@ -193,7 +195,7 @@ async function main() {
     bearer, library, plaintext, access, report, checkAbort: true });
 }
 
-module.exports = { exercise };
+module.exports = { exercise, partTarget };
 if (require.main === module) {
   main().catch(() => {
     process.stderr.write('Window 3 verification failed. Reconcile the last reported step before retrying.\n');

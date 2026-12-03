@@ -37,16 +37,8 @@ const INVALID_MEDIA: Problem = Problem(422, "invalid_media");
 const UNAVAILABLE: Problem = Problem(503, "unavailable");
 
 pub(crate) async fn dispatch(mut req: Request, env: &Env) -> worker::Result<Response> {
-    let var = |name| env.var(name).ok().map(|v| v.to_string());
-    let stage = var("SUBSONIC_MEASUREMENT_STAGE");
     // Dispatch and database access share one target decision.
-    let target = crate::ingest_session_http::database_target(
-        stage.as_deref(),
-        var("INGEST_STAGING_ENABLED").as_deref(),
-        var("RP_ORIGIN").as_deref(),
-        var("PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
-        var("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
-    );
+    let target = crate::ingest_session_stage_policy::worker::database_target(env);
     let admitted = match target {
         Some(target) if target == &PRODUCTION_TARGET => req
             .url()

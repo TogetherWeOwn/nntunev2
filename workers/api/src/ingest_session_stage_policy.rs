@@ -239,14 +239,22 @@ pub mod worker {
         }
     }
 
-    fn database_target(env: &Env) -> Option<&'static DatabaseTarget> {
+    /// The single target decision shared by route dispatch and database access.
+    pub fn database_target(env: &Env) -> Option<&'static DatabaseTarget> {
         crate::ingest_session_http::database_target(
             var(env, "SUBSONIC_MEASUREMENT_STAGE").as_deref(),
-            var(env, "INGEST_STAGING_ENABLED").as_deref(),
+            arm_flag(env, "INGEST_STAGING_ENABLED").as_deref(),
             var(env, "RP_ORIGIN").as_deref(),
             var(env, "PROGRAMMATIC_INGEST_S3_BUCKET").as_deref(),
-            var(env, "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
+            arm_flag(env, "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED").as_deref(),
         )
+    }
+
+    /// A present binding of any type counts as set, so a non-string arm can
+    /// never hide a mixed configuration. Only a string can match an arm.
+    fn arm_flag(env: &Env, name: &str) -> Option<String> {
+        let value = worker::js_sys::Reflect::get(env.as_ref(), &name.into()).ok()?;
+        (!value.is_undefined()).then(|| value.as_string().unwrap_or_default())
     }
 
     async fn connect_role(
