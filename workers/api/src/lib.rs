@@ -80,6 +80,7 @@ pub mod plan_limits;
 pub mod play_grant;
 pub mod playback;
 pub mod playlist_import_preview;
+pub mod popular_feed_queue;
 pub mod postgres;
 pub mod preference_rows;
 pub mod private_catalogue_read;
