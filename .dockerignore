@@ -19,6 +19,7 @@ crates/*/
 !crates/nntune-ssrf-guard/
 !crates/nntune-subsonic/
 !crates/nntune-test-fixtures/
+!crates/nntune-test-music-source/
 !crates/nntune-test-nntp/
 workers/*
 !workers/stream/
