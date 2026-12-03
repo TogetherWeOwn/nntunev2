@@ -72,6 +72,14 @@ class ProductionLaunchConfig(unittest.TestCase):
             "PRIVATE_PLAYBACK_ENABLED": "false",
         })
 
+    def test_ingest_custody_stays_out_of_the_disarmed_launch(self):
+        baseline = launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,))
+        env = BASE | KOFRA | INGEST
+        config = launch.api_config(env, verified_hyperdrive_ids=(APP_DB,))
+        self.assertEqual(config, baseline)
+        with self.assertRaisesRegex(ValueError, "require an armed production Worker"):
+            launch.kofra_secrets(env, "api", config)
+
     def test_hyperdrive_requires_separate_verified_bindings(self):
         for requested, verified in ((MB_DB, (APP_DB,)), (APP_DB, (APP_DB,)), (MB_DB, (MB_DB,))):
             with self.subTest(requested=requested, verified=verified):
