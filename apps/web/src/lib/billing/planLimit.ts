@@ -21,7 +21,8 @@ import { formatResetInstant, isNonNegativeFiniteNumber } from './usage';
  *   `ingest_today=5`), and those get the generic plan-limit copy rather
  *   than exhausted-listening-hours wording. `x-plan-reset` carries the
  *   server's static `next-utc-month` hint, rendered as the next UTC
- *   month start.
+ *   month start. `track_requests_month` names the spent monthly
+ *   missing-track request quota and gets its own copy.
  * - 429 -> retryable: the same paywall, plus a retry countdown parsed from
  *   the `Retry-After` header (delta-seconds or HTTP-date). The user can wait
  *   out the countdown or upgrade immediately. `x-plan-limit:
@@ -84,6 +85,8 @@ export interface PaywallModel {
 	countdownText: string | null;
 	/** Explicit UI retry only; omitted when dismissal should just restore focus. Never analytics. */
 	retry?: () => void;
+	/** `x-plan-limit` dimension, set only where a page may withdraw its own prompt. */
+	dimension?: string;
 }
 
 export interface LimitResponseLike {
@@ -176,6 +179,24 @@ function atCapDetail(headers: Headers, now: Date = new Date()): string {
 		`New playback pauses until your hours reset or you upgrade — ` +
 		`a track already playing finishes.${resetClause}`
 	);
+}
+
+/** `x-plan-limit` dimension of the monthly missing-track request quota. */
+export const TRACK_REQUESTS_DIMENSION = 'track_requests_month';
+
+/** First instant of the next UTC calendar month after `now`. */
+export function nextUtcMonthStart(now: Date = new Date()): Date {
+	return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+}
+
+/** UTC calendar date, e.g. "1 December 2026" (quota windows are UTC months). */
+export function formatUtcDate(at: Date): string {
+	return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(at);
+}
+
+/** Shared copy for a spent monthly track-request quota. */
+export function trackRequestsSpentMessage(resetsAt: Date): string {
+	return `You've used this month's requests. They reset on ${formatUtcDate(resetsAt)}.`;
 }
 
 /**
@@ -330,6 +351,17 @@ export function toPaywallModel(res: LimitResponseLike): PaywallModel | null {
 		};
 	}
 
+	if (terminal && code === 'plan_limit_exceeded' && dimension === TRACK_REQUESTS_DIMENSION) {
+		return {
+			...base,
+			ctaHref: PRICING_HREF,
+			ctaLabel: 'See plans',
+			dimension: TRACK_REQUESTS_DIMENSION,
+			headline: "You've used this month's track requests",
+			detail: trackRequestsSpentMessage(nextUtcMonthStart())
+		};
+	}
+
 	if (!terminal && dimension === 'concurrent_streams') {
 		return {
 			...base,
@@ -367,11 +399,13 @@ export function trackPaywallShown(track: TrackFn, model: PaywallModel): void {
 type PaywallListener = (model: PaywallModel) => void;
 
 const listeners = new Set<PaywallListener>();
+const withdrawals = new Set<(dimension?: string) => void>();
 let pendingModel: PaywallModel | null = null;
 
-/** Subscribe to paywall displays (root layout). Returns the unsubscribe. */
-export function onPaywall(listener: PaywallListener): () => void {
+/** Subscribe to paywall displays (root layout), and with `withdraw` to {@link withdrawPaywall}. Returns the unsubscribe. */
+export function onPaywall(listener: PaywallListener, withdraw?: (dimension?: string) => void): () => void {
 	listeners.add(listener);
+	if (withdraw) withdrawals.add(withdraw);
 	if (pendingModel !== null) {
 		const pending = pendingModel;
 		pendingModel = null;
@@ -379,7 +413,14 @@ export function onPaywall(listener: PaywallListener): () => void {
 	}
 	return () => {
 		listeners.delete(listener);
+		if (withdraw) withdrawals.delete(withdraw);
 	};
+}
+
+/** Close a shown or pending paywall the caller owns: any, or only one for `dimension`. */
+export function withdrawPaywall(dimension?: string): void {
+	if (!dimension || pendingModel?.dimension === dimension) pendingModel = null;
+	for (const withdraw of withdrawals) withdraw(dimension);
 }
 
 function notifyListener(listener: PaywallListener, model: PaywallModel): void {

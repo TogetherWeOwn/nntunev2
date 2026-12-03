@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { ApiClient, ApiError, isTrackRequestQuery } from './client.js';
+import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
+
+const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
+const RECORDING = 'a1b2c3d4-e5f6-4789-8abc-def012345678';
+const ID = 'AbCdEfGhIjKlMnOpQrStUv';
+
+type Call = { url: string; init: RequestInit };
+const BINDING = `${'b'.repeat(42)}A`;
+const owner = { generation: 'test', signal: new AbortController().signal, isCurrent: () => true, run: async <T,>(work: () => T) => work() };
+const bindingOf = (call: Call) => new Headers(call.init.headers).get('x-nntune-session-binding');
+
+function client(status: number, body: unknown, headers: Record<string, string> = {}, binding: string | null = BINDING) {
+	const calls: Call[] = [];
+	const fetchFn = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+		calls.push({ url: String(url), init: init ?? {} });
+		return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
+	});
+	return { api: new ApiClient({ baseUrl: 'https://api.example.com', fetchFn, session: { owner, binding: binding ?? undefined } }), calls, fetchFn };
+}
+
+const signal = () => new AbortController().signal;
+const row = (over: Record<string, unknown> = {}) => ({
+	id: ID, kind: 'release', mbid: RELEASE, title: 'Album', artist_name: 'Artist', status: 'open',
+	created_at: 1_790_000_000, resolved_at: null, supporters: 2, ...over
+});
+const expectInvalid = async (promise: Promise<unknown>, status: number) => {
+	const error = await promise.catch((cause: unknown) => cause);
+	expect(error).toBeInstanceOf(ApiError);
+	expect(error).toMatchObject({ status, code: 'request_failed', retryable: false, paywall: null });
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('readTrackRequests', () => {
+	const quota = { limit: 5, used: 2, remaining: 3, resets_at: 1_796_083_200 };
+
+	it('returns eligibility, quota, rows and the session binding from a bound GET, without member revisions', async () => {
+		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1, revision: 3 })], session_binding: BINDING });
+		const summary = await api.readTrackRequests(signal());
+		expect(summary).toEqual({ eligible: true, quota, requests: [row()], binding: BINDING });
+		expect(calls[0].url).toBe('https://api.example.com/v1/me/track-requests');
+		expect(calls[0].init.method).toBe('GET');
+		expect(bindingOf(calls[0])).toBe(BINDING);
+	});
+
+	it('reads the binding first from the unbound session endpoint', async () => {
+		const { api, calls } = client(200, { session_binding: BINDING }, {}, null);
+		await expect(api.readSessionBinding(signal())).resolves.toBe(BINDING);
+		expect(calls[0].url).toBe('https://api.example.com/v1/me/likes/session');
+		expect([calls[0].init.method, bindingOf(calls[0])]).toEqual(['GET', null]);
+		await expectInvalid(client(200, { session_binding: 'b' }, {}, null).api.readSessionBinding(signal()), 200);
+	});
+
+	it('accepts the admin unlimited quota and the ineligible null quota', async () => {
+		const unlimited = { limit: null, used: 9, remaining: null, resets_at: 1_796_083_200 };
+		const read = (body: object) => client(200, { ...body, session_binding: BINDING }).api.readTrackRequests(signal());
+		await expect(read({ eligible: true, quota: unlimited, requests: [] })).resolves.toMatchObject({ quota: unlimited });
+		await expect(read({ eligible: false, quota: null, requests: [] }))
+			.resolves.toEqual({ eligible: false, quota: null, requests: [], binding: BINDING });
+	});
+
+	it.each([
+		['eligible without quota', { eligible: true, quota: null, requests: [] }],
+		['ineligible with quota', { eligible: false, quota, requests: [] }],
+		['remaining above limit', { eligible: true, quota: { ...quota, remaining: 6 }, requests: [] }],
+		['half-null quota', { eligible: true, quota: { ...quota, limit: null }, requests: [] }],
+		['unknown status', { eligible: true, quota, requests: [row({ status: 'pending' })] }],
+		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
+		['duplicate ids', { eligible: true, quota, requests: [row(), row()] }],
+		['missing requests', { eligible: true, quota }],
+		['missing binding', { eligible: true, quota, requests: [], session_binding: null }],
+		['malformed binding', { eligible: true, quota, requests: [], session_binding: 'b'.repeat(43) }]
+	])('rejects %s', async (_name, body) => {
+		await expectInvalid(client(200, { session_binding: BINDING, ...body }).api.readTrackRequests(signal()), 200);
+	});
+});
+
+describe('search and release reads', () => {
+	it('posts a trimmed query and validates hits', async () => {
+		const hit = { mbid: RELEASE, title: 'Album', artist_name: null, year: 1999 };
+		const { api, calls } = client(200, { releases: [hit] });
+		await expect(api.searchTrackRequestReleases('  album ', signal())).resolves.toEqual([hit]);
+		expect(calls[0].url).toBe('https://api.example.com/v1/track-requests/search');
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ query: 'album' });
+		expect(bindingOf(calls[0])).toBe(BINDING);
+		await expectInvalid(client(200, { releases: [{ ...hit, year: '1999' }] }).api.searchTrackRequestReleases('abc', signal()), 200);
+	});
+
+	it('mirrors the Worker query rule before any request', () => {
+		for (const ok of ['abc', ' Björk ', 'a 123', '東京事変', 'x'.repeat(100)]) expect(isTrackRequestQuery(ok)).toBe(true);
+		for (const bad of [' ab ', 'a b c d', 'a-b-c', '...', 'ab\u0007c', 'x'.repeat(101)]) expect(isTrackRequestQuery(bad)).toBe(false);
+	});
+
+	it('refuses invalid queries before any request', async () => {
+		const { api, fetchFn } = client(200, { releases: [] });
+		await expect(api.searchTrackRequestReleases(' ab ', signal())).rejects.toThrow(TypeError);
+		await expect(api.searchTrackRequestReleases('a b c', signal())).rejects.toThrow(TypeError);
+		expect(fetchFn).not.toHaveBeenCalled();
+	});
+
+	it('fills omitted state fields and validates tracks', async () => {
+		const body = {
+			release: { mbid: RELEASE, title: 'Album', artist_name: 'Artist', year: null, available: false },
+			tracks: [{ recording_mbid: RECORDING, title: 'Song', duration_ms: 187_000, medium_no: 1, track_no: 1,
+				available: false, request_id: ID, request_status: 'open', supporting: true, open_request: true }]
+		};
+		const { api, calls } = client(200, body);
+		const result = await api.readTrackRequestRelease(RELEASE, signal());
+		expect(result.release).toEqual({ mbid: RELEASE, title: 'Album', artist_name: 'Artist', year: null,
+			available: false, request_id: null, request_status: null, supporting: false, open_request: false });
+		expect(result.tracks[0]).toMatchObject({ request_status: 'open', supporting: true, open_request: true });
+		expect(JSON.parse(String(calls[0].init.body))).toEqual({ mbid: RELEASE });
+		expect(bindingOf(calls[0])).toBe(BINDING);
+
+		await expectInvalid(client(200, { ...body, release: { ...body.release, mbid: RECORDING } })
+			.api.readTrackRequestRelease(RELEASE, signal()), 200);
+		await expect(client(200, { ...body, release: { ...body.release, open_request: true } })
+			.api.readTrackRequestRelease(RELEASE, signal())).resolves.toMatchObject({ release: { open_request: true } });
+		for (const bad of [{ available: 'no' }, { open_request: false }, { supporting: false },
+			{ request_status: 'declined' }, { request_id: null }, { open_request: 1 }]) {
+			await expectInvalid(client(200, { ...body, tracks: [{ ...body.tracks[0], ...bad }] })
+				.api.readTrackRequestRelease(RELEASE, signal()), 200);
+		}
+		await expect(client(200, { ...body, tracks: [{ ...body.tracks[0], request_status: 'declined', supporting: false,
+			open_request: false }] }).api.readTrackRequestRelease(RELEASE, signal()))
+			.resolves.toMatchObject({ tracks: [{ request_status: 'declined', supporting: false }] });
+		await expect(api.readTrackRequestRelease('not-an-mbid', signal())).rejects.toThrow(TypeError);
+	});
+});
