@@ -459,9 +459,10 @@ for the ordered mirror migrations in
    before measurement. Also record exact `count(*)` for the ten catalogue
    tables; with writers stopped they must not change during the window.
 4. Apply `0065` with `.github/scripts/apply_migration.py` as the mirror
-   migrator. The file sets a 500 ms lock timeout so a waiting lock cannot
-   hold catalogue reads past the Worker's 1500 ms database deadline. If
-   it refuses, retry when reads are quiet; nothing was changed.
+   migrator, only inside the announced read window: while its exclusive
+   lock request waits (the runner allows up to 10 s), later catalogue reads
+   queue behind it, past the Worker's 1500 ms database deadline. If it
+   refuses, retry when reads are quiet; nothing was changed.
 5. Reclaim space table by table, smallest first, as the table owner:
    `SET lock_timeout = '500ms'; VACUUM (FULL, ANALYZE) public.mb_<table>;`
    (retry a refused table when reads are quiet). Each run needs free

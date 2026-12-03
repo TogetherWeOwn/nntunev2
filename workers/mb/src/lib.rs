@@ -3396,10 +3396,16 @@ mod tests {
     #[test]
     fn recording_lookup_never_serves_a_missing_release() {
         let sql = lookup_sql(Kind::Recording);
-        assert!(sql.contains("LEFT JOIN mb_release p ON p.mbid = r.release_mbid"), "{sql}");
+        assert!(
+            sql.contains("LEFT JOIN mb_release p ON p.mbid = r.release_mbid"),
+            "{sql}"
+        );
         assert!(sql.contains("p.mbid::text AS release_mbid"), "{sql}");
         assert!(!sql.contains("r.release_mbid::text"), "{sql}");
-        assert!(sql.contains("CASE WHEN p.mbid IS NULL THEN NULL ELSE r.track_no END AS track_no"), "{sql}");
+        assert!(
+            sql.contains("CASE WHEN p.mbid IS NULL THEN NULL ELSE r.track_no END AS track_no"),
+            "{sql}"
+        );
     }
 
     #[test]
