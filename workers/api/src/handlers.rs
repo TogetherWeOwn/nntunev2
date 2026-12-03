@@ -24596,6 +24596,129 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bearer_playback_is_scoped_to_its_own_account() {
+        let (h, _, owner_secret) = play_bearer_harness("stream:read", false);
+        seed_user(&h, "user-plays-2", "plays2@example.com");
+        let other_cookie = magic_login(&h, "plays2@example.com");
+        let minted = mint_call(
+            &h,
+            &other_cookie,
+            serde_json::json!({"scopes": ["stream:read"], "ttl_secs": 3600}),
+        );
+        let other_secret = mint_secret(&serde_json::from_str(&minted.body).unwrap());
+        let (_, issued) = bearer_play_at(
+            &h,
+            NOW,
+            &owner_secret,
+            "/v1/plays",
+            serde_json::json!({"track_id": "track-9", "session_id": "player-1"}),
+            None,
+            None,
+        );
+        let play_id = issued["play_id"].as_str().unwrap();
+        let held = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        let ident = serde_json::json!({
+            "session_id": "player-1", "play_id": play_id, "lease_epoch": issued["lease_epoch"],
+        });
+        let (status, body) = bearer_play_at(
+            &h,
+            NOW + 1,
+            &other_secret,
+            "/v1/plays/heartbeat",
+            ident,
+            None,
+            None,
+        );
+        assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
+        let end =
+            serde_json::json!({"session_id": "player-1", "lease_epoch": issued["lease_epoch"]});
+        let (status, body) = bearer_play_at(
+            &h,
+            NOW + 1,
+            &other_secret,
+            &end_path(play_id),
+            end,
+            None,
+            None,
+        );
+        assert_eq!((status, body["lease"].as_str()), (200, Some("expired")));
+        assert_eq!(h.store.playback_leases.borrow()["user-plays-1"], held);
+    }
+
+    #[test]
+    fn heartbeat_and_end_bearers_pass_the_scope_gate_first() {
+        // A scrobble-only `plays:write` key never gains playback authority.
+        for (scope, path) in [
+            ("library:read", "/v1/plays/heartbeat"),
+            ("library:read", "/v1/plays/someplay/end"),
+            ("plays:write", "/v1/plays"),
+            ("plays:write", "/v1/plays/heartbeat"),
+            ("plays:write", "/v1/plays/someplay/end"),
+        ] {
+            let (h, cookie, secret) = play_bearer_harness(scope, true);
+            let leases = h.store.playback_leases.borrow().clone();
+            let (status, _) = bearer_play_at(
+                &h,
+                NOW,
+                &secret,
+                path,
+                serde_json::json!({}),
+                Some(&cookie),
+                Some(ORIGIN),
+            );
+            assert_eq!(status, 403, "{path}");
+            for junk in [
+                "ntk_bad-shape".to_string(),
+                format!("ntk_{}", "0".repeat(43)),
+            ] {
+                let (status, _) = bearer_play_at(
+                    &h,
+                    NOW,
+                    &junk,
+                    path,
+                    serde_json::json!({}),
+                    Some(&cookie),
+                    Some(ORIGIN),
+                );
+                assert_eq!(status, 404, "{path}: no cookie rescue");
+            }
+            assert_eq!(*h.store.playback_leases.borrow(), leases);
+        }
+    }
+
+    #[test]
+    fn bearer_playback_spends_a_per_key_budget_across_ips() {
+        let (h, _, secret) = play_bearer_harness("stream:read", false);
+        let beat = |ip: &str| {
+            let mut ctx = h.ctx();
+            ctx.source_ip = ip.to_string();
+            let req = Request {
+                method: "POST".into(),
+                path: "/v1/plays/heartbeat".into(),
+                cookie: None,
+                origin: None,
+                authorization: Some(format!("Bearer {secret}")),
+                stripe_signature: None,
+                body: serde_json::json!({
+                    "session_id": "player-1", "play_id": "noPlay", "lease_epoch": 1,
+                })
+                .to_string()
+                .into_bytes(),
+            };
+            block_on(handle(&ctx, &req))
+        };
+        // Spread across addresses so only the per-key budget can bind.
+        for n in 0..BEARER_PLAYBACK_REQUESTS_PER_MIN {
+            let resp = beat(&format!("198.51.100.{}", n % 4 + 1));
+            assert_eq!(resp.status, 200, "call {n}: {}", resp.body);
+        }
+        let refused = beat("203.0.113.7");
+        assert_eq!(refused.status, crate::rate_limit::RATE_LIMIT_STATUS);
+        assert_eq!(refused.retry_after, Some(BEARER_PLAYBACK_WINDOW_SECS));
+        assert!(h.store.playback_leases.borrow().is_empty());
+    }
+
+    #[test]
     fn play_end_route_shape_and_scope() {
         use crate::native_rest::{scope_for_operation_with, RouteDecision, Scope};
         for path in ["/v1/plays", "/v1/plays/heartbeat", "/v1/plays/p1/end"] {
