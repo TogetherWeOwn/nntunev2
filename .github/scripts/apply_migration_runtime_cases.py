@@ -67,6 +67,8 @@ MIRROR_FILES = [
      "016fd75a3d8209117e06d5299bc8d57f89862557ba2a4244dd452c0d1124fe28"),
     ("0065_mb_mirror_slim.sql",
      "f07de3dfb8d3bd842dc936d7d72a31e48c23c24ff4c813bbab01a4a174a5e597"),
+    ("0070_mb_recording_credits.sql",
+     "ccf83f183f5e427d001f1d418586ceb79a2d585c77f2dd7e86093da5a25442b5"),
 ]
 
 ADVISORY_KEY = 7271901
@@ -338,12 +340,26 @@ def assert_frozen_mirror(manifest):
         assert hashlib.sha256(data).hexdigest() == sha, f"{name} bytes changed"
 
 
+def mirror_schema_pins():
+    # The exact digest query and pins the protected mirror modes compare.
+    import importlib.util
+    path = REPO_ROOT / "containers" / "mb-import" / "staging_replay_deploy.py"
+    spec = importlib.util.spec_from_file_location("staging_replay_deploy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.SCHEMA, module.MIRROR_SCHEMA
+
+
 def case_mirror_manifest(env):
     assert_frozen_mirror(REAL_MANIFEST)
+    schema_sql, pins = mirror_schema_pins()
 
     with fresh_database(env, "nntune_rt_mirror_ref") as (ref_env, _ref_url):
         for name, _sha in MIRROR_FILES:
             raw_apply(ref_env, REPO_ROOT / "migrations" / name)
+        digest = _base().scalar(ref_env, "BEGIN READ ONLY; SET LOCAL search_path = pg_catalog; "
+                                f"SELECT {schema_sql}; ROLLBACK;")
+        assert digest == pins.get(MIRROR_FILES[-1][0]), "MIRROR_SCHEMA pin differs from the applied mirror"
         reference = catalog_fingerprint(ref_env)
         reference_seed = mirror_seed(ref_env)
     assert reference.rsplit(":", 1)[1] != "0", "empty reference catalog"

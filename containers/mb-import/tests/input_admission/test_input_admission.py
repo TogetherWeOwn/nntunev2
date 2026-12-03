@@ -22,6 +22,7 @@ IMPORTER = HERE.parents[1] / "import.sh"
 TABLES = ("artist", "release_group", "release", "recording", "track",
           "url", "artist_url", "recording_url", "recording_music_video",
           "recording_isrc")
+CREDIT_TABLES = ("recording_artist", "recording_redirect", "artist_redirect")
 
 
 def read_events(path):
@@ -59,6 +60,12 @@ def make_dump(path, label="A", count=2):
                 for b in range(a + 1, len(recs)):
                     rows.append("\t".join([recs[a], recs[b], stamp]) + "\n")
         (path / f"mbdump-{table}.tsv").write_text("".join(rows))
+    credits = {"recording_artist": lambda i: [uid(200 + i), "0", uid(i)],
+               "recording_redirect": lambda i: [uid(600 + i), uid(200 + i)],
+               "artist_redirect": lambda i: [uid(700 + i), uid(i)]}
+    for table, row in credits.items():
+        (path / f"mbdump-{table}.tsv").write_text(
+            "".join("\t".join(row(i) + [stamp]) + "\n" for i in range(1, count + 1)))
 
 
 class InputAdmission(unittest.TestCase):
@@ -92,7 +99,7 @@ class InputAdmission(unittest.TestCase):
     def events(self, name="psql"):
         return read_events(self.root / f"{name}.jsonl")
 
-    def run_import(self, sequence=None, directory="curated"):
+    def run_import(self, sequence=None, directory="curated", credits=None):
         self.run_number += 1
         (self.root / "config.json").write_text(json.dumps(self.config))
         env = {
@@ -105,6 +112,8 @@ class InputAdmission(unittest.TestCase):
         }
         if sequence is not None:
             env["DUMP_SEQ"] = sequence
+        if credits is not None:
+            env["MB_IMPORT_CREDITS"] = credits
         result = subprocess.run(["bash", str(IMPORTER), str(directory)], cwd=self.root, env=env,
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         for name, text in (("stdout", result.stdout), ("stderr", result.stderr)):
@@ -127,8 +136,8 @@ class InputAdmission(unittest.TestCase):
         self.assertEqual(self.state(), before, "cursor/DLQ/replication state changed on refused admission")
         self.assertEqual(self.events("chunks"), [], "entity chunk was submitted on refused admission")
 
-    def assert_loaded_publication(self, chunks, publication):
-        for table in TABLES:
+    def assert_loaded_publication(self, chunks, publication, tables=TABLES):
+        for table in tables:
             expected = (publication / f"mbdump-{table}.tsv").read_text()
             loaded = [chunk for chunk in chunks if chunk["table"] == table]
             self.assertTrue(loaded, f"no {table} payload submitted")
@@ -163,6 +172,24 @@ class InputAdmission(unittest.TestCase):
         (publication / "mbdump-recording_music_video.tsv").unlink()
         before = self.state()
         self.assert_refused_without_writes(self.run_import(directory=publication), before)
+
+    def test_credits_flag_loads_credit_tables_last_and_is_off_by_default(self):
+        self.assert_success(self.run_import(directory=self.a))
+        self.assertEqual({c["table"] for c in self.events("chunks")}, set(TABLES))
+        first = len(self.events("chunks"))
+        self.assert_success(self.run_import(directory=self.b, credits="1"))
+        chunks = self.events("chunks")[first:]
+        self.assert_loaded_publication(chunks, self.b, TABLES + CREDIT_TABLES)
+        self.assertEqual(list(dict.fromkeys(c["table"] for c in chunks)), list(TABLES + CREDIT_TABLES))
+
+    def test_unknown_credits_flag_is_refused_before_writes(self):
+        before = self.state()
+        self.assert_refused_without_writes(self.run_import(credits="yes"), before)
+
+    def test_credits_older_than_stored_are_refused_before_writes(self):
+        self.config["credits_newer"] = True
+        before = self.state()
+        self.assert_refused_without_writes(self.run_import(credits="1"), before)
 
     def publication_switch(self, point):
         self.config["switch"] = point
@@ -297,11 +324,12 @@ def missing_case(table, shape):
             self.addCleanup(path.chmod, 0o644)
             self.assertFalse(os.access(path, os.R_OK))
         before = self.state()
-        self.assert_refused_without_writes(self.run_import(sequence="100"), before)
+        credits = "1" if table in CREDIT_TABLES else None
+        self.assert_refused_without_writes(self.run_import(sequence="100", credits=credits), before)
     return test
 
 
-for table in TABLES:
+for table in TABLES + CREDIT_TABLES:
     for shape in ("missing", "empty", "unreadable", "directory"):
         setattr(InputAdmission, f"test_preflight_{shape}_{table}_before_any_write", missing_case(table, shape))
 

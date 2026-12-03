@@ -5,7 +5,7 @@
 # on PATH (or MB_VALIDATE_BIN), plus DATABASE_URL to a SCRATCH database.
 # DESTRUCTIVE: truncates mb_artist/mb_release_group/mb_release/mb_recording/
 # mb_track/mb_url/mb_artist_url/mb_recording_url/mb_recording_music_video/
-# mb_recording_isrc/mb_import_dlq and
+# mb_recording_isrc/mb_recording_artist/mb_*_redirect/mb_import_dlq and
 # resets mb_import_cursor/mb_import_state, so it refuses to run unless
 # ALLOW_TEST_TRUNCATE=1 is set. Never point it at staging or production.
 set -euo pipefail
@@ -28,8 +28,15 @@ fi
 export MB_VALIDATE_BIN="$VALIDATE_BIN"
 export MB_IMPORT_CHUNK_LINES=25
 
-db() { psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -tAX "$@"; }
-db_show() { psql "$DATABASE_URL" -v ON_ERROR_STOP=1 "$@"; }
+# Scratch target only: one loopback host, the dedicated database, no other
+# DSN keys; PG* cleared (as tests/test_readiness.sh); each session checks it.
+SCRATCH_DB=nntune_mb_import_scratch
+dsn_re="^host=(localhost|127\\.0\\.0\\.1|::1) port=[0-9]+ user=[a-z_]+ dbname=$SCRATCH_DB\$"
+[[ "$DATABASE_URL" =~ $dsn_re ]] || { echo "test-import: refusing non-disposable DATABASE_URL" >&2; exit 2; }
+for name in "${!PG@}"; do unset "$name"; done
+GUARD="DO \$\$ BEGIN IF current_database() <> '$SCRATCH_DB' THEN RAISE EXCEPTION 'not the scratch database'; END IF; END \$\$;"
+db() { psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -tAX -c "$GUARD" "$@"; }
+db_show() { psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -c "$GUARD" "$@"; }
 dump_id() { sha256sum "$1" | cut -d ' ' -f 1; }
 cursor() { db -c "SELECT lines_done FROM mb_import_cursor WHERE table_name='$1' AND dump_id='$(dump_id "$2")';"; }
 
@@ -45,7 +52,7 @@ check() {
 }
 
 reset_db() {
-  db -c "TRUNCATE mb_track, mb_recording_isrc, mb_recording_music_video, mb_recording_url, mb_artist_url, mb_recording, mb_release, mb_url, mb_release_group, mb_artist, mb_import_dlq;" \
+  db -c "TRUNCATE mb_recording_artist, mb_recording_redirect, mb_artist_redirect, mb_track, mb_recording_isrc, mb_recording_music_video, mb_recording_url, mb_artist_url, mb_recording, mb_release, mb_url, mb_release_group, mb_artist, mb_import_dlq;" \
      -c "UPDATE mb_import_cursor SET lines_done = 0;" \
      -c "UPDATE mb_import_state SET last_packet = 0, last_applied_at = NULL, lag_seconds = NULL;" >/dev/null
 }
@@ -802,6 +809,54 @@ check "rel: older dump leaves artist urls alone" "1" "$(db -c 'SELECT count(*) F
 check "rel: older dump leaves recording urls alone" "3" "$(db -c 'SELECT count(*) FROM mb_recording_url;')"
 check "rel: older dump leaves pairs alone" "1" "$(db -c 'SELECT count(*) FROM mb_recording_music_video;')"
 check "rel: older dump leaves isrcs alone" "2" "$(db -c 'SELECT count(*) FROM mb_recording_isrc;')"
+
+echo "=== 14. MB_IMPORT_CREDITS=1: credits and redirects load, orphans DLQ, shrunk credits prune ==="
+reset_db
+CRED="$(mktemp -d)"
+cp -R "$REL" "$CRED/a"
+python3 - "$CRED/a" <<'EOF'
+import sys, uuid
+d = sys.argv[1]
+def eid(n): return str(uuid.UUID(int=n))
+ts = '2024-05-02T00:00:00Z'
+with open(f'{d}/mbdump-artist.tsv', 'a') as f:
+    f.write(f'{eid(2)}\tBand 2\t2, Band\tGroup\tUS\t2024-05-01T12:00:00Z\n')
+with open(f'{d}/mbdump-recording_artist.tsv', 'w') as f:
+    f.write(f'{eid(200001)}\t0\t{eid(1)}\t{ts}\n{eid(200001)}\t1\t{eid(2)}\t{ts}\n{eid(200001)}\t2\t{eid(1)}\t{ts}\n{eid(200002)}\t0\t{eid(9999)}\t{ts}\n')
+with open(f'{d}/mbdump-recording_redirect.tsv', 'w') as f:
+    f.write(f'{eid(700001)}\t{eid(200001)}\t{ts}\n{eid(700002)}\t{eid(299999)}\t{ts}\n')
+with open(f'{d}/mbdump-artist_redirect.tsv', 'w') as f:
+    f.write(f'{eid(800001)}\t{eid(2)}\t{ts}\n')
+EOF
+MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/a" >/dev/null
+A1="$(python3 -c 'import uuid; print(uuid.UUID(int=1))')"
+A2="$(python3 -c 'import uuid; print(uuid.UUID(int=2))')"
+credit_of() { db -c "SELECT string_agg(position || '|' || artist_mbid, ',' ORDER BY position) FROM mb_recording_artist WHERE recording_mbid='$1';"; }
+check "credits: full credit loaded" "0|$A1,1|$A2,2|$A1" "$(credit_of "$R1")"
+check "credits: orphans filed" "recording_artist:fk_missing_artist,recording_redirect:fk_missing_recording" \
+  "$(db -c "SELECT string_agg(table_name || ':' || reason, ',' ORDER BY table_name) FROM mb_import_dlq WHERE table_name IN ('recording_artist', 'recording_redirect', 'artist_redirect');")"
+check "credits: redirects resolve" "$R1|$(python3 -c 'import uuid; print(uuid.UUID(int=800001))')" \
+  "$(db -c "SELECT (SELECT string_agg(recording_mbid::text, ',') FROM mb_recording_redirect) || '|' || (SELECT string_agg(old_mbid::text, ',') FROM mb_artist_redirect WHERE artist_mbid='$A2');")"
+# A newer dump whose final chunk is all poison still prunes at its own
+# timestamp: position 2 is dropped although the last chunk holds only an orphan.
+cp -R "$CRED/a" "$CRED/b"
+printf '%s\t0\t%s\t2025-05-02T00:00:00Z\n%s\t1\t%s\t2025-05-02T00:00:00Z\n%s\t0\t%s\t2025-05-02T00:00:00Z\n' \
+  "$R1" "$A2" "$R1" "$A1" "$R2" "$(python3 -c 'import uuid; print(uuid.UUID(int=9999))')" >"$CRED/b/mbdump-recording_artist.tsv"
+MB_IMPORT_CHUNK_LINES=1 MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/b" >/dev/null
+check "credits: all-poison final chunk still prunes" "0|$A2,1|$A1" "$(credit_of "$R1")"
+# A newer dump (2026) commits position 0 and is interrupted (simulated);
+# an older dump is refused untouched; re-running the newer dump prunes.
+cp -R "$CRED/a" "$CRED/c"
+cp -R "$CRED/a" "$CRED/d"
+printf '%s\t0\t%s\t2026-01-01T00:00:00Z\n' "$R1" "$A1" >"$CRED/c/mbdump-recording_artist.tsv"
+printf '%s\t1\t%s\t2025-06-01T00:00:00Z\n' "$R1" "$A2" >"$CRED/d/mbdump-recording_artist.tsv"
+db -c "UPDATE mb_recording_artist SET artist_mbid = '$A1', updated_at = '2026-01-01T00:00:00Z' WHERE recording_mbid = '$R1' AND position = 0;"
+refused=yes
+MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/d" >/dev/null 2>&1 && refused=no
+check "credits: older dump refused over newer partial" "yes|0|$A1,1|$A1" "$refused|$(credit_of "$R1")"
+MB_IMPORT_CREDITS=1 bash "$SELF_DIR/import.sh" "$CRED/c" >/dev/null
+check "credits: newer re-run completes and prunes" "0|$A1" "$(credit_of "$R1")"
+rm -r -- "$CRED"
 
 rm -rf "$FIX" "$DUPE" "$NEWER" "$FKDIR" "$POISON" "$CHG" "$CHG-newer" "$CHG-old" "$SPLIT" "$SPLITN" "$SPLITTOOLS" "$REL" "$REL-newer" "$REL-old"
 if (( fail != 0 )); then

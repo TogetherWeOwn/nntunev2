@@ -23,6 +23,9 @@ diff -u "$expected/mbdump-artist_url.tsv" "$temp_dir/mbdump/curated/mbdump-artis
 diff -u "$expected/mbdump-recording_url.tsv" "$temp_dir/mbdump/curated/mbdump-recording_url.tsv"
 diff -u "$expected/mbdump-recording_music_video.tsv" "$temp_dir/mbdump/curated/mbdump-recording_music_video.tsv"
 diff -u "$expected/mbdump-recording_isrc.tsv" "$temp_dir/mbdump/curated/mbdump-recording_isrc.tsv"
+for table in recording_artist recording_redirect artist_redirect; do
+  diff -u "$expected/mbdump-$table.tsv" "$temp_dir/mbdump/curated/mbdump-$table.tsv"
+done
 diff -u "$expected/mbdump-work_alias.tsv" "$temp_dir/mbdump/curated/mbdump-work_alias.tsv"
 diff -u "$expected/mbdump-label_alias.tsv" "$temp_dir/mbdump/curated/mbdump-label_alias.tsv"
 
@@ -90,6 +93,24 @@ if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/dangling-url"
   exit 1
 fi
 grep -q 'artist-url link references missing url' "$temp_dir/dangling-url.err"
+
+# A redirect to an entity absent from the dump fails closed too.
+cp -R "$fixtures/mbdump" "$temp_dir/dangling-redirect"
+printf '9b9b9b9b-9b9b-4b9b-8b9b-9b9b9b9b9b9b\t999\t2025-01-01 00:00:00+00\n' >> "$temp_dir/dangling-redirect/artist_gid_redirect"
+if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/dangling-redirect" 2>"$temp_dir/dangling-redirect.err"; then
+  echo 'expected dangling-redirect failure' >&2
+  exit 1
+fi
+grep -q 'artist_gid_redirect references missing artist 999' "$temp_dir/dangling-redirect.err"
+
+# A recording credit position past the mirror's SMALLINT refuses publication.
+cp -R "$fixtures/mbdump" "$temp_dir/wide-credit"
+printf '300\t32768\t20\tSecond Artist\t\n' >> "$temp_dir/wide-credit/artist_credit_name"
+if DUMP_TS=2025-02-03T04:05:06Z "$container_dir/etl.sh" "$temp_dir/wide-credit" 2>"$temp_dir/wide-credit.err"; then
+  echo 'expected wide-credit-position failure' >&2
+  exit 1
+fi
+grep -q 'recording 50 credit position 32768 exceeds 32767' "$temp_dir/wide-credit.err"
 
 if DUMP_TS='' "$container_dir/etl.sh" "$temp_dir/mbdump" 2>"$temp_dir/timestamp.err"; then
   echo 'expected missing timestamp failure' >&2

@@ -34,7 +34,9 @@
 # key across distinct dumps is expected and is handled by the forward-only
 # upsert. FK order is artist -> release_group -> release -> recording ->
 # track -> url -> artist_url -> recording_url -> recording_music_video ->
-# recording_isrc: every chunk of a later table only references rows an
+# recording_isrc (-> recording_artist -> recording_redirect ->
+# artist_redirect under MB_IMPORT_CREDITS=1): every chunk of a later
+# table only references rows an
 # earlier table already committed, and immediate FK checks never see a
 # half-chunk (a failed chunk rolls back whole).
 #
@@ -58,6 +60,10 @@
 #   <dump-dir>/mbdump-recording_url.tsv        mb_recording_url          (recording_mbid, url_mbid, link_name, is_video, updated_at)
 #   <dump-dir>/mbdump-recording_music_video.tsv mb_recording_music_video (recording_a_mbid, recording_b_mbid, updated_at)
 #   <dump-dir>/mbdump-recording_isrc.tsv       mb_recording_isrc         (recording_mbid, isrc, updated_at)
+# MB_IMPORT_CREDITS=1 (default 0; needs migration 0070) also requires:
+#   <dump-dir>/mbdump-recording_artist.tsv     mb_recording_artist       (recording_mbid, position, artist_mbid, updated_at)
+#   <dump-dir>/mbdump-recording_redirect.tsv   mb_recording_redirect     (old_mbid, recording_mbid, updated_at)
+#   <dump-dir>/mbdump-artist_redirect.tsv      mb_artist_redirect        (old_mbid, artist_mbid, updated_at)
 # Produce them from an official mbdump/ extract with the full upstream column
 # layout by projecting the curated columns in dump order, e.g. with the ETL
 # step in etl.py that SELECTs the columns above and writes tab-separated
@@ -74,7 +80,8 @@ Usage: DATABASE_URL=<postgres-url> ./import.sh <dump-dir>
 
 Imports curated mbdump TSV dumps (artist, release_group, release, recording,
 track, url, artist_url, recording_url, recording_music_video,
-recording_isrc) in kill-safe chunks: validate -> COPY -> typed upsert ->
+recording_isrc; MB_IMPORT_CREDITS=1 adds recording_artist,
+recording_redirect and artist_redirect) in kill-safe chunks: validate -> COPY -> typed upsert ->
 cursor advance, one transaction per chunk, poison rows to mb_import_dlq.
 A rerun resumes from mb_import_cursor and inserts zero dupes. See the
 header comment for the curated TSV contract and how to project it from
@@ -111,9 +118,16 @@ command -v uniq >/dev/null || { echo "import: uniq not on PATH" >&2; exit 1; }
 command -v sha256sum >/dev/null || { echo "import: sha256sum not on PATH" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "import: python3 not on PATH (FK orphan split)" >&2; exit 1; }
 
+tables=(artist release_group release recording track url artist_url recording_url recording_music_video recording_isrc)
+case "${MB_IMPORT_CREDITS:-0}" in
+  0) ;;
+  1) tables+=(recording_artist recording_redirect artist_redirect) ;;
+  *) echo "import: refusing MB_IMPORT_CREDITS (0 or 1)" >&2; exit 1 ;;
+esac
+
 # Admission precedes every database mutation, including cursor creation.
 # Do not reject row-level poison here: validation and FK routing stay per chunk.
-for table in artist release_group release recording track url artist_url recording_url recording_music_video recording_isrc; do
+for table in "${tables[@]}"; do
   tsv="$dump_dir/mbdump-$table.tsv"
   if [[ ! -f "$tsv" || ! -r "$tsv" || ! -s "$tsv" ]]; then
     echo "import: refusing $tsv (required curated TSV must be present, readable and nonempty)" >&2
@@ -142,6 +156,20 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 . "$script_dir/pg-env.sh"
 configure_pg_env_from_database_url
 
+# Credits load forward only at D, the one updated_at (DUMP_TS) on every row.
+# Refuse D older than the newest stored credit; re-run the newer dump.
+if [[ " ${tables[*]} " == *" recording_artist "* ]]; then
+  credit_ts="$(awk -F'\t' '{ print $NF }' "$dump_dir/mbdump-recording_artist.tsv" | sort -u)"
+  if [[ ! "$credit_ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$ ]]; then
+    echo "import: refusing recording_artist dump without one curated timestamp" >&2
+    exit 1
+  fi
+  if [[ "$(psql -v ON_ERROR_STOP=1 -tAX -c "SELECT coalesce(max(updated_at) > '$credit_ts', false) FROM mb_recording_artist;")" != "f" ]]; then
+    echo "import: refusing recording_artist dump older than stored credits; re-run the newer dump" >&2
+    exit 1
+  fi
+fi
+
 # Chunk scratch lives here for the whole run (one rm at the end). A kill -9
 # skips the EXIT trap and leaks this directory; chunk files are disposable
 # (the cursor is the resume state, never these files) and the platform GCs
@@ -162,7 +190,7 @@ refuse_all_poison_dump() {
   fi
 }
 
-for table in artist release_group release recording track url artist_url recording_url recording_music_video recording_isrc; do
+for table in "${tables[@]}"; do
   tsv="$dump_dir/mbdump-$table.tsv"
   prune_sql=""
   final_prune_sql=""
@@ -230,6 +258,22 @@ for table in artist release_group release recording track url artist_url recordi
       # dump that drops one of this recording's codes would otherwise
       # keep serving the deleted ISRC.
       final_prune_sql="DELETE FROM mb_recording_isrc old WHERE old.updated_at < (SELECT max(x.updated_at) FROM mb_recording_isrc x WHERE x.recording_mbid = old.recording_mbid);"
+      ;;
+    recording_artist)
+      columns="recording_mbid, position, artist_mbid, updated_at"
+      upsert="artist_mbid = EXCLUDED.artist_mbid, updated_at = EXCLUDED.updated_at"
+      conflict="(recording_mbid, position)"
+      # Final prune at the dump timestamp D (checked above, never older than
+      # stored credits): older rows of every recording this dump wrote.
+      final_prune_sql="DELETE FROM mb_recording_artist old WHERE old.updated_at < '$credit_ts' AND old.recording_mbid IN (SELECT w.recording_mbid FROM mb_recording_artist w WHERE w.updated_at = '$credit_ts');"
+      ;;
+    recording_redirect|artist_redirect)
+      # Keyed by the merged-away MBID like the entity tables, and like them
+      # never pruned: a newer dump repoints a redirect through the upsert.
+      parent="${table%_redirect}"
+      columns="old_mbid, ${parent}_mbid, updated_at"
+      upsert="${parent}_mbid = EXCLUDED.${parent}_mbid, updated_at = EXCLUDED.updated_at"
+      conflict="(old_mbid)"
       ;;
     track)
       columns="release_mbid, recording_mbid, medium_no, track_no, updated_at"
@@ -397,6 +441,9 @@ KEYS = {
     "recording_url": [(0, "uuid"), (1, "uuid"), (2, "text")],
     "recording_music_video": [(0, "uuid"), (1, "uuid")],
     "recording_isrc": [(0, "uuid"), (1, "isrc")],
+    "recording_artist": [(0, "uuid"), (1, "pos")],
+    "recording_redirect": [(0, "uuid")],
+    "artist_redirect": [(0, "uuid")],
 }
 batch = []
 def flush():
@@ -531,6 +578,9 @@ EOF
       recording_music_video)
         dupes="$(awk -F'\t' '{ a = tolower($1); b = tolower($2); print (a < b ? a "/" b : b "/" a) }' "$work/valid.tsv" | sort | uniq -d | head -n 5)"
         ;;
+      recording_artist)
+        dupes="$(awk -F'\t' '{ print tolower($1) "/" ($2+0) }' "$work/valid.tsv" | sort | uniq -d | head -n 5)"
+        ;;
       recording_isrc)
         dupes="$(awk -F'\t' '{ print tolower($1) "/" $2 }' "$work/valid.tsv" | sort | uniq -d | head -n 5)"
         ;;
@@ -565,6 +615,9 @@ EOF
         recording_url) fk_specs=("1 mb_recording fk_missing_recording" "2 mb_url fk_missing_url") ;;
         recording_music_video) fk_specs=("1 mb_recording fk_missing_recording" "2 mb_recording fk_missing_recording") ;;
         recording_isrc) fk_specs=("1 mb_recording fk_missing_recording") ;;
+        recording_artist) fk_specs=("1 mb_recording fk_missing_recording" "3 mb_artist fk_missing_artist") ;;
+        recording_redirect) fk_specs=("2 mb_recording fk_missing_recording") ;;
+        artist_redirect) fk_specs=("2 mb_artist fk_missing_artist") ;;
       esac
       for fk_spec in "${fk_specs[@]}"; do
       read -r fk_col parent_table fk_reason <<<"$fk_spec"
