@@ -361,6 +361,138 @@ export function isMemberInviteCode(code: unknown): code is string {
 	return typeof code === 'string' && code.length === 22 && /^[A-Za-z0-9_-]{22}$/.test(code);
 }
 
+// Missing-track requests (`docs/track-requests.md`). Every route answers the
+// plain 404 while the Worker's `TRACK_REQUESTS_ENABLED` switch is off.
+const ME_TRACK_REQUESTS = '/v1/me/track-requests';
+const TRACK_REQUESTS = '/v1/track-requests';
+export const TRACK_REQUEST_STATUSES = ['open', 'fulfilled', 'declined'] as const;
+export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
+export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
+export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
+export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
+/**
+ * The Worker's search rule: 3–100 characters after trimming, no control
+ * characters, and a run of 3 letters or digits (the trigram index needs one).
+ */
+export function isTrackRequestQuery(query: string): boolean {
+	const text = query.trim();
+	const length = [...text].length;
+	return length >= TRACK_REQUEST_QUERY_BOUNDS[0] && length <= TRACK_REQUEST_QUERY_BOUNDS[1] &&
+		!/\p{Cc}/u.test(text) && /[\p{Alphabetic}\p{N}]{3}/u.test(text);
+}
+export type TrackRequest = {
+	id: string;
+	kind: TrackRequestKind;
+	mbid: string;
+	title: string;
+	artist_name: string | null;
+	status: TrackRequestStatus;
+	created_at: number;
+	resolved_at: number | null;
+	supporters: number;
+};
+/** `limit` and `remaining` are null for admins, who have no monthly cap. */
+export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
+/** `binding` is the session the summary was read under; the request write must echo it. */
+export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
+export type TrackRequestState = {
+	available: boolean;
+	request_id: string | null;
+	request_status: TrackRequestStatus | null;
+	/** The caller backs an open request. */
+	supporting: boolean;
+	/** Someone's open request exists, so asking joins it. */
+	open_request: boolean;
+};
+export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };
+export type TrackRequestTrack = TrackRequestState & {
+	recording_mbid: string;
+	title: string;
+	duration_ms: number | null;
+	medium_no: number;
+	track_no: number;
+};
+export type TrackRequestRelease = { release: TrackRequestReleaseHit & TrackRequestState; tracks: TrackRequestTrack[] };
+export type TrackRequestOutcome = 'created' | 'joined' | 'already_requested';
+export type CreatedTrackRequest = {
+	id: string;
+	outcome: TrackRequestOutcome;
+	kind: TrackRequestKind;
+	mbid: string;
+	title: string;
+	artist_name: string | null;
+};
+
+const isTrackRequestMbid = (value: unknown): value is string =>
+	typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const isTrackRequestId = (value: unknown): value is string =>
+	typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
+const isStatus = (value: unknown): value is TrackRequestStatus =>
+	TRACK_REQUEST_STATUSES.includes(value as TrackRequestStatus);
+const isKind = (value: unknown): value is TrackRequestKind => TRACK_REQUEST_KINDS.includes(value as TrackRequestKind);
+const isSmallInt = (value: unknown): value is number =>
+	typeof value === 'number' && Number.isInteger(value) && value >= -32_768 && value <= 32_767;
+const invalidTrackRequests = (status: number) =>
+	new ApiError(status, 'request_failed', 'Invalid track request response', null, false);
+
+function toTrackRequest(value: unknown): TrackRequest | null {
+	const row = value as Partial<TrackRequest> | null;
+	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
+		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
+		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters } = row;
+	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+}
+
+function toTrackRequestList(value: unknown, max: number): TrackRequest[] | null {
+	if (!Array.isArray(value) || value.length > max) return null;
+	const rows = value.map(toTrackRequest);
+	if (!rows.every((row): row is TrackRequest => row !== null)) return null;
+	return new Set(rows.map(({ id }) => id)).size === rows.length ? rows : null;
+}
+
+function toTrackRequestQuota(value: unknown): TrackRequestQuota | null {
+	const quota = value as Partial<TrackRequestQuota> | null;
+	if (quota == null || !isCount(quota.used) || !isEpoch(quota.resets_at) || quota.resets_at === 0) return null;
+	const { limit, remaining, used, resets_at } = quota;
+	if (limit === null && remaining === null) return { limit, used, remaining, resets_at };
+	if (!isCount(limit) || !isCount(remaining) || remaining > limit) return null;
+	return { limit, used, remaining, resets_at };
+}
+
+/**
+ * The Worker omits every field but `available` for a target with no state.
+ * `request_id`/`request_status` are the caller's own newest request (open
+ * first), so `supporting` holds exactly when that request is open.
+ */
+function toTrackRequestState(value: Record<string, unknown>): TrackRequestState | null {
+	const { available, request_id = null, request_status = null, supporting = false, open_request = false } = value;
+	if (typeof available !== 'boolean' || (request_id !== null && !isTrackRequestId(request_id)) ||
+		(request_status !== null && !isStatus(request_status)) || (request_id === null) !== (request_status === null) ||
+		typeof supporting !== 'boolean' || typeof open_request !== 'boolean' ||
+		supporting !== (request_status === 'open') || (supporting && !open_request)) return null;
+	return { available, request_id, request_status, supporting, open_request };
+}
+
+function toReleaseHit(value: unknown): TrackRequestReleaseHit | null {
+	const row = value as Partial<TrackRequestReleaseHit> | null;
+	if (row == null || !isTrackRequestMbid(row.mbid) || !isText(row.title) || !isNullableText(row.artist_name) ||
+		(row.year !== null && !isSmallInt(row.year))) return null;
+	return { mbid: row.mbid, title: row.title, artist_name: row.artist_name, year: row.year };
+}
+
+function toReleaseTrack(value: unknown): TrackRequestTrack | null {
+	const row = value as Record<string, unknown> | null;
+	const state = row && typeof row === 'object' ? toTrackRequestState(row) : null;
+	if (!row || !state || !isTrackRequestMbid(row.recording_mbid) || !isText(row.title) ||
+		(row.duration_ms !== null && !(isCount(row.duration_ms) && row.duration_ms <= 2_147_483_647)) ||
+		!isSmallInt(row.medium_no) || !isSmallInt(row.track_no)) return null;
+	return { ...state, recording_mbid: row.recording_mbid, title: row.title,
+		duration_ms: row.duration_ms as number | null, medium_no: row.medium_no, track_no: row.track_no };
+}
+
 const REVOKE_ALL = '/v1/session/revoke-all';
 const LOGOUT = '/v1/session/logout';
 export class StaleSessionError extends ApiError {}
@@ -373,7 +505,9 @@ const COOKIE_MUTATIONS = new Set([
 function requiresSessionBinding(path: string, method?: string): boolean {
 	const route = path.split('?', 1)[0];
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
-		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route));
+		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
+		(method === 'GET' && route === ME_TRACK_REQUESTS) ||
+		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route));
 }
 
 export class ApiClient {
@@ -638,6 +772,77 @@ export class ApiClient {
 		return { code: data.code, expires_at: data.expires_at };
 	}
 
+	/** The current session's binding, read side-effect free before any bound track-request call. */
+	async readSessionBinding(signal: AbortSignal): Promise<string> {
+		const { data, status } = await this.requestWithStatus<{ session_binding?: unknown } | null>(
+			'/v1/me/likes/session', { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		if (status !== 200 || !validSessionBinding(data?.session_binding)) throw invalidTrackRequests(status);
+		return data.session_binding;
+	}
+
+	/** Eligibility, this month's quota and the browser member's own requests. */
+	async readTrackRequests(signal: AbortSignal): Promise<TrackRequestSummary> {
+		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary | 'session_binding', unknown>> | null>(
+			ME_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		const requests = toTrackRequestList(data?.requests, 100);
+		const quota = data?.quota === null ? null : toTrackRequestQuota(data?.quota);
+		const binding = data?.session_binding;
+		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests || !validSessionBinding(binding) ||
+			(data.quota !== null && !quota) || (data.eligible !== (quota !== null)))
+			throw invalidTrackRequests(status);
+		return { eligible: data.eligible, quota, requests, binding };
+	}
+
+	/** Search mirror releases by title or artist. */
+	async searchTrackRequestReleases(query: string, signal: AbortSignal): Promise<TrackRequestReleaseHit[]> {
+		if (!isTrackRequestQuery(query)) throw new TypeError('Invalid track request query');
+		const { data, status } = await this.requestWithStatus<{ releases?: unknown } | null>(
+			`${TRACK_REQUESTS}/search`, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: query.trim() }) }
+		);
+		const rows = Array.isArray(data?.releases) && data.releases.length <= 20 ? data.releases.map(toReleaseHit) : null;
+		if (status !== 200 || !rows || !rows.every((row): row is TrackRequestReleaseHit => row !== null))
+			throw invalidTrackRequests(status);
+		return rows;
+	}
+
+	/** One release with each track's availability and request state for the caller. */
+	async readTrackRequestRelease(mbid: string, signal: AbortSignal): Promise<TrackRequestRelease> {
+		if (!isTrackRequestMbid(mbid)) throw new TypeError('Invalid release MBID');
+		const { data, status } = await this.requestWithStatus<{ release?: unknown; tracks?: unknown } | null>(
+			`${TRACK_REQUESTS}/release`, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mbid }) }
+		);
+		const hit = toReleaseHit(data?.release);
+		const state = hit ? toTrackRequestState(data?.release as Record<string, unknown>) : null;
+		const tracks = Array.isArray(data?.tracks) && data.tracks.length <= 500 ? data.tracks.map(toReleaseTrack) : null;
+		if (status !== 200 || !hit || !state || hit.mbid.toLowerCase() !== mbid.toLowerCase() || !tracks ||
+			!tracks.every((row): row is TrackRequestTrack => row !== null))
+			throw invalidTrackRequests(status);
+		return { release: { ...hit, ...state }, tracks };
+	}
+
+	/**
+	 * Request a recording or release, or join its open request. Never retry: a join spends quota.
+	 * Needs the session binding on the client; a replaced session answers 412.
+	 */
+	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
+		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');
+		const { data, status } = await this.requestWithStatus<Partial<CreatedTrackRequest> | null>(
+			TRACK_REQUESTS, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind, mbid }) }
+		);
+		const outcome = data?.outcome;
+		if (!isTrackRequestId(data?.id) || (status === 201 ? outcome !== 'created'
+			: status !== 200 || (outcome !== 'joined' && outcome !== 'already_requested')) ||
+			data.kind !== kind || data.mbid !== mbid.toLowerCase() || !isText(data.title) || !isNullableText(data.artist_name))
+			throw invalidTrackRequests(status);
+		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
+			artist_name: data.artist_name };
+	}
+
 	/**
 	 * Mint a native-REST bearer credential. Session-authenticated with a
 	 * fresh-session step-up; the 201 body carries the one-time secret, so
@@ -858,7 +1063,9 @@ export class ApiClient {
 				assertCurrent();
 				requestId ??= responseReference(response.headers, body);
 				const parsed = parseErrorBody(body, response.status);
-				const paywall = paywallFromResponse({ status: response.status, headers: response.headers, body });
+				// The member track-request throttle is the same on every plan: the page says to wait, no upgrade prompt.
+				const throttled = response.status === 429 && /^\/v1\/(?:me\/)?track-requests(?:\/|$)/.test(route);
+				const paywall = throttled ? null : paywallFromResponse({ status: response.status, headers: response.headers, body });
 				throw new ApiError(response.status, parsed.code, parsed.message, paywall, parsed.retryable);
 			}
 			try {
