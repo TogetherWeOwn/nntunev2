@@ -193,6 +193,19 @@ describe('createTrackRequest', () => {
 			stop();
 		}
 	});
+
+	it('keeps the per-minute throttle out of the plan paywall', async () => {
+		const shown: PaywallModel[] = [];
+		const stop = onPaywall((model) => { shown.push(model); });
+		try {
+			const { api } = client(429, { code: 'rate_limited', message: 'slow down', retryable: true }, { 'retry-after': '60' });
+			const error = await api.createTrackRequest('release', RELEASE, signal()).catch((cause: unknown) => cause);
+			expect(error).toMatchObject({ status: 429, code: 'rate_limited', paywall: null });
+			expect(shown).toEqual([]);
+		} finally {
+			stop();
+		}
+	});
 });
 
 describe('admin track requests', () => {
