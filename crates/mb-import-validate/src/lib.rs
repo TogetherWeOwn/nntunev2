@@ -18,6 +18,9 @@
 //! - recording_url:         recording_mbid, url_mbid, link_name, is_video, updated_at
 //! - recording_music_video: recording_a_mbid, recording_b_mbid, updated_at
 //! - recording_isrc:        recording_mbid, isrc, updated_at
+//! - recording_artist:      recording_mbid, position, artist_mbid, updated_at
+//! - recording_redirect:    old_mbid, recording_mbid, updated_at
+//! - artist_redirect:       old_mbid, artist_mbid, updated_at
 //!
 //! Normalization: empty nullable fields are rewritten to the `COPY` null
 //! marker `\N`; typed columns are validated on their COPY-decoded value
@@ -42,6 +45,9 @@ pub enum Table {
     RecordingUrl,
     RecordingMusicVideo,
     RecordingIsrc,
+    RecordingArtist,
+    RecordingRedirect,
+    ArtistRedirect,
 }
 
 impl Table {
@@ -58,6 +64,9 @@ impl Table {
             "recording_url" => Some(Table::RecordingUrl),
             "recording_music_video" => Some(Table::RecordingMusicVideo),
             "recording_isrc" => Some(Table::RecordingIsrc),
+            "recording_artist" => Some(Table::RecordingArtist),
+            "recording_redirect" => Some(Table::RecordingRedirect),
+            "artist_redirect" => Some(Table::ArtistRedirect),
             _ => None,
         }
     }
@@ -75,6 +84,8 @@ impl Table {
             Table::RecordingUrl => 5,
             Table::RecordingMusicVideo => 3,
             Table::RecordingIsrc => 3,
+            Table::RecordingArtist => 4,
+            Table::RecordingRedirect | Table::ArtistRedirect => 3,
         }
     }
 
@@ -91,6 +102,9 @@ impl Table {
             Table::RecordingUrl => "recording_url",
             Table::RecordingMusicVideo => "recording_music_video",
             Table::RecordingIsrc => "recording_isrc",
+            Table::RecordingArtist => "recording_artist",
+            Table::RecordingRedirect => "recording_redirect",
+            Table::ArtistRedirect => "artist_redirect",
         }
     }
 }
@@ -190,7 +204,7 @@ pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&
             (FieldKind::Bool, true),
             (FieldKind::Timestamp, true),
         ],
-        Table::RecordingMusicVideo => &[
+        Table::RecordingMusicVideo | Table::RecordingRedirect | Table::ArtistRedirect => &[
             (FieldKind::Uuid, true),
             (FieldKind::Uuid, true),
             (FieldKind::Timestamp, true),
@@ -198,6 +212,12 @@ pub fn validate_line(table: Table, line_no: u64, raw: &str) -> Result<String, (&
         Table::RecordingIsrc => &[
             (FieldKind::Uuid, true),
             (FieldKind::Isrc, true),
+            (FieldKind::Timestamp, true),
+        ],
+        Table::RecordingArtist => &[
+            (FieldKind::Uuid, true),
+            (FieldKind::Position, true),
+            (FieldKind::Uuid, true),
             (FieldKind::Timestamp, true),
         ],
     };
@@ -809,12 +829,21 @@ mod tests {
             validate_line(Table::RecordingIsrc, 6, &isrc),
             Ok(format!("{isrc}\t6"))
         );
+        let credit = format!("{}\t1\t{}\t{}", MBID, MBID2, TS);
+        let want = Ok(format!("{credit}\t7"));
+        assert_eq!(validate_line(Table::RecordingArtist, 7, &credit), want);
+        for table in [Table::RecordingRedirect, Table::ArtistRedirect] {
+            assert_eq!(validate_line(table, 9, &mv), Ok(format!("{mv}\t9")));
+        }
         for (table, str) in [
             (Table::Url, "url"),
             (Table::ArtistUrl, "artist_url"),
             (Table::RecordingUrl, "recording_url"),
             (Table::RecordingMusicVideo, "recording_music_video"),
             (Table::RecordingIsrc, "recording_isrc"),
+            (Table::RecordingArtist, "recording_artist"),
+            (Table::RecordingRedirect, "recording_redirect"),
+            (Table::ArtistRedirect, "artist_redirect"),
         ] {
             assert_eq!(Table::parse(str), Some(table));
             assert_eq!(table.as_str(), str);
