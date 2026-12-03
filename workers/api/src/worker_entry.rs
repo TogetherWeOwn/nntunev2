@@ -1622,6 +1622,7 @@ pub async fn lease_slots_for_postgres_test(
         test_client: std::cell::RefCell::new(Some(client)),
         test_connect: None,
         test_mirror: None,
+        app_client: Default::default(),
     }
     .acquire_playback_lease(
         user_id,
