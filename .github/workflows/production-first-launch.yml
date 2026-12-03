@@ -282,19 +282,25 @@ jobs:
       - name: Prepare canonical Worker tools
         if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
         run: python3 -I .github/scripts/worker_tools.py install
-      - name: Build the candidate Workers with canonical tools
+      - name: Build the candidate API with canonical tools
         if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
-        env:
-          BUILD_STREAM: ${{ inputs.phase == 'smoke-prepare' }}
         run: |
           set -euo pipefail
           (cd workers/api && worker-build --release -- --locked --features encrypted-upload-caller) 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
-          if [[ "$BUILD_STREAM" == true ]]; then
-            (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/smoke-stream-build.log"
-            python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/smoke-stream-build.log"
-          fi
           git diff --exit-code -- Cargo.lock
+      - name: Prepare pinned Stream tools
+        if: inputs.phase == 'smoke-prepare'
+        run: python3 -I .github/scripts/worker_tools.py install stream
+      - name: Build the candidate Stream with canonical tools
+        if: inputs.phase == 'smoke-prepare'
+        working-directory: workers/stream
+        run: |
+          set -euo pipefail
+          cargo metadata --locked --format-version 1 > /dev/null
+          worker-build --release -- --locked 2>&1 | tee "$RUNNER_TEMP/worker-stream.log"
+          python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log" stream
+          git diff --exit-code -- ../../Cargo.lock
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'
         with:

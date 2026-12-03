@@ -642,6 +642,31 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("check_worker_upload.py --wrangler", section)
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
+    def test_first_launch_smoke_builds_use_matching_profiles(self):
+        workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
+        items = steps(job(workflow, "production"))
+
+        def find_step(marker):
+            matches = [index for index, step in enumerate(items) if marker in step]
+            self.assertEqual(len(matches), 1, marker)
+            return matches[0]
+
+        api_install = find_step("worker_tools.py install\n")
+        api_build = find_step("cd workers/api && worker-build")
+        stream_install = find_step("worker_tools.py install stream\n")
+        stream_build = find_step("working-directory: workers/stream")
+        upload = find_step("Build and upload the private smoke versions without arming them")
+        self.assertLess(api_install, api_build)
+        self.assertLess(api_build, stream_install)
+        self.assertLess(stream_install, stream_build)
+        self.assertLess(stream_build, upload)
+        for index in (api_install, api_build):
+            self.assertIn("if: inputs.phase == 'api' || inputs.phase == 'smoke-prepare'\n", items[index])
+        for index in (stream_install, stream_build):
+            self.assertIn("if: inputs.phase == 'smoke-prepare'\n", items[index])
+        self.assertIn(BUILD, items[stream_build])
+        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', items[stream_build])
+
     def test_wrangler_dry_runs_use_matching_profiles(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
         items = steps(ci)
