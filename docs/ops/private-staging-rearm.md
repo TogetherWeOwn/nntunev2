@@ -26,7 +26,7 @@ to it.
 | Item | Exact requirement | Rollback |
 | --- | --- | --- |
 | Approval and staging window | A recorded owner or board approval that covers the window and any new spending | None; keep the record |
-| C0 capacity | The C0 Access and Tunnel capacity check in [Stock PostgreSQL trial preflight](stock-postgresql-trial-preflight.md#c0-access-and-tunnel-capacity) | None |
+| C0 capacity | The C0 Access and Tunnel capacity check in [Stock PostgreSQL trial preflight](stock-postgresql-trial-preflight.md#c0-access-and-tunnel-capacity). This run needs five Hyperdrive configs, including `APP`, so require a complete count of **20 existing configs or fewer** against the limit of 25, not the 21 that [Stage C2](private-staging-trial.md#stage-c2-hyperdrive-origin-connection) allows for four | None |
 | C1 stock target | A new PostgreSQL container, connector, Tunnel, DNS records, operator and serving Access apps, and origin CA, provisioned with fresh target-bound inputs, plus the reviewed catalog apply, as in [Stage C2](private-staging-trial.md#stage-c2-hyperdrive-origin-connection). Keep a provisioning record in the form of [Start from the provisioning record](private-staging-trial-recovery.md#start-from-the-provisioning-record) | [Retire the attempt by exact ID](private-staging-trial-recovery.md#retire-the-attempt-by-exact-id) |
 | Five cache-disabled trial Hyperdrive configs | One each for `UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`, `APP`, all on the new origin with `caching.disabled=true` | Delete only after the Worker detachment readback in [Confirm containment and stock-target withdrawal](private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal) |
 | Runtime logins | The four serving roles, the app role and the cleanup role where issued, through the reviewed stock target script | [Withdraw issued stock runtime logins](private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins) |
@@ -170,7 +170,11 @@ disposable HTTPS S3 origin with injected latency.
    session and drain armed runs.
 2. On `nntune-api-staging` and `nntune-stream-staging`, delete every Worker
    secret whose name starts with `PRIVATE_TRIAL_`, including the Kofra
-   writer pair that bootstrap uploaded. Check by name that none remain.
+   writer pair that bootstrap uploaded. On `nntune-stream-staging`, also
+   delete the Kofra reader pair, `PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID` and
+   `PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY`. Check by name that none
+   remain. The restoration check below does not look for the reader pair.
+   The `staging` environment's `KOFRA_S3_*` secrets stay in custody.
 3. Dispatch `deploy.yml` with `private_trial_prepare_mode=restore` and the
    current full `main` SHA. Require first-attempt API, Stream and Web
    success, and require the `staging-restoration-evidence` job to pass. It
@@ -179,9 +183,14 @@ disposable HTTPS S3 origin with injected latency.
 4. When no further run is planned, retire the stock target:
    [Confirm containment and stock-target withdrawal](private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal),
    then [Withdraw issued stock runtime logins](private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins)
-   for every issued serving, app and cleanup role. Delete the five Hyperdrive
-   configs only after the detachment readback, then delete the section 3
-   variables and the section 2 trial secrets.
+   for every issued serving, app and cleanup role. Then tear down the stock
+   target in the exact-ID order of
+   [Retire the attempt by exact ID](private-staging-trial-recovery.md#retire-the-attempt-by-exact-id):
+   environment inputs, the five Hyperdrive configs, connector, DNS and Tunnel,
+   both Access apps and their service tokens, the origin CA, the PostgreSQL
+   container and networks, then the dedicated files. Delete the section 3
+   variables and the section 2 trial secrets as part of that order. Record the
+   outcome for every original ID.
 5. These runs publish only the tone B companion, so the tone A cleanup
    receipt in [Retire and recover](private-staging-trial.md#retire-and-recover)
    does not arise. Record the approved disposition of the retained Kofra
