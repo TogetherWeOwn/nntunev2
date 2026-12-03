@@ -36,51 +36,27 @@ impl StubConfig {
     /// Album `alb-1` (UPC [`DEFAULT_UPC`], ISRCs ZZNNT2600001-2) plus the
     /// single `trk-3` with only an ISRC. All identifiers are synthetic.
     pub fn with_default_catalogue(api_key: &str) -> Self {
+        // (n, album, title, track): track `trk-<n>` has ISRC `ZZNNT260000<n>`;
+        // album `alb-1` is "Stub Album" with a UPC, `alb-2` a bare single.
         let rows = [
-            (
-                "trk-1",
-                "alb-1",
-                "ZZNNT2600001",
-                Some(DEFAULT_UPC),
-                "First Light",
-                "Stub Album",
-                1,
-            ),
-            (
-                "trk-2",
-                "alb-1",
-                "ZZNNT2600002",
-                Some(DEFAULT_UPC),
-                "Second Wind",
-                "Stub Album",
-                2,
-            ),
-            (
-                "trk-3",
-                "alb-2",
-                "ZZNNT2600003",
-                None,
-                "Lone Single",
-                "Lone Single",
-                1,
-            ),
+            (1, 1, "First Light", 1),
+            (2, 1, "Second Wind", 2),
+            (3, 2, "Lone Single", 1),
         ];
         let catalogue = rows
             .into_iter()
-            .map(
-                |(id, album_id, isrc, upc, title, album, track)| CatalogueTrack {
-                    source_id: id.into(),
-                    album_source_id: album_id.into(),
-                    isrc: Some(isrc.into()),
-                    upc: upc.map(Into::into),
-                    artist: "Stub Artist".into(),
-                    title: title.into(),
-                    album: album.into(),
-                    disc_number: 1,
-                    track_number: track,
-                    duration_ms: 2043,
-                },
-            )
+            .map(|(n, album, title, track)| CatalogueTrack {
+                source_id: format!("trk-{n}"),
+                album_source_id: format!("alb-{album}"),
+                isrc: Some(format!("ZZNNT260000{n}")),
+                upc: (album == 1).then(|| DEFAULT_UPC.into()),
+                artist: "Stub Artist".into(),
+                title: title.into(),
+                album: if album == 1 { "Stub Album" } else { title }.into(),
+                disc_number: 1,
+                track_number: track,
+                duration_ms: 2043,
+            })
             .collect();
         Self {
             api_keys: vec![api_key.into()],
@@ -143,9 +119,12 @@ fn respond(status: u16, body: Value) -> Response {
 }
 
 fn split_url(url: &str) -> (String, BTreeMap<String, String>) {
-    let rest = url
-        .split_once("://")
-        .map_or(url, |(_, r)| r.find('/').map_or("/", |i| &r[i..]));
+    // Only an absolute URL (no leading `/`) carries a scheme and authority;
+    // `://` inside a query value must not be mistaken for one.
+    let rest = match url.split_once("://") {
+        Some((_, r)) if !url.starts_with('/') => r.find('/').map_or("/", |i| &r[i..]),
+        _ => url,
+    };
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
     let params = query
         .split('&')
