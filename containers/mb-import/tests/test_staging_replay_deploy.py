@@ -90,6 +90,16 @@ class StagingTest(unittest.TestCase):
                     self.assertEqual(stop.called, stopped)
                     command.assert_not_called()
 
+    def test_unit_off_needs_inactive_disabled_and_no_queued_job(self):
+        cases = (("ActiveState=failed\nUnitFileState=static\nJob=\n", True),
+                 ("ActiveState=inactive\nUnitFileState=disabled\nJob=\n", True),
+                 ("ActiveState=inactive\nUnitFileState=static\nJob=4242\n", False),
+                 ("ActiveState=activating\nUnitFileState=static\nJob=4242\n", False),
+                 ("ActiveState=inactive\nUnitFileState=enabled\nJob=\n", False))
+        for shown, off in cases:
+            with patch.object(deploy, "command", return_value=shown.encode()):
+                self.assertEqual(deploy.unit_off(deploy.SERVICE), off, shown)
+
     def test_mirror_plan_maps_schema_and_receipts(self):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]

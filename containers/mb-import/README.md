@@ -638,5 +638,5 @@ main. Apply with that SHA and digest after qualification. Enablement requires
 a committed first cycle. If that cycle outlasts the 1900 s wait, `apply` refuses
 with `first_cycle_still_running` and leaves the service running with the timer
 disabled: stopping it mid-packet could leave a hot SQLite journal that the
-read-only `plan` cannot open. Once the service is inactive, `plan` and `apply`
-again. `rollback` stops both units and retains both checkpoints.
+read-only `plan` cannot open. Once the service is inactive with no queued start
+job, `plan` and `apply` again; both refuse until then. `rollback` stops both units and retains both checkpoints.

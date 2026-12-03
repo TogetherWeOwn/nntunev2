@@ -212,10 +212,11 @@ def stop():
 
 
 def unit_off(unit):
-    output = command("systemctl", "show", "--property=ActiveState,UnitFileState", unit).decode().splitlines()
+    output = command("systemctl", "show", "--property=ActiveState,UnitFileState,Job", unit).decode().splitlines()
     inactive = {"ActiveState=inactive", "ActiveState=failed"}.intersection(output)
     enabled = {"UnitFileState=enabled", "UnitFileState=enabled-runtime"}.intersection(output)
-    return bool(inactive) and not enabled
+    # A start job queued behind its ordering dependencies leaves the unit inactive.
+    return bool(inactive) and not enabled and "Job=" in output
 
 
 def check_credentials():
