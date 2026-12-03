@@ -9,6 +9,12 @@ spec = importlib.util.spec_from_file_location(
 smoke = importlib.util.module_from_spec(spec)
 sys.modules["smoke"] = smoke
 spec.loader.exec_module(smoke)
+# The acceptance client's loopback stream legs run here too (CI's bundles leg runs this file).
+spec = importlib.util.spec_from_file_location(
+    "test_api_acceptance", Path(__file__).resolve().parent / "test_api_acceptance.py")
+api_acceptance_tests = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(api_acceptance_tests)
+StreamLegTest = api_acceptance_tests.StreamLegTest
 SHA = "0123456789abcdef0123456789abcdef01234567"
 ENV = {"NNTUNE_SMOKE_PG_PASSWORD": "p@ss/w"}
 
