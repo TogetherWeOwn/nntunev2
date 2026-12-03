@@ -38,7 +38,7 @@ class Client:
         check(url.scheme == "https" or url.hostname == "127.0.0.1", "credentials go only to https or 127.0.0.1")
         origins = STREAM_ORIGINS if stream_origins is None else stream_origins
         self.stream_origin = origins.get(self.base)
-        self.opener = urllib.request.build_opener(NoRedirect)
+        self.opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))  # never via a proxy
 
     def send(self, method, url, token, body=None, headers=None):
         """Access headers belong to the API origin only; stream requests carry just the grant."""
@@ -62,7 +62,7 @@ class Client:
         return status, headers, doc
 
 
-def tracks_sweep(c, limit=1, max_pages=500):
+def tracks_sweep(c, limit=100, max_pages=500):
     """N3: keyset sweep; every row once, no repeats, terminal null cursor."""
     seen, cursor = [], None
     for _ in range(max_pages):
@@ -77,7 +77,7 @@ def tracks_sweep(c, limit=1, max_pages=500):
         check(isinstance(cursor, str) and cursor, "page needs next_cursor: null or a cursor")
     else:
         raise Failure("cursor sweep did not terminate")
-    check(len(seen) == len(set(seen)), "cursor sweep repeated a row")
+    check(len({row[:3] for row in seen}) == len(seen), "cursor sweep repeated a keyset position")
     check(seen == sorted(seen), "cursor sweep is not in keyset order")
     status, _, _ = c.api("GET", "/v1/tracks?limit=0")
     check(status == 422, f"limit=0 answered {status}, want 422")
@@ -128,6 +128,7 @@ def stream_ranges(c, track_id, play):
     check(c.stream_origin is not None, "stream_url advertised for an API origin with no paired stream origin")
     want = f"{c.stream_origin}/play/{urllib.parse.quote(track_id, safe='')}"
     check(url == want, "stream_url is not the paired stream origin's /play/{track_id}")
+    sizes = set()
     for lo in (0, RANGE):
         status, headers, body = c.send("GET", url, play["grant"], headers={"range": f"bytes={lo}-{lo + RANGE - 1}"})
         check(status == 206, f"Range read answered {status}, want 206")
@@ -136,7 +137,10 @@ def stream_ranges(c, track_id, play):
         check(unit == "bytes" and span == f"{lo}-{lo + len(body) - 1}" and size.isdigit() and 0 < len(body) <= RANGE
               and int(size) >= lo + len(body) and (len(body) == RANGE or int(size) == lo + len(body)),
               "Content-Range does not match the requested range and body")
-        check("no-store" in (headers.get("cache-control") or ""), "stream response is cacheable")
+        cache = {t.strip().lower() for t in (headers.get("cache-control") or "").split(",")}
+        check("no-store" in cache, "stream response is cacheable")
+        sizes.add(size)
+    check(len(sizes) == 1, "Range responses disagree on the total length")
     return "streamed"
 
 
@@ -164,7 +168,7 @@ def plays_suite(c, track_id, max_streams, live):
     status, headers, doc = start(c, track_id, over)
     if status == 200 and isinstance(doc, dict) and "play_id" in doc:
         live[over] = doc  # an unexpected grant still gets ended
-    check(status == 429 and headers.get("retry-after") and "concurrent_streams" in (headers.get("x-plan-limit") or ""),
+    check(status == 429 and headers.get("retry-after") and headers.get("x-plan-limit") == f"concurrent_streams={max_streams}",
           f"start over the concurrent-stream cap answered {status}, want 429 with x-plan-limit")
     for sid, play in list(live.items()):
         check(end(c, sid, play) == "released", "cleanup end did not release")
@@ -172,9 +176,9 @@ def plays_suite(c, track_id, max_streams, live):
     return stream
 
 
-def run(base, key, track_id, max_streams, access=None, stream_origins=None, require_stream=False):
+def run(base, key, track_id, max_streams, access=None, stream_origins=None, require_stream=False, page_limit=100):
     c = Client(base, key, access, stream_origins)
-    rows = tracks_sweep(c)
+    rows = tracks_sweep(c, page_limit)
     check(rows, "the key's library has no tracks to sweep")
     track_read(c, max(rows, key=lambda row: any(ch.isalpha() for ch in row[3]))[3])  # prefer a lettered MBID
     live = {}

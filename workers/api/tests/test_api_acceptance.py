@@ -49,9 +49,6 @@ class StreamLegTest(unittest.TestCase):
         self.assertEqual(acc.stream_ranges(self.client, TRACK, self.play), "streamed")
         self.assertEqual(FakeStream.seen, [(f"/play/{TRACK}", f"Bearer {GRANT}", None)] * 2)
 
-    def test_null_stream_url_is_unavailable(self):
-        self.assertEqual(acc.stream_ranges(self.client, TRACK, {**self.play, "stream_url": None}), "unavailable")
-
     def test_grant_never_sent_to_another_url(self):
         for url in ("https://stream.example.test/play/track-1", f"{self.stream}/play/other"):
             with self.subTest(url=url), self.assertRaisesRegex(acc.Failure, "paired stream origin"):

@@ -407,7 +407,7 @@ INSERT INTO native_rest_credentials (id, user_id, key_prefix, key_hmac, pepper_v
 COMMIT;
 """)
     try:
-        out = acceptance.run(base, token, rec_b, 2)
+        out = acceptance.run(base, token, rec_b, 2, page_limit=1)
     except (acceptance.Failure, OSError, KeyError, TypeError, ValueError) as err:
         raise Failure(f"headless acceptance: {type(err).__name__}: {err}") from None
     check(out == {"tracks": 3, "stream": "unavailable", "max_streams": 2}, f"headless acceptance: {out}")
