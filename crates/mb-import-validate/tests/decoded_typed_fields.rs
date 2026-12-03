@@ -33,6 +33,8 @@ fn row(table: Table) -> Vec<String> {
         Table::RecordingUrl => vec![C, R, "free streaming", "true", TS],
         Table::RecordingMusicVideo => vec![C, R, TS],
         Table::RecordingIsrc => vec![C, "USABC2400001", TS],
+        Table::RecordingArtist => vec![C, "1", A, TS],
+        Table::RecordingRedirect | Table::ArtistRedirect => vec![R, C, TS],
     };
     fields.into_iter().map(str::to_owned).collect()
 }

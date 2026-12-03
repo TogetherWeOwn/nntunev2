@@ -35,11 +35,11 @@ is `column_count` poison. The field counts are enforced per table.
 | `recording` | mbid, release_mbid, title, track_no, duration_ms, updated_at | 6 |
 | `track` | release_mbid, recording_mbid, medium_no, track_no, updated_at | 5 |
 
-(Sources: contracts `src/lib.rs:9-13`; field counts `src/lib.rs:45-54`;
+(Sources: contracts `src/lib.rs:9-13`; field counts `src/lib.rs:51-60`;
 job-side input contract `containers/mb-import/import.sh:45-49` and per-table
 columns `containers/mb-import/import.sh:155,160,165,170`.)
 
-Per-column kinds (`src/lib.rs:101-134`): `artist` is
+Per-column kinds (`src/lib.rs:115-148`): `artist` is
 uuid/not-null, text/not-null, text/not-null, text/nullable,
 country/nullable, timestamp/not-null; `release` is uuid/not-null,
 uuid/nullable, text/not-null, text/nullable, smallint/nullable,
@@ -52,28 +52,28 @@ position/not-null, position/not-null, timestamp/not-null.
 
 `validate_line(table, line_no, raw)` returns the normalized line on success
 or `(reason, line_no)` for the dead-letter table on failure
-(`src/lib.rs:83-98`). Checks run in this order per field: verbatim `\N`
+(`src/lib.rs:94-112`). Checks run in this order per field: verbatim `\N`
 gate, COPY-escape decode, empty-value rule, then the per-kind shape check
-on the decoded value (`src/lib.rs:197-297`).
+on the decoded value (`src/lib.rs:211-317`).
 
 - **Shape:** wrong field count is `column_count`; an empty line is
-  `empty_line` (`src/lib.rs:125-126`). Typed columns validate their
+  `empty_line` (`src/lib.rs:139-145`). Typed columns validate their
   COPY-decoded value: UUIDs must decode to lowercase-or-uppercase hex
   `8-4-4-4-12` with no braces or `urn:` (`bad_uuid`; see
-  `src/lib.rs:405-416`). Smallints must decode to an `i16` (`bad_int`,
-  `src/lib.rs:329-330`); durations to a non-negative `i32`
-  (`negative_duration`, `src/lib.rs:373-376`); medium/track positions to a
-  non-negative `i16` (`negative_position`, `src/lib.rs:382-384`).
+  `src/lib.rs:425-436`). Smallints must decode to an `i16` (`bad_int`,
+  `src/lib.rs:349-350`); durations to a non-negative `i32`
+  (`negative_duration`, `src/lib.rs:393-396`); medium/track positions to a
+  non-negative `i16` (`negative_position`, `src/lib.rs:402-404`).
   Timestamps must decode to `YYYY-MM-DD`, optionally followed by `T` or
   space plus `HH:MM:SS[.f{1,6}]`; `Z`/`z` may follow either form, while a
   `±hh`, `±hhmm` or `±hh:mm` offset (hours ≤ 15, minutes ≤ 59) is accepted
   only after a time — `HH:MM` without seconds, a date-only value with a
   numeric offset, and >6 fractional digits are `bad_timestamp`. Impossible
   months/days and leap-day on non-leap years are also rejected
-  (`is_timestamp`, `src/lib.rs:532-552`; seconds required
-  `src/lib.rs:642-645`; numeric zone only after a time
-  `src/lib.rs:566-571`). Country must decode to
-  exactly 2 chars (`bad_country`, `src/lib.rs:349-352`): `\x55S` is `US`,
+  (`is_timestamp`, `src/lib.rs:552-572`; seconds required
+  `src/lib.rs:662-665`; numeric zone only after a time
+  `src/lib.rs:586-591`). Country must decode to
+  exactly 2 chars (`bad_country`, `src/lib.rs:369-372`): `\x55S` is `US`,
   while the two-byte spelling `\t` is one character and poison.
 - **Escapes:** one bounded decoder validates and decodes every field:
   only the documented COPY text escapes may follow a backslash (`\\`,
@@ -81,12 +81,12 @@ on the decoded value (`src/lib.rs:197-297`).
   digits); anything else — including `\q`, `\o`, `\u`, a bare `\x`,
   `\8`/`\9`, out-of-range `\400`, NUL-producing and non-UTF8-decoding
   sequences, or a raw CR or LF inside a field — is `bad_escape`
-  (`src/lib.rs:414-474`). Deliberately stricter than COPY, which would load
+  (`src/lib.rs:434-494`). Deliberately stricter than COPY, which would load
   unknown escapes mangled instead of refusing them.
 - **NULL discipline:** a literal `\N` in a NOT NULL column is
   `null_in_not_null` poison (it would load as NULL and violate the
   constraint inside the chunk transaction); in a nullable column it passes
-  through as the NULL marker (`src/lib.rs:206-211`). The gate sees the raw
+  through as the NULL marker (`src/lib.rs:226-231`). The gate sees the raw
   token only: an ENCODED backslash-N (e.g. `\134N`) is data, never NULL.
   An empty NOT NULL
   timestamp/uuid/numeric is `bad_timestamp` / `bad_uuid` / `bad_int`
@@ -96,10 +96,10 @@ on the decoded value (`src/lib.rs:197-297`).
   (`CREATE TEMP TABLE stage (LIKE mb_${table})`,
   `containers/mb-import/import.sh:528`), so no `now()` stamping occurs);
   an empty NOT NULL text column
-  passes through as `""` (`src/lib.rs:222-239`).
+  passes through as `""` (`src/lib.rs:242-259`).
 
 Poison reason strings are lowercase snake_case with no tabs and are copied
-verbatim into the dead-letter table (`src/lib.rs:67-81`):
+verbatim into the dead-letter table (`src/lib.rs:76-92`):
 `column_count`, `empty_line`, `bad_uuid`, `bad_int`, `bad_timestamp`,
 `bad_escape`, `null_in_not_null`, `bad_country`, `negative_duration`,
 `negative_position`, `invalid_encoding`. `invalid_encoding` is produced only
@@ -110,33 +110,33 @@ by this crate (`containers/mb-import/import.sh:431-506`).
 ## Normalization and `line_no` (`\N` + append rule, pinned to source)
 
 - **`\N` normalization:** an empty value in a **nullable** column of any
-  kind normalizes to the COPY null marker `\N` (`src/lib.rs:238`); a
+  kind normalizes to the COPY null marker `\N` (`src/lib.rs:258`); a
   literal `\N` already in a nullable column stays `\N`
-  (`src/lib.rs:206-211`).
+  (`src/lib.rs:226-231`).
 - **Typed canonicalization:** every spelling of one typed value emits one
   canonical COPY-safe form, so encoded/literal aliases load the same key:
-  UUIDs emit lowercase (`src/lib.rs:246-252`); smallints, durations and
+  UUIDs emit lowercase (`src/lib.rs:266-272`); smallints, durations and
   positions emit plain integers (`+001`, `0002`, `\x31` all emit `1`;
-  `src/lib.rs:253-256,278-282,286-290`); timestamps emit their decoded
+  `src/lib.rs:273-276,298-302,306-310`); timestamps emit their decoded
   value, which a validated timestamp keeps COPY-safe
-  (`src/lib.rs:257-265`); countries emit their decoded value re-escaped
+  (`src/lib.rs:277-285`); countries emit their decoded value re-escaped
   for COPY (`\x55S` emits `US`, a decoded tab emits `\t`, a decoded
   backslash-N emits `\\N` and never becomes NULL;
-  `src/lib.rs:349-352`, escaper `src/lib.rs:482-497`).
+  `src/lib.rs:369-372`, escaper `src/lib.rs:502-517`).
 - **Text pass-through:** text columns keep the original token
-  byte-equal (`src/lib.rs:295`); Postgres decodes COPY text escapes on
+  byte-equal (`src/lib.rs:315`); Postgres decodes COPY text escapes on
   import, so the stored value is the decoded meaning of the dump's
-  encoded bytes (`src/lib.rs:20-22`). Poison rows always keep the exact
+  encoded bytes (`src/lib.rs:20-25`). Poison rows always keep the exact
   original dump bytes, never normalized values.
 - **`line_no` append:** the 1-based line number in the whole dump file —
   chunk offset added by the caller — is appended as the final column, and
-  the loader COPYs it into `line_no` (`src/lib.rs:27,123,210`).
+  the loader COPYs it into `line_no` (`src/lib.rs:30,137,230`).
   The binary computes it as `--line-offset + index + 1`
   (`src/main.rs:124-125`).
 
 `escape_poison_field` escapes a poison raw line (`reason \t line_no \t
 raw`) so it round-trips through COPY text: backslash first, then tab/CR/LF
-and NUL (`src/lib.rs:145-160`).
+and NUL (`src/lib.rs:159-174`).
 
 ## Supported input contract
 
@@ -180,7 +180,7 @@ Two modes; poison rows are expected data and never change the exit code
   `mb-validate --plan --completed <n> --total <n> --size <n>` prints the
   1-based inclusive chunk ranges still pending after the resume cursor, one
   `start-end` per line (`src/main.rs:8-9,45-56`, ranges
-  `src/lib.rs:165-180`). `--size 0` is a usage error; a closed downstream
+  `src/lib.rs:179-194`). `--size 0` is a usage error; a closed downstream
   (BrokenPipe) is a clean shutdown (`src/main.rs:49-72`).
 - **Exit codes:** 0 success, 2 usage or I/O error (`src/main.rs:11`). A
   chunk whose line numbers exceed the database's `BIGINT` limit exits 2
