@@ -111,9 +111,13 @@ async function armDeployments(api, live, baseline, id) {
   const ids = rows.map(row => row?.id);
   requireMatch(ids.every(value => typeof value === 'string' && UUID.test(value)) && new Set(ids).size === ids.length,
     'Deployment history identity differs');
+  // Each row must allocate exactly 100% across distinct versions, so no arm reference can hide in the remainder.
   requireMatch(rows.every(row => Array.isArray(row.versions) && row.versions.length > 0 &&
     row.versions.every(entry => typeof entry?.version_id === 'string' && UUID.test(entry.version_id) &&
-      Number.isFinite(entry.percentage))), 'Deployment history allocation differs');
+      Number.isFinite(entry.percentage) && entry.percentage > 0 && entry.percentage <= 100) &&
+    new Set(row.versions.map(entry => entry.version_id)).size === row.versions.length &&
+    Math.abs(row.versions.reduce((total, entry) => total + entry.percentage, 0) - 100) < 1e-6),
+  'Deployment history allocation differs');
   const [current, ...past] = rows;
   requireMatch(current?.versions?.length === 1 && current.versions[0].version_id === baseline &&
     current.versions[0].percentage === 100, 'Retirement no longer rests on the pinned version');

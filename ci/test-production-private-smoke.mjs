@@ -132,6 +132,12 @@ test('arm retirement deletes each past deployment before its version, after a pa
   await assert.rejects(recoverSmokePair(malformed.mock, plan), /Deployment history allocation differs/);
   assert.deepEqual(malformed.removed, []);
 
+  // A partial allocation could conceal an arm reference in the missing share.
+  const partial = provider({}, { 'nntune-stream': [[streamBase]] });
+  partial.history['nntune-stream'][1].versions[0].percentage = 50;
+  await assert.rejects(recoverSmokePair(partial.mock, plan), /Deployment history allocation differs/);
+  assert.deepEqual(partial.removed, []);
+
   const listed = provider({}, { 'nntune-api': [[companionApiVersion]] });
   const unrelated = async (path, method, ...rest) => {
     const reply = await listed.mock(path, method, ...rest);
