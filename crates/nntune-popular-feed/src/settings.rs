@@ -1,0 +1,163 @@
+//! Super-admin settings for the popular-tracks auto-feed. The defaults are
+//! inert: the master switch is off.
+
+use crate::is_mbid;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    ChartApi,
+    RssChart,
+    HtmlChart,
+    ArtistTop,
+    ScrobbleChart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSetting {
+    pub source: Source,
+    pub enabled: bool,
+    /// Lowercase ISO 3166 codes or `global`; empty when not regional.
+    pub countries: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub enabled: bool,
+    pub sources: Vec<SourceSetting>,
+    pub tracks_per_run: u32,
+    pub daily_cap: u32,
+    pub full_album: bool,
+    /// Artist MBIDs. Names are resolved to MBIDs when entered, so a
+    /// spelling or Unicode variant can't slip past.
+    pub blocked_artists: Vec<String>,
+    /// Genre MBIDs, applied by the parser that reads tags.
+    pub blocked_genres: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let on = |source: Source, countries: &[&str]| SourceSetting {
+            source,
+            enabled: source != Source::ScrobbleChart,
+            countries: countries.iter().map(|c| c.to_string()).collect(),
+        };
+        Self {
+            enabled: false,
+            sources: vec![
+                on(Source::ChartApi, &[]),
+                on(Source::RssChart, &["us"]),
+                on(Source::HtmlChart, &["global", "us"]),
+                on(Source::ArtistTop, &[]),
+                on(Source::ScrobbleChart, &[]),
+            ],
+            tracks_per_run: 10,
+            daily_cap: 25,
+            full_album: false,
+            blocked_artists: Vec::new(),
+            blocked_genres: Vec::new(),
+        }
+    }
+}
+
+/// True when `items` has a repeat.
+fn repeats<T: PartialEq>(items: &[T]) -> bool {
+    (1..items.len()).any(|i| items[..i].contains(&items[i]))
+}
+
+impl Settings {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let code = |c: &String| c.len() == 2 && c.bytes().all(|b| b.is_ascii_lowercase());
+        let countries = |s: &SourceSetting| {
+            let valid = s.countries.iter().all(|c| c == "global" || code(c));
+            valid && s.countries.len() <= 50 && !repeats(&s.countries)
+        };
+        let sources: Vec<_> = self.sources.iter().map(|s| s.source).collect();
+        let lists = [&self.blocked_artists, &self.blocked_genres];
+        let mbids = |l: &&Vec<String>| l.len() <= 500 && l.iter().all(|m| is_mbid(m));
+        match () {
+            _ if repeats(&sources) => Err("duplicate source"),
+            _ if !self.sources.iter().all(countries) => Err("invalid or repeated country"),
+            _ if !(1..=100).contains(&self.tracks_per_run) => Err("tracks per run out of range"),
+            _ if self.daily_cap > 1_000 => Err("daily cap out of range"),
+            _ if !lists.iter().all(mbids) => Err("blocklists take at most 500 MBIDs"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether a chart is on: a regional source needs one of its countries.
+    pub fn allows(&self, source: Source, country: Option<&str>) -> bool {
+        let region = |s: &SourceSetting| match country {
+            Some(c) => s.countries.iter().any(|k| k == c),
+            None => s.countries.is_empty(),
+        };
+        let on = |s: &&SourceSetting| s.source == source && s.enabled;
+        self.sources.iter().filter(on).any(region)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MBID: &str = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
+
+    #[test]
+    fn defaults_are_inert_and_valid() {
+        use Source::*;
+        let s = Settings::default();
+        assert!(!s.enabled && !s.full_album);
+        assert_eq!((s.tracks_per_run, s.daily_cap), (10, 25));
+        let on = s.sources.iter().filter(|x| x.enabled);
+        let on: Vec<_> = on.map(|x| x.source).collect();
+        assert_eq!(on, [ChartApi, RssChart, HtmlChart, ArtistTop]);
+        assert_eq!(s.validate(), Ok(()));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""source":"scrobble_chart","enabled":false"#));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn validate_rejects_bad_settings_and_accepts_the_limits() {
+        let bad: [fn(&mut Settings); 10] = [
+            |s| s.sources.push(s.sources[0].clone()),
+            |s| s.sources[1].countries.push("USA".into()),
+            |s| s.sources[1].countries.push("Us".into()),
+            |s| s.sources[1].countries.push("us".into()),
+            |s| s.sources[1].countries = vec!["gb".into(); 51],
+            |s| s.tracks_per_run = 0,
+            |s| s.tracks_per_run = 101,
+            |s| s.daily_cap = 1_001,
+            |s| s.blocked_artists = vec!["Some Artist".into()],
+            |s| s.blocked_genres = vec![MBID.into(); 501],
+        ];
+        for (i, edit) in bad.into_iter().enumerate() {
+            let mut s = Settings::default();
+            edit(&mut s);
+            assert!(s.validate().is_err(), "case {i}");
+        }
+        let mut s = Settings::default();
+        (s.tracks_per_run, s.daily_cap) = (100, 1_000);
+        s.blocked_genres = vec![MBID.into(); 500];
+        s.blocked_artists = vec![MBID.into(); 500];
+        let codes =
+            (0..50).map(|i| format!("{}{}", (b'a' + i / 26) as char, (b'a' + i % 26) as char));
+        s.sources[1].countries = codes.collect();
+        assert_eq!(s.validate(), Ok(()));
+    }
+
+    #[test]
+    fn allows_only_enabled_sources_and_countries() {
+        let s = Settings::default();
+        assert!(s.allows(Source::RssChart, Some("us")));
+        assert!(s.allows(Source::HtmlChart, Some("global")));
+        assert!(s.allows(Source::ChartApi, None));
+        assert!(!s.allows(Source::RssChart, Some("gb")));
+        assert!(!s.allows(Source::HtmlChart, None));
+        assert!(!s.allows(Source::ScrobbleChart, None));
+        let mut off = Settings::default();
+        off.sources[0].enabled = false;
+        assert!(!off.allows(Source::ChartApi, None));
+    }
+}
