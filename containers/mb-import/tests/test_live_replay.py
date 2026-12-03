@@ -96,6 +96,11 @@ class ReplayTest(unittest.TestCase):
         self.assertNotIn(b"youtube", script)
         self.assertEqual(replay.published_links(self.db), replay.LINKS)
         self.assertEqual(self.backfill(), (0, []))
+        # Builds that predate the backfill refuse any store whose user_version != 1.
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        self.assertNotEqual(version, 1)
+        self.assertEqual(version, replay.LINK_FORMAT)
+        connect(self.work / "source.sqlite").close()
 
     def test_interrupted_link_marker_write_leaves_the_legacy_set(self):
         real = self.db
@@ -127,6 +132,10 @@ class ReplayTest(unittest.TestCase):
                 patch.object(replay, "psql") as sql, self.assertRaisesRegex(RefreshError, "checkpoint_diverged"):
             replay.backfill_links(self.db, self.work)
         sql.assert_not_called()
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 1)
+        with patch.object(replay, "MAX_BACKFILL", 100), self.assertRaisesRegex(RefreshError, "link_backfill_too_large"):
+            self.backfill()
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
         self.db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
         self.db.execute("INSERT INTO projection_link VALUES ('00000000-0000-4000-8000-000000000000')")

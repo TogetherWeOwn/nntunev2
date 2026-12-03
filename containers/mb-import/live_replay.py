@@ -6,10 +6,11 @@ from datetime import datetime
 from pathlib import Path
 
 from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes
-from live_source import mutate
+from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
 
 MAX_OUTBOX = 128 << 20
+MAX_BACKFILL = 2 << 30  # About ten times the expected staging link backfill.
 
 
 def local_state(db):
@@ -125,6 +126,8 @@ def backfill_links(db, work):
     (sequence, digest), timestamp, _ = local_state(db)
     if mirror_state() != (sequence, digest):
         raise RefreshError("checkpoint_diverged")
+    # Fence off older replay builds before the mirror can hold backfilled rows.
+    db.execute(f"PRAGMA user_version={LINK_FORMAT}")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
         emit(sql, "BEGIN;", "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
@@ -142,6 +145,8 @@ def backfill_links(db, work):
             for line in lines:
                 sql.write(line)
                 rows += 1
+                if sql.tell() > MAX_BACKFILL:
+                    raise RefreshError("link_backfill_too_large")
             emit(sql, r"\.", "DO $$ BEGIN",
                  f"IF EXISTS (SELECT FROM new_{table} new JOIN public.mb_{table} live USING ({key}) WHERE "
                  f"ROW({','.join(f'live.{c}' for c in columns)}) IS DISTINCT FROM "

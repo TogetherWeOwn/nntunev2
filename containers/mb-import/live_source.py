@@ -16,6 +16,10 @@ BASELINE = 190836
 BASELINE_DIGEST = "5451e4cafee47272e75801f386a8ffd36c7b08e8ee96ab357cf3689862aedc29"
 BASELINE_TIMESTAMP = "2026-11-28T00:22:06.607977+00:00"
 SOURCE_FORMAT = 1
+# A store that may have backfilled link types into the mirror. Replay builds
+# that predate projection_link check for format 1 and refuse it, so they can
+# never drop a backfilled link from the store while its mirror row stays.
+LINK_FORMAT = 2
 TEXT_COLUMNS = {"gid", "name", "sort_name", "code", "url", "isrc", "entity_type0", "entity_type1"}
 
 # Schema 31 COPY positions, in source order. The first listed field identifies
@@ -118,7 +122,7 @@ def connect(path):
         raise RefreshError("source_checkpoint_missing")
     db = sqlite3.connect(path)
     try:
-        if db.execute("PRAGMA user_version").fetchone()[0] != SOURCE_FORMAT:
+        if db.execute("PRAGMA user_version").fetchone()[0] not in (SOURCE_FORMAT, LINK_FORMAT):
             raise RefreshError("source_format_change")
         db.execute("PRAGMA synchronous=FULL")
         db.execute("PRAGMA temp_store=FILE")
