@@ -1,13 +1,9 @@
-//! Public HTML chart page: one table row per track, the position in the
-//! first cell and a cell with an artist link and a title link separated by
-//! ` - ` (a plain `Artist - Title` cell is accepted too). Rows carry only
-//! artist and title, so they go through the request matcher. The page URL
-//! is a runtime setting.
-//!
-//! A small tokenizer reads the markup: comments are skipped, quoted
-//! attribute values may contain `>`, script and style contents are
-//! skipped, and only the first `<tbody>` is read. Nothing else in the page
-//! is interpreted.
+//! Public HTML chart page (URL set at runtime): one table row per track,
+//! the position in the first cell, then an artist link and a title link
+//! joined by ` - `, or plain `Artist - Title` text in a cell without links.
+//! A small tokenizer skips comments, script and style; quoted attributes
+//! may contain `>`. Only the first `<tbody>` is read. Rows carry only
+//! artist and title, so they go through the request matcher.
 
 use crate::{clean, Entry, FeedError, MAX_BODY, MAX_CHART};
 
@@ -87,6 +83,7 @@ fn decode(s: &str) -> String {
                 "gt" => '>',
                 "quot" => '"',
                 "apos" => '\'',
+                "nbsp" => ' ',
                 n => {
                     let num = n.strip_prefix('#')?;
                     let code = match num.strip_prefix(['x', 'X']) {
@@ -121,7 +118,8 @@ impl Cell {
         self.parts.iter().map(|(_, t)| t.as_str()).collect()
     }
 
-    /// Artist and title from two links joined by ` - `, else from the text.
+    /// Artist and title from two links joined by ` - `, else from the text
+    /// of a cell without links.
     fn artist_title(&self) -> Option<(String, String)> {
         let links: Vec<usize> = (0..self.parts.len())
             .filter(|&i| self.parts[i].0.is_some())
@@ -135,6 +133,7 @@ impl Cell {
         });
         let (artist, title) = match linked {
             Some((a, t)) => (a.clone(), t.clone()),
+            None if !links.is_empty() => return None,
             None => {
                 let text = self.text();
                 let (a, t) = text.split_once(" - ")?;
@@ -167,20 +166,24 @@ pub fn parse(html: &str) -> Result<Vec<Entry>, FeedError> {
         return Err(FeedError::Malformed);
     }
     let is = |name: &str, want: &str| name.eq_ignore_ascii_case(want);
-    let (mut in_body, mut seen_body) = (false, false);
+    let (mut in_body, mut seen_body, mut nested) = (false, false, 0);
     let (mut links, mut link) = (0, None);
     let mut row: Option<Vec<Cell>> = None;
     let mut out = Vec::new();
     tokens(html, |tok| {
         match tok {
             Tok::Open(n) if is(n, "tbody") && !seen_body => (in_body, seen_body) = (true, true),
-            Tok::Close(n) if is(n, "tbody") && in_body => return false,
             _ if !in_body => {}
-            Tok::Open(n) if is(n, "tr") => row = Some(Vec::new()),
-            Tok::Close(n) if is(n, "tr") => {
-                if let Some(entry) = row.take().as_deref().and_then(row_entry) {
-                    out.push(entry);
+            // A table inside a cell is not part of the chart.
+            Tok::Open(n) if is(n, "table") => nested += 1,
+            Tok::Close(n) if is(n, "table") && nested > 0 => nested -= 1,
+            _ if nested > 0 => {}
+            Tok::Open(n) | Tok::Close(n) if is(n, "tr") || is(n, "tbody") => {
+                out.extend(row.take().as_deref().and_then(row_entry));
+                if matches!(tok, Tok::Close(_)) && is(n, "tbody") {
+                    return false;
                 }
+                row = (matches!(tok, Tok::Open(_)) && is(n, "tr")).then(Vec::new);
             }
             Tok::Open(n) if is(n, "td") || is(n, "th") => {
                 if let Some(cells) = row.as_mut() {

@@ -193,20 +193,16 @@ fn html_chart_reads_position_artist_and_title() {
         ]
     );
     assert_eq!(names(&entries)[6], (7, "KAROL G", "BbY WOW"));
-    let row = "<tbody><tr><td>12</td><td><a>Simon &amp; Garfunkel</a> - <b>Mrs. Robinson &#8211; Live</b> &x;</td></tr>\
+    let row = "<tbody><tr><td>12</td><td><b>Simon &amp; Garfunkel</b> - Mrs.&nbsp;Robinson &#8211; Live &x;</td></tr>\
                <tr><td>x</td><td>A - B</td></tr><tr><td>3</td><td>no dash</td></tr></tbody>";
     assert_eq!(
         names(&html_chart::parse(row).unwrap()),
         [(12, "Simon & Garfunkel", "Mrs. Robinson – Live &x;")]
     );
-    assert_eq!(
-        html_chart::parse("<table></table>"),
-        Err(FeedError::Malformed)
-    );
-}
-
-#[test]
-fn html_chart_tokenizes_markup_instead_of_splitting_strings() {
+    for no_body in ["<table></table>", "<script><tbody></script>", "<tbody-x>"] {
+        assert_eq!(html_chart::parse(no_body), Err(FeedError::Malformed));
+    }
+    // Markup is tokenized, not split as strings.
     let html = r#"<!-- <tbody></tbody> --><table><tbody>
         <tr><th scope="row">12</th><td>+3</td>
             <td><a title="Tour > dates">A - B</a> - <a class='t'>Song (w/ Guests)</a> (w/ <a>C</a>)</td></tr>
@@ -231,13 +227,15 @@ fn chart_text_parsers_reject_hostile_input() {
                 <tbody-x></tbody-x><tbody><tr><td>1</td><td>A&#0; - B</td></tr>\
                 <tr><td>2</td><td>A - B&#x1b;</td></tr><tr><td>3</td><td>A - B</td></tr></tbody>";
     assert_eq!(names(&html_chart::parse(html).unwrap()), [(3, "A", "B")]);
-    let only = html_chart::parse("<script><tbody></script>");
-    assert_eq!(only, Err(FeedError::Malformed));
-    let amps = format!(
-        "<tbody><tr><td>1</td><td>A - {}</td></tr></tbody>",
-        "&".repeat(200_000)
+    // Rows may omit </tr>; a nested table and a lone link give no row.
+    let rows = "<tbody><tr><th>1<td>A - B<tr><th>2<td><a>C - D</a>\
+                <tr><td>3</td><td><table><tr><td>9</td><td>X - Y</td></tr></table>E - F</td></tbody>";
+    assert_eq!(
+        names(&html_chart::parse(rows).unwrap()),
+        [(1, "A", "B"), (3, "E", "F")]
     );
-    assert_eq!(html_chart::parse(&amps).unwrap()[0].title.len(), 200_000);
+    let amps = format!("<tbody><tr><td>1<td>A - {}<tr>", "&".repeat(1 << 17));
+    assert_eq!(html_chart::parse(&amps).unwrap()[0].title.len(), 1 << 17);
     let ctl = br#"{"feed":{"results":[{"artistName":"A\u0000","name":"B","kind":"songs"}]}}"#;
     assert_eq!(rss_chart::parse(ctl), Ok(vec![]));
     for positional in [
@@ -246,10 +244,11 @@ fn chart_text_parsers_reject_hostile_input() {
         br#"{"feed":{"results":[["A","B","songs"]]}}"#,
         br#"{"feed":{"results":[],"results":[]}}"#,
         br#"{"feed":{"results":{}}}"#,
+        br#"{"feed":{}}"#,
     ] {
         assert_eq!(rss_chart::parse(positional), Err(FeedError::Malformed));
     }
-    assert_eq!(rss_chart::parse(br#"{"feed":{}}"#), Ok(vec![]));
+    assert_eq!(rss_chart::parse(br#"{"feed":{"results":[]}}"#), Ok(vec![]));
 }
 
 #[test]

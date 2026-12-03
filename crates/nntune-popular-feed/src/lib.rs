@@ -22,8 +22,7 @@ use std::{fmt, marker::PhantomData};
 /// Most entries any one chart contributes.
 pub const MAX_CHART: usize = 200;
 
-/// Largest chart body the text parsers read, which bounds their memory;
-/// a bigger one is `Malformed`.
+/// Largest body (and so parser memory) a text chart may have.
 pub const MAX_BODY: usize = 4 << 20;
 
 /// Lowercase hyphenated UUID, the only MBID form the feed accepts.

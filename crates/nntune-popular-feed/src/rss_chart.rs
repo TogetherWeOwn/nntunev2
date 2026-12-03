@@ -11,7 +11,6 @@ struct Doc {
 }
 #[derive(Deserialize)]
 struct Feed {
-    #[serde(default)]
     results: Vec<Obj<Row>>,
 }
 #[derive(Deserialize)]
