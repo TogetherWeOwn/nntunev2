@@ -1,6 +1,6 @@
 //! Fixtures are source responses recorded on 2026-12-03, trimmed to the
-//! fields the parsers read (tags dropped; the HTML page reduced to its
-//! chart table).
+//! fields the parsers read (tags dropped; the HTML page reduced to the
+//! position and artist-and-title cells of its chart rows).
 
 use super::*;
 
@@ -219,6 +219,37 @@ fn html_chart_tokenizes_markup_instead_of_splitting_strings() {
             (4, "Sigur Rós", "Hoppípolla")
         ]
     );
+}
+
+#[test]
+fn chart_text_parsers_reject_hostile_input() {
+    let big = "a".repeat(MAX_BODY + 1);
+    assert_eq!(html_chart::parse(&big), Err(FeedError::Malformed));
+    assert_eq!(rss_chart::parse(big.as_bytes()), Err(FeedError::Malformed));
+    // A tbody in a script or a longer tag name doesn't count.
+    let html = "<script>x='<tbody><tr><td>9</td><td>X - Y</td></tr></tbody>'</SCRIPT >\
+                <tbody-x></tbody-x><tbody><tr><td>1</td><td>A&#0; - B</td></tr>\
+                <tr><td>2</td><td>A - B&#x1b;</td></tr><tr><td>3</td><td>A - B</td></tr></tbody>";
+    assert_eq!(names(&html_chart::parse(html).unwrap()), [(3, "A", "B")]);
+    let only = html_chart::parse("<script><tbody></script>");
+    assert_eq!(only, Err(FeedError::Malformed));
+    let amps = format!(
+        "<tbody><tr><td>1</td><td>A - {}</td></tr></tbody>",
+        "&".repeat(200_000)
+    );
+    assert_eq!(html_chart::parse(&amps).unwrap()[0].title.len(), 200_000);
+    let ctl = br#"{"feed":{"results":[{"artistName":"A\u0000","name":"B","kind":"songs"}]}}"#;
+    assert_eq!(rss_chart::parse(ctl), Ok(vec![]));
+    for positional in [
+        &br#"[[[["A","B","songs"]]]]"#[..],
+        br#"{"feed":[[["A","B","songs"]]]}"#,
+        br#"{"feed":{"results":[["A","B","songs"]]}}"#,
+        br#"{"feed":{"results":[],"results":[]}}"#,
+        br#"{"feed":{"results":{}}}"#,
+    ] {
+        assert_eq!(rss_chart::parse(positional), Err(FeedError::Malformed));
+    }
+    assert_eq!(rss_chart::parse(br#"{"feed":{}}"#), Ok(vec![]));
 }
 
 #[test]

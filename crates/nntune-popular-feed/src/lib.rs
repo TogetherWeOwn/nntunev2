@@ -15,10 +15,16 @@ pub mod rss_chart;
 #[cfg(test)]
 mod tests;
 
+use serde::de::{value::MapAccessDeserializer, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
+use std::{fmt, marker::PhantomData};
 
 /// Most entries any one chart contributes.
 pub const MAX_CHART: usize = 200;
+
+/// Largest chart body the text parsers read, which bounds their memory;
+/// a bigger one is `Malformed`.
+pub const MAX_BODY: usize = 4 << 20;
 
 /// Lowercase hyphenated UUID, the only MBID form the feed accepts.
 pub fn is_mbid(s: &str) -> bool {
@@ -65,8 +71,29 @@ pub enum FeedError {
     Store,
 }
 
-/// Trims and collapses whitespace; `None` when nothing is left.
+/// Trims and collapses whitespace; `None` when nothing is left or a
+/// control character (NUL, escape and so on) remains.
 fn clean(s: &str) -> Option<String> {
     let out = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!out.is_empty()).then_some(out)
+    (!out.is_empty() && !out.chars().any(char::is_control)).then_some(out)
+}
+
+/// A JSON object only. Derived structs also accept a positional array;
+/// this keeps their check for repeated fields.
+struct Obj<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(V(PhantomData)).map(Obj)
+    }
 }

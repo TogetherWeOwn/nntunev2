@@ -5,10 +5,11 @@
 //! is a runtime setting.
 //!
 //! A small tokenizer reads the markup: comments are skipped, quoted
-//! attribute values may contain `>`, and only the first `<tbody>` is read.
-//! Nothing else in the page is interpreted.
+//! attribute values may contain `>`, script and style contents are
+//! skipped, and only the first `<tbody>` is read. Nothing else in the page
+//! is interpreted.
 
-use crate::{clean, Entry, FeedError, MAX_CHART};
+use crate::{clean, Entry, FeedError, MAX_BODY, MAX_CHART};
 
 enum Tok<'a> {
     Text(&'a str),
@@ -30,33 +31,44 @@ fn tag_end(s: &str) -> Option<usize> {
     None
 }
 
-fn tokens(html: &str) -> Vec<Tok<'_>> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(lt) = rest.find('<') {
-        out.push(Tok::Text(&rest[..lt]));
-        rest = &rest[lt..];
-        if let Some(body) = rest.strip_prefix("<!--") {
-            rest = body.find("-->").map_or("", |e| &body[e + 3..]);
+/// Feeds tokens to `f` until it returns `false`, so parsing stops at the
+/// first `</tbody>` or the cap. Script and style contents are skipped.
+fn tokens<'a>(html: &'a str, mut f: impl FnMut(Tok<'a>) -> bool) {
+    // ASCII lowercasing keeps byte offsets, so `lower` indexes `html`.
+    let lower = html.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(lt) = html[at..].find('<').map(|i| at + i) {
+        if !f(Tok::Text(&html[at..lt])) {
+            return;
+        }
+        if html[lt..].starts_with("<!--") {
+            at = html[lt + 4..]
+                .find("-->")
+                .map_or(html.len(), |e| lt + e + 7);
             continue;
         }
-        let Some(end) = tag_end(rest) else { break };
-        let (tag, close) = match rest[1..end].strip_prefix('/') {
-            Some(t) => (t, true),
-            None => (&rest[1..end], false),
+        let Some(end) = tag_end(&html[lt..]).map(|e| lt + e) else {
+            return;
         };
+        let tag = &html[lt + 1..end];
+        let (tag, close) = tag.strip_prefix('/').map_or((tag, false), |t| (t, true));
         let name = &tag[..tag
-            .find(|c: char| !c.is_ascii_alphanumeric())
+            .find(|c: char| c.is_ascii_whitespace() || c == '/')
             .unwrap_or(tag.len())];
-        out.push(if close {
+        if !f(if close {
             Tok::Close(name)
         } else {
             Tok::Open(name)
-        });
-        rest = &rest[end + 1..];
+        }) {
+            return;
+        }
+        at = end + 1;
+        if !close && (name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("style")) {
+            let closing = format!("</{}", name.to_ascii_lowercase());
+            at = lower[at..].find(&closing).map_or(html.len(), |i| at + i);
+        }
     }
-    out.push(Tok::Text(rest));
-    out
+    f(Tok::Text(&html[at..]));
 }
 
 fn decode(s: &str) -> String {
@@ -65,10 +77,9 @@ fn decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let entity = rest
-            .find(';')
-            .filter(|&e| e <= 10)
-            .map(|e| (&rest[1..e], e));
+        // Search for ';' only as far as the longest entity, keeping it linear.
+        let window = &rest.as_bytes()[..rest.len().min(11)];
+        let entity = (window.iter().position(|&b| b == b';')).map(|e| (&rest[1..e], e));
         let decoded = entity.and_then(|(name, end)| {
             let c = match name {
                 "amp" => '&',
@@ -152,15 +163,18 @@ fn row_entry(cells: &[Cell]) -> Option<Entry> {
 }
 
 pub fn parse(html: &str) -> Result<Vec<Entry>, FeedError> {
+    if html.len() > MAX_BODY {
+        return Err(FeedError::Malformed);
+    }
     let is = |name: &str, want: &str| name.eq_ignore_ascii_case(want);
     let (mut in_body, mut seen_body) = (false, false);
     let (mut links, mut link) = (0, None);
     let mut row: Option<Vec<Cell>> = None;
     let mut out = Vec::new();
-    for tok in tokens(html) {
+    tokens(html, |tok| {
         match tok {
             Tok::Open(n) if is(n, "tbody") && !seen_body => (in_body, seen_body) = (true, true),
-            Tok::Close(n) if is(n, "tbody") && in_body => break,
+            Tok::Close(n) if is(n, "tbody") && in_body => return false,
             _ if !in_body => {}
             Tok::Open(n) if is(n, "tr") => row = Some(Vec::new()),
             Tok::Close(n) if is(n, "tr") => {
@@ -188,10 +202,8 @@ pub fn parse(html: &str) -> Result<Vec<Entry>, FeedError> {
             }
             _ => {}
         }
-        if out.len() == MAX_CHART {
-            break;
-        }
-    }
+        out.len() < MAX_CHART
+    });
     if !seen_body {
         return Err(FeedError::Malformed);
     }
