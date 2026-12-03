@@ -146,7 +146,8 @@ struct State {
     jobs: Vec<jobs::Job>,
     /// `(key, Idempotency-Key)` to the index of the job it created.
     idempotency: HashMap<(String, String), usize>,
-    outbox: Vec<Callback>,
+    /// Unsigned `(callback_url, key, body)` of terminal jobs.
+    outbox: Vec<(String, String, Vec<u8>)>,
 }
 
 pub struct MusicSourceStub {
@@ -222,13 +223,24 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 impl MusicSourceStub {
     /// Panics on a configuration the client would reject: links must sit on
-    /// a public `https://` dotted host and live 1 to 300 seconds.
+    /// a public `https://` DNS name and live 1 to 300 seconds.
     pub fn new(config: StubConfig) -> Self {
+        // A DNS name of 2+ letter-digit-hyphen labels with an alphabetic TLD,
+        // so no path, port, userinfo, IP literal or single-label host.
         let host = config.base_url.strip_prefix("https://").unwrap_or_default();
-        let dotted = host.contains('.') && !host.contains(['/', '?', '#', ':', '@']);
+        let labels: Vec<&str> = host.split('.').collect();
+        let ldh = |l: &&str| {
+            (1..=63).contains(&l.len())
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+        };
+        let tld = labels
+            .last()
+            .is_some_and(|l| l.starts_with(|c: char| c.is_ascii_alphabetic()));
         assert!(
-            dotted,
-            "base_url must be https:// on a dotted host with no path"
+            host.len() <= 253 && labels.len() >= 2 && labels.iter().all(ldh) && tld,
+            "base_url must be https:// on a public DNS name with no path"
         );
         assert!(
             (1..=300).contains(&config.link_ttl_secs),

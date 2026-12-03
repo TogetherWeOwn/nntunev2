@@ -1,3 +1,4 @@
+use nntune_music_source::{verify_callback, ApiKey};
 use serde_json::Value;
 
 use super::{callback_signature, hmac_hex};
@@ -25,7 +26,11 @@ fn req(key: &str, method: &str, url: &str, body: &str) -> Request {
 }
 
 fn start(s: &MusicSourceStub, key: &str, id: &str, now: u64) -> Response {
-    let body = format!(r#"{{"kind":"track","source_id":"{id}","callback_url":"{CALLBACK}"}}"#);
+    start_to(s, key, id, CALLBACK, now)
+}
+
+fn start_to(s: &MusicSourceStub, key: &str, id: &str, cb: &str, now: u64) -> Response {
+    let body = format!(r#"{{"kind":"track","source_id":"{id}","callback_url":"{cb}"}}"#);
     s.handle(&req(key, "POST", "/v1/jobs", &body), now)
 }
 
@@ -54,14 +59,13 @@ fn signed_link_serves_the_flac_until_it_expires() {
         ..Default::default()
     };
     let flac = s.handle(&anonymous, 409);
+    assert_eq!(flac.status, 200);
     assert_eq!(header(&flac.headers, "content-type"), Some("audio/flac"));
     assert_eq!(flac.body, s.config.catalogue[0].flac);
 
-    assert_eq!(
-        s.handle(&anonymous, 410).status,
-        403,
-        "expired at expires_at"
-    );
+    for at in [410, 411] {
+        assert_eq!(s.handle(&anonymous, at).status, 403, "expired at {at}");
+    }
     let tampered = Request {
         url: url.replace("expires=410", "expires=999"),
         ..anonymous
@@ -77,13 +81,28 @@ fn signed_link_serves_the_flac_until_it_expires() {
 fn links_only_for_files_the_job_published() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.concurrency_cap = 2;
+    config.api_keys.push(OTHER.into());
     let s = MusicSourceStub::new(config);
     start(&s, KEY, "trk-1", 0);
     start(&s, KEY, "trk-2", 0);
+    let own = link(&s, "job-2", "job-2.0", 3);
+    assert_eq!(own.status, 200, "job-2's own file");
+    let other = req(OTHER, "POST", "/v1/jobs/job-2/files/job-2.0/link", "");
+    assert_eq!(s.handle(&other, 3).status, 404, "another key's job");
+    // Keep job-2.0's expiry and signature but ask for job-1.0's bytes.
+    let url = own.json()["url"]
+        .as_str()
+        .unwrap()
+        .replace("/job-2.0?", "/job-1.0?");
+    let swapped = Request {
+        method: "GET".into(),
+        url,
+        ..Default::default()
+    };
     assert_eq!(
-        link(&s, "job-2", "job-2.0", 3).status,
-        200,
-        "job-2's own file"
+        s.handle(&swapped, 3).status,
+        403,
+        "signature covers the file id"
     );
     assert_eq!(
         link(&s, "job-1", "job-2.0", 3).status,
@@ -101,6 +120,9 @@ fn rejects_link_settings_the_client_refuses() {
     let bad = [
         ("http://music.example.com", 300),
         ("https://localhost", 300),
+        ("https://127.0.0.1", 300),
+        ("https://music..example.com", 300),
+        ("https://music.example.com:8443", 300),
         (https, 301),
         (https, 0),
     ];
@@ -117,31 +139,45 @@ fn rejects_link_settings_the_client_refuses() {
 #[test]
 fn one_signed_callback_per_terminal_job() {
     let mut config = StubConfig::with_default_catalogue(KEY);
+    config.api_keys.push(OTHER.into());
     config.fail_source_ids.push("trk-2".into());
-    config.concurrency_cap = 2;
     let s = MusicSourceStub::new(config);
-    start(&s, KEY, "trk-1", 0);
-    start(&s, KEY, "trk-2", 0);
+    let other_cb = "https://other.example.com/hook";
+    start_to(&s, KEY, "trk-1", CALLBACK, 0);
+    start_to(&s, OTHER, "trk-2", other_cb, 0);
     assert!(s.take_callbacks(2).is_empty());
-
-    let callbacks = s.take_callbacks(4);
+    // A poll at completion queues both; they are released 301 s later, and
+    // must still be fresh for the client's 300 s skew window.
+    s.handle(&req(KEY, "GET", "/v1/jobs/job-1", ""), 3);
+    let callbacks = s.take_callbacks(304);
     assert_eq!(callbacks.len(), 2);
-    assert!(s.take_callbacks(9).is_empty(), "each callback is sent once");
-    let mut statuses = Vec::new();
-    for (n, cb) in callbacks.iter().enumerate() {
-        assert_eq!(cb.url, CALLBACK);
-        assert_eq!(header(&cb.headers, "x-music-source-timestamp"), Some("4"));
-        let signature = header(&cb.headers, "x-music-source-signature");
-        assert_eq!(
-            signature,
-            Some(callback_signature(KEY, 4, &cb.body).as_str())
+    assert!(
+        s.take_callbacks(999).is_empty(),
+        "each callback is sent once"
+    );
+    let owners = [
+        (KEY, OTHER, CALLBACK, "job-1", "completed"),
+        (OTHER, KEY, other_cb, "job-2", "failed"),
+    ];
+    for (cb, (key, wrong, url, job, status)) in callbacks.iter().zip(owners) {
+        assert_eq!(cb.url, url);
+        let ts = header(&cb.headers, "x-music-source-timestamp").unwrap();
+        let sig = header(&cb.headers, "x-music-source-signature").unwrap();
+        let verify = |k: &str| verify_callback(&ApiKey::new(k).unwrap(), ts, sig, &cb.body, 304);
+        assert!(
+            verify(key) && !verify(wrong),
+            "{job} is signed with its owner's key"
         );
-        let body: Value = serde_json::from_slice(&cb.body).unwrap();
-        let polled = s.handle(&req(KEY, "GET", &format!("/v1/jobs/job-{}", n + 1), ""), 4);
-        assert_eq!(body, polled.json(), "callback body is the job object");
-        statuses.push(body["status"].clone());
+        let polled = s
+            .handle(&req(key, "GET", &format!("/v1/jobs/{job}"), ""), 304)
+            .json();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&cb.body).unwrap(),
+            polled,
+            "body is the job"
+        );
+        assert_eq!(polled["status"], status);
     }
-    assert_eq!(statuses, ["completed", "failed"]);
 }
 
 #[test]

@@ -33,13 +33,25 @@ pub fn callback_signature(key: &str, timestamp: u64, body: &[u8]) -> String {
 
 impl MusicSourceStub {
     /// Callbacks due at or before `now`, removed from the outbox. Each
-    /// terminal job with a `callback_url` yields exactly one.
+    /// terminal job with a `callback_url` yields exactly one, timestamped
+    /// and signed at `now`, when it is released for delivery.
     pub fn take_callbacks(&self, now: u64) -> Vec<Callback> {
         let mut state = self.state.lock().unwrap();
         self.advance(&mut state, now);
-        std::mem::take(&mut state.outbox)
+        let pending = std::mem::take(&mut state.outbox);
+        let sign = |(url, key, body): (String, String, Vec<u8>)| {
+            let signature = callback_signature(&key, now, &body);
+            let headers = vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("X-Music-Source-Timestamp".into(), now.to_string()),
+                ("X-Music-Source-Signature".into(), signature),
+            ];
+            Callback { url, headers, body }
+        };
+        pending.into_iter().map(sign).collect()
     }
 
+    /// Queues the unsigned callback of each newly terminal job.
     pub(crate) fn advance(&self, state: &mut State, now: u64) {
         let State { jobs, outbox, .. } = state;
         for job in jobs
@@ -47,19 +59,10 @@ impl MusicSourceStub {
             .filter(|j| !j.callback_sent && self.terminal(j, now))
         {
             job.callback_sent = true;
-            let Some(url) = job.callback_url.clone() else {
-                continue;
-            };
-            let body = serde_json::to_vec(&self.job_json(job, now)).expect("json serializes");
-            let headers = vec![
-                ("Content-Type".into(), "application/json".into()),
-                ("X-Music-Source-Timestamp".into(), now.to_string()),
-                (
-                    "X-Music-Source-Signature".into(),
-                    callback_signature(&job.key, now, &body),
-                ),
-            ];
-            outbox.push(Callback { url, headers, body });
+            if let Some(url) = job.callback_url.clone() {
+                let body = serde_json::to_vec(&self.job_json(job, now)).expect("json serializes");
+                outbox.push((url, job.key.clone(), body));
+            }
         }
     }
 
