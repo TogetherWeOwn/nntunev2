@@ -16,10 +16,13 @@ It changes no existing rows.
 Switch-on order:
 
 1. Apply `0065` through the normal migration procedure. It seeds every
-   paid tier **disabled**, so setting the var opens the routes to admins
+   paid tier **disabled**, so switching on opens the routes to admins
    only.
 2. Confirm the MusicBrainz mirror binding serves the target environment,
-   then set the var.
+   then merge a reviewed PR that adds `TRACK_REQUESTS_ENABLED = "1"` to the
+   generated `[env.staging.vars]` block in `.github/workflows/deploy.yml`
+   (at production time, the reviewed production API Wrangler config). Never
+   set it in the dashboard: the next deploy replaces dashboard vars.
 3. Confirm `GET /v1/admin/plan-features` shows every paid tier
    `enabled: false`.
 4. Enable tiers one by one with `PUT /v1/admin/plan-features/{plan}/track_requests`
@@ -33,8 +36,9 @@ with verified commercial coverage). Admin-only use, with every paid tier
 disabled, is limited to the private non-commercial deployment that ADR 0016
 covers.
 
-Switch-off is the reverse of the var alone. Requests already stored stay
-in place and become visible again when the var returns.
+Switch-off is a reviewed PR that removes that line again; the deploy it
+triggers drops the var. Requests already stored stay in place and become
+visible again when the var returns.
 
 ## Who may request
 
@@ -83,7 +87,7 @@ Request outcomes:
   configured web origin.
 - `403 forbidden` when the caller is not eligible.
 - `409 account_deleting` on any member POST while the account is in
-  deletion grace. No rate slot is claimed.
+  deletion grace, even once ineligible. No rate slot is claimed.
 
 Admin routes keep the non-enumerable admin posture:
 
