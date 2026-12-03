@@ -438,18 +438,16 @@ in `MIRROR_SCHEMA` (exact files applied in order to empty PostgreSQL 18).
 - `mirror-record` writes only missing receipts (`--record-only`), and
   only when the live schema equals the pin of the last one. The Rank 157
   mirror has no `public.schema_migrations`, so it records `0001`–`0064`.
-- `mirror-apply` applies pending entries in order through the runner,
-  reading back each receipt and schema pin.
+- `mirror-apply` applies pending entries in order, reading back each
+  receipt and schema pin.
 
-Each write needs the latest plan's digest and a merged entry for it in
-[`mirror-approvals.json`](mirror-approvals.json): exactly `mode`, `plan`,
-the plan's `ref`, `verdict: "approve"`, the release reviewer's `model`
-and a `reference` to the review recorded in the task thread. Malformed
-entries refuse every write. A plan binds a fresh nonce, the mirror host
-and branch user, the runner bytes, receipts, schema and replay
-checkpoint, and the first write dispatch with it consumes it. Units and checkpoint
-are rechecked before each migration and at the end. After a refusal or a
-restored backup, plan again and continue from what it reports.
+Each write needs the latest plan's digest and a merged
+[`mirror-approvals.json`](mirror-approvals.json) entry: exactly `mode`,
+`plan`, the plan's `ref`, `verdict: "approve"`, the release reviewer's
+`model` and a `reference` to the review in the task thread. A plan binds
+a nonce, the mirror login, the command and runner bytes, receipts,
+schema and checkpoint; the first write dispatch consumes it. After any
+refusal or a restored backup, plan again and continue from its report.
 
 Run these steps only after the Rank 168 production release is confirmed
 finished.
@@ -458,11 +456,9 @@ Production reuses this mirror through a read-only Hyperdrive
 follow the [production release](../../CONTRIBUTING.md#production-releases)
 gate with an announced catalogue read window.
 
-0. Install the host script from the merged `main` SHA before the first
-   mirror dispatch and after any change to it (a new schema pin, for
-   example): as root, write `git show <sha>:containers/mb-import/staging_replay_deploy.py`
-   to `/usr/local/libexec/nntunev2-mb-staging` (root-owned, 0755) and
-   check its SHA-256 against that blob.
+0. After any change to it, install `staging_replay_deploy.py` from `main`
+   as root-owned 0755 `/usr/local/libexec/nntunev2-mb-staging`; mirror
+   modes refuse unless it matches the dispatched SHA's blob.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.

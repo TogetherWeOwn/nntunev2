@@ -53,11 +53,6 @@ class StagingTest(unittest.TestCase):
                 migrate.assert_not_called()
                 install.assert_not_called()
 
-    def test_approvals_reject_duplicate_keys(self):
-        document = b'{"approvals": [{"mode": "mirror-apply"}], "approvals": []}'
-        with self.assertRaisesRegex(deploy.Refused, "invalid_approvals"):
-            deploy.approved(lambda path: document, "mirror-apply", "0" * 64, "a" * 40)
-
     def test_mirror_plan_maps_schema_and_receipts(self):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]
@@ -93,6 +88,7 @@ class StagingTest(unittest.TestCase):
                    ("0065_mb_mirror_slim.sql", "3" * 64)]
         db = {"schema": deploy.MIRROR_SCHEMA[entries[1][0]], "ledger": [], "fail": None}
         files = {path: b"runner" for path in deploy.RUNNER}
+        files[deploy.SELF] = Path(deploy.__file__).read_bytes()
         approvals = []
         def read(path):
             return json.dumps({"approvals": approvals}).encode() if path == deploy.APPROVALS else files[path]
@@ -105,7 +101,6 @@ class StagingTest(unittest.TestCase):
         def runner(read, ref, env, file, record_only):
             if db["fail"] == "silent":
                 return
-            # record-only writes a receipt; an apply also changes the schema in the same commit.
             if not record_only:
                 db["schema"] = deploy.MIRROR_SCHEMA[file]
             db["ledger"].append(next(entry for entry in entries if entry[0] == file))
@@ -130,6 +125,7 @@ class StagingTest(unittest.TestCase):
             patch.object(deploy, "unit_off", return_value=True), patch.object(deploy, "mirror_state", return_value="x"),
             patch.object(deploy, "sql", side_effect=sql), patch.object(deploy, "apply_migration", side_effect=runner),
             patch.object(deploy, "APPLIER_LOCKS", (lock, Path(work) / "absent" / "refresh.lock")),
+            patch.object(deploy, "command", return_value=b"LoadState=not-found\n"),
         ):
             refused("mirror-record", "b" * 64, "stale_plan")
             self.assertNotEqual(plan(), plan(), "every issuance is unique")
@@ -143,6 +139,8 @@ class StagingTest(unittest.TestCase):
             approvals.append({"mode": "mirror-record", "plan": digest, "verdict": "approve"})
             refused("mirror-record", digest, "invalid_approvals")
             approvals.pop()
+            with self.assertRaisesRegex(deploy.Refused, "invalid_approvals"):
+                deploy.approved(lambda path: b'{"approvals": [], "approvals": []}', "mirror-apply", digest, "a" * 40)
             digest = plan("mirror-record")
             files[deploy.RUNNER[0]] = b"changed runner"
             refused("mirror-record", digest, "stale_plan")
@@ -151,6 +149,13 @@ class StagingTest(unittest.TestCase):
             with lock.open("a") as held:
                 deploy.fcntl.flock(held, deploy.fcntl.LOCK_EX)
                 refused("mirror-record", digest, "applier_running")
+            refused("mirror-record", digest, "stale_plan")  # consumed before the applier locks
+            digest = plan("mirror-record")
+            with patch.object(deploy, "command", return_value=b"LoadState=loaded\n"):
+                refused("mirror-record", digest, "applier_lock_unavailable")
+            files[deploy.SELF] = b"other command"
+            refused("mirror-record", "b" * 64, "installed_command_differs_from_main")
+            files[deploy.SELF] = Path(deploy.__file__).read_bytes()
             digest = plan("mirror-record")
             with patch.object(deploy, "unit_off", return_value=False):
                 refused("mirror-record", digest, "competing_service_active")
