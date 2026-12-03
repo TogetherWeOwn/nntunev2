@@ -1,7 +1,8 @@
 //! Run planner: merges enabled charts into candidates and picks what to
 //! request. Tracks on two or more charts rank first, then by best
 //! position. The wiring slice supplies [`History`] and applies the artist
-//! blocklist again after matching, for entries without artist MBIDs.
+//! blocklist again to each matched recording's full MB artist credits,
+//! since a chart may list only some credits, or none.
 
 use crate::settings::{Settings, Source};
 use crate::{Entry, FeedError};
@@ -9,6 +10,11 @@ use std::collections::HashMap;
 
 #[cfg(test)]
 mod tests;
+
+/// Artist credits kept per candidate; merging stays linear.
+const MAX_CREDITS: usize = 50;
+/// History lookups per run, however many candidates are already known.
+pub const MAX_LOOKUPS: u32 = 100;
 
 /// One fetched chart, in chart order.
 pub struct Chart {
@@ -82,9 +88,8 @@ fn absorb((e, charts): &mut (Entry, Vec<usize>), (f, more): (Entry, Vec<usize>))
     e.isrc = e.isrc.take().or(f.isrc);
     e.recording_mbid = e.recording_mbid.take().or(f.recording_mbid);
     e.release_mbid = e.release_mbid.take().or(f.release_mbid);
-    let new = |x: &String, have: &[String]| !have.contains(x);
     for a in f.artist_mbids {
-        if new(&a, &e.artist_mbids) {
+        if e.artist_mbids.len() < MAX_CREDITS && !e.artist_mbids.contains(&a) {
             e.artist_mbids.push(a);
         }
     }
@@ -146,13 +151,17 @@ pub fn rank(charts: Vec<Chart>, settings: &Settings) -> Vec<Candidate> {
 }
 
 /// Picks up to `tracks_per_run`, within what the daily cap leaves after
-/// `created_today`. History is checked only until the budget is filled.
+/// `created_today`, with at most [`MAX_LOOKUPS`] History lookups. Invalid
+/// settings are `Malformed`.
 pub async fn plan<H: History>(
     candidates: Vec<Candidate>,
     settings: &Settings,
     created_today: u32,
     history: &H,
 ) -> Result<Plan, FeedError> {
+    if settings.validate().is_err() {
+        return Err(FeedError::Malformed);
+    }
     let cap_left = settings.daily_cap.saturating_sub(created_today);
     let budget = settings.tracks_per_run.min(cap_left);
     let blocked = |c: &Candidate| {
@@ -163,13 +172,17 @@ pub async fn plan<H: History>(
         budget,
         ..Plan::default()
     };
+    let mut lookups = 0;
     for c in candidates {
-        if plan.picked.len() as u32 >= budget {
+        if plan.picked.len() as u32 >= budget || lookups == MAX_LOOKUPS {
             break;
         }
         let skip = match blocked(&c) {
             true => Some(Skip::BlockedArtist),
-            false => history.check(&c).await?,
+            false => {
+                lookups += 1;
+                history.check(&c).await?
+            }
         };
         match skip {
             None => plan.picked.push(c),

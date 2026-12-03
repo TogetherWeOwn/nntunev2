@@ -169,6 +169,13 @@ fn plan_skips_blocked_and_known_tracks_within_the_budget() {
     let full = block_on(plan(rows, &settings, 30, &none)).unwrap();
     assert_eq!((full.budget, titles(&full).as_str()), (0, ""));
     assert!(none.1.borrow().is_empty());
+    // Known tracks can't make the run look up more than the cap.
+    let known = block_on(plan(candidates(&["C"; 150]), &settings, 0, &seen)).unwrap();
+    assert_eq!((known.skipped.len(), seen.1.borrow().len()), (100, 111));
+    settings.tracks_per_run = 101;
+    let invalid = block_on(plan(candidates(&["A"]), &settings, 0, &none));
+    assert_eq!(invalid, Err(FeedError::Malformed));
+    settings.tracks_per_run = 3;
     let broken = block_on(plan(candidates(&["X"]), &settings, 0, &none));
     assert_eq!(broken, Err(FeedError::Store));
 }
