@@ -454,6 +454,80 @@ async fn production_lease_touch_respects_fixed_deadline_and_legacy_expiry() {
 }
 
 #[tokio::test]
+async fn production_lease_release_ends_only_the_exact_live_holder() {
+    use nntune_api::handlers::Store;
+    use nntune_api::playback::LeaseAcquire::Acquired;
+    use nntune_api::worker_entry::playback_store_for_postgres_test;
+
+    let accounts = disposable_accounts::Accounts::new(1).await;
+    let user = accounts.id(0);
+    let store = playback_store_for_postgres_test(|| async { Ok(lease_connection().await) });
+    let release =
+        |session, play, epoch, now| store.release_playback_lease(user, session, play, epoch, now);
+    let expiry = || async {
+        store
+            .playback_lease(user)
+            .await
+            .unwrap()
+            .unwrap()
+            .expires_at
+    };
+    assert_eq!(
+        store
+            .acquire_playback_lease(user, "session", "track", "play", 20, 1_000, false)
+            .await
+            .unwrap(),
+        Acquired { epoch: 1 },
+    );
+    // A wrong session, play or epoch never touches the live holder.
+    for (session, play, epoch) in [
+        ("other", "play", 1),
+        ("session", "other", 1),
+        ("session", "play", 2),
+    ] {
+        assert!(
+            !release(session, play, epoch, 30).await.unwrap(),
+            "{session}/{play}/{epoch}"
+        );
+    }
+    assert!(expiry().await > 30);
+    // The exact holder frees it now; the epoch is kept and expiry 0 is terminal.
+    assert!(release("session", "play", 1, 30).await.unwrap());
+    let row = store.playback_lease(user).await.unwrap().unwrap();
+    assert_eq!((row.epoch, row.expires_at), (1, 0));
+    assert!(!release("session", "play", 1, 30).await.unwrap(), "retry");
+    assert!(!store
+        .touch_playback_lease(user, "session", "play", 1, 25, 70)
+        .await
+        .unwrap());
+    assert_eq!(
+        expiry().await,
+        0,
+        "a touch stamped before the release cannot revive it"
+    );
+    // The freed lease goes to the next start at once.
+    assert_eq!(
+        store
+            .acquire_playback_lease(user, "next", "track", "next", 31, 1_000, false)
+            .await
+            .unwrap(),
+        Acquired { epoch: 2 },
+    );
+    // The deletion fence refuses the write and leaves the holder live.
+    accounts
+        .observer
+        .execute(
+            "UPDATE public.users SET deleting_at = now() WHERE id = $1",
+            &[&user],
+        )
+        .await
+        .unwrap();
+    assert!(!release("next", "next", 2, 40).await.unwrap());
+    assert!(expiry().await > 40);
+    accounts.cleanup().await;
+}
+
+#[tokio::test]
 async fn private_aware_acquisition_commits_and_rolls_back() {
     use nntune_api::playback::LeaseAcquire::{Acquired, Held};
     use nntune_api::worker_entry::private_aware_lease_for_postgres_test as acquire;
