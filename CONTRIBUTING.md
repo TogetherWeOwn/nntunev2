@@ -189,18 +189,24 @@ handoffs for ordinary PRs. The task owner makes ordinary technical and
 staging decisions, makes conservative UI decisions, and describes user-visible
 changes in the PR. Follow the risk floors and Attestation format
 in the [PR template](.github/pull_request_template.md).
-Apply the highest tier required by the change, the PR template or the
-[review map](.github/review-tiers.yml). Map low to T2 for eligible docs-only
-changes and T1 otherwise, ordinary to T1, and sensitive or unclassified to
-T0. Content triggers can raise the tier. Changes to `AGENTS.md`, `CLAUDE.md`,
-`CONTRIBUTING.md`, `README.md`, `REVIEW.md`, `ROADMAP.md`, `.claude/**` or
-`.github/**` require at least T1 review. When the map classifies the path or
-content as sensitive, require T0 even if the Attestation validator permits
-a lower tier.
+Use the target branch's [review map](.github/review-tiers.yml) for path
+floors. Classified ordinary paths are T1, including docs. Sensitive and
+unclassified paths are T0. The highest floor applies across the diff,
+including deleted paths and both sides of renames.
+
+With PyYAML installed, fetch with `git fetch origin main` and run the
+target's classifier from the repo root with
+`git show origin/main:.github/scripts/review_tier.py | python3 -I -`.
+Missing output or an error requires T0. Review the diff for
+auth/session and authorization, payments, secrets/key handling, database
+migrations, workflows/rulesets, release/deploy/infra (including dependency
+installation), privacy or member export/deletion, new or changed public
+endpoints, untrusted input parsing, tenant isolation, and weakened or
+deleted tests, snapshots or gates. These changes, review policy changes,
+and uncertain classifications require T0. Declare the tier in the Attestation.
 
 | Review tier | Independent read-only review before merge |
 | --- | --- |
-| T2, eligible docs-only changes | Task author self-check |
 | T1, standard changes | One reviewer from a different model family than the author |
 | T0, critical changes | Two independent reviewers from a different model family than the author, one general and one security-focused, in parallel |
 
