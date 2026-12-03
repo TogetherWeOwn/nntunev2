@@ -41,6 +41,7 @@ jobs:
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify the exact CI and staged private journey
@@ -87,6 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -112,7 +114,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$APPROVED_SHA" == "$DEPLOY_SHA" && "$ENABLED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$DEPLOY_SHA" ]]
+          [[ "$DEPLOY_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$DEPLOY_SHA" ]]
           env -u CLOUDFLARE_API_TOKEN -u MAIL_RELAY_BEARER -u MAIL_RELAY_RECIPIENT pnpm install --frozen-lockfile
           helper="$GITHUB_WORKSPACE/ci/production-mail/release.mjs"
           trap 'for f in config secrets endpoint; do path="$RUNNER_TEMP/mail-relay-$f.json"; if [[ -f "$path" ]]; then rm -- "$path"; fi; done' EXIT

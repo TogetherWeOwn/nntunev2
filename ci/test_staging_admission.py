@@ -21,6 +21,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+import production_smoke_admission as smoke_admission
+from staging_admission import Refused as SmokeAdmissionRefused
+
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("staging_admission_under_test", HERE / "staging_admission.py")
 sa = importlib.util.module_from_spec(_spec)
@@ -2994,6 +2997,33 @@ class StagingPushReadbackTests(unittest.TestCase):
                 self.assert_pending(snapshot)
 
         self.assert_pending(b'{"runs":{},"runs":{}}')
+
+
+class ProductionSmokeCandidateTests(unittest.TestCase):
+    def test_pinned_dispatch_checkout_does_not_read_live_main(self):
+        env = {
+            "DEPLOY_SHA": SHA, "GITHUB_SHA": SHA, "GITHUB_WORKFLOW_SHA": SHA,
+            "GITHUB_REPOSITORY": smoke_admission.REPO, "GITHUB_REF": "refs/heads/main",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+        }
+        with patch.object(smoke_admission, "git", return_value=(SHA + "\n").encode()) as git:
+            self.assertEqual(smoke_admission.verify_dispatch_checkout(env), SHA)
+            git.assert_called_once_with("rev-parse", "HEAD")
+            for key, value in (("GITHUB_SHA", OTHER_SHA), ("GITHUB_WORKFLOW_SHA", OTHER_SHA),
+                               ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "push")):
+                with self.subTest(key=key), self.assertRaises(SmokeAdmissionRefused):
+                    smoke_admission.verify_dispatch_checkout({**env, key: value})
+            git.return_value = (OTHER_SHA + "\n").encode()
+            with self.assertRaises(SmokeAdmissionRefused):
+                smoke_admission.verify_dispatch_checkout(env)
+
+    def test_both_pinned_staging_journey_identities_are_required(self):
+        opening = f"timestamp [build-identity] build identity: web = API = head = {SHA}\n".encode()
+        closing = f"timestamp [build-identity-final] build identity: web = API = head = {SHA}\n".encode()
+        smoke_admission.verify_journey_identities(opening + closing, SHA)
+        for log in (opening, closing, opening + closing.replace(SHA.encode(), OTHER_SHA.encode())):
+            with self.subTest(log=log), self.assertRaises(SmokeAdmissionRefused):
+                smoke_admission.verify_journey_identities(log, SHA)
 
 
 if __name__ == "__main__":
