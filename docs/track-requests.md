@@ -92,8 +92,9 @@ Request outcomes:
   The refusal names no date. The web client has two date sources: the
   page's inline spent-quota line uses the summary's `resets_at`, while the
   paywall dialog always uses the start of the next UTC month by the
-  browser clock. They differ only across a month rollover, when a summary
-  read before midnight UTC still names the earlier reset.
+  browser clock. They can differ when the browser clock is wrong, or across
+  a month rollover when a summary read before midnight UTC still names the
+  earlier reset.
 - `403 forbidden` when the caller is not eligible.
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.

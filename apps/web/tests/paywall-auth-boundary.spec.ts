@@ -2,8 +2,9 @@ import { expect, test } from '@playwright/test';
 
 /**
  * A paywall closed without a user action (an auth boundary crossed in another
- * tab) restores focus the same way a dismissal does, instead of unmounting the
- * dialog and dropping focus to the body. All responses are synthetic.
+ * tab, or the track-request quota coming back) restores focus the same way a
+ * dismissal does, instead of unmounting the dialog and dropping focus to the
+ * body. All responses are synthetic.
  */
 const T0 = new Date('2026-10-19T12:00:00Z');
 const OK = { 'content-type': 'application/json' };
@@ -39,3 +40,48 @@ for (const key of ['nntune.auth.generation.v1', 'nntune.library.auth-transition.
 		await expect(opener).toBeFocused();
 	});
 }
+
+test('a track-request paywall withdrawn by the monthly reset restores focus to its Request button', async ({ page }) => {
+	await page.clock.install({ time: T0 });
+	const binding = `${'b'.repeat(42)}A`;
+	const release = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
+	const resetsAt = T0.getTime() / 1000 + 3600;
+	const quota = (used: number, limit = 5, resets_at = resetsAt) =>
+		({ limit, used, remaining: Math.max(0, limit - used), resets_at });
+	let phase: 'open' | 'spent' | 'reset' = 'open';
+	const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+		({ status, headers: { ...OK, ...headers }, body: JSON.stringify(body) });
+	await page.route('**/v1/me/likes/session', (route) => route.fulfill(json({ session_binding: binding })));
+	await page.route('**/v1/me/track-requests', (route) => route.fulfill(json({
+		eligible: true, requests: [], session_binding: binding,
+		quota: phase === 'open' ? quota(4) : phase === 'spent' ? quota(5) : quota(0, 5, resetsAt + 30 * 86_400)
+	})));
+	await page.route('**/v1/track-requests/search', (route) => route.fulfill(json({
+		releases: [{ mbid: release, title: 'Low Tide', artist_name: null, year: null }]
+	})));
+	await page.route('**/v1/track-requests/release', (route) => route.fulfill(json({
+		release: { mbid: release, title: 'Low Tide', artist_name: null, year: null, available: false }, tracks: []
+	})));
+	await page.route('**/v1/track-requests', (route) => {
+		phase = 'spent';
+		return route.fulfill(json({ code: 'plan_limit_exceeded', message: 'plan limit reached', retryable: false }, 402, {
+			'x-plan-limit': 'track_requests_month=5', 'x-plan-reset': 'next-utc-month'
+		}));
+	});
+	await page.goto('/requests');
+	await page.getByRole('searchbox', { name: 'Search releases by title or artist' }).fill('low tide');
+	await page.getByRole('button', { name: 'Search', exact: true }).click();
+	await page.getByRole('button', { name: 'Low Tide' }).click();
+	const opener = page.getByRole('button', { name: 'Request: Low Tide', exact: true });
+	await opener.click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	await expect(page.getByRole('status').filter({ hasText: /used this month/i })).toBeVisible();
+
+	// The month turns over while the dialog is open: the page's reset refresh withdraws it.
+	phase = 'reset';
+	await page.clock.fastForward(3_600_000 + 2_000);
+
+	await expect(dialog).toBeHidden();
+	await expect(opener).toBeFocused();
+});
