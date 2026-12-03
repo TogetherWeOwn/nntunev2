@@ -145,10 +145,11 @@ fn one_signed_callback_per_terminal_job() {
     let other_cb = "https://other.example.com/hook";
     start_to(&s, KEY, "trk-1", CALLBACK, 0);
     start_to(&s, OTHER, "trk-2", other_cb, 0);
-    assert!(s.take_callbacks(2).is_empty());
-    // A poll at completion queues both; they are released 301 s later, and
-    // must still be fresh for the client's 300 s skew window.
+    // A poll at completion must not release a callback early: at time 2
+    // the jobs are still running. They are released 301 s after completion
+    // and must still be fresh for the client's 300 s skew window.
     s.handle(&req(KEY, "GET", "/v1/jobs/job-1", ""), 3);
+    assert!(s.take_callbacks(2).is_empty());
     let callbacks = s.take_callbacks(304);
     assert_eq!(callbacks.len(), 2);
     assert!(
@@ -163,6 +164,7 @@ fn one_signed_callback_per_terminal_job() {
         assert_eq!(cb.url, url);
         let ts = header(&cb.headers, "x-music-source-timestamp").unwrap();
         let sig = header(&cb.headers, "x-music-source-signature").unwrap();
+        assert_eq!(ts, "304", "signed at release");
         let verify = |k: &str| verify_callback(&ApiKey::new(k).unwrap(), ts, sig, &cb.body, 304);
         assert!(
             verify(key) && !verify(wrong),

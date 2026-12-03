@@ -146,8 +146,6 @@ struct State {
     jobs: Vec<jobs::Job>,
     /// `(key, Idempotency-Key)` to the index of the job it created.
     idempotency: HashMap<(String, String), usize>,
-    /// Unsigned `(callback_url, key, body)` of terminal jobs.
-    outbox: Vec<(String, String, Vec<u8>)>,
 }
 
 pub struct MusicSourceStub {
@@ -260,7 +258,6 @@ impl MusicSourceStub {
     /// Serve one request at time `now` (unix seconds).
     pub fn handle(&self, request: &Request, now: u64) -> Response {
         let mut state = self.state.lock().unwrap();
-        self.advance(&mut state, now);
         let (path, query) = split_url(&request.url);
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let method = request.method.to_ascii_uppercase();
