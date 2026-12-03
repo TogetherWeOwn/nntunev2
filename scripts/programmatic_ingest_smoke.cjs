@@ -7,6 +7,7 @@ const { join } = require('node:path');
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const partBytes = 5_244_160;
 const chunkBytes = 65_536;
+const KOFRA_BUCKETS = ['nntune-staging', 'nntune-prod'];
 const sha = (bytes, encoding) => createHash('sha256').update(bytes).digest(encoding);
 
 function requireThat(valid, step) {
@@ -63,6 +64,22 @@ function assertStatus(reply, session, state) {
     Number.isSafeInteger(reply.expires_at), `${state} status shape`);
 }
 
+// Kofra buckets append the content-derived media address after the generation.
+function partTarget(url, { origin, bucket, session }) {
+  const keyPrefix = `/${bucket}/media/${session.replaceAll('-', '')}/`;
+  const objectTail = KOFRA_BUCKETS.includes(bucket) ? /^[0-9a-f]{32}\/[0-9a-f]{64}$/ : /^[0-9a-f]{32}$/;
+  return url.origin === origin && !url.username && !url.password && !url.hash &&
+    url.pathname.startsWith(keyPrefix) && objectTail.test(url.pathname.slice(keyPrefix.length));
+}
+
+// Kofra may omit the checksum echo; the Worker then proves the bytes by authenticated readback before
+// admission. Any echo must match, and the versioned staging bucket must always echo it.
+function partReceipt(response, { bucket, checksum }) {
+  const echo = response.headers.get('x-amz-checksum-sha256');
+  return response.status === 200 && /^"[\x21\x23-\x7e]{1,126}"$/.test(response.headers.get('etag') ?? '') &&
+    (echo === checksum || (echo === null && KOFRA_BUCKETS.includes(bucket)));
+}
+
 async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library, plaintext,
   access = {}, report = () => {}, checkAbort = false }) {
   const anonymous = client(sendApi, base, access);
@@ -92,10 +109,7 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
       const signed = await api('part URL', 'POST', `${path}/parts/${number}`, 200,
         { ciphertext_sha256: checksum });
       const url = new URL(signed.url);
-      const keyPrefix = `/${bucket}/media/${session.replaceAll('-', '')}/`;
-      requireThat(url.origin === origin && !url.username && !url.password && !url.hash &&
-        url.pathname.startsWith(keyPrefix) && /^[0-9a-f]{32}$/.test(url.pathname.slice(keyPrefix.length)),
-      'presigned URL target');
+      requireThat(partTarget(url, { origin, bucket, session }), 'presigned URL target');
       requireThat(Object.keys(signed.headers).sort().join(',') === 'content-length,x-amz-checksum-sha256' &&
         signed.headers['content-length'] === String(bytes.length) &&
         signed.headers['x-amz-checksum-sha256'] === checksum &&
@@ -105,9 +119,8 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
         method: 'PUT', headers: signed.headers, body: bytes, redirect: 'error',
         signal: AbortSignal.timeout(60_000),
       }));
+      requireThat(partReceipt(uploaded, { bucket, checksum }), 'S3 part receipt');
       const etag = uploaded.headers.get('etag');
-      requireThat(uploaded.status === 200 && /^"[\x21\x23-\x7e]{1,126}"$/.test(etag ?? '') &&
-        uploaded.headers.get('x-amz-checksum-sha256') === checksum, 'S3 part receipt');
       parts.push({ part_number: number, etag, ciphertext_sha256: checksum });
     }
     report({ step: 'upload', http: 200, parts: parts.length });
@@ -143,12 +156,26 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
   }
 }
 
+// Each armed environment has one API origin and its admitted storage buckets.
+const TARGETS = {
+  staging: { base: 'https://staging.nntune.com', buckets: ['nntunev2-programmatic-ingest-staging', 'nntune-staging'] },
+  production: { base: 'https://nntune.com', buckets: ['nntune-prod'] },
+};
+
+// Default to staging only when the target is unset; an empty or unknown value never falls back.
+function selectTarget(env) {
+  const name = env.RANK158_TARGET ?? 'staging';
+  requireThat(Object.hasOwn(TARGETS, name), 'known target');
+  return TARGETS[name];
+}
+
 async function main() {
-  const base = 'https://staging.nntune.com';
+  const target = selectTarget(process.env);
+  const { base } = target;
   const access = {};
   const accessId = process.env.CF_ACCESS_CLIENT_ID;
   const accessSecret = process.env.CF_ACCESS_CLIENT_SECRET;
-  requireThat(Boolean(accessId) === Boolean(accessSecret), 'staging Access credential pair');
+  requireThat(Boolean(accessId) === Boolean(accessSecret), 'Access credential pair');
   if (accessId) {
     access['cf-access-client-id'] = accessId;
     access['cf-access-client-secret'] = accessSecret;
@@ -170,15 +197,18 @@ async function main() {
     return;
   }
   const { RANK158_BEARER: bearer, RANK158_LIBRARY: library, RANK158_S3_ORIGIN: origin } = process.env;
+  // Like the target, an empty bucket override is refused rather than defaulted.
+  const bucket = process.env.RANK158_S3_BUCKET ?? target.buckets[0];
+  requireThat(target.buckets.includes(bucket), 'admitted bucket');
   requireThat(process.argv[2] === 'verify' && uuid.test(library ?? '') &&
     /^ntk_[A-Za-z0-9_-]{43}$/.test(bearer ?? '') && /^https:\/\/[a-z0-9.-]+$/.test(origin ?? ''),
   'Window 3 inputs');
   const plaintext = readFileSync(join(__dirname, '../fixtures/synthetic-flac/private-staging/tone-b.flac'));
-  await exercise({ sendApi: fetch, sendS3: fetch, base, origin, bucket: 'nntunev2-programmatic-ingest-staging',
+  await exercise({ sendApi: fetch, sendS3: fetch, base, origin, bucket,
     bearer, library, plaintext, access, report, checkAbort: true });
 }
 
-module.exports = { exercise };
+module.exports = { exercise, partReceipt, partTarget, selectTarget };
 if (require.main === module) {
   main().catch(() => {
     process.stderr.write('Window 3 verification failed. Reconcile the last reported step before retrying.\n');

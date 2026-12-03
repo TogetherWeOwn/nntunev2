@@ -346,6 +346,24 @@ pub(crate) async fn connect_stage_role_with_phase(
     database_oid: Option<u32>,
     phase: &std::cell::Cell<&'static str>,
 ) -> Result<Client, IdentityProbeError> {
+    let expected_database = if super::production_smoke_deadline(env).is_some() {
+        "nntunev2_production_smoke"
+    } else {
+        "nntunev2_staging"
+    };
+    connect_role_in_database(env, binding, role, database_oid, expected_database, phase).await
+}
+
+/// Connects through `binding` and proves the exact login and logical database.
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn connect_role_in_database(
+    env: &worker::Env,
+    binding: &str,
+    role: &str,
+    database_oid: Option<u32>,
+    expected_database: &str,
+    phase: &std::cell::Cell<&'static str>,
+) -> Result<Client, IdentityProbeError> {
     use crate::worker_entry::with_deadline;
     use tokio_postgres::{config::SslMode, Config, NoTls};
 
@@ -380,11 +398,6 @@ pub(crate) async fn connect_stage_role_with_phase(
                 let _ = connection.await;
             });
             phase.set("role_query");
-            let expected_database = if super::production_smoke_deadline(env).is_some() {
-                "nntunev2_production_smoke"
-            } else {
-                "nntunev2_staging"
-            };
             let identity = client
                 .query_typed_one(
                     "SELECT datname::text = $3 AND ($2 IS NULL OR oid = $2),
