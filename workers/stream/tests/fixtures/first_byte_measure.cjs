@@ -19,8 +19,12 @@ const { make_s3_fixture, fetch: streamFetch } = require('./s3_stream_wasm.cjs');
 
 const PLAYS = Number(process.env.FIRST_BYTE_PLAYS ?? 40);
 const SCENARIOS = (process.env.FIRST_BYTE_SCENARIOS ?? '0:0,15:60,25:120').split(',').map(pair => {
-  if (!/^\d+:\d+$/.test(pair)) throw new Error(`scenario ${JSON.stringify(pair)} is not api_ms:s3_ms`);
-  return pair.split(':').map(Number);
+  const values = /^\d+:\d+$/.test(pair) ? pair.split(':').map(Number) : [];
+  // Jitter reaches 1.25x; Node clamps longer timers to 1 ms.
+  if (values.length !== 2 || values.some(ms => ms > 60_000)) {
+    throw new Error(`scenario ${JSON.stringify(pair)} is not api_ms:s3_ms with each at most 60000`);
+  }
+  return values;
 });
 if (!Number.isInteger(PLAYS) || PLAYS < 1) throw new Error('FIRST_BYTE_PLAYS must be a positive integer');
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -130,10 +134,10 @@ async function main() {
     for (let i = 0; i < PLAYS; i += 1) {
       for (const mode of i % 2 ? ['on', 'off'] : ['off', 'on']) samples[mode].push(await play(mode === 'on'));
     }
+    // Every measured play in both settings must make the same reads, or the percentiles compare different work.
+    const shapes = new Set([...samples.off, ...samples.on].map(s => `${s.s3}/${s.api}`));
+    if (shapes.size !== 1) throw new Error(`reads differ across plays: ${[...shapes]}`);
     for (const mode of ['off', 'on']) {
-      // Every measured play must make the same reads, or the medians compare different work.
-      const shapes = new Set(samples[mode].map(s => `${s.s3}/${s.api}`));
-      if (shapes.size !== 1) throw new Error(`${mode}: reads differ across plays: ${[...shapes]}`);
       const ttfb = samples[mode].map(s => s.ttfb).sort((a, b) => a - b);
       rows.push({ api_ms: apiMs, s3_ms: s3Ms, pipelined: mode, plays: ttfb.length,
         p50_ms: +pct(ttfb, 0.5).toFixed(1), p95_ms: +pct(ttfb, 0.95).toFixed(1),

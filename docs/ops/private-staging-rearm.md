@@ -128,9 +128,11 @@ Arm variables: keep them absent for the A/B runs below.
    new run, because the gate requires attempt 1. Repeat step 4, requiring
    `PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE=true` on the new serving version.
    Then measure again with the same companion and client. If `main` moved,
-   restore (section 6, steps 1–3). Re-add the section 2 Worker secrets, and
-   re-establish the cohort, the owner session and the companion. Then repeat
-   from step 3 on the new tip.
+   restore (section 6, steps 1–3). Re-add the section 2 Worker secrets and
+   repeat step 2 on the new tip, then steps 3 and 4. Restore mounts the
+   ordinary API database and disables the companion upload route, so
+   re-establish the cohort, owner session and companion (step 5) only after
+   the new bootstrap serves. Then continue with step 6.
 8. Restore (section 6).
 
 **On any failed or cancelled bootstrap**, stop. An earlier job may already
@@ -180,7 +182,12 @@ disposable HTTPS S3 origin with injected latency.
    success, and require the `staging-restoration-evidence` job to pass. It
    confirms that Stream has `PRIVATE_PLAYBACK_ENABLED=false` and that no
    `PRIVATE_TRIAL_` binding remains on the API or Stream.
-4. When no further run is planned, retire the stock target:
+4. These runs publish only the tone B companion, so the tone A cleanup
+   receipt in [Retire and recover](private-staging-trial.md#retire-and-recover)
+   does not arise. Record the approved disposition of the retained Kofra
+   companion with the provisioning record instead, before withdrawing any
+   access.
+5. When no further run is planned, retire the stock target:
    [Confirm containment and stock-target withdrawal](private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal),
    then [Withdraw issued stock runtime logins](private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins)
    for every issued serving, app and cleanup role. Then tear down the stock
@@ -190,11 +197,8 @@ disposable HTTPS S3 origin with injected latency.
    both Access apps and their service tokens, the origin CA, the PostgreSQL
    container and networks, then the dedicated files. Delete the section 3
    variables and the section 2 trial secrets as part of that order. Record the
-   outcome for every original ID.
-5. These runs publish only the tone B companion, so the tone A cleanup
-   receipt in [Retire and recover](private-staging-trial.md#retire-and-recover)
-   does not arise. Record the approved disposition of the retained Kofra
-   companion with the provisioning record instead.
+   outcome for every original ID. If the lead retains the target instead,
+   record that retention decision and its end date.
 
 `docs/ops.md` (private Stream staging) restores with
 `STREAM_STAGING_DEPLOY_ENABLED=true` and a fresh push instead. That path
