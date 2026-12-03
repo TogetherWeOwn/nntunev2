@@ -127,7 +127,10 @@ def backfill_links(db, work):
     if mirror_state() != (sequence, digest):
         raise RefreshError("checkpoint_diverged")
     # Fence off older replay builds before the mirror can hold backfilled rows.
+    # EXTRA also syncs the journal unlink, so power loss cannot undo the fence.
+    db.execute("PRAGMA synchronous=EXTRA")
     db.execute(f"PRAGMA user_version={LINK_FORMAT}")
+    db.execute("PRAGMA synchronous=FULL")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
         emit(sql, "BEGIN;", "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",

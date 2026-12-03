@@ -1,7 +1,9 @@
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,9 +82,14 @@ class ReplayTest(unittest.TestCase):
 
     def backfill(self):
         scripts = []
-        with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(
-            replay, "psql", side_effect=lambda script: scripts.append(script.read())
-        ):
+
+        def psql(script):
+            # The fence must be committed before the mirror sees any backfill SQL.
+            with closing(sqlite3.connect(self.work / "source.sqlite")) as other:
+                self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
+            scripts.append(script.read())
+
+        with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(replay, "psql", psql):
             return replay.backfill_links(self.db, self.work), scripts
 
     def test_link_backfill_publishes_new_link_types_once_at_the_checkpoint(self):
@@ -137,6 +144,12 @@ class ReplayTest(unittest.TestCase):
         with patch.object(replay, "MAX_BACKFILL", 100), self.assertRaisesRegex(RefreshError, "link_backfill_too_large"):
             self.backfill()
         self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(
+            replay, "psql", side_effect=RefreshError("mirror transaction or connection failed")
+        ), self.assertRaises(RefreshError):
+            replay.backfill_links(self.db, self.work)  # A lost commit response leaves the marker pending.
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
         self.db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
         self.db.execute("INSERT INTO projection_link VALUES ('00000000-0000-4000-8000-000000000000')")
         with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
