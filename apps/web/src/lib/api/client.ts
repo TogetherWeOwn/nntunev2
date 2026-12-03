@@ -390,6 +390,8 @@ export type TrackRequest = {
 	created_at: number;
 	resolved_at: number | null;
 	supporters: number;
+	/** Bumped on every write; an admin status write echoes the one it was shown. */
+	revision: number;
 };
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
@@ -441,9 +443,9 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	const row = value as Partial<TrackRequest> | null;
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
-		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters } = row;
-	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters) || !isCount(row.revision)) return null;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, revision } = row;
+	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, revision };
 }
 
 function toTrackRequestList(value: unknown, max: number): TrackRequest[] | null {

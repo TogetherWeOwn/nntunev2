@@ -24,7 +24,7 @@ function client(status: number, body: unknown, headers: Record<string, string> =
 const signal = () => new AbortController().signal;
 const row = (over: Record<string, unknown> = {}) => ({
 	id: ID, kind: 'release', mbid: RELEASE, title: 'Album', artist_name: 'Artist', status: 'open',
-	created_at: 1_790_000_000, resolved_at: null, supporters: 2, ...over
+	created_at: 1_790_000_000, resolved_at: null, supporters: 2, revision: 3, ...over
 });
 const expectInvalid = async (promise: Promise<unknown>, status: number) => {
 	const error = await promise.catch((cause: unknown) => cause);
@@ -61,6 +61,9 @@ describe('readTrackRequests', () => {
 		['unknown status', { eligible: true, quota, requests: [row({ status: 'pending' })] }],
 		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
 		['duplicate ids', { eligible: true, quota, requests: [row(), row()] }],
+		['missing revision', { eligible: true, quota, requests: [row({ revision: undefined })] }],
+		['negative revision', { eligible: true, quota, requests: [row({ revision: -1 })] }],
+		['fractional revision', { eligible: true, quota, requests: [row({ revision: 1.5 })] }],
 		['missing requests', { eligible: true, quota }],
 		['missing binding', { eligible: true, quota, requests: [], session_binding: null }],
 		['malformed binding', { eligible: true, quota, requests: [], session_binding: 'b'.repeat(43) }]

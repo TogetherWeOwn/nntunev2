@@ -21,6 +21,7 @@
 	const [queryMin, queryMax] = TRACK_REQUEST_QUERY_BOUNDS;
 	const queryRule = `Enter ${queryMin} to ${queryMax} characters, including at least ${queryMin} letters or digits in a row.`;
 	const refreshFailed = 'Requested. Couldn’t refresh the release; try again shortly.';
+	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	let owner: Fence | undefined;
 	let summary = $state.raw<TrackRequestSummary | null>(null);
 	let request = $state<AbortController>();
@@ -59,7 +60,7 @@
 		if (cause.status === 401) return clear('Sign in to request missing tracks.', true), true;
 		if (cause.code === 'account_deleting') return clear('Track requests are unavailable while your account is scheduled for deletion.'), true;
 		if (cause.code === 'reauth_required') return clear('Sign out and sign in again, then reopen this page.'), true;
-		if (cause.status === 412) return clear('Your session changed. Reload this page to continue.'), true;
+		if (cause.status === 412) return clear(sessionChanged), true;
 		return false;
 	}
 
@@ -71,10 +72,12 @@
 
 	/**
 	 * Read the summary. A 404 means the feature is switched off and clears the
-	 * page; with `kept`, other failures call it instead of clearing.
+	 * page; with `kept`, other failures call it instead of clearing. A summary
+	 * read under another session clears every account view instead of mixing them.
 	 */
 	function load(fence: Fence | undefined, kept?: () => void) {
 		return run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
+			if (summary && data.binding !== summary.binding) return clear(sessionChanged);
 			owner = guard;
 			summary = data;
 			if (!quotaSpent(data.quota)) limitHit = false;
@@ -86,9 +89,9 @@
 		});
 	}
 
-	/** A 404, or a transport failure with no status, may mean the feature was switched off. */
-	const needsRecheck = (cause: unknown) =>
-		cause instanceof TypeError || (cause instanceof ApiError && (cause.status === 404 || !cause.status));
+	/** A 404, a transport failure with no status or the request deadline may mean the feature was switched off. */
+	const needsRecheck = (cause: unknown) => cause instanceof TypeError ||
+		(cause instanceof ApiError && (cause.status === 404 || !cause.status || cause.code === 'request_timeout'));
 
 	/** After an item 404 or transport failure, check whether the feature was switched off; keep the item message otherwise. */
 	async function recheck(fence: Fence) {
