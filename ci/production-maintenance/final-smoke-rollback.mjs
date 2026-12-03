@@ -57,7 +57,7 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
   if (!hex(account, 32) || !hex(worker, 32) || !hex(sha, 40) || !token || !hex(key, 64) || !temp ||
       !repository || !/^[1-9][0-9]{0,19}$/.test(run ?? '') || attempt !== '1' ||
       (!recovery && (env.GITHUB_JOB !== context.job || env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
-        env.GITHUB_REF !== 'refs/heads/main' || env.GITHUB_SHA !== sha || env.GITHUB_WORKFLOW_SHA !== sha ||
+        env.GITHUB_REF !== 'refs/heads/main' || !hex(env.GITHUB_SHA, 40) || env.GITHUB_WORKFLOW_SHA !== env.GITHUB_SHA ||
         env.GITHUB_WORKFLOW_REF !== `${repository}/${workflow}@refs/heads/main`)) ||
       typeof domain !== 'string' || domain.length > 253 || !/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$/.test(domain)) {
     throw new Error('Invalid protected production rollback context');

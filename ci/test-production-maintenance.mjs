@@ -560,6 +560,36 @@ test('recovery refuses a readable rollback intent for another build', async (t) 
   assert.deepEqual(pinned.rows, rollout);
 });
 
+test('rollback binds the approved build when protected main advances', async (t) => {
+  const pinned = finalSmokeFixture(t, rollbackFixture);
+  const dispatchSha = 'f'.repeat(40);
+  await pinned.run('record', { GITHUB_SHA: dispatchSha, GITHUB_WORKFLOW_SHA: dispatchSha });
+  pinned.shift();
+  const { fresh, evidence } = recoveryFixture(t, pinned, 'success');
+  const checked = [];
+  const advanced = (repo) => {
+    const original = evidence(repo);
+    const result = original.source('12', '1');
+    result.run.head_sha = dispatchSha;
+    return {
+      ...original,
+      source: () => result,
+      command(program, args, ...rest) {
+        if (program !== 'git') return original.command(program, args, ...rest);
+        checked.push(args);
+        return Buffer.alloc(0);
+      },
+    };
+  };
+  const recovery = fresh('13');
+  admitRecovery(recovery, advanced);
+  assert.deepEqual(checked, [
+    ['merge-base', '--is-ancestor', pinned.env.DEPLOY_SHA, dispatchSha],
+    ['diff', '--quiet', pinned.env.DEPLOY_SHA, dispatchSha, '--', '.github/workflows/deploy-production.yml'],
+  ]);
+  await pinned.run('prepare-recovery', recovery);
+});
+
 test('recovery refuses superseding deployments and any second unresolved submission', async (t) => {
   const transport = finalSmokeFixture(t, rollbackFixture, 'unresolved');
   await transport.run('record');

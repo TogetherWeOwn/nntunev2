@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$ENABLED" == true && "$INHERITED" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
@@ -53,6 +53,8 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
+          git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+          git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production-mail.yml
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.run_attempt == 1 and .status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
@@ -114,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$APPROVED_SHA" == "$DEPLOY_SHA" && "$ENABLED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$DEPLOY_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$DEPLOY_SHA" ]]
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
           env -u CLOUDFLARE_API_TOKEN -u MAIL_RELAY_BEARER -u MAIL_RELAY_RECIPIENT pnpm install --frozen-lockfile
           helper="$GITHUB_WORKSPACE/ci/production-mail/release.mjs"
           trap 'for f in config secrets endpoint; do path="$RUNNER_TEMP/mail-relay-$f.json"; if [[ -f "$path" ]]; then rm -- "$path"; fi; done' EXIT

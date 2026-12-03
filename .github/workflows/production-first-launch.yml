@@ -51,6 +51,8 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
           PHASE: ${{ inputs.phase }}
+          QUALIFY: ${{ inputs.qualify_first_launch }}
+          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_ACCEPTED_SHA != '' || vars.PRODUCTION_FIRST_LAUNCH_MODE != '' || vars.PRODUCTION_MIGRATED_SHA != '' || vars.PRODUCTION_DB_CA_CERTIFICATE_ID != '' }}
         run: |
@@ -58,7 +60,10 @@ jobs:
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$PHASE" != recover-edge ]]; then
-            [[ "$ENABLED" == true && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
+            test "$ENABLED" = true
+            if [[ "$QUALIFY" != true && -z "$PRODUCTION_SMOKE_RUN_ID" ]]; then
+              test "$DEPLOY_SHA" = "$GITHUB_SHA"
+            fi
           fi
 
   staging-evidence:
@@ -108,6 +113,8 @@ jobs:
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
+          git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+          git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/production-first-launch.yml
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
@@ -211,6 +218,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.phase == 'recover-edge' && github.sha || inputs.sha }}
+          fetch-depth: ${{ inputs.phase == 'smoke' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
