@@ -528,21 +528,14 @@ export.
 
 ## Recording credits and redirects (0070)
 
-`migrations/0070_mb_recording_credits.sql` adds the CC0 tables
-`mb_recording_artist` (each position of a recording's own credit),
-`mb_recording_redirect` and `mb_artist_redirect` (merged-away MBID to
-current entity), and indexes `mb_recording_isrc.isrc`. Deleting a recording
-cascades to its credits; artists and redirect targets have no foreign key.
-The ETL refuses dangling references and credit positions above 32767. With
-`MB_IMPORT_CREDITS=1`, `import.sh` loads the three files after
-`recording_isrc`, files orphans in the DLQ, refuses (under a lock, in every
-chunk) credits older than the newest stored one, and prunes older rows of
-each recording at the dump's timestamp. Redirects are never pruned.
-
-Activation waits for hourly replay of these tables and the cursor-pin
-transition: a replay delete mid-chunk can leave a dangling redirect, and
-even a failed flagged import changes `CURSOR_SHA`. Rollback, like 0065, is
-a forward migration with its own `MIRROR_SCHEMA` pin dropping all four.
+0070 adds CC0 `mb_recording_artist` (credit by position, cascading from
+`mb_recording`), `mb_recording_redirect` and `mb_artist_redirect` (merged-away
+MBID to current), and an index on `mb_recording_isrc.isrc`. With
+`MB_IMPORT_CREDITS=1`, `import.sh` loads them; each credit chunk, under one
+lock, refuses credits older than any stored, and the last prunes older rows of
+recordings it wrote. Redirects are never pruned, and live replay never admits
+them. Activation waits for their replay and the cursor-pin transition (a failed
+flagged import still changes `CURSOR_SHA`). Rollback is a forward migration.
 
 ## Dormant CC0 export refresh
 

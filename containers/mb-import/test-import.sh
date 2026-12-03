@@ -36,7 +36,7 @@ dsn_re="^host=(localhost|127\\.0\\.0\\.1|::1) port=[0-9]+ user=[a-z_]+ dbname=$S
 for name in "${!PG@}"; do unset "$name"; done
 GUARD="DO \$\$ BEGIN IF current_database() <> '$SCRATCH_DB' THEN RAISE EXCEPTION 'not the scratch database'; END IF; END \$\$;"
 db() { psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -tAX -c "$GUARD" "$@"; }
-db_show() { psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -c "$GUARD" "$@"; }
+db_show() { psql "$DATABASE_URL" -qX -v ON_ERROR_STOP=1 -c "$GUARD" "$@"; }
 dump_id() { sha256sum "$1" | cut -d ' ' -f 1; }
 cursor() { db -c "SELECT lines_done FROM mb_import_cursor WHERE table_name='$1' AND dump_id='$(dump_id "$2")';"; }
 

@@ -317,7 +317,7 @@ for table in "${tables[@]}"; do
     exit 1
   fi
   dump_id="$(sha256sum "$tsv" | cut -d ' ' -f 1)"
-  psql -v ON_ERROR_STOP=1 -c "INSERT INTO mb_import_cursor (table_name, dump_id, lines_done) VALUES ('$table', '$dump_id', 0) ON CONFLICT (table_name, dump_id) DO NOTHING;" >/dev/null
+  psql -X -v ON_ERROR_STOP=1 -c "INSERT INTO mb_import_cursor (table_name, dump_id, lines_done) VALUES ('$table', '$dump_id', 0) ON CONFLICT (table_name, dump_id) DO NOTHING;" >/dev/null
   # Duplicate-key pre-check. Entity tables key on the MBID in column 1;
   # track keys on the position tuple (release, medium, track), where
   # column 1 legitimately repeats per track of a release. Keys are
@@ -759,7 +759,7 @@ if [[ -n "${DUMP_SEQ:-}" ]]; then
   if (( 10#$DUMP_SEQ <= 10#$current_last_packet )); then
     echo "import: DUMP_SEQ=$DUMP_SEQ <= current last_packet=$current_last_packet; leaving state untouched (older dump never rewinds the replication cursor)" >&2
   else
-    psql -v ON_ERROR_STOP=1 -c "UPDATE mb_import_state SET last_packet = $DUMP_SEQ, updated_at = now() WHERE id = 1 AND last_packet < $DUMP_SEQ;"
+    psql -X -v ON_ERROR_STOP=1 -c "UPDATE mb_import_state SET last_packet = $DUMP_SEQ, updated_at = now() WHERE id = 1 AND last_packet < $DUMP_SEQ;"
     echo "import: seeded mb_import_state.last_packet=$DUMP_SEQ"
   fi
 else
