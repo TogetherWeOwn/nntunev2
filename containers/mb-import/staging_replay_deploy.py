@@ -68,6 +68,10 @@ class Refused(Exception):
     pass
 
 
+class FirstCycleRunning(Refused):
+    """The first catch-up outlived the wait; it keeps running under the unit's own start timeout."""
+
+
 def require(condition, reason):
     if not condition:
         raise Refused(reason)
@@ -232,7 +236,12 @@ def install(read, runtime):
     env_file = "".join(f"{key}={quoted(value)}\n" for key, value in runtime.items() if key.startswith("PG"))
     publish(Path("/etc/nntunev2/mb-replay.env"), env_file.encode(), 0o600)
     command("systemctl", "daemon-reload")
-    command("systemctl", "start", SERVICE, timeout=1900)
+    try:
+        command("systemctl", "start", SERVICE, timeout=1900)
+    except subprocess.TimeoutExpired:
+        # Stopping now could interrupt a SQLite write and leave a hot journal that the
+        # read-only plan cannot open. The timer is still disabled, so let the cycle finish.
+        raise FirstCycleRunning("first_cycle_still_running") from None
 
 
 def mirror_entries(read):
@@ -420,6 +429,8 @@ def run(request):
             require(int(caught_up.split("|")[0]) > 190836 and source_state(caught_up) == caught_up,
                     "first_cycle_not_committed")
             command("systemctl", "enable", "--now", TIMER)
+        except FirstCycleRunning:
+            raise
         except Exception:
             stop()
             raise
