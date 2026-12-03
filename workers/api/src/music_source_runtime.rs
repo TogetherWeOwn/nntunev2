@@ -167,6 +167,28 @@ impl HttpTransport for WorkerTransport {
     }
 }
 
+/// Driven by `tests/music_source_transport_wasm.cjs` over a mocked `fetch`.
+#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
+mod wasm_test {
+    use super::*;
+    use worker::wasm_bindgen::{self, prelude::*};
+
+    /// One keyed GET; returns `status:<code>:<body bytes>` or `error:<kind>`.
+    #[wasm_bindgen]
+    pub async fn music_source_transport_test(url: String, timeout_ms: u32) -> String {
+        let request = HttpRequest {
+            method: Method::Get,
+            url,
+            headers: vec![("Authorization".into(), "Bearer synthetic-key".into())],
+            body: None,
+        };
+        match WorkerTransport.send(request, timeout_ms).await {
+            Ok(response) => format!("status:{}:{}", response.status, response.body.len()),
+            Err(error) => format!("error:{error:?}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,27 +233,6 @@ mod tests {
             futures_util::stream::iter(chunks),
             cap,
         ))
-    }
-
-    #[test]
-    fn reads_a_body_within_the_cap_whole() {
-        let body = read(vec![Ok(vec![1, 2]), Ok(vec![3])], 3).unwrap();
-        assert_eq!(body, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn stops_one_byte_past_the_cap_on_an_unsized_oversized_body() {
-        // A trailing error proves the read stops at the cap instead of
-        // draining the rest of the stream.
-        let endless = std::iter::repeat_with(|| Ok(vec![7u8; 4096]))
-            .take(1024)
-            .chain([Err(())]);
-        let body = read(endless.collect(), 10_000).unwrap();
-        assert_eq!(body.len(), 10_001);
-        // The real cap is what the client checks against.
-        let big = std::iter::repeat_with(|| Ok(vec![0u8; 65_536])).take(32);
-        let body = read(big.collect(), MAX_RESPONSE_BYTES).unwrap();
-        assert_eq!(body.len(), MAX_RESPONSE_BYTES + 1);
     }
 
     #[test]
