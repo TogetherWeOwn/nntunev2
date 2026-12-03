@@ -89,14 +89,13 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         let Some(found) = list.files.into_iter().find(|f| f.name == file.as_str()) else {
             return Err(MusicSourceError::NotFound);
         };
-        if !found.content_type.starts_with("audio/") {
+        let kind = found.content_type.as_bytes();
+        if kind.len() < 6 || !kind[..6].eq_ignore_ascii_case(b"audio/") {
             return Err(MusicSourceError::BadResponse("listed file is not audio"));
         }
         // The download carries the key, so it must stay on the source's origin.
         let base = self.config().base_url();
-        let origin = base[8..].find('/').map_or(base, |i| &base[..8 + i]);
-        if !config::signed_url_is_safe(&found.url) || !found.url.starts_with(&format!("{origin}/"))
-        {
+        if !config::signed_url_is_safe(&found.url) || !config::same_https_origin(base, &found.url) {
             return Err(MusicSourceError::BadResponse(
                 "signed url is not on the source origin",
             ));
@@ -282,12 +281,27 @@ mod tests {
         assert!(link(&s, "01-03.flac", 0).is_err(), "another job's listing");
         let s = script(vec![reply(200, &listing("j1", 900, ok, "text/html"))]);
         assert!(link(&s, "01-03.flac", 0).is_err());
+        let s = script(vec![reply(200, &listing("j1", 900, ok, "Audio/FLAC"))]);
+        assert!(link(&s, "01-03.flac", 0).is_ok(), "media types ignore case");
+        // Same origin spelled differently is still the source's origin.
+        let same = "https://Music.Example.COM:443/v1/files/01-03.flac";
+        let s = script(vec![reply(200, &listing("j1", 900, same, "audio/flac"))]);
+        assert_eq!(link(&s, "01-03.flac", 0).unwrap().url, same);
+        assert!(config::same_https_origin(
+            "https://music.example.com:443/api",
+            "https://music.example.com/v1/files/x"
+        ));
+        assert!(!config::same_https_origin(
+            "https://music.example.com/api",
+            "https://music.example.com:/x"
+        ));
         for bad in [
             "http://music.example.com/x",
             "https://127.0.0.1/x",
             "https://u@music.example.com/x",
             "https://music.example.com.evil.test/x",
             "https://files.example.com/x",
+            "https://music.example.com:8443/x",
         ] {
             let s = script(vec![reply(200, &listing("j1", 900, bad, "audio/flac"))]);
             assert!(link(&s, "01-03.flac", 0).is_err(), "{bad}");
@@ -301,6 +315,17 @@ mod tests {
             let s = script(vec![reply(200, &listing("j1", exp, url, "audio/flac"))]);
             assert_eq!(link(&s, "01-03.flac", 1_000).is_ok(), ok, "{exp}");
         }
+    }
+
+    #[test]
+    fn signed_link_is_a_get_that_retries_after_a_timeout() {
+        let url = "https://music.example.com/x";
+        let ok = reply(200, &listing("j1", 900, url, "audio/flac"));
+        let s = script(vec![Err(crate::TransportError::Timeout), ok]);
+        assert!(link(&s, "01-03.flac", 0).is_ok());
+        let sent = s.sent.borrow();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|r| r.method == Method::Get));
     }
 
     #[test]

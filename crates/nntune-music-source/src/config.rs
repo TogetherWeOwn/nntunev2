@@ -170,6 +170,25 @@ pub(crate) fn signed_url_is_safe(raw: &str) -> bool {
         && check_authority(authority).is_ok()
 }
 
+/// Whether two `https://` URLs share an origin: host compared without case,
+/// port defaulting to 443. Anything without a plain `https://host[:port]`
+/// authority (userinfo, other schemes) never matches.
+pub(crate) fn same_https_origin(a: &str, b: &str) -> bool {
+    fn origin(raw: &str) -> Option<(String, u16)> {
+        let rest = raw.strip_prefix("https://")?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.contains('@') {
+            return None;
+        }
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) if !h.starts_with('[') || h.ends_with(']') => (h, p.parse().ok()?),
+            _ => (authority, 443),
+        };
+        Some((host.to_ascii_lowercase(), port))
+    }
+    origin(a).is_some_and(|o| origin(b) == Some(o))
+}
+
 /// `host[:port]` must name a public DNS host or a public IP literal.
 /// DNS names are strict LDH labels whose last label starts with a letter,
 /// so nothing a WHATWG URL parser would read as an IPv4 address (`127.1`,
