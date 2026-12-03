@@ -91,7 +91,12 @@ def apply(env, read=provider_result, patch=provider_patch, settings=None):
     if target is None:
         return False
     workers, token = target
-    result = patch(f"{workers}/scripts/{NAME}/script-settings", token, {"observability": settings})
+    path = f"{workers}/scripts/{NAME}/script-settings"
+    try:
+        result = patch(path, token, {"observability": settings})
+    except Unavailable:
+        # The write may have committed with its response lost: decide from a fresh read.
+        result = read(path, token)
     return includes(field(result, "observability"), settings)
 
 

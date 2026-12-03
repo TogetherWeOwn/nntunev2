@@ -21,7 +21,9 @@ It applies them only after every read-only gate passes. The settings are
 Worker-level and survive a version rollback. If the job stops after the write,
 including when the provider response is lost, the Worker carries only the
 reviewed settings, and the next protected promotion reapplies and reads them
-back.
+back. A lost provider response is settled by reading the settings again. To
+switch web Logs or Traces off, land a reviewed change to that block and run the
+protected promotion.
 
 Automatic fetch spans can include outbound URL paths. Before enabling
 API traces, verify that each environment's mail endpoint keeps its credential in the

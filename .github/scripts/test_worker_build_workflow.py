@@ -163,6 +163,11 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         for drift in ({"traces": {"enabled": False}}, {"redact_query_string": 1}, {"logs": None}):
             result = {"observability": {**echoed["observability"], **drift}}
             self.assertFalse(apply(env, Mock(return_value=identity), Mock(return_value=result)), drift)
+        lost = Mock(side_effect=module["Unavailable"]("provider-transport"))
+        for readback, expected in ((echoed, True), ({"observability": None}, False)):
+            read = Mock(side_effect=[identity, readback])
+            self.assertIs(apply(env, read, lost), expected)
+            self.assertEqual(read.call_args_list[-1].args[0], f"{prefix}/scripts/nntune-web/script-settings")
         for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
             patch = Mock()
             self.assertFalse(apply(env, Mock(return_value=wrong), patch))
