@@ -1,5 +1,7 @@
 import importlib.util
 import json
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +13,7 @@ script = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(script)
 
 KEY = "k3y-value"
-URL = "https://source.example.com"
+URL = "https://catalog-api.example.com"
 
 
 class MusicSourceSecretTests(unittest.TestCase):
@@ -56,6 +58,9 @@ class MusicSourceSecretTests(unittest.TestCase):
 
     def test_refuses_a_url_that_is_not_a_bare_https_host(self):
         for url in ("", "http://source.example.com", "https://source.example.com/", "https://Source.example.com",
+                    "https://source.example.com.", "https://.example.com", "https://a..example.com",
+                    "https://-a.example.com", "https://a-.example.com", "https://localhost", "https://192.0.2.1",
+                    "https://source.example.com:8443", "https://" + "a" * 64 + ".com",
                     'https://a.example.com"\nX = "1'):
             with self.subTest(url=url):
                 with self.assertRaises(SystemExit) as raised:
@@ -71,6 +76,35 @@ class MusicSourceSecretTests(unittest.TestCase):
                     self.run_with(PRIVATE_S3_OUTCOME="success")
                 self.assertEqual(self.read("private-staging-s3.json"), {existing: "old"})
                 self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["private-staging-s3.json"])
+
+
+class ArmingStepTests(unittest.TestCase):
+    workflow = (Path(__file__).parents[1] / "workflows" / "deploy.yml").read_text()
+
+    def arm_script(self):
+        step = re.search(r"- name: Decide request-fulfilment arming\n(.*?)\n      - name:", self.workflow, re.S)
+        self.assertIsNotNone(step)
+        body = step.group(1).split("        run: |\n", 1)[1]
+        return "\n".join(line[10:] for line in body.splitlines())
+
+    def test_only_the_exact_value_true_arms(self):
+        for value, armed in ((None, "false"), ("", "false"), ("true", "true"), ("True", "false"),
+                             ("TRUE", "false"), ("1", "false"), (" true", "false")):
+            with self.subTest(value=value), tempfile.NamedTemporaryFile("r") as output:
+                env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": output.name}
+                if value is not None:
+                    env["REQUEST_FULFILMENT_STAGING_ENABLED"] = value
+                subprocess.run(["bash", "-euo", "pipefail", "-c", self.arm_script()], env=env, check=True)
+                self.assertEqual(output.read(), f"armed={armed}\n")
+
+    def test_later_steps_read_the_arming_output_not_the_variable(self):
+        self.assertEqual(self.workflow.count("vars.REQUEST_FULFILMENT_STAGING_ENABLED"), 1)
+        for needle in (
+            "REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}",
+            "&& steps.fulfilment-arm.outputs.armed == 'true'\n        env:\n          MUSIC_SOURCE_BASE_URL",
+            "(steps.fulfilment-arm.outputs.armed != 'true' || steps.music-source.outcome == 'success')",
+        ):
+            self.assertIn(needle, self.workflow)
 
 
 if __name__ == "__main__":

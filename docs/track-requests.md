@@ -134,19 +134,19 @@ refuses while another request for the same target is open.
 
 ## Source connection (fulfilment)
 
-Fulfilment talks to one generic music-source API through
-`workers/api/src/music_source_runtime.rs`. It is dormant: the source exists
-only when the API Worker var `REQUEST_FULFILMENT_ENABLED` is exactly `"1"`
-and the Worker secrets `MUSIC_SOURCE_BASE_URL` (`https://<host>`) and
-`MUSIC_SOURCE_API_KEY` are set and valid. Both settings are read only after
-the flag check, and neither is logged. Members never reach the source while
-`paid_member_requests` stays off.
+Fulfilment will reach one generic music-source API through
+`workers/api/src/music_source_runtime.rs`; arming only makes the
+configuration available, and requests start once a caller is wired. The
+source exists only when the API Worker var `REQUEST_FULFILMENT_ENABLED` is
+exactly `"1"` and the Worker secrets `MUSIC_SOURCE_BASE_URL`
+(`https://<host>`) and `MUSIC_SOURCE_API_KEY` are valid. Both are read only
+after the flag check and never logged. Paid members never reach the source
+while `paid_member_requests` stays off.
 
-Staging: the protected GitHub `staging` environment holds both values as
-secrets. One deploy step arms fulfilment only when the repository variable
-`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`. An armed deploy adds
-the var, merges both secrets into the deploy's single `--secrets-file` and
-refuses to deploy if that step did not succeed. Switch-off: unset that
-variable and redeploy, which drops the var and makes the source
-unavailable. The Worker keeps uploaded secrets across deploys, so also
-revoke the key at the source and delete both Worker secrets.
+Staging: the protected GitHub `staging` environment holds both secrets. One
+deploy step arms fulfilment only when the repository variable
+`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`; an armed deploy adds
+the var, merges both secrets into its single `--secrets-file`, and refuses
+to deploy if that fails. Switch-off: unset the variable and redeploy. The
+Worker keeps uploaded secrets, so also revoke the key at the source and
+delete both Worker secrets.

@@ -29,10 +29,28 @@ def target(environ):
     return OWN_FILE, False
 
 
+LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def is_host_url(url):
+    """`https://<dns name>` that the Worker's config also accepts: at least
+    two lowercase LDH labels of 1..63 bytes, a letter-first final label, at
+    most 253 bytes, and no port, path, IP literal or trailing dot."""
+    host = url.removeprefix("https://")
+    labels = host.split(".")
+    return (
+        url.startswith("https://")
+        and len(host) <= 253
+        and len(labels) >= 2
+        and all(LABEL.fullmatch(label) for label in labels)
+        and labels[-1][0].isalpha()
+    )
+
+
 def read_settings(environ):
     url = environ.get(URL_NAME, "")
     key = environ.get(KEY_NAME, "")
-    if not re.fullmatch(r"https://[a-z0-9.-]{1,253}", url):
+    if not is_host_url(url):
         raise SystemExit(f"{URL_NAME} is absent or not https://<lowercase host>.")
     if not re.fullmatch(r"[\x21-\x7e]{1,512}", key):
         raise SystemExit(f"{KEY_NAME} is absent or not 1..512 printable ASCII bytes.")
