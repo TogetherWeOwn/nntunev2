@@ -83,6 +83,17 @@ async fn seed(client: &tokio_postgres::Client) {
         .unwrap();
 }
 
+async fn supporters_of(client: &Client, user: &str) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM track_request_supporters WHERE user_id = $1",
+            &[&user],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
 #[tokio::test]
 async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let mut client = connect().await;
@@ -340,4 +351,353 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap()
         .get(0);
     assert_eq!(audited, 1);
+    // A fresh ask after the decline opens a new row (admin: unlimited).
+    assert_eq!(
+        create_on(
+            &mut client,
+            ADMIN,
+            &song_b,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-b2"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::Created("req-b2".into())
+    );
+    assert_eq!(
+        admin_set_status_on(
+            &mut client,
+            ADMIN,
+            "req-b",
+            RequestStatus::Declined,
+            1,
+            RequestStatus::Open,
+            "198.51.100.9",
+            NOW
+        )
+        .await
+        .unwrap(),
+        StatusOutcome::OpenConflict
+    );
+
+    // States: newest/open request per target, supporting flag, and own
+    // audio counts as available for its owner only.
+    client
+        .execute(
+            &format!(
+                "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+                 VALUES ('tr-own', 'tr-own', '{OTHER}', NULL, ARRAY[upper('{SONG_B}')])"
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    let wanted = [
+        (TargetKind::Recording, SONG_A.to_string()),
+        (TargetKind::Recording, SONG_B.to_string()),
+        (TargetKind::Release, RELEASE.to_string()),
+    ];
+    let states = target_states_on(&client, MEMBER, &wanted).await.unwrap();
+    let state = |mbid: &str| states.iter().find(|s| s.mbid == mbid).unwrap();
+    assert!(state(SONG_A).supporting && !state(SONG_A).available);
+    // MEMBER sees only their own (declined) request, plus the fact that
+    // someone else's open request is joinable; never its id.
+    assert_eq!(state(SONG_B).request_id.as_deref(), Some("req-b"));
+    assert_eq!(state(SONG_B).request_status.as_deref(), Some("declined"));
+    assert!(!state(SONG_B).supporting && state(SONG_B).open_request);
+    assert!(!state(SONG_B).available);
+    let admin_states = target_states_on(&client, ADMIN, &wanted).await.unwrap();
+    let a = admin_states.iter().find(|s| s.mbid == SONG_A).unwrap();
+    assert_eq!((a.request_id.as_deref(), a.open_request), (None, true));
+    let other_states = target_states_on(&client, OTHER, &wanted).await.unwrap();
+    assert!(other_states.iter().any(|s| s.mbid == SONG_B && s.available));
+    assert_eq!(
+        create_on(&mut client, OTHER, &song_b, monthly, month, NOW, "req-o")
+            .await
+            .unwrap(),
+        CreateOutcome::AlreadyAvailable
+    );
+
+    // Own audio does not fulfil; shared audio does, on the next sweep.
+    assert_eq!(sweep_fulfilled_on(&client, NOW + 5, None).await.unwrap(), 0);
+    client
+        .execute(
+            &format!(
+                "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+                 VALUES ('tr-shared', 'tr-shared', NULL, upper('{RELEASE}'), ARRAY[upper('{SONG_A}')])"
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    // Playable audio answers before any repeat, even while the request
+    // the caller supports is still open (not yet swept).
+    assert_eq!(
+        create_on(
+            &mut client,
+            MEMBER,
+            &song_a,
+            monthly,
+            month,
+            NOW,
+            "req-again"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::AlreadyAvailable
+    );
+    // A member read sweeps only that member's requests (OTHER: req-a).
+    assert_eq!(
+        sweep_fulfilled_on(&client, NOW + 5, Some(OTHER))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(sweep_fulfilled_on(&client, NOW + 5, None).await.unwrap(), 1);
+    let queue = admin_requests_on(&client).await.unwrap();
+    let status = |id: &str| {
+        queue
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| (row.status.clone(), row.resolved_at, row.revision))
+            .unwrap()
+    };
+    // The sweep's status change bumps the revision too.
+    assert_eq!(status("req-a"), ("fulfilled".into(), Some(NOW + 5), 1));
+    assert_eq!(status("req-r"), ("fulfilled".into(), Some(NOW + 5), 1));
+    assert_eq!(status("req-b2"), ("open".into(), None, 0));
+    assert_eq!(status("req-b").2, 1);
+    assert_eq!(queue[0].id, "req-b2", "open rows sort first");
+
+    // Plan features: unknown plans refuse, writes audit old-to-new.
+    assert_eq!(
+        admin_set_plan_feature_on(
+            &mut client,
+            ADMIN,
+            "gold",
+            0,
+            true,
+            Some(3),
+            "198.51.100.9",
+            NOW
+        )
+        .await
+        .unwrap(),
+        PlanFeatureOutcome::PlanMissing
+    );
+    assert_eq!(
+        admin_set_plan_feature_on(
+            &mut client,
+            MEMBER,
+            "plus",
+            0,
+            true,
+            Some(3),
+            "198.51.100.9",
+            NOW
+        )
+        .await
+        .unwrap(),
+        PlanFeatureOutcome::ActorNotAdmin
+    );
+    assert_eq!(
+        admin_set_plan_feature_on(
+            &mut client,
+            ADMIN,
+            "plus",
+            0,
+            false,
+            Some(3),
+            "198.51.100.9",
+            NOW
+        )
+        .await
+        .unwrap(),
+        PlanFeatureOutcome::Applied {
+            previous: Some((true, Some(2)))
+        }
+    );
+    let plus = plan_features_on(&client)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.plan_id == "plus")
+        .unwrap();
+    assert_eq!(
+        (
+            plus.enabled,
+            plus.monthly_quota,
+            plus.updated_at,
+            plus.revision
+        ),
+        (false, Some(3), NOW, 1)
+    );
+    // A spend under the now-disabled tier is refused in the transaction,
+    // whatever the handler read, and writes no supporter row.
+    let before = supporters_of(&client, MEMBER).await;
+    assert_eq!(
+        create_on(
+            &mut client,
+            MEMBER,
+            &song_b,
+            monthly,
+            (NOW + 1, month.1),
+            NOW,
+            "req-off"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::NotEligible
+    );
+    assert_eq!(supporters_of(&client, MEMBER).await, before);
+
+    // Erasing a request's only supporter retires its open row on the next
+    // ask: the asker starts a fresh request and never sees the old id.
+    const ERASED: &str = "tr-erased";
+    const SONG_W: &str = "7a1c0e1e-0000-4000-8000-0000000000e1";
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role) \
+             VALUES ('{ERASED}', 'tr-erased@example.test', 1, 'admin')"
+        ))
+        .await
+        .unwrap();
+    let song_w = target(TargetKind::Recording, SONG_W);
+    assert_eq!(
+        create_on(
+            &mut client,
+            ERASED,
+            &song_w,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-w"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::Created("req-w".into())
+    );
+    client
+        .batch_execute(&format!("DELETE FROM users WHERE id = '{ERASED}'"))
+        .await
+        .unwrap();
+    let orphan = target_states_on(&client, MEMBER, &[(TargetKind::Recording, SONG_W.into())])
+        .await
+        .unwrap();
+    assert!(!orphan[0].open_request && orphan[0].request_id.is_none());
+    assert_eq!(
+        create_on(
+            &mut client,
+            ADMIN,
+            &song_w,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-w2"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::Created("req-w2".into())
+    );
+    let old: i64 = client
+        .query_one(
+            "SELECT count(*) FROM track_requests WHERE id = 'req-w'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(old, 0);
+
+    // Allowances are re-checked in the transaction: a non-admin presenting
+    // the unlimited allowance (demoted after the handler read) is refused,
+    // and a deletion-fenced admin writes nothing.
+    assert_eq!(
+        create_on(
+            &mut client,
+            MEMBER,
+            &song_a,
+            Allowance::Unlimited,
+            month,
+            NOW,
+            "req-u"
+        )
+        .await
+        .unwrap(),
+        CreateOutcome::NotEligible
+    );
+    client
+        .batch_execute(&format!(
+            "UPDATE users SET deleting_at = now() WHERE id = '{ADMIN}'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        admin_set_status_on(
+            &mut client,
+            ADMIN,
+            "req-b2",
+            RequestStatus::Open,
+            0,
+            RequestStatus::Declined,
+            "198.51.100.9",
+            NOW
+        )
+        .await
+        .unwrap(),
+        StatusOutcome::ActorNotAdmin
+    );
+    // The admin queue sweep is gated the same way: with SONG_B now
+    // shared, a fenced admin's sweep writes nothing and req-b2 stays open.
+    client
+        .batch_execute(&format!(
+            "INSERT INTO library (idempotency_key, job_id, user_id, release_mbid, recording_mbids) \
+             VALUES ('tr-shared-b', 'tr-shared-b', NULL, NULL, ARRAY['{SONG_B}'])"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        admin_queue_on(&mut client, ADMIN, NOW + 6).await.unwrap(),
+        None
+    );
+    // A deletion-fenced member's read sweeps nothing either.
+    assert!(!member_sweep_on(&mut client, DELETING, NOW + 6)
+        .await
+        .unwrap());
+    let b2: String = client
+        .query_one("SELECT status FROM track_requests WHERE id = 'req-b2'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(b2, "open");
+
+    // The month window is half-open: a row at the next month's first
+    // second does not count against this month.
+    let used = usage_on(&client, MEMBER, month).await.unwrap();
+    client
+        .batch_execute(&format!(
+            "INSERT INTO track_request_supporters (request_id, user_id, requested_at) \
+             VALUES ('req-w2', '{MEMBER}', {})",
+            month.1
+        ))
+        .await
+        .unwrap();
+    assert_eq!(usage_on(&client, MEMBER, month).await.unwrap(), used);
+
+    // Account deletion cascades the member's supporter rows only.
+    client
+        .batch_execute(&format!(
+            "DELETE FROM library WHERE idempotency_key = 'tr-own'; DELETE FROM users WHERE id = '{OTHER}';"
+        ))
+        .await
+        .unwrap();
+    let a = admin_requests_on(&client)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == "req-a")
+        .unwrap();
+    assert_eq!(a.supporters, 1);
 }
