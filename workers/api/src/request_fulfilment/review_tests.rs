@@ -42,11 +42,17 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
     // A reviewer on an older version loses at the compare-and-set save.
     assert_eq!(decide(&d, approve("t1"), 0), ReviewOutcome::Conflict);
     assert_eq!(decide(&d, approve("nope"), 1), ReviewOutcome::Conflict);
-    // A version the admin never saw is refused before any decision.
-    assert_eq!(
-        decide(&d, ReviewDecision::Reject, 2),
-        ReviewOutcome::Conflict
+    // Another save lands after the read: the decision is refused before its
+    // save, though the caller's version now matches the stored one.
+    d.store.race_after_get.set(true);
+    let raced = decide(&d, ReviewDecision::Reject, 2);
+    let job = d.store.job("r1").unwrap();
+    assert!(
+        raced == ReviewOutcome::Conflict && job.version == 2,
+        "{job:?}"
     );
+    assert!(matches!(job.state, State::NeedsReview { .. }));
+    let d = in_review(recording(), true);
     let missing = review(&d, "nope", approve("t1"), 1, 10);
     assert_eq!(block_on(missing), Ok(ReviewOutcome::NotFound));
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
@@ -112,21 +118,15 @@ fn a_release_needs_a_candidate_with_a_source_album() {
 #[test]
 fn review_requeue_and_reject() {
     let d = in_review(recording(), true);
-    assert_eq!(
-        decide(&d, ReviewDecision::Requeue, 1),
-        ReviewOutcome::Applied
-    );
+    let requeued = decide(&d, ReviewDecision::Requeue, 1);
+    assert_eq!(requeued, ReviewOutcome::Applied);
     let job = d.store.job("r1").unwrap();
-    assert_eq!(
-        (job.state, job.attempts, job.due_at),
-        (State::Queued, 0, 10)
-    );
+    let state = (job.state, job.attempts, job.due_at);
+    assert_eq!(state, (State::Queued, 0, 10));
 
     let d = in_review(recording(), true);
-    assert_eq!(
-        decide(&d, ReviewDecision::Reject, 1),
-        ReviewOutcome::Applied
-    );
+    let rejected = decide(&d, ReviewDecision::Reject, 1);
+    assert_eq!(rejected, ReviewOutcome::Applied);
     let reason = "rejected_in_review".to_string();
     assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
     assert!(d.store.notices().is_empty());

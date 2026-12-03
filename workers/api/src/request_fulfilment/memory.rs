@@ -46,6 +46,8 @@ pub struct MemoryStore {
     /// Human request ids each job fulfils when it turns playable.
     joined: RefCell<BTreeMap<String, Vec<String>>>,
     fulfilled: RefCell<Vec<String>>,
+    /// Set: the next `get` is followed by another writer's save.
+    pub race_after_get: std::cell::Cell<bool>,
 }
 
 impl MemoryStore {
@@ -81,7 +83,6 @@ impl FulfilmentStore for MemoryStore {
         if let Some(live) = live {
             live.origin = Origin::Human;
             live.priority = live.priority.max(job.priority);
-            live.version += 1;
             joined
                 .entry(live.request_id.clone())
                 .or_default()
@@ -96,7 +97,15 @@ impl FulfilmentStore for MemoryStore {
     }
 
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
-        Ok(self.job(request_id))
+        let job = self.job(request_id);
+        let mut jobs = self.jobs.borrow_mut();
+        if let Some(j) = jobs
+            .get_mut(request_id)
+            .filter(|_| self.race_after_get.take())
+        {
+            j.version += 1;
+        }
+        Ok(job)
     }
 
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
@@ -140,13 +149,15 @@ impl FulfilmentStore for MemoryStore {
             return Ok(false);
         }
         let became_playable = job.state == State::Playable && current.state != State::Playable;
-        jobs.insert(
-            job.request_id.clone(),
-            FulfilmentJob {
-                version: expected_version + 1,
-                ..job.clone()
-            },
-        );
+        // A join changes no version, so a save never lowers what it raised.
+        let human = current.origin == Origin::Human;
+        let saved = FulfilmentJob {
+            origin: if human { Origin::Human } else { job.origin },
+            priority: current.priority.max(job.priority),
+            version: expected_version + 1,
+            ..job.clone()
+        };
+        jobs.insert(job.request_id.clone(), saved);
         if became_playable {
             for id in self
                 .joined
