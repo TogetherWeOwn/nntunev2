@@ -6304,7 +6304,6 @@ impl Store for PgStore {
                 batch.dedup();
                 let pairs = crate::catalogue::member_pair_arrays(&member);
                 let mut page = self.mirror_track_page(&pairs, cursor, limit).await?;
-                // A full batch may hold more member releases beyond it.
                 if page.next.is_none() && batch.len() > limit {
                     page.next = batch
                         .last()

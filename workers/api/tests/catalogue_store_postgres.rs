@@ -2602,7 +2602,7 @@ async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
             "INSERT INTO library (user_id, job_id, release_mbid, recording_mbids) VALUES ($1, $2, $3, ARRAY[upper($4)])",
             &[owner, &format!("job-{position}"), &release, &recording],
         ).await.unwrap();
-        if *position >= 700 {
+        if (700..800).contains(position) {
             continue; // Ledger-only: the mirror has no occurrence.
         }
         mirror.batch_execute(&format!(
@@ -2620,27 +2620,24 @@ fn own(owner: &'static str, positions: &[u32]) -> Vec<(&'static str, u32, u32)> 
 
 #[tokio::test]
 async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
-    let original = [11, 12, 21, 31, 32, 33, 51];
+    let original = [11, 12, 21, 31, 32, 33, 51, 801];
     let mut members = original.to_vec();
-    // Between pages 13/61 land ahead of the cursor, 14/22 behind; 41 is u2's.
-    // Ledger-only releases 70..72 fill a batch with no rows: skip cursor.
+    // 13/61 land ahead, 14/22 behind; 41 is u2's; 70..72 are ledger-only.
     let mut inserts = [13, 61, 14, 22].into_iter();
-    let (mut seen, mut cursor, mut pages) = (Vec::new(), None, 0);
+    let extra = [own("u1", &[701, 711, 721]), own("u2", &[41])].concat();
+    let (mut seen, mut cursor, mut pages, mut skipped) = (Vec::new(), None, 0, false);
     loop {
         pages += 1;
         assert!(pages < 20, "sweep must terminate");
-        let rows = [
-            own("u1", &members),
-            own("u1", &[701, 711, 721]),
-            own("u2", &[41]),
-        ]
-        .concat();
+        let rows = [own("u1", &members), extra.clone()].concat();
         let page = keyset_store(&rows)
             .await
             .catalogue_tracks_page("u1", cursor.as_ref(), 2)
             .await
             .unwrap();
         assert!(page.rows.len() <= 2);
+        skipped |=
+            page.rows.is_empty() && page.next.as_ref().is_some_and(|c| c.track_no == i16::MAX);
         seen.extend(page.rows.iter().map(|row| row.recording_mbid.clone()));
         members.extend(inserts.next());
         match page.next {
@@ -2648,16 +2645,15 @@ async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
             None => break,
         }
     }
-    let mut unique = seen.clone();
-    unique.sort();
-    unique.dedup();
+    assert!(skipped, "an empty page carried a release-end cursor");
+    let unique: std::collections::HashSet<_> = seen.iter().collect();
     assert_eq!(unique.len(), seen.len(), "no duplicates: {seen:?}");
     for n in original.into_iter().chain([13, 61]) {
         assert!(seen.contains(&keyset_ids(n).1), "missing {n}");
     }
-    for n in [14, 22, 41] {
-        assert!(!seen.contains(&keyset_ids(n).1), "unexpected {n}");
-    }
+    assert!([14, 22, 41]
+        .iter()
+        .all(|n| !seen.contains(&keyset_ids(*n).1)));
     let all = keyset_store(&own("u1", &members))
         .await
         .catalogue_tracks_page("u1", None, 100)
