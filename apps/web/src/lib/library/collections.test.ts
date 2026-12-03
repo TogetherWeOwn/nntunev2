@@ -58,7 +58,10 @@ it('accepts enabled member artwork only at the matching catalogue path', async (
 		.toEqual([[true, path], [true, artistPath]]);
 	expect(libraryArt({ release_mbid: id, art_url: cover }, 250)).toBe(`${path}?size=250`);
 	expect(libraryArt({ release_mbid: id, art_url: cover }, 500)).toBe(`${path}?size=500`);
+	const staging = cover.replace('art.nntune.com', 'stream-staging.nntune.com');
+	expect(libraryArt({ release_mbid: id, art_url: staging }, 250)).toBe(`${path}?size=250`);
 	for (const art_url of [path, `${cover}?size=250`, `${cover}#art`, cover.replace('art.nntune.com', 'art.example.test'),
+		cover.replace('art.nntune.com', 'art-staging.nntune.com'), cover.replace('art.nntune.com', 'staging.nntune.com'),
 		cover.replace('https://', 'https://member@'), cover.replace('0001/500', '0002/500')]) {
 		expect(libraryArt({ release_mbid: id, art_url }, 250)).toBeNull();
 	}
