@@ -133,6 +133,8 @@ attachment state in the private deployment record. Never record secret values.
    [Cloudflare rollback limits](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
    prohibit crossing a DO lifecycle migration. No new migration, Worker deletion,
    namespace deletion or durable-history deletion is an undo step here.
+   Rolling back past the failure-only runtime is safe mid-window: that build
+   keeps its windows under `windows:v2`, which the previous build never reads.
 3. On the first deployment there is no pre-creation version to restore. Keep the
    consumer unattached, pause the lane and preserve the Worker/namespace. Fix
    forward through an exact-head reviewed PR; do not invent a rollback ID.

@@ -580,19 +580,38 @@ test('receipts inside a lost-coverage tombstone cannot open a complete window; i
   bounded(h);
 });
 
-test('a window persisted with healthy rows by an older build is reduced over its failures only', async () => {
+test('a stored window holding healthy rows is reduced over its failures only', async () => {
   for (const [rows, posts] of [[[observation(false), observation(true)], 0], [[observation(true), observation(true)], 1]]) {
     const h = await harness();
-    h.storage.data.set('windows:v1', {
+    h.storage.data.set('windows:v2', {
       windows: [{ start: START, end: START + 60000, count: rows.length, shards: 1, incomplete: false }],
       lost: null, cooldownUntil: 0,
     });
-    h.storage.data.set(`rows:${START}:0`, rows);
+    h.storage.data.set(`rows:v2:${START}:0`, rows);
     h.storage.alarm = START + 60000;
     await h.restart(); await h.close();
     assert.equal(h.calls.fetch.length, posts, 'one stored failure plus one healthy row must not breach');
     assert.equal(h.storage.alarm, null);
   }
+});
+
+test('legacy rate windows are discarded, keep their cooldown, and are never written', async () => {
+  const h = await harness();
+  h.storage.data.set('windows:v1', {
+    windows: [{ start: START, end: START + 60000, count: 2, shards: 1, incomplete: false }],
+    lost: null, cooldownUntil: START + 300000,
+  });
+  h.storage.data.set(`rows:${START}:0`, [observation(true), observation(true)]);
+  h.storage.alarm = START + 60000;
+  await h.restart(); await h.close();
+  assert.equal(h.calls.fetch.length, 0, 'a legacy rate window must not be evaluated as failure-only');
+  assert.deepEqual([...h.storage.data.keys()].filter((key) => !key.startsWith('windows:v2')), [],
+    'legacy state and shards are deleted');
+  h.clock.now = START + 120000; await ingestBreach(h);
+  assert.equal(h.storage.data.has('windows:v1'), false, 'a rollback must find no legacy window to misread');
+  await h.restart(); await h.close(START + 180000);
+  assert.equal(h.calls.fetch.length, 0, 'the legacy cooldown still suppresses delivery');
+  bounded(h);
 });
 
 test('a 257-observation RPC batch is incomplete; its complete 256-row prefix cannot alert', async () => {

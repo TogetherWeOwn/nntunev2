@@ -11,7 +11,12 @@ const COOLDOWN_MS = 300000;
 const DELIVERY_MS = 5000;
 const SHARD_ROWS = 64;
 const VALUE_BYTES = 65536;
-const STATE_KEY = 'windows:v1';
+// Failure-only windows live under their own keys. The previous build's
+// rate windows (v1) hold healthy rows, so neither build may read the other's:
+// v1 state is discarded here, and a rollback finds no v1 window to misread.
+const STATE_KEY = 'windows:v2';
+const LEGACY_STATE_KEY = 'windows:v1';
+const LEGACY_SHARD_LIMIT = Math.ceil(OBSERVATION_LIMIT / SHARD_ROWS);
 const FLAGS = ['http_5xx', 'exception', 'exceeded_cpu', 'exceeded_memory'];
 const OUTCOMES = ['ok', 'exception', 'exceeded_cpu', 'exceeded_memory', 'unknown'];
 const PROJECTION_POLICY = {
@@ -120,11 +125,22 @@ export default {
   },
 };
 
-const shardKey = (window, index) => `rows:${window.start}:${index}`;
+const shardKey = (window, index) => `rows:v2:${window.start}:${index}`;
 const shardKeys = (window) => Array.from({ length: window.shards }, (_, i) => shardKey(window, i));
 
 async function readState(tx) {
-  return await tx.get(STATE_KEY) ?? { windows: [], lost: null, cooldownUntil: 0 };
+  const legacy = await tx.get(LEGACY_STATE_KEY);
+  const state = await tx.get(STATE_KEY);
+  if (legacy === undefined) return state ?? { windows: [], lost: null, cooldownUntil: 0 };
+  // Drop the legacy rate state and its bounded shards; keep only its cooldown.
+  const keys = [LEGACY_STATE_KEY];
+  for (const window of Array.isArray(legacy?.windows) ? legacy.windows.slice(0, 2) : []) {
+    if (!Number.isSafeInteger(window?.start)) continue;
+    for (let i = 0; i < LEGACY_SHARD_LIMIT; i += 1) keys.push(`rows:${window.start}:${i}`);
+  }
+  await tx.delete(keys);
+  const cooldownUntil = Number.isSafeInteger(legacy?.cooldownUntil) ? legacy.cooldownUntil : 0;
+  return state ?? { windows: [], lost: null, cooldownUntil };
 }
 
 async function saveState(tx, state) {
