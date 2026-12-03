@@ -256,6 +256,7 @@ pub struct FulfilmentJob {
     pub attempts: u32,
     pub due_at: i64,
     pub created_at: i64,
+    /// When the job entered its state; waits and retries keep it.
     pub updated_at: i64,
     /// Compare-and-set token; the store bumps it on every save.
     pub version: u64,

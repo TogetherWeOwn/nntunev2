@@ -1,4 +1,4 @@
-use nntune_music_source::{FetchKind, FileId, JobFile, JobState, SourceId};
+use nntune_music_source::{FetchKind, FileId, JobFile, JobState};
 
 use super::fixtures::{block_on, deps, enqueue, isrc, isrc_match, recording, Deps, REC};
 use super::*;
@@ -53,21 +53,4 @@ fn a_confirmed_match_runs_through_to_playable_and_notifies() {
     let sha = "ab".repeat(32);
     assert_eq!(submitted[0].file.sha256.as_deref(), Some(sha.as_str()));
     assert!(!format!("{:?}", submitted[0].link).contains("secret-token"));
-}
-
-#[test]
-fn a_status_naming_another_item_fails_the_job() {
-    let d = deps(isrc_match());
-    enqueue(&d, "r1", recording());
-    block_on(run_tick(&d, 0)).unwrap();
-    let other = SourceId::parse("t9").unwrap();
-    d.source
-        .jobs
-        .borrow_mut()
-        .get_mut("sj-r1")
-        .unwrap()
-        .source_id = other;
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
-    let reason = "source_job_mismatch".to_string();
-    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
 }

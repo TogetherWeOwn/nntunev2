@@ -18,7 +18,7 @@ const TICK_BATCH: usize = 16;
 /// Files linked and handed off per step; most files one source job may list.
 const PULL_BATCH: usize = 8;
 const MAX_JOB_FILES: usize = 100;
-/// A fetch or ingest fails this long after it began (polls keep `updated_at`).
+/// How long a fetch or ingest may run, from its `updated_at` (state entry).
 const DEADLINE_SECS: i64 = 2 * 86_400;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,6 +81,19 @@ fn later(mut job: Job, due: i64) -> Job {
     job
 }
 
+/// A fetch holding its slot frees it only on a rejection. A lost reply may
+/// hide a started source job, so other errors back off (capped) without end.
+fn held_failure(s: &FulfilmentSettings, job: Job, e: MusicSourceError, now: i64) -> Job {
+    use MusicSourceError as E;
+    let rejected = matches!(e, E::Unauthorized | E::BadRequest | E::NotFound);
+    if rejected || matches!(e, E::InvalidInput(_) | E::InvalidConfig(_)) {
+        return source_failure(s, job, e, now);
+    }
+    let mut endless = s.clone();
+    endless.max_attempts = u32::MAX;
+    retry(&endless, job, "source_unconfirmed", now)
+}
+
 /// A fetch holding its slot; `id` once the source job has started.
 fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
     let (slot_reserved, source_job_id) = (true, id);
@@ -123,8 +136,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
                     let state = held(scope, chosen, Some(fetch.job_id.to_string()));
                     transition(job, state, now, now)
                 }
-                // Idempotent by `client_ref`: no error proves that no job started.
-                Err(e) => source_failure(settings, job, e, now),
+                Err(e) => held_failure(settings, job, e, now),
             }
         }
         State::Fetching {
@@ -141,10 +153,11 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
                     fail(job, "source_job_mismatch", now)
                 }
                 Ok(fetch) => match fetch.state {
+                    // No cancel exists, so an overdue job keeps its slot and is watched.
                     JobState::Queued | JobState::Running
                         if now - job.updated_at >= DEADLINE_SECS =>
                     {
-                        fail(job, "fetch_overdue", now)
+                        wait(job, Some(3600), "fetch_overdue", now)
                     }
                     JobState::Queued | JobState::Running => later(job, now + POLL_SECS),
                     JobState::Failed { .. } => fail(job, "source_job_failed", now),
@@ -167,7 +180,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
                         transition(job, state, now, now)
                     }
                 },
-                Err(e) => source_failure(settings, job, e, now),
+                Err(e) => held_failure(settings, job, e, now),
             }
         }
         State::Pulling {
@@ -178,7 +191,6 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
             let Ok(job_id) = JobId::parse(&source_job_id) else {
                 return Ok(fail(job, "invalid_source_id", now));
             };
-            let now_unix = u64::try_from(now).unwrap_or(0);
             // An error keeps the tickets already issued, so no file is resent.
             let (id, c) = (source_job_id.clone(), chosen.clone());
             let keep = |files| Job {
@@ -196,6 +208,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
                 let Ok(file_id) = FileId::parse(&files[i].file_id) else {
                     return Ok(fail(keep(files), "invalid_source_id", now));
                 };
+                let now_unix = deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
                 let link = match deps.source().signed_link(&job_id, &file_id, now_unix).await {
                     Ok(link) if link.is_usable(now_unix) => link,
                     // The client reports an expired link as a bad response.
@@ -221,25 +234,28 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
             transition(job, State::Ingesting { files }, now, now)
         }
         State::Ingesting { mut files } => {
+            let mut error = None;
             for file in files.iter_mut().filter(|f| f.status == FileStatus::Pending) {
                 let ticket = file.ticket.clone().unwrap_or_default();
                 match deps.ingest().poll(&ticket).await {
                     Ok(IngestStatus::Pending) => {}
                     Ok(IngestStatus::Playable) => file.status = FileStatus::Playable,
                     Ok(IngestStatus::Failed { .. }) => file.status = FileStatus::Failed,
-                    Err(e) => return Ok(handoff_failure(settings, job, e, now)),
+                    Err(e) if !e.retryable => file.status = FileStatus::Failed,
+                    Err(e) => error = Some(e),
                 }
             }
-            if target_playable(&job.target, &files) {
-                transition(job, State::Playable, now, now)
-            } else if !files.iter().any(|f| f.status == FileStatus::Pending) {
-                fail(job, "ingest_failed", now)
-            } else if now - job.updated_at >= DEADLINE_SECS {
-                fail(job, "ingest_overdue", now)
-            } else {
-                let mut job = job;
-                job.state = State::Ingesting { files };
-                later(job, now + POLL_SECS)
+            // The target's own file decides; sibling tickets never hold it back.
+            let done = target_playable(&job.target, &files);
+            let pending = files.iter().any(|f| f.status == FileStatus::Pending);
+            let mut job = job;
+            job.state = State::Ingesting { files };
+            match error {
+                _ if done => transition(job, State::Playable, now, now),
+                Some(e) => retry(settings, job, e.code, now),
+                None if !pending => fail(job, "ingest_failed", now),
+                None if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
+                None => later(job, now + POLL_SECS),
             }
         }
         State::NeedsReview { .. } | State::Playable | State::Failed { .. } => job,
@@ -250,21 +266,18 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
     files.iter().any(|f| {
         f.status == FileStatus::Playable
             && (target.kind == TargetKind::Release
-                || f.recording_mbid.as_deref() == Some(target.mbid.as_str()))
+                || f.recording_mbid
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid)))
     })
 }
 
 /// Claims the track fetch's only file, or the one album file at the matched
 /// position whose ISRC (when both carry one) agrees; no others.
-fn identify_files(
-    target: &Target,
-    scope: FetchScope,
-    chosen: &Chosen,
-    files: Vec<JobFile>,
-) -> Vec<FileProgress> {
-    let single = scope == FetchScope::Track && files.len() == 1;
-    let c = &chosen.candidate;
-    let mut out: Vec<FileProgress> = files
+fn identify_files(t: &Target, s: FetchScope, ch: &Chosen, fs: Vec<JobFile>) -> Vec<FileProgress> {
+    let single = s == FetchScope::Track && fs.len() == 1;
+    let c = &ch.candidate;
+    let mut out: Vec<FileProgress> = fs
         .into_iter()
         .map(|f| {
             let isrc = f.isrc.as_ref().map(|v| v.as_str().to_owned());
@@ -277,13 +290,10 @@ fn identify_files(
                     && f.disc_number == c.disc_number
                     && f.track_number.is_some()
                     && f.track_number == c.track_number);
-            let is_target = target.kind == TargetKind::Recording && same_isrc && same_slot;
+            let is_target = t.kind == TargetKind::Recording && same_isrc && same_slot;
+            let recording_mbid = ch.recording_mbid.clone().filter(|_| is_target);
             FileProgress {
-                recording_mbid: if is_target {
-                    chosen.recording_mbid.clone()
-                } else {
-                    None
-                },
+                recording_mbid,
                 file_id: f.file_id.to_string(),
                 isrc,
                 disc_number: f.disc_number,
