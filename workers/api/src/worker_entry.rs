@@ -1256,6 +1256,11 @@ pub(crate) mod private_browser_custody;
 #[path = "private_browser_worker.rs"]
 pub(crate) mod private_browser_worker;
 
+/// Only ordinary app connections (gate `Some(false)`) and Env-less test stores pool.
+fn reuses_app_connection(gate: Option<Option<bool>>) -> bool {
+    matches!(gate, None | Some(Some(false)))
+}
+
 struct PgStore {
     env: Option<Env>,
     trace_id: String,
@@ -1461,8 +1466,7 @@ where
     test_connect_store(connect, Default::default())
 }
 
-/// [`playback_store_for_postgres_test`] with one checkout per Store call, so
-/// a fault fixture can hand its connection to one exact operation.
+/// [`playback_store_for_postgres_test`] with one checkout per Store call.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub fn unpooled_playback_store_for_postgres_test<F, Fut>(connect: F) -> impl Store + SingleUseStore
 where
@@ -1472,10 +1476,8 @@ where
     test_connect_store(connect, crate::postgres::AppClientSlot::unpooled())
 }
 
-/// Test-only: backend PIDs seen by a finished loan, the next call, and the
-/// call after a loan whose statement a 100 ms `bounded` budget cut off, plus
-/// whether that expired call failed. Reuse keeps the first PID; the expired
-/// loan must be discarded, so the third call needs a fresh connection.
+/// Test-only: backend PIDs of a finished loan, the next call, and the call
+/// after a 100 ms budget cuts a loan off, plus whether that call failed.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 pub async fn pooled_loan_expiry_for_postgres_test<F, Fut>(connect: F) -> (i32, i32, i32, bool)
 where
@@ -2344,19 +2346,19 @@ impl PgStore {
         Ok(())
     }
 
-    /// The request's app connection: the idle one a previous Store call
-    /// returned, else a fresh [`Self::connect_owned`]. It returns to the slot
-    /// on drop unless a deadline cut its operation off or it closed.
+    /// The request's idle app connection, else a fresh [`Self::connect_owned`].
     async fn connect(&self) -> Result<crate::postgres::PooledClient<'_>, StoreError> {
-        if let Some(client) = self.app_client.take_open() {
-            return Ok(crate::postgres::PooledClient::new(client, &self.app_client));
+        // Re-run the arming gate per checkout: trial and smoke connections redial.
+        let shared = reuses_app_connection(self.env.as_ref().map(trial_database_armed));
+        let slot = shared.then_some(&self.app_client);
+        if let Some(client) = slot.and_then(crate::postgres::AppClientSlot::take_open) {
+            return Ok(crate::postgres::PooledClient::new(client, slot));
         }
         let client = self.connect_owned().await?;
-        Ok(crate::postgres::PooledClient::new(client, &self.app_client))
+        Ok(crate::postgres::PooledClient::new(client, slot))
     }
 
-    /// A fresh app connection that never joins the request slot. Callers
-    /// that leave session state behind (the owned billing BEGIN) use this.
+    /// A fresh connection outside the slot, for the owned billing `BEGIN`.
     async fn connect_owned(&self) -> Result<PgClient, StoreError> {
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         if self.webhook_ack_control() {
@@ -12684,8 +12686,7 @@ mod tests {
         );
     }
 
-    /// Records whether a loan dropped with this probe would be discarded:
-    /// whether any deadline expired while it was out.
+    /// Records whether a deadline expired while this probe's loan was out.
     struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>, u64);
 
     impl Drop for ExpiryProbe {
@@ -12698,20 +12699,6 @@ mod tests {
         let seen = std::rc::Rc::new(std::cell::Cell::new(None));
         let probe = ExpiryProbe(std::rc::Rc::clone(&seen), crate::postgres::expiries());
         (probe, seen)
-    }
-
-    #[test]
-    fn deadline_expiry_discards_the_cut_off_loan() {
-        let (probe, seen) = probe();
-        let mut bounded = Box::pin(PgStore::bounded(
-            async move {
-                let _probe = probe;
-                std::future::pending::<Result<u8, StoreError>>().await
-            },
-            25,
-        ));
-        assert!(poll_bounded_to_ready(bounded.as_mut()).is_err());
-        assert_eq!(seen.get(), Some(true), "the cut-off loan must be discarded");
     }
 
     #[test]
@@ -12731,10 +12718,20 @@ mod tests {
     }
 
     #[test]
-    fn a_loan_with_no_expiry_is_kept_for_reuse() {
-        let (probe, seen) = probe();
-        drop(probe);
-        assert_eq!(seen.get(), Some(false));
+    fn trial_and_smoke_connections_redial_every_store_call() {
+        // Shared: Env-less test stores and ordinary app connections. Redialed:
+        // armed trial/smoke connections and a closed gate (past the deadline).
+        let gates = [None, Some(Some(false)), Some(Some(true)), Some(None)];
+        assert_eq!(gates.map(reuses_app_connection), [true, true, false, false]);
+        let source = include_str!("worker_entry.rs");
+        let connect = source
+            .split_once("async fn connect(&self) -> Result<crate::postgres::PooledClient")
+            .unwrap()
+            .1;
+        let connect = connect.split_once("\n    }\n").unwrap().0;
+        let gate =
+            connect.find("reuses_app_connection(self.env.as_ref().map(trial_database_armed))");
+        assert!(gate.is_some_and(|gate| connect.find("take_open").is_some_and(|take| gate < take)));
     }
 
     #[test]

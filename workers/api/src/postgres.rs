@@ -166,8 +166,7 @@ thread_local! {
     static EXPIRIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts `with_deadline` expiries in this isolate. A loan that was out during
-/// any expiry is discarded: a cut-off statement may still be in flight on it.
+/// Isolate `with_deadline` expiries: a loan out during any expiry is discarded.
 pub(crate) fn note_expiry() {
     EXPIRIES.with(|count| count.set(count.get() + 1));
 }
@@ -212,12 +211,13 @@ impl AppClientSlot {
 /// An app connection on loan from the request's [`AppClientSlot`].
 pub(crate) struct PooledClient<'a> {
     client: Option<PgClient>,
-    slot: &'a AppClientSlot,
+    slot: Option<&'a AppClientSlot>,
     loaned_at: u64,
 }
 
 impl<'a> PooledClient<'a> {
-    pub(crate) fn new(client: PgClient, slot: &'a AppClientSlot) -> Self {
+    /// A loan that returns to `slot` on drop, or closes when `slot` is `None`.
+    pub(crate) fn new(client: PgClient, slot: Option<&'a AppClientSlot>) -> Self {
         Self {
             client: Some(client),
             slot,
@@ -243,7 +243,9 @@ impl std::ops::DerefMut for PooledClient<'_> {
 impl Drop for PooledClient<'_> {
     fn drop(&mut self) {
         if let Some(client) = self.client.take() {
-            self.slot.put(client, self.loaned_at);
+            if let Some(slot) = self.slot {
+                slot.put(client, self.loaned_at);
+            }
         }
     }
 }
