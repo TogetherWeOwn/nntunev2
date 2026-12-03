@@ -128,6 +128,7 @@ fn fold(
 
 pub(super) async fn check() -> Result<(), &'static str> {
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "worker-exact-target-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,

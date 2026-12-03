@@ -176,7 +176,7 @@ fn internal_render_forwards_the_trace_to_render() {
 
 #[test]
 fn pgstore_connect_hands_the_request_trace_to_connection_diagnostic() {
-    let body = method_body(production_source(), "async fn connect(&self)");
+    let body = method_body(production_source(), "async fn connect_owned(&self)");
     assert!(
         body.contains("let trace_id = self.trace_id.clone();"),
         "connect must own the store's request trace for the driver task \

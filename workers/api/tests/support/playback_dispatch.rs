@@ -211,6 +211,53 @@ fn stream_fixture_requires_hosted_actions_without_host_scratch() {
 }
 
 #[tokio::test]
+async fn one_request_reuses_one_app_connection_across_store_calls() {
+    use std::{cell::Cell, rc::Rc};
+    with_playback_account(async |fx| {
+        let checkouts = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&checkouts);
+        let store = playback_store_for_postgres_test(move || {
+            counted.set(counted.get() + 1);
+            playback_client()
+        });
+        // Issuance reads the session, deletion, holder, subscription, caps
+        // and usage before acquisition: seven Store calls, one connection.
+        let new_play = fx.request(
+            "POST",
+            "/v1/plays",
+            json!({"track_id": TRACK, "session_id": "player"}),
+        );
+        let issued = dispatch(&store, &fx.cfg, fx.now, &new_play).await;
+        assert_eq!(issued.status, 200);
+        assert_eq!(
+            checkouts.get(),
+            1,
+            "every Store call in the request reuses one connection"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_expired_loan_is_discarded_so_the_next_store_call_dials_fresh() {
+    use nntune_api::worker_entry::pooled_loan_expiry_for_postgres_test;
+    use std::{cell::Cell, rc::Rc};
+    let checkouts = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&checkouts);
+    let (first, reused, after_expiry, expired, closed) =
+        pooled_loan_expiry_for_postgres_test(move || {
+            counted.set(counted.get() + 1);
+            playback_client()
+        })
+        .await;
+    assert!(expired, "the 100 ms budget must cut pg_sleep(5) off");
+    assert_eq!(reused, first, "a finished loan is reused");
+    assert_ne!(after_expiry, first, "the cut-off loan must never be reused");
+    assert!(closed, "a closed gate must not reuse the client");
+    assert_eq!(checkouts.get(), 2, "only the expiry redials");
+}
+
+#[tokio::test]
 async fn issued_public_grant_bills_delivered_union_but_unused_grant_does_not() {
     with_playback_account(async |fx| {
         let store = playback_store();

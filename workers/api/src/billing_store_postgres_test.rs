@@ -76,6 +76,7 @@ async fn with_store<T>(
     let drivers = Rc::new(RefCell::new(Vec::new()));
     let driver_slots = Rc::clone(&drivers);
     let store = PgStore {
+        app_client: Default::default(),
         env: None,
         trace_id: "native-billing-store-test".into(),
         mirror_binding: MirrorBinding::Unconfigured,
@@ -92,6 +93,9 @@ async fn with_store<T>(
         test_mirror: None,
     };
     let result = run(&store).await;
+    // The request slot keeps the last idle connection for reuse; release it
+    // so every driver below can close.
+    drop(store.app_client.take_open());
     let drivers = drivers.take();
     assert_eq!(drivers.len(), expected_connections);
     // Join before discarding the Store to verify the caller released every client.
