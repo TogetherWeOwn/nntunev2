@@ -447,7 +447,7 @@ the plan's `ref`, `verdict: "approve"`, the release reviewer's `model`
 and a `reference` to the review recorded in the task thread. Malformed
 entries refuse every write. A plan binds a fresh nonce, the mirror host
 and branch user, the runner bytes, receipts, schema and replay
-checkpoint, and is consumed when a write starts. Units and checkpoint
+checkpoint, and the first write dispatch with it consumes it. Units and checkpoint
 are rechecked before each migration and at the end. After a refusal or a
 restored backup, plan again and continue from what it reports.
 
@@ -458,6 +458,11 @@ Production reuses this mirror through a read-only Hyperdrive
 follow the [production release](../../CONTRIBUTING.md#production-releases)
 gate with an announced catalogue read window.
 
+0. Install the host script from the merged `main` SHA before the first
+   mirror dispatch and after any change to it (a new schema pin, for
+   example): as root, write `git show <sha>:containers/mb-import/staging_replay_deploy.py`
+   to `/usr/local/libexec/nntunev2-mb-staging` (root-owned, 0755) and
+   check its SHA-256 against that blob.
 1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
    the export refresh timer must stay inactive while replay owns the
    checkpoint). Disable and stop it and wait until its service is inactive.

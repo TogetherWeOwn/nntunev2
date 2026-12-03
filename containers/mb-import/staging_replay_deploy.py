@@ -334,6 +334,14 @@ def mirror(mode, ref, proof, read, migrator):
 
 
 def locked_mirror(mode, ref, proof, read, migrator):
+    receipt = DEPLOY / "mirror-plan.json"
+    issued = {"nonce": os.urandom(16).hex(), "ref": ref}
+    if mode != "mirror-plan":
+        # Each issuance is unique and consumed by the first write attempt, so any refusal needs a new approval.
+        require(receipt.is_file(), "stale_plan")
+        issued = json.loads(receipt.read_text())
+        require(proof == issued["plan"], "stale_plan")
+        receipt.unlink()
     entries = mirror_entries(read)
     quiet(migrator, None)
     remote = mirror_state(migrator)
@@ -343,10 +351,6 @@ def locked_mirror(mode, ref, proof, read, migrator):
     state = {key: value for key, value in plan.items() if key not in sizes}
     # Bound to the code that writes, not the SHA, so an approval can merge before the write.
     code = [hashlib.sha256(read(path)).hexdigest() for path in RUNNER]
-    receipt = DEPLOY / "mirror-plan.json"
-    # Each issuance is unique, so a refused or interrupted step always needs a new approval.
-    require(mode == "mirror-plan" or receipt.is_file(), "stale_plan")
-    issued = {"nonce": os.urandom(16).hex(), "ref": ref} if mode == "mirror-plan" else json.loads(receipt.read_text())
     branch = [migrator["PGHOST"], migrator["PGUSER"]]
     digest = hashlib.sha256(json.dumps(
         ["mirror", issued["nonce"], issued["ref"], branch, code, entries, state, remote, owner]).encode()).hexdigest()
@@ -354,12 +358,11 @@ def locked_mirror(mode, ref, proof, read, migrator):
         publish(receipt, json.dumps({**issued, "plan": digest}).encode(), 0o600)
         print(json.dumps({"plan": digest, "ref": ref, **plan}))
         return
-    require(proof == digest == json.loads(receipt.read_text())["plan"], "stale_plan")
+    require(proof == digest, "stale_plan")
     require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
     # Recording historic receipts is its own approved step; it never runs with an apply.
     step = plan["record"] if mode == "mirror-record" else plan["apply"]
     require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
-    receipt.unlink()
     for file, sha in step:
         quiet(migrator, remote)
         apply_migration(read, ref, migrator, file, mode == "mirror-record")
