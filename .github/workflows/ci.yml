@@ -1174,7 +1174,8 @@ jobs:
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --test billing_reconcile_postgres
           inventory="$(cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib worker_entry::subsonic_pg::postgres_tests -- --list)"
           printf '%s\n' "$inventory"
-          test "$(printf '%s\n' "$inventory" | grep -c '^worker_entry::subsonic_pg::postgres_tests::.*: test$')" -eq 15
+          test "$(printf '%s\n' "$inventory" | grep -c '^worker_entry::subsonic_pg::postgres_tests::.*: test$')" -eq 16
+          printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::app_role_grants_are_exactly_what_subsonic_paths_use: test'
           printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_credential_mutations_keep_the_cap_and_fences: test'
           printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_credential_projection_charges_bounded_fields: test'
           printf '%s\n' "$inventory" | grep -Fx 'worker_entry::subsonic_pg::postgres_tests::staging_account_projects_only_bounded_email_and_live_role_flags: test'
@@ -1192,6 +1193,31 @@ jobs:
           cargo test --locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name" -- --exact
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Prove the trial app role's Subsonic grants on disposable PostgreSQL
+        if: matrix.leg == 'retry'
+        env:
+          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_subsonic_acl_ci
+        run: |
+          set -euo pipefail
+          psql postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE nntune_subsonic_acl_ci TEMPLATE nntune_ci'
+          # The same overlay and ledger tables the trial target has, so every
+          # reviewed app grant resolves.
+          for pair in storage_s3_locator_intents:workers/api/tests/fixtures/storage_s3_locator_schema.sql \
+                      catalogue_s3_sources:workers/ingest/tests/fixtures/catalogue_source_schema.sql \
+                      private_library_admissions:workers/api/src/private_library_schema.sql; do
+            if [ "$(psql "$NNTUNE_TEST_DATABASE_URL" -X -At -c "SELECT to_regclass('public.${pair%%:*}') IS NULL")" = t ]; then
+              psql "$NNTUNE_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 -1 -f "${pair#*:}"
+            fi
+          done
+          psql "$NNTUNE_TEST_DATABASE_URL" -X -v ON_ERROR_STOP=1 \
+            -c 'CREATE TABLE IF NOT EXISTS public.schema_migrations (file text PRIMARY KEY, sha256 text NOT NULL)'
+          NNTUNE_TEST_APP_GRANTS_SQL="$(python3 -B .github/scripts/staging_trial_selfhost_app_acl.py --ci-grants nntune_ci_subsonic_app)"
+          export NNTUNE_TEST_APP_GRANTS_SQL
+          test_name='worker_entry::subsonic_pg::postgres_tests::app_role_grants_are_exactly_what_subsonic_paths_use'
+          args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
+          cargo test "${args[@]}" -- --exact --ignored | tee "$RUNNER_TEMP/subsonic-acl-test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/subsonic-acl-test.log"
       # Each mutant recompiles the API crate, so the retry mutants get a leg.
       - name: Kill session refresh retry mutants on disposable PostgreSQL
         if: matrix.leg == 'mutants'

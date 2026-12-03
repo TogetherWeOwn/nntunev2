@@ -74,7 +74,11 @@ table-level `DELETE` on `users`, so keep the catalog synthetic throughout
 the trial. Use only email-bound `@example.test` invites and repeat the
 read-only audit immediately before arming and after containment, before
 withdrawing the app role. The migration ledger grants only
-`SELECT (file, sha256)`.
+`SELECT (file, sha256)`. Subsonic credentials get column `SELECT`, mint
+`INSERT` and the verify and revoke `UPDATE` columns, never `DELETE`. To roll
+back only that grant, run `REVOKE ALL ON public.subsonic_credentials FROM
+nntune_trial_app;` in the same bootstrap transaction shape, then audit with
+the previous revision.
 
 Verify the new role over the pinned TLS route and complete the
 [disarmed Hyperdrive probe](../../docs/ops/private-staging-trial.md#stage-c2-hyperdrive-origin-connection)
