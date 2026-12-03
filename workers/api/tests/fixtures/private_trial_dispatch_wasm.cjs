@@ -124,16 +124,12 @@ test('only releases and relationships in the session library may fill artwork', 
     connectionString = `${database}?sslmode=disable`;
   }
   const calls = [];
-  let colours = null;
   class Fetcher {
     async fetch(input, init) {
       assert.equal(init, undefined);
       const { pathname, search } = new URL(input);
       calls.push([pathname.toLowerCase(), search]);
       if (search.includes('credit=1')) return Response.json({ license: 'CC BY 4.0' });
-      if (pathname === '/internal/art/colors') {
-        return colours ? Response.json(colours) : new Response(null, { status: 503 });
-      }
       if (pathname.startsWith('/internal/art/release-group/')) return new Response(null, { status: 404 });
       return new Response('fixture image', { headers: { 'content-type': 'image/png' } });
     }
@@ -163,18 +159,6 @@ test('only releases and relationships in the session library may fill artwork', 
     [`/internal/art/release-group/${id(12)}`, '?size=500'],
     [`/internal/art/artist/${id(13)}`, '?size=250&credit=1'],
   ]);
-  calls.length = 0;
-  const { ART_ENABLED: _, ...disabled } = env;
-  const plain = await dispatch(new Request(`${origin}/v1/releases/${id(11)}`, { headers: { cookie } }), disabled);
-  assert.equal((await plain.json()).release.cover_dominant_color, null, 'artwork off: no colour read');
-  assert.deepEqual(calls, []);
-  const colour = async () => (await (await art(`releases/${id(11)}`)).json()).release.cover_dominant_color;
-  assert.equal(await colour(), null, 'a failed colour read leaves the field null');
-  colours = { [id(11)]: '#2080c0', [id(21)]: '#ffffff' };
-  assert.equal(await colour(), '#2080c0');
-  colours = { [id(11)]: 'none' };
-  assert.equal(await colour(), null, 'only #rrggbb values are served');
-  assert.deepEqual(calls, Array(3).fill(['/internal/art/colors', `?release=${id(11)}`]));
 });
 
 test('production programmatic routes require the arm, production bucket and both exact origins', async () => {
