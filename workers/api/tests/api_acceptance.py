@@ -15,6 +15,7 @@ import argparse, contextlib, json, os, sys, urllib.error, urllib.parse, urllib.r
 STREAM_ORIGINS = {"https://nntune.com": "https://stream.nntune.com",
                   "https://staging.nntune.com": "https://stream-staging.nntune.com"}
 RANGE = 1024
+USER_AGENT = "nntune-api-acceptance/1"
 
 
 class Failure(Exception):
@@ -44,7 +45,8 @@ class Client:
         """Access headers belong to the API origin only; stream requests carry just the grant."""
         data = None if body is None else json.dumps(body).encode()
         access = self.access if url.startswith(self.base + "/") else {}
-        h = {"authorization": f"Bearer {token}", **access, **(headers or {}),
+        # A named client: the edge refuses urllib's default User-Agent (error 1010).
+        h = {"user-agent": USER_AGENT, "authorization": f"Bearer {token}", **access, **(headers or {}),
              **({} if data is None else {"content-type": "application/json"})}
         req = urllib.request.Request(url, data=data, method=method, headers=h)
         try:

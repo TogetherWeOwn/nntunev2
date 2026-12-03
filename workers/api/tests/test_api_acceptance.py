@@ -20,7 +20,8 @@ class FakeStream(BaseHTTPRequestHandler):
 
     def do_GET(self):
         lo, hi = map(int, self.headers["range"].removeprefix("bytes=").split("-"))
-        self.seen.append((self.path, self.headers.get("authorization"), self.headers.get("cf-access-client-id")))
+        self.seen.append((self.path, self.headers.get("authorization"), self.headers.get("cf-access-client-id"),
+                          self.headers.get("user-agent")))
         body = AUDIO[lo:hi + 1]
         self.send_response(206)
         self.send_header("content-range", self.content_range or f"bytes {lo}-{hi}/{len(AUDIO)}")
@@ -47,7 +48,7 @@ class StreamLegTest(unittest.TestCase):
 
     def test_two_ranges_with_the_grant_only(self):
         self.assertEqual(acc.stream_ranges(self.client, TRACK, self.play), "streamed")
-        self.assertEqual(FakeStream.seen, [(f"/play/{TRACK}", f"Bearer {GRANT}", None)] * 2)
+        self.assertEqual(FakeStream.seen, [(f"/play/{TRACK}", f"Bearer {GRANT}", None, acc.USER_AGENT)] * 2)
 
     def test_grant_never_sent_to_another_url(self):
         for url in ("https://stream.example.test/play/track-1", f"{self.stream}/play/other"):
