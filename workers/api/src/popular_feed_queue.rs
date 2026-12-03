@@ -4,7 +4,11 @@
 //! matched`, in pick order) and queues each as an `auto-popular` fulfilment
 //! job under its deterministic id, so the job always runs below human
 //! requests. A recording that already has a job of any origin or state is
-//! left alone. Dormant: nothing calls this yet, and the queue refuses
+//! left alone. The lookup and insert are separate calls, so a human
+//! request racing the feed can still leave a low-priority auto job beside
+//! it; ruling that out (and a later human request on an auto-queued
+//! recording) needs an atomic per-target rule in the 161q-B store, not
+//! here. Dormant: nothing calls this yet, and the queue refuses
 //! every enqueue while fulfilment is disabled.
 
 use crate::request_fulfilment::{

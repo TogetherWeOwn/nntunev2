@@ -2,9 +2,9 @@ use super::*;
 use crate::request_fulfilment::memory::MemoryDeps;
 use crate::request_fulfilment::{FulfilmentSettings, Origin, State};
 
-const A: &str = "11111111-1111-4111-8111-111111111111";
-const B: &str = "22222222-2222-4222-8222-222222222222";
-const C: &str = "33333333-3333-4333-8333-333333333333";
+const A: &str = "a1111111-1111-4111-8111-11111111111a";
+const B: &str = "b2222222-2222-4222-8222-22222222222b";
+const C: &str = "c3333333-3333-4333-8333-33333333333c";
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(futures_util::task::noop_waker_ref());
