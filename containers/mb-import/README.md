@@ -639,7 +639,11 @@ widened set and fetch packets. The run report carries `backfilled` rows. A
 lost commit retries as a no-op; removing a link type fails closed with
 `link_allowlist_narrowed`. Ship a widened allowlist through the normal
 rollback, plan and apply sequence, so the first cycle performs the backfill
-before the timer is enabled.
+before the timer is enabled. After a backfill, never apply a replay build
+whose `LINKS` omits a published type: that build would drop those links
+from the source store but leave their mirror rows, and the recorded marker
+would stop a later backfill from repairing them. To undo a backfill, restore
+the pre-backfill provider backup and the matching source store together.
 
 To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and the matching local source

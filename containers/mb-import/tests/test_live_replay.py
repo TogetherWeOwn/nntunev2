@@ -97,6 +97,31 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(replay.published_links(self.db), replay.LINKS)
         self.assertEqual(self.backfill(), (0, []))
 
+    def test_interrupted_link_marker_write_leaves_the_legacy_set(self):
+        real = self.db
+
+        class Interrupt:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def __enter__(self):
+                return real.__enter__()
+
+            def __exit__(self, *exc):
+                return real.__exit__(*exc)
+
+            def executemany(self, *args):
+                raise KeyboardInterrupt
+
+        self.db = Interrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.backfill()
+        self.db = real
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        rows, (script,) = self.backfill()
+        self.assertEqual(rows, 4)
+        self.assertNotIn(b"youtube", script)
+
     def test_link_backfill_refuses_a_moved_checkpoint_or_narrowed_allowlist(self):
         with patch.object(replay, "mirror_state", return_value=(self.base[0][0] - 1, self.base[0][1])), \
                 patch.object(replay, "psql") as sql, self.assertRaisesRegex(RefreshError, "checkpoint_diverged"):
@@ -150,7 +175,7 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(replay.backfill_links(self.db, self.work), 4)
         self.assertEqual(sql("SELECT count(*) FROM mb_artist_url"), "4")
         removal = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest, (
-            change("l_artist_url", "d", {"id": "304"}, {}),
+            change("l_artist_url", "d", {"id": "340"}, {}),
         ))
         self.assertTrue(replay.stage_packet(self.db, removal, self.work))
         self.assertEqual(replay.publish(self.db, self.work)[0], removal.sequence)

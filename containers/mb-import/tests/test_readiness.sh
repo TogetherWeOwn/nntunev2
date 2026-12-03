@@ -119,7 +119,7 @@ grep -Fq "EXECUTE release_search(convert_from(decode('612072656c65617365', 'hex'
 echo 'ok: PostgreSQL received the normalized release search term'
 
 echo '=== Wrong evidence against completed import ==='
-expect_readiness 1 mismatch 'url: mismatch cursor=None rows=3 dlq=0' \
+expect_readiness 1 mismatch 'url: mismatch cursor=None rows=5 dlq=0' \
   'recording: mismatch cursor=2 rows=2 dlq=0' \
   'probe 1: search=ok recordings=mismatch' 'probe 2: search=mismatch recordings=ok' 'readiness: FAIL'
 

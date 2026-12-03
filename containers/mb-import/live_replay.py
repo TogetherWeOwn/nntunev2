@@ -153,6 +153,8 @@ def backfill_links(db, work):
         sql.seek(0)
         psql(script=sql)
     with db:
+        # One SQLite transaction: an interrupted marker write must not leave an empty table.
+        db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS projection_link (gid TEXT PRIMARY KEY)")
         db.executemany("INSERT OR IGNORE INTO projection_link VALUES (?)", ((gid,) for gid in LINKS))
     return rows
