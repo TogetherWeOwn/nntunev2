@@ -12,8 +12,6 @@ parity with the pre-change SQL in the same snapshot, and `--analyze N` buffers p
 artist-lookup loop bound. Exits non-zero if any check failed or a step errored.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import math
@@ -93,7 +91,7 @@ class Psql:
 
     def send(self, sql: str) -> tuple[list[str], list[float], list[str]]:
         assert self.proc.stdin and self.proc.stdout
-        self.proc.stdin.write(sql + "\n\\echo " + MARK + "\n")
+        self.proc.stdin.write(f"\\set LAST_ERROR_SQLSTATE 00000\n{sql}\n\\echo {MARK} :LAST_ERROR_SQLSTATE\n")  # not localized
         self.proc.stdin.flush()
         rows, times, errors = [], [], []
         deadline = time.monotonic() + REPLY_TIMEOUT_S
@@ -103,13 +101,13 @@ class Psql:
                     raise queue.Empty
                 line = self.lines.get(timeout=remaining)
             except queue.Empty:
-                self.kill()
+                self.proc.kill()
                 raise SystemExit(f"no psql reply in {REPLY_TIMEOUT_S} s")
             if line is None:
                 break
             line = line.rstrip("\n")
-            if line == MARK:
-                return rows, times, errors
+            if line.startswith(MARK + " "):
+                return rows, times, errors + [f"SQLSTATE {line.split()[-1]}"] * (line.split()[-1] != "00000")
             if timing := re.match(r"^Time: ([0-9.]+) ms", line):
                 times.append(float(timing.group(1)))
             elif line.startswith(("ERROR:", "FATAL:", "psql:")):
@@ -117,10 +115,6 @@ class Psql:
             elif line:
                 rows.append(line)
         raise SystemExit("psql exited")
-
-    def kill(self) -> None:
-        self.proc.kill()
-        self.proc.wait()
 
 
 def plan_nodes(plan: dict) -> list[dict]:
@@ -150,10 +144,8 @@ def pct(values: list[float], p: float) -> float | None:  # nearest rank, for tie
 
 
 def load_sample(paths: list[str], sample: int, seed: int) -> list[str]:
-    queries: list[str] = []
-    for path in paths:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-        queries.extend(data["searches"] if isinstance(data, dict) else data)
+    data = [json.loads(Path(path).read_text(encoding="utf-8")) for path in paths]
+    queries = [q for d in data for q in (d["searches"] if isinstance(d, dict) else d)]
     unique = sorted({normalize(q) for q in queries if admitted(q)})
     random.Random(seed).shuffle(unique)
     if not (unique := unique[:sample or None]):
@@ -183,21 +175,23 @@ def run(args: argparse.Namespace) -> int:
         psql.send("\\timing on")
         return bench(psql, floors, sample, args, out)
     finally:
-        psql.kill()
+        psql.proc.kill()
+        psql.proc.wait()
 
 
 def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Namespace, out: Path) -> int:
     rows, _, errors = psql.send("SHOW default_transaction_read_only;")
     if errors or rows != ["on"]:
         raise SystemExit("session is not read-only; refusing to run")
-    rtts = [psql.send("SELECT 1;")[1][0] for _ in range(5)]
+    probes = [psql.send("SELECT 1;") for _ in range(5)]
+    if any(rows != ["1"] or len(times) != 1 or errors for rows, times, errors in probes):
+        raise SystemExit("round-trip probe failed")
 
     results, plans, failures = [], [], 0
     with (out / "queries.jsonl").open("w", encoding="utf-8") as log:
         for index, q in enumerate(sample):
             lit = literal(q)
             record: dict = {"q": q, "tiers": [], "errors": [], "plan_violations": []}
-            # One snapshot for tiers and baseline; statements prepared per search, like the Worker.
             rows, _, errors = psql.send(
                 "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSHOW transaction_read_only;\n"
                 f"PREPARE tier_page(text) AS {page_sql(RELEASE_SQL, args.limit)};"
@@ -227,8 +221,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
                 record["baseline_ms"] = round(sum(times), 2)
                 record.update({"baseline_errors": errors} if errors else {"parity": rows == page})
             if not record["errors"] and not record.get("baseline_errors"):
-                # After the timed tiers; custom plans, as the Worker's <= 4 executions get.
-                record["errors"].extend(psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")[2])
+                record["errors"].extend(psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")[2])  # as the Worker's <=4 runs
                 for tier in record["tiers"]:
                     plan = explain(psql, tier["floor"], "", lit, record)
                     if plan:
@@ -251,7 +244,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
     ms = [r["ms"] for r in results if not r["errors"]]
     summary = {
         "queries": len(results), "limit": args.limit, "tiers": floors,
-        "rtt_ms_median": round(statistics.median(rtts), 2),
+        "rtt_ms_median": round(statistics.median(times[0] for _, times, _ in probes), 2),
         "p50_ms": pct(ms, 0.50), "p95_ms": pct(ms, 0.95), "p99_ms": pct(ms, 0.99), "max_ms": max(ms, default=None),
         "over_deadline": sum(1 for r in results if r["errors"] or r["ms"] > DEADLINE_MS),
         "errors": sum(1 for r in results if r["errors"]), "failed": failures,

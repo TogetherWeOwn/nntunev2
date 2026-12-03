@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Offline tests for `search_bench.py`'s pure checks. No database."""
 
-import contextlib
-import io
 import json
 import os
+import queue
 import sys
 import tempfile
 import unittest
@@ -33,8 +32,7 @@ def blank():
 class BenchTest(unittest.TestCase):
     def test_tiers_and_page_come_from_the_worker_source(self):
         self.assertEqual(bench.tiers(), ["0.7", "0.5", "0.4", "0.3"])
-        self.assertEqual(bench.page_sql(bench.RELEASE_SQL, 25),
-                         f"SELECT to_json(p) FROM ({bench.RELEASE_SQL} LIMIT 25 OFFSET 0) p")
+        self.assertEqual(bench.page_sql(bench.RELEASE_SQL, 25), f"SELECT to_json(p) FROM ({bench.RELEASE_SQL} LIMIT 25 OFFSET 0) p")
 
     def test_plan_checks(self):
         self.assertEqual(bench.plan_violations(GOOD, 25, True), [])
@@ -66,19 +64,28 @@ class BenchTest(unittest.TestCase):
             self.assertTrue(bench.record_failed(record))
 
     def test_bench_exit_status_covers_setup_and_cleanup(self):
-        replies = {"SHOW": ["on"], "SELECT": [], "BEGIN": ["on"], "EXECUTE": ['{"mbid": "x"}'] * 25,
-                   "EXPLAIN": [json.dumps([{"Plan": GOOD}])]}
+        replies = {"SHOW": ["on"], "SELECT": ["1", "Time: 0.1 ms"], "BEGIN": ["on"], "EXPLAIN": json.dumps(
+            [{"Plan": GOOD}], indent=2).splitlines(), "EXECUTE": ['{"mbid": "x\\nFEHLER"}'] * 25 + ["Time: 5.0 ms"]}
 
-        def fake(fail_on):
-            def send(sql):
-                step = "BEGIN" if sql.startswith("BEGIN") else sql.splitlines()[-1].split(" ")[0]
-                return ([], [], ["ERROR: canceled"]) if step == fail_on else (replies.get(step, []), [5.0], [])
-            return mock.Mock(send=send)
+        def fake(fail_on):  # raw psql output through the real reply parser; errors are localized
+            psql = bench.Psql.__new__(bench.Psql)
+            psql.lines = queue.Queue()
+
+            def write(text):
+                sql = text.splitlines()[1:-1]
+                step = "BEGIN" if sql[0].startswith("BEGIN") else sql[-1].split(" ")[0]
+                for line in replies.get(step, []) + ["FEHLER:  abgebrochen", f"{bench.MARK} 57014"] * (step == fail_on) + [
+                        f"{bench.MARK} 00000"] * (step != fail_on):
+                    psql.lines.put(line + "\n")
+            psql.proc = mock.Mock(stdin=mock.Mock(write=write))
+            return psql
         args = mock.Mock(limit=25, baseline=True, analyze=1)
-        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(bench.bench(fake(None), ["0.7"], ["the hunter"], args, Path(tmp)), 0)
             for step in ("DEALLOCATE", "SET"):
                 self.assertEqual(bench.bench(fake(step), ["0.7"], ["the hunter"], args, Path(tmp)), 1)
+            with self.assertRaises(SystemExit):
+                bench.bench(fake("SELECT"), ["0.7"], ["the hunter"], args, Path(tmp))
 
     def test_admission_matches_the_worker(self):
         self.assertEqual([bench.admitted(q) for q in (" ab ", "a\tb", "a" * 100 + "  ", "a  " * 40, "a\x1cb")],
