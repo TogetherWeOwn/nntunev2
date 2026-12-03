@@ -871,6 +871,195 @@ pub fn release_tracks_statement() -> &'static str {
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $3"
 }
 
+/// Largest `limit` a paged `GET /v1/tracks` request may ask for.
+pub const CATALOGUE_TRACKS_MAX_LIMIT: usize = 100;
+
+/// Keyset position after one track occurrence: the `mb_track` primary key
+/// `(release_mbid, medium_no, track_no)` (migration 0016), which is also
+/// the track list order. Pages resume strictly after this key, so rows
+/// inserted behind the cursor never repeat a returned row and rows that
+/// existed for the whole sweep are never skipped.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TrackCursor {
+    pub release_mbid: String,
+    pub medium_no: i16,
+    pub track_no: i16,
+}
+
+const TRACK_CURSOR_VERSION: &str = "t1";
+
+impl TrackCursor {
+    /// The key of one returned row. `None` for a row with a malformed
+    /// release MBID or a missing position, which `mb_track` never holds.
+    pub fn after(row: &TrackDbRow) -> Option<Self> {
+        Some(Self {
+            release_mbid: enrichment_key(&row.release_mbid)?,
+            medium_no: row.medium_no.filter(|n| *n >= 0)?,
+            track_no: row.track_no.filter(|n| *n >= 0)?,
+        })
+    }
+
+    /// Opaque wire form: unpadded base64url of a versioned key.
+    pub fn encode(&self) -> String {
+        crate::b64::encode(
+            format!(
+                "{TRACK_CURSOR_VERSION}:{}:{}:{}",
+                self.release_mbid, self.medium_no, self.track_no
+            )
+            .as_bytes(),
+        )
+    }
+
+    /// Strict inverse of [`Self::encode`]: anything that does not
+    /// re-encode to the same string is rejected, so a cursor has exactly
+    /// one spelling and a forged one can never reach SQL malformed.
+    pub fn decode(raw: &str) -> Option<Self> {
+        if raw.is_empty() || raw.len() > 96 {
+            return None;
+        }
+        let text = String::from_utf8(crate::b64::decode(raw).ok()?).ok()?;
+        let mut parts = text.split(':');
+        let (Some(TRACK_CURSOR_VERSION), Some(release), Some(medium), Some(track), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            return None;
+        };
+        let cursor = Self {
+            release_mbid: enrichment_key(release)?,
+            medium_no: medium.parse().ok().filter(|n: &i16| *n >= 0)?,
+            track_no: track.parse().ok().filter(|n: &i16| *n >= 0)?,
+        };
+        (cursor.encode() == raw).then_some(cursor)
+    }
+}
+
+/// Parsed `GET /v1/tracks` query: `cursor` and `limit`, each at most once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TracksQuery {
+    pub cursor: Option<TrackCursor>,
+    pub limit: usize,
+}
+
+/// Parse the raw `GET /v1/tracks` query string. Unknown, repeated, empty
+/// or malformed parameters reject the whole request (`None`), so a typo
+/// never silently restarts a sweep from the first page.
+pub fn parse_tracks_query(query: &str) -> Option<TracksQuery> {
+    let mut cursor = None;
+    let mut limit = None;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=')?;
+        match name {
+            "cursor" if cursor.is_none() => cursor = Some(TrackCursor::decode(value)?),
+            "limit" if limit.is_none() => {
+                if value.is_empty() || value.len() > 3 || !value.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                limit = Some(
+                    value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=CATALOGUE_TRACKS_MAX_LIMIT).contains(n))?,
+                );
+            }
+            _ => return None,
+        }
+    }
+    Some(TracksQuery {
+        cursor,
+        limit: limit.unwrap_or(CATALOGUE_MAX_PAGE_SIZE),
+    })
+}
+
+/// One keyset page of member track occurrences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackPage {
+    pub rows: Vec<TrackDbRow>,
+    /// Present only when at least one more member occurrence follows.
+    pub next: Option<TrackCursor>,
+}
+
+/// Cut one page from a probe that fetched up to `limit + 1` rows in key
+/// order after `cursor`: the extra row only proves another page exists.
+/// The next cursor is the last returned row's key. `None` when a row has
+/// no key, which the store maps to an error rather than a lossy page.
+pub fn cut_track_page(mut rows: Vec<TrackDbRow>, limit: usize) -> Option<TrackPage> {
+    let more = rows.len() > limit;
+    rows.truncate(limit);
+    let next = match rows.last() {
+        Some(last) if more => Some(TrackCursor::after(last)?),
+        _ => None,
+    };
+    Some(TrackPage { rows, next })
+}
+
+/// In-memory keyset page over a full member occurrence list: the same
+/// order and resume rule as [`tracks_page_statement`]. Rows without a key
+/// are dropped (`mb_track` never holds them).
+pub fn page_tracks(
+    rows: Vec<TrackDbRow>,
+    cursor: Option<&TrackCursor>,
+    limit: usize,
+) -> Option<TrackPage> {
+    let mut keyed: Vec<(TrackCursor, TrackDbRow)> = rows
+        .into_iter()
+        .filter_map(|row| TrackCursor::after(&row).map(|key| (key, row)))
+        .filter(|(key, _)| cursor.is_none_or(|after| key > after))
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.dedup_by(|a, b| a.0 == b.0);
+    keyed.truncate(limit.saturating_add(1));
+    cut_track_page(keyed.into_iter().map(|(_, row)| row).collect(), limit)
+}
+
+/// First member occurrence of one recording in list order, for the
+/// per-track read.
+pub fn first_member_occurrence(rows: Vec<TrackDbRow>, recording_mbid: &str) -> Option<TrackDbRow> {
+    let key = enrichment_key(recording_mbid)?;
+    rows.into_iter()
+        .filter(|row| enrichment_key(&row.recording_mbid).as_deref() == Some(key.as_str()))
+        .filter_map(|row| TrackCursor::after(&row).map(|position| (position, row)))
+        .min_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, row)| row)
+}
+
+/// Keyset page of member track occurrences. Same exact-pair join and
+/// columns as [`tracks_list_statement`], resuming strictly after the
+/// `mb_track` primary key. Parameters: member pair columns ($1 releases,
+/// $2 recordings, from [`member_pair_columns`]); the cursor's release
+/// MBID ($3, NULL for the first page — a decoded cursor's MBID is already
+/// canonical, so the cast cannot fail), medium ($4) and track ($5); the
+/// row bound ($6, page `limit + 1`).
+pub fn tracks_page_statement() -> &'static str {
+    "SELECT t.release_mbid::text AS release_mbid, t.recording_mbid::text AS recording_mbid, \
+     rec.title, rec.duration_ms, t.medium_no, t.track_no, r.title AS release_title, \
+     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
+     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     JOIN mb_release r ON r.mbid = t.release_mbid \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     JOIN unnest($1::uuid[], $2::uuid[]) AS p(rel, rec) \
+     ON t.release_mbid = p.rel AND t.recording_mbid = p.rec \
+     WHERE $3::text IS NULL \
+     OR (t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2) \
+     ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6"
+}
+
+/// App-side member releases carrying one recording, for the per-track
+/// read. Parameters: owner user id ($1), recording MBID lowercased through
+/// [`enrichment_key`] ($2). Rows are (release, recording) pairs for
+/// [`member_pair_arrays`].
+pub fn catalogue_member_recording_pairs_statement() -> &'static str {
+    "SELECT DISTINCT l.release_mbid AS release_mbid, $2::text AS recording_mbid \
+     FROM library l \
+     WHERE (l.user_id = $1 OR l.user_id IS NULL) AND l.release_mbid IS NOT NULL \
+     AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2) \
+     ORDER BY release_mbid ASC"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1639,5 +1828,128 @@ mod tests {
         assert_eq!(rows[0].recording_title.as_deref(), Some("Blue Monday"));
         assert_eq!(rows[0].medium_no, None);
         assert_eq!(rows[0].release_title, None);
+    }
+
+    fn occurrence(release: u8, medium: i16, track: i16) -> TrackDbRow {
+        TrackDbRow {
+            release_mbid: format!("{release:08x}-0000-4000-8000-00000000abcd"),
+            recording_mbid: format!(
+                "{:08x}-1111-4111-8111-111111111111",
+                u32::from(release) * 1000 + track as u32
+            ),
+            title: format!("t{release}-{medium}-{track}"),
+            duration_ms: Some(1),
+            medium_no: Some(medium),
+            track_no: Some(track),
+            release_title: "r".into(),
+            artist_mbid: None,
+            artist_name: None,
+        }
+    }
+
+    #[test]
+    fn track_cursor_round_trips_and_has_one_spelling() {
+        let cursor = TrackCursor::after(&occurrence(7, 2, 11)).unwrap();
+        assert_eq!(TrackCursor::decode(&cursor.encode()), Some(cursor.clone()));
+        let upper = crate::b64::encode(
+            format!("t1:{}:2:11", cursor.release_mbid.to_ascii_uppercase()).as_bytes(),
+        );
+        let release = &cursor.release_mbid;
+        for forged in [
+            String::new(),
+            "not base64!".into(),
+            upper,
+            crate::b64::encode(format!("t2:{release}:2:11").as_bytes()),
+            crate::b64::encode(format!("t1:{release}:02:11").as_bytes()),
+            crate::b64::encode(format!("t1:{release}:+2:11").as_bytes()),
+            crate::b64::encode(format!("t1:{release}:-1:11").as_bytes()),
+            crate::b64::encode(format!("t1:{release}:2:11:9").as_bytes()),
+            crate::b64::encode(format!("t1:{release}:2").as_bytes()),
+            crate::b64::encode(b"t1:not-an-mbid:2:11"),
+            crate::b64::encode(format!("t1:{release}:2:99999").as_bytes()),
+            format!("{}=", cursor.encode()),
+        ] {
+            assert_eq!(TrackCursor::decode(&forged), None, "{forged}");
+        }
+    }
+
+    #[test]
+    fn tracks_query_accepts_only_cursor_and_bounded_limit() {
+        let cursor = TrackCursor::after(&occurrence(1, 1, 1)).unwrap();
+        let wire = cursor.encode();
+        assert_eq!(
+            parse_tracks_query("limit=1"),
+            Some(TracksQuery {
+                cursor: None,
+                limit: 1
+            })
+        );
+        assert_eq!(
+            parse_tracks_query(&format!("cursor={wire}&limit=100")),
+            Some(TracksQuery {
+                cursor: Some(cursor.clone()),
+                limit: 100
+            })
+        );
+        assert_eq!(
+            parse_tracks_query(&format!("cursor={wire}")),
+            Some(TracksQuery {
+                cursor: Some(cursor),
+                limit: CATALOGUE_MAX_PAGE_SIZE
+            })
+        );
+        for bad in [
+            "limit=0".to_string(),
+            "limit=101".into(),
+            "limit=".into(),
+            "limit=-1".into(),
+            "limit=1e2".into(),
+            "limit=0001".into(),
+            "limit=1&limit=2".into(),
+            format!("cursor={wire}&cursor={wire}"),
+            "cursor=".into(),
+            "cursor=abc".into(),
+            "page=2".into(),
+            "limit".into(),
+            "limit=2&".into(),
+            "&".into(),
+        ] {
+            assert_eq!(parse_tracks_query(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn first_member_occurrence_picks_the_lowest_key_of_that_recording() {
+        let mut late = occurrence(9, 1, 1);
+        let mut early = occurrence(4, 2, 3);
+        let other = occurrence(2, 1, 1);
+        let recording = "abcdef01-1111-4111-8111-111111111111";
+        late.recording_mbid = recording.into();
+        early.recording_mbid = recording.to_ascii_uppercase();
+        let rows = vec![late, early.clone(), other];
+        assert_eq!(
+            first_member_occurrence(rows.clone(), recording),
+            Some(early)
+        );
+        assert_eq!(
+            first_member_occurrence(rows, "00000000-0000-4000-8000-000000000000"),
+            None
+        );
+    }
+
+    #[test]
+    fn page_statements_keep_the_keyset_and_member_rules() {
+        let page = tracks_page_statement();
+        assert!(page.contains("unnest($1::uuid[], $2::uuid[])"));
+        assert!(page.contains(
+            "(t.release_mbid, t.medium_no, t.track_no) > ($3::text::uuid, $4::int2, $5::int2)"
+        ));
+        assert!(
+            page.ends_with("ORDER BY t.release_mbid ASC, t.medium_no ASC, t.track_no ASC LIMIT $6")
+        );
+        assert!(!page.contains("user_id") && !page.contains("caa_url"));
+        let member = catalogue_member_recording_pairs_statement();
+        assert!(member.contains("(l.user_id = $1 OR l.user_id IS NULL) AND"));
+        assert!(!member.contains("mb_"));
     }
 }
