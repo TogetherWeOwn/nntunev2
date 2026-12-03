@@ -88,7 +88,8 @@ class ReplayTest(unittest.TestCase):
         self.addCleanup(sql, f"DROP DATABASE {dbname}", env=admin)
         os.environ["PGDATABASE"] = dbname
         for migration in ("0001_mb_mirror.sql", "0014_mb_import_resume_dlq.sql", "0016_mb_track.sql",
-                          "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql"):
+                          "0030_mb_mirror_w6b.sql", "0064_mb_cc0_refresh_state.sql",
+                          "0065_mb_mirror_slim.sql"):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()

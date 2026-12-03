@@ -412,6 +412,58 @@ guard, final-chunk prune); `test-import.sh:555-565` (older dump leaves rows alon
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)
 
+## Mirror slimming (0065)
+
+`migrations/0065_mb_mirror_slim.sql` drops storage that no query uses:
+the `mb_artist.sort_name` trigram index, and the
+`mb_recording.release_mbid` foreign key together with the index that
+served it. The column and every writer stay unchanged. The importer
+still files recordings whose release is missing as `fk_missing_release`
+(`import.sh` FK orphan split). Serving, ingest matching, catalogue and
+art reads use primary keys, `mb_track`, the release title trigram and
+the release artist and group indexes, all of which remain.
+
+Apply it only after the Rank 168 production release is confirmed
+finished, through the release gate in
+[docs/ops.md](../../docs/ops.md#staging-promotion-checklist):
+
+1. Stop `nntunev2-mb-replay.timer` and `nntunev2-mb-refresh.timer`, and
+   wait until neither service is active.
+2. Take a fresh PlanetScale backup of the mirror branch and record its ID.
+3. As the observer, run `mirror-size.sql` and keep the output as the
+   before measurement.
+4. Apply `0065` with `.github/scripts/apply_migration.py` as the mirror
+   migrator. Its 10 s lock timeout refuses rather than queueing behind a
+   reader; retry when idle.
+5. Reclaim space table by table, smallest first, as the table owner:
+   `VACUUM (FULL, ANALYZE) public.mb_<table>;`. Each run needs free
+   disk at least the table's total size from step 3 and blocks reads of
+   that table while it runs.
+6. Run `mirror-size.sql` again, then `check-readiness.py` and its
+   probes. Post both measurements.
+7. Ask for allocated disk to be reduced to about 1.3 times the measured
+   database size, then restart the timers and confirm the next packet
+   applies.
+
+Rollback, while writers are stopped:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS mb_recording_release_idx
+    ON public.mb_recording (release_mbid);
+CREATE INDEX CONCURRENTLY IF NOT EXISTS mb_artist_sort_name_trgm_idx
+    ON public.mb_artist USING gin (sort_name public.gin_trgm_ops);
+UPDATE public.mb_recording r SET release_mbid = NULL
+    WHERE release_mbid IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.mb_release p WHERE p.mbid = r.release_mbid);
+ALTER TABLE public.mb_recording ADD CONSTRAINT mb_recording_release_mbid_fkey
+    FOREIGN KEY (release_mbid) REFERENCES public.mb_release (mbid)
+    ON DELETE SET NULL NOT VALID;
+ALTER TABLE public.mb_recording VALIDATE CONSTRAINT mb_recording_release_mbid_fkey;
+```
+
+If that fails, restore the step 2 backup. The mirror can also be
+re-imported from the pinned CC0 export.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw

@@ -6,7 +6,9 @@ database (via Hyperdrive). Schema: `migrations/0001_mb_mirror.sql`
 `0016_mb_track.sql` (`mb_track` listing source),
 `0017_mb_replication_packet_ledger.sql` (per-packet SLO ledger) and
 `0030_mb_mirror_w6b.sql` (release groups, curated URL relationships,
-music-video pairs and ISRCs).
+music-video pairs and ISRCs). `0065_mb_mirror_slim.sql` drops the
+unused `sort_name` trigram index and the recording-to-release foreign
+key and its index.
 Decision: `docs/adr/0007-mb-mirror.md`.
 
 ## Endpoints
