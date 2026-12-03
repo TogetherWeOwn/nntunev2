@@ -151,7 +151,8 @@ endpoints. Reissue it with a new seed and policy through the same phases. After
 any database restore, disarm first, reconcile revoked credentials, and replace
 the media root and its `root_version` before arming again.
 
-This lane keeps playback, MusicBrainz and Subsonic off. Disarm leaves the
+This lane keeps MusicBrainz and Subsonic off; private playback follows
+[its own arm order](production-playback-arm.md). Disarm leaves the
 inert ingest secrets in place. Rotate the media root before any later rearm
 that follows a database restore.
 
