@@ -314,6 +314,14 @@ pub async fn billing_schedule(
     env: worker::Env,
     _ctx: worker::ScheduleContext,
 ) {
+    // Popular feed (161p), behind its own default-off flag. Its settings
+    // store and chart, history and mirror seams (161p c-f) are not wired
+    // yet, so an armed cron only says so; they run
+    // `popular_feed_run::run_scheduled` here, under the run lease.
+    let feed_flag = env.var("POPULAR_FEED_CRON").ok().map(|v| v.to_string());
+    if popular_feed_run::cron_armed(feed_flag.as_deref()) {
+        worker::console_log!("popular feed cron armed; feed seams not wired yet");
+    }
     if let Some(hour) = billing_sweep::scheduled_hour(&event.cron(), event.schedule()) {
         if worker_entry::reconcile_paid_invites(env, hour)
             .await

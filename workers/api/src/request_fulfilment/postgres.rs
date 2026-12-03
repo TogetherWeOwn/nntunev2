@@ -4,6 +4,7 @@ use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
 
 use super::{FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target};
+use crate::popular_feed_run::RunLock;
 use crate::postgres::{PgConnect, PgQuery};
 
 pub struct PgFulfilmentStore<C> {
@@ -223,5 +224,28 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         }
         db(tx.commit().await)?;
         Ok(true)
+    }
+}
+
+/// The popular feed's run lease; a lapsed lease is free to take.
+impl<C: PgConnect> RunLock for PgFulfilmentStore<C> {
+    async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError> {
+        let sql = "INSERT INTO fulfilment_run_locks (name, holder, expires_at) \
+                   VALUES ('popular_feed', $1, $3) ON CONFLICT (name) DO UPDATE \
+                   SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at \
+                   WHERE fulfilment_run_locks.expires_at <= $2";
+        let params: [Param<'_>; 3] = [
+            (&holder, Type::TEXT),
+            (&now, Type::INT8),
+            (&until, Type::INT8),
+        ];
+        let client = self.client.lock().await;
+        Ok(db(client.execute_typed(sql, &params).await)? == 1)
+    }
+
+    async fn release(&self, holder: &str) -> Result<(), StoreError> {
+        let sql = "DELETE FROM fulfilment_run_locks WHERE name = 'popular_feed' AND holder = $1";
+        let client = self.client.lock().await;
+        db(client.execute_typed(sql, &[(&holder, Type::TEXT)]).await).map(drop)
     }
 }

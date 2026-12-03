@@ -4,13 +4,14 @@
 //!
 //! The daily cap holds across runs. A run's budget is what the cap leaves
 //! after every auto-popular job the store counts in the last 24 hours, so
-//! repeated runs can't pass it. Runs never overlap (the cron holds one run
-//! lock). Dormant: nothing calls this yet, and both the feed's master
-//! switch and fulfilment are off by default.
+//! repeated runs can't pass it. Runs never overlap: [`run_scheduled`]
+//! holds the run lease from the cap count through the last insert or
+//! error. Dormant: both the feed's master switch and fulfilment are off by
+//! default, and the cron entry is behind its own default-off flag.
 
 pub use crate::popular_feed_queue::RunError;
 use crate::popular_feed_queue::{enqueue_matched, FeedEnqueue};
-use crate::request_fulfilment::{FulfilmentDeps, FulfilmentStore};
+use crate::request_fulfilment::{FulfilmentDeps, FulfilmentStore, StoreError};
 use nntune_popular_feed::matching::{matched, resolve, Mirror, Resolution, Resolved};
 use nntune_popular_feed::plan::{plan, rank, Chart, History};
 use nntune_popular_feed::settings::Settings;
@@ -21,6 +22,19 @@ mod tests;
 
 /// The daily cap's window, in the queue's clock (seconds).
 pub const CAP_WINDOW_SECS: i64 = 24 * 60 * 60;
+
+/// Outlives any one run: Workers end a scheduled event within 15 minutes,
+/// so a lease a crashed run never released lapses before the next hour.
+pub const RUN_LEASE_SECS: i64 = 30 * 60;
+
+/// The cron's lease that keeps feed runs from overlapping.
+#[allow(async_fn_in_trait)] // Isolate-local I/O.
+pub trait RunLock {
+    /// Takes the lease for `holder` until `until` if it is free at `now`.
+    async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError>;
+    /// Gives the lease back if `holder` still has it.
+    async fn release(&self, holder: &str) -> Result<(), StoreError>;
+}
 
 /// What one run did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,4 +92,46 @@ pub async fn run_feed<D: FulfilmentDeps, H: History, M: Mirror>(
     }
     run.enqueue = enqueue_matched(deps, &matched(&resolved), plan.budget, now).await?;
     Ok(Some(run))
+}
+
+/// The cron entry's own switch, `POPULAR_FEED_CRON`: on only at "1".
+pub fn cron_armed(flag: Option<&str>) -> bool {
+    flag == Some("1")
+}
+
+/// What one scheduled attempt did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scheduled {
+    /// The feed or fulfilment is off; no lease was taken.
+    Off,
+    /// Another run holds the lease; nothing was read.
+    Busy,
+    Ran(FeedRun),
+}
+
+/// One cron run under the lease. The run starts at a trusted clock
+/// reading, never the event's scheduled time, and the lease is held from
+/// the cap count through the last insert or error, then given back.
+pub async fn run_scheduled<D: FulfilmentDeps, H: History, M: Mirror, L: RunLock>(
+    deps: &D,
+    lock: &L,
+    holder: &str,
+    settings: &Settings,
+    charts: Vec<Chart>,
+    history: &H,
+    mirror: &M,
+) -> Result<Scheduled, RunError> {
+    if !settings.enabled || !deps.settings().enabled {
+        return Ok(Scheduled::Off);
+    }
+    let clock = deps.now_unix().and_then(|t| i64::try_from(t).ok());
+    let now = clock.ok_or(RunError::NoClock)?;
+    if !lock.acquire(holder, now, now + RUN_LEASE_SECS).await? {
+        return Ok(Scheduled::Busy);
+    }
+    let run = run_feed(deps, settings, charts, history, mirror, now).await;
+    let released = lock.release(holder).await;
+    let run = run?;
+    released?;
+    Ok(run.map_or(Scheduled::Off, Scheduled::Ran))
 }

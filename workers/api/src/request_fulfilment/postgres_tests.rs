@@ -41,6 +41,17 @@ async fn admit(store: &PgFulfilmentStore<Client>, id: &str, mbid: &str, origin: 
         .unwrap()
 }
 
+/// A fetch, holding a source slot once `source_job_id` is known.
+fn fetching(source_job_id: Option<&str>) -> State {
+    let candidate = json!({"source_id": "s", "artist": "a", "title": "t"});
+    serde_json::from_value(json!({
+        "state": "fetching", "scope": "track", "source_job_id": source_job_id,
+        "slot_reserved": source_job_id.is_some(),
+        "chosen": {"candidate": candidate, "release_mbid": null, "recording_mbid": null},
+    }))
+    .unwrap()
+}
+
 async fn text(client: &Client, sql: &str) -> String {
     client.query_one(sql, &[]).await.unwrap().get(0)
 }
@@ -105,4 +116,87 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     // Once the job finished, a human request starts a fresh job.
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);
+}
+
+/// Runs beside the test above: its jobs are due and created before `NOW`.
+#[tokio::test]
+async fn store_orders_due_work_and_guards_plans_and_the_lease() {
+    let (observer, store) = (connect().await, PgFulfilmentStore::new(connect().await));
+    // Admission waits on the per-target lock even before any job exists.
+    let other = "0e0e0e0e-0000-4000-8000-00000000000e";
+    let key = format!("SELECT pg_advisory_lock(hashtext('fulfilment_target:recording:{other}'))");
+    observer.batch_execute(&key).await.unwrap();
+    let admission = async {
+        let admitted = admit(&store, "req-l", other, Origin::Human).await;
+        (admitted, std::time::Instant::now())
+    };
+    let unlock = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let unlocking = std::time::Instant::now();
+        observer
+            .batch_execute("SELECT pg_advisory_unlock_all()")
+            .await
+            .unwrap();
+        unlocking
+    };
+    let ((admitted, at), unlocked) = tokio::join!(admission, unlock);
+    assert!(admitted && at >= unlocked);
+
+    let t = NOW - 1_000;
+    let at = |j: FulfilmentJob| FulfilmentJob {
+        due_at: t,
+        created_at: t,
+        ..j
+    };
+    let other = "0f0f0f0f-0000-4000-8000-00000000000f";
+    let mut slot = at(job("pg-slot", "recording", other, Origin::Human));
+    let auto = at(job(
+        "auto-popular.release.x",
+        "release",
+        REL,
+        Origin::AutoPopular,
+    ));
+    assert!(store.insert(&slot).await.unwrap() && store.insert(&auto).await.unwrap());
+
+    // Slot holders run first; a holder is found by its source job.
+    slot.state = fetching(Some("src-9"));
+    assert!(store.save(&slot, 0).await.unwrap());
+    assert_eq!(store.source_slots_held().await.unwrap(), 1);
+    let found = store.find_by_source_job("src-9").await.unwrap().unwrap();
+    assert_eq!((found.request_id.as_str(), found.version), ("pg-slot", 1));
+    let due = store.due(t, 10).await.unwrap();
+    let ids: Vec<_> = due.iter().map(|j| j.request_id.as_str()).collect();
+    assert_eq!(ids, ["pg-slot", "auto-popular.release.x"]);
+    assert!(store.due(t - 1, 10).await.unwrap().is_empty());
+
+    // A join returns an unreserved fetch to Matching; a save planned for
+    // the earlier origin is refused, and no save lowers what the join raised.
+    let mut planned = FulfilmentJob {
+        state: fetching(None),
+        ..auto
+    };
+    assert!(store.save(&planned, 0).await.unwrap());
+    assert!(store
+        .insert(&job("pg-join", "release", REL, Origin::Human))
+        .await
+        .unwrap());
+    let joined = store.get(&planned.request_id).await.unwrap().unwrap();
+    let got = (joined.state, joined.origin, joined.priority, joined.version);
+    assert_eq!(got, (State::Matching, Origin::Human, 100, 1));
+    planned.state = State::Matching;
+    assert!(!store.save(&planned, 1).await.unwrap());
+    planned.origin = Origin::Human;
+    assert!(store.save(&planned, 1).await.unwrap());
+    let saved = store.get(&planned.request_id).await.unwrap().unwrap();
+    assert_eq!((saved.priority, saved.version), (100, 2));
+
+    // The run lease: one holder until it lapses; only the holder releases.
+    use crate::popular_feed_run::RunLock;
+    assert!(store.acquire("run-a", t, t + 100).await.unwrap());
+    assert!(!store.acquire("run-b", t + 99, t + 200).await.unwrap());
+    store.release("run-b").await.unwrap();
+    assert!(!store.acquire("run-b", t + 99, t + 200).await.unwrap());
+    assert!(store.acquire("run-b", t + 100, t + 200).await.unwrap());
+    store.release("run-b").await.unwrap();
+    assert!(store.acquire("run-c", t, t + 1).await.unwrap());
 }
