@@ -231,8 +231,8 @@ fn a_long_album_pulls_in_batches_and_an_oversized_one_fails() {
     let d = album_deps();
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
-    let files = (1..=100).map(|n| file(&format!("f{n}"), n)).collect();
-    complete(&d, "r1", files);
+    let files = (1..=100).map(|n| file(&format!("f{n}"), 1 + u32::from(n > 1)));
+    complete(&d, "r1", files.collect());
     // One poll then seven steps of eight files fill this tick's eight steps.
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     let job = d.store.job("r1").unwrap();
