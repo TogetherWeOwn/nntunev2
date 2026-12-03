@@ -18,6 +18,9 @@ pub mod memory;
 mod memory_tests;
 #[cfg(test)]
 mod model_tests;
+mod postgres;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod postgres_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
@@ -39,6 +42,7 @@ pub use deps::FulfilmentDeps;
 pub use deps::MemoryDeps;
 
 pub use matching::match_target;
+pub use postgres::PgFulfilmentStore;
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use review::{review, ReviewDecision, ReviewOutcome};
 pub use transitions::POLL_SECS;

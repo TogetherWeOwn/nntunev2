@@ -1,0 +1,227 @@
+//! The durable [`FulfilmentStore`] on the app database (migration 0068).
+
+use futures_util::lock::Mutex;
+use tokio_postgres::types::{FromSql, ToSql, Type};
+
+use super::{FulfilmentJob, FulfilmentStore, Origin, State, StoreError, Target};
+use crate::postgres::{PgConnect, PgQuery};
+
+pub struct PgFulfilmentStore<C> {
+    client: Mutex<C>,
+}
+
+impl<C: PgConnect> PgFulfilmentStore<C> {
+    pub fn new(client: C) -> Self {
+        Self {
+            client: Mutex::new(client),
+        }
+    }
+
+    async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let client = self.client.lock().await;
+        Ok(jobs(&*client, sql, &[(&key, Type::TEXT)]).await?.pop())
+    }
+
+    async fn count(&self, sql: &str, params: &[Param<'_>]) -> Result<u32, StoreError> {
+        let client = self.client.lock().await;
+        let row = db(client.query_typed_one(sql, params).await)?;
+        db(u32::try_from(db(row.try_get::<_, i64>(0))?))
+    }
+}
+
+type Param<'a> = (&'a (dyn ToSql + Sync), Type);
+type Res<T> = Result<T, StoreError>;
+
+fn db<T, E>(result: Result<T, E>) -> Result<T, StoreError> {
+    result.map_err(|_| StoreError)
+}
+
+async fn one<T: for<'a> FromSql<'a>>(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<T> {
+    db(db(pg.query_typed_one(sql, p).await)?.try_get(0))
+}
+
+async fn jobs(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<Vec<FulfilmentJob>> {
+    let rows = db(pg.query_typed(sql, p).await)?;
+    let job = |r: &tokio_postgres::Row| db(serde_json::from_str(db(r.try_get(0))?));
+    rows.iter().map(job).collect()
+}
+
+/// `$1` is the target as JSON.
+const TARGET: &str =
+    "target_kind = $1::jsonb->>'kind' AND lower(target_mbid) = lower($1::jsonb->>'mbid')";
+
+/// Inserts `job`, or (on `update`) replaces it on the same target.
+async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {
+    let sql = if update {
+        "UPDATE fulfilment_jobs SET job = $2::jsonb, holds_slot = $3 \
+         WHERE request_id = $1 AND job->'target' = $2::jsonb->'target'"
+    } else {
+        "INSERT INTO fulfilment_jobs (request_id, job, holds_slot) VALUES ($1, $2::jsonb, $3) \
+         ON CONFLICT (request_id) DO NOTHING"
+    };
+    let doc = db(serde_json::to_string(job))?;
+    let slot = job.state.holds_source_slot();
+    let params: [Param<'_>; 3] = [
+        (&job.request_id, Type::TEXT),
+        (&doc, Type::TEXT),
+        (&slot, Type::BOOL),
+    ];
+    db(pg.execute_typed(sql, &params).await)
+}
+
+/// Maps a human request id to the job serving it.
+async fn map_request(pg: &impl PgQuery, request_id: &str, job: &str) -> Result<bool, StoreError> {
+    let sql = "INSERT INTO fulfilment_job_requests (request_id, job_id) VALUES ($1, $2) \
+               ON CONFLICT (request_id) DO NOTHING";
+    let params: [Param<'_>; 2] = [(&request_id, Type::TEXT), (&job, Type::TEXT)];
+    Ok(db(pg.execute_typed(sql, &params).await)? == 1)
+}
+
+/// Admission serializes per target even before any job row exists.
+const TARGET_LOCK_SQL: &str =
+    "SELECT pg_advisory_xact_lock(hashtext('fulfilment_target:' || ($1::jsonb->>'kind') || ':' \
+       || lower($1::jsonb->>'mbid')))";
+
+/// A join raises the job to human origin and priority, keeps its version,
+/// and returns a fetch not yet holding a slot to `Matching`.
+const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
+     || jsonb_build_object('origin', 'human', 'priority', GREATEST(priority, $2)) \
+     || CASE WHEN state = 'fetching' AND NOT holds_slot \
+        THEN '{\"state\": {\"state\": \"matching\"}}'::jsonb ELSE '{}'::jsonb END \
+     WHERE request_id = $1";
+
+/// Fulfils the job's still-open joined requests on its own target; its own
+/// statement, so the notices below see supporters committed meanwhile.
+const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
+       resolved_by = NULL, revision = r.revision + 1 \
+     FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+     WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
+       AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
+     RETURNING r.id";
+
+/// One notice per supporter of each request just marked, skipping members
+/// scheduled for deletion (ADR 0002) and any a concurrent erasure deletes.
+const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
+     SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
+     JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL WHERE s.request_id = ANY($1) \
+     FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING";
+
+impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
+    async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        let (id, doc) = (&job.request_id, db(serde_json::to_string(&job.target))?);
+        let target: [Param<'_>; 1] = [(&doc, Type::TEXT)];
+        db(tx.execute_typed(TARGET_LOCK_SQL, &target).await)?;
+        // A known id, or a request row of that id on another target.
+        let known = "SELECT EXISTS (SELECT 1 FROM fulfilment_jobs WHERE request_id = $1) \
+             OR EXISTS (SELECT 1 FROM fulfilment_job_requests WHERE request_id = $1) \
+             OR EXISTS (SELECT 1 FROM track_requests WHERE id = $1 AND (target_kind <> \
+               $2::jsonb->>'kind' OR target_mbid <> lower($2::jsonb->>'mbid')))";
+        if one::<bool>(&tx, known, &[(id, Type::TEXT), (&doc, Type::TEXT)]).await? {
+            return Ok(false);
+        }
+        // Re-read under the row lock, so a job a save just finished reads done.
+        let newest = format!(
+            "SELECT request_id, state IN ('playable', 'failed') FROM fulfilment_jobs \
+             WHERE {TARGET} ORDER BY 2, created_at LIMIT 1 FOR UPDATE"
+        );
+        let live = match db(tx.query_typed_opt(&newest, &target).await)? {
+            Some(_) if job.origin == Origin::AutoPopular => return Ok(false),
+            Some(row) if !db(row.try_get::<_, bool>(1))? => Some(db(row.try_get::<_, String>(0))?),
+            _ => None,
+        };
+        let admitted = match live {
+            Some(live) => {
+                let params: [Param<'_>; 2] = [(&live, Type::TEXT), (&job.priority, Type::INT2)];
+                db(tx.execute_typed(JOIN_SQL, &params).await)?;
+                map_request(&tx, id, &live).await?
+            }
+            None if write(&tx, job, false).await? != 1 => false,
+            None if job.origin == Origin::Human => map_request(&tx, id, id).await?,
+            None => true,
+        };
+        if admitted {
+            db(tx.commit().await)?;
+        }
+        Ok(admitted)
+    }
+
+    async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE request_id = $1";
+        self.first(sql, request_id).await
+    }
+
+    async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
+                   AND state NOT IN ('needs_review', 'playable', 'failed') \
+                   ORDER BY (holds_slot OR state = 'ingesting') DESC, priority DESC, due_at, \
+                     created_at, request_id LIMIT $2";
+        let limit = db(i64::try_from(limit))?;
+        let client = self.client.lock().await;
+        jobs(&*client, sql, &[(&now, Type::INT8), (&limit, Type::INT8)]).await
+    }
+
+    async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError> {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM fulfilment_jobs WHERE {TARGET})");
+        let target = db(serde_json::to_string(target))?;
+        let client = self.client.lock().await;
+        one(&*client, &sql, &[(&target, Type::TEXT)]).await
+    }
+
+    async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
+        let sql = "SELECT count(*) FROM fulfilment_jobs \
+                   WHERE request_id LIKE 'auto-popular.%' AND created_at > $1";
+        self.count(sql, &[(&since, Type::INT8)]).await
+    }
+
+    async fn source_slots_held(&self) -> Result<u32, StoreError> {
+        let sql = "SELECT count(*) FROM fulfilment_jobs WHERE holds_slot";
+        self.count(sql, &[]).await
+    }
+
+    async fn find_by_source_job(&self, id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE source_job_id = $1 \
+                   ORDER BY request_id LIMIT 1";
+        self.first(sql, id).await
+    }
+
+    async fn save(&self, job: &FulfilmentJob, expected_version: u64) -> Result<bool, StoreError> {
+        let mut client = self.client.lock().await;
+        let tx = db(client.read_committed().await)?;
+        let sql = "SELECT job::text FROM fulfilment_jobs WHERE request_id = $1 FOR UPDATE";
+        let found = jobs(&tx, sql, &[(&job.request_id, Type::TEXT)]).await?;
+        let Some(current) = found.into_iter().next() else {
+            return Ok(false);
+        };
+        let replan = current.state == State::Matching && current.origin != job.origin;
+        if current.version != expected_version || replan {
+            return Ok(false);
+        }
+        // A join changes no version, so a save never lowers what it raised.
+        let human = current.origin == Origin::Human;
+        let saved = FulfilmentJob {
+            origin: if human { Origin::Human } else { job.origin },
+            priority: current.priority.max(job.priority),
+            version: expected_version.checked_add(1).ok_or(StoreError)?,
+            ..job.clone()
+        };
+        if write(&tx, &saved, true).await? != 1 {
+            return Err(StoreError);
+        }
+        if job.state == State::Playable && current.state != State::Playable {
+            let params: [Param<'_>; 2] =
+                [(&job.request_id, Type::TEXT), (&job.updated_at, Type::INT8)];
+            let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
+            let marked: Vec<String> = rows
+                .iter()
+                .map(|r| db(r.try_get(0)))
+                .collect::<Result<_, _>>()?;
+            let params: [Param<'_>; 2] =
+                [(&marked, Type::TEXT_ARRAY), (&job.updated_at, Type::INT8)];
+            db(tx.execute_typed(NOTICE_SQL, &params).await)?;
+        }
+        db(tx.commit().await)?;
+        Ok(true)
+    }
+}
