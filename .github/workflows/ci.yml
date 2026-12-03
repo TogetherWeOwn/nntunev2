@@ -1047,9 +1047,8 @@ jobs:
           done
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
           grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
-          test_name='request_fulfilment::postgres_tests::store_admits_joins_and_fulfils_open_requests'
-          cargo test "${args[@]:0:5}" --lib "$test_name" -- --exact | tee "$RUNNER_TEMP/fulfilment-test.log"
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
+          cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
+          grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:

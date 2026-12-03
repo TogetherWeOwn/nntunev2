@@ -13,14 +13,17 @@ const REC: &str = "abcdef12-3456-4789-8abc-def123456789";
 async fn connect() -> Client {
     let url = std::env::var("NNTUNE_TEST_DATABASE_URL").expect("the disposable Actions database");
     let mut config: Config = url.parse().unwrap();
-    // The track-requests CI step's URL; this test has its own template copy.
+    // The track-requests CI step's URL (numeric loopback); own template copy.
     assert_eq!(config.get_dbname(), Some("nntune_track_requests_ci"));
     config.dbname("nntune_fulfilment_ci");
     assert!(config.get_hostaddrs().is_empty());
     assert!(matches!(config.get_hosts(), [Host::Tcp(host)]
-        if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")));
+        if matches!(host.as_str(), "127.0.0.1" | "::1")));
     let (client, connection) = config.connect(NoTls).await.unwrap();
     tokio::spawn(async move { connection.await.unwrap() });
+    // Not the store's isolation: it must open READ COMMITTED itself.
+    let isolation = "SET default_transaction_isolation = 'repeatable read'";
+    client.batch_execute(isolation).await.unwrap();
     client
 }
 
@@ -41,6 +44,30 @@ async fn admit(store: &PgFulfilmentStore<Client>, id: &str, mbid: &str, origin: 
         .unwrap()
 }
 
+/// A fetch, holding a source slot once `source_job_id` is known.
+fn fetching(source_job_id: Option<&str>) -> State {
+    let candidate = json!({"source_id": "s", "artist": "a", "title": "t"});
+    serde_json::from_value(json!({
+        "state": "fetching", "scope": "track", "source_job_id": source_job_id,
+        "slot_reserved": source_job_id.is_some(),
+        "chosen": {"candidate": candidate, "release_mbid": null, "recording_mbid": null},
+    }))
+    .unwrap()
+}
+
+/// Waits until another session queues behind `blocker`'s locks.
+async fn await_blocked(blocker: &Client) {
+    let sql = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+               WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid)))";
+    for _ in 0..400 {
+        if blocker.query_one(sql, &[]).await.unwrap().get(0) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("nothing queued behind the blocker");
+}
+
 async fn text(client: &Client, sql: &str) -> String {
     client.query_one(sql, &[]).await.unwrap().get(0)
 }
@@ -50,7 +77,8 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     let observer = connect().await;
     let seed = format!(
         "INSERT INTO users (id, email, created_at, deleting_at) VALUES \
-           ('rf-a', 'rf-a@example.test', 1, NULL), ('rf-b', 'rf-b@example.test', 1, now());
+           ('rf-a', 'rf-a@example.test', 1, NULL), ('rf-b', 'rf-b@example.test', 1, now()), \
+           ('rf-c', 'rf-c@example.test', 1, NULL);
          INSERT INTO track_requests (id, target_kind, target_mbid, title, status, created_at, \
            resolved_at) VALUES ('req-a', 'recording', '{REC}', 'Song', 'open', 1, NULL), \
            ('req-declined', 'recording', '{REC}', 'Song', 'declined', 1, 2), \
@@ -94,15 +122,152 @@ async fn store_admits_joins_and_fulfils_open_requests() {
     live.state = State::Playable;
     live.updated_at = NOW + 5;
     assert!(!store.save(&live, 1).await.unwrap());
-    assert!(store.save(&live, 0).await.unwrap());
-    let requests = "SELECT string_agg(id || ':' || status, ',' ORDER BY id) FROM track_requests";
+    // A supporter who joins while holding the request row is notified too.
+    let joiner = connect().await;
+    let join = "BEGIN; SELECT 1 FROM track_requests WHERE id = 'req-a' FOR UPDATE; \
+                INSERT INTO track_request_supporters VALUES ('req-a', 'rf-c', 2);";
+    joiner.batch_execute(join).await.unwrap();
+    let commit = async {
+        await_blocked(&joiner).await;
+        joiner.batch_execute("COMMIT").await.unwrap();
+    };
+    assert!(tokio::join!(store.save(&live, 0), commit).0.unwrap());
+    let requests = "SELECT string_agg(id || ':' || status, ',' ORDER BY id) FROM track_requests \
+                    WHERE id LIKE 'req-%'";
     let got = text(&observer, requests).await;
     assert_eq!(got, "req-a:fulfilled,req-declined:declined,req-x:open");
     let notices = "SELECT string_agg(request_id || ':' || user_id || ':' || created_at, ',' \
-                   ORDER BY user_id) FROM track_request_notices";
+                   ORDER BY user_id) FROM track_request_notices WHERE request_id LIKE 'req-%'";
     let got = text(&observer, notices).await;
-    assert_eq!(got, format!("req-a:rf-a:{}", NOW + 5));
+    assert_eq!(got, format!("req-a:rf-a:{0},req-a:rf-c:{0}", NOW + 5));
     // Once the job finished, a human request starts a fresh job.
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);
+}
+
+/// Runs beside the test above: its jobs are due and created before `NOW`.
+#[tokio::test]
+async fn store_orders_due_work_and_guards_plans_and_the_lease() {
+    let (observer, store) = (connect().await, PgFulfilmentStore::new(connect().await));
+    // Admission waits on the per-target lock even before any job exists.
+    let other = "0e0e0e0e-0000-4000-8000-00000000000e";
+    let key = format!("SELECT pg_advisory_lock(hashtext('fulfilment_target:recording:{other}'))");
+    observer.batch_execute(&key).await.unwrap();
+    let admission = admit(&store, "req-l", other, Origin::Human);
+    let unlock = async {
+        await_blocked(&observer).await;
+        let sql = "SELECT pg_advisory_unlock_all()";
+        observer.batch_execute(sql).await.unwrap();
+    };
+    assert!(tokio::join!(admission, unlock).0);
+
+    // A join waiting behind a save that finishes the job starts a fresh job.
+    let finisher = connect().await;
+    let finish = "BEGIN; UPDATE fulfilment_jobs SET job = jsonb_set(job, '{state}', \
+                  '{\"state\": \"playable\"}') WHERE request_id = 'req-l'";
+    finisher.batch_execute(finish).await.unwrap();
+    let commit = async {
+        await_blocked(&finisher).await;
+        finisher.batch_execute("COMMIT").await.unwrap();
+    };
+    let (late, ()) = tokio::join!(admit(&store, "req-m", other, Origin::Human), commit);
+    assert!(late && store.get("req-m").await.unwrap().is_some());
+
+    // A supporter erased while a playable save waits is skipped, not fatal.
+    let song = "0d0d0d0d-0000-4000-8000-00000000000d";
+    let seed = format!(
+        "INSERT INTO users (id, email, created_at) VALUES \
+           ('rf-d', 'rf-d@example.test', 1), ('rf-e', 'rf-e@example.test', 1); \
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES \
+           ('er-e', 'recording', '{song}', 'Song', 1); \
+         INSERT INTO track_request_supporters VALUES ('er-e', 'rf-d', 1), ('er-e', 'rf-e', 1);"
+    );
+    observer.batch_execute(&seed).await.unwrap();
+    assert!(admit(&store, "er-e", song, Origin::Human).await);
+    let mut done = store.get("er-e").await.unwrap().unwrap();
+    done.state = State::Playable;
+    let eraser = connect().await;
+    let erase = "BEGIN; DELETE FROM track_request_supporters WHERE user_id = 'rf-e'";
+    eraser.batch_execute(erase).await.unwrap();
+    let commit = async {
+        await_blocked(&eraser).await;
+        eraser.batch_execute("COMMIT").await.unwrap();
+    };
+    assert!(tokio::join!(store.save(&done, 0), commit).0.unwrap());
+    let notices = "SELECT string_agg(user_id, ',') FROM track_request_notices \
+                   WHERE request_id = 'er-e'";
+    assert_eq!(text(&observer, notices).await, "rf-d");
+
+    let t = NOW - 1_000;
+    let at = |j: FulfilmentJob| FulfilmentJob {
+        due_at: t,
+        created_at: t,
+        ..j
+    };
+    let other = "0f0f0f0f-0000-4000-8000-00000000000f";
+    let album = "0c0c0c0c-0000-4000-8000-00000000000c";
+    // Below the waiting job's priority: only slot precedence runs it first.
+    let mut slot = at(job("pg-slot", "recording", other, Origin::Human));
+    slot.priority = 1;
+    let auto = at(job(
+        "auto-popular.release.x",
+        "release",
+        album,
+        Origin::AutoPopular,
+    ));
+    assert!(store.insert(&slot).await.unwrap() && store.insert(&auto).await.unwrap());
+
+    // Slot holders run first; a holder is found by its source job.
+    slot.state = fetching(Some("src-9"));
+    assert!(store.save(&slot, 0).await.unwrap());
+    assert_eq!(store.source_slots_held().await.unwrap(), 1);
+    let found = store.find_by_source_job("src-9").await.unwrap().unwrap();
+    assert_eq!((found.request_id.as_str(), found.version), ("pg-slot", 1));
+    let due = store.due(t, 10).await.unwrap();
+    let ids: Vec<_> = due.iter().map(|j| j.request_id.as_str()).collect();
+    assert_eq!(ids, ["pg-slot", "auto-popular.release.x"]);
+    assert!(store.due(t - 1, 10).await.unwrap().is_empty());
+
+    // A join returns an unreserved fetch to Matching; a save planned for
+    // the earlier origin is refused, and no save lowers what the join raised.
+    let mut planned = FulfilmentJob {
+        state: fetching(None),
+        ..auto
+    };
+    assert!(store.save(&planned, 0).await.unwrap());
+    assert!(store
+        .insert(&job("pg-join", "release", album, Origin::Human))
+        .await
+        .unwrap());
+    let joined = store.get(&planned.request_id).await.unwrap().unwrap();
+    let got = (joined.state, joined.origin, joined.priority, joined.version);
+    assert_eq!(got, (State::Matching, Origin::Human, 100, 1));
+    planned.state = State::Matching;
+    assert!(!store.save(&planned, 1).await.unwrap());
+    planned.origin = Origin::Human;
+    assert!(store.save(&planned, 1).await.unwrap());
+    let saved = store.get(&planned.request_id).await.unwrap().unwrap();
+    assert_eq!((saved.priority, saved.version), (100, 2));
+
+    // The run lease: one holder until it lapses; only the holder releases.
+    use crate::popular_feed_run::RunLock;
+    assert!(store.acquire("run-a", t, t + 100).await.unwrap());
+    assert!(!store.acquire("run-b", t + 99, t + 200).await.unwrap());
+    store.release("run-b").await.unwrap();
+    assert!(!store.acquire("run-b", t + 99, t + 200).await.unwrap());
+    assert!(store.acquire("run-b", t + 100, t + 200).await.unwrap());
+    store.release("run-b").await.unwrap();
+    assert!(store.acquire("run-c", t, t + 1).await.unwrap());
+    // A rival mid-acquire of the lapsed lease wins; the store waits, then loses.
+    let rival = connect().await;
+    let sql = format!("BEGIN; UPDATE fulfilment_run_locks SET holder = 'r', expires_at = {t} + 50");
+    rival.batch_execute(&sql).await.unwrap();
+    let commit = async {
+        await_blocked(&rival).await;
+        rival.batch_execute("COMMIT").await.unwrap();
+    };
+    let (won, ()) = tokio::join!(store.acquire("run-d", t + 2, t + 9), commit);
+    assert!(!won.unwrap());
+    let held = text(&observer, "SELECT holder FROM fulfilment_run_locks").await;
+    assert_eq!(held, "r");
 }
