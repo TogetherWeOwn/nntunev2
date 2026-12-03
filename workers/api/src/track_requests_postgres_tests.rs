@@ -448,7 +448,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             ADMIN,
             "req-b",
             RequestStatus::Declined,
-            1,
+            3,
             RequestStatus::Open,
             "198.51.100.9",
             NOW
@@ -544,7 +544,8 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     assert_eq!(status("req-a"), ("fulfilled".into(), Some(NOW + 5), 1));
     assert_eq!(status("req-r"), ("fulfilled".into(), Some(NOW + 5), 1));
     assert_eq!(status("req-b2"), ("open".into(), None, 0));
-    assert_eq!(status("req-b").2, 1);
+    // Decline (1), reopen (2), decline (3); the refused reopen leaves it.
+    assert_eq!(status("req-b").2, 3);
     assert_eq!(queue[0].id, "req-b2", "open rows sort first");
 
     // Plan features: unknown plans refuse, writes audit old-to-new.
