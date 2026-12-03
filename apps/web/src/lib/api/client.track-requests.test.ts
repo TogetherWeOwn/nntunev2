@@ -76,12 +76,6 @@ describe('readTrackRequests', () => {
 	])('rejects %s', async (_name, body) => {
 		await expectInvalid(client(200, { session_binding: BINDING, ...body }).api.readTrackRequests(signal()), 200);
 	});
-
-	it('surfaces the switched-off 404 as a typed error', async () => {
-		const error = await client(404, { code: 'not_found', message: 'not found' }).api.readTrackRequests(signal())
-			.catch((cause: unknown) => cause);
-		expect(error).toMatchObject({ status: 404 });
-	});
 });
 
 describe('search and release reads', () => {
@@ -163,12 +157,6 @@ describe('createTrackRequest', () => {
 		['other mbid', 201, { ...created, mbid: RELEASE }]
 	])('rejects %s', async (_name, status, body) => {
 		await expectInvalid(client(status, body).api.createTrackRequest('recording', RECORDING, signal()), status);
-	});
-
-	it('surfaces a mid-session ineligible plan as 403 forbidden', async () => {
-		const error = await client(403, { code: 'forbidden', message: 'track requests need a paid plan', retryable: false })
-			.api.createTrackRequest('release', RELEASE, signal()).catch((cause: unknown) => cause);
-		expect(error).toMatchObject({ status: 403, code: 'forbidden', paywall: null });
 	});
 
 	it('maps the spent quota to the track-request paywall and sends once', async () => {

@@ -53,7 +53,7 @@
 		owner = binding = undefined;
 		restart = false;
 		summary = results = release = null;
-		notice = actionError = queryError = '';
+		notice = actionError = queryError = query = opener = '';
 		limitHit = false;
 		signedOut = signIn;
 		error = message;
@@ -88,7 +88,7 @@
 			const wait = Math.max(at - Date.now(), resetTried + 60_000 - Date.now());
 			if (wait > 0 || request || !owner) return void (timer = setTimeout(check, Math.min(Math.max(wait, 1_000), 2 ** 31 - 1)));
 			resetTried = Date.now();
-			void load(owner, () => {});
+			void load(owner, check);
 		});
 		check();
 		document.addEventListener('visibilitychange', check);
@@ -124,9 +124,10 @@
 		await run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
 			if (binding !== expected || data.binding !== expected) return invalidate();
 			owner = guard;
+			// Allowance is back (the monthly reset): withdraw the refusal and the paywall a 402 showed.
+			if (limitHit && !quotaSpent(data.quota)) { limitHit = false; withdrawPaywall(); if (actionError === spentText) actionError = ''; }
 			summary = data;
 			restarted = false;
-			if (!quotaSpent(data.quota)) limitHit = false;
 		}, fail);
 	}
 
@@ -134,9 +135,9 @@
 	const needsRecheck = (cause: unknown) => cause instanceof TypeError ||
 		(cause instanceof ApiError && (cause.status === 404 || !cause.status || cause.code === 'request_timeout'));
 
-	/** After an item 404 or transport failure, check whether the feature was switched off; keep the item message otherwise. */
+	/** After an item 404 or transport failure, check whether the feature was switched off; a failed check hides the page too. */
 	async function recheck(fence: Fence) {
-		if (owner === fence) await load(fence, () => {});
+		if (owner === fence) await load(fence);
 	}
 
 	async function run<T>(fence: Fence | undefined, send: (client: ApiClient, signal: AbortSignal) => Promise<T>,
@@ -253,13 +254,14 @@
 		const fence = owner;
 		const shown = release.release;
 		// Only a confirmed write may report "Requested"; failures keep their own message.
-		let confirmed = false;
+		let confirmed = false, check = false;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
 			confirmed = true;
 			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid });
 			notice = created.outcome === 'created' ? `Requested “${title}”.`
 				: created.outcome === 'joined' ? `Added your vote for “${title}”.` : `You’ve already requested “${title}”.`;
 		}, (cause) => {
+			check = needsRecheck(cause);
 			if (cause instanceof ApiError) {
 				if (cause.status === 402 && cause.code === 'plan_limit_exceeded') {
 					limitHit = true;
@@ -273,14 +275,14 @@
 		// Refresh quota and your list, then the release's states if it is still open; never resend the write.
 		// The summary refresh also clears the page when the feature was switched off.
 		if (owner !== fence) return;
-		await load(fence, () => { if (confirmed) actionError = refreshFailed; });
+		await load(fence, check ? undefined : () => { if (confirmed) actionError = refreshFailed; });
 		if (owner === fence && summary?.eligible && release?.release.mbid === shown.mbid)
 			await openRelease(shown, false, confirmed ? refreshFailed : '');
 	}
 
 </script>
 
-<svelte:window onpagehide={() => clear()} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
+<svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(undefined); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Track requests</title></svelte:head>
 
 {#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState)}
