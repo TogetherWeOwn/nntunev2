@@ -82,13 +82,13 @@ export async function checkApi(api, { account, sha, hyperdrive, inviteRequired }
   return { ...live, build };
 }
 
-function hyperdriveTlsPolicy(env) {
+export function hyperdriveTlsPolicy(env) {
   const ca = env.PRODUCTION_DB_CA_CERTIFICATE_ID;
   requireMatch(UUID.test(ca), 'Production Hyperdrive CA pin is missing or invalid');
   return { sslmode: 'verify-full', ca_certificate_id: ca };
 }
 
-async function checkHyperdriveCa(api, account, ca) {
+export async function checkHyperdriveCa(api, account, ca) {
   const path = `/accounts/${account}/mtls_certificates/${ca}`;
   const [{ result: cert }, { result: associations }] = await Promise.all([
     api(path), api(path + '/associations'),
