@@ -378,13 +378,20 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     // minimum length at verify time) fails the internal endpoint
     // closed per-request; the stream DO keeps windows pending and
     // retries on its alarm.
-    let config = match meter_sink_secret_from_lookup(|name| env_string(env, name)) {
+    let mut config = match meter_sink_secret_from_lookup(|name| env_string(env, name)) {
         Some(secret) => config.with_meter_sink_secret(secret),
         None => config,
     };
+    // Missing-track requests stay dormant (every route the plain 404)
+    // unless the var is exactly "1".
+    config.track_requests = track_requests_enabled(|name| env_string(env, name));
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
+}
+
+fn track_requests_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    lookup("TRACK_REQUESTS_ENABLED").as_deref() == Some("1")
 }
 
 fn apply_paid_billing_config(
