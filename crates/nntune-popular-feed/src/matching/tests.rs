@@ -43,10 +43,8 @@ impl Mirror for Fake {
     }
     async fn evidence(&self, track: &SourceTrack) -> Result<MbEvidence, FeedError> {
         self.tracks.borrow_mut().push(track.clone());
-        match self.fail {
-            true => Err(FeedError::Store),
-            false => Ok(self.evidence.clone()),
-        }
+        let evidence = (!self.fail).then(|| self.evidence.clone());
+        evidence.ok_or(FeedError::Store)
     }
 }
 
@@ -131,10 +129,8 @@ fn a_chart_mbid_and_isrc_naming_different_recordings_wait_for_review() {
     mirror.credits[1] = (OTHER, credit(REC, &[ARTIST]));
     assert_eq!(plain(&c, &mirror), Ok(hit(REC, Basis::Mbid)));
     // An ambiguous ISRC must still list the MBID's recording.
-    mirror
-        .evidence
-        .recordings_for_isrc
-        .push(recording(MERGED, &[ISRC]));
+    let both = vec![recording(OTHER, &[ISRC]), recording(MERGED, &[ISRC])];
+    mirror.evidence.recordings_for_isrc = both;
     mirror.credits.push((MERGED, credit(MERGED, &[ARTIST])));
     assert_eq!(plain(&c, &mirror), Ok(hit(REC, Basis::Mbid)));
     mirror.credits[1] = (OTHER, credit(OTHER, &[ARTIST]));
@@ -142,6 +138,12 @@ fn a_chart_mbid_and_isrc_naming_different_recordings_wait_for_review() {
     // An ISRC the mirror has no recording for leaves the MBID to decide.
     mirror.evidence = MbEvidence::default();
     assert_eq!(plain(&c, &mirror), Ok(hit(REC, Basis::Mbid)));
+    // Only the first ten ISRC recordings are checked.
+    mirror.credits[1] = (OTHER, credit(REC, &[ARTIST]));
+    let mut rows = vec![recording(MERGED, &[ISRC]); 10];
+    rows.push(recording(OTHER, &[ISRC]));
+    mirror.evidence.recordings_for_isrc = rows;
+    assert_eq!(plain(&c, &mirror), Ok(Resolution::IdConflict));
 }
 
 #[test]
