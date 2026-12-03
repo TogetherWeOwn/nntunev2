@@ -1854,6 +1854,14 @@ ${mbMirror}`);
     });
   });
 
+  test('generated TOML sets the request-fulfilment flag only when armed', () => {
+    for (const [armed, flag] of [[undefined, undefined], ['false', undefined], ['true', '1']] as const) {
+      const result = generateConfig(armed ? { REQUEST_FULFILMENT_ARMED: armed } : {});
+      expect(result.status, result.output).toBe(0);
+      expect((parseToml(result.toml!) as { env: { staging: { vars: Record<string, string> } } }).env.staging.vars.REQUEST_FULFILMENT_ENABLED).toBe(flag);
+    }
+  });
+
   test('generated TOML binds STREAM only once the staging stream Worker exists', () => {
     // Without the operator var the services block is omitted entirely: a
     // binding to a missing Worker would make Wrangler reject the deploy.

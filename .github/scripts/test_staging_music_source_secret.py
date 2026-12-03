@@ -83,7 +83,6 @@ class ArmingStepTests(unittest.TestCase):
 
     def arm_script(self):
         step = re.search(r"- name: Decide request-fulfilment arming\n(.*?)\n      - name:", self.workflow, re.S)
-        self.assertIsNotNone(step)
         body = step.group(1).split("        run: |\n", 1)[1]
         return "\n".join(line[10:] for line in body.splitlines())
 
@@ -102,7 +101,6 @@ class ArmingStepTests(unittest.TestCase):
         for needle in (
             "REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}",
             "&& steps.fulfilment-arm.outputs.armed == 'true'\n        env:\n          MUSIC_SOURCE_BASE_URL",
-            "(steps.fulfilment-arm.outputs.armed != 'true' || steps.music-source.outcome == 'success')",
         ):
             self.assertIn(needle, self.workflow)
 

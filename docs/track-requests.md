@@ -134,19 +134,13 @@ refuses while another request for the same target is open.
 
 ## Source connection (fulfilment)
 
-Fulfilment will reach one generic music-source API through
-`workers/api/src/music_source_runtime.rs`; arming only makes the
-configuration available, and requests start once a caller is wired. The
-source exists only when the API Worker var `REQUEST_FULFILMENT_ENABLED` is
-exactly `"1"` and the Worker secrets `MUSIC_SOURCE_BASE_URL`
-(`https://<host>`) and `MUSIC_SOURCE_API_KEY` are valid. Both are read only
-after the flag check and never logged. Paid members never reach the source
-while `paid_member_requests` stays off.
+`workers/api/src/music_source_runtime.rs` builds the generic music-source
+configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
+`"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
+`MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
 
-Staging: the protected GitHub `staging` environment holds both secrets. One
-deploy step arms fulfilment only when the repository variable
-`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`; an armed deploy adds
-the var, merges both secrets into its single `--secrets-file`, and refuses
-to deploy if that fails. Switch-off: unset the variable and redeploy. The
-Worker keeps uploaded secrets, so also revoke the key at the source and
-delete both Worker secrets.
+Staging arms it only when the repository variable
+`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`: the deploy adds the
+var and both secrets from the protected `staging` environment, or fails.
+Switch-off: unset the variable and redeploy, then revoke the key at the
+source and delete both Worker secrets, which survive deploys.
