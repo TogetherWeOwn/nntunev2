@@ -1878,6 +1878,30 @@ ${mbMirror}`);
     ]);
   });
 
+  test('generated TOML arms headless playback with the paired stream origin only when enabled', () => {
+    const armed = generateConfig({ HEADLESS_PLAYBACK_STAGING_ENABLED: 'true' });
+    expect(armed.status, armed.output).toBe(0);
+    expect(parseToml(armed.toml!)).toMatchObject({
+      env: { staging: { vars: {
+        HEADLESS_PLAYBACK: '1',
+        STREAM_PUBLIC_ORIGIN: 'https://stream-staging.nntune.com',
+      } } },
+    });
+    for (const value of [undefined, '', 'false']) {
+      const off = generateConfig(value === undefined ? {} : { HEADLESS_PLAYBACK_STAGING_ENABLED: value });
+      expect(off.status, off.output).toBe(0);
+      const vars = (parseToml(off.toml!) as { env: { staging: { vars: Record<string, string> } } }).env.staging.vars;
+      expect(vars, `${value}`).not.toHaveProperty('HEADLESS_PLAYBACK');
+      expect(vars, `${value}`).not.toHaveProperty('STREAM_PUBLIC_ORIGIN');
+    }
+    for (const value of ['TRUE', '1', 'yes', 'true ']) {
+      const bad = generateConfig({ HEADLESS_PLAYBACK_STAGING_ENABLED: value });
+      expect(bad.status, value).not.toBe(0);
+      expect(bad.output).toContain('HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true');
+      expect(bad.toml, 'no config is written for an invalid arm').toBeUndefined();
+    }
+  });
+
   test('the pinned staging deploy consumes that config and injects BUILD_SHA', () => {
     const section = jobSection(deployWorkflow, 'staging-api');
     const step = section.split('      - name: Deploy api to staging\n')[1]?.split('\n      - ')[0];
@@ -4001,5 +4025,59 @@ test.describe('staging-only QA seam flag (static pin)', () => {
     );
     expect(prod).not.toContain('QA_CODE_SEAM');
     expect(prod).not.toContain('QA_AUTH_TOKEN');
+  });
+});
+
+test.describe('headless staging acceptance workflow', () => {
+  const workflow = readFileSync(new URL('headless-staging-acceptance.yml', workflowDir), 'utf8');
+  const script = workflow.split('      - name: Run the acceptance client\n')[1]?.match(/        run: \|\n((?:          [^\n]*\n?)+)/)?.[1]
+    ?.replace(/^ {10}/gm, '');
+  const valid = {
+    NNTUNE_ACCEPTANCE_KEY: 'ntk_synthetic',
+    NNTUNE_ACCEPTANCE_TRACK_ID: 'ad3babf1-dcaf-4a93-9e46-bb8d6452c83a',
+    MAX_STREAMS: '2',
+  };
+
+  function runWithStub(env: Record<string, string>) {
+    const bin = mkdtempSync(join(process.env.PAPERCLIP_RUN_SCRATCH_DIR || tmpdir(), 'acceptance-stub-'));
+    try {
+      const marker = join(bin, 'ran');
+      writeFileSync(join(bin, 'python3'), `#!/bin/sh\necho "$@" > "${marker}"\n`);
+      chmodSync(join(bin, 'python3'), 0o755);
+      const result = runShell(script!, { ...env, PATH: `${bin}:${process.env.PATH}` });
+      return { ...result, args: existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined };
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  }
+
+  test('runs only on protected main with read-only contents', () => {
+    expect(workflow).toMatch(/^on:\n  workflow_dispatch:\n/m);
+    expect(workflow).toContain("github.ref == 'refs/heads/main' && github.ref_protected &&");
+    expect(workflow).toContain('permissions:\n  contents: read\n');
+    expect(workflow).toContain('NNTUNE_ACCEPTANCE_BASE_URL: https://staging.nntune.com\n');
+  });
+
+  test('valid inputs invoke the client with the stream leg required', () => {
+    expect(script).toBeDefined();
+    const ok = runWithStub(valid);
+    expect(ok.status, ok.output).toBe(0);
+    expect(ok.args).toBe('-I workers/api/tests/api_acceptance.py --max-streams 2 --require-stream');
+  });
+
+  test('a missing key or malformed input fails before the client runs', () => {
+    for (const bad of [
+      { NNTUNE_ACCEPTANCE_KEY: '' },
+      { NNTUNE_ACCEPTANCE_KEY: 'atk_synthetic' },
+      { NNTUNE_ACCEPTANCE_TRACK_ID: 'AD3BABF1-DCAF-4A93-9E46-BB8D6452C83A' },
+      { NNTUNE_ACCEPTANCE_TRACK_ID: 'x; true' },
+      { MAX_STREAMS: '0' },
+      { MAX_STREAMS: '10' },
+      { MAX_STREAMS: '2 --skip' },
+    ]) {
+      const result = runWithStub({ ...valid, ...bad });
+      expect(result.status, JSON.stringify(bad)).not.toBe(0);
+      expect(result.args, JSON.stringify(bad)).toBeUndefined();
+    }
   });
 });
