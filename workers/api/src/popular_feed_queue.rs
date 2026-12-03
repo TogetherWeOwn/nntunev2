@@ -90,8 +90,8 @@ pub async fn enqueue_matched<D: FulfilmentDeps>(
             break;
         }
         let id = auto_popular_request_id(&target);
-        let clock = deps.now_unix().ok_or(RunError::NoClock)?;
-        let at = i64::try_from(clock).unwrap_or(i64::MAX).max(now);
+        let clock = deps.now_unix().and_then(|t| i64::try_from(t).ok());
+        let at = clock.ok_or(RunError::NoClock)?.max(now);
         match enqueue_request(deps, &id, target, Requester::AutoFeed, at).await? {
             EnqueueOutcome::Queued => out.queued.push(id),
             EnqueueOutcome::AlreadyQueued => out.existing += 1,

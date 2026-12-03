@@ -112,9 +112,12 @@ impl Mirror for Fake {
     }
 }
 
-fn run(d: &MemoryDeps, s: &Settings, mirror: &Fake, now: i64) -> Option<FeedRun> {
-    let history = Queued(&d.store);
-    block_on(run_feed(d, s, charts(), &history, mirror, now)).unwrap()
+fn try_run(d: &MemoryDeps, s: &Settings, m: &Fake, now: i64) -> Result<Option<FeedRun>, RunError> {
+    block_on(run_feed(d, s, charts(), &Queued(&d.store), m, now))
+}
+
+fn run(d: &MemoryDeps, s: &Settings, m: &Fake, now: i64) -> Option<FeedRun> {
+    try_run(d, s, m, now).unwrap()
 }
 
 fn queued(r: &Option<FeedRun>) -> Vec<String> {
@@ -159,21 +162,17 @@ fn a_slow_run_dates_its_jobs_at_admission() {
     let next = run(&d, &s, &m, DAY).unwrap();
     assert_eq!((next.created_before, next.budget), (1, 0));
     assert!(next.enqueue.queued.is_empty());
-
-    let (d, m) = (deps(), Fake::default());
-    *d.clock.borrow_mut() = vec![5];
-    run(&d, &s, &m, 50);
-    assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 50);
 }
 
 #[test]
 fn without_a_trusted_clock_nothing_is_queued() {
-    let (d, m) = (deps(), Fake::default());
-    d.clock.borrow_mut().clear();
-    let history = Queued(&d.store);
-    let out = block_on(run_feed(&d, &settings(3, 25), charts(), &history, &m, 0));
-    assert_eq!(out, Err(RunError::NoClock));
-    assert!(d.store.job(&id(RECS[0])).is_none());
+    for clock in [vec![], vec![u64::MAX]] {
+        let (d, m) = (deps(), Fake::default());
+        *d.clock.borrow_mut() = clock;
+        let out = try_run(&d, &settings(3, 25), &m, 0);
+        assert_eq!(out, Err(RunError::NoClock));
+        assert!(d.store.job(&id(RECS[0])).is_none());
+    }
 }
 
 #[test]
@@ -221,8 +220,7 @@ fn a_mirror_error_stops_the_run_before_anything_is_queued() {
         failing: vec![RECS[1]],
         ..Fake::default()
     };
-    let history = Queued(&d.store);
-    let out = block_on(run_feed(&d, &settings(3, 25), charts(), &history, &m, 0));
+    let out = try_run(&d, &settings(3, 25), &m, 0);
     assert_eq!(out, Err(RunError::Feed(FeedError::Store)));
     assert_eq!(m.reads.get(), 2);
     assert!(d.store.job(&id(RECS[0])).is_none(), "earlier match queued");

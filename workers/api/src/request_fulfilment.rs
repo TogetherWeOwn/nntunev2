@@ -347,8 +347,8 @@ pub trait FulfilmentStore {
     /// Jobs the popular feed created (request id under the
     /// `auto-popular.` prefix) with `created_at > since`, in any state,
     /// including ones a human request has since joined. Feed runs never
-    /// overlap (the cron holds one run lock), which makes this count and
-    /// the run's inserts atomic against the daily cap.
+    /// overlap: the cron holds one run lock from this count through the
+    /// run's last insert or error, so committed inserts count next run.
     async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError>;
     /// Jobs whose state [holds a source slot](State::holds_source_slot).
     /// Ticks never overlap (the cron holds one tick lock), which makes the
