@@ -131,3 +131,16 @@ refuses while another request for the same target is open.
   data that the server copies from the mirror.
 - `track_request_supporters`: who asked and when. Rows cascade with
   account deletion. A resolving admin's deletion only clears `resolved_by`.
+
+## Source connection (fulfilment)
+
+`workers/api/src/music_source_runtime.rs` builds the generic music-source
+configuration only when the var `REQUEST_FULFILMENT_ENABLED` is exactly
+`"1"`, then reads the Worker secrets `MUSIC_SOURCE_BASE_URL` and
+`MUSIC_SOURCE_API_KEY`, never logging either. No caller uses it yet.
+
+Staging arms it only when the repository variable
+`REQUEST_FULFILMENT_STAGING_ENABLED` is exactly `true`: the deploy adds the
+var and both secrets from the protected `staging` environment, or fails.
+Switch-off: unset the variable and redeploy, then revoke the key at the
+source and delete both Worker secrets, which survive deploys.

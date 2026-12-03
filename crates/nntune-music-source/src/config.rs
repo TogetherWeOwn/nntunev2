@@ -49,14 +49,26 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
-/// Validated client settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Validated client settings. `Debug` hides the base URL and the key.
+#[derive(Clone, PartialEq, Eq)]
 pub struct MusicSourceConfig {
     base_url: String,
     api_key: ApiKey,
     timeout_ms: u32,
     max_attempts: u32,
     max_concurrent_jobs: u32,
+}
+
+impl std::fmt::Debug for MusicSourceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MusicSourceConfig")
+            .field("base_url", &"<redacted>")
+            .field("api_key", &self.api_key)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_attempts", &self.max_attempts)
+            .field("max_concurrent_jobs", &self.max_concurrent_jobs)
+            .finish()
+    }
 }
 
 impl MusicSourceConfig {

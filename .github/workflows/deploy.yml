@@ -571,6 +571,19 @@ jobs:
           set -euo pipefail
           ./check_hyperdrive_cache.sh --config-id "$PROGRAMMATIC_INGEST_AUTH_DB_ID"
           ./check_hyperdrive_cache.sh --config-id "$PROGRAMMATIC_INGEST_WRITER_DB_ID"
+      # One arming decision for request fulfilment (161q). Only the exact
+      # value `true` arms it; every later step reads this output, never the
+      # variable, so a case-insensitive expression cannot disagree.
+      - name: Decide request-fulfilment arming
+        id: fulfilment-arm
+        env:
+          REQUEST_FULFILMENT_STAGING_ENABLED: ${{ vars.REQUEST_FULFILMENT_STAGING_ENABLED }}
+        run: |
+          if [[ "${REQUEST_FULFILMENT_STAGING_ENABLED:-}" == true ]]; then
+            echo armed=true >> "$GITHUB_OUTPUT"
+          else
+            echo armed=false >> "$GITHUB_OUTPUT"
+          fi
       - name: Generate staging wrangler.toml
         if: steps.config.outputs.configured == 'true'
         working-directory: workers/api
@@ -609,6 +622,7 @@ jobs:
           PRIVATE_TRIAL_APP_DB_STAGING_ID: ${{ vars.PRIVATE_TRIAL_APP_DB_STAGING_ID }}
           API_RP_ID_STAGING: ${{ vars.API_RP_ID_STAGING }}
           API_RP_ORIGIN_STAGING: ${{ vars.API_RP_ORIGIN_STAGING }}
+          REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}
         run: |
           set -euo pipefail
           # The Worker refuses to start unless RP_ORIGIN is the canonical
@@ -677,6 +691,12 @@ jobs:
           fi
           private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)
           programmatic_ingest=$(python3 -I ../../.github/scripts/staging_programmatic_ingest.py vars)
+          # Request fulfilment (161q), off unless armed above. The source
+          # URL and key are Worker secrets from their own step below.
+          request_fulfilment=""
+          if [[ "${REQUEST_FULFILMENT_ARMED:-}" == true ]]; then
+            request_fulfilment='REQUEST_FULFILMENT_ENABLED = "1"'
+          fi
           # Generated, never committed: bindings + public vars only, no
           # secrets. HYPERDRIVE_CACHING_DISABLED=1 is set here only because
           # the gate step above passed for this env's Hyperdrive config
@@ -750,6 +770,7 @@ jobs:
           ${art_enabled}
           ${private_playback}
           ${programmatic_ingest}
+          ${request_fulfilment}
 
           [env.staging.observability]
           enabled = true
@@ -895,6 +916,15 @@ jobs:
           else
             python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
           fi
+      - name: Prepare the request-fulfilment source key
+        id: music-source
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && steps.fulfilment-arm.outputs.armed == 'true'
+        env:
+          MUSIC_SOURCE_BASE_URL: ${{ secrets.MUSIC_SOURCE_BASE_URL }}
+          MUSIC_SOURCE_API_KEY: ${{ secrets.MUSIC_SOURCE_API_KEY }}
+          PRIVATE_S3_OUTCOME: ${{ steps.private-s3.outcome }}
+          TRIAL_IDENTITY_OUTCOME: ${{ steps.trial-identity-secret.outcome }}
+        run: python3 -I .github/scripts/staging_music_source_secret.py
       - name: Recheck staging operation before API deploy
         if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != ''
         env:
@@ -905,14 +935,14 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
       - name: Deploy api to staging
         id: deploy
-        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success') && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success')
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success') && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success') && (steps.fulfilment-arm.outputs.armed != 'true' || steps.music-source.outcome == 'success')
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}
+          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
             status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
@@ -930,6 +960,14 @@ jobs:
           if [[ -f "$RUNNER_TEMP/private-staging-s3.json" ]]; then
             rm -- "$RUNNER_TEMP/private-staging-s3.json"
           fi
+      - name: Remove the request-fulfilment source input
+        if: always() && steps.fulfilment-arm.outputs.armed == 'true'
+        run: |
+          for name in music-source.json music-source.json.next private-staging-s3.json.next trial-identity-runner.json.next; do
+            if [[ -f "$RUNNER_TEMP/$name" ]]; then
+              rm -- "$RUNNER_TEMP/$name"
+            fi
+          done
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record API deployment outcome

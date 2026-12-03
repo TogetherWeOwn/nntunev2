@@ -74,6 +74,7 @@ pub mod library;
 pub mod listen_history;
 mod magic_redemption;
 pub mod meter_sink;
+pub mod music_source_runtime;
 pub mod native_rest;
 pub mod original_source;
 pub mod plan_limits;
