@@ -1,9 +1,6 @@
 //! HTTP client core: request building, bounded retries and status mapping.
 //! The [`crate::MusicSource`] operations live in `client_ops`.
 
-// The MusicSource operations that use this core land in the next layer.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use serde::de::DeserializeOwned;
 
 use crate::{

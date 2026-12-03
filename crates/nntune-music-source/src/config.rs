@@ -128,6 +128,20 @@ fn validate_base_url(raw: &str) -> Result<String, MusicSourceError> {
     Ok(raw.trim_end_matches('/').to_owned())
 }
 
+/// A source-issued signed file URL: https, printable ASCII, no userinfo or
+/// fragment, public host. The query (the signature) is allowed.
+pub(crate) fn signed_url_is_safe(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    raw.len() <= 4096
+        && raw.bytes().all(|b| b.is_ascii_graphic())
+        && !raw.contains(['#', '\\'])
+        && !authority.contains('@')
+        && check_authority(authority).is_ok()
+}
+
 /// `host[:port]` must name a public DNS host or a public IP literal.
 /// DNS names are strict LDH labels whose last label starts with a letter,
 /// so nothing a WHATWG URL parser would read as an IPv4 address (`127.1`,
