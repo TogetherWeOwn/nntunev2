@@ -163,6 +163,7 @@ class ProductionLaunchConfig(unittest.TestCase):
                 scope % (PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT"], PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"]) + "}")
         launch.kofra_secrets(env | {"PRODUCTION_PRIVATE_LISTENING_COHORT": good}, "api", api)
         for cohort in ('{"owner_user_id":"o.wner","invite_ids":[1],"expires_at":4102444800}',
+                       '{"owner_user_id":"o","invite_ids":[1],"expires_at":9223372036854775808}',
                        '{"owner_user_id":"o","invite_ids":[9223372036854775808],"expires_at":4102444800}',
                        '{"owner_user_id":"o","invite_ids":[true],"expires_at":4102444800}',
                        '{"owner_user_id":"o","invite_ids":[1],"expires_at":4102444800,"library_scope":{}}',

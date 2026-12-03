@@ -247,7 +247,7 @@ def listening_cohort(env, now=None):
             and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", cohort["owner_user_id"])
             and isinstance(cohort["invite_ids"], list) and len(cohort["invite_ids"]) <= 8
             and all(whole(item, 1, 2**63 - 1) for item in cohort["invite_ids"])
-            and whole(cohort["expires_at"], now + 1, 2**64 - 1)
+            and whole(cohort["expires_at"], now + 1, 2**63 - 1)  # Library binds it as PostgreSQL INT8
             and (scope is None or (isinstance(scope, dict) and set(scope) == {"environment_id", "library_id"}
                                    and all(isinstance(value, str) and re.fullmatch(UUID, value)
                                            for value in scope.values())
