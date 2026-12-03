@@ -1689,6 +1689,8 @@ jobs:
         run: node --test ci/test-production-maintenance.mjs ci/test-production-switch-off.mjs
       - name: Validate first-release Worker and edge configuration
         run: python3 -I -B ci/test_production_launch_config.py
+      - name: Rehearse feature-arm rollback reconciliation (offline)
+        run: python3 -I -B ci/test_production_feature_arm_workflow.py
       - name: Rehearse protected first-launch edge cutover and recovery
         run: node --test ci/test-production-first-launch.mjs ci/test-production-private-smoke.mjs
       - name: Rehearse production Access smoke

@@ -1,0 +1,119 @@
+"""Offline rehearsal of the feature-arm deploy step's reconciliation branch.
+
+Runs the workflow's own deploy script under bash with stubbed Wrangler, Node,
+renderer, rm and sleep, so reverting a recovery fix turns this test red.
+"""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github/workflows/production-feature-arm.yml"
+PRIOR = "11111111-1111-4111-8111-111111111111"
+NEW = "22222222-2222-4222-8222-222222222222"
+
+STUBS = {
+    # Wrangler: deploy activates NEW unless told it never lands; rollback restores the named version.
+    "ci/locked-wrangler/npx": f"""#!/bin/bash
+echo "$*" >> "$STUB/wrangler.calls"
+case "$2" in
+  deploy) [[ "$SCENARIO" == late-activation ]] || echo {NEW} > "$STUB/serving"
+          [[ "$SCENARIO" == wrangler-timeout || "$SCENARIO" == late-activation ]] && exit 124
+          exit 0 ;;
+  rollback) echo "$3" > "$STUB/serving" ;;
+esac
+""",
+    "bin/python3": """#!/bin/bash
+for ((i = 1; i <= $#; i++)); do
+  if [[ "${!i}" == --kofra-secrets-file ]]; then j=$((i + 1)); echo '{}' > "${!j}"; fi
+done
+echo '{}'
+""",
+    # Node helper: readback and smoke follow the scenario; prior reports the serving version.
+    # In late-activation, the second serving read observes the version Wrangler activated late.
+    "bin/node": f"""#!/bin/bash
+case "$2" in
+  readback:*) [[ "$SCENARIO" != readback-fail ]] ;;
+  smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
+  prior) n=$(( $(cat "$STUB/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/reads"
+         [[ "$SCENARIO" == late-activation && "$n" == 2 ]] && echo {NEW} > "$STUB/serving"
+         echo "API_VERSION=$(cat "$STUB/serving")" ;;
+  *) exit 2 ;;
+esac
+""",
+    # The first removal of the secrets file fails, as in a post-activation unlink error.
+    "bin/rm": """#!/bin/bash
+if [[ "$SCENARIO" == unlink-fail && "${!#}" == *production-feature-secrets.json && ! -e "$STUB/rm.failed" ]]; then
+  touch "$STUB/rm.failed"; exit 1
+fi
+exec /bin/rm "$@"
+""",
+    "bin/sleep": "#!/bin/bash\nexit 0\n",
+}
+
+
+def deploy_script():
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["production"]["steps"]
+    (step,) = [s for s in steps if s.get("name", "").startswith("Deploy the API arm state")]
+    assert "${{" not in step["run"]
+    return step["run"]
+
+
+class FeatureArmReconciliationTest(unittest.TestCase):
+    def run_step(self, scenario, remaining=5400):
+        with tempfile.TemporaryDirectory() as tmp:
+            work, stub, runner = Path(tmp, "repo"), Path(tmp, "stub"), Path(tmp, "runner")
+            for path in (work / "workers/api", stub, runner):
+                path.mkdir(parents=True)
+            for name, body in STUBS.items():
+                target = (work if name.startswith("ci/") else Path(tmp)) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(body)
+                target.chmod(0o755)
+            (stub / "serving").write_text(PRIOR + "\n")
+            env = {
+                "PATH": f"{tmp}/bin:/usr/bin:/bin", "HOME": tmp, "STUB": str(stub), "SCENARIO": scenario,
+                "RUNNER_TEMP": str(runner), "GITHUB_STEP_SUMMARY": str(runner / "summary"),
+                "GITHUB_RUN_ID": "1", "JOB_DEADLINE": str(int(time.time()) + remaining),
+                "STATE": "arm", "PRIOR_VERSION": PRIOR, "DEPLOY_SHA": "a" * 40, "API_TOKEN": "deploy-token",
+                "PRODUCTION_SUBSONIC_ENABLED": "false", "PRODUCTION_MB_HYPERDRIVE_ID": "",
+                "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "", "PRODUCTION_API_HYPERDRIVE_ID": "h",
+                "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": "a", "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": "w",
+                "PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER": "bearer", "PRODUCTION_ACCESS_CLIENT_SECRET": "secret",
+            }
+            result = subprocess.run(["bash", "-c", deploy_script()], cwd=work, env=env,
+                                    capture_output=True, text=True, timeout=60)
+            calls = (stub / "wrangler.calls").read_text() if (stub / "wrangler.calls").exists() else ""
+            return (result.returncode, (stub / "serving").read_text().strip(), calls,
+                    (runner / "production-feature-secrets.json").exists(), result.stdout)
+
+    def test_confirmed_arm_exits_clean_without_rollback(self):
+        code, serving, calls, leftover, _ = self.run_step("ok")
+        self.assertEqual((code, serving, leftover), (0, NEW, False))
+        self.assertNotIn("rollback", calls)
+
+    def test_every_unconfirmed_activation_restores_the_prior_version(self):
+        for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation"):
+            with self.subTest(scenario=scenario):
+                code, serving, calls, leftover, out = self.run_step(scenario)
+                self.assertEqual(code, 1)
+                self.assertEqual(serving, PRIOR)
+                self.assertIn(f"rollback {PRIOR} --name nntune-api", calls)
+                self.assertIn("three consecutive reads", out)
+                # The exit trap retries the removal that failed before reconciliation.
+                self.assertFalse(leftover)
+
+    def test_too_little_job_time_refuses_before_activation(self):
+        code, serving, calls, _, out = self.run_step("ok", remaining=600)
+        self.assertEqual((code, serving, calls), (1, PRIOR, ""))
+        self.assertIn("Nothing was activated", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
