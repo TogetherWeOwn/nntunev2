@@ -4,7 +4,7 @@
 //! search by ISRC, UPC or artist+title, run track or album fetch jobs,
 //! report job status (with an optional completion callback) and hand out a
 //! short-lived signed file link. NNTune never names or depends on a
-//! particular provider: everything here is the generic wire contract v1
+//! particular provider: everything here is the generic wire contract v2
 //! (see [`wire`]) and the matcher's input/output types (see [`matching`]).
 //!
 //! Pure and runtime-free (native + wasm32). The runtime supplies an
@@ -46,11 +46,12 @@ pub enum MusicSourceError {
     InvalidInput(&'static str),
     /// 401/403 from the source: the key is wrong or revoked.
     Unauthorized,
-    /// 404: unknown job, file or search target.
+    /// 404: unknown job or file, or a catalogue entity that is gone.
     NotFound,
-    /// 400: the source rejected the request shape.
+    /// 400: the source rejected the request shape; 422: it cannot plan
+    /// the job (nothing playable).
     BadRequest,
-    /// 429 `concurrency_limit`: the key's active-job cap is reached.
+    /// 429 `jobs_in_flight_limit`: the key's active-job cap is reached.
     ConcurrencyCapReached { retry_after_s: Option<u32> },
     /// Any other 429.
     RateLimited { retry_after_s: Option<u32> },
