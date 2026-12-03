@@ -1,9 +1,10 @@
 name: production-feature-arm
 
-# Post-launch production arm for programmatic ingest. Each phase is one
+# Post-launch production arm for programmatic ingest and Kofra playback. Each phase is one
 # protected dispatch from main, admitted by the production Environment's
 # PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch
 # workflow refuses once the apex is routed, so this lane owns later API arms.
+# Playback phase order and custody rotation: docs/ops/production-playback-arm.md.
 on:
   workflow_dispatch:
     inputs:
@@ -11,7 +12,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [ingest-database, ingest-hyperdrive, api-arm, api-disarm]
+        options: [ingest-database, ingest-hyperdrive, api-arm, api-disarm, stream-arm, stream-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -76,6 +77,14 @@ jobs:
       PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN }}
+      PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED || 'false' }}
+      PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT }}
+      PRIVATE_PLAYBACK_PRODUCTION_LIBRARY: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_LIBRARY }}
+      PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION }}
+      PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION }}
+      KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
+      KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
+      KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
     steps:
       - name: Recheck protected authorization under the mutation lock
         run: |
@@ -174,10 +183,6 @@ jobs:
           PRODUCTION_INVITES_REQUIRED: "true"
           PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
-          PRIVATE_PLAYBACK_PRODUCTION_ENABLED: ${{ vars.PRIVATE_PLAYBACK_PRODUCTION_ENABLED }}
-          KOFRA_S3_ENDPOINT: ${{ vars.KOFRA_S3_ENDPOINT }}
-          KOFRA_S3_REGION: ${{ vars.KOFRA_S3_REGION }}
-          KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_POLICY: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_POLICY || '' }}
@@ -186,12 +191,18 @@ jobs:
           PRODUCTION_NATIVE_REST_PEPPER_VERSION: ${{ inputs.phase == 'api-arm' && vars.PRODUCTION_NATIVE_REST_PEPPER_VERSION || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER || '' }}
+          PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY || '' }}
+          PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET || '' }}
+          PRODUCTION_PLAY_GRANT_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PLAY_GRANT_SECRET || '' }}
+          PRODUCTION_METER_SINK_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_METER_SINK_SECRET || '' }}
+          PRODUCTION_PRIVATE_LISTENING_COHORT: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_LISTENING_COHORT || '' }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
-          # Playback, MusicBrainz and Subsonic arms have their own lanes; this lane keeps them off.
-          [[ -z "$PRODUCTION_MB_HYPERDRIVE_ID" && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" != true && "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
+          # MusicBrainz and Subsonic arms have their own lanes; this lane keeps them off.
+          # verify:arm already required the same-build armed Stream when playback is enabled.
+          [[ -z "$PRODUCTION_MB_HYPERDRIVE_ID" && "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
           [[ "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ ]]
           echo "Prior serving API version: \`$PRIOR_VERSION\` (rollback target)." >> "$GITHUB_STEP_SUMMARY"
           # Only Wrangler receives the deploy token.
@@ -213,7 +224,16 @@ jobs:
             python3 -I ci/production-launch-config.py api "${verified[@]}" > "$config"
           fi
           unset KOFRA_S3_RW_ACCESS_KEY_ID KOFRA_S3_RW_SECRET_ACCESS_KEY PRODUCTION_PROGRAMMATIC_INGEST_POLICY \
-            PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT PRODUCTION_NATIVE_REST_PEPPER_BASE64 PRODUCTION_PROGRAMMATIC_INGEST_SEED
+            PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT PRODUCTION_NATIVE_REST_PEPPER_BASE64 PRODUCTION_PROGRAMMATIC_INGEST_SEED \
+            PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET PRODUCTION_PLAY_GRANT_SECRET PRODUCTION_METER_SINK_SECRET \
+            PRODUCTION_PRIVATE_LISTENING_COHORT
+          # The readback requires the keyed custody fingerprint this job rendered.
+          EXPECTED_CUSTODY_FINGERPRINT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["vars"].get("PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT", ""))' "$config")"
+          export EXPECTED_CUSTODY_FINGERPRINT
+          playback=false
+          if [[ "$STATE" == arm && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then playback=true; fi
+          # Refuse before any traffic moves if the serving Stream holds different custody.
+          if [[ "$playback" == true ]]; then timeout 120 node ci/production-feature-arm.mjs custody:arm; fi
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           # Recovery reserve: deploy 600 + readback 180 + smoke 240 + reconciliation up to 1860, plus margin.
           # A slow build refuses here, before activation, instead of eating the rollback window.
@@ -228,6 +248,10 @@ jobs:
             > "$RUNNER_TEMP/production-wrangler-output" 2>&1 || deployed=false
           # A cleanup failure must not skip reconciliation; the EXIT trap retries the removal.
           if [[ -e "$secrets" ]] && ! rm -- "$secrets"; then deployed=false; fi
+          # Without playback, drop any cohort Wrangler kept from an earlier arm.
+          if [[ "$deployed" == true && "$playback" == false ]]; then
+            DEPLOY_API_TOKEN="$deploy_token" timeout 120 node ci/production-feature-arm.mjs drop-cohort:off || deployed=false
+          fi
           # Wrangler can activate the new version before a later failure, so every outcome is reconciled
           # against the serving deployment rather than the CLI exit code.
           if [[ "$deployed" == true ]] && timeout 180 node ci/production-feature-arm.mjs "readback:$STATE" &&
@@ -261,3 +285,74 @@ jobs:
             echo '::error::The prior version is not confirmed serving after reconciliation. Reconcile immediately.'
           fi
           exit 1
+      - name: Check the Stream playback order and record the serving rollback version
+        id: stream-prior
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          STATE: ${{ inputs.phase == 'stream-arm' && 'arm' || 'off' }}
+        run: |
+          set -euo pipefail
+          node ci/production-feature-arm.mjs "stream-verify:$STATE"
+          node ci/production-feature-arm.mjs prior-stream | grep -E '^STREAM_VERSION=[0-9a-f-]{36}$' | sed 's/^STREAM_VERSION=/version=/' >> "$GITHUB_OUTPUT"
+      - name: Install pinned Worker Rust for Stream
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - name: Prepare canonical Worker tools for Stream
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        run: python3 -I .github/scripts/worker_tools.py install
+      - name: Build Stream with canonical tools
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        run: |
+          set -euo pipefail
+          (cd workers/stream && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-stream.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-stream.log"
+          git diff --exit-code -- Cargo.lock
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        with:
+          version: 10.34.7
+      - name: Install locked Wrangler for Stream
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: Deploy the Stream playback state and read it back
+        if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          # The account-scoped Workers deploy token the API phase already uses.
+          API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
+          STATE: ${{ inputs.phase == 'stream-arm' && 'arm' || 'off' }}
+          PRIOR_VERSION: ${{ steps.stream-prior.outputs.version }}
+          # Stream alone receives the read-only pair; the API keeps the writer.
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ inputs.phase == 'stream-arm' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ inputs.phase == 'stream-arm' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
+          PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY: ${{ inputs.phase == 'stream-arm' && secrets.PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY || '' }}
+          PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET: ${{ inputs.phase == 'stream-arm' && secrets.PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET || '' }}
+          PRODUCTION_PLAY_GRANT_SECRET: ${{ inputs.phase == 'stream-arm' && secrets.PRODUCTION_PLAY_GRANT_SECRET || '' }}
+          PRODUCTION_METER_SINK_SECRET: ${{ inputs.phase == 'stream-arm' && secrets.PRODUCTION_METER_SINK_SECRET || '' }}
+        run: |
+          set -euo pipefail
+          [[ "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ ]]
+          [[ "$STATE" == off || "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]
+          echo "Prior serving Stream version: \`$PRIOR_VERSION\` (rollback target)." >> "$GITHUB_STEP_SUMMARY"
+          # Only Wrangler receives the deploy token.
+          deploy_token="$API_TOKEN"
+          unset API_TOKEN
+          umask 077
+          config="$PWD/workers/stream/production.generated.json"
+          secrets="$RUNNER_TEMP/production-stream-secrets.json"
+          trap 'rm -- "$config"; if [[ -e "$secrets" ]]; then rm -- "$secrets"; fi' EXIT
+          deploy=()
+          if [[ "$STATE" == arm ]]; then
+            python3 -I ci/production-launch-config.py stream --kofra-secrets-file "$secrets" > "$config"
+            deploy=("$secrets")
+          else
+            python3 -I ci/production-launch-config.py stream > "$config"
+          fi
+          unset KOFRA_S3_RO_ACCESS_KEY_ID KOFRA_S3_RO_SECRET_ACCESS_KEY PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY \
+            PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET PRODUCTION_PLAY_GRANT_SECRET PRODUCTION_METER_SINK_SECRET
+          EXPECTED_CUSTODY_FINGERPRINT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["vars"].get("PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT", ""))' "$config")"
+          export EXPECTED_CUSTODY_FINGERPRINT
+          DEPLOY_TOKEN="$deploy_token" ci/production-stream-deploy.sh "$STATE" "$config" "${deploy[@]}"
+          echo "Production Stream playback $STATE confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"

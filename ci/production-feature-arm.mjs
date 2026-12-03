@@ -1,10 +1,10 @@
-// Post-launch production feature arm: programmatic ingest Hyperdrives, API arm readback and apex smoke.
+// Post-launch production feature arm: programmatic ingest Hyperdrives, Stream and API arm readback and apex smoke.
 // All diagnostics are fixed strings. Never print provider objects or secret-bearing exception text.
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { productionSmokeAccess, verifyProductionAccessDenial } from '../bin/smoke.mjs';
 import {
-  API, DOMAIN, HEX, SHA, checkHyperdrive, checkHyperdriveCa, cloudflare, hyperdriveTlsPolicy, listing,
+  API, DOMAIN, HEX, SHA, UUID, checkHyperdrive, checkHyperdriveCa, cloudflare, hyperdriveTlsPolicy, listing,
   requireMatch, serving,
 } from './production-first-launch-provider.mjs';
 
@@ -18,6 +18,72 @@ const INGEST_SECRETS = ['PROGRAMMATIC_INGEST_POLICY', 'PROGRAMMATIC_INGEST_MEDIA
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
 const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED'];
+const STREAM = 'nntune-stream';
+const KOFRA = { bucket: 'nntune-prod', endpoint: 'https://s3.kofra.app', regions: ['auto', 'us-east-1'] };
+// Shared custody both Workers need while playback is armed. Stream alone holds the read-only pair.
+const PLAYBACK_SECRETS = ['PRIVATE_PLAYBACK_ROOT_KEY', 'PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PLAY_GRANT_SECRET',
+  'METER_SINK_SECRET'];
+const STREAM_READ_SECRETS = ['PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID', 'PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY'];
+// Wrangler inherits secrets across deploys, so each readback refuses the other Worker's credentials.
+const STREAM_NEVER = ['PRIVATE_PLAYBACK_READ_OBSERVATION', 'PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT',
+  'PRIVATE_LISTENING_COHORT', ...INGEST_SECRETS];
+const API_NEVER_READ = [...STREAM_READ_SECRETS, 'PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID',
+  'PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY'];
+const FINGERPRINT = /^[0-9a-f]{64}$/;
+
+// The armed Worker must carry the custody fingerprint this job rendered, when the job rendered one.
+function fingerprint(byName, env) {
+  const value = byName.get('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT')?.text;
+  return FINGERPRINT.test(value ?? '') && (!env.EXPECTED_CUSTODY_FINGERPRINT ||
+    value === env.EXPECTED_CUSTODY_FINGERPRINT) ? value : null;
+}
+
+// The protected Environment's playback pins. Only an explicit `true` arms playback.
+function playback(env) {
+  if (env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED !== 'true') return null;
+  const pins = Object.fromEntries(['ENVIRONMENT', 'LIBRARY', 'S3_CONFIGURATION', 'ROOT_VERSION']
+    .map(name => [name, env[`PRIVATE_PLAYBACK_PRODUCTION_${name}`]]));
+  requireMatch(Object.values(pins).every(value => UUID.test(value ?? '')) &&
+    KOFRA.regions.includes(env.KOFRA_S3_REGION), 'Production playback pins differ');
+  return { ...pins, region: env.KOFRA_S3_REGION };
+}
+
+async function versionBindings(api, account, name) {
+  const live = await serving(api, account, name);
+  const { result } = await api(live.path + '/versions/' + live.version);
+  const bindings = result?.resources?.bindings;
+  requireMatch(result?.id === live.version && Array.isArray(bindings), 'Worker version readback unavailable');
+  const byName = new Map(bindings.map(binding => [binding.name, binding]));
+  requireMatch(byName.size === bindings.length, 'Worker version readback unavailable');
+  return { live, byName };
+}
+
+const text = (byName, values) => Object.entries(values).every(([name, value]) => byName.get(name)?.text === value);
+const secrets = (byName, names) => names.every(name => byName.get(name)?.type === 'secret_text');
+
+// Read back the serving Stream version for the exact build and playback state.
+export async function checkFeatureStream(api, env, armed) {
+  const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha } = env;
+  const pins = armed ? playback(env) : null;
+  requireMatch(!armed || pins, 'Production playback is not enabled');
+  const { live, byName } = await versionBindings(api, account, STREAM);
+  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) &&
+    byName.get('API')?.type === 'service' && byName.get('API').service === API &&
+    byName.get('NNTP_POOL')?.type === 'durable_object_namespace' && byName.get('NNTP_POOL').class_name === 'NntpPool' &&
+    STREAM_NEVER.every(name => !byName.has(name)), 'Stream candidate or base bindings differ');
+  if (pins) {
+    requireMatch(text(byName, {
+      PRIVATE_PLAYBACK_ENABLED: 'true', PRIVATE_PLAYBACK_S3_BUCKET: KOFRA.bucket,
+      PRIVATE_PLAYBACK_S3_ENDPOINT: KOFRA.endpoint, PRIVATE_PLAYBACK_S3_REGION: pins.region,
+      PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS: 'true', PRIVATE_PLAYBACK_S3_CONFIGURATION: pins.S3_CONFIGURATION,
+      PRIVATE_PLAYBACK_ROOT_VERSION: pins.ROOT_VERSION,
+    }) && secrets(byName, [...STREAM_READ_SECRETS, ...PLAYBACK_SECRETS]) && fingerprint(byName, env),
+    'Production Stream playback arm differs');
+  } else {
+    requireMatch(text(byName, { PRIVATE_PLAYBACK_ENABLED: 'false' }), 'Production Stream playback is not disarmed');
+  }
+  return { ...live, fingerprint: pins ? fingerprint(byName, env) : null };
+}
 
 function ingestTarget(env, binding) {
   const { kind, role } = INGEST[binding];
@@ -54,14 +120,12 @@ export async function provisionIngestHyperdrives(api, { account, host }, env) {
 }
 
 // Read back the serving API version for the exact build and arm state.
+// Playback rides on the API arm only while the protected Environment enables it; disarm turns it off.
 export async function checkFeatureApi(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_API_HYPERDRIVE_ID: app } = env;
-  const live = await serving(api, account, API);
-  const { result } = await api(live.path + '/versions/' + live.version);
-  const bindings = result?.resources?.bindings;
-  requireMatch(result?.id === live.version && Array.isArray(bindings), 'API version readback unavailable');
-  const byName = new Map(bindings.map(binding => [binding.name, binding]));
-  requireMatch(byName.size === bindings.length && byName.get('BUILD_SHA')?.text === sha &&
+  const pins = armed ? playback(env) : null;
+  const { live, byName } = await versionBindings(api, account, API);
+  requireMatch(API_NEVER_READ.every(name => !byName.has(name)) && byName.get('BUILD_SHA')?.text === sha &&
     byName.get('RP_ORIGIN')?.text === 'https://' + DOMAIN && byName.get('RP_ID')?.text === DOMAIN &&
     byName.get('HYPERDRIVE')?.type === 'hyperdrive' && byName.get('HYPERDRIVE').id === app &&
     byName.get('HYPERDRIVE_CACHING_DISABLED')?.text === '1' && NEVER.every(name => !byName.has(name)),
@@ -79,6 +143,21 @@ export async function checkFeatureApi(api, env, armed) {
   } else {
     requireMatch(byName.get('PROGRAMMATIC_INGEST_PRODUCTION_ENABLED') === undefined &&
       Object.keys(INGEST).every(name => !byName.has(name)), 'Production ingest is not disarmed');
+  }
+  if (pins) {
+    requireMatch(text(byName, {
+      PRIVATE_PLAYBACK_ENABLED: 'true', PRIVATE_PLAYBACK_S3_BUCKET: KOFRA.bucket,
+      PRIVATE_PLAYBACK_ENVIRONMENT: pins.ENVIRONMENT, PRIVATE_PLAYBACK_LIBRARY: pins.LIBRARY,
+      PRIVATE_PLAYBACK_S3_CONFIGURATION: pins.S3_CONFIGURATION, PRIVATE_PLAYBACK_ROOT_VERSION: pins.ROOT_VERSION,
+    }) && byName.get('STREAM')?.type === 'service' && byName.get('STREAM').service === STREAM &&
+      secrets(byName, [...PLAYBACK_SECRETS, 'PRIVATE_LISTENING_COHORT']), 'Production API playback arm differs');
+    // The serving Stream must still be the same-build arm holding the same custody set.
+    const stream = await checkFeatureStream(api, env, true);
+    requireMatch(fingerprint(byName, env) === stream.fingerprint, 'Production API playback arm differs');
+  } else {
+    // Wrangler keeps an earlier cohort, which would later lock the owner out of Library once it expires.
+    requireMatch(text(byName, { PRIVATE_PLAYBACK_ENABLED: 'false' }) && !byName.has('STREAM') &&
+      !byName.has('PRIVATE_LISTENING_COHORT'), 'Production API playback is not disarmed');
   }
   const { result: settings } = await api(live.path + '/settings');
   requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
@@ -142,10 +221,37 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
   // The serving version before a deploy is the same-job rollback target.
   if (mode === 'prior') return serving(api, account, API);
+  if (mode === 'prior-stream') return serving(api, account, STREAM);
   const [check, state] = mode.split(':');
-  requireMatch(['verify', 'readback', 'smoke'].includes(check) && ['arm', 'off'].includes(state),
-    'Unsupported feature mode');
+  requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort']
+    .includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+  // Before an API playback deploy: the rendered custody must already match the serving Stream.
+  if (check === 'custody') {
+    requireMatch(state === 'arm' && playback(env) && FINGERPRINT.test(env.EXPECTED_CUSTODY_FINGERPRINT ?? ''),
+      'Production playback is not enabled');
+    return checkFeatureStream(api, env, true);
+  }
+  // After an API deploy without playback: remove an inherited cohort. The delete deploys a new version.
+  if (check === 'drop-cohort') {
+    requireMatch(state === 'off', 'Unsupported feature mode');
+    const { live, byName } = await versionBindings(api, account, API);
+    if (byName.has('PRIVATE_LISTENING_COHORT')) {
+      await cloudflare(env.DEPLOY_API_TOKEN, request)(live.path + '/secrets/PRIVATE_LISTENING_COHORT', 'DELETE');
+    }
+    return null;
+  }
+  // Stream changes shared custody, so both Stream phases need the API playback route already off.
+  // An API playback arm needs the same-build Stream armed with the same storage configuration.
+  if (check === 'stream-verify') {
+    requireMatch(state === 'off' || playback(env), 'Production playback is not enabled');
+    const apiLive = await versionBindings(api, account, API);
+    requireMatch(apiLive.byName.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false',
+      'Disarm the API playback route before Stream');
+    return null;
+  }
+  if (check === 'stream-readback') return checkFeatureStream(api, env, state === 'arm');
   if (check === 'verify') {
+    if (state === 'arm' && playback(env)) await checkFeatureStream(api, env, true);
     const host = env.PRODUCTION_DB_HOST;
     await checkHyperdriveCa(api, account, hyperdriveTlsPolicy(env).ca_certificate_id);
     await checkHyperdrive(api, { account, host, user: env.PRODUCTION_DB_RUNTIME_LOGIN,
@@ -170,6 +276,8 @@ if (import.meta.main) {
       for (const [binding, id] of Object.entries(result)) console.log(`Verified ${binding} Hyperdrive ${id}`);
     } else if (process.argv[2] === 'prior' || process.argv[2]?.startsWith('readback:')) {
       console.log(`API_VERSION=${result.version}`);
+    } else if (process.argv[2] === 'prior-stream' || process.argv[2]?.startsWith('stream-readback:')) {
+      console.log(`STREAM_VERSION=${result.version}`);
     }
     console.log('Protected feature-arm check passed');
   } catch {
