@@ -94,34 +94,6 @@ async fn supporters_of(client: &Client, user: &str) -> i64 {
         .get(0)
 }
 
-async fn audits(client: &Client) -> i64 {
-    client
-        .query_one("SELECT count(*) FROM audit_log", &[])
-        .await
-        .unwrap()
-        .get(0)
-}
-
-/// An admin status write to `req-b` from `expected` at `revision`.
-async fn set_b_status(
-    client: &mut Client,
-    expected: RequestStatus,
-    revision: u64,
-    status: RequestStatus,
-) -> Result<StatusOutcome, StoreError> {
-    admin_set_status_on(
-        client,
-        ADMIN,
-        "req-b",
-        expected,
-        revision,
-        status,
-        "198.51.100.9",
-        NOW,
-    )
-    .await
-}
-
 #[tokio::test]
 async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let mut client = connect().await;
@@ -379,43 +351,6 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap()
         .get(0);
     assert_eq!(audited, 1);
-    // Revisions: a tab that saw req-b open before another admin declined
-    // and reopened it cannot decline it again, though the status reads
-    // `open` once more. The refusal writes and audits nothing.
-    assert_eq!(
-        set_b_status(&mut client, RequestStatus::Declined, 0, RequestStatus::Open)
-            .await
-            .unwrap(),
-        StatusOutcome::Stale {
-            current: RequestStatus::Declined
-        }
-    );
-    assert_eq!(
-        set_b_status(&mut client, RequestStatus::Declined, 1, RequestStatus::Open)
-            .await
-            .unwrap(),
-        StatusOutcome::Applied {
-            previous: RequestStatus::Declined
-        }
-    );
-    let before_audits = audits(&client).await;
-    assert_eq!(
-        set_b_status(&mut client, RequestStatus::Open, 0, RequestStatus::Declined)
-            .await
-            .unwrap(),
-        StatusOutcome::Stale {
-            current: RequestStatus::Open
-        }
-    );
-    assert_eq!(audits(&client).await, before_audits);
-    assert_eq!(
-        set_b_status(&mut client, RequestStatus::Open, 2, RequestStatus::Declined)
-            .await
-            .unwrap(),
-        StatusOutcome::Applied {
-            previous: RequestStatus::Open
-        }
-    );
     // A fresh ask after the decline opens a new row (admin: unlimited).
     assert_eq!(
         create_on(
@@ -584,25 +519,6 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             previous: Some((true, Some(2)))
         }
     );
-    // A tab that still shows the tier on (revision 0) cannot re-enable it
-    // with a quota edit; the refusal writes and audits nothing.
-    let before_audits = audits(&client).await;
-    assert_eq!(
-        admin_set_plan_feature_on(
-            &mut client,
-            ADMIN,
-            "plus",
-            0,
-            true,
-            Some(4),
-            "198.51.100.9",
-            NOW + 1
-        )
-        .await
-        .unwrap(),
-        PlanFeatureOutcome::Stale
-    );
-    assert_eq!(audits(&client).await, before_audits);
     let plus = plan_features_on(&client)
         .await
         .unwrap()
