@@ -1522,6 +1522,150 @@ pub trait Store {
     ) -> impl Future<Output = Result<AdminWriteOutcome, StoreError>> {
         async { Err(StoreError) }
     }
+    // --- Missing-track requests (migration 0065) ------------------------------
+    //
+    // Every seam fails closed (`Err`): an unprovisioned store can never
+    // grant a request, spend quota or report availability. `PgStore` runs
+    // the `crate::track_requests` statement bodies; the test fake models
+    // them in memory.
+    /// Every `plans` row with its `track_requests` feature row (absent
+    /// reads as disabled).
+    fn track_request_plan_features(
+        &self,
+    ) -> impl Future<Output = Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Upsert one plan's feature row with its audit row, re-checking the
+    /// actor's role under the admin write lock, only from the revision the
+    /// caller last saw.
+    #[allow(clippy::too_many_arguments)]
+    fn admin_set_track_request_plan_feature(
+        &self,
+        _actor_user_id: &str,
+        _plan_id: &str,
+        _expected_revision: u64,
+        _enabled: bool,
+        _monthly_quota: Option<u32>,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::track_requests::PlanFeatureOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Supporter rows the user created inside `[start, end)`.
+    fn track_request_usage(
+        &self,
+        _user_id: &str,
+        _month: (u64, u64),
+    ) -> impl Future<Output = Result<u32, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// The user's supported requests, most recent first.
+    fn member_track_requests(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::track_requests::TrackRequestRow>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Create or join a request under the caller's quota in one
+    /// transaction (`track_requests::create_on`).
+    #[allow(clippy::too_many_arguments)]
+    fn create_track_request(
+        &self,
+        _user_id: &str,
+        _target: &crate::track_requests::RequestTarget,
+        _allowance: crate::track_requests::Allowance,
+        _month: (u64, u64),
+        _now: u64,
+        _new_id: &str,
+    ) -> impl Future<Output = Result<crate::track_requests::CreateOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// The admin queue after its global sweep, in one transaction gated
+    /// like the admin writes (`None`: the actor no longer qualifies).
+    fn admin_track_requests(
+        &self,
+        _actor_user_id: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
+    /// Claim a member rate slot in one transaction under the user-row
+    /// deletion fence (`None`: missing or fenced account; no slot written).
+    fn reserve_member_rate_limit(
+        &self,
+        _user_id: &str,
+        _action: &str,
+        _limit: u64,
+        _now: u64,
+        _window_secs: u64,
+    ) -> impl Future<Output = Result<Option<bool>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Fulfil open requests whose target now has a shared ledger row:
+    /// all of them (`None`) or one supporter's.
+    fn sweep_track_requests(
+        &self,
+        _now: u64,
+        _supporter: Option<&str>,
+    ) -> impl Future<Output = Result<u64, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Set one request's status from `expected` at `expected_revision`,
+    /// with its audit row.
+    #[allow(clippy::too_many_arguments)]
+    fn admin_set_track_request_status(
+        &self,
+        _actor_user_id: &str,
+        _request_id: &str,
+        _expected: crate::track_requests::RequestStatus,
+        _expected_revision: u64,
+        _status: crate::track_requests::RequestStatus,
+        _source_ip: &str,
+        _now: u64,
+    ) -> impl Future<Output = Result<crate::track_requests::StatusOutcome, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Availability and newest request per target for the caller.
+    fn track_request_states(
+        &self,
+        _user_id: &str,
+        _targets: &[(crate::track_requests::TargetKind, String)],
+    ) -> impl Future<Output = Result<Vec<crate::track_requests::TargetState>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// Mirror release search by title or artist name.
+    fn track_request_search(
+        &self,
+        _query: &str,
+    ) -> impl Future<Output = Result<Vec<crate::track_requests::ReleaseHit>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    /// One mirror release with its tracklist.
+    #[allow(clippy::type_complexity)]
+    fn track_request_release(
+        &self,
+        _mbid: &str,
+    ) -> impl Future<
+        Output = Result<
+            Option<(
+                crate::track_requests::ReleaseHit,
+                Vec<crate::track_requests::ReleaseTrackHit>,
+            )>,
+            StoreError,
+        >,
+    > {
+        async { Err(StoreError) }
+    }
+    /// Resolve a request target's display text from the mirror.
+    fn track_request_target(
+        &self,
+        _kind: crate::track_requests::TargetKind,
+        _mbid: &str,
+    ) -> impl Future<Output = Result<Option<crate::track_requests::RequestTarget>, StoreError>>
+    {
+        async { Err(StoreError) }
+    }
     // --- Stripe billing reconciliation (migrations 0021/0029) ------------------
     //
     // The webhook and the inline/API paths share one reconciliation
@@ -9653,6 +9797,15 @@ pub(crate) mod tests {
         /// Live-slot subscription rows by user (the playback gate's
         /// `resolve_effective_plan` input).
         playback_subscriptions: RefCell<HashMap<String, crate::playback::SubscriptionRow>>,
+        /// Missing-track requests (migration 0065), modelled in memory:
+        /// feature rows, requests (their `supporters` field unused),
+        /// supporter `(request, user, at)` rows, shared-ledger MBIDs,
+        /// own-ledger `(user, MBID)` pairs, mirror targets by MBID and
+        /// admin audit actions.
+        track_plan_features: RefCell<Vec<crate::track_requests::PlanFeatureRow>>,
+        track_requests: RefCell<Vec<crate::track_requests::TrackRequestRow>>,
+        track_supporters: RefCell<Vec<(String, String, u64)>>,
+        track_audit: RefCell<Vec<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
         ever_paid_users: RefCell<HashSet<String>>,
@@ -12031,6 +12184,80 @@ pub(crate) mod tests {
                 serde_json::json!({"old": previous, "new": new_role}),
             ));
             Ok(AdminWriteOutcome::Applied(Some(previous)))
+        }
+        async fn track_request_plan_features(
+            &self,
+        ) -> Result<Vec<crate::track_requests::PlanFeatureRow>, StoreError> {
+            Ok(self.track_plan_features.borrow().clone())
+        }
+        async fn admin_set_track_request_plan_feature(
+            &self,
+            actor_user_id: &str,
+            plan_id: &str,
+            expected_revision: u64,
+            enabled: bool,
+            monthly_quota: Option<u32>,
+            _source_ip: &str,
+            now: u64,
+        ) -> Result<crate::track_requests::PlanFeatureOutcome, StoreError> {
+            use crate::track_requests::PlanFeatureOutcome;
+            if !crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) {
+                return Ok(PlanFeatureOutcome::ActorNotAdmin);
+            }
+            let mut rows = self.track_plan_features.borrow_mut();
+            let Some(row) = rows.iter_mut().find(|row| row.plan_id == plan_id) else {
+                return Ok(PlanFeatureOutcome::PlanMissing);
+            };
+            if row.revision != expected_revision {
+                return Ok(PlanFeatureOutcome::Stale);
+            }
+            let previous = (row.updated_at != 0 || row.enabled || row.monthly_quota.is_some())
+                .then_some((row.enabled, row.monthly_quota));
+            row.enabled = enabled;
+            row.monthly_quota = monthly_quota;
+            row.updated_at = now;
+            row.revision += 1;
+            self.track_audit
+                .borrow_mut()
+                .push(crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION.to_string());
+            Ok(PlanFeatureOutcome::Applied { previous })
+        }
+        async fn track_request_usage(
+            &self,
+            user_id: &str,
+            (start, end): (u64, u64),
+        ) -> Result<u32, StoreError> {
+            Ok(self
+                .track_supporters
+                .borrow()
+                .iter()
+                .filter(|(_, user, at)| user == user_id && (start..end).contains(at))
+                .count() as u32)
+        }
+        async fn member_track_requests(
+            &self,
+            user_id: &str,
+        ) -> Result<Vec<crate::track_requests::TrackRequestRow>, StoreError> {
+            let supporters = self.track_supporters.borrow();
+            let mut mine: Vec<_> = supporters
+                .iter()
+                .filter(|(_, user, _)| user == user_id)
+                .collect();
+            mine.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+            let requests = self.track_requests.borrow();
+            Ok(mine
+                .iter()
+                .filter_map(|(id, _, _)| requests.iter().find(|row| &row.id == id))
+                .map(|row| crate::track_requests::TrackRequestRow {
+                    supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
+                    ..row.clone()
+                })
+                .collect())
         }
         async fn app_settings(&self) -> Result<Vec<(String, String)>, StoreError> {
             Ok(self
