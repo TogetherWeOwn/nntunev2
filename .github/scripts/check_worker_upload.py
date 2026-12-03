@@ -360,6 +360,9 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         generator = step_text(job_text(wf_text, "staging-stream"), "Generate staging wrangler.toml")
         check_variable_mappings(generator, (key for key in summary_env if key.startswith("PRIVATE_")),
                                 playback_mappings | KOFRA_MAPPINGS)
+    if worker == "stream" and not mirror:
+        # Disarmed Stream ignores a valid selector and never emits the flag.
+        summary_env["PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE"] = "true"
     if api_private:
         summary_env.update(
             STREAM_SERVICE_STAGING="nntune-stream-staging", STREAM_STAGING_DEPLOY_ENABLED="true",
@@ -392,7 +395,8 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         check_variable_mappings(generator, trial | storage | trial_ids, playback_mappings | KOFRA_MAPPINGS | {
             "STREAM_STAGING_DEPLOY_ENABLED": f"{PREPARE_MODE} != '' && 'true' || ",
         })
-        trial.update(storage, PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION)
+        trial.update(storage, PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION,
+                     PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE="true")
         gate = job_text(wf_text, "gate")
         preflight = step_text(gate, "Validate private staging trial settings")
         condition = ("        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || "
@@ -457,6 +461,7 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             ("HYPERDRIVE_ID_STAGING", "invalid"),
             ("PRIVATE_PLAYBACK_STAGING_S3_REGION", ""),
             ("PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION", "invalid"),
+            ("PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE", "yes"),
             ("STREAM_SERVICE_STAGING", "nntune-stream"),
             ("STREAM_STAGING_DEPLOY_ENABLED", ""),
             ("PRIVATE_PLAYBACK_STAGING_ENVIRONMENT", "11111111-1111-5111-8111-111111111111"),

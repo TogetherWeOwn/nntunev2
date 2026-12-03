@@ -239,6 +239,8 @@ struct TracedSource {
     events: RefCell<Vec<String>>,
     /// Fail the media GET while the sidecar page never completes.
     media_fails: bool,
+    /// The post-failure lease recheck cannot reach the custody API.
+    recheck_unavailable: bool,
 }
 
 impl TracedSource {
@@ -260,6 +262,13 @@ impl PrivateSource for TracedSource {
 
     async fn lease_live(&self, grant: &Grant) -> bool {
         self.traced("lease", self.inner.lease_live(grant)).await
+    }
+
+    async fn lease_state(&self, grant: &Grant) -> Option<bool> {
+        if self.recheck_unavailable {
+            return None;
+        }
+        Some(self.lease_live(grant).await)
     }
 
     fn pipelined(&self) -> bool {
@@ -303,6 +312,7 @@ async fn pipelined_first_byte_overlaps_independent_round_trips() {
             inner: Source::new(Fault::None),
             events: RefCell::default(),
             media_fails: false,
+            recheck_unavailable: false,
         };
         source.inner.pipelined.set(pipelined);
         let output = RefCell::new(Vec::new());
@@ -389,6 +399,7 @@ async fn pipelined_media_failure_returns_without_waiting_for_the_sidecar() {
         inner: Source::new(Fault::None),
         events: RefCell::default(),
         media_fails: true,
+        recheck_unavailable: false,
     };
     source.inner.pipelined.set(true);
     let req = PlayRouteRequest {
@@ -434,6 +445,7 @@ async fn pipelined_media_failure_after_displacement_returns_not_found() {
         inner: Source::new(Fault::Displaced),
         events: RefCell::default(),
         media_fails: true,
+        recheck_unavailable: false,
     };
     source.inner.pipelined.set(true);
     let req = PlayRouteRequest {
@@ -1326,4 +1338,61 @@ async fn operator_source_stays_closed_until_verified_encryption_outputs_and_reop
             Some(slice)
         );
     }
+}
+
+#[tokio::test]
+async fn pipelined_media_failure_keeps_502_when_the_lease_recheck_is_unavailable() {
+    let source = TracedSource {
+        inner: Source::new(Fault::Displaced),
+        events: RefCell::default(),
+        media_fails: true,
+        recheck_unavailable: true,
+    };
+    source.inner.pipelined.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: None,
+        trace_id: None,
+    };
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        serve::<_, Writer<'_>>(
+            &req,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || source.inner.time(),
+            |_| panic!("no response starts"),
+            |_| panic!("nothing is delivered"),
+        ),
+    )
+    .await
+    .expect("a failed media GET does not wait for its pending sidecar");
+    // Only an authoritative denial turns a retryable failure into a 404.
+    assert_eq!(outcome.map_err(|error| error.status), Err(502));
+}
+
+#[tokio::test]
+async fn pipelined_first_frame_failure_after_displacement_returns_not_found() {
+    // Media headers and the sidecar succeed; the first frame's body is empty.
+    let source = Source::new(Fault::Displaced);
+    source.pipelined.set(true);
+    source.empty_media_once.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: None,
+        trace_id: None,
+    };
+    let outcome = serve::<_, Writer<'_>>(
+        &req,
+        b"test only, not a deployed secret",
+        Some(&source),
+        || source.time(),
+        |_| panic!("no response starts"),
+        |_| panic!("nothing is delivered"),
+    )
+    .await;
+    assert_eq!(outcome.map_err(|error| error.status), Err(404));
+    assert_eq!(source.page_reads.get(), 1);
 }
