@@ -1955,6 +1955,53 @@ impl PgStore {
         connected
     }
 
+    /// One keyset mirror page over the caller's member pairs (see
+    /// [`crate::catalogue::tracks_page_statement`]), fetching one extra row
+    /// to decide whether a next page exists.
+    async fn mirror_track_page(
+        &self,
+        pairs: &[(String, String)],
+        cursor: Option<&crate::catalogue::TrackCursor>,
+        limit: usize,
+    ) -> Result<crate::catalogue::TrackPage, StoreError> {
+        if pairs.is_empty() {
+            return Ok(crate::catalogue::TrackPage {
+                rows: Vec::new(),
+                next: None,
+            });
+        }
+        self.require_mirror()?;
+        let (pair_releases, pair_recordings) = crate::catalogue::member_pair_columns(pairs);
+        let bound = i64::try_from(limit.saturating_add(1)).map_err(|_| StoreError)?;
+        let release = cursor.map(|c| c.release_mbid.clone());
+        let medium = cursor.map(|c| c.medium_no);
+        let track = cursor.map(|c| c.track_no);
+        let mirror = self.connect_mirror().await?;
+        let rows = mirror
+            .query_typed(
+                crate::catalogue::tracks_page_statement(),
+                &[
+                    (&pair_releases, Type::TEXT_ARRAY),
+                    (&pair_recordings, Type::TEXT_ARRAY),
+                    (&release, Type::TEXT),
+                    (&medium, Type::INT2),
+                    (&track, Type::INT2),
+                    (&bound, Type::INT8),
+                ],
+            )
+            .await
+            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_tracks"))?;
+        let rows: Vec<crate::catalogue::TrackDbRow> = rows
+            .iter()
+            .map(catalogue_track_from_row)
+            .collect::<Result<_, _>>()?;
+        let page = crate::catalogue::cut_track_page(rows, limit).ok_or(StoreError)?;
+        Ok(crate::catalogue::TrackPage {
+            rows: crate::catalogue::retain_member_track_occurrences(page.rows, pairs),
+            next: page.next,
+        })
+    }
+
     fn require_mirror(&self) -> Result<(), StoreError> {
         match self.mirror_binding {
             MirrorBinding::Configured => Ok(()),
@@ -6225,6 +6272,38 @@ impl Store for PgStore {
         .await
     }
 
+    /// Keyset page: the member pairs of [`Self::catalogue_tracks`], then
+    /// [`Self::mirror_track_page`].
+    async fn catalogue_tracks_page(
+        &self,
+        user_id: &str,
+        cursor: Option<&crate::catalogue::TrackCursor>,
+        limit: usize,
+    ) -> Result<crate::catalogue::TrackPage, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let member = client
+                    .query_typed(
+                        crate::catalogue::catalogue_member_track_pairs_statement(),
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                    })?;
+                let member: Vec<crate::catalogue::MembershipTrackPairRow> = member
+                    .iter()
+                    .map(catalogue_member_pair_from_row)
+                    .collect::<Result<_, _>>()?;
+                let pairs = crate::catalogue::member_pair_arrays(&member);
+                self.mirror_track_page(&pairs, cursor, limit).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -8816,7 +8895,7 @@ pub(crate) fn route_path(
     use crate::native_rest::admin_invite_tree_user;
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
-        (Method::Get, "/v1/admin/ingest" | MEMBER_INVITE_HISTORY_PATH) => (),
+        (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }
@@ -10026,6 +10105,65 @@ mod tests {
         ] {
             assert_eq!(served_display_path(&path), "unknown", "{path}");
         }
+        assert_eq!(served_display_path("/v1/tracks?cursor=abc"), "/v1/tracks");
+    }
+
+    #[test]
+    fn art_advertising_covers_the_paged_tracks_envelope() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
+        for (path, body) in [
+            ("/v1/tracks", serde_json::json!([row.clone()])),
+            (
+                "/v1/tracks",
+                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
+            ),
+        ] {
+            let mut response = handlers::Response {
+                status: 200,
+                body: body.to_string(),
+                set_cookie: None,
+                retry_after: None,
+                extra_headers: Vec::new(),
+            };
+            catalogue_art::advertise("https://art.nntune.com", path, &mut response);
+            let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+            let url = body
+                .get("items")
+                .map(|items| &items[0])
+                .or_else(|| body.get(0))
+                .unwrap_or(&body)["art_url"]
+                .clone();
+            assert_eq!(url, want.as_str(), "{path}");
+        }
+    }
+
+    #[test]
+    fn route_path_keeps_the_query_only_for_paged_lists() {
+        let url = |query: &'static str| {
+            move || url::Url::parse(&format!("https://api.example{query}")).ok()
+        };
+        assert_eq!(
+            route_path(Method::Get, "/v1/tracks".into(), url("/v1/tracks?limit=2")),
+            "/v1/tracks?limit=2"
+        );
+        assert_eq!(
+            route_path(Method::Get, "/v1/tracks".into(), url("/v1/tracks")),
+            "/v1/tracks"
+        );
+        assert_eq!(
+            route_path(
+                Method::Get,
+                "/v1/releases".into(),
+                url("/v1/releases?limit=2")
+            ),
+            "/v1/releases"
+        );
+        assert_eq!(
+            route_path(Method::Head, "/v1/tracks".into(), url("/v1/tracks?limit=2")),
+            "/v1/tracks"
+        );
     }
 
     #[test]

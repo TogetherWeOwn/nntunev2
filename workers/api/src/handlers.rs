@@ -2029,6 +2029,20 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::catalogue::TrackDbRow>, StoreError>> {
         async { Ok(Vec::new()) }
     }
+    /// One keyset page of the caller's member track occurrences, resuming
+    /// strictly after `cursor`. The default pages the full member list in
+    /// memory; the Postgres store pushes the keyset into SQL.
+    fn catalogue_tracks_page(
+        &self,
+        user_id: &str,
+        cursor: Option<&crate::catalogue::TrackCursor>,
+        limit: usize,
+    ) -> impl Future<Output = Result<crate::catalogue::TrackPage, StoreError>> {
+        async move {
+            let rows = self.catalogue_tracks(user_id).await?;
+            crate::catalogue::page_tracks(rows, cursor, limit).ok_or(StoreError)
+        }
+    }
     /// One release by MBID (`None` when unknown or non-member — the detail
     /// handler answers 404 for both, indistinguishably).
     fn catalogue_release(
@@ -5122,13 +5136,15 @@ where
     }
 }
 
-/// `GET /v1/tracks`: the caller's member track-occurrence collection as a
-/// bare array (exact member pairs only). Authentication posture matches
-/// [`catalogue_artists`].
+/// `GET /v1/tracks`: member track occurrences in `mb_track` key order.
+/// No query keeps the bare first-page array; `cursor`/`limit` return
+/// `{"items", "next_cursor"}` keyset pages (README). A malformed query is
+/// a 422 after authentication. Auth matches [`catalogue_artists`].
 async fn catalogue_tracks<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     bearer: Option<&str>,
+    query: &str,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -5140,14 +5156,38 @@ where
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
-    match ctx.store.catalogue_tracks(&user_id).await {
-        Ok(rows) => {
-            let entries: Vec<crate::catalogue::TrackResponse> =
-                rows.iter().map(crate::catalogue::track_response).collect();
-            catalogue_response(&entries)
+    let paged = !query.is_empty();
+    let parsed = if paged {
+        match crate::catalogue::parse_tracks_query(query) {
+            Some(parsed) => parsed,
+            None => return validation_failed("invalid tracks query"),
         }
-        Err(_) => unavailable(),
+    } else {
+        crate::catalogue::TracksQuery {
+            cursor: None,
+            limit: crate::catalogue::CATALOGUE_MAX_PAGE_SIZE,
+        }
+    };
+    let page = match ctx
+        .store
+        .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
+        .await
+    {
+        Ok(page) => page,
+        Err(_) => return unavailable(),
+    };
+    let items: Vec<crate::catalogue::TrackResponse> = page
+        .rows
+        .iter()
+        .map(crate::catalogue::track_response)
+        .collect();
+    if !paged {
+        return catalogue_response(&items);
     }
+    catalogue_response(&serde_json::json!({
+        "items": items,
+        "next_cursor": page.next.as_ref().map(crate::catalogue::TrackCursor::encode),
+    }))
 }
 
 /// `GET /v1/releases/{mbid}`: one member release plus its tracks in album
@@ -9218,7 +9258,10 @@ where
         ("GET", "/api/library") => catalogue_library_alias(ctx, req).await,
         ("GET", "/v1/artists") => catalogue_artists(ctx, req, bearer_user.as_deref()).await,
         ("GET", "/v1/releases") => catalogue_releases(ctx, req, bearer_user.as_deref()).await,
-        ("GET", "/v1/tracks") => catalogue_tracks(ctx, req, bearer_user.as_deref()).await,
+        // The entry preserves this list's query string (cursor, limit).
+        ("GET", _) if bare_path == "/v1/tracks" => {
+            catalogue_tracks(ctx, req, bearer_user.as_deref(), query).await
+        }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)
             if path
@@ -32423,6 +32466,120 @@ pub(crate) mod tests {
             Some(format!("Bearer {stream_secret}")),
         );
         assert_eq!(forbidden.status, 403, "{}", forbidden.body);
+    }
+
+    fn paged_track(
+        release: &str,
+        recording: &str,
+        medium: i16,
+        track: i16,
+    ) -> crate::catalogue::TrackDbRow {
+        crate::catalogue::TrackDbRow {
+            release_mbid: release.to_string(),
+            recording_mbid: recording.to_string(),
+            title: format!("{release}/{medium}/{track}"),
+            duration_ms: Some(1_000),
+            medium_no: Some(medium),
+            track_no: Some(track),
+            release_title: "Paged".to_string(),
+            artist_mbid: None,
+            artist_name: None,
+        }
+    }
+
+    /// Add one track to the fake mirror and make it a member of `user`.
+    fn own_paged_track(
+        h: &Harness,
+        user: &str,
+        release: &str,
+        recording: &str,
+        medium: i16,
+        track: i16,
+    ) {
+        h.store
+            .catalogue_tracks
+            .borrow_mut()
+            .push(paged_track(release, recording, medium, track));
+        let mut row = matched_library_row(&format!("job-{recording}"), recording, 1);
+        row.release_mbid = Some(release.to_string());
+        row.recording_mbids = vec![recording.to_string()];
+        h.store
+            .catalogue_library
+            .borrow_mut()
+            .entry(user.to_string())
+            .or_default()
+            .push(row);
+    }
+
+    fn paged_ids(n: u32) -> (String, String) {
+        (
+            format!("{:08x}-0000-4000-8000-000000000000", n / 10),
+            format!("{n:08x}-1111-4111-8111-111111111111"),
+        )
+    }
+
+    #[test]
+    fn tracks_cursor_pages_through_the_api_and_keeps_the_bare_array() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        for n in [11, 12, 21] {
+            let (release, recording) = paged_ids(n);
+            own_paged_track(&h, "u1", &release, &recording, 1, (n % 10) as i16);
+        }
+        let (release, recording) = paged_ids(41);
+        own_paged_track(&h, "u2", &release, &recording, 1, 1);
+        let get = |path: &str| {
+            let resp = h.call_full("GET", path, None, Some(cookie.clone()), Some(ORIGIN));
+            assert_eq!(resp.status, 200, "{path}: {}", resp.body);
+            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+        };
+        let mbids = |body: &serde_json::Value| -> Vec<String> {
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["mbid"].as_str().unwrap().into())
+                .collect()
+        };
+        let first = get("/v1/tracks?limit=2");
+        assert_eq!(mbids(&first), [paged_ids(11).1, paged_ids(12).1]);
+        let cursor = first["next_cursor"].as_str().expect("more pages");
+        let last = get(&format!("/v1/tracks?cursor={cursor}&limit=2"));
+        assert_eq!(mbids(&last), [paged_ids(21).1]);
+        assert!(last["next_cursor"].is_null());
+        let bare = get("/v1/tracks");
+        assert_eq!(bare.as_array().unwrap().len(), 3);
+        assert_eq!(bare[0]["mbid"], paged_ids(11).1.as_str());
+    }
+
+    #[test]
+    fn tracks_paging_rejects_bad_queries_after_authentication() {
+        let h = harness();
+        seed_user(&h, "u1", "a@example.com");
+        let cookie = magic_login(&h, "a@example.com");
+        for query in [
+            "limit=0",
+            "limit=101",
+            "cursor=zz",
+            "page=2",
+            "limit=1&limit=1",
+        ] {
+            let path = format!("/v1/tracks?{query}");
+            let anonymous = h.call_full("GET", &path, None, None, Some(ORIGIN));
+            assert_eq!(anonymous.status, 401, "{path}");
+            let resp = h.call_full("GET", &path, None, Some(cookie.clone()), Some(ORIGIN));
+            assert_eq!(resp.status, 422, "{path}: {}", resp.body);
+        }
+        *h.store.fail_catalogue_reads.borrow_mut() = true;
+        let resp = h.call_full(
+            "GET",
+            "/v1/tracks?limit=5",
+            None,
+            Some(cookie),
+            Some(ORIGIN),
+        );
+        assert_eq!(resp.status, 503, "{}", resp.body);
     }
 
     #[test]
