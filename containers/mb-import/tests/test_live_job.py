@@ -120,6 +120,19 @@ class JobTest(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             self.assertEqual(read_token(credential), "synthetic-only")
 
+    def test_group_read_is_allowed_only_for_the_systemd_feed_token(self):
+        credential = self.work / "feed-token"
+        credential.write_text("METABRAINZ_TOKEN=synthetic-only\n")
+        with patch.dict("os.environ", {}, clear=True):
+            credential.chmod(0o440)
+            with self.assertRaisesRegex(ValueError, "private token file required"):
+                read_token(credential)
+            with patch("check_feed_access.REPLAY_TOKEN_CREDENTIAL", credential):
+                self.assertEqual(read_token(credential), "synthetic-only")
+                credential.chmod(0o640)
+                with self.assertRaisesRegex(ValueError, "private token file required"):
+                    read_token(credential)
+
 
 if __name__ == "__main__":
     unittest.main()
