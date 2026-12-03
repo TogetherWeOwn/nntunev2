@@ -43,7 +43,7 @@ test('public artwork URLs use only the cache and return the shared placeholder o
         : new Response(null, { status: 404 });
     }
   }
-  const root = 'https://art-staging.nntune.com';
+  const root = 'https://stream-staging.nntune.com';
   const env = { ART_ENABLED: '1', ART_PUBLIC_ORIGIN: root, ART_MB: new Fetcher() };
   const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const image = (path, method) => new Request(`${root}/v1/art/${path}`, { method });
@@ -70,7 +70,7 @@ test('member artwork requires the flag and authentication before a fill', async 
   const env = {
     HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
     SESSION_SECRET_BASE64: key, VAULT_KEK_BASE64: key, VAULT_KEK_VERSION: '1',
-    ART_PUBLIC_ORIGIN: 'https://art-staging.nntune.com', ART_MB: new Fetcher(),
+    ART_PUBLIC_ORIGIN: 'https://stream-staging.nntune.com', ART_MB: new Fetcher(),
   };
   const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   const release = `${origin}/v1/releases/${id}/art`;
@@ -134,7 +134,7 @@ test('only releases and relationships in the session library may fill artwork', 
       return new Response('fixture image', { headers: { 'content-type': 'image/png' } });
     }
   }
-  const publicOrigin = 'https://art-staging.nntune.com';
+  const publicOrigin = 'https://stream-staging.nntune.com';
   const env = {
     HYPERDRIVE_CACHING_DISABLED: '1', RP_ID: 'staging.nntune.com', RP_ORIGIN: origin,
     SESSION_SECRET_BASE64: key.toString('base64url'), VAULT_KEK_BASE64: key.toString('base64url'),

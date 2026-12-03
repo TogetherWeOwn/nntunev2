@@ -6,7 +6,7 @@ export function catalogueArt(kind: 'release' | 'artist', id: unknown, value: unk
 	if (path === value) return path;
 	if (typeof value !== 'string' || !URL.canParse(value)) return null;
 	const url = new URL(value);
-	const trusted = ['https://art.nntune.com', 'https://art-staging.nntune.com'].includes(url.origin);
+	const trusted = ['https://art.nntune.com', 'https://stream-staging.nntune.com'].includes(url.origin);
 	return trusted && !url.username && !url.password && !url.search && !url.hash &&
 		url.pathname === `/v1/art/${kind}/${id.toLowerCase()}/500` ? path : null;
 }

@@ -196,7 +196,7 @@ test('the release Worker gates and relays admitted Subsonic FLAC requests', { ti
   `);
   const cover = id => call('getCoverArt.view', { apiKey: key, ...(id === undefined ? {} : { id }), size: '301' });
   assert.equal(await errorCode(cover(release)), 70);
-  const originArt = 'https://art-staging.nntune.com';
+  const originArt = 'https://stream-staging.nntune.com';
   const hits = [];
   const artwork = request => {
     const url = new URL(request.url);
