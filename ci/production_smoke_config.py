@@ -28,17 +28,22 @@ def main(env):
             and now < plan["expiresAt"] <= now + 1800, "Invalid synthetic version approval")
     checked = source["checked"]
     app_db = checked(env, "PRODUCTION_API_HYPERDRIVE_ID", source["HYPERDRIVE_ID"])
+    db_host = checked(env, "PRODUCTION_DB_HOST", r"[a-z0-9.-]+\.psdb\.cloud")
+    runtime_login = checked(env, "PRODUCTION_DB_RUNTIME_LOGIN", r"[a-z0-9_-]+\.[a-z0-9][a-z0-9-]*")
+    # PlanetScale uses the branch-qualified login for startup and reports the bare SQL role.
+    branch = runtime_login.split(".")[1]
     configs = {f"PRIVATE_TRIAL_{name}_DB": checked(plan["hyperdrive"], name, source["HYPERDRIVE_ID"])
                for name in TRIAL_DATABASES}
     require(len(set(configs.values())) == 5 and app_db not in configs.values(), "Synthetic Hyperdrive IDs overlap")
     for binding, config_id in configs.items():
+        role = checked(plan["apiSecrets"], binding + "_ROLE", r"[a-z_][a-z0-9_]{0,62}")
         path = f"https://api.cloudflare.com/client/v4/accounts/{plan['account']}/hyperdrive/configs/{config_id}"
         request = urllib.request.Request(path, headers={"Authorization": "Bearer " + env["CLOUDFLARE_API_TOKEN"]})
         with urllib.request.urlopen(request, timeout=8) as response:
             data = json.load(response)["result"]
         require(data["id"] == config_id and data["origin"]["database"] == "nntunev2_production_smoke"
-                and data["origin"]["host"].endswith(".psdb.cloud") and data["origin"]["port"] == 5432
-                and data["origin"]["user"] == plan["apiSecrets"][binding + "_ROLE"] and data["caching"]["disabled"]
+                and data["origin"]["host"] == db_host and data["origin"]["port"] == 5432
+                and data["origin"]["user"] == f"{role}.{branch}" and data["caching"]["disabled"] is True
                 and data["mtls"]["sslmode"] == "verify-full"
                 and data["mtls"]["ca_certificate_id"] == env["PRODUCTION_DB_CA_CERTIFICATE_ID"],
                 "Synthetic database scope or TLS differs")

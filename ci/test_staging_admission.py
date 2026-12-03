@@ -2572,8 +2572,8 @@ class WiringTests(Base):
                   ("job_id", "session_id", "object_id", "generation_id", "map_id", "credential_id")}
         companion_target = {key: f"companion-{key}" for key in target}
         ids = {name: f"{index:032x}" for index, name in enumerate(config.TRIAL_DATABASES, 1)}
-        roles = {f"PRIVATE_TRIAL_{name}_DB_ROLE": f"synthetic-{name}" for name in ids}
-        users = {ident: roles[f"PRIVATE_TRIAL_{name}_DB_ROLE"] for name, ident in ids.items()}
+        roles = {f"PRIVATE_TRIAL_{name}_DB_ROLE": f"synthetic_{name.lower()}" for name in ids}
+        users = {ident: roles[f"PRIVATE_TRIAL_{name}_DB_ROLE"] + ".fixture-branch" for name, ident in ids.items()}
         fixture_uuid = "00000000-0000-4000-8000-000000000001"
         plan = dict(sha="a" * 40, account="b" * 32, scope="c" * 32, expiresAt=1_000,
                     databaseOid=42, hyperdrive=ids, observation="d" * 32 + ":" + "f" * 64,
@@ -2589,6 +2589,7 @@ class WiringTests(Base):
             "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID", "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY")}
         env = dict(DEPLOY_SHA=plan["sha"], CLOUDFLARE_ACCOUNT_ID=plan["account"], CLOUDFLARE_API_TOKEN="synthetic",
                    PRODUCTION_API_HYPERDRIVE_ID="e" * 32, PRODUCTION_DB_CA_CERTIFICATE_ID="fixture-ca",
+                   PRODUCTION_DB_HOST="synthetic.psdb.cloud", PRODUCTION_DB_RUNTIME_LOGIN="runtime.fixture-branch",
                    PRODUCTION_INVITES_REQUIRED="true", PRODUCTION_SUBSONIC_ENABLED="false",
                    **{key: "synthetic" for key in config.APP_SECRETS})
 
@@ -2609,6 +2610,15 @@ class WiringTests(Base):
             self.assertNotIn("PRIVATE_TRIAL_COMPANION_UPLOAD", measured["vars"])
             self.assertEqual(companion["vars"], measured["vars"] | {"PRIVATE_TRIAL_COMPANION_UPLOAD": "true"})
             self.assertEqual(load("api-companion-secrets"), load("api-secrets") | plan["companionApiSecrets"])
+            self.assertEqual({key: load("api-secrets")[key] for key in roles}, roles)
+            for login in ("synthetic_app", "synthetic_app.other-branch", "alias.fixture-branch"):
+                with self.subTest(origin_login=login), patch.dict(users, {ids["APP"]: login}):
+                    with self.assertRaisesRegex(Refused, "Synthetic database scope or TLS differs"):
+                        config.main(env)
+            with self.assertRaisesRegex(Refused, "Synthetic database scope or TLS differs"):
+                config.main(env | {"PRODUCTION_DB_HOST": "other.psdb.cloud"})
+            with self.assertRaisesRegex(ValueError, "PRODUCTION_DB_RUNTIME_LOGIN"):
+                config.main(env | {"PRODUCTION_DB_RUNTIME_LOGIN": "runtime"})
             plan["companionApiSecrets"]["PRIVATE_TRIAL_UPLOAD_TARGET"] = json.dumps(target)
             with self.assertRaisesRegex(Refused, "Synthetic upload targets overlap"):
                 config.main(env | {"PRODUCTION_SMOKE_PREPARATION": json.dumps(plan)})

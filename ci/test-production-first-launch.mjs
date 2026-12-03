@@ -56,7 +56,7 @@ test('Worker and custom-domain inventories accept explicit null errors only on s
 });
 
 function provider({ database = 'nntunev2_production', module = true, apiSha = sha, references = { domains: [] },
-  maintenanceBindings = [] } = {}) {
+  apiPresent = true, maintenanceBindings = [] } = {}) {
   const routes = [], records = [], apps = [], policies = [], writes = [];
   let count = 0;
   return { writes, routes, records, apps, api: async (url, method = 'GET', body) => {
@@ -76,6 +76,7 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
       id: deployment, strategy: 'percentage', versions: [{ version_id: version, percentage: 100 }],
     }] });
     if (path.endsWith('/subdomain')) return reply({ enabled: false, previews_enabled: false });
+    if (path.endsWith('/scripts/nntune-api/settings') && !apiPresent) return null;
     if (path.endsWith('/settings')) return reply({ observability: { redact_query_string: true } });
     if (path.includes('/scripts/nntune-api/versions/')) return reply({ id: version, resources: { bindings: [
       plain('BUILD_SHA', apiSha), plain('RP_ID', env.DOMAIN), plain('RP_ORIGIN', 'https://' + env.DOMAIN),
@@ -114,6 +115,27 @@ test('a successor can replace the approved private API only before exposure', as
   await assert.rejects(firstLaunch('api-preflight', approval, provider({ apiSha, references: { domains: [{}] } })), /exposure/);
   state.routes.push({ pattern: 'api.nntune.com/*', script: 'nntune-api' });
   await assert.rejects(firstLaunch('api-preflight', approval, state), /route or domain/);
+});
+
+test('a qualified successor requires the exact unrouted API predecessor', async () => {
+  const apiSha = 'c'.repeat(40);
+  const state = provider({ apiSha });
+  const approval = { ...env, ACCEPTED_MODE: 'api', QUALIFY_FIRST_LAUNCH: 'true',
+    PRODUCTION_REPLACED_API_SHA: apiSha, PRODUCTION_REPLACED_API_DEPLOYMENT: deployment,
+    PRODUCTION_REPLACED_API_VERSION: version };
+  assert.deepEqual(await firstLaunch('api-preflight', approval, state), { deploy: true });
+  await assert.rejects(firstLaunch('api-preflight', {
+    ...approval, PRODUCTION_REPLACED_API_DEPLOYMENT: '',
+  }, state), /approval is incomplete/);
+  for (const pin of ['PRODUCTION_REPLACED_API_DEPLOYMENT', 'PRODUCTION_REPLACED_API_VERSION']) {
+    await assert.rejects(firstLaunch('api-preflight', {
+      ...approval, [pin]: 'd1111111-1111-1111-1111-111111111111',
+    }, state), /differs from the approved unrouted predecessor/);
+  }
+  await assert.rejects(firstLaunch('api-preflight', approval, provider()), /differs from the approved unrouted predecessor/);
+  await assert.rejects(firstLaunch('api-preflight', approval, provider({ apiPresent: false })), /predecessor is missing/);
+  await assert.rejects(firstLaunch('api-preflight', approval, provider({ apiSha, references: { domains: [{}] } })), /exposure/);
+  assert.deepEqual(state.writes, []);
 });
 for (const [label, overrides, fixture, diagnostic] of [
   ['wrong SHA', { ACCEPTED_SHA: 'b'.repeat(40) }, {}, /Wrong accepted candidate/],
