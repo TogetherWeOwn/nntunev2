@@ -7011,6 +7011,47 @@ impl Store for PgStore {
         .await
     }
 
+    async fn reserve_member_rate_limit(
+        &self,
+        user_id: &str,
+        action: &str,
+        limit: u64,
+        now: u64,
+        window_secs: u64,
+    ) -> Result<Option<bool>, StoreError> {
+        let budget = RateLimitBudget {
+            scope_key: user_id,
+            action,
+            limit,
+            window_secs,
+        };
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                let now_i = i64_of(now)?;
+                let tx = client.transaction().await.map_err(|_| StoreError)?;
+                // ADR 0002 rule 3: the share lock holds off a deletion marker
+                // until the slot commits; a fenced account claims no slot.
+                let live = tx
+                    .query_typed_opt(
+                        "SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                if live.is_none() || !rate_limit_budget_admissible(&budget) {
+                    return Ok(live.map(|_| false));
+                }
+                delete_expired_rate_limit_slots(&tx, now_i).await?;
+                let claimed = claim_rate_limit_slot(&tx, &budget, now, now_i).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(Some(claimed.is_some()))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn sweep_track_requests(
         &self,
         now: u64,

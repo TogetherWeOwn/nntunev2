@@ -9384,15 +9384,17 @@ where
             | requests::SEARCH_PATH
             | requests::RELEASE_PATH,
         ) if ctx.cfg.track_requests => preflight_response(),
-        ("GET", requests::ME_PATH) if ctx.cfg.track_requests => requests::me(ctx, req).await,
+        ("GET", requests::ME_PATH) if ctx.cfg.track_requests => {
+            requests::me(ctx, req, expected_session_binding).await
+        }
         ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
             requests::create(ctx, req, expected_session_binding).await
         }
         ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
-            requests::search(ctx, req).await
+            requests::search(ctx, req, expected_session_binding).await
         }
         ("POST", requests::RELEASE_PATH) if ctx.cfg.track_requests => {
-            requests::release(ctx, req).await
+            requests::release(ctx, req, expected_session_binding).await
         }
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served

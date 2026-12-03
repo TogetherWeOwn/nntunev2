@@ -86,11 +86,14 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     parse_body::<T>(req)
 }
 
-/// Session member plus their allowance (`None` = not eligible).
+/// Session member plus their allowance (`None` = not eligible). Every
+/// route first requires the page's session binding (`expected`), so no
+/// read, sweep or write runs under a session that replaced the page's one.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     mutation: bool,
+    expected: Option<&str>,
 ) -> Result<(SessionClaims, Option<Allowance>), Response>
 where
     S: Store + SingleUseStore,
@@ -102,6 +105,7 @@ where
         return Err(not_found());
     }
     let (claims, _) = ctx.authenticate(req, mutation).await?;
+    require_session_binding(&claims, expected)?;
     let role = ctx
         .store
         .user_role(&claims.user_id)
@@ -130,15 +134,14 @@ where
     Ok((claims, tr::allowance(false, &effective, &features)))
 }
 
-/// Eligible member with a parsed JSON object body and a spent rate slot.
-/// A `bound` route first requires the page's session binding (`expected`),
-/// so a write never runs under a session that replaced the page's one.
+/// Eligible member with a parsed JSON object body and a rate slot claimed
+/// under the deletion fence (a fenced account claims none).
 async fn eligible_post<S, M, D, N, T>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
     scope: &str,
     per_minute: u64,
-    (bound, expected): (bool, Option<&str>),
+    expected: Option<&str>,
 ) -> Result<(SessionClaims, Allowance, T), Response>
 where
     S: Store + SingleUseStore,
@@ -147,19 +150,17 @@ where
     N: AsyncDns,
     T: for<'de> Deserialize<'de>,
 {
-    let (claims, allowance) = member(ctx, req, true).await?;
-    if bound {
-        require_session_binding(&claims, expected)?;
-    }
+    let (claims, allowance) = member(ctx, req, true, expected).await?;
     let allowance = allowance.ok_or_else(not_eligible)?;
     let body = object_body::<T>(req).ok_or_else(|| validation_failed("invalid request"))?;
     match ctx
         .store
-        .reserve_rate_limit(&claims.user_id, scope, per_minute, ctx.now, 60)
+        .reserve_member_rate_limit(&claims.user_id, scope, per_minute, ctx.now, 60)
         .await
     {
-        Ok(true) => Ok((claims, allowance, body)),
-        Ok(false) => Err(throttled(60)),
+        Ok(Some(true)) => Ok((claims, allowance, body)),
+        Ok(Some(false)) => Err(throttled(60)),
+        Ok(None) => Err(account_deleting_response()),
         Err(_) => Err(internal()),
     }
 }
@@ -167,23 +168,27 @@ where
 /// `GET /v1/me/track-requests` — eligibility, this month's quota, the
 /// caller's requests and the session binding the page's writes must echo.
 /// Ineligible callers still see their past requests.
-pub(super) async fn me<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn me<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
     D: Dialer,
     N: AsyncDns,
 {
-    let (claims, allowance) = match member(ctx, req, false).await {
+    let (claims, allowance) = match member(ctx, req, false, expected).await {
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
     // Best effort and throttled per member: a skipped or failed sweep
     // leaves requests open until a later read or the admin queue sweeps;
     // it never hides the caller's list.
-    if let Ok(true) = ctx
+    if let Ok(Some(true)) = ctx
         .store
-        .reserve_rate_limit(
+        .reserve_member_rate_limit(
             &claims.user_id,
             "track_requests.sweep",
             SWEEPS_PER_MINUTE,
@@ -214,22 +219,32 @@ where
             })
         }
     };
-    match ctx.store.member_track_requests(&claims.user_id).await {
-        Ok(requests) => json_response(
-            200,
-            serde_json::json!({
-                "eligible": allowance.is_some(),
-                "quota": quota,
-                "requests": requests,
-                "session_binding": session_binding(&claims),
-            }),
-        ),
-        Err(_) => internal(),
+    let Ok(rows) = ctx.store.member_track_requests(&claims.user_id).await else {
+        return internal();
+    };
+    // Members never see `revision`: its count would reveal moderation
+    // history. Only the admin queue carries it.
+    let mut requests = serde_json::json!(rows);
+    for row in requests.as_array_mut().into_iter().flatten() {
+        row.as_object_mut().and_then(|row| row.remove("revision"));
     }
+    json_response(
+        200,
+        serde_json::json!({
+            "eligible": allowance.is_some(),
+            "quota": quota,
+            "requests": requests,
+            "session_binding": session_binding(&claims),
+        }),
+    )
 }
 
 /// `POST /v1/track-requests/search` — mirror releases by title or artist.
-pub(super) async fn search<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn search<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -241,7 +256,7 @@ where
         req,
         "track_requests.search",
         SEARCHES_PER_MINUTE,
-        (false, None),
+        expected,
     )
     .await
     {
@@ -259,7 +274,11 @@ where
 
 /// `POST /v1/track-requests/release` — one mirror release with each
 /// track's availability and request state for the caller.
-pub(super) async fn release<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
+pub(super) async fn release<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -271,7 +290,7 @@ where
         req,
         "track_requests.search",
         SEARCHES_PER_MINUTE,
-        (false, None),
+        expected,
     )
     .await
     {
@@ -361,7 +380,7 @@ where
         req,
         "track_requests.create",
         CREATES_PER_MINUTE,
-        (true, expected),
+        expected,
     )
     .await
     {

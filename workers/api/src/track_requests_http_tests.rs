@@ -74,39 +74,32 @@ fn enabled() -> Harness {
     h
 }
 
-fn send(
-    h: &Harness,
-    method: &str,
-    path: &str,
-    body: Option<serde_json::Value>,
-    cookie: &str,
-) -> Response {
-    h.call_full(
-        method,
-        path,
-        body.map(|b| b.to_string()),
-        Some(cookie.to_string()),
-        Some(ORIGIN),
-    )
-}
-
-/// The session binding the summary read hands this cookie's page.
-fn binding_of(h: &Harness, cookie: &str) -> String {
-    let me = send(h, "GET", "/v1/me/track-requests", None, cookie);
-    body(&me)["session_binding"].as_str().unwrap().to_string()
-}
-
-fn ask_bound(h: &Harness, cookie: &str, binding: Option<&str>, kind: &str, mbid: &str) -> Response {
+/// Every track-request route needs the page's session binding.
+fn call(h: &Harness, method: &str, path: &str, payload: Option<serde_json::Value>, cookie: &str, binding: Option<&str>) -> Response {
     let req = Request {
-        method: "POST".into(),
-        path: "/v1/track-requests".into(),
+        method: method.into(),
+        path: path.into(),
         cookie: Some(cookie.to_string()),
         origin: Some(ORIGIN.into()),
         authorization: None,
         stripe_signature: None,
-        body: json!({"kind": kind, "mbid": mbid}).to_string().into_bytes(),
+        body: payload.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
     };
     block_on(handle_with_session_binding(&h.ctx(), &req, binding))
+}
+
+fn send(h: &Harness, method: &str, path: &str, payload: Option<serde_json::Value>, cookie: &str) -> Response {
+    call(h, method, path, payload, cookie, Some(&binding_of(h, cookie)))
+}
+
+/// The binding the session endpoint hands this cookie's page.
+fn binding_of(h: &Harness, cookie: &str) -> String {
+    let session = h.call_full("GET", "/v1/me/likes/session", None, Some(cookie.to_string()), Some(ORIGIN));
+    body(&session)["session_binding"].as_str().unwrap().to_string()
+}
+
+fn ask_bound(h: &Harness, cookie: &str, binding: Option<&str>, kind: &str, mbid: &str) -> Response {
+    call(h, "POST", "/v1/track-requests", Some(json!({"kind": kind, "mbid": mbid})), cookie, binding)
 }
 
 fn ask(h: &Harness, cookie: &str, kind: &str, mbid: &str) -> Response {
@@ -297,8 +290,9 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
         (available.status, body(&available)["code"].clone()),
         (409, json!("conflict"))
     );
+    let pro_binding = binding_of(&h, &pro);
     h.store.deleting_users.borrow_mut().insert("pro1".into());
-    let deleting = ask(&h, &pro, "recording", SONG_B);
+    let deleting = ask_bound(&h, &pro, Some(&pro_binding), "recording", SONG_B);
     assert_eq!(deleting.status, 409);
     assert_eq!(body(&deleting)["code"], "account_deleting");
 }
