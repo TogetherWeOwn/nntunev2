@@ -47,27 +47,27 @@ isolates running across a binding-only change. A code upload starts fresh ones.
 Production RUM for `nntune.com` is a
 [production release task](../CONTRIBUTING.md#production-releases) on
 `nntune-web`. Never run `wrangler secret put` or `secret delete` against
-production: both deploy outside the protected workflow, and the rollback
-verifier ([`final-smoke-rollback.mjs`](../ci/production-maintenance/final-smoke-rollback.mjs))
-accepts only an assets-only version. After the production apex cutover:
+production: both deploy outside the protected workflow. The production web
+upload always writes `CF_WEB_ANALYTICS_TOKEN` from the production Environment
+secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`, or `off` when it is unset, since an
+upload otherwise inherits the previous value. The rollback verifier
+([`final-smoke-rollback.mjs`](../ci/production-maintenance/final-smoke-rollback.mjs))
+accepts a previous app version with only `ASSETS` or with `ASSETS` and that
+one secret.
 
-1. Add a Web Analytics site for `nntune.com` with JS snippet installation and
-   automatic injection off, so pages carry one beacon.
-2. Land a reviewed change to the
-   [production web workflow](../.github/workflows/deploy-production.yml) that
-   passes the token from a repository secret with its protected upload
-   (Wrangler `--secrets-file`) and lets the rollback verifier accept that one
-   secret binding next to `ASSETS`. The workflow always writes the binding,
-   empty when the repository secret is unset, since an upload otherwise
-   inherits the previous value.
-3. Run the protected production web promotion of a commit whose web Worker
-   code differs from the deployed one, so no isolate keeps the old token.
-4. Load public, signed-in, member and admin pages, using an Access-authenticated
+The `nntune.com` Web Analytics site is zone-bound with automatic injection off,
+so pages carry one beacon. Staging pages use the same site token. To switch
+production RUM on:
+
+1. Set `PRODUCTION_CF_WEB_ANALYTICS_TOKEN` in the `production` Environment.
+2. Run the protected production web promotion of a commit whose web Worker
+   code differs from the deployed one, so no isolate keeps the old value.
+3. Load public, signed-in, member and admin pages, using an Access-authenticated
    session for protected ones. Confirm one `data-cf-beacon` script per page, no
    CSP violations, no beacon after opening synthetic magic and invite links, and
    page loads and Core Web Vitals in Web Analytics.
 
-To switch RUM off, clear the repository secret, promote a new commit and confirm that
+To switch RUM off, clear the secret, promote a new commit and confirm that
 pages carry no `rum-init.js` loader. Staging has no rollback verifier: from
 `apps/web`, run `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env staging`.
 

@@ -16,6 +16,10 @@ const allocation = (version_id, percentage = 100) => ({ version_id, percentage }
 const matches = (entry, expected) => Array.isArray(entry?.versions) && entry.versions.length === expected.length &&
   expected.every((v) => entry.versions.some((actual) =>
     actual?.version_id === v.version_id && actual.percentage === v.percentage));
+// An app version carries its assets and, from the RUM release on, the
+// protected upload's Web Analytics site token.
+const ASSETS = { name: 'ASSETS', type: 'assets' };
+const APP_BINDINGS = [[ASSETS], [ASSETS, { name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' }]];
 const seedDigest = createHash('sha256').update(readFileSync(new URL('./worker.mjs', import.meta.url))).digest('hex');
 
 export class MaintenanceModuleMismatchError extends Error {
@@ -119,7 +123,7 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     const bindingMatch = maintenance ?
       await bindingFreeVersion(version, async () =>
         (await api(`/scripts/${name}/versions/${target.version}`, 'Maintenance binding inventory')).result) :
-      isDeepStrictEqual(version.bindings, [{ name: 'ASSETS', type: 'assets' }]);
+      APP_BINDINGS.some((bindings) => isDeepStrictEqual(version.bindings, bindings));
     const digest = readModule ? moduleDigest(version) : null;
     if (version.id !== target.version || version.annotations?.['workers/tag'] !== (maintenance?.sha ?? previous.tag) ||
         !bindingMatch || (readModule && !digest)) {

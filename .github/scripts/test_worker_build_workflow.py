@@ -720,5 +720,31 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("path: ${{ steps.api-candidate.outputs.path }}\n", upload)
 
 
+    def test_production_web_upload_always_writes_the_rum_token(self):
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]
+        [step] = [s for s in jobs["deploy-production"]["steps"]
+                  if s.get("name") == "Upload reviewed production version without changing triggers"]
+        self.assertEqual(step["env"]["RUM_TOKEN"], "${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}")
+        with tempfile.TemporaryDirectory() as temp:
+            stub = Path(temp, "npx")
+            stub.write_text('#!/bin/bash\nwhile [ "$1" != --secrets-file ]; do shift; done\ncat "$2"\n')
+            stub.chmod(0o755)
+            site_tag = "ab" * 16
+
+            def upload(value):
+                env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40,
+                       "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUM_TOKEN": value}
+                return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+
+            for value, expected in (("", "off"), (site_tag, site_tag)):
+                result = upload(value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"CF_WEB_ANALYTICS_TOKEN": expected})
+            for bad in (site_tag.upper(), site_tag[:-1], site_tag + "0", "off"):
+                self.assertNotEqual(upload(bad).returncode, 0, bad)
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["npx"])
+
 if __name__ == "__main__":
     unittest.main()
