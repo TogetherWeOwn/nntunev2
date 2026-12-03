@@ -295,6 +295,14 @@ mod tests {
             "https://music.example.com/api",
             "https://music.example.com:/x"
         ));
+        assert!(config::same_https_origin(
+            "https://[2606:4700:4700:0:0:0:0:1111]/api",
+            "https://[2606:4700:4700::1111]:443/x"
+        ));
+        assert!(!config::same_https_origin(
+            "https://[2606:4700:4700::1111]/api",
+            "https://[2606:4700:4700::1112]/x"
+        ));
         for bad in [
             "http://music.example.com/x",
             "https://127.0.0.1/x",

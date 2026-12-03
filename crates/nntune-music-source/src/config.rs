@@ -184,7 +184,12 @@ pub(crate) fn same_https_origin(a: &str, b: &str) -> bool {
             Some((h, p)) if !h.starts_with('[') || h.ends_with(']') => (h, p.parse().ok()?),
             _ => (authority, 443),
         };
-        Some((host.to_ascii_lowercase(), port))
+        // An IPv6 literal has many spellings; compare its parsed form.
+        let host = match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+            Some(v6) => format!("[{}]", v6.parse::<Ipv6Addr>().ok()?),
+            None => host.to_ascii_lowercase(),
+        };
+        Some((host, port))
     }
     origin(a).is_some_and(|o| origin(b) == Some(o))
 }
