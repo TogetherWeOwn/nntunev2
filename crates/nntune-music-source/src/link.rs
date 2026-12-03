@@ -3,20 +3,32 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Wire shape of `POST /v1/jobs/{job_id}/files/{file_id}/link`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireLink {
-    pub url: String,
+/// Wire shape of `GET /v1/jobs/{job_id}/files`. Every URL shares
+/// `expires_at`; non-audio files (cover art, booklets) are listed too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireFileList {
+    pub job: String,
     pub expires_at: u64,
+    pub files: Vec<WireListedFile>,
 }
 
-impl std::fmt::Debug for WireLink {
+/// `Debug` hides `url`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireListedFile {
+    pub name: String,
+    pub bytes: u64,
+    pub content_type: String,
+    pub url: String,
+}
+
+impl std::fmt::Debug for WireListedFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let link = SignedLink {
-            url: String::new(),
-            expires_at_unix: self.expires_at,
-        };
-        std::fmt::Debug::fmt(&link, f)
+        f.debug_struct("WireListedFile")
+            .field("name", &self.name)
+            .field("bytes", &self.bytes)
+            .field("content_type", &self.content_type)
+            .field("url", &"<redacted>")
+            .finish()
     }
 }
 
@@ -28,8 +40,9 @@ pub struct SignedLink {
     pub expires_at_unix: u64,
 }
 
-/// Longest grant lifetime the contract allows.
-pub const MAX_LINK_LIFETIME_S: u64 = 300;
+/// Longest grant lifetime accepted: the contract's 15 minutes plus 60 s
+/// of clock skew.
+pub const MAX_LINK_LIFETIME_S: u64 = 960;
 
 impl SignedLink {
     /// True while the grant is unexpired and within the contract's
@@ -57,10 +70,10 @@ mod tests {
     fn link_lifetime_is_bounded() {
         let l = SignedLink {
             url: String::new(),
-            expires_at_unix: 1_300,
+            expires_at_unix: 1_960,
         };
-        assert!(l.is_usable(1_000) && l.is_usable(1_299));
-        assert!(!l.is_usable(1_300), "expired");
+        assert!(l.is_usable(1_000) && l.is_usable(1_959));
+        assert!(!l.is_usable(1_960), "expired");
         assert!(!l.is_usable(999), "longer than the contract allows");
     }
 
@@ -71,7 +84,12 @@ mod tests {
             url: url.clone(),
             expires_at_unix: 1,
         };
-        let w = WireLink { url, expires_at: 1 };
+        let w = WireListedFile {
+            name: "1".into(),
+            bytes: 1,
+            content_type: "audio/flac".into(),
+            url,
+        };
         for shown in [format!("{l:?}"), format!("{w:?}")] {
             assert!(
                 !shown.contains("zzz") && !shown.contains("yyy") && shown.contains('1'),

@@ -2,8 +2,8 @@
 //!
 //! A music source is any service configured by base URL + API key that can
 //! search by ISRC, UPC or artist+title, run track or album fetch jobs,
-//! report job status and hand out a short-lived signed file link. NNTune
-//! never names or depends on a
+//! report job status and list finished files behind short-lived signed
+//! links. NNTune never names or depends on a
 //! particular provider: everything here is the generic wire contract v2
 //! (see [`wire`]) and the matcher's input/output types (see [`matching`]).
 //!
@@ -112,9 +112,10 @@ pub trait MusicSource {
     async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError>;
     /// Authoritative job state. Callers poll it.
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError>;
-    /// A short-lived signed link for one finished file. `now_unix` is the
-    /// caller's trusted clock: a link that is already expired or declares a
-    /// lifetime over 300 s is rejected on receipt. Check
+    /// A short-lived signed link for one finished file, read from the job's
+    /// file listing. `now_unix` is the caller's trusted clock: a link that is
+    /// already expired or declares a lifetime over
+    /// [`link::MAX_LINK_LIFETIME_S`] is rejected on receipt. Check
     /// [`SignedLink::is_usable`] again before each download.
     async fn signed_link(
         &self,
