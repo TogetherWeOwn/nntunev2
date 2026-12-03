@@ -161,21 +161,14 @@ Hyperdrive-only reads `lib.rs:816-895`.)
 
 ## Search access path
 
-At the `pg_trgm` default floor (0.3) a common word such as "the" lets the
-title GIN index pass hundreds of thousands of rows to the heap recheck.
-`PgRepo::search` therefore tries `SEARCH_SIMILARITY_TIERS` (0.7, 0.5, 0.4,
-then 0.3) with `SET LOCAL` in one read-only transaction and stops at the
-first full page. This is exact: rows below a floor rank below every row
-above it. All tiers share the 1500 ms deadline, which the transaction
-also sets as `statement_timeout` because Hyperdrive resets session
-settings between transactions. The release artist name is a scalar
-subquery evaluated after the top-N sort, so it is probed once per row up
-to `offset + limit`, not once per match.
-
-`bench/search_bench.py` replays this loop read-only against a mirror,
-checks top-N parity against the pre-change SQL, asserts every plan reads
-`mb_release` and `mb_artist` through indexes with no sequential scan, and
-reports p50/p95/p99. Its docstring has the usage.
+At the `pg_trgm` default floor (0.3) a common word lets the title GIN index
+pass hundreds of thousands of rows to the recheck, so `PgRepo::search` tries
+`SEARCH_SIMILARITY_TIERS` (0.7, 0.5, 0.4, 0.3) via `SET LOCAL` in one
+read-only transaction with a `statement_timeout` (Hyperdrive resets session
+settings) and stops at the first full page. That is exact: rows below a floor
+rank below every row above it. The artist name is a scalar subquery probed
+after the top-N sort. `bench/search_bench.py` replays this read-only against
+a mirror with parity, plan and latency checks.
 
 ## p95 methodology (acceptance input)
 

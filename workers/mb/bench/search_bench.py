@@ -1,33 +1,30 @@
 #!/usr/bin/env python3
 """Read-only release-search benchmark and plan check for the MB mirror.
 
-Usage: search_bench.py run --queries FILE [...] [--sample N] [--seed S]
-    [--limit 25] [--baseline] [--analyze N] [--dsn-file PATH] --out DIR
+Usage: search_bench.py --queries FILE [...] [--sample N] [--seed S] [--limit 25]
+    [--baseline] [--analyze N] [--dsn-file PATH] --out DIR
 
-Uses libpq env or a `postgresql://` URL in `--dsn-file` (never printed).
-Read-only three ways: `PGOPTIONS` default_transaction_read_only, an
-asserted `transaction_read_only = on`, and `BEGIN READ ONLY ... ROLLBACK`
-per query. Queries (a JSON list or `{"searches": [...]}`) are normalized
-like the Worker, deduplicated and sampled. Each query replays
-`PgRepo::search` (tier floors in `SEARCH_SIMILARITY_TIERS` order, stop at
-the first full page) and records wall `ms`, an index-only plan check per
-tier, `--baseline` parity with the pre-change SQL, and `--analyze N`
-buffers plus an artist-SubPlan loop bound. `summary.json` holds
-p50/p95/p99, the count over the 1500 ms deadline and `rtt_ms`; the exit
-status is non-zero if any check failed.
+Connects via libpq env or a `postgresql://` URL in `--dsn-file` (never printed), read-only by
+`PGOPTIONS`, an asserted `transaction_read_only` and one READ ONLY snapshot per query that
+ends in ROLLBACK. Each query replays `PgRepo::search` (`SEARCH_SIMILARITY_TIERS`, stop at the
+first full page) and records wall `ms`, an index-only plan check per tier, `--baseline`
+parity with the pre-change SQL in the same snapshot, and `--analyze N` buffers plus an
+artist-lookup loop bound. Exits non-zero if any check failed or a step errored.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import queue
 import random
 import re
 import statistics
 import subprocess
 import sys
-import time
+import threading
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -35,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE_SQL = (ROOT / "src" / "release_search.sql").read_text(encoding="utf-8").rstrip()
 LIB_RS = (ROOT / "src" / "lib.rs").read_text(encoding="utf-8")
 DEADLINE_MS = 1500
+REPLY_TIMEOUT_S = 60  # over the 30 s server statement_timeout
 
 # The release search before Rank 157, verbatim: every trigram match probes
 # mb_artist before the top-N sort, at the pg_trgm default floor.
@@ -45,15 +43,11 @@ WHERE r.title % $1
 ORDER BY score DESC, label ASC, r.mbid ASC"""
 
 
-def tiers() -> list[str]:
-    """`SEARCH_SIMILARITY_TIERS` read from the Worker source, so the bench
-    can never drift from what the Worker runs."""
+def tiers() -> list[str]:  # read from the Worker source so the bench cannot drift
     match = re.search(r"SEARCH_SIMILARITY_TIERS: \[&str; \d+\] = \[([^\]]*)\]", LIB_RS)
-    if not match:
-        raise SystemExit("SEARCH_SIMILARITY_TIERS not found in workers/mb/src/lib.rs")
-    floors = re.findall(r'"([0-9.]+)"', match.group(1))
+    floors = re.findall(r'"([0-9.]+)"', match.group(1)) if match else []
     if not floors or floors[-1] != "0.3":
-        raise SystemExit("tiers must end on the pg_trgm default 0.3")
+        raise SystemExit("SEARCH_SIMILARITY_TIERS in workers/mb/src/lib.rs must end on 0.3")
     return floors
 
 
@@ -62,36 +56,29 @@ def normalize(q: str) -> str:
 
 
 def literal(value: str) -> str:
-    """A SQL string literal that cannot terminate early: the query is
-    hex-encoded and decoded server-side."""
+    """A SQL literal that cannot terminate early: hex-encoded, decoded server-side."""
     return f"convert_from(decode('{value.encode('utf-8').hex()}', 'hex'), 'UTF8')"
 
 
 def dsn_env(path: str | None) -> dict[str, str]:
     env = {"PATH": os.environ["PATH"]}
-    for key, value in os.environ.items():
-        if key.startswith("PG"):
-            env[key] = value
-    if path:
+    if not path:
+        env.update((k, v) for k, v in os.environ.items() if k.startswith("PG"))
+    else:
         url = urlsplit(Path(path).read_text(encoding="utf-8").strip())
         options = dict(parse_qsl(url.query))
         env.update({
-            "PGHOST": url.hostname or "",
-            "PGPORT": str(url.port or 5432),
-            "PGUSER": unquote(url.username or ""),
-            "PGPASSWORD": unquote(url.password or ""),
-            "PGDATABASE": unquote(url.path.lstrip("/")),
-            "PGSSLMODE": options.get("sslmode", "verify-full"),
-            "PGSSLROOTCERT": options.get("sslrootcert", "system"),
-        })
+            "PGHOST": url.hostname or "", "PGPORT": str(url.port or 5432),
+            "PGUSER": unquote(url.username or ""), "PGPASSWORD": unquote(url.password or ""),
+            "PGDATABASE": unquote(url.path.lstrip("/")), "PGSSLMODE": options.get("sslmode", "verify-full"),
+            "PGSSLROOTCERT": options.get("sslrootcert", "system")})
     env["PGOPTIONS"] = "-c default_transaction_read_only=on -c statement_timeout=30000"
     env.setdefault("PGCONNECT_TIMEOUT", "10")
     return env
 
 
 class Psql:
-    """One long-lived `psql` session driven statement by statement, so the
-    tier loop can stop on a full page like the Worker does."""
+    """One `psql` session driven statement by statement, so the tier loop can stop early."""
 
     MARK = "__search_bench_done__"
 
@@ -101,14 +88,28 @@ class Psql:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, env=env, bufsize=1,
         )
+        self.lines: queue.Queue = queue.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
         self.send("\\timing on")
+
+    def _pump(self) -> None:
+        for line in self.proc.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
 
     def send(self, sql: str) -> tuple[list[str], list[float], list[str]]:
         assert self.proc.stdin and self.proc.stdout
         self.proc.stdin.write(sql + "\n\\echo " + self.MARK + "\n")
         self.proc.stdin.flush()
         rows, times, errors = [], [], []
-        for line in self.proc.stdout:
+        while True:
+            try:
+                line = self.lines.get(timeout=REPLY_TIMEOUT_S)
+            except queue.Empty:
+                self.kill()
+                raise SystemExit(f"no psql reply in {REPLY_TIMEOUT_S} s")
+            if line is None:
+                break
             line = line.rstrip("\n")
             if line == self.MARK:
                 return rows, times, errors
@@ -121,76 +122,96 @@ class Psql:
                 rows.append(line)
         raise SystemExit("psql exited")
 
-    def close(self) -> None:
-        assert self.proc.stdin
-        self.proc.stdin.close()
-        self.proc.wait(timeout=30)
+    def kill(self) -> None:
+        self.proc.kill()
+        self.proc.wait()
 
 
 def plan_nodes(plan: dict) -> list[dict]:
-    nodes = [plan]
-    for child in plan.get("Plans", []):
-        nodes.extend(plan_nodes(child))
-    return nodes
+    return [plan] + [node for child in plan.get("Plans", []) for node in plan_nodes(child)]
 
 
 def plan_violations(plan: dict, limit: int, analyzed: bool) -> list[str]:
     nodes = plan_nodes(plan)
-    problems = []
-    for node in nodes:
-        if "Seq Scan" in node["Node Type"]:
-            problems.append(f"sequential scan on {node.get('Relation Name')}")
-    release_index = any(
-        node["Node Type"] in ("Bitmap Index Scan", "Index Scan", "Index Only Scan")
-        and node.get("Index Name", "").startswith("mb_release_")
-        for node in nodes
-    )
-    if not release_index:
+    problems = [f"sequential scan on {n.get('Relation Name')}" for n in nodes if "Seq Scan" in n["Node Type"]]
+    if not any(n["Node Type"] in ("Bitmap Index Scan", "Index Scan", "Index Only Scan")
+               and n.get("Index Name", "").startswith("mb_release_") for n in nodes):
         problems.append("mb_release is not read through an index")
-    artist = [node for node in nodes if node.get("Relation Name") == "mb_artist"]
-    if any(node["Node Type"] not in ("Index Scan", "Index Only Scan") for node in artist):
+    artist = [n for n in nodes if n.get("Relation Name") == "mb_artist"]
+    if any(n["Node Type"] not in ("Index Scan", "Index Only Scan") for n in artist):
         problems.append("mb_artist is not read through an index")
-    if analyzed:
-        for node in artist:
-            if node.get("Actual Loops", 0) > limit:
-                problems.append(f"artist lookup ran {node['Actual Loops']} times, over limit {limit}")
-    return problems
+    return problems + [f"artist lookup ran {n['Actual Loops']} times, over limit {limit}"
+                       for n in artist if analyzed and n.get("Actual Loops", 0) > limit]
 
 
 def page_sql(limit: int, offset: int) -> str:
     return f"{RELEASE_SQL} LIMIT {limit} OFFSET {offset}"
 
 
-def run(args: argparse.Namespace) -> int:
-    floors = tiers()
+def pct(values: list[float], p: float) -> float | None:
+    """Nearest rank, the same estimator for tiered and baseline times."""
+    ordered = sorted(values)
+    return round(ordered[max(0, math.ceil(p * len(ordered)) - 1)], 1) if ordered else None
+
+
+def load_sample(paths: list[str], sample: int, seed: int) -> list[str]:
     queries: list[str] = []
-    for path in args.queries:
+    for path in paths:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         queries.extend(data["searches"] if isinstance(data, dict) else data)
     unique = sorted({normalize(q) for q in queries if 2 <= len(normalize(q)) <= 100})
-    random.Random(args.seed).shuffle(unique)
-    sample = unique[: args.sample] if args.sample else unique
+    random.Random(seed).shuffle(unique)
+    unique = unique[:sample] if sample else unique
+    if not unique:
+        raise SystemExit("no usable queries; refusing to report an empty run")
+    return unique
 
+
+def explain(psql: Psql, floor: str, options: str, lit: str, record: dict) -> dict | None:
+    sql = f"SET LOCAL pg_trgm.similarity_threshold = {floor};\nEXPLAIN ({options}FORMAT JSON) EXECUTE tier_page({lit});"
+    rows, _, errors = psql.send(sql)
+    record["errors"].extend(errors)
+    if errors or not rows:
+        record["plan_violations"].append(f"no plan at floor {floor}")
+        return None
+    return json.loads("\n".join(rows))[0]
+
+
+def record_failed(record: dict) -> bool:
+    return bool(record["errors"] or record["plan_violations"] or record.get("baseline_errors")
+                or record.get("parity") is False)
+
+
+def run(args: argparse.Namespace) -> int:
+    floors = tiers()
+    sample = load_sample(args.queries, args.sample, args.seed)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     psql = Psql(dsn_env(args.dsn_file))
+    try:
+        return bench(psql, floors, sample, args, out)
+    finally:
+        psql.kill()
+
+
+def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Namespace, out: Path) -> int:
     rows, _, errors = psql.send("SHOW default_transaction_read_only;")
     if errors or rows != ["on"]:
         raise SystemExit("session is not read-only; refusing to run")
-
     rtts = [psql.send("SELECT 1;")[1][0] for _ in range(5)]
-    psql.send(f"PREPARE tier_page(text) AS {page_sql(args.limit, 0)};")
-    if args.baseline:
-        psql.send(f"PREPARE pre_change(text) AS {PRE_CHANGE_RELEASE_SQL} LIMIT {args.limit} OFFSET 0;")
 
-    results, plans = [], []
-    failures = 0
+    results, plans, failures = [], [], 0
     with (out / "queries.jsonl").open("w", encoding="utf-8") as log:
         for index, q in enumerate(sample):
             lit = literal(q)
             record: dict = {"q": q, "tiers": [], "errors": [], "plan_violations": []}
-            rows, _, errors = psql.send("BEGIN READ ONLY;\nSHOW transaction_read_only;")
-            if rows != ["on"]:
+            # One snapshot for the tiers and the baseline; a statement prepared
+            # per search like the Worker's, so its plan cache starts fresh.
+            rows, _, errors = psql.send(
+                "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSHOW transaction_read_only;\n"
+                f"PREPARE tier_page(text) AS {page_sql(args.limit, 0)};"
+            )
+            if errors or rows != ["on"]:
                 raise SystemExit("transaction is not read-only; refusing to run")
             elapsed = 0.0
             page: list[str] = []
@@ -204,76 +225,55 @@ def run(args: argparse.Namespace) -> int:
                 page = rows
                 if errors or len(rows) >= args.limit:
                     break
-            record["ms"] = round(elapsed, 2)
-            record["rows"] = len(page)
-            for tier in record["tiers"]:
-                explain, _, errors = psql.send(
-                    f"SET LOCAL pg_trgm.similarity_threshold = {tier['floor']};\n"
-                    f"EXPLAIN (FORMAT JSON) EXECUTE tier_page({lit});"
-                )
-                record["errors"].extend(errors)
-                if explain:
-                    plan = json.loads("\n".join(explain))[0]["Plan"]
-                    record["plan_violations"].extend(plan_violations(plan, args.limit, False))
-            if index < args.analyze and record["tiers"]:
-                floor = record["tiers"][-1]["floor"]
-                explain, _, errors = psql.send(
-                    f"SET LOCAL pg_trgm.similarity_threshold = {floor};\n"
-                    f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE tier_page({lit});"
-                )
-                if explain:
-                    analyzed = json.loads("\n".join(explain))[0]
-                    plans.append({"q": q, "floor": floor, "explain": analyzed})
-                    record["plan_violations"].extend(
-                        plan_violations(analyzed["Plan"], args.limit, True)
-                    )
-            psql.send("ROLLBACK;")
+            record.update(ms=round(elapsed, 2), rows=len(page))
             if args.baseline and not record["errors"]:
                 rows, times, errors = psql.send(
-                    f"BEGIN READ ONLY;\nEXECUTE pre_change({lit});\nROLLBACK;"
+                    "SET LOCAL pg_trgm.similarity_threshold = 0.3;\n"
+                    f"{PRE_CHANGE_RELEASE_SQL.replace('$1', lit)} LIMIT {args.limit} OFFSET 0;"
                 )
                 record["baseline_ms"] = round(sum(times), 2)
-                if errors:
-                    record["baseline_errors"] = errors
-                else:
-                    record["parity"] = rows == page
-            failed = bool(record["errors"] or record["plan_violations"]) or record.get("parity") is False
+                record.update({"baseline_errors": errors} if errors else {"parity": rows == page})
+            if not record["errors"] and not record.get("baseline_errors"):
+                # After the timed tiers; custom plans, as the Worker's <= 4 executions get.
+                psql.send("SET LOCAL plan_cache_mode = force_custom_plan;")
+                for tier in record["tiers"]:
+                    plan = explain(psql, tier["floor"], "", lit, record)
+                    if plan:
+                        record["plan_violations"].extend(plan_violations(plan["Plan"], args.limit, False))
+                if index < args.analyze:
+                    floor = record["tiers"][-1]["floor"]
+                    analyzed = explain(psql, floor, "ANALYZE, BUFFERS, ", lit, record)
+                    if analyzed:
+                        plans.append({"q": q, "floor": floor, "explain": analyzed})
+                        record["plan_violations"].extend(plan_violations(analyzed["Plan"], args.limit, True))
+            psql.send("ROLLBACK;\nDEALLOCATE tier_page;")
+            failed = record_failed(record)
             failures += failed
             results.append(record)
             log.write(json.dumps(record, ensure_ascii=False) + "\n")
             log.flush()
             print(f"{index + 1}/{len(sample)} {record['ms']:.0f} ms tiers={len(record['tiers'])}"
                   f"{' FAIL' if failed else ''}", file=sys.stderr)
-    psql.close()
 
-    ms = sorted(r["ms"] for r in results if not r["errors"])
-
-    def pct(p: float) -> float | None:
-        return round(ms[min(len(ms) - 1, int(p * len(ms)))], 1) if ms else None
-
+    ms = [r["ms"] for r in results if not r["errors"]]
     summary = {
-        "queries": len(results),
-        "limit": args.limit,
-        "tiers": floors,
+        "queries": len(results), "limit": args.limit, "tiers": floors,
         "rtt_ms_median": round(statistics.median(rtts), 2),
-        "p50_ms": pct(0.50),
-        "p95_ms": pct(0.95),
-        "p99_ms": pct(0.99),
-        "max_ms": ms[-1] if ms else None,
+        "p50_ms": pct(ms, 0.50), "p95_ms": pct(ms, 0.95), "p99_ms": pct(ms, 0.99),
+        "max_ms": max(ms, default=None),
         "over_deadline": sum(1 for r in results if r["errors"] or r["ms"] > DEADLINE_MS),
-        "errors": sum(1 for r in results if r["errors"]),
+        "errors": sum(1 for r in results if r["errors"]), "failed": failures,
         "plan_violations": sum(1 for r in results if r["plan_violations"]),
         "tier_used": {f: sum(1 for r in results if r["tiers"] and r["tiers"][-1]["floor"] == f)
                       for f in floors},
     }
     if args.baseline:
-        base = sorted(r["baseline_ms"] for r in results if "baseline_ms" in r and "baseline_errors" not in r)
+        base = [r["baseline_ms"] for r in results if "baseline_ms" in r and "baseline_errors" not in r]
         summary.update({
             "parity_checked": sum(1 for r in results if "parity" in r),
             "parity_mismatches": sum(1 for r in results if r.get("parity") is False),
             "baseline_errors": sum(1 for r in results if "baseline_errors" in r),
-            "baseline_p50_ms": round(base[len(base) // 2], 1) if base else None,
-            "baseline_p95_ms": round(base[min(len(base) - 1, int(0.95 * len(base)))], 1) if base else None,
+            "baseline_p50_ms": pct(base, 0.50), "baseline_p95_ms": pct(base, 0.95),
         })
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (out / "plans.json").write_text(json.dumps(plans, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -283,16 +283,14 @@ def run(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    bench = sub.add_parser("run")
-    bench.add_argument("--queries", action="append", required=True)
-    bench.add_argument("--sample", type=int, default=0)
-    bench.add_argument("--seed", type=int, default=157)
-    bench.add_argument("--limit", type=int, default=25)
-    bench.add_argument("--baseline", action="store_true")
-    bench.add_argument("--analyze", type=int, default=0)
-    bench.add_argument("--dsn-file")
-    bench.add_argument("--out", required=True)
+    parser.add_argument("--queries", action="append", required=True)
+    parser.add_argument("--sample", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=157)
+    parser.add_argument("--limit", type=int, default=25)
+    parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--analyze", type=int, default=0)
+    parser.add_argument("--dsn-file")
+    parser.add_argument("--out", required=True)
     args = parser.parse_args()
     if not 1 <= args.limit <= 25:
         parser.error("--limit must be 1..=25 like the Worker")
