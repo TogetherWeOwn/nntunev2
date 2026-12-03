@@ -1219,6 +1219,24 @@ pub trait Store {
             Err(StoreError)
         }
     }
+    /// End the exact holder's live lease now
+    /// (`playback::playback_lease_release_statement`). Returns true only
+    /// if the (`session_id`, `play_id`, `epoch`) triple still named a live
+    /// row at `now` and the deletion fence allowed the write. Default `Err`
+    /// fails closed like [`Store::live_subscription`].
+    fn release_playback_lease(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        play_id: &str,
+        epoch: u64,
+        now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async move {
+            let _ = (user_id, session_id, play_id, epoch, now);
+            Err(StoreError)
+        }
+    }
     /// Derivation metadata for one user and local track ID or recording MBID
     /// (app and mirror metadata statements in `meter_sink`). Exact local IDs
     /// take precedence; ambiguous recording matches suppress artifact fields.
@@ -11080,6 +11098,39 @@ pub(crate) mod tests {
                         .expires_at
                         .max(expires_at)
                         .min(row.continuation_deadline);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
+        async fn release_playback_lease(
+            &self,
+            user_id: &str,
+            session_id: &str,
+            play_id: &str,
+            epoch: u64,
+            now: u64,
+        ) -> Result<bool, StoreError> {
+            // Mirror the conditional UPDATE: only the exact live holder
+            // ends, never for a deleting account (in-statement fence).
+            if let Some(marker) = self.mark_deleting_before_next_lease_write.take() {
+                self.deleting_users.borrow_mut().insert(marker);
+            }
+            if self.deleting_users.borrow().contains(user_id) {
+                return Ok(false);
+            }
+            let mut leases = self.playback_leases.borrow_mut();
+            if let Some(holder) = self.takeover_before_next_lease_touch.take() {
+                leases.insert(user_id.into(), holder);
+            }
+            match leases.get_mut(user_id) {
+                Some(row)
+                    if row.is_live(now)
+                        && row.session_id == session_id
+                        && row.play_id == play_id
+                        && row.epoch == epoch =>
+                {
+                    row.expires_at = 0;
                     Ok(true)
                 }
                 _ => Ok(false),
