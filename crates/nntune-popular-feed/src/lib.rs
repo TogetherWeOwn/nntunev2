@@ -23,7 +23,7 @@ use std::{fmt, marker::PhantomData};
 pub const MAX_CHART: usize = 200;
 
 /// Largest body (and so parser memory) a text chart may have.
-pub const MAX_BODY: usize = 4 << 20;
+pub const MAX_BODY: usize = 1 << 20;
 
 /// Lowercase hyphenated UUID, the only MBID form the feed accepts.
 pub fn is_mbid(s: &str) -> bool {

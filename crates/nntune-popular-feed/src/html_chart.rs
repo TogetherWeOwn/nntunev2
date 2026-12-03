@@ -176,13 +176,13 @@ pub fn parse(html: &str) -> Result<Vec<Entry>, FeedError> {
         match tok {
             Tok::Open(n) if is(n, "tbody") && !seen_body => (in_body, seen_body) = (true, true),
             _ if !in_body => {}
-            // A table inside a cell is skipped; `</table>` ends the chart.
+            // A table inside a cell is skipped; a new tbody or `</table>` ends the chart.
             Tok::Open(n) if is(n, "table") => nested += 1,
             Tok::Close(n) if is(n, "table") && nested > 0 => nested -= 1,
             _ if nested > 0 => {}
             Tok::Open(n) | Tok::Close(n) if is(n, "tr") || is(n, "tbody") || is(n, "table") => {
                 out.extend(row.take().as_deref().and_then(row_entry));
-                if matches!(tok, Tok::Close(_)) && !is(n, "tr") {
+                if !is(n, "tr") {
                     return false;
                 }
                 row = (matches!(tok, Tok::Open(_)) && is(n, "tr")).then(Vec::new);

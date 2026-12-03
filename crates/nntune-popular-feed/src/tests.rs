@@ -224,7 +224,7 @@ fn chart_text_parsers_reject_hostile_input() {
     // A tbody in a script or a longer tag name doesn't count.
     let html = "<script>x='</scripture><tbody><tr><td>9<td>X - Y</tbody>'</SCRIPT >\
                 <tbody-x></tbody-x><tbody><tr><td>1</td><td>A&#0; - B</td></tr>\
-                <tr><td>2</td><td>A - B&#x1b;</td></tr><tr><td>3</td><td>A - B</td></tr></tbody>";
+                <tr><td>2</td><td>A - B&#x1b;</td></tr><tr><td>3</td><td>A - B<tbody><tr><td>4<td>C - D";
     assert_eq!(names(&html_chart::parse(html).unwrap()), [(3, "A", "B")]);
     // Rows may omit </tr>; a nested table and a lone link give no row.
     let rows = "<tbody><tr><th>1<td>A - B<tr><th>2<td><a>C - D</a>\
