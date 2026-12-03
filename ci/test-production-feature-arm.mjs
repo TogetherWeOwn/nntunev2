@@ -217,9 +217,15 @@ test('playback phases refuse the wrong order', async () => {
   const zone = '9'.repeat(32);
   const accepted = { ...env, ...playbackEnv, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
     PRODUCTION_DB_CA_CERTIFICATE_ID: ca };
-  const withZone = inner => async (path) => (path === '/zones/' + zone
-    ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path));
+  const withZone = inner => async (path, ...rest) => (path === '/zones/' + zone
+    ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path, ...rest));
   const phase = name => ({ ...accepted, ACCEPTED_MODE: name, PHASE: name });
+  // A Stream that first launch never seeded has no rollback target; a seeded one reports its version.
+  const unseeded = async (path, method, body, allowAbsent) =>
+    (path.endsWith('/nntune-stream/deployments') && allowAbsent ? null : provider(base)(path));
+  assert.equal((await featureArm('prior-stream', phase('stream-arm'), { api: withZone(unseeded) })).version, 'absent');
+  assert.equal((await featureArm('prior-stream', phase('stream-arm'), { api: withZone(provider(base)) })).version,
+    streamVersion);
   // API arm with playback needs the same-build armed Stream first.
   await assert.rejects(featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamOff)) }),
     /playback arm differs/);

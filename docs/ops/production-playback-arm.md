@@ -49,3 +49,18 @@ The lane cannot open real media, because no owner upload is published to
 Library yet. After the first published upload, the release operator proves an
 authenticated playback open and a bounded range read on the apex before
 treating playback as live.
+
+Both arm phases first run `ci/production-kofra-probe.sh` with the writer and
+reader that dispatch will deploy, so `api-arm` re-proves the writer it ships.
+
+If an API or Stream phase ends unfinished after recording its prior version,
+whether it failed, was cancelled or timed out, a separate `recover` job runs
+`ci/production-restore-prior.sh` after the phase job exits. GitHub's
+cancellation cutoff therefore cannot stop it. It restores that version and
+requires it on three consecutive reads. If it cannot confirm the prior
+version, reconcile the Worker by hand before the next dispatch.
+
+A first launch admitted on a staging receipt may never have deployed Stream.
+Then `stream-arm` records the prior version as `absent`, and an unconfirmed
+first deploy has nothing to restore. It stays inert, because `api-arm` refuses
+playback until Stream reads back armed. Rerun `stream-arm` to replace it.
