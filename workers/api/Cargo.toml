@@ -33,6 +33,8 @@ nntune-subsonic = { version = "0.1.0", path = "../../crates/nntune-subsonic" }
 # Shared SSRF address guard + test vectors (single owner with the ingest
 # fetch guards; never fork the predicate).
 nntune-ssrf-guard = { version = "0.1.0", path = "../../crates/nntune-ssrf-guard" }
+# Generic music-source client types for missing-track fulfilment.
+nntune-music-source = { version = "0.1.0", path = "../../crates/nntune-music-source" }
 # Shared NZB parser for admin ingest validation (default-features off:
 # no TLS transport in this worker's graph; same shape as
 # workers/ingest).
@@ -68,6 +70,8 @@ worker = "0.9"
 encrypted-upload-caller = ["dep:nntune-ingest"]
 staging-fixture-cleanup = ["encrypted-upload-caller"]
 postgres-tests = []
+# Exposes the fulfilment worker's in-memory store and ingest fake to tests.
+request-fulfilment-test-support = []
 # Exposes the inert adapter only to the synthetic WASM runtime test.
 staging-body-wasm-test = []
 # Exercise committed private catalogue playback in the synthetic Node fixture.

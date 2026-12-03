@@ -96,6 +96,7 @@ mod private_trial_dispatch_wasm;
 pub mod random;
 pub mod rate_limit;
 pub mod realtime_presence;
+pub mod request_fulfilment;
 pub mod rotation;
 pub mod session;
 pub mod session_retry_store;
