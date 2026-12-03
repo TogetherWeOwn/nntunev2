@@ -130,6 +130,7 @@ export async function checkHyperdrive(api, { account, hyperdrive, host, user }, 
   'Hyperdrive database, origin, runtime identity or cache policy differs');
   requireMatch(result.mtls?.sslmode === tls.sslmode && result.mtls.ca_certificate_id === tls.ca_certificate_id &&
     result.mtls.mtls_certificate_id == null, 'Production Hyperdrive TLS policy differs');
+  return result;
 }
 
 export async function provisionHyperdrive(api, pins, env) {

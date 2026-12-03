@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { rootCertificates } from 'node:tls';
 import { test } from 'node:test';
-import { checkFeatureApi, checkFeatureStream, featureArm, smokeApex } from './production-feature-arm.mjs';
+import {
+  checkFeatureApi, checkFeatureStream, featureArm, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
+  smokeApex,
+} from './production-feature-arm.mjs';
 
 const account = 'a'.repeat(32);
 const app = 'b'.repeat(32);
@@ -35,7 +45,11 @@ const env = {
   PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: auth, PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: writer,
   PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: 'nntune_ingest_session_auth_production.aaaaaaaaaa',
   PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN: 'nntune_ingest_session_writer_production.aaaaaaaaaa',
+  PRODUCTION_DB_RUNTIME_LOGIN: 'nntune_runtime_production.aaaaaaaaaa',
 };
+// The pinned PlanetScale CA ships in Node's root store, so the real CA check runs against it.
+const planetscaleCa = rootCertificates.find(pem => new X509Certificate(pem).fingerprint256 ===
+  '96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6');
 const base = [
   { name: 'BUILD_SHA', type: 'plain_text', text: sha },
   { name: 'RP_ID', type: 'plain_text', text: 'nntune.com' },
@@ -56,10 +70,21 @@ const armed = [
     'KOFRA_S3_RW_SECRET_ACCESS_KEY'].map(name => ({ name, type: 'secret_text' })),
 ];
 
-function provider(bindings, streamBindings = streamOff) {
+// `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.
+function provider(bindings, streamBindings = streamOff, pool = 5, existing = []) {
   const script = `/accounts/${account}/workers/scripts/nntune-api`;
   const streamScript = `/accounts/${account}/workers/scripts/nntune-stream`;
-  return async (path) => {
+  const certPath = `/accounts/${account}/mtls_certificates/${ca}`;
+  const configs = `/accounts/${account}/hyperdrive/configs`;
+  const writes = [];
+  const api = async (path, method, body) => {
+    if (path === certPath) return { result: { id: ca, ca: true, certificates: planetscaleCa } };
+    if (path === certPath + '/associations') return { result: [{ service: 'hyperdrive', status: 'active' }] };
+    if (path === configs + '?per_page=50&page=1') return { result: existing };
+    if (path === configs && method === 'POST') {
+      writes.push(body);
+      return { result: { id: body.name.includes('-auth-') ? auth : writer } };
+    }
     if (path === streamScript + '/deployments') {
       return { result: { deployments: [{ id: streamVersion, strategy: 'percentage',
         versions: [{ version_id: streamVersion, percentage: 100 }] }] } };
@@ -77,13 +102,14 @@ function provider(bindings, streamBindings = streamOff) {
     if (path === script + '/settings') return { result: { observability: { redact_query_string: true } } };
     const config = path.match(/\/hyperdrive\/configs\/([0-9a-f]{32})$/)?.[1];
     if (config) {
-      const user = config === auth ? env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN
-        : env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN;
+      const user = { [auth]: env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN, [app]: env.PRODUCTION_DB_RUNTIME_LOGIN }[config] ??
+        env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN;
       return { result: { id: config, caching: { disabled: true }, mtls: { sslmode: 'verify-full', ca_certificate_id: ca },
-        origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user } } };
+        origin_connection_limit: pool && typeof pool === 'object' ? pool[config] : pool, origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user } } };
     }
     throw new Error('unexpected ' + path);
   };
+  return Object.assign(api, { writes });
 }
 
 test('arm readback requires both production ingest bindings, the arm and every ingest secret', async () => {
@@ -99,6 +125,118 @@ test('arm readback requires both production ingest bindings, the arm and every i
   await assert.rejects(checkFeatureApi(provider(armed), { ...env, DEPLOY_SHA: 'f'.repeat(40) }, true), /base bindings/);
   await assert.rejects(checkFeatureApi(provider(armed), {
     ...env, PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: 'nntune_ingest_session_auth.aaaaaaaaaa' }, true), /login differs/);
+});
+
+test('each ingest Hyperdrive pool stays below its login connection limit with headroom', async () => {
+  // The reviewed plan is the Window 3 rehearsal: role limit 6 over a pool of 5 for both logins.
+  assert.deepEqual(ingestConnectionPlan('AUTH'), { pool: 5, role: 6, headroom: 1 });
+  assert.deepEqual(ingestConnectionPlan('WRITER'), { pool: 5, role: 6, headroom: 1 });
+  assert.ok(poolFitsRole(5, 6, 1));
+  for (const [pool, role, headroom] of [[60, 4, 1], [6, 6, 1], [5, 6, 0], [5, -1, 1], [undefined, 6, 1], [5.5, 7, 1],
+    [4, 6, 1], [5, 6, true]]) {
+    assert.equal(poolFitsRole(pool, role, headroom), false, `${pool}/${role}/${headroom}`);
+  }
+  const plan = (pool, role) => ({ headroom: 1, logins: { auth: { role_connection_limit: role,
+    hyperdrive_origin_connection_limit: pool } } });
+  assert.throws(() => ingestConnectionPlan('AUTH', plan(60, 4)), /lacks headroom/);
+  assert.throws(() => ingestConnectionPlan('WRITER', plan(5, 6)), /lacks headroom/);
+  // Live readback: the default pool of 60, an absent cap, or a pool equal to the role limit is refused.
+  for (const pool of [60, null, 6]) {
+    await assert.rejects(checkFeatureApi(provider(armed, streamOff, pool), env, true), /pool exceeds/);
+  }
+  assert.equal((await checkFeatureApi(provider(armed, streamOff, 5), env, true)).version, version);
+});
+
+test('ingest-hyperdrive creates both configs with the planned cap and refuses an uncapped existing one', async () => {
+  const secrets = { ...env, PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: 'synthetic',
+    PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: 'synthetic' };
+  const fresh = provider(base);
+  assert.deepEqual(await provisionIngestHyperdrives(fresh, { account, host }, secrets),
+    { PROGRAMMATIC_INGEST_AUTH_DB: auth, PROGRAMMATIC_INGEST_WRITER_DB: writer });
+  assert.deepEqual(fresh.writes.map(body => [body.name, body.origin_connection_limit, body.caching.disabled]),
+    [['nntune-ingest-auth-production', 5, true], ['nntune-ingest-writer-production', 5, true]]);
+  // A config made earlier without a cap keeps Hyperdrive's default and is refused, not reused.
+  for (const pool of [60, null]) {
+    const stale = provider(base, streamOff, { [auth]: pool, [writer]: 5 },
+      [{ id: auth, name: 'nntune-ingest-auth-production' }]);
+    await assert.rejects(provisionIngestHyperdrives(stale, { account, host }, secrets), /pool exceeds/);
+    assert.deepEqual(stale.writes, []);
+  }
+  // A partial rollout: auth exists, the writer is created but reads back over its cap, and the run refuses.
+  const authRow = { id: auth, name: 'nntune-ingest-auth-production' };
+  const partial = provider(base, streamOff, { [auth]: 5, [writer]: 6 }, [authRow]);
+  await assert.rejects(provisionIngestHyperdrives(partial, { account, host }, secrets), /pool exceeds/);
+  assert.deepEqual(partial.writes.map(body => body.name), ['nntune-ingest-writer-production']);
+  // After the in-place cap repair, a fresh dispatch reuses both IDs and creates nothing.
+  const repaired = provider(base, streamOff, 5, [authRow, { id: writer, name: 'nntune-ingest-writer-production' }]);
+  assert.deepEqual(await provisionIngestHyperdrives(repaired, { account, host }, secrets),
+    { PROGRAMMATIC_INGEST_AUTH_DB: auth, PROGRAMMATIC_INGEST_WRITER_DB: writer });
+  assert.deepEqual(repaired.writes, []);
+});
+
+test('api-arm preflight refuses an over-cap writer while the auth pool passes', async () => {
+  const zone = '9'.repeat(32);
+  const accepted = { ...env, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+    ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm' };
+  const withZone = inner => async (path, ...rest) => (path === '/zones/' + zone
+    ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path, ...rest));
+  await featureArm('verify:arm', accepted, { api: withZone(provider(base)) });
+  await assert.rejects(featureArm('verify:arm', accepted,
+    { api: withZone(provider(base, streamOff, { [app]: 60, [auth]: 5, [writer]: 6 })) }), /pool exceeds/);
+});
+
+test('a malformed plan refuses ingest checks with fixed text and leaves disarm and rollback modes working', async () => {
+  const root = new URL('..', import.meta.url).pathname;
+  const tmp = mkdtempSync(join(tmpdir(), 'feature-arm-plan-'));
+  try {
+    for (const file of ['ci/production-feature-arm.mjs', 'ci/production-first-launch-provider.mjs',
+      'ci/production-maintenance/seed.mjs', 'bin/smoke.mjs']) cpSync(join(root, file), join(tmp, file));
+    writeFileSync(join(tmp, 'ci/production-ingest-connection-plan.json'), '{ not json');
+    const copy = await import(pathToFileURL(join(tmp, 'ci/production-feature-arm.mjs')).href);
+    const zone = '9'.repeat(32);
+    const phase = name => ({ ...env, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+      ACCEPTED_MODE: name, PHASE: name });
+    const api = async (path, ...rest) => (path === '/zones/' + zone
+      ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } }
+      : provider(base)(path, ...rest));
+    await copy.featureArm('verify:off', phase('api-disarm'), { api });
+    assert.equal((await copy.featureArm('prior', phase('api-disarm'), { api })).version, version);
+    assert.equal((await copy.featureArm('prior-stream', phase('stream-disarm'), { api })).version, streamVersion);
+    await assert.rejects(copy.featureArm('verify:arm', phase('api-arm'), { api }), SyntaxError);
+    // At the CLI boundary, an admitted ingest-hyperdrive run reaches the plan through a stubbed Cloudflare. It
+    // fails with the fixed diagnostic alone, never the parser's text, and writes nothing.
+    const stub = join(tmp, 'fetch-stub.mjs');
+    writeFileSync(stub, `import { appendFileSync } from 'node:fs';
+const log = process.env.STUB_LOG;
+globalThis.fetch = async (url, { method }) => {
+  const path = new URL(url).pathname;
+  appendFileSync(log, method + ' ' + path + '\\n');
+  const result = path.endsWith('/associations') ? [{ service: 'hyperdrive', status: 'active' }]
+    : path.includes('/mtls_certificates/') ? { id: process.env.PRODUCTION_DB_CA_CERTIFICATE_ID, ca: true,
+      certificates: process.env.STUB_CA_PEM }
+    : path.endsWith('/hyperdrive/configs') && method === 'GET' ? []
+    : path.startsWith('/client/v4/zones/') ? { id: process.env.PRODUCTION_ZONE_ID, name: 'nntune.com',
+      account: { id: process.env.CLOUDFLARE_ACCOUNT_ID }, status: 'active' } : null;
+  return new Response(JSON.stringify({ success: result !== null, errors: [], result }),
+    { status: result === null ? 500 : 200 });
+};
+`);
+    const log = join(tmp, 'calls');
+    writeFileSync(log, '');
+    const child = { ...phase('ingest-hyperdrive'), PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'synthetic',
+      PRODUCTION_DB_CA_CERTIFICATE_ID: ca, PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: 'synthetic',
+      PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: 'synthetic', STUB_LOG: log, STUB_CA_PEM: planetscaleCa };
+    assert.throws(() => execFileSync(process.execPath,
+      ['--import', pathToFileURL(stub).href, join(tmp, 'ci/production-feature-arm.mjs'), 'hyperdrive'],
+      { env: child, stdio: 'pipe' }), error => error.status === 1 && error.stdout.length === 0 &&
+      error.stderr.toString() ===
+      'Feature-arm operation refused. Reconcile protected records and provider audit before retrying.\n');
+    const calls = readFileSync(log, 'utf8');
+    assert.match(calls, /GET \/client\/v4\/accounts\/a+\/hyperdrive\/configs/);
+    assert.doesNotMatch(calls, /POST/);
+  } finally {
+    rmSync(tmp, { recursive: true });
+  }
 });
 
 test('off readback refuses any remaining ingest arm or binding', async () => {
@@ -229,9 +367,11 @@ test('playback phases refuse the wrong order', async () => {
   // API arm with playback needs the same-build armed Stream first.
   await assert.rejects(featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamOff)) }),
     /playback arm differs/);
-  // With the Stream gate met, verification proceeds past it to the CA and Hyperdrive checks.
-  await assert.rejects(featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamArmed)) }),
-    error => !/playback/.test(error.message) && /mtls_certificates|Hyperdrive/.test(error.message));
+  // With the Stream gate met, verification proceeds through the CA and Hyperdrive checks.
+  await featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamArmed)) });
+  await assert.rejects(featureArm('verify:arm', phase('api-arm'),
+    { api: withZone(provider(base, streamArmed, 60)) }), error => !/playback/.test(error.message) &&
+    /Hyperdrive/.test(error.message));
   // Stream disarm needs the API playback route already off.
   const off = { ...phase('stream-disarm'), PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'false' };
   await assert.rejects(featureArm('stream-verify:off', off, { api: withZone(provider(apiPlayback(armed), streamArmed)) }),

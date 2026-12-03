@@ -118,5 +118,37 @@ class FeatureArmReconciliationTest(unittest.TestCase):
         self.assertIn("Nothing was activated", out)
 
 
+class IngestHyperdrivePreflightTest(unittest.TestCase):
+    """The provisioning step proves both live role limits before Node can create or accept a config."""
+
+    def run_step(self, logins_ok):
+        steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["production"]["steps"]
+        (step,) = [s for s in steps if s.get("if") == "inputs.phase == 'ingest-hyperdrive'"]
+        assert "${{" not in step["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = Path(tmp, "calls")
+            stubs = {"python3": f'echo "python3 $*" >> {calls}; exit {0 if logins_ok else 1}',
+                     "node": f'echo "node $*" >> {calls}', "psql": "exit 0", "sudo": f'echo "sudo $*" >> {calls}'}
+            for name, body in stubs.items():
+                Path(tmp, name).write_text(f"#!/bin/bash\n{body}\n")
+                Path(tmp, name).chmod(0o755)
+            env = {"PATH": f"{tmp}:/usr/bin:/bin", "HOME": tmp, "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary"))}
+            result = subprocess.run(["bash", "-c", step["run"]], cwd=ROOT, env=env, capture_output=True,
+                                    text=True, timeout=60)
+            ran = [line.split(" ", 1)[0] + " " + line.split()[-1] for line in calls.read_text().splitlines()
+                   if not line.startswith("sudo")]
+            return result.returncode, ran
+
+    def test_a_failed_login_check_stops_before_provisioning(self):
+        code, ran = self.run_step(logins_ok=False)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(ran, ["python3 verify-logins"])
+
+    def test_verified_logins_precede_provisioning(self):
+        code, ran = self.run_step(logins_ok=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(ran, ["python3 verify-logins", "node hyperdrive"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -128,7 +128,9 @@ that dispatch.
    It then signs in as each dedicated login and checks its database, OID,
    attributes and narrow reach.
 2. `ingest-hyperdrive` creates or verifies the two cache-disabled verify-full
-   configurations. Record them as `PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID` and
+   configurations. Each pool cap must sit below its login's connection limit,
+   as the [Hyperdrive bindings](../ops.md#hyperdrive-bindings) rule sets out.
+   Record them as `PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID` and
    `PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID`.
 3. `api-arm` first rechecks both logins, the reviewed overlay receipt and the
    live credential row. The credential must be ingest-only, created in the

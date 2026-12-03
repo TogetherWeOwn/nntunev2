@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 MAX_CREDENTIAL_TTL_SECS = 31_536_000
 ROLES = {"auth": "nntune_ingest_session_auth_production", "writer": "nntune_ingest_session_writer_production"}
+CONNECTION_PLAN = ROOT / "ci/production-ingest-connection-plan.json"
+MIN_POOL = 5  # Hyperdrive's minimum origin_connection_limit
 
 
 def database_oid(env):
@@ -241,6 +243,24 @@ def no_other_grants(kind):
               AND (n.nspname || '.' || c.relname, a.attname::text, p) NOT IN ({', '.join(columns) or "('', '', '')"}))"""
 
 
+def role_connection_limit(kind, plan_path=CONNECTION_PLAN):
+    """The login's reviewed CONNECTION LIMIT, refused unless its Hyperdrive pool fits below it with headroom.
+
+    Hyperdrive's pool cap is soft, and its default of 60 exhausted a 4-connection login in the
+    Window 3 rehearsal. The feature arm enforces the same rule on each live Hyperdrive config.
+    """
+    plan = json.loads(plan_path.read_text())
+    login = plan["logins"][kind]
+    # JSON numbers as the feature arm's JavaScript reads them: 5.0 is the integer 5, booleans are not numbers.
+    role, pool, headroom = (int(value) if type(value) in (int, float) and float(value).is_integer() else None
+                            for value in (login["role_connection_limit"], login["hyperdrive_origin_connection_limit"],
+                                          plan["headroom"]))
+    if None in (role, pool, headroom) or pool < MIN_POOL or headroom < 1 or pool + headroom > role \
+            or role > 2**53 - 1:
+        raise ValueError("Production ingest connection plan lacks headroom")
+    return role
+
+
 def login_connection(env, kind):
     host, user = env["PRODUCTION_DB_HOST"], env[f"PRODUCTION_PROGRAMMATIC_INGEST_{kind.upper()}_LOGIN"]
     password = env[f"PRODUCTION_PROGRAMMATIC_INGEST_{kind.upper()}_PASSWORD"]
@@ -265,6 +285,8 @@ def verify_login(env, kind):
         WHERE d.datname = current_database() AND d.datname = '{PRODUCTION_DATABASE}' AND d.oid = {database_oid(env)}
           AND session_user = '{role}' AND current_user = '{role}' AND r.rolname = '{role}'
           AND NOT (r.rolinherit OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
+          -- The exact reviewed limit its Hyperdrive pool is sized under; -1 (unlimited) never matches.
+          AND r.rolconnlimit = {role_connection_limit(kind)}
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_class c WHERE c.relowner = r.oid)
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.proowner = r.oid)

@@ -836,6 +836,24 @@ reported a shared app origin with different users/databases, caching enabled
 and `origin_connection_limit = 60`; verify current settings at deployment.
 A metadata GET is not an ongoing SQL connectivity or privilege test.
 
+That default of 60 is unsafe for any login with its own `CONNECTION LIMIT`.
+Hyperdrive keeps idle pooled sessions open up to its cap. In the Rank 158
+Window 3 rehearsal, the default pool used up the 4-connection auth login and the
+ingest route returned 503. Every Hyperdrive config for a capped login must
+set `origin_connection_limit` strictly below that role's limit, with at least
+one connection of headroom, because the cap is soft and can overshoot by one.
+The rehearsal passed with role limits of 6 and pools of 5. For the production
+ingest logins, the [reviewed connection plan](../ci/production-ingest-connection-plan.json)
+holds both numbers. The
+[feature-arm workflow](../.github/workflows/production-feature-arm.yml) checks
+it twice. `verify-logins` requires each live role's limit to match the plan,
+and `ingest-hyperdrive` and `api-arm` run it before refusing any Hyperdrive
+whose cap is absent or not below that limit by the headroom. Repair a config
+made earlier with the default cap by changing only its cap in place
+(`wrangler hyperdrive update <id> --origin-connection-limit 5`). That keeps
+the ID serving and rollback versions bind. Then re-dispatch
+`ingest-hyperdrive` so the workflow reads it back.
+
 A future shared MB read config would couple staging/prod load, cache behavior
 and outages. Import must use a separately verified least-privilege importer,
 not the read binding, and still competes for the same connection/compute budget.
