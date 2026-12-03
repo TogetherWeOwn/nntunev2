@@ -12,6 +12,7 @@ pub mod chart_api;
 pub mod fetch;
 pub mod html_chart;
 pub mod listenbrainz;
+pub mod matching;
 pub mod plan;
 pub mod rss_chart;
 pub mod settings;

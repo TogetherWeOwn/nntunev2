@@ -2,7 +2,7 @@
 name = "nntune-popular-feed"
 version = "0.1.0"
 edition = "2021"
-description = "Dormant popular-tracks auto-feed for the missing-track request queue: ListenBrainz client and planner (native + wasm32)"
+description = "Dormant popular-tracks auto-feed for the missing-track request queue: ListenBrainz client, planner and MusicBrainz matching (native + wasm32)"
 license = "MIT"
 repository = "https://github.com/TogetherWeOwn/nntunev2"
 
@@ -13,3 +13,5 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The request matcher (161q-A): one MusicBrainz verdict for every requester.
+nntune-music-source = { version = "0.1.0", path = "../nntune-music-source" }
