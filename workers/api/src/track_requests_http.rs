@@ -27,8 +27,6 @@ const CREATES_PER_MINUTE: u64 = 20;
 /// Member-read sweeps per member per minute (each scans the shared
 /// ledger for that member's open requests).
 const SWEEPS_PER_MINUTE: u64 = 4;
-/// Dimension named on the quota refusal's `x-plan-limit` header.
-pub(super) const QUOTA_DIMENSION: &str = "track_requests_month";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,33 +72,6 @@ fn coded(code: &str, message: &str) -> Response {
 
 fn not_eligible() -> Response {
     coded("forbidden", "track requests need a paid plan")
-}
-
-/// The plan-limit wire (`docs/api-errors.md`) for a spent monthly quota:
-/// 402 `plan_limit_exceeded` with the dimension, the cap and the static
-/// month reset hint. Names only, never account data.
-fn quota_refusal(limit: u32) -> Response {
-    Response {
-        status: 402,
-        body: format!(
-            "{{\"code\":\"plan_limit_exceeded\",\"message\":\"{}\",\"retryable\":false,\"{}\":\"{}\"}}",
-            crate::plan_limits::PLAN_LIMIT_MESSAGE,
-            crate::plan_limits::UPGRADE_KEY,
-            crate::plan_limits::UPGRADE_URL,
-        ),
-        set_cookie: None,
-        retry_after: None,
-        extra_headers: vec![
-            (
-                crate::plan_limits::LIMIT_HEADER.to_string(),
-                format!("{QUOTA_DIMENSION}={limit}"),
-            ),
-            (
-                crate::plan_limits::RESET_HEADER.to_string(),
-                "next-utc-month".to_string(),
-            ),
-        ],
-    }
 }
 
 /// A JSON object body only: serde structs also accept positional arrays.
@@ -446,7 +417,9 @@ where
         CreateOutcome::Joined(id) => (200, id, "joined"),
         CreateOutcome::AlreadySupporting(id) => (200, id, "already_requested"),
         CreateOutcome::AlreadyAvailable => return coded("conflict", "already available"),
-        CreateOutcome::QuotaExhausted { limit, .. } => return quota_refusal(limit),
+        CreateOutcome::QuotaExhausted { limit, .. } => {
+            return plan_limit_refusal(crate::plan_limits::deny_track_requests_month(limit));
+        }
         CreateOutcome::NotEligible => return not_eligible(),
         CreateOutcome::AccountDeleting => return account_deleting_response(),
     };

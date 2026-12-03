@@ -474,7 +474,7 @@ function toTrackRequestQuota(value: unknown): TrackRequestQuota | null {
 	if (quota == null || !isCount(quota.used) || !isEpoch(quota.resets_at) || quota.resets_at === 0) return null;
 	const { limit, remaining, used, resets_at } = quota;
 	if (limit === null && remaining === null) return { limit, used, remaining, resets_at };
-	if (!isCount(limit) || !isCount(remaining) || remaining > limit) return null;
+	if (!isCount(limit) || !isCount(remaining) || remaining !== Math.max(0, limit - used)) return null;
 	return { limit, used, remaining, resets_at };
 }
 
