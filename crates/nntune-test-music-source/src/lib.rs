@@ -158,7 +158,8 @@ fn split_url(url: &str) -> (String, BTreeMap<String, String>) {
     (path.to_string(), params)
 }
 
-/// Form-style percent-decoding on bytes; invalid escapes stay literal.
+/// Form-style percent-decoding on bytes; an escape needs exactly two ASCII
+/// hex digits, anything else stays literal.
 fn decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -166,8 +167,8 @@ fn decode(s: &str) -> String {
     while i < bytes.len() {
         let escaped = bytes
             .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
         match (bytes[i], escaped) {
             (b'+', _) => out.push(b' '),
             (b'%', Some(b)) => {

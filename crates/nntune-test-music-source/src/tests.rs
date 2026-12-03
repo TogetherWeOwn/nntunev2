@@ -28,8 +28,16 @@ fn rejects_missing_or_unknown_key() {
     assert_eq!(s.handle(&r, 0).status, 401);
     r.headers
         .push(("authorization".into(), "Bearer wrong".into()));
-    assert_eq!(s.handle(&r, 0).json()["error"], "unauthorized");
-    assert!(s.seen().iter().all(|seen| !seen.authorized));
+    let unknown = s.handle(&r, 0);
+    assert_eq!(
+        (unknown.status, unknown.json()["error"].as_str()),
+        (401, Some("unauthorized"))
+    );
+    let seen = s.seen();
+    assert_eq!(seen.len(), 2, "rejected requests are still logged");
+    assert!(seen
+        .iter()
+        .all(|seen| !seen.authorized && seen.url.contains("isrc=")));
 }
 
 #[test]
@@ -75,4 +83,9 @@ fn decode_keeps_invalid_escapes_and_never_panics() {
     assert_eq!(decode("a%2Bb+c%zz%"), "a+b c%zz%");
     assert_eq!(decode("%C3%A9%e"), "é%e");
     assert_eq!(decode("%FF"), "\u{FFFD}");
+    assert_eq!(decode("%+F%-1"), "% F%-1", "a sign is not a hex digit");
+    // Through the router: a malformed escape is not decoded into a match.
+    let s = stub();
+    let r = get(&s, "/v1/search?artist=Stub%+Artist&title=Lone+Single");
+    assert_eq!(r.json()["results"], json!([]));
 }
