@@ -22458,7 +22458,11 @@ pub(crate) mod tests {
             let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
             match want {
                 Some(url) => assert_eq!(body["stream_url"], url, "{api} {configured:?}"),
-                None => assert!(body["stream_url"].is_null(), "{api} {configured:?}"),
+                None => assert_eq!(
+                    body.get("stream_url"),
+                    Some(&serde_json::Value::Null),
+                    "{api} {configured:?}"
+                ),
             }
         }
         // The Config setter binds to the Config's own API origin.
