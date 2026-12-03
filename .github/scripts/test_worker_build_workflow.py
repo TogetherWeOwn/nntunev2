@@ -173,6 +173,86 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 module["reviewed_observability"](unredacted)
 
+    def test_production_web_observability_patch_transport_and_cli_fail_closed(self):
+        import io
+        import runpy
+
+        path = ROOT / ".github/scripts/production_web_redaction.py"
+        module = runpy.run_path(str(path))
+        unavailable = module["Unavailable"]
+        sent = []
+
+        def connection(reply):
+            class Fake:
+                def __init__(self, host, timeout):
+                    sent.append({"host": host})
+                    self.sock = Mock(makefile=lambda mode: io.BytesIO(reply))
+
+                def request(self, method, target, body=None, headers=None):
+                    sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
+
+                def close(self):
+                    pass
+            return Fake
+
+        def reply(status, payload):
+            body = json.dumps(payload).encode()
+            return b"HTTP/1.1 %d X\r\nContent-Length: %d\r\n\r\n" % (status, len(body)) + body
+
+        ok = {"success": True, "errors": [], "result": {"observability": {"enabled": True}}}
+        with patch("http.client.HTTPSConnection", connection(reply(200, ok))):
+            self.assertEqual(module["provider_patch"]("/p", "synthetic", {"observability": {"enabled": True}}),
+                             ok["result"])
+        self.assertEqual(sent[-1]["host"], "api.cloudflare.com")
+        self.assertEqual((sent[-1]["method"], sent[-1]["target"], sent[-1]["body"]),
+                         ("PATCH", "/p", {"observability": {"enabled": True}}))
+        self.assertEqual(sent[-1]["headers"]["Authorization"], "Bearer synthetic")
+        self.assertEqual(sent[-1]["headers"]["Content-Type"], "application/json")
+        for status, payload in ((403, ok), (500, ok), (200, {**ok, "success": False}),
+                                (200, {**ok, "errors": [{"code": 1}]}), (200, {**ok, "result": []})):
+            with patch("http.client.HTTPSConnection", connection(reply(status, payload))):
+                with self.assertRaises(unavailable, msg=(status, payload)):
+                    module["provider_patch"]("/p", "synthetic", {})
+        for args in (["apply"], ["verify"], ["bogus"]):
+            result = subprocess.run([sys.executable, "-I", str(path), *args], env={"PATH": "/usr/bin:/bin"},
+                                    capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0, args)
+        self.assertIn("::error::Reviewed production Worker observability not applied",
+                      subprocess.run([sys.executable, "-I", str(path), "apply"], env={"PATH": "/usr/bin:/bin"},
+                                     capture_output=True, text=True, timeout=10).stdout)
+
+    def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())[
+            "jobs"]["deploy-production"]["steps"]
+        names = [step.get("name") for step in steps]
+        at = {name: names.index(name) for name in (
+            "Require a valid production Web Analytics token before any production write",
+            "Require verified private rollback target before upload",
+            "Require one-time production seed deployment",
+            "Apply reviewed production observability before upload",
+            "Require effective production query redaction before upload",
+            "Upload reviewed production version without changing triggers",
+        )}
+        self.assertEqual(sorted(at.values()), list(at.values()))
+        apply = steps[at["Apply reviewed production observability before upload"]]
+        self.assertEqual(apply["run"],
+                         "exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply")
+        self.assertEqual(apply["if"], "inputs.mode == 'promote'")
+        write_steps = [step for step in steps[:at["Apply reviewed production observability before upload"]]
+                       if "production_web_redaction.py apply" in str(step.get("run"))]
+        self.assertEqual(write_steps, [])
+        for step in steps:
+            self.assertNotIn("continue-on-error", step, step.get("name"))
+        early = steps[at["Require a valid production Web Analytics token before any production write"]]
+        site_tag = "ab" * 16
+        for value, code in (("", 0), (site_tag, 0), (site_tag.upper(), 1), (site_tag[:-1], 1), ("off", 1),
+                            ("$(id)" + site_tag, 1)):
+            result = subprocess.run(["bash", "-e", "-c", early["run"]], env={"PATH": "/usr/bin:/bin", "RUM_TOKEN": value},
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, code, value)
+
     def test_synthetic_invocation_record(self):
         probe_id = uuid4().hex
         clean_url = "https://staging.example.test/v1/plans"

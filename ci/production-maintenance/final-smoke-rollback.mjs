@@ -20,6 +20,9 @@ const matches = (entry, expected) => Array.isArray(entry?.versions) && entry.ver
 // protected upload's Web Analytics site token.
 const ASSETS = { name: 'ASSETS', type: 'assets' };
 const APP_BINDINGS = [[ASSETS], [ASSETS, { name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' }]];
+// Wrangler may list the secret before the assets; compare the exact set.
+const byName = (bindings) => Array.isArray(bindings) ?
+  [...bindings].sort((a, b) => String(a?.name).localeCompare(String(b?.name))) : bindings;
 const seedDigest = createHash('sha256').update(readFileSync(new URL('./worker.mjs', import.meta.url))).digest('hex');
 
 export class MaintenanceModuleMismatchError extends Error {
@@ -123,7 +126,7 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     const bindingMatch = maintenance ?
       await bindingFreeVersion(version, async () =>
         (await api(`/scripts/${name}/versions/${target.version}`, 'Maintenance binding inventory')).result) :
-      APP_BINDINGS.some((bindings) => isDeepStrictEqual(version.bindings, bindings));
+      APP_BINDINGS.some((bindings) => isDeepStrictEqual(byName(version.bindings), bindings));
     const digest = readModule ? moduleDigest(version) : null;
     if (version.id !== target.version || version.annotations?.['workers/tag'] !== (maintenance?.sha ?? previous.tag) ||
         !bindingMatch || (readModule && !digest)) {

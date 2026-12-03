@@ -194,10 +194,14 @@ jobs:
           # Check inheritance from outside production without passing secret values to this runner.
           UNPROTECTED_CF_CONFIG: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' }}
           UNPROTECTED_ROLLBACK_CONFIG: ${{ inputs.mode != 'bootstrap-maintenance' && (secrets.PRODUCTION_ROLLBACK_CUSTODY != '' || secrets.PRODUCTION_ROLLBACK_INTENT_KEY != '') }}
+          # An inherited token would survive clearing the production one and keep RUM on.
+          UNPROTECTED_RUM_CONFIG: ${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' }}
         run: |
           set -euo pipefail
           [ "${UNPROTECTED_CF_CONFIG:-}" = false ] ||
             { echo '::error::Cloudflare credentials must exist only in the production Environment'; exit 1; }
+          [ "${UNPROTECTED_RUM_CONFIG:-}" = false ] ||
+            { echo '::error::The Web Analytics token must exist only in the production Environment'; exit 1; }
           [ "${UNPROTECTED_ROLLBACK_CONFIG:-}" = false ] ||
             { echo '::error::Rollback custody and intent key must exist only in the production Environment'; exit 1; }
           case "${DEPLOY_MODE:-}" in
@@ -381,6 +385,12 @@ jobs:
         # out the dispatch tip, while this job checked out the validated
         # promotion SHA above.
         run: node ci/check-production-secrets-shape.mjs
+      - name: Require a valid production Web Analytics token before any production write
+        env:
+          RUM_TOKEN: ${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}
+        run: |
+          [[ -z "${RUM_TOKEN:-}" || "$RUM_TOKEN" =~ ^[0-9a-f]{32}$ ]] ||
+            { echo '::error::PRODUCTION_CF_WEB_ANALYTICS_TOKEN must be 32 lowercase hex'; exit 1; }
       - name: Verify configured production query redaction without deploying
         working-directory: apps/web
         run: |
@@ -417,22 +427,6 @@ jobs:
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: node ci/production-maintenance/final-smoke-rollback.mjs check-seed
-      # Observability is Worker-level metadata that versions upload omits, so
-      # the protected lane applies the reviewed block before it is required.
-      - name: Apply reviewed production observability before upload
-        if: inputs.mode == 'promote'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
-        run: exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply
-      - name: Require effective production query redaction before upload
-        if: inputs.mode == 'promote'
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
-        run: exec timeout -k 2s 15s python3 -I .github/scripts/production_web_redaction.py
       # Check the same name-based Wrangler read used by the shared action,
       # after the authenticated immutable Worker and maintenance checks.
       - name: Require one-time production seed deployment
@@ -477,6 +471,23 @@ jobs:
                 console.log("production seed ok");
               });
             '
+      # Observability is Worker-level metadata that versions upload omits, so
+      # the protected lane applies the reviewed block after every read-only
+      # gate and before it is required. Reapplying is idempotent.
+      - name: Apply reviewed production observability before upload
+        if: inputs.mode == 'promote'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+        run: exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply
+      - name: Require effective production query redaction before upload
+        if: inputs.mode == 'promote'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_ID: ${{ vars.PRODUCTION_WORKER_ID }}
+        run: exec timeout -k 2s 15s python3 -I .github/scripts/production_web_redaction.py
       # Uploading a version does not mutate routes, custom domains or cron
       # triggers. Never use a full deploy or a trigger-syncing subcommand
       # here: those re-provision the production hostname and fail or drift.

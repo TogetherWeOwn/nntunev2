@@ -48,19 +48,23 @@ test('only exact-main bootstrap uses the protected production job after staging 
   assert.doesNotMatch(preflight[1], /secrets\./);
   const staging = workflow.split('\n  staging-evidence:\n')[1].split('\n  deploy-production:\n')[0];
   assert.match(staging, /needs: \[preflight\][\s\S]*?environment:\n      name: staging\n      deployment: false/);
-  const guard = staging.match(/UNPROTECTED_CF_CONFIG: \$\{\{ secrets\.PRODUCTION_CLOUDFLARE_API_TOKEN != '' \|\| secrets\.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' \}\}\n          UNPROTECTED_ROLLBACK_CONFIG: \$\{\{ inputs\.mode != 'bootstrap-maintenance' && \(secrets\.PRODUCTION_ROLLBACK_CUSTODY != '' \|\| secrets\.PRODUCTION_ROLLBACK_INTENT_KEY != ''\) \}\}\n        run: \|\n([\s\S]*?)          python3 -/);
+  const guard = staging.match(/UNPROTECTED_CF_CONFIG: \$\{\{ secrets\.PRODUCTION_CLOUDFLARE_API_TOKEN != '' \|\| secrets\.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' \}\}\n          UNPROTECTED_ROLLBACK_CONFIG: \$\{\{ inputs\.mode != 'bootstrap-maintenance' && \(secrets\.PRODUCTION_ROLLBACK_CUSTODY != '' \|\| secrets\.PRODUCTION_ROLLBACK_INTENT_KEY != ''\) \}\}\n          # [^\n]*\n          UNPROTECTED_RUM_CONFIG: \$\{\{ secrets\.PRODUCTION_CF_WEB_ANALYTICS_TOKEN != '' \}\}\n        run: \|\n([\s\S]*?)          python3 -/);
   assert.ok(guard);
-  for (const [credentials, rollback] of [['false', 'false'], ['true', 'false'], ['', 'false'], ['false', 'true'], ['false', '']]) {
+  for (const [credentials, rollback, rum] of [['false', 'false', 'false'], ['true', 'false', 'false'],
+    ['', 'false', 'false'], ['false', 'true', 'false'], ['false', '', 'false'], ['false', 'false', 'true'],
+    ['false', 'false', '']]) {
     assert.equal(spawnSync('/bin/bash', ['-c', guard[1]], {
-      env: { DEPLOY_MODE: 'recover-worker', UNPROTECTED_CF_CONFIG: credentials, UNPROTECTED_ROLLBACK_CONFIG: rollback }, timeout: 5_000,
-    }).status, credentials === 'false' && rollback === 'false' ? 0 : 1);
+      env: { DEPLOY_MODE: 'recover-worker', UNPROTECTED_CF_CONFIG: credentials, UNPROTECTED_ROLLBACK_CONFIG: rollback,
+        UNPROTECTED_RUM_CONFIG: rum }, timeout: 5_000,
+    }).status, credentials === 'false' && rollback === 'false' && rum === 'false' ? 0 : 1);
   }
   for (const [mode, credentials, expected] of [
     ['bootstrap-maintenance', 'false', 42], ['promote', 'false', 0],
     ['promote', 'true', 1], ['unknown', 'false', 1],
   ]) {
     assert.equal(spawnSync('/bin/bash', ['-c', guard[1] + 'exit 42\n'], {
-      env: { DEPLOY_MODE: mode, UNPROTECTED_CF_CONFIG: credentials, UNPROTECTED_ROLLBACK_CONFIG: 'false' },
+      env: { DEPLOY_MODE: mode, UNPROTECTED_CF_CONFIG: credentials, UNPROTECTED_ROLLBACK_CONFIG: 'false',
+        UNPROTECTED_RUM_CONFIG: 'false' },
       timeout: 5_000,
     }).status, expected);
   }
@@ -404,6 +408,9 @@ test('a previous app version may carry only the Web Analytics token next to its 
   const accept = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
   accept.seed.bindings.push({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' });
   await accept.run('record', {}, now, async () => 0);
+  const reordered = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
+  reordered.seed.bindings.unshift({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' });
+  await reordered.run('record', {}, now, async () => 0);
   for (const extra of [{ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'plain_text' }, { name: 'OTHER', type: 'secret_text' }]) {
     const reject = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
     reject.seed.bindings.push(extra);

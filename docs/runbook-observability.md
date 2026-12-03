@@ -17,6 +17,11 @@ Web observability belongs to the `nntune-web` script, including while its
 maintenance version serves traffic. The protected production web promotion
 applies the reviewed settings from `apps/web/wrangler.toml` and verifies them
 on the script before uploading, because Wrangler version uploads omit them.
+It applies them only after every read-only gate passes. The settings are
+Worker-level and survive a version rollback. If the job stops after the write,
+including when the provider response is lost, the Worker carries only the
+reviewed settings, and the next protected promotion reapplies and reads them
+back.
 
 Automatic fetch spans can include outbound URL paths. Before enabling
 API traces, verify that each environment's mail endpoint keeps its credential in the

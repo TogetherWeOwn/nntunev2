@@ -1,5 +1,6 @@
 """Apply and require the protected production web Worker's non-versioned observability settings."""
 
+from decimal import Decimal
 import http.client
 import json
 import os
@@ -69,6 +70,9 @@ def includes(actual, expected):
         return isinstance(actual, dict) and all(includes(actual.get(key), value) for key, value in expected.items())
     if isinstance(actual, bool) or isinstance(expected, bool):
         return actual is expected
+    if isinstance(actual, (int, float, Decimal)) and isinstance(expected, (int, float, Decimal)):
+        # The response decoder yields Decimal; TOML yields float. Compare decimal text.
+        return Decimal(str(actual)) == Decimal(str(expected))
     return actual == expected
 
 
