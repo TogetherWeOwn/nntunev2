@@ -60,7 +60,7 @@ describe('library player wiring', () => {
 		expect(source).toMatch(/\{:else if \$sleepTimer\.armed\}\s*<button\b[^>]*onclick=\{sleepTimer\.cancel\}/);
 		expect(player).toMatch(/<section aria-label="Player">/);
 		expect(sources['../../routes/library/+page.svelte']).not.toContain('<NativePlayer');
-		expect(sources['../../routes/+layout.svelte']).toMatch(/\{#if page\.route\.id === null\}\s*\{@render appBody\(\)\}\s*\{:else\}\s*<AppPlayer\b/);
+		expect(sources['../../routes/+layout.svelte']).toMatch(/\{#if page\.route\.id === null \|\| !AppPlayer\}\s*\{@render appBody\(\)\}\s*\{:else\}\s*<AppPlayer\b/);
 		expect(source + player).not.toMatch(/<audio\b/);
 	});
 

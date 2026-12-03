@@ -54,11 +54,15 @@ in the exact-head Actions `web-build` job, which runs the build and
 To update the budget deliberately, in its own PR: use that Actions build,
 confirm the growth is expected from the dependency/route change, bump `BUDGET_CLIENT_JS_BYTES`
 with a comment citing the reason, and update the number in this paragraph.
-Never bump it just to hide a warning. A missing or empty build output still
-fails the job. Wasm/script size gates are out
+Never bump it just to hide a warning. A missing or empty build output, a 0 B
+total or a result with no files still fails the job. Wasm/script size gates are out
 of scope here (tracked separately as Wasm enforcement). Before adding code
 that spends a visible share of the remaining headroom, follow the per-route
 splitting rules in [`docs/web-code-splitting-plan.md`](../../docs/web-code-splitting-plan.md).
+
+The total counts lazy chunks too. The `web-e2e` spec
+`tests/web-vitals.spec.ts` measures LCP, INP and CLS and the JS fetched on the
+preview build for representative routes and writes them to the job summary.
 
 ## Accessibility gate
 

@@ -235,15 +235,47 @@ def test_cli_defaults_match_pinned_constants() -> None:
     def fake_check(client_dir: Path, budget: int) -> tuple[int, list]:
         seen["client_dir"] = client_dir
         seen["budget"] = budget
-        return 0, []
+        return 10, [(Path("a.js"), 10)]
 
     mod.check = fake_check  # type: ignore[assignment]
     try:
-        assert mod.main([]) == 0
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert mod.main([]) == 0
     finally:
         mod.check = orig_check
     assert seen["budget"] == BUDGET_CLIENT_JS_BYTES, seen
     assert seen["client_dir"] == default_client_dir(), seen
+
+
+def test_cli_refuses_to_pass_an_empty_measurement() -> None:
+    """No code path may print a PASS for 0 B or 0 files (the old false pass)."""
+    import check_web_bundle_budget as mod
+
+    orig_check = mod.check
+    for result in ((0, []), (0, [(Path("a.js"), 0)]), (10, []), (5, [(Path("a.js"), 10)])):
+        mod.check = lambda client_dir, budget, result=result: result  # type: ignore[assignment]
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                assert mod.main([]) == 1, result
+        finally:
+            mod.check = orig_check
+        assert "PASS" not in buf.getvalue(), buf.getvalue()
+        assert "bundle budget: FAIL:" in buf.getvalue(), buf.getvalue()
+
+
+def test_zero_byte_bundle_fails_closed() -> None:
+    client = _client_dir_with({"a.js": 0, "nested/b.js": 0})
+    try:
+        check(client, 1_000)
+    except BudgetError as exc:
+        assert "totals 0 B" in str(exc), exc
+    else:
+        raise AssertionError("a 0 B bundle must raise BudgetError")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
+    assert "PASS" not in buf.getvalue(), buf.getvalue()
 
 
 def test_cli_non_positive_budget_exits_1() -> None:
@@ -500,6 +532,8 @@ def main_test() -> int:
         test_splitting_plan_headroom_matches_pinned_budget,
         test_default_client_dir_suffix,
         test_cli_defaults_match_pinned_constants,
+        test_cli_refuses_to_pass_an_empty_measurement,
+        test_zero_byte_bundle_fails_closed,
         test_cli_non_positive_budget_exits_1,
         test_cli_non_integer_budget_exits_2,
         test_cli_file_as_client_dir_exits_1,
