@@ -502,11 +502,13 @@ ALTER TABLE public.mb_recording VALIDATE CONSTRAINT mb_recording_release_mbid_fk
 ```
 
 If the catalogue itself must be restored, restore the step 2 backup and
-the matching step 2 replay state together. The backup predates `0065`, so
-before re-enabling the applier, converge the restored mirror forward
-through the same protected path (re-apply `0065` or an approved
-corrective migration) and confirm the readers and the applier target the
-restored mirror. The replay outbox can recover only one packet, so restoring the
+the matching step 2 replay state together. The backup predates `0065`
+and its receipt, and the runner refuses any later mirror migration until
+that receipt exists. Keep the applier paused, re-apply exactly `0065`
+through the protected path first (any corrective migration only after
+it), then verify the `0065` receipt, its three schema effects and that
+the readers and the applier target the restored mirror before
+re-enabling the applier. The replay outbox can recover only one packet, so restoring the
 database alone, or pairing it with a later replay state, makes replay
 stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
 export.
