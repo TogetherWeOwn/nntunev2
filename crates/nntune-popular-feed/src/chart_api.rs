@@ -35,15 +35,15 @@ struct Artist {
     name: Option<String>,
 }
 
-/// Parses a JSON object body. Derived structs also accept a positional
-/// array, which would let a malformed envelope pass as an empty chart.
+/// Parses a JSON object body. Derived structs would also accept a
+/// positional array, letting a malformed envelope pass as an empty chart.
+/// Deserialising directly (not via `Value`) rejects a repeated field, so a
+/// second `error` can't mask the first.
 fn object<T: DeserializeOwned>(body: &[u8]) -> Result<T, FeedError> {
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|_| FeedError::Malformed)?;
-    if !value.is_object() {
+    if body.trim_ascii_start().first() != Some(&b'{') {
         return Err(FeedError::Malformed);
     }
-    serde_json::from_value(value).map_err(|_| FeedError::Malformed)
+    serde_json::from_slice(body).map_err(|_| FeedError::Malformed)
 }
 
 /// `Ok(true)` when the API had no data, `Ok(false)` when there was no error.

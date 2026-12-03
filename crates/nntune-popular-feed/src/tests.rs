@@ -108,6 +108,8 @@ fn chart_api_errors_inside_a_200_are_typed() {
     let other = br#"{"error":{"code":300}}"#;
     assert_eq!(chart_api::parse_chart(other), Err(FeedError::Upstream(200)));
     assert_eq!(chart_api::parse_chart(b"{}"), Err(FeedError::Malformed));
+    let masked = br#"{"error":{"code":4},"error":null,"data":[]}"#;
+    assert_eq!(chart_api::parse_chart(masked), Err(FeedError::Malformed));
     for positional in [&b"[null, []]"[..], b"[null, null, 1]"] {
         assert_eq!(
             chart_api::parse_chart(positional),
@@ -125,6 +127,17 @@ fn chart_api_errors_inside_a_200_are_typed() {
         names(&chart_api::parse_chart(partial).unwrap()),
         [(2, "A", "T2")]
     );
+}
+
+#[test]
+fn chart_api_stops_at_the_cap_in_source_order() {
+    let rows: Vec<String> = (1..=201)
+        .map(|i| format!(r#"{{"id":{i},"title":"T{i}","artist":{{"name":"A"}}}}"#))
+        .collect();
+    let body = format!(r#"{{"data":[{}]}}"#, rows.join(","));
+    let entries = chart_api::parse_chart(body.as_bytes()).unwrap();
+    assert_eq!(entries.len(), MAX_CHART);
+    assert_eq!(names(&entries)[MAX_CHART - 1], (200, "A", "T200"));
 }
 
 #[test]
