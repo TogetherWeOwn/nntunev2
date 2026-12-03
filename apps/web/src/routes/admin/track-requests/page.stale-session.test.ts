@@ -92,6 +92,15 @@ function tag(source: string, marker: string): string {
 	throw new Error(`no tag for ${marker}`);
 }
 
+/** The `<svelte:window>` handler for `name`, braces balanced. */
+function windowHandler(source: string, name: string): string {
+	const window = tag(source, '<svelte:window');
+	const start = window.indexOf(`${name}={`), from = start + name.length + 2;
+	let depth = 1, at = from;
+	while (start >= 0 && depth && at < window.length) depth += ({ '{': 1, '}': -1 } as Record<string, number>)[window[at++]] ?? 0;
+	return start < 0 ? '() => {}' : window.slice(from, at - 1);
+}
+
 /** The attribute expression on the element whose opening tag contains `marker`. */
 function attribute(source: string, marker: string, name: string): string {
 	const match = tag(source, marker).match(new RegExp(`\\s${name}=\\{(.+?)\\}(?=\\s|/?>)`, 's'));
@@ -303,5 +312,23 @@ describe('admin track-request page', () => {
 	it('clears the page when the plans are read under another session than the queue', async () => {
 		const { page } = await mount({ readAdminTrackRequests: QUEUE, readAdminPlanFeatures: PLANS(PLAN, OTHER) });
 		expect(page.read()).toMatchObject({ ...cleared, error: sessionChanged });
+	});
+
+	it('re-binds and reloads the queue and plans when Back restores the page from the back-forward cache', async () => {
+		let server = BINDING;
+		const { page, sent, source } = await mount({
+			readSessionBinding: () => Promise.resolve(server),
+			readAdminTrackRequests: () => Promise.resolve({ requests: [ROW], binding: server }),
+			readAdminPlanFeatures: () => Promise.resolve({ plans: [PLAN], binding: server })
+		});
+		const fire = (name: string, event = {}) => (page.attr(windowHandler(source, name)) as (event: object) => void)(event);
+		fire('onpagehide');
+		fire('onpageshow', { persisted: false });
+		expect(page.read()).toMatchObject({ queue: null, plans: [], error: expect.any(String) });
+		server = OTHER;
+		fire('onpageshow', { persisted: true });
+		await flush();
+		expect(sent.slice(-3)).toEqual([['readSessionBinding', undefined], ['readAdminTrackRequests', OTHER], ['readAdminPlanFeatures', OTHER]]);
+		expect(page.read()).toMatchObject({ queue: [ROW], error: '', plans: [expect.objectContaining({ plan_id: 'pro' })] });
 	});
 });
