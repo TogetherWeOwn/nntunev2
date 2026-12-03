@@ -1,0 +1,57 @@
+//! The dependency set the entry points and the worker run against.
+
+use nntune_music_source::MusicSource;
+
+#[cfg(any(test, feature = "request-fulfilment-test-support"))]
+use super::memory::{FakeIngest, MemoryMirror, MemorySource, MemoryStore};
+use super::{FulfilmentSettings, FulfilmentStore, IngestHandoff, Mirror};
+
+pub trait FulfilmentDeps {
+    type Source: MusicSource;
+    type Store: FulfilmentStore;
+    type Mirror: Mirror;
+    type Ingest: IngestHandoff;
+    fn settings(&self) -> &FulfilmentSettings;
+    fn source(&self) -> &Self::Source;
+    fn store(&self) -> &Self::Store;
+    fn mirror(&self) -> &Self::Mirror;
+    fn ingest(&self) -> &Self::Ingest;
+    /// The completion callback URL sent with each fetch, if mounted.
+    fn callback_url(&self) -> Option<String> {
+        None
+    }
+}
+
+/// Every fake wired together, with settings the test controls.
+#[cfg(any(test, feature = "request-fulfilment-test-support"))]
+#[derive(Default)]
+pub struct MemoryDeps {
+    pub settings: FulfilmentSettings,
+    pub source: MemorySource,
+    pub store: MemoryStore,
+    pub mirror: MemoryMirror,
+    pub ingest: FakeIngest,
+}
+
+#[cfg(any(test, feature = "request-fulfilment-test-support"))]
+impl FulfilmentDeps for MemoryDeps {
+    type Source = MemorySource;
+    type Store = MemoryStore;
+    type Mirror = MemoryMirror;
+    type Ingest = FakeIngest;
+    fn settings(&self) -> &FulfilmentSettings {
+        &self.settings
+    }
+    fn source(&self) -> &MemorySource {
+        &self.source
+    }
+    fn store(&self) -> &MemoryStore {
+        &self.store
+    }
+    fn mirror(&self) -> &MemoryMirror {
+        &self.mirror
+    }
+    fn ingest(&self) -> &FakeIngest {
+        &self.ingest
+    }
+}
