@@ -106,6 +106,9 @@ pub struct PlanFeatureRow {
     pub monthly_quota: Option<u32>,
     /// 0 for a migration seed or a plan with no row.
     pub updated_at: u64,
+    /// Bumped by every admin write; an admin write names the revision it
+    /// last saw. 0 for a migration seed or a plan with no row.
+    pub revision: u64,
 }
 
 /// How many requests the caller may make this UTC month.
@@ -265,6 +268,9 @@ pub struct TrackRequestRow {
     pub created_at: u64,
     pub resolved_at: Option<u64>,
     pub supporters: u32,
+    /// Bumped by every status change; an admin status write names the
+    /// revision it last saw.
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,7 +344,8 @@ fn get<'a, T: tokio_postgres::types::FromSql<'a>>(
 // --- App database -----------------------------------------------------------------------
 
 const PLAN_FEATURES_SQL: &str = "SELECT p.id AS plan_id, COALESCE(f.enabled, FALSE) AS enabled, \
-     f.monthly_quota, COALESCE(f.updated_at, 0) AS updated_at \
+     f.monthly_quota, COALESCE(f.updated_at, 0) AS updated_at, \
+     COALESCE(f.revision, 0) AS revision \
      FROM plans p LEFT JOIN plan_features f ON f.plan_id = p.id AND f.feature = 'track_requests' \
      ORDER BY p.price_cents ASC, p.id ASC";
 
@@ -357,6 +364,7 @@ pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRo
                     .map(|q| u32::try_from(q).map_err(|_| StoreError))
                     .transpose()?,
                 updated_at: u64_of(get(row, "updated_at")?)?,
+                revision: u64_of(get(row, "revision")?)?,
             })
         })
         .collect()
@@ -398,11 +406,12 @@ fn request_row(row: &Row) -> Result<TrackRequestRow, StoreError> {
             .map(u64_of)
             .transpose()?,
         supporters: u32::try_from(get::<i64>(row, "supporters")?).map_err(|_| StoreError)?,
+        revision: u64_of(get(row, "revision")?)?,
     })
 }
 
 const MEMBER_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
-     r.status, r.created_at, r.resolved_at, \
+     r.status, r.created_at, r.resolved_at, r.revision, \
      (SELECT count(*) FROM track_request_supporters c WHERE c.request_id = r.id) AS supporters \
      FROM track_request_supporters s JOIN track_requests r ON r.id = s.request_id \
      WHERE s.user_id = $1 ORDER BY s.requested_at DESC, r.id ASC LIMIT $2";
@@ -422,7 +431,7 @@ pub async fn member_requests_on(
 }
 
 const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
-     r.status, r.created_at, r.resolved_at, count(s.user_id) AS supporters \
+     r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters \
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \
      GROUP BY r.id \
      ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, \
@@ -438,7 +447,7 @@ pub async fn admin_requests_on(client: &impl PgQuery) -> Result<Vec<TrackRequest
 
 /// Fulfil every open request whose target now has a shared ledger row.
 const SWEEP_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $1, \
-     resolved_by = NULL \
+     resolved_by = NULL, revision = r.revision + 1 \
      WHERE r.status = 'open' AND EXISTS (SELECT 1 FROM library l WHERE l.user_id IS NULL AND \
        ((r.target_kind = 'release' AND lower(l.release_mbid) = r.target_mbid) OR \
         (r.target_kind = 'recording' AND EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m \
@@ -787,24 +796,28 @@ mod tests {
                 enabled: true,
                 monthly_quota: Some(5),
                 updated_at: 0,
+                revision: 0,
             },
             PlanFeatureRow {
                 plan_id: "pro".into(),
                 enabled: false,
                 monthly_quota: Some(15),
                 updated_at: 0,
+                revision: 0,
             },
             PlanFeatureRow {
                 plan_id: "max".into(),
                 enabled: true,
                 monthly_quota: None,
                 updated_at: 0,
+                revision: 0,
             },
             PlanFeatureRow {
                 plan_id: "free".into(),
                 enabled: true,
                 monthly_quota: Some(100),
                 updated_at: 0,
+                revision: 0,
             },
         ]
     }

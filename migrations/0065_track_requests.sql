@@ -17,6 +17,9 @@
 --   quota counts a member's supporter rows. Rows cascade with the member's
 --   account deletion; a resolving admin's deletion only clears
 --   `resolved_by`.
+-- - `revision` on `plan_features` and `track_requests` counts writes (a
+--   plan edit, any status change); an admin write names the revision it
+--   last saw, so a stale tab cannot undo a newer change.
 --
 -- Replay-safe: every statement is idempotent.
 
@@ -31,6 +34,7 @@ CREATE TABLE IF NOT EXISTS public.plan_features (
     -- Unix epoch seconds; 0 marks a migration seed no admin has changed.
     updated_at    BIGINT NOT NULL,
     updated_by    TEXT NULL REFERENCES public.users (id) ON DELETE SET NULL,
+    revision      BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
     PRIMARY KEY (plan_id, feature)
 );
 
@@ -56,6 +60,7 @@ CREATE TABLE IF NOT EXISTS public.track_requests (
     created_at  BIGINT NOT NULL,
     resolved_at BIGINT NULL,
     resolved_by TEXT NULL REFERENCES public.users (id) ON DELETE SET NULL,
+    revision    BIGINT NOT NULL DEFAULT 0 CHECK (revision >= 0),
     CHECK ((status = 'open') = (resolved_at IS NULL))
 );
 
