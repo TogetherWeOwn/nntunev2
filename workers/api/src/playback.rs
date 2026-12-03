@@ -31,6 +31,10 @@
 //!   the grant, so the displaced player's next heartbeat reports
 //!   `superseded` and it pauses itself. The hard guarantee is its next
 //!   grant request, which the lease gate refuses.
+//! - The exact holder may end its live lease at once (`POST
+//!   /v1/plays/{play_id}/end`), freeing it for the next start without a
+//!   takeover. A release sets the idle expiry to 0, which no in-flight
+//!   heartbeat can extend, and keeps the epoch.
 //! - Idle expiry and the per-play deadline are strict. The browser's
 //!   explicit retry can authorize a new lease for the still-current
 //!   receipt within its original authorization window and keep its play ID.
@@ -242,6 +246,31 @@ impl LeaseHeartbeat {
     }
 }
 
+/// What `POST /v1/plays/{play_id}/end` reports for (`session_id`,
+/// `play_id`, `epoch`). Every outcome means the caller no longer holds a
+/// lease for that play, so a retry after an ambiguous failure is safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseEnd {
+    /// The caller held the live lease and this call freed it at once.
+    Released,
+    /// The matching lease had already ended (released earlier, idle
+    /// expiry or deadline), or no lease row exists.
+    Expired,
+    /// The row names another session, play or epoch; it was left alone.
+    Superseded,
+}
+
+impl LeaseEnd {
+    /// Stable wire value for the end body's `lease` field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LeaseEnd::Released => "released",
+            LeaseEnd::Expired => "expired",
+            LeaseEnd::Superseded => "superseded",
+        }
+    }
+}
+
 // --- Statements: parameterized lease access ---------------------------------
 //
 // The Worker binds fields positionally and never interpolates. Epoch and
@@ -280,6 +309,19 @@ pub fn playback_lease_acquire_statement() -> &'static str {
 /// move the per-play deadline. Legacy rows cannot extend their expiry.
 pub fn playback_lease_touch_statement() -> &'static str {
     "UPDATE playback_leases SET expires_at = LEAST(GREATEST(playback_leases.expires_at, $5), COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at)), updated_at = GREATEST(playback_leases.updated_at, $6) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $6 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $6 RETURNING expires_at"
+}
+
+/// Parameters: user_id, session_id, play_id, epoch, now. Release: ends
+/// only the exact holder's live row by setting its idle expiry to 0, so
+/// the acquire statement's `expires_at <= now` arm frees the slot for the
+/// next play at once. Expiry 0 is terminal: a heartbeat or renewal touch
+/// already in flight with an earlier `now` still fails its
+/// `expires_at > now` guard and cannot revive the play. The epoch is kept,
+/// so the released holder's later heartbeat reads `expired` and the next
+/// acquire still bumps the epoch. Zero rows means expiry, displacement or a deletion fence
+/// refusal. A release can only shorten a lease, never extend one.
+pub fn playback_lease_release_statement() -> &'static str {
+    "UPDATE playback_leases SET expires_at = 0, updated_at = GREATEST(playback_leases.updated_at, $5) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $5 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $5 RETURNING epoch"
 }
 
 #[cfg(test)]
@@ -434,6 +476,24 @@ mod tests {
             playback_lease_touch_statement(),
             "UPDATE playback_leases SET expires_at = LEAST(GREATEST(playback_leases.expires_at, $5), COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at)), updated_at = GREATEST(playback_leases.updated_at, $6) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $6 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $6 RETURNING expires_at"
         );
+    }
+
+    #[test]
+    fn release_statement_shortens_only_the_exact_live_holder() {
+        assert_eq!(
+            playback_lease_release_statement(),
+            "UPDATE playback_leases SET expires_at = 0, updated_at = GREATEST(playback_leases.updated_at, $5) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $5 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $5 RETURNING epoch"
+        );
+        assert_eq!(LeaseEnd::Released.as_str(), "released");
+        assert_eq!(LeaseEnd::Expired.as_str(), "expired");
+        assert_eq!(LeaseEnd::Superseded.as_str(), "superseded");
+        // A released row (expiry 0) is free for the next acquire and stays
+        // dead for any earlier-timestamped touch.
+        let mut row = lease();
+        row.expires_at = 0;
+        assert!(!row.is_live(NOW));
+        assert!(!row.is_live(NOW - 60));
+        assert_eq!(row.retry_after_secs(NOW), 0);
     }
 
     #[test]
