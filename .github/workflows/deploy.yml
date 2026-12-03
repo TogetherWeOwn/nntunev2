@@ -611,6 +611,7 @@ jobs:
           HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
           HYPERDRIVE_ID_MB: ${{ needs.gate.outputs.mb_staging != 'disarm' && vars.HYPERDRIVE_ID_MB || '' }}
           ART_STAGING_ENABLED: ${{ vars.ART_STAGING_ENABLED }}
+          HEADLESS_PLAYBACK_STAGING_ENABLED: ${{ vars.HEADLESS_PLAYBACK_STAGING_ENABLED }}
           STREAM_SERVICE_STAGING: ${{ vars.STREAM_SERVICE_STAGING }}
           STREAM_STAGING_DEPLOY_ENABLED: ${{ needs.gate.outputs.private_trial_prepare != '' && 'true' || vars.STREAM_STAGING_DEPLOY_ENABLED }}
           PRIVATE_MUSIC_STAGING_JOURNEY: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_MUSIC_STAGING_JOURNEY }}
@@ -699,6 +700,17 @@ jobs:
             art_enabled='ART_ENABLED = "1"
           ART_PUBLIC_ORIGIN = "https://art-staging.nntune.com"'
           fi
+          # Headless playback (docs/playback-leases.md): ntk_ keys on the play
+          # routes and an absolute stream_url on the stream-staging custom
+          # domain (docs/ops.md#headless-playback-staging). Never set in
+          # deploy-production.yml.
+          headless_playback=""
+          case "${HEADLESS_PLAYBACK_STAGING_ENABLED:-}" in
+            true) headless_playback='HEADLESS_PLAYBACK = "1"
+          STREAM_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"' ;;
+            ""|false) ;;
+            *) echo '::error::HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true'; exit 1 ;;
+          esac
           private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)
           programmatic_ingest=$(python3 -I ../../.github/scripts/staging_programmatic_ingest.py vars)
           # Request fulfilment (161q), off unless armed above. The source
@@ -778,6 +790,7 @@ jobs:
           # Identifies this deployment; no measurement enable, lease, or DB binding.
           SUBSONIC_MEASUREMENT_STAGE = "staging"
           ${art_enabled}
+          ${headless_playback}
           ${private_playback}
           ${programmatic_ingest}
           ${request_fulfilment}

@@ -1274,6 +1274,40 @@ previous mode as unknown. Clear the upload, playback and private journey arms
 and use the same protected disable deploy before retrying with a fresh invite. A failed
 readback gives no serving evidence.
 
+### Headless playback staging
+
+Set the repository variable `HEADLESS_PLAYBACK_STAGING_ENABLED=true` to arm
+[headless playback](playback-leases.md) on staging. The next protected
+`deploy.yml` push then deploys the staging API with `HEADLESS_PLAYBACK = "1"`
+and `STREAM_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"`. An empty
+or `false` value leaves both unset; any other value fails the job.
+`deploy-production.yml` never sets either.
+
+Prerequisites:
+
+- The staging API holds `NATIVE_REST_PEPPER_BASE64`,
+  `NATIVE_REST_PEPPER_VERSION` and `PLAY_GRANT_SECRET` in Worker secret
+  custody, and `nntune-stream-staging` holds the same `PLAY_GRANT_SECRET`.
+- `stream-staging.nntune.com` is a Workers custom domain on
+  `nntune-stream-staging`. The operator attaches it in Cloudflare because the
+  deploy token cannot write DNS; Stream deploys leave it attached. It has no
+  Access application: the Worker serves only grant-bearing
+  `GET /play/{track_id}` requests. After any Stream deploy, an unauthenticated
+  `GET /play/x` must answer 401.
+- `GET /v1/tracks` and `GET /v1/tracks/{id}` read the catalogue mirror, so
+  they answer 503 until the [MB staging mirror](#operator-runbook-enabling-staging-mb--staging-ingest)
+  is armed.
+
+The acceptance fixture is one synthetic `example.test` account with an
+active subscription and one library row for a real (CC0) mirror release. Its
+`ntk_` key has `stream:read` and `library:read`, expires after 30 days and is
+staged as the `staging` environment secret `HEADLESS_ACCEPTANCE_KEY`. One of
+its recordings has a generated test tone in `nntunev2-audio-staging` under
+the legacy `track/{recording}` pointer. Dispatch
+`headless-staging-acceptance.yml` on `main` with that recording and the
+plan's `max_concurrent_streams`. To disarm, unset the variable, push, and
+detach the custom domain.
+
 ### Gate incident reporting
 
 `gate-incidents.yml` scans completed main-branch `deploy`, `e2e-staging`
