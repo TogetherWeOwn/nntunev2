@@ -7,6 +7,9 @@
 mod deps;
 #[cfg(test)]
 mod fixtures;
+mod matching;
+#[cfg(test)]
+mod matching_tests;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub mod memory;
 #[cfg(test)]
@@ -17,6 +20,7 @@ mod queue;
 #[cfg(test)]
 mod queue_tests;
 mod seams;
+mod transitions;
 
 pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
 
@@ -24,7 +28,9 @@ pub use deps::FulfilmentDeps;
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
 pub use deps::MemoryDeps;
 
+pub use matching::match_target;
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
+pub use transitions::POLL_SECS;
 
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};

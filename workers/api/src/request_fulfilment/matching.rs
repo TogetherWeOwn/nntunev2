@@ -1,0 +1,132 @@
+//! Source search and MusicBrainz confirmation for one queued job.
+
+use nntune_music_source::{Isrc, MatchOutcome, MusicSource, SearchQuery, Upc};
+
+use super::transitions::{fail, source_failure, transition};
+use super::{
+    Candidate, Chosen, FetchScope, FulfilmentDeps, FulfilmentJob, FulfilmentSettings, Mirror,
+    Origin, State, StoreError, Target, TargetHints, TargetKind,
+};
+
+const MAX_REVIEW_CANDIDATES: usize = 20;
+
+fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
+    let isrcs = hints.isrcs.iter().filter_map(|v| Isrc::parse(v).ok());
+    let upcs = hints.barcodes.iter().filter_map(|v| Upc::parse(v).ok());
+    let text = |a: &str| SearchQuery::artist_title(a, &hints.title).ok();
+    let mut out: Vec<_> = isrcs.map(SearchQuery::Isrc).collect();
+    out.extend(upcs.map(SearchQuery::Upc));
+    out.extend(hints.artist.as_deref().and_then(text));
+    out
+}
+
+/// Searches the source with the strongest identifiers first and accepts a
+/// candidate only when the matcher confirms the requested MBID. Returns
+/// the job's next state without saving it; the caller saves by version.
+pub async fn match_target<D: FulfilmentDeps>(
+    deps: &D,
+    job: FulfilmentJob,
+    now: i64,
+) -> Result<FulfilmentJob, StoreError> {
+    let settings = deps.settings();
+    let Some(hints) = deps.mirror().target_hints(&job.target).await? else {
+        return Ok(fail(job, "target_not_in_mirror", now));
+    };
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut reasons: Vec<String> = Vec::new();
+    for query in queries(&hints) {
+        let found = match deps.source().search(&query).await {
+            Ok(found) => found,
+            Err(e) => return Ok(source_failure(settings, job, e, now)),
+        };
+        for track in found {
+            let candidate = Candidate::from(&track);
+            if candidates
+                .iter()
+                .any(|c| c.source_id == candidate.source_id)
+            {
+                continue;
+            }
+            let outcome = deps.mirror().match_track(&track).await?;
+            let chosen = confirmed(&job.target, &candidate, &outcome);
+            let albumless = chosen.is_some();
+            if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {
+                return Ok(transition(job, state, now, now));
+            }
+            match outcome {
+                MatchOutcome::NeedsReview { reasons: r } => {
+                    reasons.extend(r.iter().map(|r| r.as_str().to_owned()))
+                }
+                // Confirmed, but a release cannot be fetched without an album.
+                _ if albumless => reasons.push("no_source_album".into()),
+                _ => reasons.push("matched_other_mbid".into()),
+            }
+            candidates.push(candidate);
+        }
+    }
+    if candidates.is_empty() {
+        reasons.push("no_source_candidates".into());
+    }
+    reasons.sort();
+    reasons.dedup();
+    candidates.truncate(MAX_REVIEW_CANDIDATES);
+    Ok(transition(
+        job,
+        State::NeedsReview {
+            reasons,
+            candidates,
+        },
+        now,
+        now,
+    ))
+}
+
+/// A recording target accepts either match kind; a release only a release.
+fn confirmed(target: &Target, candidate: &Candidate, outcome: &MatchOutcome) -> Option<Chosen> {
+    let is_target = |mbid: &str| mbid.eq_ignore_ascii_case(&target.mbid);
+    let (release, recording) = match outcome {
+        MatchOutcome::Match {
+            release_mbid: rel,
+            recording_mbid: rec,
+            ..
+        } => (Some(rel), rec),
+        MatchOutcome::RecordingMatch { recording_mbid, .. } => (None, recording_mbid),
+        _ => return None,
+    };
+    let hit = match target.kind {
+        TargetKind::Recording => is_target(recording),
+        TargetKind::Release => release.is_some_and(|r| is_target(r)),
+    };
+    let (release_mbid, recording_mbid) = (release.cloned(), Some(recording.clone()));
+    hit.then(|| Chosen {
+        candidate: candidate.clone(),
+        release_mbid,
+        recording_mbid,
+    })
+}
+
+/// A release target fetches its album, so a candidate without a source album
+/// cannot serve it (`None`). The full-album option widens only human
+/// recording requests; auto-popular scope follows the target kind.
+pub(super) fn fetch_state(
+    settings: &FulfilmentSettings,
+    job: &FulfilmentJob,
+    chosen: Chosen,
+) -> Option<State> {
+    let has_album = chosen.candidate.album_source_id.is_some();
+    let release = job.target.kind == TargetKind::Release;
+    if release && !has_album {
+        return None;
+    }
+    let widen = settings.fetch_full_album && job.origin == Origin::Human;
+    let scope = match has_album && (release || widen) {
+        true => FetchScope::Album,
+        false => FetchScope::Track,
+    };
+    Some(State::Fetching {
+        scope,
+        chosen,
+        slot_reserved: false,
+        source_job_id: None,
+    })
+}
