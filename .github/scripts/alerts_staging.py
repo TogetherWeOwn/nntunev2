@@ -19,7 +19,7 @@ MODULES = tuple(
     for name in ("runtime", "project-tail-event", "evaluate-error-window", "render-verdict-alert")
 )
 FROZEN_MODULE_SHA256 = {
-    "workers/observability/runtime.mjs": "4e0e7be567c302b3388293559ccfe79e7412f00ac12faa7aa223db7196036286",
+    "workers/observability/runtime.mjs": "a47b3a1800d4038a15f8b0d1a1ea87193bda6fbacc2675641608a002fdbec7d8",
     "workers/observability/project-tail-event.mjs": "8f9361d7398f686bebf881e58ec241cb25cd0e77b7df31e4c837715bbdb4de8e",
     "workers/observability/evaluate-error-window.mjs": "b23968f59efea9f78508e8380b603ad0887da5dd071ff1cd6bd2f2f0fe4d4a2e",
     "workers/observability/render-verdict-alert.mjs": "5fa14fd1e14587e5cb278eef269c570f93aac125003fe099e39d4f8753e982b7",

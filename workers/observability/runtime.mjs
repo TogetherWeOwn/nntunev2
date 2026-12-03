@@ -284,7 +284,8 @@ export class ErrorRateAlerts extends DurableObject {
         if (!window.incomplete) {
           const rows = await readRows(tx, window);
           if (rows !== null) {
-            const verdict = evaluateErrorWindow(rows, REDUCER_POLICY);
+            // A window persisted by an older build can still hold healthy rows.
+            const verdict = evaluateErrorWindow(rows.filter(isFailed), REDUCER_POLICY);
             if (endpoint !== null && logsUrl !== null && verdict?.verdict === 'breach'
               && now >= state.cooldownUntil && reserved === null) {
               const rendered = renderVerdictAlert(verdict, {
