@@ -208,10 +208,12 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
                 let Ok(file_id) = FileId::parse(&files[i].file_id) else {
                     return Ok(fail(keep(files), "invalid_source_id", now));
                 };
-                let now_unix = deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
-                let link = match deps.source().signed_link(&job_id, &file_id, now_unix).await {
-                    Ok(link) if link.is_usable(now_unix) => link,
-                    // The client reports an expired link as a bad response.
+                // Slack for the client's pre-reply clock; a fresh read then judges.
+                let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
+                let sent = deps.source().signed_link(&job_id, &file_id, clock() + 30);
+                let link = match sent.await {
+                    Ok(link) if link.is_usable(clock()) => link,
+                    // The client reports a link it rejects as a bad response.
                     Ok(_) | Err(MusicSourceError::BadResponse(_)) => {
                         return Ok(retry(settings, keep(files), "link_unusable", now))
                     }
@@ -252,9 +254,9 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
             job.state = State::Ingesting { files };
             match error {
                 _ if done => transition(job, State::Playable, now, now),
+                _ if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
                 Some(e) => retry(settings, job, e.code, now),
                 None if !pending => fail(job, "ingest_failed", now),
-                None if now - job.updated_at >= DEADLINE_SECS => fail(job, "ingest_overdue", now),
                 None => later(job, now + POLL_SECS),
             }
         }
