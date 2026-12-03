@@ -1,4 +1,4 @@
-use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, REC};
+use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Deps, REC};
 use super::*;
 
 #[test]
@@ -38,9 +38,13 @@ fn auto_feed_enqueues_only_its_deterministic_id() {
     assert_eq!((job.origin, job.priority), (Origin::AutoPopular, 10));
 }
 
+fn hint(d: &Deps, source_job_id: &str) -> Result<bool, StoreError> {
+    block_on(on_source_callback(d, source_job_id, 20))
+}
+
 #[test]
 fn a_callback_only_makes_its_job_due_now() {
-    let d = deps(isrc_match());
+    let mut d = deps(isrc_match());
     enqueue(&d, "r1", recording());
     let mut job = d.store.job("r1").unwrap();
     let (candidate, recording_mbid) = (Candidate::from(&track("t1", 1)), Some(REC.into()));
@@ -58,22 +62,46 @@ fn a_callback_only_makes_its_job_due_now() {
     };
     job.due_at = 99;
     assert!(block_on(d.store.save(&job, 0)).unwrap());
-    let hint = |id: &str| block_on(on_source_callback(&d, id, 20));
-    assert_eq!(hint("sj-other"), Ok(false));
-    assert_eq!(hint("sj-r1"), Ok(true));
+    // While disabled, a late hint leaves the stored fetch untouched.
+    d.settings.enabled = false;
+    assert_eq!(hint(&d, "sj-r1"), Ok(false));
+    assert_eq!(d.store.job("r1").unwrap().version, 1);
+    d.settings.enabled = true;
+    assert_eq!(hint(&d, "sj-other"), Ok(false));
+    assert_eq!(hint(&d, "sj-r1"), Ok(true));
     let woken = d.store.job("r1").unwrap();
     assert_eq!(
         (woken.due_at, woken.version, &woken.state),
         (20, 2, &job.state)
     );
 
-    // A backed-off fetch keeps its delay, however often the hint repeats.
+    // A backed-off fetch or a pull keeps its schedule, however often it repeats.
     let backoff = FulfilmentJob {
         due_at: 99,
         last_error: Some("x".into()),
         ..woken
     };
-    assert!(block_on(d.store.save(&backoff, 2)).unwrap());
-    assert_eq!(hint("sj-r1"), Ok(false));
-    assert_eq!(d.store.job("r1").unwrap().due_at, 99);
+    let State::Fetching { chosen, .. } = backoff.state.clone() else {
+        unreachable!()
+    };
+    let (source_job_id, files) = ("sj-r1".to_string(), vec![]);
+    let state = State::Pulling {
+        source_job_id,
+        chosen,
+        files,
+    };
+    let pulling = FulfilmentJob {
+        state,
+        last_error: None,
+        ..backoff.clone()
+    };
+    for (stored, version) in [(backoff, 2), (pulling, 3)] {
+        assert!(block_on(d.store.save(&stored, version)).unwrap());
+        assert_eq!(hint(&d, "sj-r1"), Ok(false));
+        let unchanged = FulfilmentJob {
+            version: version + 1,
+            ..stored
+        };
+        assert_eq!(d.store.job("r1"), Some(unchanged));
+    }
 }
