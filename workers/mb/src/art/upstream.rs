@@ -75,7 +75,8 @@ fn trusted_url(source: Source, url: &Url) -> bool {
     }
 }
 
-async fn download(url: Url, source: Source, cap: usize) -> Result<Option<Vec<u8>>> {
+/// The body and the final URL after redirects.
+async fn download(url: Url, source: Source, cap: usize) -> Result<Option<(Vec<u8>, Url)>> {
     let controller = AbortController::default();
     let signal = controller.signal();
     let fetch = async {
@@ -110,7 +111,7 @@ async fn download(url: Url, source: Source, cap: usize) -> Result<Option<Vec<u8>
                         }
                         bytes.extend(chunk);
                     }
-                    return Ok(Some(bytes));
+                    return Ok(Some((bytes, current)));
                 }
                 _ => return Err(unavailable()),
             }
@@ -127,7 +128,7 @@ async fn download(url: Url, source: Source, cap: usize) -> Result<Option<Vec<u8>
 }
 
 async fn json(url: Url, source: Source) -> Result<Value> {
-    let bytes = download(url, source, MAX_JSON_BYTES)
+    let (bytes, _) = download(url, source, MAX_JSON_BYTES)
         .await?
         .ok_or_else(unavailable)?;
     Ok(serde_json::from_slice(&bytes)?)
@@ -270,9 +271,10 @@ async fn artist(env: &Env, bucket: &Bucket, mbid: &str, size: &str) -> Result<Op
         return Ok(None);
     };
     let bytes = download(Url::parse(raw)?, Source::CommonsImage, MAX_IMAGE_BYTES).await?;
-    Ok(bytes.map(|bytes| Image {
+    Ok(bytes.map(|(bytes, _)| Image {
         bytes,
         credit: Some(credit),
+        revision: None,
     }))
 }
 
@@ -303,10 +305,21 @@ pub async fn load(
     throttle(bucket, "cover-art-archive").await?;
     Ok(download(url, Source::Cover, MAX_IMAGE_BYTES)
         .await?
-        .map(|bytes| Image {
+        .map(|(bytes, location)| Image {
             bytes,
             credit: None,
+            revision: cover_revision(&location),
         }))
+}
+
+/// The Cover Art Archive image id in the final archive URL, for example
+/// `.../mbid-<release>-<image id>_thumb250.jpg`.
+fn cover_revision(location: &Url) -> Option<String> {
+    let name = location.path_segments()?.next_back()?;
+    let (stem, _) = name.split_once(['_', '.'])?;
+    let id = stem.rsplit('-').next()?;
+    let digits = (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
+    (stem.starts_with("mbid-") && digits).then(|| id.to_owned())
 }
 
 #[cfg(test)]
@@ -326,6 +339,28 @@ mod tests {
         assert!(!allowed(
             "https://coverartarchive.org@localhost/release/123"
         ));
+    }
+
+    #[test]
+    fn cover_revision_is_the_archive_image_id() {
+        let ok = "https://archive.org/download/mbid-76df3287-6cda-33eb-8e9a-044b5e15ffdd/mbid-76df3287-6cda-33eb-8e9a-044b5e15ffdd-829521842_thumb250.jpg";
+        for (url, expected) in [
+            (ok, Some("829521842")),
+            (
+                "https://ia800.us.archive.org/1/items/mbid-abc/mbid-abc-12.jpg",
+                Some("12"),
+            ),
+            ("https://archive.org/download/mbid-abc/front.jpg", None),
+            (
+                "https://archive.org/download/mbid-abc/mbid-abc-x1_thumb250.jpg",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                cover_revision(&Url::parse(url).unwrap()).as_deref(),
+                expected
+            );
+        }
     }
 
     #[test]

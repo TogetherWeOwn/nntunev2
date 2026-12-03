@@ -3044,6 +3044,12 @@ async fn dispatch(
     ) {
         return snapshot::spike_fetch(req, env).await;
     }
+    if req.path() == "/internal/art/colors" {
+        return match art::colors(&req, &env).await {
+            Ok(response) => Ok(response),
+            Err(_) => art::status(503, "private, no-store"),
+        };
+    }
     if let Some(target) = art::Target::parse(&req.path()) {
         if let Some(accepted) = art::prewarm(&req, &env, ctx, target)? {
             return Ok(accepted);
