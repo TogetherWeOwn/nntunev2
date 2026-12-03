@@ -7,7 +7,7 @@
 version: 2
 default_tier: sensitive
 
-sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts]
+sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts, .server.js, .server.mjs]
 sensitive_stems: [auth, session, secret, credential, crypto, sign, grant, token,
   key, vault, passkey, webauthn, security, sigv4, hkdf, nonce, oidc, mfa, totp, cors, csp]
 sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reauth,
@@ -26,10 +26,9 @@ tiers:
   # Source trees with mixed boundaries require explicit ordinary paths.
   ordinary: [
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/",
-    "apps/web/src/", "apps/web/static/", "apps/web/tests/",
-    "workers/api/tests/", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
+    "apps/web/static/icons/*.png", "apps/web/static/fonts/*.woff2",
+    "workers/api/tests/", "workers/api/README.md",
     "workers/stream/tests/", "workers/stream/README.md", "workers/stream/src/choose.rs",
-    "workers/stream/src/range.rs", "workers/stream/src/yenc.rs",
     "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
     "fixtures/subsonic/getAlbum.json", "fixtures/synthetic-audio/player-seek/seek-fixture.wav",
     "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
@@ -91,28 +90,11 @@ tiers:
     - "e2e/**"
     - "scripts/post_pr_evidence.py"
     - ".github/fixtures/**"
-    # Browser trust boundaries.
-    - "apps/web/src/hooks*"
-    - "apps/web/src/env.ts"
-    - "apps/web/src/app.html"
-    - "apps/web/src/service-worker*"
-    - "apps/web/src/routes/**/+server.ts"
-    - "apps/web/src/lib/server/**"
-    - "apps/web/src/routes/+layout*"
-    - "apps/web/src/routes/account/**"
-    - "apps/web/src/routes/pricing/**"
-    - "apps/web/src/routes/settings/**"
-    - "apps/web/src/lib/api/**"
-    - "apps/web/src/lib/billing/**"
-    - "apps/web/src/lib/security/**"
-    - "apps/web/src/lib/signed-in-email.ts"
-    - "apps/web/src/lib/attributions/contract*.ts"
-    - "apps/web/tests/account-*.spec.ts"
+    # Web build and browser tests share jobs with protected credentials.
+    - "apps/web/src/**"
+    - "apps/web/tests/**"
     - "apps/web/*.config.*"
-    - "apps/web/static/_*"
-    - "apps/web/static/**/*.svg"
-    - "apps/web/static/**/*.js"
-    - "apps/web/static/**/*.html"
+    - "apps/web/src/routes/**/+server.*"
     - "**/.env*"
     - "**/*listen_history_control*"
     # Sensitive docs (auth/billing/ops/security decisions, runbooks).

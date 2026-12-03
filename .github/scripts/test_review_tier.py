@@ -1,11 +1,13 @@
 from pathlib import Path
+import subprocess
 import unittest
 
 import yaml
 
-from review_tier import classify
+from review_tier import classify, matches
 
-POLICY = yaml.safe_load((Path(__file__).resolve().parents[1] / "review-tiers.yml").read_text())
+ROOT = Path(__file__).resolve().parents[2]
+POLICY = yaml.safe_load((ROOT / ".github/review-tiers.yml").read_text())
 
 
 class ReviewTierTest(unittest.TestCase):
@@ -13,30 +15,26 @@ class ReviewTierTest(unittest.TestCase):
         cases = {
             "T0": (
                 ".github/workflows/ci.yml", ".github/rulesets/main.json", ".github/review-tiers.yml",
-                ".github/scripts/database_bootstrap_role.py", ".github/scripts/staging_trial_cleanup.cjs",
-                "migrations/0064_mb_cc0_refresh_state.sql", "workers/ingest/src/library_shared_upsert.sql",
-                "workers/ingest/src/dispatch.rs", "workers/ingest/src/pool_body.rs",
-                "workers/ingest/src/multipart/s3_completion.rs", "workers/ingest/tests/multipart_readback_inventory.rs",
-                "crates/nntune-core/src/digest_enrollment.rs", "fixtures/cc0/fetch_fixture.py",
-                "apps/web/src/lib/db/catalogue.ts", "apps/web/src/lib/sql/queries.ts",
-                "apps/web/src/build.rs", "apps/web/src/.cargo/config.toml", "apps/web/src/uv.lock",
-                "apps/web/src/prepare.sh", "apps/web/src/Makefile", "apps/web/src/Containerfile",
-                "apps/web/src/pyproject.toml", "apps/web/src/rust-toolchain.toml", "apps/web/pnpm-workspace.yaml",
-                "apps/web/src/lib/OAuth2Client.ts", "apps/web/src/lib/sessionstore.ts", "apps/web/src/lib/StripeCheckout.ts",
-                "apps/web/src/routes/api/ready/+server.ts", "apps/web/src/routes/home/+page.server.ts",
+                "migrations/0064_mb_cc0_refresh_state.sql", "crates/nntune-core/src/digest_enrollment.rs",
+                "workers/api/tests/db/catalogue.rs", "workers/api/tests/sql/query.rs",
+                "workers/api/tests/build.rs", "workers/api/tests/.cargo/config.toml",
+                "workers/api/tests/uv.lock", "workers/api/tests/setup.sh", "workers/api/tests/Makefile",
+                "workers/api/tests/Containerfile", "apps/web/pnpm-workspace.yaml",
+                "apps/web/src/lib/OAuth2Client.ts", "apps/web/src/lib/player/musicVideo.ts",
+                "apps/web/src/routes/api/ready/+server.ts", "apps/web/src/routes/api/ready/+server.js",
+                "apps/web/src/routes/home/+page.server.js", "apps/web/src/routes/home/+layout.server.mjs",
                 "apps/web/src/lib/server/catalogue.ts", "apps/web/src/hooks.client.ts", "apps/web/src/env.ts",
-                "apps/web/src/service-worker.ts", "apps/web/vite.config.ts", "apps/web/src/lib/userDelete.ts",
-                "apps/web/static/_headers", "apps/web/static/appearance-init.js",
-                "apps/web/static/placeholder-artwork.svg", "apps/web/static/nested/example.html",
-                "apps/web/tests/account-action-abandonment.spec.ts", "e2e/tests/catalogue.spec.ts",
+                "apps/web/src/service-worker.ts", "apps/web/vite.config.ts", "apps/web/static/_headers",
+                "apps/web/static/appearance-init.js", "apps/web/static/placeholder-artwork.svg",
+                "apps/web/static/nested/example.html", "apps/web/tests/accessibility-axe.spec.ts",
                 "docs/adr/0015-standard-s3-storage-boundary.md", "docs/production-database-bootstrap.md",
-                "scripts/account_export.py", "workers/api/src/account_deletion.rs",
-                "workers/api/tests/support/disposable_accounts.rs", "workers/new-worker/src/unclear.rs",
+                "scripts/account_export.py", "workers/api/tests/support/disposable_accounts.rs",
+                "workers/api/src/playlist_import_preview.rs", "workers/stream/src/range.rs",
+                "workers/stream/src/yenc.rs", "workers/new-worker/src/unclear.rs",
             ),
             "T1": (
-                "README.md", "docs/authors.md", "docs/artwork.md", "apps/web/src/routes/search/+page.svelte",
-                "apps/web/src/lib/format.ts", "apps/web/static/icons/icon-192.png",
-                "workers/api/src/playlist_import_preview.rs", "workers/stream/src/range.rs",
+                "README.md", "docs/authors.md", "docs/artwork.md", "apps/web/static/icons/icon-192.png",
+                "workers/stream/src/choose.rs",
                 "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
                 "fixtures/subsonic/getAlbum.json", "scripts/genre_root_coverage.py",
             ),
@@ -51,3 +49,13 @@ class ReviewTierTest(unittest.TestCase):
         self.assertEqual(classify(paths, POLICY), "T0")
         self.assertEqual(classify(paths[::-1], POLICY), "T0")
         self.assertEqual(classify([], POLICY), "T0")
+
+    def test_secret_bearing_workflow_inputs_are_never_ordinary(self):
+        # Source scopes exercised by privileged fixture, staging and deployment jobs.
+        roots = ("apps/web/src", "apps/web/tests", "workers/ingest", "fixtures/cc0", "e2e", "ci", "bin")
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", *roots], cwd=ROOT)
+        paths = tracked.decode("utf-8").split("\0")[:-1]
+        self.assertTrue(paths)
+        ordinary = [pattern.split("/") for pattern in POLICY["tiers"]["ordinary"]]
+        for path in paths:
+            self.assertFalse(any(matches(pattern, path.split("/")) for pattern in ordinary), path)
