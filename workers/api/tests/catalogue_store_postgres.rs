@@ -2581,3 +2581,84 @@ async fn private_session_delete_respects_account_fence() {
     accounts.cleanup().await;
     result.unwrap();
 }
+
+/// Position `n` is release `n / 10`, medium 1, track `n % 10`.
+fn keyset_ids(n: u32) -> (String, String) {
+    (
+        format!("{:08x}-0000-4000-8000-00000000abcd", n / 10),
+        format!("{n:08x}-1111-4111-8111-111111111111"),
+    )
+}
+
+/// A fresh production store over `(owner, position, recording)` rows.
+/// Temp tables are per-session, so every read reseeds new connections.
+async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
+    let (app, mirror) = (client(false).await, mirror_client().await);
+    for (owner, position, recording) in rows {
+        let release = keyset_ids(*position).0;
+        let recording = keyset_ids(*recording).1;
+        let track = i16::try_from(position % 10).unwrap();
+        app.execute(
+            "INSERT INTO library (user_id, job_id, release_mbid, recording_mbids) VALUES ($1, $2, $3, ARRAY[upper($4)])",
+            &[owner, &format!("job-{position}"), &release, &recording],
+        ).await.unwrap();
+        if (700..800).contains(position) {
+            continue; // Ledger-only: the mirror has no occurrence.
+        }
+        mirror.batch_execute(&format!(
+            "INSERT INTO mb_release VALUES ('{release}', 'Album', NULL, NULL, NULL) ON CONFLICT DO NOTHING;
+             INSERT INTO mb_recording VALUES ('{recording}', 'Song', 1) ON CONFLICT DO NOTHING;
+             INSERT INTO mb_track VALUES ('{release}', '{recording}', 1, {track});"
+        )).await.unwrap();
+    }
+    catalogue_store_for_postgres_test(app, true, Ok(mirror), Rc::new(Cell::new(0)))
+}
+
+fn own(owner: &'static str, positions: &[u32]) -> Vec<(&'static str, u32, u32)> {
+    positions.iter().map(|n| (owner, *n, *n)).collect()
+}
+
+#[tokio::test]
+async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
+    let original = [11, 12, 21, 31, 32, 33, 51, 801];
+    let mut members = original.to_vec();
+    // 13/61 land ahead, 14/22 behind; 41 is u2's; 70..72 are ledger-only.
+    let mut inserts = [13, 61, 14, 22].into_iter();
+    let extra = [own("u1", &[701, 711, 721]), own("u2", &[41])].concat();
+    let (mut seen, mut cursor, mut pages, mut skipped) = (Vec::new(), None, 0, false);
+    loop {
+        pages += 1;
+        assert!(pages < 20, "sweep must terminate");
+        let rows = [own("u1", &members), extra.clone()].concat();
+        let page = keyset_store(&rows)
+            .await
+            .catalogue_tracks_page("u1", cursor.as_ref(), 2)
+            .await
+            .unwrap();
+        assert!(page.rows.len() <= 2);
+        skipped |=
+            page.rows.is_empty() && page.next.as_ref().is_some_and(|c| c.track_no == i16::MAX);
+        seen.extend(page.rows.iter().map(|row| row.recording_mbid.clone()));
+        members.extend(inserts.next());
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    assert!(skipped, "an empty page carried a release-end cursor");
+    let unique: std::collections::HashSet<_> = seen.iter().collect();
+    assert_eq!(unique.len(), seen.len(), "no duplicates: {seen:?}");
+    for n in original.into_iter().chain([13, 61]) {
+        assert!(seen.contains(&keyset_ids(n).1), "missing {n}");
+    }
+    assert!([14, 22, 41]
+        .iter()
+        .all(|n| !seen.contains(&keyset_ids(*n).1)));
+    let all = keyset_store(&own("u1", &members))
+        .await
+        .catalogue_tracks_page("u1", None, 100)
+        .await
+        .unwrap();
+    assert_eq!(all.rows.len(), members.len());
+    assert_eq!(all.next, None);
+}

@@ -1955,6 +1955,51 @@ impl PgStore {
         connected
     }
 
+    /// Keyset mirror page over member pairs, probing `limit + 1` rows.
+    async fn mirror_track_page(
+        &self,
+        pairs: &[(String, String)],
+        cursor: Option<&crate::catalogue::TrackCursor>,
+        limit: usize,
+    ) -> Result<crate::catalogue::TrackPage, StoreError> {
+        if pairs.is_empty() {
+            return Ok(crate::catalogue::TrackPage {
+                rows: Vec::new(),
+                next: None,
+            });
+        }
+        self.require_mirror()?;
+        let (pair_releases, pair_recordings) = crate::catalogue::member_pair_columns(pairs);
+        let bound = i64::try_from(limit.saturating_add(1)).map_err(|_| StoreError)?;
+        let release = cursor.map(|c| c.release_mbid.clone());
+        let medium = cursor.map(|c| c.medium_no);
+        let track = cursor.map(|c| c.track_no);
+        let mirror = self.connect_mirror().await?;
+        let rows = mirror
+            .query_typed(
+                crate::catalogue::tracks_page_statement(),
+                &[
+                    (&pair_releases, Type::TEXT_ARRAY),
+                    (&pair_recordings, Type::TEXT_ARRAY),
+                    (&release, Type::TEXT),
+                    (&medium, Type::INT2),
+                    (&track, Type::INT2),
+                    (&bound, Type::INT8),
+                ],
+            )
+            .await
+            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_tracks"))?;
+        let rows: Vec<crate::catalogue::TrackDbRow> = rows
+            .iter()
+            .map(catalogue_track_from_row)
+            .collect::<Result<_, _>>()?;
+        let page = crate::catalogue::cut_track_page(rows, limit).ok_or(StoreError)?;
+        Ok(crate::catalogue::TrackPage {
+            rows: crate::catalogue::retain_member_track_occurrences(page.rows, pairs),
+            next: page.next,
+        })
+    }
+
     fn require_mirror(&self) -> Result<(), StoreError> {
         match self.mirror_binding {
             MirrorBinding::Configured => Ok(()),
@@ -6225,6 +6270,52 @@ impl Store for PgStore {
         .await
     }
 
+    /// Keyset page over a bounded batch of `limit + 1` member releases at
+    /// or after the cursor, then [`Self::mirror_track_page`].
+    async fn catalogue_tracks_page(
+        &self,
+        user_id: &str,
+        cursor: Option<&crate::catalogue::TrackCursor>,
+        limit: usize,
+    ) -> Result<crate::catalogue::TrackPage, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let after = cursor.map(|c| c.release_mbid.clone());
+                let releases = i64::try_from(limit + 1).map_err(|_| StoreError)?;
+                let member = client
+                    .query_typed(
+                        crate::catalogue::catalogue_member_pair_batch_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&after, Type::TEXT),
+                            (&releases, Type::INT8),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_tracks")
+                    })?;
+                let member: Vec<crate::catalogue::MembershipTrackPairRow> = member
+                    .iter()
+                    .map(catalogue_member_pair_from_row)
+                    .collect::<Result<_, _>>()?;
+                let mut batch: Vec<&str> = member.iter().map(|m| m.release_mbid.as_str()).collect();
+                batch.dedup();
+                let pairs = crate::catalogue::member_pair_arrays(&member);
+                let mut page = self.mirror_track_page(&pairs, cursor, limit).await?;
+                if page.next.is_none() && batch.len() > limit {
+                    page.next = batch
+                        .last()
+                        .and_then(|r| crate::catalogue::after_release(r));
+                }
+                Ok(page)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -8816,7 +8907,7 @@ pub(crate) fn route_path(
     use crate::native_rest::admin_invite_tree_user;
     use crate::native_rest::MEMBER_INVITE_HISTORY_PATH;
     match (method, path.as_str()) {
-        (Method::Get, "/v1/admin/ingest" | MEMBER_INVITE_HISTORY_PATH) => (),
+        (Method::Get, "/v1/admin/ingest" | "/v1/tracks" | MEMBER_INVITE_HISTORY_PATH) => (),
         (Method::Get, path) if admin_invite_tree_user(path).is_some() => (),
         _ => return path,
     }
@@ -10026,6 +10117,36 @@ mod tests {
         ] {
             assert_eq!(served_display_path(&path), "unknown", "{path}");
         }
+        assert_eq!(served_display_path("/v1/tracks?cursor=abc"), "/v1/tracks");
+    }
+
+    #[test]
+    fn route_path_keeps_the_query_only_for_paged_lists() {
+        for (method, url, want) in [
+            (Method::Get, "/v1/tracks?limit=2", "/v1/tracks?limit=2"),
+            (Method::Get, "/v1/tracks", "/v1/tracks"),
+            (Method::Get, "/v1/releases?limit=2", "/v1/releases"),
+            (Method::Head, "/v1/tracks?limit=2", "/v1/tracks"),
+        ] {
+            let path = url.split('?').next().unwrap_or_default();
+            let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
+            assert_eq!(route_path(method, path.into(), parse), want, "{url}");
+        }
+    }
+
+    #[test]
+    fn art_advertising_rewrites_the_paged_tracks_envelope() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let mut response = handlers::not_found();
+        (response.status, response.body) = (
+            200,
+            serde_json::json!({"items": [row], "next_cursor": null}).to_string(),
+        );
+        catalogue_art::advertise("https://art.example", "/v1/tracks", &mut response);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let want = format!("https://art.example/v1/art/release/{release}/500");
+        assert_eq!(body["items"][0]["art_url"], want.as_str());
     }
 
     #[test]

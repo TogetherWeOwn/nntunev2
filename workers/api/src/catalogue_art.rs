@@ -334,6 +334,10 @@ pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Respo
     };
     let rows = match &mut body {
         serde_json::Value::Array(rows) => rows.as_mut_slice(),
+        list if list["items"].is_array() => list["items"]
+            .as_array_mut()
+            .map(Vec::as_mut_slice)
+            .unwrap_or_default(),
         detail => detail
             .get_mut("release")
             .map(std::slice::from_mut)
