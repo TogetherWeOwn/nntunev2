@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """Read-only release-search benchmark and plan check for the MB mirror.
 
-Usage: search_bench.py --queries FILE [...] [--sample N] [--seed S] [--limit 25]
-    [--baseline] [--analyze N] --out NEW_DIR
-
 Connects with PGHOST, PGUSER, ... (no service files; verified TLS), read-only by
 `PGOPTIONS`, an asserted `transaction_read_only` and one READ ONLY snapshot per query that
 ends in ROLLBACK. Each query replays `PgRepo::search` (`SEARCH_SIMILARITY_TIERS`, stop at the
@@ -97,9 +94,9 @@ class Psql:
         deadline = time.monotonic() + REPLY_TIMEOUT_S
         while True:
             try:
-                if (remaining := deadline - time.monotonic()) <= 0:
+                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if time.monotonic() > deadline:  # a line queued after the deadline is still late
                     raise queue.Empty
-                line = self.lines.get(timeout=remaining)
             except queue.Empty:
                 self.proc.kill()
                 raise SystemExit(f"no psql reply in {REPLY_TIMEOUT_S} s")
@@ -107,7 +104,8 @@ class Psql:
                 break
             line = line.rstrip("\n")
             if line.startswith(MARK + " "):
-                return rows, times, errors + [f"SQLSTATE {line.split()[-1]}"] * (line.split()[-1] != "00000")
+                failed = line.split()[-1] != "00000"  # a failed send's output is diagnostics, never rows
+                return ([] if failed else rows), times, errors + [f"SQLSTATE {line.split()[-1]}"] * failed
             if timing := re.match(r"^Time: ([0-9.]+) ms", line):
                 times.append(float(timing.group(1)))
             elif line.startswith(("ERROR:", "FATAL:", "psql:")):

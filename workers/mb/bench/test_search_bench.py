@@ -25,8 +25,7 @@ RELEASE = node("Bitmap Heap Scan", "mb_release", plans=[node("Bitmap Index Scan"
 GOOD = node("Limit", plans=[node("Result", plans=[node("Sort", plans=[RELEASE]), ARTIST])])
 
 
-def blank():
-    return {"errors": [], "plan_violations": []}
+BLANK = {"errors": [], "plan_violations": []}
 
 
 class BenchTest(unittest.TestCase):
@@ -50,15 +49,14 @@ class BenchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "q.json"
             path.write_text(json.dumps({"searches": ["", "x", " ", "a\tb"]}), encoding="utf-8")
-            with self.assertRaises(SystemExit):
-                bench.load_sample([str(path)], 0, 157)
+            self.assertRaises(SystemExit, bench.load_sample, [str(path)], 0, 157)
 
     def test_every_failure_path_fails_the_run(self):
-        self.assertFalse(bench.record_failed(blank()))
-        self.assertTrue(bench.record_failed({**blank(), "baseline_errors": ["ERROR: canceling"]}))
-        self.assertTrue(bench.record_failed({**blank(), "parity": False}))
+        self.assertFalse(bench.record_failed(BLANK))
+        self.assertTrue(bench.record_failed({**BLANK, "baseline_errors": ["ERROR: canceling"]}))
+        self.assertTrue(bench.record_failed({**BLANK, "parity": False}))
         for reply in (([], [], []), ([], [], ["ERROR: canceling statement"])):
-            record = blank()
+            record = {"errors": [], "plan_violations": []}
             self.assertIsNone(bench.explain(mock.Mock(**{"send.return_value": reply}), "0.3", "ANALYZE, ", "x", record))
             self.assertEqual(record["plan_violations"], ["no plan at floor 0.3"])
             self.assertTrue(bench.record_failed(record))
@@ -72,24 +70,28 @@ class BenchTest(unittest.TestCase):
             psql.lines = queue.Queue()
 
             def write(text):
-                sql = text.splitlines()[1:-1]
+                *sql, echo = text.splitlines()
+                self.assertEqual((sql.pop(0), echo), ("\\set LAST_ERROR_SQLSTATE 00000", f"\\echo {bench.MARK} :LAST_ERROR_SQLSTATE"))
                 step = "BEGIN" if sql[0].startswith("BEGIN") else sql[-1].split(" ")[0]
-                for line in replies.get(step, []) + ["FEHLER:  abgebrochen", f"{bench.MARK} 57014"] * (step == fail_on) + [
-                        f"{bench.MARK} 00000"] * (step != fail_on):
+                state = "57014" if step == fail_on else "00000"  # psql interpolates its own SQLSTATE
+                for line in replies.get(step, []) + ["FEHLER:  abgebrochen"] * (step == fail_on) + [
+                        echo.removeprefix("\\echo ").replace(":LAST_ERROR_SQLSTATE", state)]:
                     psql.lines.put(line + "\n")
             psql.proc = mock.Mock(stdin=mock.Mock(write=write))
             return psql
         args = mock.Mock(limit=25, baseline=True, analyze=1)
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(bench.bench(fake(None), ["0.7"], ["the hunter"], args, Path(tmp)), 0)
-            for step in ("DEALLOCATE", "SET"):
+            for step in ("DEALLOCATE", "SET", "EXECUTE"):
                 self.assertEqual(bench.bench(fake(step), ["0.7"], ["the hunter"], args, Path(tmp)), 1)
+            self.assertEqual(json.loads((Path(tmp) / "queries.jsonl").read_text())["rows"], 0)  # no phantom hits
+            with mock.patch.object(bench.time, "monotonic", side_effect=[0, 0, 61]), self.assertRaises(SystemExit):
+                fake(None).send("SELECT 1;")  # a marker queued after the deadline is refused
             with self.assertRaises(SystemExit):
                 bench.bench(fake("SELECT"), ["0.7"], ["the hunter"], args, Path(tmp))
 
     def test_admission_matches_the_worker(self):
-        self.assertEqual([bench.admitted(q) for q in (" ab ", "a\tb", "a" * 100 + "  ", "a  " * 40, "a\x1cb")],
-                         [True, False, True, False, False])
+        self.assertEqual([bench.admitted(q) for q in (" ab ", "a\tb", "a" * 100 + "  ", "a  " * 40, "a\x1cb")], [True, False, True, False, False])
 
     def test_nearest_rank_percentiles(self):
         self.assertEqual([bench.pct(range(1, 1001), p) for p in (0.5, 0.95, 0.99)], [500, 950, 990])
