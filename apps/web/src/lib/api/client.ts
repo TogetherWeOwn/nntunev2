@@ -503,10 +503,9 @@ function toReleaseTrack(value: unknown): TrackRequestTrack | null {
 }
 
 function toPlanFeature(value: unknown): PlanTrackRequestFeature | null {
-	const row = value as { plan_id?: unknown; revision?: unknown; features?: { track_requests?: Record<string, unknown> } } | null;
+	const row = value as { plan_id?: unknown; features?: { track_requests?: Record<string, unknown> } } | null;
 	const feature = row?.features?.track_requests;
-	// The revision sits beside `updated_at` or on the plan row.
-	const revision = feature?.revision ?? row?.revision;
+	const revision = feature?.revision;
 	if (!row || !isTrackRequestPlanId(row.plan_id) || feature == null || typeof feature.enabled !== 'boolean' ||
 		(feature.monthly_quota !== null && !isTrackRequestQuota(feature.monthly_quota)) || !isEpoch(feature.updated_at) ||
 		!isCount(revision))
