@@ -100,12 +100,31 @@ const TWIN: [&str; 5] = [
 const VARIOUS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 const SHARED_ISRC: &str = "USBBB8700001";
 
+/// The shared Various Artists row, which tests running at once both need:
+/// a serializable conflict on it is retried.
+async fn various(client: &tokio_postgres::Client) {
+    let sql = format!(
+        "INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
+         ON CONFLICT DO NOTHING"
+    );
+    for _ in 0..10 {
+        match client.batch_execute(&sql).await {
+            Err(e)
+                if e.code()
+                    == Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE) => {}
+            done => return done.unwrap(),
+        }
+    }
+    panic!("the Various Artists row stayed contended");
+}
+
 /// Ambiguity the bounds and filters must not hide: a second recording whose
 /// title has a leading tab, an ISRC that sorts after 20 others on one of two
 /// recordings, and a Various Artists compilation that is never evidence.
 #[tokio::test]
 async fn mirror_evidence_keeps_ambiguity_visible() {
     let client = super::postgres_tests::connect().await;
+    various(&client).await;
     let [artist, release, one, two, comp] = TWIN;
     let earlier: Vec<_> = (1..=20)
         .map(|n| format!("('{two}', 'AAAAA00000{n:02}')"))
@@ -113,8 +132,6 @@ async fn mirror_evidence_keeps_ambiguity_visible() {
     client
         .batch_execute(&format!(
             "INSERT INTO mb_artist (mbid, name) VALUES ('{artist}', 'Twin Fixture');
-             INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
-               ON CONFLICT DO NOTHING;
              INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
                ('{release}', '{artist}', 'Twin Album'), ('{comp}', '{VARIOUS}', 'Comp');
              INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
@@ -171,14 +188,13 @@ const C: &str = "c3c3c3c3-0000-4000-8000-0000000000";
 #[tokio::test]
 async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
     let client = super::postgres_tests::connect().await;
+    various(&client).await;
     client
         .batch_execute(&format!(
             "INSERT INTO mb_artist (mbid, name) VALUES ('{C}01', 'Credit Fixture'), \
                ('{C}02', 'Other Performer'), ('{C}03', 'Fixture N'' Credit'), \
                ('{C}04', 'Prolific Fixture'), ('{C}05', 'Fixture North-Star'), \
                ('{C}06', 'Fixture NorthXStar'), ('{C}07', '\u{a0}Credit Fixture');
-             INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
-               ON CONFLICT DO NOTHING;
              INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
                ('{C}10', '{C}01', 'Album'), ('{C}11', '{VARIOUS}', 'Comp'), \
                ('{C}12', '{C}02', 'Theirs'), ('{C}13', '{C}03', 'Lone'), \
