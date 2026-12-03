@@ -59,6 +59,30 @@ CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
 
 
 class ProductionLaunchConfig(unittest.TestCase):
+    def test_first_launch_api_secrets_preserve_legacy_key_bytes(self):
+        session, vault = b"\xfb" * 32, b"\xff" * 32
+        env = {"SESSION_SECRET_BASE64": _b64.b64encode(session).decode(),
+               "VAULT_KEK_BASE64": _b64.b64encode(vault).decode(),
+               "EMAIL_API_KEY": "synthetic-mail", "EMAIL_WEBHOOK_URL": "https://example.invalid/send"}
+        rendered = launch.first_launch_api_secrets(env)
+        self.assertEqual(rendered, env | {
+            "SESSION_SECRET_BASE64": _b64.urlsafe_b64encode(session).decode().rstrip("="),
+            "VAULT_KEK_BASE64": _b64.urlsafe_b64encode(vault).decode().rstrip("="),
+        })
+        self.assertEqual(launch.first_launch_api_secrets(rendered), rendered)
+
+    def test_first_launch_api_secrets_refuse_invalid_key_material(self):
+        valid = _b64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
+        env = {"SESSION_SECRET_BASE64": valid, "VAULT_KEK_BASE64": valid,
+               "EMAIL_API_KEY": "synthetic-mail", "EMAIL_WEBHOOK_URL": "https://example.invalid/send"}
+        for name, bad in (("SESSION_SECRET_BASE64", ""),
+                          ("SESSION_SECRET_BASE64", valid + "\n"),
+                          ("SESSION_SECRET_BASE64", valid[:-1] + "B"),
+                          ("SESSION_SECRET_BASE64", _b64.b64encode(bytes(31)).decode()),
+                          ("VAULT_KEK_BASE64", _b64.b64encode(bytes(33)).decode())):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                launch.first_launch_api_secrets(env | {name: bad})
+
     def test_api_starts_unrouted_and_disarmed(self):
         config = launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,))
         self.assertEqual(config["name"], "nntune-api")

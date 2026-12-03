@@ -2587,11 +2587,13 @@ class WiringTests(Base):
         }
         plan["streamSecrets"] = {key: "synthetic" for key in (*config.PLAY_SECRETS,
             "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID", "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY")}
+        app_keys = {"SESSION_SECRET_BASE64": b"\xfb" * 32, "VAULT_KEK_BASE64": b"\xff" * 32}
         env = dict(DEPLOY_SHA=plan["sha"], CLOUDFLARE_ACCOUNT_ID=plan["account"], CLOUDFLARE_API_TOKEN="synthetic",
                    PRODUCTION_API_HYPERDRIVE_ID="e" * 32, PRODUCTION_DB_CA_CERTIFICATE_ID="fixture-ca",
                    PRODUCTION_DB_HOST="synthetic.psdb.cloud", PRODUCTION_DB_RUNTIME_LOGIN="runtime.fixture-branch",
                    PRODUCTION_INVITES_REQUIRED="true", PRODUCTION_SUBSONIC_ENABLED="false",
-                   **{key: "synthetic" for key in config.APP_SECRETS})
+                   EMAIL_API_KEY="synthetic", EMAIL_WEBHOOK_URL="https://example.invalid/send",
+                   **{key: base64.b64encode(value).decode() for key, value in app_keys.items()})
 
         def hyperdrive(request, timeout):
             ident = request.full_url.rsplit("/", 1)[1]
@@ -2611,6 +2613,9 @@ class WiringTests(Base):
             self.assertEqual(companion["vars"], measured["vars"] | {"PRIVATE_TRIAL_COMPANION_UPLOAD": "true"})
             self.assertEqual(load("api-companion-secrets"), load("api-secrets") | plan["companionApiSecrets"])
             self.assertEqual({key: load("api-secrets")[key] for key in roles}, roles)
+            self.assertEqual({key: load("api-secrets")[key] for key in app_keys},
+                             {key: base64.urlsafe_b64encode(value).decode().rstrip("=")
+                              for key, value in app_keys.items()})
             for login in ("synthetic_app", "synthetic_app.other-branch", "alias.fixture-branch"):
                 with self.subTest(origin_login=login), patch.dict(users, {ids["APP"]: login}):
                     with self.assertRaisesRegex(Refused, "Synthetic database scope or TLS differs"):
