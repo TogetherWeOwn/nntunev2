@@ -6,6 +6,7 @@ use super::transitions::THROTTLE_DEADLINE_SECS;
 use super::*;
 
 const OTHER: &str = "33333333-3333-4333-8333-333333333333";
+const UPC: &str = "012345678905";
 
 fn matched(d: &Deps, target: Target, now: i64) -> FulfilmentJob {
     enqueue(d, "r1", target);
@@ -40,7 +41,7 @@ fn fetching(job: &FulfilmentJob) -> (FetchScope, Option<&str>) {
 }
 
 /// The reasons of a job waiting for review.
-fn reasons(job: &FulfilmentJob) -> Vec<&str> {
+fn why(job: &FulfilmentJob) -> Vec<&str> {
     let State::NeedsReview { reasons, .. } = &job.state else {
         panic!("{job:?}")
     };
@@ -84,21 +85,20 @@ fn a_release_match_fetches_the_album_and_full_album_widens_human_recordings() {
 
 #[test]
 fn unsure_matches_wait_for_review_with_reasons() {
-    let unsure = MatchOutcome::NeedsReview {
-        reasons: vec![ReviewReason::IsrcLengthMismatch],
-    };
+    let reasons = vec![ReviewReason::IsrcLengthMismatch];
+    let unsure = MatchOutcome::NeedsReview { reasons };
     let job = matched(&deps(unsure), recording(), 0);
-    assert_eq!(reasons(&job), ["isrc_length_mismatch"]);
+    assert_eq!(why(&job), ["isrc_length_mismatch"]);
     let other = MatchOutcome::RecordingMatch {
         recording_mbid: OTHER.into(),
         basis: MatchBasis::ArtistTitleLength,
     };
     let job = matched(&deps(other), recording(), 0);
-    assert_eq!(reasons(&job), ["matched_other_mbid"]);
+    assert_eq!(why(&job), ["matched_other_mbid"]);
     let job = matched(&deps(isrc_match()), release(), 0);
-    assert_eq!(reasons(&job), ["matched_other_mbid"]);
+    assert_eq!(why(&job), ["matched_other_mbid"]);
     let job = matched(&deps(album_on(OTHER)), release(), 0);
-    assert_eq!(reasons(&job), ["matched_other_mbid"]);
+    assert_eq!(why(&job), ["matched_other_mbid"]);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn review_lists_are_bounded_and_unknown_targets_fail() {
     let mut d = deps(isrc_match());
     d.source.results.clear();
     let job = matched(&d, recording(), 0);
-    assert_eq!(reasons(&job), ["no_source_candidates"]);
+    assert_eq!(why(&job), ["no_source_candidates"]);
     let mut d = deps(isrc_match());
     let hits = (0..20).map(|n| track(&format!("u{n}"), 1)).collect();
     d.source.results.insert("GBAAA0000001".into(), hits);
@@ -116,7 +116,10 @@ fn review_lists_are_bounded_and_unknown_targets_fail() {
     let State::NeedsReview { candidates, .. } = &job.state else {
         panic!("{job:?}")
     };
-    assert_eq!(candidates.len(), 20);
+    assert_eq!(
+        (candidates.len(), d.source.searches.borrow().len()),
+        (20, 1)
+    );
 
     let mut unknown = recording();
     unknown.mbid = OTHER.into();
@@ -138,16 +141,14 @@ fn search_errors_back_off_wait_or_fail() {
         job = block_on(match_target(&d, job, 0)).unwrap();
         assert_eq!((job.attempts, job.due_at), (attempts, due));
     }
-    let cap = MusicSourceError::ConcurrencyCapReached {
-        retry_after_s: None,
-    };
+    let retry_after_s = None;
+    let cap = MusicSourceError::ConcurrencyCapReached { retry_after_s };
     d.source.errors.borrow_mut().push(cap);
     let job = block_on(match_target(&d, job, 0)).unwrap();
     assert_eq!((job.attempts, job.due_at), (6, POLL_SECS));
 
-    let limited = MusicSourceError::RateLimited {
-        retry_after_s: Some(30),
-    };
+    let retry_after_s = Some(30);
+    let limited = MusicSourceError::RateLimited { retry_after_s };
     let d = deps(isrc_match());
     *d.source.errors.borrow_mut() = vec![limited; 3];
     let mut job = matched(&d, recording(), 1_000);
@@ -177,16 +178,20 @@ fn a_release_match_without_a_source_album_waits_for_review() {
     albumless.album_source_id = None;
     let isrc = "GBAAA0000001".to_string();
     d.source.results.insert(isrc, vec![albumless]);
-    assert_eq!(reasons(&matched(&d, release(), 0)), ["no_source_album"]);
+    assert_eq!(why(&matched(&d, release(), 0)), ["no_source_album"]);
 }
 
 #[test]
-fn a_repeat_hit_with_new_barcode_evidence_is_looked_up_again() {
-    let mut d = deps(isrc_match());
+fn a_barcode_hit_is_looked_up_again_when_its_evidence_changes() {
+    let mut d = deps(MatchOutcome::NeedsReview { reasons: vec![] });
+    d.mirror.hints.get_mut(REL).unwrap().barcodes = vec![UPC.into()];
+    d.source.results.clear();
     let mut rich = track("t1", 1);
-    rich.upc = Some(Upc::parse("012345678905").unwrap());
-    d.source.results.insert("Artist/Title".into(), vec![rich]);
-    let key = "t1@012345678905".to_string();
+    rich.upc = Some(Upc::parse(UPC).unwrap());
+    let mut sparse = rich.clone();
+    sparse.disc_number = None;
+    d.source.results.insert(UPC.into(), vec![sparse, rich]);
+    let key = format!("t1@{UPC}/1");
     d.mirror.outcomes.insert(key, album_on(REL));
     let job = matched(&d, release(), 0);
     assert_eq!(fetching(&job), (FetchScope::Album, Some(REL)));

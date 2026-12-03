@@ -37,9 +37,7 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
         };
         for track in found {
             let candidate = Candidate::from(&track);
-            // A repeat id is looked up again only with other barcode evidence.
-            let seen = |c: &Candidate| c.source_id == candidate.source_id && c.upc == candidate.upc;
-            if candidates.iter().any(seen) {
+            if candidates.contains(&candidate) {
                 continue;
             }
             let outcome = d.mirror().match_track(&track).await?;
