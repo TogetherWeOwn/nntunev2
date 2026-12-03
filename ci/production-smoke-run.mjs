@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cloudflare, HEX, UUID, requireMatch } from './production-first-launch-provider.mjs';
+import { cloudflare, HEX, UUID, requireMatch, WorkerVersionRetirementError } from './production-first-launch-provider.mjs';
 import { assertSmokeWindow } from './production-first-launch.mjs';
 import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
 import { measureProductionSmoke, publishProductionCompanion, waitForSmokeApiVersion } from './production-smoke-measure.mjs';
@@ -52,7 +52,10 @@ try {
     }, AbortSignal.any([signal.signal, AbortSignal.timeout((plan.expiresAt - now) * 1000 - 20_000)]));
     writeFileSync(join(env.RUNNER_TEMP, 'production-smoke-deployments.json'), JSON.stringify(deployments), { flag: 'wx' });
   }
-} catch {
+} catch (error) {
+  if (process.argv[2] === 'disarm' && error instanceof WorkerVersionRetirementError) {
+    console.error(`::error::Worker version retirement refused with HTTP ${error.status}, codes [${error.codes.join(', ')}].`);
+  }
   console.error('::error::Protected production smoke or recovery refused. Reconcile synthetic custody and both Worker allocations.');
   process.exitCode = 1;
 }

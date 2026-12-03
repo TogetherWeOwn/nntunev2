@@ -9,6 +9,16 @@ const ROOT = 'https://api.cloudflare.com/client/v4';
 export const HEX = /^[0-9a-f]{32}$/;
 export const SHA = /^[0-9a-f]{40}$/;
 export const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const WORKER_VERSION = /^\/accounts\/[0-9a-f]{32}\/workers\/workers\/[0-9a-f]{32}\/versions\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+export class WorkerVersionRetirementError extends Error {
+  constructor(status, errors) {
+    super('Cloudflare Worker version retirement refused');
+    this.status = status;
+    this.codes = Array.isArray(errors) ? errors.map(error => error?.code)
+      .filter(code => Number.isSafeInteger(code) && code > 0 && code <= 9_999_999).slice(0, 8) : [];
+  }
+}
 
 export function requireMatch(condition, reason) {
   if (!condition) throw new Error(reason);
@@ -23,13 +33,15 @@ export function cloudflare(token, request = fetch) {
       body: body === undefined ? undefined : JSON.stringify(body),
     }).catch(() => { throw new Error('Cloudflare request outcome unknown'); });
     if (reply.status === 404 && allowAbsent) return null;
-    requireMatch(reply.ok, 'Cloudflare refused with HTTP ' + reply.status);
+    const retirement = method === 'DELETE' && WORKER_VERSION.test(path);
+    requireMatch(reply.ok || retirement, 'Cloudflare refused with HTTP ' + reply.status);
     const data = await reply.json().catch(error => {
       if (error instanceof SyntaxError) return null;
       throw new Error('Cloudflare request outcome unknown', { cause: error });
     });
-    requireMatch(data?.success === true && workerRequestHasNoErrors(path, method, data.errors),
-      'Cloudflare result unavailable');
+    const confirmed = reply.ok && data?.success === true && workerRequestHasNoErrors(path, method, data.errors);
+    if (retirement && !confirmed) throw new WorkerVersionRetirementError(reply.status, data?.errors);
+    requireMatch(confirmed, 'Cloudflare result unavailable');
     return data;
   };
 }
