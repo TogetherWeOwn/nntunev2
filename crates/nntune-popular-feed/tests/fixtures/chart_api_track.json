@@ -1,0 +1,18 @@
+{
+ "id": 4015341011,
+ "title": "Dai Dai",
+ "isrc": "USQX92602558",
+ "duration": 223,
+ "track_position": 1,
+ "disk_number": 1,
+ "release_date": "2026-05-14",
+ "type": "track",
+ "artist": {
+  "id": 160,
+  "name": "Shakira"
+ },
+ "album": {
+  "id": 980745831,
+  "title": "Dai Dai"
+ }
+}

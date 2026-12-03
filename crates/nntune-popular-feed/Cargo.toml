@@ -1,0 +1,15 @@
+[package]
+name = "nntune-popular-feed"
+version = "0.1.0"
+edition = "2021"
+description = "Dormant popular-tracks auto-feed for the missing-track request queue: ListenBrainz client and planner (native + wasm32)"
+license = "MIT"
+repository = "https://github.com/TogetherWeOwn/nntunev2"
+
+[lib]
+name = "nntune_popular_feed"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

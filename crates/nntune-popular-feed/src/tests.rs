@@ -1,0 +1,135 @@
+//! Fixtures are source responses recorded on 2026-12-03, trimmed to the
+//! fields the parsers read (tags dropped).
+
+use super::*;
+
+const LB_ARTIST: &str = include_str!("../tests/fixtures/artist_top_recordings.json");
+const API_CHART: &str = include_str!("../tests/fixtures/chart_api_tracks.json");
+const API_TRACK: &str = include_str!("../tests/fixtures/chart_api_track.json");
+const DM: &str = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
+const SILENCE: &str = "8caee4aa-bc6e-454d-b8ab-16695a398c75";
+const VIOLATOR: &str = "f534d67f-8da8-485f-9758-f92edab6d4ee";
+// Invented IDs: no real recording-to-genre association is committed.
+const GENRE: &str = "00000000-0000-4000-8000-00000000000a";
+const TAGGED: &str = "00000000-0000-4000-8000-00000000000b";
+const UNTAGGED: &str = "00000000-0000-4000-8000-00000000000c";
+
+fn names(entries: &[Entry]) -> Vec<(u32, &str, &str)> {
+    entries
+        .iter()
+        .map(|e| (e.position, e.artist.as_str(), e.title.as_str()))
+        .collect()
+}
+
+#[test]
+fn listenbrainz_keeps_exact_ids_and_skips_rows_without_a_recording_mbid() {
+    let all = listenbrainz::parse_artist_top(LB_ARTIST.as_bytes(), &[]).unwrap();
+    assert_eq!(all.len(), 8);
+    assert_eq!(names(&all)[0], (1, "Depeche Mode", "Enjoy the Silence"));
+    assert_eq!(all[0].recording_mbid.as_deref(), Some(SILENCE));
+    assert_eq!(all[0].release_mbid.as_deref(), Some(VIOLATOR));
+    assert_eq!(all[0].artist_mbids, [DM]);
+    let rows = format!(
+        r#"[{{"recording_mbid":null}},{{"recording_mbid":"../{UNTAGGED}"}},
+            {{"recording_mbid":"{}","release_mbid":"x","artist_mbids":["{DM}","x"]}}]"#,
+        UNTAGGED.to_uppercase()
+    );
+    let one = listenbrainz::parse_artist_top(rows.as_bytes(), &[]).unwrap();
+    assert_eq!(
+        (one.len(), one[0].position),
+        (1, 3),
+        "ranks survive skipped rows"
+    );
+    assert_eq!(one[0].recording_mbid.as_deref(), Some(UNTAGGED));
+    assert_eq!(
+        (one[0].release_mbid.as_deref(), &one[0].artist_mbids[..]),
+        (None, &[DM.to_owned()][..])
+    );
+    let many = format!(
+        "[{}]",
+        vec![format!(r#"{{"recording_mbid":"{UNTAGGED}"}}"#); 30].join(",")
+    );
+    let capped = listenbrainz::parse_artist_top(many.as_bytes(), &[]).unwrap();
+    assert_eq!(capped.len(), listenbrainz::PER_ARTIST);
+    assert_eq!(
+        listenbrainz::parse_artist_top(b"{}", &[]),
+        Err(FeedError::Malformed)
+    );
+}
+
+#[test]
+fn listenbrainz_genre_blocklist_applies_while_parsing_and_no_tag_is_kept() {
+    let tagged = format!(
+        r#"[{{"recording_mbid":"{TAGGED}","tags":[{{"tag":"t","genre_mbid":"{GENRE}"}}]}},
+            {{"recording_mbid":"{UNTAGGED}","tags":[{{"tag":"t"}}]}}]"#
+    );
+    for blocked in [GENRE.to_owned(), GENRE.to_uppercase()] {
+        let kept = listenbrainz::parse_artist_top(tagged.as_bytes(), &[blocked]).unwrap();
+        assert_eq!(names(&kept), [(2, "", "")]);
+        assert_eq!(kept[0].recording_mbid.as_deref(), Some(UNTAGGED));
+        assert!(!serde_json::to_string(&kept).unwrap().contains("genre"));
+    }
+}
+
+#[test]
+fn chart_api_lists_tracks_and_reads_the_isrc() {
+    let entries = chart_api::parse_chart(API_CHART.as_bytes()).unwrap();
+    assert_eq!(entries.len(), 10);
+    assert_eq!(names(&entries)[0], (1, "Shakira", "Dai Dai"));
+    assert_eq!(entries[0].track_ref.as_deref(), Some("4015341011"));
+    let isrc = chart_api::parse_track_isrc(API_TRACK.as_bytes()).unwrap();
+    assert_eq!(isrc.as_deref(), Some("USQX92602558"));
+    assert_eq!(
+        chart_api::parse_track_isrc(br#"{"isrc":"usqx9260255"}"#),
+        Ok(None)
+    );
+    assert_eq!(
+        chart_api::parse_track_isrc(br#"{"isrc":" usqx92602558 "}"#),
+        Ok(isrc)
+    );
+}
+
+#[test]
+fn chart_api_errors_inside_a_200_are_typed() {
+    let quota = br#"{"error":{"type":"Exception","message":"Quota limit exceeded","code":4}}"#;
+    assert_eq!(chart_api::parse_chart(quota), Err(FeedError::RateLimited));
+    assert_eq!(
+        chart_api::parse_track_isrc(quota),
+        Err(FeedError::RateLimited)
+    );
+    let none = br#"{"error":{"type":"DataException","message":"no data","code":800}}"#;
+    assert_eq!(
+        (
+            chart_api::parse_chart(none),
+            chart_api::parse_track_isrc(none)
+        ),
+        (Ok(vec![]), Ok(None))
+    );
+    let other = br#"{"error":{"code":300}}"#;
+    assert_eq!(chart_api::parse_chart(other), Err(FeedError::Upstream(200)));
+    assert_eq!(chart_api::parse_chart(b"{}"), Err(FeedError::Malformed));
+    for positional in [&b"[null, []]"[..], b"[null, null, 1]"] {
+        assert_eq!(
+            chart_api::parse_chart(positional),
+            Err(FeedError::Malformed)
+        );
+        assert_eq!(
+            chart_api::parse_track_isrc(positional),
+            Err(FeedError::Malformed)
+        );
+    }
+    assert_eq!(chart_api::parse_chart(br#"{"data":[]}"#), Ok(vec![]));
+    let partial =
+        br#"{"data":[{"id":1,"title":"T"},{"id":2,"title":" T2 ","artist":{"name":"A"}}]}"#;
+    assert_eq!(
+        names(&chart_api::parse_chart(partial).unwrap()),
+        [(2, "A", "T2")]
+    );
+}
+
+#[test]
+fn ids_are_validated() {
+    assert!(is_mbid(DM) && !is_mbid(&DM.to_uppercase()) && !is_mbid(&DM[1..]));
+    assert!(is_isrc("USQX92602558") && is_isrc("GBAYE0601498"));
+    assert!(!is_isrc("usqx92602558") && !is_isrc("US-QX9-26-02558") && !is_isrc("USQX9260255X"));
+}
