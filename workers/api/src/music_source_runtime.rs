@@ -117,9 +117,11 @@ async fn fetch(request: HttpRequest) -> Result<HttpResponse, TransportError> {
         .map_err(|_| TransportError::Network)?;
     let headers = response.headers().entries().collect();
     let body = match response.stream() {
-        Ok(stream) => read_capped(stream, MAX_RESPONSE_BYTES).await?,
-        // A response without a body stream (for example 204) has no bytes.
-        Err(_) => Vec::new(),
+        Ok(stream) if !(300..400).contains(&response.status_code()) => {
+            read_capped(stream, MAX_RESPONSE_BYTES).await?
+        }
+        // No body stream (for example 204), or a redirect that is never followed.
+        _ => Vec::new(),
     };
     Ok(HttpResponse {
         status: response.status_code(),
