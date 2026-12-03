@@ -45,23 +45,11 @@ fn a_confirmed_match_runs_through_to_playable_and_notifies() {
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
     let job = d.store.job("r1").unwrap();
-    assert!(
-        matches!(
-            job.state,
-            State::Fetching {
-                source_job_id: Some(_),
-                ..
-            }
-        ),
-        "{job:?}"
-    );
+    assert!(job.state.source_job_id().is_some(), "{job:?}");
     assert_eq!(job.due_at, POLL_SECS);
-    assert_eq!(
-        started_kinds(&d),
-        vec![(FetchKind::Track, "t1".to_string())]
-    );
+    let track = vec![(FetchKind::Track, "t1".to_string())];
+    assert_eq!(started_kinds(&d), track);
     assert_eq!(d.source.started.borrow()[0].client_ref.as_str(), "r1");
-
     complete(&d, "r1", vec![file("f1", 1)]);
     assert_eq!(block_on(on_source_callback(&d, "sj-r1", 5)), Ok(true));
     block_on(run_tick(&d, 5)).unwrap();
@@ -71,9 +59,28 @@ fn a_confirmed_match_runs_through_to_playable_and_notifies() {
     let submitted = d.ingest.submitted.borrow();
     assert_eq!(submitted.len(), 1);
     assert_eq!(submitted[0].file.recording_mbid.as_deref(), Some(REC));
-    assert_eq!(
-        submitted[0].file.sha256.as_deref(),
-        Some("ab".repeat(32).as_str())
-    );
+    let sha = "ab".repeat(32);
+    assert_eq!(submitted[0].file.sha256.as_deref(), Some(sha.as_str()));
     assert!(!format!("{:?}", submitted[0].link).contains("secret-token"));
+}
+
+#[test]
+fn a_missing_target_file_or_failed_ingest_fails_without_notice() {
+    let mut d = deps(album_match());
+    d.settings.fetch_full_album = true;
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f2", 2), file("f3", 3)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let reason = "target_file_missing".to_string();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+    let mut d = deps(isrc_match());
+    d.ingest.outcome = Some(IngestStatus::Failed { reason: "x" });
+    enqueue(&d, "r2", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r2", vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let reason = "ingest_failed".to_string();
+    assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
+    assert!(d.store.notices().is_empty());
 }
