@@ -61,21 +61,28 @@ pub(super) fn isrc_sql() -> String {
 const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
      '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
 
-/// Artists by escaped `ILIKE` pattern `$1` (trigram-indexed, never Various
-/// Artists), their releases, then recordings on them titled like `$2`, one
-/// row per (recording, release artist). `over` says a bound was hit, or that
-/// some hit's own release is by an artist outside the match (a compilation
-/// credit is no proof of who performed it). One row always comes back.
+/// Every character Rust's `char::is_whitespace` accepts, which the matcher's
+/// fold trims from a credit's edges.
+const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+     \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+
+/// Artists whose edge-trimmed name matches escaped `ILIKE` pattern `$1`
+/// (trigram-indexed, never Various Artists), their releases, then recordings
+/// on them titled like `$2`, one row per (recording, release artist). `over`
+/// says a bound was hit, or that some hit's own release is by another artist
+/// than the release it was found on (a credit there is no proof of who
+/// performed it; Various Artists homes excepted). One row always comes back.
 pub(super) fn artist_title_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
     let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
     format!(
-        "WITH artists AS (SELECT mbid FROM mb_artist WHERE name ILIKE $1 \
+        "WITH artists AS (SELECT mbid FROM mb_artist WHERE name ILIKE '%' || $1 || '%' \
+           AND btrim(name, '{WHITESPACE}') ILIKE $1 \
            AND mbid <> '{VARIOUS_ARTISTS}'::uuid ORDER BY mbid LIMIT 21), \
          releases AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
            WHERE r.artist_mbid IN (SELECT mbid FROM artists) ORDER BY r.mbid LIMIT 1001), \
          hits AS (SELECT DISTINCT rec.mbid, rec.title, rec.duration_ms, a.name AS artist_name, \
-             coalesce(hr.artist_mbid NOT IN (SELECT mbid FROM artists) \
+             coalesce(hr.artist_mbid <> rel.artist_mbid \
                AND hr.artist_mbid <> '{VARIOUS_ARTISTS}'::uuid, false) AS foreign_home \
            FROM releases rel JOIN mb_artist a ON a.mbid = rel.artist_mbid \
            JOIN mb_track t ON t.release_mbid = rel.mbid \

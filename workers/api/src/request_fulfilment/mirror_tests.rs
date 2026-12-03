@@ -39,7 +39,7 @@ fn every_lookup_is_bound_and_a_cut_short_list_is_detectable() {
     assert!(isrc_sql().ends_with("WHERE i.isrc = $1 ORDER BY rec.mbid LIMIT $2 + 1"));
     let text = artist_title_sql();
     for needle in [
-        "name ILIKE $1",
+        "') ILIKE $1 AND mbid <>",
         "'89ad4ac3-39f7-470e-963a-56509c546377'::uuid ORDER BY mbid LIMIT 21)",
         "LIMIT 1001)",
         "LIMIT $3 + 1)",
@@ -47,7 +47,8 @@ fn every_lookup_is_bound_and_a_cut_short_list_is_detectable() {
         "> 1000",
         "FROM hits) > $3 OR coalesce(",
         "bool_or(foreign_home) FROM hits), false) AS over",
-        "hr.artist_mbid NOT IN (SELECT mbid FROM artists)",
+        "hr.artist_mbid <> rel.artist_mbid",
+        "name ILIKE '%' || $1 || '%' AND btrim(name, '\t\n",
         "translate(rec.title, '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')",
         "coalesce(o.isrc = $4, false)",
     ] {
