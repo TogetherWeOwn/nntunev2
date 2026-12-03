@@ -116,6 +116,7 @@ pub mod subsonic_staging;
 pub mod subsonic_staging_response;
 pub mod target_identity;
 pub mod taste_signal;
+pub mod track_requests;
 pub mod vault;
 pub mod webauthn;
 pub mod worker_entry;
