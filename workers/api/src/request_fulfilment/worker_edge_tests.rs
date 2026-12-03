@@ -85,10 +85,8 @@ fn auto_popular_jobs_never_widen_or_notify() {
     let auto = enqueue_request(&d, &auto_id, recording(), Requester::AutoFeed, 0);
     assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
     block_on(run_tick(&d, 0)).unwrap();
-    assert_eq!(
-        started_kinds(&d),
-        vec![(FetchKind::Track, "t1".to_string())]
-    );
+    let kinds = started_kinds(&d);
+    assert_eq!(kinds, vec![(FetchKind::Track, "t1".to_string())]);
     complete(&d, &auto_id, vec![file("f1", 1)]);
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     assert_eq!(d.store.job(&auto_id).unwrap().state, State::Playable);
@@ -133,10 +131,8 @@ fn the_simultaneous_cap_holds_the_second_fetch() {
     block_on(run_tick(&d, 0)).unwrap();
     assert_eq!(d.source.started.borrow().len(), 1);
     let held = d.store.job("r2").unwrap();
-    assert!(
-        !held.state.holds_source_slot() && held.attempts == 0,
-        "{held:?}"
-    );
+    let waits = !held.state.holds_source_slot() && held.attempts == 0;
+    assert!(waits, "{held:?}");
     complete(&d, "r1", vec![file("f1", 1)]);
     block_on(run_tick(&d, POLL_SECS)).unwrap();
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
@@ -249,12 +245,9 @@ fn an_overdue_fetch_keeps_its_slot_and_an_overdue_ingest_fails() {
     let d = deps(isrc_match());
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
-    // Polls, waits and retries leave the phase's clock alone.
+    // Polls and waits leave the phase's clock alone.
     block_on(run_tick(&d, POLL_SECS)).unwrap();
-    let job = d.store.job("r1").unwrap();
-    assert_eq!(job.updated_at, 0);
-    let retried = super::transitions::retry(&d.settings, job.clone(), "x", 999);
-    assert_eq!(retried.updated_at, 0);
+    assert_eq!(d.store.job("r1").unwrap().updated_at, 0);
     // With no way to cancel, the source job keeps its slot until it ends.
     block_on(run_tick(&d, DAYS_2)).unwrap();
     let job = d.store.job("r1").unwrap();
@@ -270,8 +263,16 @@ fn an_overdue_fetch_keeps_its_slot_and_an_overdue_ingest_fails() {
     block_on(run_tick(&d, 0)).unwrap();
     complete(&d, "r2", vec![file("f1", 1)]);
     block_on(run_tick(&d, POLL_SECS)).unwrap();
-    assert_eq!(d.store.job("r2").unwrap().state.as_str(), "ingesting");
-    block_on(run_tick(&d, POLL_SECS + DAYS_2)).unwrap();
+    // A pending poll and a retried error keep the deadline, which beats a retry.
+    let (retryable, code) = (true, "ingest_busy");
+    for at in [2 * POLL_SECS, 3 * POLL_SECS, POLL_SECS + DAYS_2] {
+        let busy = (at > 2 * POLL_SECS).then_some(HandoffError { retryable, code });
+        d.ingest.poll_errors.borrow_mut().extend(busy);
+        let job = d.store.job("r2").unwrap();
+        let phase = (job.updated_at, job.state.as_str());
+        assert_eq!(phase, (POLL_SECS, "ingesting"));
+        block_on(run_tick(&d, at.max(job.due_at))).unwrap();
+    }
     let reason = "ingest_overdue".to_string();
     assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
 }
@@ -284,10 +285,9 @@ fn a_status_naming_another_item_fails_the_job() {
         enqueue(&d, "r1", recording());
         block_on(run_tick(&d, 0)).unwrap();
         complete(&d, "r1", vec![file("f1", 1)]);
-        let mut jobs = d.source.jobs.borrow_mut();
-        let job = jobs.get_mut("sj-r1").unwrap();
-        (job.kind, job.source_id) = (kind, SourceId::parse(id).unwrap());
-        drop(jobs);
+        if let Some(job) = d.source.jobs.borrow_mut().get_mut("sj-r1") {
+            (job.kind, job.source_id) = (kind, SourceId::parse(id).unwrap());
+        }
         block_on(run_tick(&d, POLL_SECS)).unwrap();
         let reason = "source_job_mismatch".to_string();
         assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });

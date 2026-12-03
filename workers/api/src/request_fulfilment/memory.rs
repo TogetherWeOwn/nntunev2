@@ -132,13 +132,14 @@ impl FulfilmentStore for MemoryStore {
 
 /// Ingest fake: idempotent per (request, file), refuses unverifiable files;
 /// known tickets poll as `outcome` (default playable), pending for a file id
-/// in `pending`, or a permanent error for one in `broken`.
+/// in `pending`, or a permanent error for one in `broken`, after `poll_errors`.
 #[derive(Default)]
 pub struct FakeIngest {
     pub submitted: RefCell<Vec<PulledFile>>,
     pub outcome: Option<IngestStatus>,
     pub pending: Vec<String>,
     pub broken: Vec<String>,
+    pub poll_errors: RefCell<Vec<HandoffError>>,
 }
 
 impl IngestHandoff for FakeIngest {
@@ -161,6 +162,9 @@ impl IngestHandoff for FakeIngest {
     async fn poll(&self, ticket_id: &str) -> Result<IngestStatus, HandoffError> {
         let submitted = self.submitted.borrow();
         let known = submitted.iter().any(|f| ticket(f) == ticket_id);
+        if let Some(e) = self.poll_errors.borrow_mut().pop() {
+            return Err(e);
+        }
         let has = |l: &Vec<String>| l.iter().any(|f| ticket_id.ends_with(&format!(":{f}")));
         if has(&self.broken) {
             return Err(HandoffError {
