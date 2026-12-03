@@ -209,14 +209,14 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
                ('{C}24', '{C}12', 'Borrowed Song', 150000), ('{C}25', '{C}13', 'Lone Song', 150000), \
                ('{C}26', '00000000-0000-4000-8000-0000000000e1', 'Only Song', 120000), \
                ('{C}27', '{C}15', 'Star Song', 160000), ('{C}28', '{C}10', 'Spaced Song', 210000), \
-               ('{C}29', '{C}16', 'Spaced Song', 210300);
+               ('{C}29', '{C}16', 'Spaced Song', 210300), ('{C}30', '{C}11', 'Guest Song', 170000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{C}10', '{C}20', 1, 1), ('{C}11', '{C}20', 1, 1), ('{C}10', '{C}21', 1, 2), \
                ('{C}10', '{C}22', 1, 3), ('{C}10', '{C}23', 1, 4), ('{C}10', '{C}24', 1, 5), \
                ('{C}12', '{C}24', 1, 1), ('{C}13', '{C}25', 1, 1), \
                ('00000000-0000-4000-8000-0000000000e1', '{C}26', 1, 1), \
                ('{C}14', '{C}27', 1, 1), ('{C}15', '{C}27', 1, 1), ('{C}10', '{C}28', 1, 6), \
-               ('{C}16', '{C}29', 1, 1);"
+               ('{C}16', '{C}29', 1, 1), ('{C}10', '{C}30', 1, 7), ('{C}11', '{C}30', 1, 2);"
         ))
         .await
         .unwrap();
@@ -267,6 +267,12 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
             "Spaced Song",
             210_000,
             "the no-break-space credit is seen",
+        ),
+        (
+            "Credit Fixture",
+            "Guest Song",
+            170_000,
+            "a lone compilation-homed guest",
         ),
     ] {
         assert_eq!(outcome(artist, title, ms).await, ambiguous, "{why}");
