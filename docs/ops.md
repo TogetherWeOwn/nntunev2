@@ -836,6 +836,24 @@ reported a shared app origin with different users/databases, caching enabled
 and `origin_connection_limit = 60`; verify current settings at deployment.
 A metadata GET is not an ongoing SQL connectivity or privilege test.
 
+That default of 60 is unsafe for any login with its own `CONNECTION LIMIT`.
+Hyperdrive keeps idle pooled sessions open up to its cap. In the Rank 158
+Window 3 rehearsal, the default pool used up the 4-connection auth login and the
+ingest route returned 503. Every Hyperdrive config for a capped login must
+set `origin_connection_limit` strictly below that role's limit, with at least
+one connection of headroom, because the cap is soft and can overshoot by one.
+The rehearsal passed with role limits of 6 and pools of 5. For the production
+ingest logins, the [reviewed connection plan](../ci/production-ingest-connection-plan.json)
+holds both numbers. The
+[feature-arm workflow](../.github/workflows/production-feature-arm.yml) checks
+it twice. `verify-logins` requires each live role's limit to match the plan,
+and `ingest-hyperdrive` and `api-arm` run it before refusing any Hyperdrive
+whose cap is absent or not below that limit by the headroom. Repair a config
+made earlier with the default cap by changing only its cap in place
+(`wrangler hyperdrive update <id> --origin-connection-limit 5`). That keeps
+the ID serving and rollback versions bind. Then re-dispatch
+`ingest-hyperdrive` so the workflow reads it back.
+
 A future shared MB read config would couple staging/prod load, cache behavior
 and outages. Import must use a separately verified least-privilege importer,
 not the read binding, and still competes for the same connection/compute budget.
@@ -1273,6 +1291,43 @@ If Wrangler uploads Stream but the version readback fails, treat the
 previous mode as unknown. Clear the upload, playback and private journey arms
 and use the same protected disable deploy before retrying with a fresh invite. A failed
 readback gives no serving evidence.
+
+### Headless playback staging
+
+Set the repository variable `HEADLESS_PLAYBACK_STAGING_ENABLED=true` to arm
+[headless playback](playback-leases.md) on staging. The next protected
+`deploy.yml` push then deploys the staging API with `HEADLESS_PLAYBACK = "1"`
+and `STREAM_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"`. An empty
+or `false` value leaves both unset; any other value fails the job.
+`deploy-production.yml` never sets either.
+
+Prerequisites:
+
+- The staging API holds `NATIVE_REST_PEPPER_BASE64`,
+  `NATIVE_REST_PEPPER_VERSION` and `PLAY_GRANT_SECRET` in Worker secret
+  custody, and `nntune-stream-staging` holds the same `PLAY_GRANT_SECRET`.
+- `stream-staging.nntune.com` is a Workers custom domain on
+  `nntune-stream-staging`. The operator attaches it in Cloudflare because the
+  deploy token cannot write DNS; Stream deploys leave it attached. It has no
+  Access application: the Worker serves only grant-bearing
+  `GET /play/{track_id}` requests. When [artwork](artwork.md) is armed, an API
+  Worker route also serves anonymous cached art at `/v1/art/*` on this
+  hostname. After any Stream deploy, an unauthenticated `GET /play/x` must
+  answer 401.
+- `GET /v1/tracks` and `GET /v1/tracks/{id}` read the catalogue mirror, so
+  they answer 503 until the [MB staging mirror](#operator-runbook-enabling-staging-mb--staging-ingest)
+  is armed.
+
+The acceptance fixture is one synthetic `example.test` account with an
+active subscription and one library row for a real (CC0) mirror release. Its
+`ntk_` key has `stream:read` and `library:read`, expires after 30 days and is
+staged as the `staging` environment secret `HEADLESS_ACCEPTANCE_KEY`. One of
+its recordings has a generated test tone in `nntunev2-audio-staging` under
+the legacy `track/{recording}` pointer. Dispatch
+`headless-staging-acceptance.yml` on `main` with that recording and the
+plan's `max_concurrent_streams`. To disarm, unset the variable and push.
+Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
+only after an art-disarmed staging API deploy has succeeded.
 
 ### Gate incident reporting
 

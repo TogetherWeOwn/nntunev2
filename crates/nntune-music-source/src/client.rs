@@ -15,7 +15,7 @@ const BACKOFF_CAP_MS: u32 = 4_000;
 
 /// A [`crate::MusicSource`] over HTTP. The per-key job cap
 /// (`max_concurrent_jobs`) is enforced by the caller's queue; the source's
-/// own `429 concurrency_limit` surfaces as
+/// own `429 jobs_in_flight_limit` surfaces as
 /// [`MusicSourceError::ConcurrencyCapReached`] and is never retried inline.
 pub struct HttpMusicSource<T> {
     config: MusicSourceConfig,
@@ -103,7 +103,7 @@ fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, MusicSource
         200..=299 if !fits => Err(MusicSourceError::BadResponse("response too large")),
         200..=299 => serde_json::from_slice(&response.body)
             .map_err(|_| MusicSourceError::BadResponse("invalid JSON")),
-        400 => Err(MusicSourceError::BadRequest),
+        400 | 422 => Err(MusicSourceError::BadRequest),
         401 | 403 => Err(MusicSourceError::Unauthorized),
         404 => Err(MusicSourceError::NotFound),
         429 => {
@@ -111,7 +111,7 @@ fn decode<R: DeserializeOwned>(response: &HttpResponse) -> Result<R, MusicSource
                 true => serde_json::from_slice(&response.body).unwrap_or_default(),
                 false => serde_json::Value::Null,
             };
-            if body["error"] == "concurrency_limit" {
+            if body["error"] == "jobs_in_flight_limit" {
                 Err(MusicSourceError::ConcurrencyCapReached { retry_after_s })
             } else {
                 Err(MusicSourceError::RateLimited { retry_after_s })

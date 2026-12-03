@@ -89,6 +89,8 @@ def psql(root):
                                           "end": end, "offset": offset,
                                           "valid": copies["stage"], "poison": copies["poison"], "sql": sql})
             print(end)
+        elif "max(updated_at) >" in sql and "FROM mb_recording_artist;" in sql:
+            print("t" if json.loads((root / "config.json").read_text()).get("credits_newer") else "f")
         elif "SELECT last_packet FROM mb_import_state" in sql:
             print(state["last_packet"])
         elif "UPDATE mb_import_state SET last_packet" in sql:

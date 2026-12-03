@@ -1878,6 +1878,35 @@ ${mbMirror}`);
     ]);
   });
 
+  test('generated TOML arms headless playback with the paired stream origin only when enabled', () => {
+    const generator = jobSection(deployWorkflow, 'staging-api')
+      .split('      - name: Generate staging wrangler.toml\n')[1]!.split('\n      - ')[0]!;
+    expect(generator, 'the generator reads the repository arm variable').toContain(
+      '          HEADLESS_PLAYBACK_STAGING_ENABLED: ${{ vars.HEADLESS_PLAYBACK_STAGING_ENABLED }}\n',
+    );
+    const armed = generateConfig({ HEADLESS_PLAYBACK_STAGING_ENABLED: 'true' });
+    expect(armed.status, armed.output).toBe(0);
+    expect(parseToml(armed.toml!)).toMatchObject({
+      env: { staging: { vars: {
+        HEADLESS_PLAYBACK: '1',
+        STREAM_PUBLIC_ORIGIN: 'https://stream-staging.nntune.com',
+      } } },
+    });
+    for (const value of [undefined, '', 'false']) {
+      const off = generateConfig(value === undefined ? {} : { HEADLESS_PLAYBACK_STAGING_ENABLED: value });
+      expect(off.status, off.output).toBe(0);
+      const vars = (parseToml(off.toml!) as { env: { staging: { vars: Record<string, string> } } }).env.staging.vars;
+      expect(vars, `${value}`).not.toHaveProperty('HEADLESS_PLAYBACK');
+      expect(vars, `${value}`).not.toHaveProperty('STREAM_PUBLIC_ORIGIN');
+    }
+    for (const value of ['TRUE', '1', 'yes', 'true ']) {
+      const bad = generateConfig({ HEADLESS_PLAYBACK_STAGING_ENABLED: value });
+      expect(bad.status, value).not.toBe(0);
+      expect(bad.output).toContain('HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true');
+      expect(bad.toml, 'no config is written for an invalid arm').toBeUndefined();
+    }
+  });
+
   test('the pinned staging deploy consumes that config and injects BUILD_SHA', () => {
     const section = jobSection(deployWorkflow, 'staging-api');
     const step = section.split('      - name: Deploy api to staging\n')[1]?.split('\n      - ')[0];
@@ -2890,6 +2919,27 @@ test.describe('deployed-build identity wiring (static pin)', () => {
     expect(section).toContain('api_deploy_outcome: ${{ needs.staging-api.outputs.outcome }}');
     expect(stagingWorkflow).toContain('API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}');
     expect(section).not.toContain('rev-parse');
+  });
+
+  test('the journey takes the headless arm the same-run API deployed, never the repo variable', () => {
+    const api = jobSection(deployWorkflow, 'staging-api');
+    // Unknown (empty) unless this run deployed the API.
+    expect(api).toContain(
+      "headless_playback: ${{ steps.deployment.outputs.deployed == 'true' && steps.headless.outputs.armed || '' }}",
+    );
+    const record = (api.split('      - name: Record headless playback arm\n')[1] ?? '').split('\n      - name: ')[0];
+    expect(record).toContain('id: headless');
+    expect(record).toContain('working-directory: workers/api');
+    expect(record).toContain(`grep -Eq '^[[:space:]]*HEADLESS_PLAYBACK = "1"[[:space:]]*$' wrangler.toml`);
+    expect(api.indexOf('- name: Record headless playback arm')).toBeGreaterThan(
+      api.indexOf('- name: Generate staging wrangler.toml'),
+    );
+    expect(jobSection(deployWorkflow, 'post-deploy-e2e')).toContain(
+      'api_headless_playback: ${{ needs.staging-api.outputs.headless_playback }}',
+    );
+    const journey = jobSection(stagingWorkflow, 'e2e');
+    expect(journey).toContain('API_HEADLESS_PLAYBACK: ${{ inputs.api_headless_playback }}');
+    expect(journey).not.toContain('vars.HEADLESS_PLAYBACK_STAGING_ENABLED');
   });
 
   test('the e2e job exposes EXPECTED_BUILD_SHA from inputs.expected_sha', () => {
@@ -4001,5 +4051,73 @@ test.describe('staging-only QA seam flag (static pin)', () => {
     );
     expect(prod).not.toContain('QA_CODE_SEAM');
     expect(prod).not.toContain('QA_AUTH_TOKEN');
+  });
+});
+
+test.describe('headless staging acceptance workflow', () => {
+  const workflow = readFileSync(new URL('headless-staging-acceptance.yml', workflowDir), 'utf8');
+  const script = workflow.split('      - name: Run the acceptance client\n')[1]?.match(/        run: \|\n((?:          [^\n]*\n?)+)/)?.[1]
+    ?.replace(/^ {10}/gm, '');
+  const valid = {
+    NNTUNE_ACCEPTANCE_KEY: 'ntk_synthetic',
+    NNTUNE_ACCEPTANCE_TRACK_ID: 'ad3babf1-dcaf-4a93-9e46-bb8d6452c83a',
+    MAX_STREAMS: '2',
+  };
+
+  function runWithStub(env: Record<string, string>) {
+    const bin = mkdtempSync(join(process.env.PAPERCLIP_RUN_SCRATCH_DIR || tmpdir(), 'acceptance-stub-'));
+    try {
+      const marker = join(bin, 'ran');
+      // The marker path reaches the stub as data, never as shell source.
+      writeFileSync(join(bin, 'python3'), '#!/bin/sh\necho "$@" > "$ACCEPTANCE_STUB_MARKER"\n');
+      chmodSync(join(bin, 'python3'), 0o755);
+      const result = runShell(script!, { ...env, ACCEPTANCE_STUB_MARKER: marker, PATH: `${bin}:${process.env.PATH}` });
+      return { ...result, args: existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined };
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
+  }
+
+  test('runs only on protected main with read-only contents', () => {
+    expect(workflow).toMatch(/^on:\n  workflow_dispatch:\n/m);
+    expect(workflow).toContain("github.ref == 'refs/heads/main' && github.ref_protected &&");
+    expect(workflow).toContain('permissions:\n  contents: read\n');
+    expect(workflow).toContain('NNTUNE_ACCEPTANCE_BASE_URL: https://staging.nntune.com\n');
+  });
+
+  test('the run step binds the staged key, Access token and dispatch inputs', () => {
+    const step = workflow.split('      - name: Run the acceptance client\n')[1]!;
+    for (const binding of [
+      'NNTUNE_ACCEPTANCE_KEY: ${{ secrets.HEADLESS_ACCEPTANCE_KEY }}',
+      'NNTUNE_ACCEPTANCE_TRACK_ID: ${{ inputs.track_id }}',
+      'MAX_STREAMS: ${{ inputs.max_streams }}',
+      'CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}',
+      'CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}',
+    ]) {
+      expect(step.split('        run: |\n')[0], binding).toContain(`          ${binding}\n`);
+    }
+  });
+
+  test('valid inputs invoke the client with the stream leg required', () => {
+    expect(script).toBeDefined();
+    const ok = runWithStub(valid);
+    expect(ok.status, ok.output).toBe(0);
+    expect(ok.args).toBe('-I workers/api/tests/api_acceptance.py --max-streams 2 --require-stream');
+  });
+
+  test('a missing key or malformed input fails before the client runs', () => {
+    for (const bad of [
+      { NNTUNE_ACCEPTANCE_KEY: '' },
+      { NNTUNE_ACCEPTANCE_KEY: 'atk_synthetic' },
+      { NNTUNE_ACCEPTANCE_TRACK_ID: 'AD3BABF1-DCAF-4A93-9E46-BB8D6452C83A' },
+      { NNTUNE_ACCEPTANCE_TRACK_ID: 'x; true' },
+      { MAX_STREAMS: '0' },
+      { MAX_STREAMS: '10' },
+      { MAX_STREAMS: '2 --skip' },
+    ]) {
+      const result = runWithStub({ ...valid, ...bad });
+      expect(result.status, JSON.stringify(bad)).not.toBe(0);
+      expect(result.args, JSON.stringify(bad)).toBeUndefined();
+    }
   });
 });

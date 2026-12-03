@@ -7,6 +7,9 @@ Record the reviewed commit, run and job links, serving build and version IDs,
 fixture receipt references, and pass or stop verdicts. Keep connection details,
 keys, passwords, cookies, invite codes and cohort values in secure custody.
 
+To restore the Kofra setup after a withdrawal and measure first byte, use
+[Re-arm Kofra private playback on staging](private-staging-rearm.md).
+
 ## Setup and trial
 
 If dedicated PostgreSQL provisioning stops partway through, use the

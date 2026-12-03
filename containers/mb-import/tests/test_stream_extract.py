@@ -889,11 +889,12 @@ class RecordingRecordingProjectionTest(ProjectionTestCase):
                     else:
                         self.assertEqual((self.curated / self.output).read_bytes(), b"")
 
-    def test_import_only_keeps_ten_tables_despite_non_video_type_mismatch(self):
+    def test_import_only_keeps_import_tables_despite_non_video_type_mismatch(self):
         baseline = self.run_etl(self.raw)
         self.assertEqual(baseline.returncode, 0, baseline.stderr)
         tables = ("artist", "release_group", "release", "recording", "track", "url",
-                  "artist_url", "recording_url", "recording_music_video", "recording_isrc")
+                  "artist_url", "recording_url", "recording_music_video", "recording_isrc",
+                  "recording_artist", "recording_redirect", "artist_redirect")
         expected = {f"mbdump-{table}.tsv": (self.curated / f"mbdump-{table}.tsv").read_bytes()
                     for table in tables}
         link = self.raw / "link"

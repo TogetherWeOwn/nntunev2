@@ -1,0 +1,7 @@
+{
+  "headroom": 1,
+  "logins": {
+    "auth": { "role_connection_limit": 6, "hyperdrive_origin_connection_limit": 5 },
+    "writer": { "role_connection_limit": 6, "hyperdrive_origin_connection_limit": 5 }
+  }
+}

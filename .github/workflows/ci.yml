@@ -1037,7 +1037,8 @@ jobs:
           psql postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_ci -X -v ON_ERROR_STOP=1 \
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
-            -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci'
+            -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
           prefix='track_requests::postgres_tests::'
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
           inventory="$(cargo test "${args[@]}" -- --list)"
@@ -1049,6 +1050,8 @@ jobs:
           grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
           grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
+          cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -1621,19 +1624,21 @@ jobs:
       # Apply only the mirror-target migrations (base 0001 + importer 0014
       # + track membership 0016 + replication ledger 0017 + W6b slice
       # 0030 + slimming 0065, so the importer runs without the dropped
-      # recording FK/index); app migrations need the full app schema
+      # recording FK/index, + credits/redirects 0070); app migrations need the full app schema
       # and run in api-migrations.
       - name: Apply mirror migrations
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql
+        run: |
+          psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql
         env:
-          DATABASE_URL: host=localhost port=5432 user=postgres dbname=postgres
+          DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           # These pre-convention migrations carry no search_path header, so pin
           # the session exactly like workers/api/tests/run_migration_tests.sh.
           PGOPTIONS: '-c search_path=public,pg_catalog'
       - name: Run import integration suite in the shipped image
         run: >-
           docker run --rm --network host
-          -e DATABASE_URL='host=localhost port=5432 user=postgres dbname=postgres'
+          -e DATABASE_URL='host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch'
           -e ALLOW_TEST_TRUNCATE=1
           -v "$GITHUB_WORKSPACE/containers/mb-import/test-import.sh:/job/test-import.sh:ro"
           mb-import:ci bash /job/test-import.sh
@@ -2480,7 +2485,7 @@ jobs:
           set -euo pipefail
           cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/staging-body-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
-          STAGING_BODY_WASM_JS="$RUNNER_TEMP/staging-body-js/nntune_api.js" node --test workers/api/tests/staging_body_wasm.cjs workers/api/tests/staging_request_wasm.cjs
+          STAGING_BODY_WASM_JS="$RUNNER_TEMP/staging-body-js/nntune_api.js" node --test workers/api/tests/staging_body_wasm.cjs workers/api/tests/staging_request_wasm.cjs workers/api/tests/music_source_transport_wasm.cjs
       - name: Exercise unmounted staging admission through Worker responses
         if: matrix.leg == 'ledger'
         run: STAGING_BODY_WASM_JS="$RUNNER_TEMP/ledger-js/nntune_api.js" node --test workers/api/tests/staging_dispatch_wasm.cjs

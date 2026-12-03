@@ -20,6 +20,7 @@ from stream_extract import members, read_exact
 
 HOST = "metabrainz.org"
 ARCHIVE_LIMIT = 32 << 20
+PACKET_TABLES = frozenset(FIELD_COUNTS) - {"recording_gid_redirect", "artist_gid_redirect"}  # ADR 0016
 MEMBER_LIMIT = 48 << 20
 METADATA = {"TIMESTAMP", "SCHEMA_SEQUENCE", "REPLICATION_SEQUENCE"}
 PENDING = {"dbmirror_pending", "dbmirror_pendingdata"}
@@ -164,7 +165,7 @@ def changes(pending, pending_data):
             raise ValueError("invalid pending operation")
         transaction = int(xid)
         table = TABLE.fullmatch(decode_copy_text(qualified))
-        allowed = table[1] if table and table[1] in FIELD_COUNTS else None
+        allowed = table[1] if table and table[1] in PACKET_TABLES else None
         operations[sequence] = (transaction, allowed, operation)
         last_in_transaction[transaction] = max(last_in_transaction.get(transaction, 0), sequence)
 

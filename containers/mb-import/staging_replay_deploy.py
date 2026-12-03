@@ -42,6 +42,7 @@ CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
 MIRROR_SCHEMA = {
     "0064_mb_cc0_refresh_state.sql": "01c4e5389b2a8f7a3c06e3d72e45a4e8e65818b8861f720574b123182b440df9",
     "0065_mb_mirror_slim.sql": "c0e8c4fe4c13a9fe1f0255d93fcd115cd7a879906d3503844def8132b285a93d",
+    "0070_mb_recording_credits.sql": "1c02beb2effc873918a7e3c8f1990371f9535244febc32046f61d2df0a91139e",
 }
 DISK_CAP = 50 * 1024 ** 3
 RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")
@@ -66,6 +67,10 @@ SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
 
 class Refused(Exception):
     pass
+
+
+class FirstCycleRunning(Refused):
+    """The first catch-up outlived the wait; it keeps running under the unit's own start timeout."""
 
 
 def require(condition, reason):
@@ -208,10 +213,11 @@ def stop():
 
 
 def unit_off(unit):
-    output = command("systemctl", "show", "--property=ActiveState,UnitFileState", unit).decode().splitlines()
+    output = command("systemctl", "show", "--property=ActiveState,UnitFileState,Job", unit).decode().splitlines()
     inactive = {"ActiveState=inactive", "ActiveState=failed"}.intersection(output)
     enabled = {"UnitFileState=enabled", "UnitFileState=enabled-runtime"}.intersection(output)
-    return bool(inactive) and not enabled
+    # A start job queued behind its ordering dependencies leaves the unit inactive.
+    return bool(inactive) and not enabled and "Job=" in output
 
 
 def check_credentials():
@@ -232,7 +238,12 @@ def install(read, runtime):
     env_file = "".join(f"{key}={quoted(value)}\n" for key, value in runtime.items() if key.startswith("PG"))
     publish(Path("/etc/nntunev2/mb-replay.env"), env_file.encode(), 0o600)
     command("systemctl", "daemon-reload")
-    command("systemctl", "start", SERVICE, timeout=1900)
+    try:
+        command("systemctl", "start", SERVICE, timeout=1900)
+    except subprocess.TimeoutExpired:
+        # Stopping now could interrupt a SQLite write and leave a hot journal that the
+        # read-only plan cannot open. The timer is still disabled, so let the cycle finish.
+        raise FirstCycleRunning("first_cycle_still_running") from None
 
 
 def mirror_entries(read):
@@ -420,6 +431,8 @@ def run(request):
             require(int(caught_up.split("|")[0]) > 190836 and source_state(caught_up) == caught_up,
                     "first_cycle_not_committed")
             command("systemctl", "enable", "--now", TIMER)
+        except FirstCycleRunning:
+            raise
         except Exception:
             stop()
             raise
