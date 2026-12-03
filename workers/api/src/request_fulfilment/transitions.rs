@@ -26,7 +26,6 @@ pub(super) fn fail(job: Job, reason: &str, now: i64) -> Job {
 /// Waits without spending an attempt (a capped or rate-limited key).
 pub(super) fn wait(mut job: Job, s: Option<u32>, code: &str, now: i64) -> Job {
     job.due_at = now + s.map_or(POLL_SECS, |s| i64::from(s.clamp(1, 3600)));
-    job.updated_at = now;
     job.last_error = Some(code.to_owned());
     job
 }
@@ -38,7 +37,6 @@ pub(super) fn retry(settings: &FulfilmentSettings, mut job: Job, code: &str, now
         return fail(job, code, now);
     }
     job.due_at = now + (POLL_SECS << job.attempts.min(6)).min(3600);
-    job.updated_at = now;
     job.last_error = Some(code.to_owned());
     job
 }

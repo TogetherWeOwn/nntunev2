@@ -20,6 +20,11 @@ pub trait FulfilmentDeps {
     fn callback_url(&self) -> Option<String> {
         None
     }
+    /// Trusted wall-clock seconds, read for each signed link as it arrives;
+    /// `None` uses the tick's start.
+    fn now_unix(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Every fake wired together, with settings the test controls.
