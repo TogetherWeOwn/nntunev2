@@ -2,6 +2,9 @@
 """Render production Worker configuration and the apex cutover topology."""
 
 import argparse
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -129,17 +132,83 @@ def stream_config(env):
     return config
 
 
+def ingest_policy(env):
+    """The one-credential production policy the armed ingest route admits."""
+    try:
+        policy = json.loads(env.get("PRODUCTION_PROGRAMMATIC_INGEST_POLICY", ""))
+    except json.JSONDecodeError:
+        policy = None
+    uuids = ("environment", "library", "configuration", "root_version")
+    credentials = policy.get("credentials") if isinstance(policy, dict) else None
+    if not (isinstance(policy, dict) and set(policy) == {*uuids, "credentials"}
+            and all(isinstance(policy[key], str) and re.fullmatch(UUID_V4, policy[key]) for key in uuids)
+            and isinstance(credentials, list) and len(credentials) == 1
+            and isinstance(credentials[0], dict) and set(credentials[0]) == {"id", "hmac_sha256"}
+            and isinstance(credentials[0]["id"], str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", credentials[0]["id"])
+            and isinstance(credentials[0]["hmac_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", credentials[0]["hmac_sha256"])):
+        raise ValueError("PRODUCTION_PROGRAMMATIC_INGEST_POLICY is missing or invalid")
+    return json.dumps(policy, separators=(",", ":"), sort_keys=True)
+
+
+def native_pepper(env):
+    """The Worker accepts only canonical unpadded base64url of 32 to 256 bytes."""
+    raw = env.get("PRODUCTION_NATIVE_REST_PEPPER_BASE64", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43,342}", raw):
+        raise ValueError("PRODUCTION_NATIVE_REST_PEPPER_BASE64 is missing or invalid")
+    try:
+        decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    except ValueError:
+        decoded = b""
+    if not 32 <= len(decoded) <= 256 or base64.urlsafe_b64encode(decoded).rstrip(b"=").decode() != raw:
+        raise ValueError("PRODUCTION_NATIVE_REST_PEPPER_BASE64 is missing or invalid")
+    return raw
+
+
+def ingest_secrets(env):
+    policy = ingest_policy(env)
+    version = checked(env, "PRODUCTION_NATIVE_REST_PEPPER_VERSION", r"[1-9][0-9]{0,5}")
+    # The arm must admit exactly the namespace and credential row the database phase seeded.
+    try:
+        seed = json.loads(env.get("PRODUCTION_PROGRAMMATIC_INGEST_SEED", ""))
+    except json.JSONDecodeError:
+        seed = None
+    admitted = json.loads(policy)
+    if not (isinstance(seed, dict) and seed.get("environment") == admitted["environment"]
+            and seed.get("library") == admitted["library"]
+            and seed.get("credential_id") == admitted["credentials"][0]["id"]
+            and seed.get("key_hmac") == admitted["credentials"][0]["hmac_sha256"]
+            and seed.get("pepper_version") == version):
+        raise ValueError("PRODUCTION_PROGRAMMATIC_INGEST_SEED does not match the policy")
+    pepper = native_pepper(env)
+    # The smoke bearer must be the Worker's display shape and match the admitted HMAC.
+    bearer = env.get("PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER", "")
+    decoded = base64.urlsafe_b64decode(pepper + "=" * (-len(pepper) % 4))
+    if not (re.fullmatch(r"ntk_[A-Za-z0-9]{43}", bearer) and hmac.compare_digest(
+            hmac.new(decoded, bearer.encode(), hashlib.sha256).hexdigest(), admitted["credentials"][0]["hmac_sha256"])):
+        raise ValueError("PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER does not match the policy")
+    return {
+        "PROGRAMMATIC_INGEST_POLICY": policy,
+        "PROGRAMMATIC_INGEST_MEDIA_ROOT": checked(env, "PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT", r"[0-9a-f]{64}"),
+        "PROGRAMMATIC_INGEST_DATABASE_OID": checked(env, "PRODUCTION_DATABASE_OID", r"[1-9][0-9]{0,9}"),
+        "NATIVE_REST_PEPPER_BASE64": pepper,
+        "NATIVE_REST_PEPPER_VERSION": version,
+    }
+
+
 def kofra_secrets(env, worker, config):
     fields = {"ACCESS_KEY_ID": r"[a-zA-Z0-9]{1,128}", "SECRET_ACCESS_KEY": r"[!-~]{1,256}"}
     variables = config["vars"]
+    extra = {}
     if worker == "api" and variables.get("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED") == "true":
         role, prefix = "RW", "KOFRA_S3_RW"
+        extra = ingest_secrets(env)
     elif worker == "stream" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
         role, prefix = "RO", "PRIVATE_PLAYBACK_S3_ENV"
     else:
         raise ValueError("Kofra secrets require an armed production Worker")
-    return {f"{prefix}_{field}": checked(env, f"KOFRA_S3_{role}_{field}", pattern)
-            for field, pattern in fields.items()}
+    return {**{f"{prefix}_{field}": checked(env, f"KOFRA_S3_{role}_{field}", pattern)
+               for field, pattern in fields.items()}, **extra}
 
 
 def edge_plan(env):
