@@ -707,6 +707,7 @@ version = "0.1.0"
 name = "nntune-test-music-source"
 version = "0.1.0"
 dependencies = [
+ "hmac",
  "serde_json",
  "sha2",
 ]

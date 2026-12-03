@@ -3,8 +3,11 @@
 //! Tests call [`MusicSourceStub::handle`] as their HTTP transport, with the
 //! clock injected as `now` (unix seconds). See `README.md` for the contract.
 
+mod delivery;
 pub mod flac;
 mod jobs;
+
+pub use delivery::{callback_signature, Callback};
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -33,9 +36,14 @@ pub const DEFAULT_UPC: &str = "000000026123";
 
 #[derive(Clone, Debug)]
 pub struct StubConfig {
+    /// Public base URL used in signed file links (no trailing `/`).
+    pub base_url: String,
     pub api_keys: Vec<String>,
     /// Maximum queued + running jobs per key.
     pub concurrency_cap: usize,
+    /// Lifetime of signed file links, and the secret that signs them.
+    pub link_ttl_secs: u64,
+    pub link_secret: Vec<u8>,
     pub catalogue: Vec<CatalogueTrack>,
     /// Seconds after creation at which a job turns `running`, then terminal.
     pub start_after_secs: u64,
@@ -88,8 +96,11 @@ impl StubConfig {
             })
             .collect();
         Self {
+            base_url: "https://music.example.com".into(),
             api_keys: vec![api_key.into()],
             concurrency_cap: 1,
+            link_ttl_secs: 300,
+            link_secret: b"stub-link-secret".to_vec(),
             catalogue,
             start_after_secs: 1,
             complete_after_secs: 3,
@@ -135,6 +146,7 @@ struct State {
     jobs: Vec<jobs::Job>,
     /// `(key, Idempotency-Key)` to the index of the job it created.
     idempotency: HashMap<(String, String), usize>,
+    outbox: Vec<Callback>,
 }
 
 pub struct MusicSourceStub {
@@ -209,7 +221,19 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 impl MusicSourceStub {
+    /// Panics on a configuration the client would reject: links must sit on
+    /// a public `https://` dotted host and live 1 to 300 seconds.
     pub fn new(config: StubConfig) -> Self {
+        let host = config.base_url.strip_prefix("https://").unwrap_or_default();
+        let dotted = host.contains('.') && !host.contains(['/', '?', '#', ':', '@']);
+        assert!(
+            dotted,
+            "base_url must be https:// on a dotted host with no path"
+        );
+        assert!(
+            (1..=300).contains(&config.link_ttl_secs),
+            "link_ttl_secs must be 1..=300"
+        );
         Self {
             config,
             state: Mutex::new(State::default()),
@@ -224,6 +248,7 @@ impl MusicSourceStub {
     /// Serve one request at time `now` (unix seconds).
     pub fn handle(&self, request: &Request, now: u64) -> Response {
         let mut state = self.state.lock().unwrap();
+        self.advance(&mut state, now);
         let (path, query) = split_url(&request.url);
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         let method = request.method.to_ascii_uppercase();
@@ -236,6 +261,9 @@ impl MusicSourceStub {
             url: request.url.clone(),
             authorized: key.is_some(),
         });
+        if let (["v1", "files", file_id], "GET") = (segments.as_slice(), method.as_str()) {
+            return self.file(&state, file_id, &query, now);
+        }
         let Some(key) = key else {
             return error(401, "unauthorized", "missing or unknown API key");
         };
@@ -246,6 +274,9 @@ impl MusicSourceStub {
                 Some(job) => respond(200, self.job_json(job, now)),
                 None => error(404, "not_found", "unknown job"),
             },
+            (["v1", "jobs", id, "files", file_id, "link"], "POST") => {
+                self.link(&state, &key, id, file_id, now)
+            }
             _ => error(404, "not_found", "unknown route"),
         }
     }
