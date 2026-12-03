@@ -353,6 +353,135 @@ pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Respo
     response.body = body.to_string();
 }
 
+const COLOR_FIELD: &str = "cover_dominant_color";
+const COLOR_BATCH: usize = 100;
+const COLOR_DEADLINE_MS: u64 = 1_500;
+
+/// Visits each catalogue row that carries a release cover colour, with the
+/// key naming its release MBID.
+fn color_rows(
+    path: &str,
+    body: &mut serde_json::Value,
+    mut visit: impl FnMut(&mut serde_json::Map<String, serde_json::Value>, &'static str),
+) {
+    let (release, tracks) = match path {
+        "/v1/releases" => (None, body.as_array_mut().map(|rows| (rows, "mbid"))),
+        "/v1/tracks" => (None, body.as_array_mut().map(|rows| (rows, "release_mbid"))),
+        detail
+            if detail
+                .strip_prefix("/v1/releases/")
+                .is_some_and(|mbid| !mbid.contains('/')) =>
+        {
+            let Some(detail) = body.as_object_mut() else {
+                return;
+            };
+            let mut release = None;
+            let mut tracks = None;
+            for (name, value) in detail.iter_mut() {
+                match name.as_str() {
+                    "release" => release = value.as_object_mut(),
+                    "tracks" => tracks = value.as_array_mut().map(|rows| (rows, "release_mbid")),
+                    _ => {}
+                }
+            }
+            (release, tracks)
+        }
+        _ => return,
+    };
+    if let Some(release) = release {
+        visit(release, "mbid");
+    }
+    if let Some((rows, key)) = tracks {
+        for row in rows.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            visit(row, key);
+        }
+    }
+}
+
+fn valid_color(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value[1..]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Release MBIDs in a catalogue body, unique and lowercase.
+fn color_releases(path: &str, body: &mut serde_json::Value) -> Vec<String> {
+    let mut releases = Vec::new();
+    color_rows(path, body, |row, key| {
+        let id = row
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::catalogue::enrichment_key);
+        if let Some(id) = id.filter(|id| !releases.contains(id)) {
+            releases.push(id);
+        }
+    });
+    releases
+}
+
+/// Sets every row's colour from the stored values; anything else is null.
+fn apply_colors(path: &str, body: &mut serde_json::Value, colors: &HashMap<String, String>) {
+    color_rows(path, body, |row, key| {
+        let color = row
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::catalogue::enrichment_key)
+            .and_then(|id| colors.get(&id))
+            .filter(|color| valid_color(color))
+            .cloned();
+        row.insert(COLOR_FIELD.into(), color.into());
+    });
+}
+
+/// Reads stored colours from the artwork cache. It never decodes images;
+/// any failure or timeout leaves those colours null.
+async fn stored_colors(env: &Env, releases: &[String]) -> HashMap<String, String> {
+    let Ok(service) = env.service("ART_MB") else {
+        return HashMap::new();
+    };
+    let batches = releases.chunks(COLOR_BATCH).map(|batch| {
+        let mut url = String::from("https://nntune-mb/internal/art/colors?");
+        for (i, id) in batch.iter().enumerate() {
+            if i > 0 {
+                url.push('&');
+            }
+            url.push_str("release=");
+            url.push_str(id);
+        }
+        let service = &service;
+        async move {
+            let mut reply = Response::try_from(service.fetch(url, None).await.ok()?).ok()?;
+            if reply.status_code() != 200 {
+                return None;
+            }
+            reply.json::<HashMap<String, String>>().await.ok()
+        }
+    });
+    let all = async { Ok::<_, ()>(futures_util::future::join_all(batches).await) };
+    let found = with_deadline(all, COLOR_DEADLINE_MS, ()).await;
+    found.into_iter().flatten().flatten().flatten().collect()
+}
+
+/// Fills `cover_dominant_color` on release and track rows from the values
+/// stored with each release's 250 px front cover.
+pub(super) async fn cover_colors(env: &Env, path: &str, response: &mut handlers::Response) {
+    if response.status != 200 {
+        return;
+    }
+    let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
+        return;
+    };
+    let releases = color_releases(path, &mut body);
+    if releases.is_empty() {
+        return;
+    }
+    let colors = stored_colors(env, &releases).await;
+    apply_colors(path, &mut body, &colors);
+    response.body = body.to_string();
+}
+
 pub(super) async fn enrich_private_entries(
     store: &PgStore,
     entries: &mut [crate::catalogue::LibraryEntry],
@@ -388,6 +517,79 @@ pub(super) async fn enrich_private_entries(
             entry.artist_mbid.clone_from(&hit.artist_mbid);
             entry.artist.clone_from(&hit.artist_name);
             entry.release.clone_from(&hit.title);
+        }
+    }
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+    use serde_json::json;
+
+    const A: &str = "76df3287-6cda-33eb-8e9a-044b5e15ffdd";
+    const B: &str = "11111111-2222-3333-4444-555555555555";
+
+    fn stored() -> HashMap<String, String> {
+        HashMap::from([
+            (A.to_owned(), "#2080c0".to_owned()),
+            (B.to_owned(), "none".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn release_and_track_rows_share_the_release_colour() {
+        let mut detail = json!({
+            "release": {"mbid": A.to_ascii_uppercase(), "cover_dominant_color": null},
+            "tracks": [{"release_mbid": A}, {"release_mbid": A}],
+        });
+        let path = format!("/v1/releases/{A}");
+        assert_eq!(color_releases(&path, &mut detail), vec![A.to_owned()]);
+        apply_colors(&path, &mut detail, &stored());
+        assert_eq!(detail["release"][COLOR_FIELD], "#2080c0");
+        assert_eq!(detail["tracks"][0][COLOR_FIELD], "#2080c0");
+        assert_eq!(detail["tracks"][1][COLOR_FIELD], "#2080c0");
+
+        let mut tracks = json!([{"release_mbid": A}, {"release_mbid": B}, {"release_mbid": "bad"}]);
+        assert_eq!(
+            color_releases("/v1/tracks", &mut tracks),
+            vec![A.to_owned(), B.to_owned()]
+        );
+        apply_colors("/v1/tracks", &mut tracks, &stored());
+        assert_eq!(tracks[0][COLOR_FIELD], "#2080c0");
+        assert_eq!(
+            tracks[1][COLOR_FIELD],
+            json!(null),
+            "marker is never served"
+        );
+        assert_eq!(tracks[2][COLOR_FIELD], json!(null));
+    }
+
+    #[test]
+    fn missing_or_failed_lookups_are_null_and_other_routes_untouched() {
+        let mut releases = json!([{"mbid": A, "cover_dominant_color": "#ffffff"}]);
+        apply_colors("/v1/releases", &mut releases, &HashMap::new());
+        assert_eq!(
+            releases[0][COLOR_FIELD],
+            json!(null),
+            "a stale value is cleared"
+        );
+        for path in [
+            "/v1/artists",
+            &format!("/v1/releases/{A}/art"),
+            "/v1/library",
+        ] {
+            let mut body = json!([{"mbid": A, "release_mbid": A}]);
+            assert!(color_releases(path, &mut body).is_empty(), "{path}");
+            apply_colors(path, &mut body, &stored());
+            assert!(body[0].get(COLOR_FIELD).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_lowercase_six_digit_hex_is_served() {
+        assert!(valid_color("#0a0b0c"));
+        for bad in ["#0A0B0C", "0a0b0c", "#0a0b0", "none", "#0a0b0g", "#0a0b0c0"] {
+            assert!(!valid_color(bad), "{bad}");
         }
     }
 }
