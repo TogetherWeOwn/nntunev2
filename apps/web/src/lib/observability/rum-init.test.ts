@@ -12,23 +12,32 @@ interface Appended {
 	defer: boolean;
 	src: string;
 	attributes: Record<string, string>;
-	onload?: () => void;
+	listeners: Record<string, () => void>;
 }
 
-type PushState = (state: unknown, title: string, url?: string | null) => void;
+interface FakeNavigation extends EventTarget {
+	navigate(url: string, options: { history: string }): void;
+	replayed: { url: string; history: string }[];
+}
 
 interface Loaded {
 	appended: Appended[];
-	navigation: EventTarget;
-	history: { pushState: PushState };
-	pushed: string[];
+	navigation: FakeNavigation;
 }
 
-function loadWindow(href: string, options: { navigation?: string; token?: string | null } = {}): Loaded {
+function fakeNavigation(): FakeNavigation {
+	const target = new EventTarget() as FakeNavigation;
+	target.replayed = [];
+	target.navigate = (url, options) => void target.replayed.push({ url, history: options.history });
+	return target;
+}
+
+function loadWindow(
+	href: string,
+	options: { navigation?: string; token?: string | null; navigationApi?: boolean } = {}
+): Loaded {
 	const appended: Appended[] = [];
-	const pushed: string[] = [];
-	const navigation = new EventTarget();
-	const history = { pushState: ((_state, _title, url) => void pushed.push(`page:${url}`)) as PushState };
+	const navigation = fakeNavigation();
 	const siteToken = options.token === undefined ? TOKEN : options.token;
 	const document = {
 		currentScript: { getAttribute: (name: string) => (name === 'data-site-token' ? siteToken : null) },
@@ -40,11 +49,12 @@ function loadWindow(href: string, options: { navigation?: string; token?: string
 				defer: false,
 				src: '',
 				attributes: {},
+				listeners: {},
 				setAttribute(name, value) {
 					element.attributes[name] = value;
 				},
 				addEventListener(type, listener) {
-					if (type === 'load') element.onload = listener;
+					element.listeners[type] = listener;
 				}
 			};
 			return element;
@@ -54,27 +64,33 @@ function loadWindow(href: string, options: { navigation?: string; token?: string
 	const performance = {
 		getEntriesByType: (type: string) => (type === 'navigation' ? [{ name: options.navigation ?? href }] : [])
 	};
-	const window = { navigation, history };
+	const window = options.navigationApi === false ? {} : { navigation };
 	new Function('window', 'document', 'location', 'performance', LOADER)(window, document, new URL(href), performance);
-	return { appended, navigation, history, pushed };
+	return { appended, navigation };
 }
 
-function load(href: string, options: { navigation?: string; token?: string | null } = {}): Appended[] {
+function load(href: string, options: { navigation?: string; token?: string | null; navigationApi?: boolean } = {}): Appended[] {
 	return loadWindow(href, options).appended;
 }
 
-// Simulates the beacon's Navigation API listener, added after the loader's.
-function beaconSeesNavigation(navigation: EventTarget, destination: string): boolean {
-	let seen = false;
+// Dispatches a navigation and reports whether a listener added after the
+// loader's (as the beacon's is) received it, and whether it was cancelled.
+function navigate(navigation: EventTarget, destination: string): { beaconSaw: boolean; cancelled: boolean } {
+	let beaconSaw = false;
 	const listener = () => {
-		seen = true;
+		beaconSaw = true;
 	};
 	navigation.addEventListener('navigate', listener);
-	const event = Object.assign(new Event('navigate'), { destination: { url: destination } });
+	const event = Object.assign(new Event('navigate', { cancelable: true }), {
+		destination: { url: destination },
+		navigationType: 'push'
+	});
 	navigation.dispatchEvent(event);
 	navigation.removeEventListener('navigate', listener);
-	return seen;
+	return { beaconSaw, cancelled: event.defaultPrevented };
 }
+
+const INVITE = 'https://nntune.test/signup#invite=synthetic';
 
 describe('rum-init.js', () => {
 	it('starts the beacon with the site token and SPA tracking', () => {
@@ -87,8 +103,6 @@ describe('rum-init.js', () => {
 
 	it('starts the beacon on a page opened at an ordinary anchor', () => {
 		expect(load('https://nntune.test/search#main-content')).toHaveLength(1);
-		const { navigation } = loadWindow('https://nntune.test/search');
-		expect(beaconSeesNavigation(navigation, 'https://nntune.test/search#main-content')).toBe(true);
 	});
 
 	it('leaves a document opened from a magic link without the beacon', () => {
@@ -102,25 +116,30 @@ describe('rum-init.js', () => {
 		expect(load('https://nntune.test/signup', { navigation: 'https://nntune.test/signup#invite=synthetic' })).toEqual([]);
 	});
 
-	it('keeps same-document credential navigations away from the beacon', () => {
-		const { navigation } = loadWindow('https://nntune.test/signup');
-		expect(beaconSeesNavigation(navigation, 'https://nntune.test/signup#invite=synthetic')).toBe(false);
-		expect(beaconSeesNavigation(navigation, 'https://nntune.test/auth/magic?token=synthetic')).toBe(false);
-		expect(beaconSeesNavigation(navigation, 'https://nntune.test/library')).toBe(true);
+	it('holds a credential navigation until the beacon has started, then replays it', () => {
+		for (const outcome of ['load', 'error']) {
+			const { appended, navigation } = loadWindow('https://nntune.test/signup');
+			expect(navigate(navigation, INVITE)).toEqual({ beaconSaw: false, cancelled: true });
+			expect(navigation.replayed).toEqual([]);
+			appended[0].listeners[outcome]();
+			expect(navigation.replayed).toEqual([{ url: INVITE, history: 'push' }]);
+		}
 	});
 
-	it('routes credential pushState calls around the beacon wrapper', () => {
-		const { appended, history, pushed } = loadWindow('https://nntune.test/signup');
-		const page = history.pushState;
-		// Where the Navigation API is missing, the beacon wraps pushState on load.
-		history.pushState = (state, title, url) => {
-			pushed.push(`beacon:${url}`);
-			page(state, title, url);
-		};
-		appended[0].onload?.();
-		history.pushState(null, '', '/signup#invite=synthetic');
-		history.pushState(null, '', '/library');
-		expect(pushed).toEqual(['page:/signup#invite=synthetic', 'beacon:/library', 'page:/library']);
+	it('keeps credential navigations away from a running beacon', () => {
+		const { appended, navigation } = loadWindow('https://nntune.test/signup');
+		appended[0].listeners.load();
+		expect(navigate(navigation, INVITE)).toEqual({ beaconSaw: false, cancelled: false });
+		expect(navigate(navigation, 'https://nntune.test/auth/magic?token=synthetic')).toEqual({
+			beaconSaw: false,
+			cancelled: false
+		});
+		expect(navigate(navigation, 'https://nntune.test/library')).toEqual({ beaconSaw: true, cancelled: false });
+		expect(navigate(navigation, 'https://nntune.test/search#main-content')).toEqual({ beaconSaw: true, cancelled: false });
+	});
+
+	it('starts no beacon without the Navigation API', () => {
+		expect(load('https://nntune.test/library', { navigationApi: false })).toEqual([]);
 	});
 
 	it('does nothing without a well-formed site token', () => {

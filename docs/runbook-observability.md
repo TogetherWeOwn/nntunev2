@@ -41,9 +41,10 @@ The beacon also reads the browser's navigation timing entry, which keeps the
 URL a document opened with. A document opened from a magic link (`token`
 query) or an invite link (`invite` fragment parameter) therefore never starts the beacon, so
 neither credential reaches Cloudflare's script. The next document load starts
-it as usual. Where the beacon runs, the loader also keeps single-page
-navigations to a credential URL from it, such as an invite link pasted into
-an open tab.
+it as usual. The loader also keeps later navigations to a credential URL,
+such as an invite link pasted into an open tab, from the beacon: it holds one
+back until the beacon has started, then replays it out of the beacon's
+sight. This needs the Navigation API, so browsers without it get no beacon.
 
 The web app reads the token when an isolate starts. After a binding-only
 change, Cloudflare may keep running isolates that still hold the previous
