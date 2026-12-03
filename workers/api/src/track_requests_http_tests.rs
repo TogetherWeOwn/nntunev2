@@ -132,3 +132,291 @@ fn flag_off_serves_every_route_as_the_unknown_path() {
     assert!(h.store.track_requests.borrow().is_empty());
     assert!(h.store.track_supporters.borrow().is_empty());
 }
+
+#[test]
+fn eligibility_follows_admin_role_and_entitled_paid_plan() {
+    let h = enabled();
+    for (id, email) in [
+        ("free1", "free@example.com"),
+        ("plus1", "plus@example.com"),
+        ("max1", "max@example.com"),
+    ] {
+        seed_user(&h, id, email);
+    }
+    let free = magic_login(&h, "free@example.com");
+    let plus = magic_login(&h, "plus@example.com");
+    let max = magic_login(&h, "max@example.com");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    paid(&h, "plus1", "plus");
+    paid(&h, "max1", "max");
+
+    // Anonymous: the generic auth failure, never a store read.
+    let anon = h.call_full("GET", "/v1/me/track-requests", None, None, None);
+    assert_eq!(anon.status, 401, "{}", anon.body);
+
+    // No subscription, or a plan whose feature is switched off.
+    for cookie in [&free, &max] {
+        let me = send(&h, "GET", "/v1/me/track-requests", None, cookie);
+        assert_eq!(me.status, 200, "{}", me.body);
+        assert_eq!(body(&me)["eligible"], false);
+        assert_eq!(body(&me)["quota"], serde_json::Value::Null);
+        let refused = ask(&h, cookie, "recording", SONG_A);
+        assert_eq!(refused.status, 403, "{}", refused.body);
+        assert_eq!(body(&refused)["code"], "forbidden");
+        let search = send(
+            &h,
+            "POST",
+            "/v1/track-requests/search",
+            Some(json!({"query": "fixture"})),
+            cookie,
+        );
+        assert_eq!(search.status, 403);
+    }
+    // A lapsed subscription is not entitled.
+    h.store
+        .playback_subscriptions
+        .borrow_mut()
+        .get_mut("plus1")
+        .unwrap()
+        .paid_through_at_unix = Some(NOW as i64 - 10 * 86_400);
+    assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 403);
+    paid(&h, "plus1", "plus");
+
+    let me = send(&h, "GET", "/v1/me/track-requests", None, &plus);
+    assert_eq!(body(&me)["eligible"], true);
+    assert_eq!(body(&me)["quota"]["limit"], 1);
+    assert_eq!(body(&me)["quota"]["remaining"], 1);
+
+    // Admins need no plan and have no limit.
+    let me = send(&h, "GET", "/v1/me/track-requests", None, &admin);
+    assert_eq!(body(&me)["eligible"], true);
+    assert_eq!(body(&me)["quota"]["limit"], serde_json::Value::Null);
+
+    // A presented bearer never reaches member routes.
+    let mut req = Request {
+        method: "GET".into(),
+        path: "/v1/me/track-requests".into(),
+        cookie: Some(plus.clone()),
+        origin: Some(ORIGIN.into()),
+        authorization: Some("Bearer nntune_fixture".into()),
+        stripe_signature: None,
+        body: Vec::new(),
+    };
+    assert_eq!(block_on(handle(&h.ctx(), &req)).status, 404);
+    // Mutations need the exact origin.
+    req.method = "POST".into();
+    req.path = "/v1/track-requests".into();
+    req.authorization = None;
+    req.origin = Some("https://evil.example".into());
+    req.body = json!({"kind": "recording", "mbid": SONG_A})
+        .to_string()
+        .into_bytes();
+    assert_eq!(block_on(handle(&h.ctx(), &req)).status, 401);
+    assert!(h.store.track_requests.borrow().is_empty());
+}
+
+#[test]
+fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    seed_user(&h, "pro1", "pro@example.com");
+    let plus = magic_login(&h, "plus@example.com");
+    let pro = magic_login(&h, "pro@example.com");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    paid(&h, "plus1", "plus");
+    paid(&h, "pro1", "pro");
+
+    let created = ask(&h, &plus, "recording", SONG_A);
+    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(body(&created)["outcome"], "created");
+    assert_eq!(body(&created)["title"], "Song A");
+    let id = body(&created)["id"].as_str().unwrap().to_string();
+
+    // Plus (quota 1) is spent: the plan-limit wire, nothing written.
+    let refused = ask(&h, &plus, "recording", SONG_B);
+    assert_eq!(refused.status, 402, "{}", refused.body);
+    assert_eq!(body(&refused)["code"], "plan_limit_exceeded");
+    assert_eq!(body(&refused)["upgrade_url"], "/pricing");
+    assert!(refused
+        .extra_headers
+        .contains(&("x-plan-limit".into(), "track_requests_month=1".into())));
+    assert!(refused
+        .extra_headers
+        .contains(&("x-plan-reset".into(), "next-utc-month".into())));
+    // Re-asking for what they already support costs nothing.
+    let repeat = ask(&h, &plus, "recording", SONG_A);
+    assert_eq!(
+        (
+            repeat.status,
+            body(&repeat)["outcome"].clone(),
+            body(&repeat)["id"].clone()
+        ),
+        (200, json!("already_requested"), json!(id))
+    );
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert_eq!(me["quota"]["used"], 1);
+    assert_eq!(me["quota"]["remaining"], 0);
+
+    // Pro (quota 2): joining the open request spends one unit.
+    let joined = ask(&h, &pro, "recording", SONG_A);
+    assert_eq!(
+        (joined.status, body(&joined)["id"].clone()),
+        (200, json!(id))
+    );
+    assert_eq!(body(&joined)["outcome"], "joined");
+    assert_eq!(ask(&h, &pro, "release", RELEASE).status, 201);
+    assert_eq!(ask(&h, &pro, "recording", SONG_B).status, 402);
+    assert_eq!(h.store.track_requests.borrow().len(), 2);
+
+    // Admins: unlimited.
+    for song in [SONG_B, SONG_C] {
+        assert_eq!(ask(&h, &admin, "recording", song).status, 201);
+    }
+
+    // Validation, unknown mirror ids and already-available targets.
+    assert_eq!(ask(&h, &admin, "artist", SONG_A).status, 422);
+    assert_eq!(ask(&h, &admin, "recording", "not-an-mbid").status, 422);
+    assert_eq!(
+        ask(&h, &admin, "release", SONG_A).status,
+        404,
+        "a recording id is not a release"
+    );
+    h.store
+        .track_shared_audio
+        .borrow_mut()
+        .insert(SONG_C.to_string());
+    let available = ask(&h, &pro, "recording", SONG_C);
+    assert_eq!(
+        (available.status, body(&available)["code"].clone()),
+        (409, json!("conflict"))
+    );
+    let pro_binding = binding_of(&h, &pro);
+    h.store.deleting_users.borrow_mut().insert("pro1".into());
+    let deleting = ask_bound(&h, &pro, Some(&pro_binding), "recording", SONG_B);
+    assert_eq!(deleting.status, 409);
+    assert_eq!(body(&deleting)["code"], "account_deleting");
+}
+
+#[test]
+fn release_view_marks_availability_and_request_state() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    h.store
+        .track_shared_audio
+        .borrow_mut()
+        .insert(SONG_B.to_string());
+    assert_eq!(ask(&h, &admin, "recording", SONG_A).status, 201);
+
+    let search = send(
+        &h,
+        "POST",
+        "/v1/track-requests/search",
+        Some(json!({"query": " album "})),
+        &admin,
+    );
+    assert_eq!(search.status, 200, "{}", search.body);
+    assert_eq!(body(&search)["releases"][0]["mbid"], RELEASE);
+    let short = send(
+        &h,
+        "POST",
+        "/v1/track-requests/search",
+        Some(json!({"query": "a b"})),
+        &admin,
+    );
+    assert_eq!(short.status, 422);
+
+    let view = send(
+        &h,
+        "POST",
+        "/v1/track-requests/release",
+        Some(json!({"mbid": RELEASE})),
+        &admin,
+    );
+    assert_eq!(view.status, 200, "{}", view.body);
+    let view = body(&view);
+    assert_eq!(view["release"]["title"], "Fixture Album");
+    assert_eq!(view["release"]["available"], false);
+    let track = |mbid: &str| {
+        view["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["recording_mbid"] == mbid)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(track(SONG_A)["request_status"], "open");
+    assert_eq!(track(SONG_A)["supporting"], true);
+    assert_eq!(track(SONG_A)["open_request"], true);
+    assert_eq!(track(SONG_B)["available"], true);
+    assert_eq!(track(SONG_C)["request_status"], serde_json::Value::Null);
+    let unknown = send(
+        &h,
+        "POST",
+        "/v1/track-requests/release",
+        Some(json!({"mbid": SONG_A})),
+        &admin,
+    );
+    assert_eq!(unknown.status, 404);
+}
+
+#[test]
+fn member_preflight_follows_the_flag() {
+    let mut h = enabled();
+    for path in [
+        "/v1/me/track-requests",
+        "/v1/track-requests",
+        "/v1/track-requests/search",
+        "/v1/track-requests/release",
+    ] {
+        let on = h.call_full("OPTIONS", path, None, None, Some(ORIGIN));
+        assert_eq!(on.status, 204, "{path}");
+    }
+    h.config.track_requests = false;
+    let unknown = h.call_full("OPTIONS", "/v1/no-such-route", None, None, Some(ORIGIN));
+    let off = h.call_full("OPTIONS", "/v1/track-requests", None, None, Some(ORIGIN));
+    assert_eq!((off.status, &off.body), (unknown.status, &unknown.body));
+}
+
+#[test]
+fn member_reads_sweep_at_most_four_times_a_minute_but_always_list() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    assert_eq!(ask(&h, &admin, "recording", SONG_A).status, 201);
+    for _ in 0..4 {
+        let me = send(&h, "GET", "/v1/me/track-requests", None, &admin);
+        assert_eq!(body(&me)["requests"][0]["status"], "open");
+    }
+    // Audio lands, but this minute's sweeps are spent: the fifth read
+    // still lists the request, unswept.
+    h.store
+        .track_shared_audio
+        .borrow_mut()
+        .insert(SONG_A.to_string());
+    let fifth = send(&h, "GET", "/v1/me/track-requests", None, &admin);
+    assert_eq!(fifth.status, 200);
+    assert_eq!(body(&fifth)["requests"][0]["status"], "open");
+}
+
+#[test]
+fn member_request_requires_the_summary_session_binding() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let first = magic_login(&h, "plus@example.com");
+    let captured = binding_of(&h, &first);
+    // A replacement session for the same member gets a new binding.
+    let replaced = magic_login(&h, "plus@example.com");
+    assert_ne!(binding_of(&h, &replaced), captured);
+    for binding in [None, Some(captured.as_str()), Some("not-a-binding")] {
+        let refused = ask_bound(&h, &replaced, binding, "recording", SONG_A);
+        assert_eq!(refused.status, 412, "{}", refused.body);
+        assert_eq!(body(&refused)["error"], "session binding mismatch");
+    }
+    assert!(h.store.track_requests.borrow().is_empty());
+    assert!(h.store.track_supporters.borrow().is_empty());
+    // Nothing was spent: the one-request quota still admits the bound ask.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &replaced));
+    assert_eq!(me["quota"]["used"], 0);
+    assert_eq!(ask(&h, &replaced, "recording", SONG_A).status, 201);
+}
