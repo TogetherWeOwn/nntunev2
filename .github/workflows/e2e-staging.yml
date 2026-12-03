@@ -56,6 +56,12 @@ on:
         description: Outcome of the same-run staging-api deploy
         type: string
         required: false
+      api_headless_playback:
+        # true/false from the config the same-run staging-api deployed;
+        # empty when it did not deploy, so the arm is unknown.
+        description: Headless playback arm of the same-run staging-api deploy
+        type: string
+        required: false
     secrets:
       STAGING_BASE_URL:
         required: false
@@ -199,9 +205,9 @@ jobs:
           QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
           # Un-park only after admin publish; parked evidence is not acceptance.
           SHARED_CATALOGUE_PUBLISHED: ${{ vars.SHARED_CATALOGUE_PUBLISHED }}
-          # The same arm the API deploy reads; scoped-credentials expects
-          # the headless grant scope only when it is on.
-          HEADLESS_PLAYBACK_STAGING_ENABLED: ${{ vars.HEADLESS_PLAYBACK_STAGING_ENABLED }}
+          # The arm the same-run API deploy shipped (empty when it did not
+          # deploy); scoped-credentials picks the plays grant verdict from it.
+          API_HEADLESS_PLAYBACK: ${{ inputs.api_headless_playback }}
           SYNTHETIC_NNTP_HOST: ${{ secrets.SYNTHETIC_NNTP_HOST }}
           SYNTHETIC_NNTP_PORT: ${{ secrets.SYNTHETIC_NNTP_PORT }}
           SYNTHETIC_NNTP_USER: ${{ secrets.SYNTHETIC_NNTP_USER }}

@@ -2921,6 +2921,27 @@ test.describe('deployed-build identity wiring (static pin)', () => {
     expect(section).not.toContain('rev-parse');
   });
 
+  test('the journey takes the headless arm the same-run API deployed, never the repo variable', () => {
+    const api = jobSection(deployWorkflow, 'staging-api');
+    // Unknown (empty) unless this run deployed the API.
+    expect(api).toContain(
+      "headless_playback: ${{ steps.deployment.outputs.deployed == 'true' && steps.headless.outputs.armed || '' }}",
+    );
+    const record = (api.split('      - name: Record headless playback arm\n')[1] ?? '').split('\n      - name: ')[0];
+    expect(record).toContain('id: headless');
+    expect(record).toContain('working-directory: workers/api');
+    expect(record).toContain(`grep -Eq '^[[:space:]]*HEADLESS_PLAYBACK = "1"[[:space:]]*$' wrangler.toml`);
+    expect(api.indexOf('- name: Record headless playback arm')).toBeGreaterThan(
+      api.indexOf('- name: Generate staging wrangler.toml'),
+    );
+    expect(jobSection(deployWorkflow, 'post-deploy-e2e')).toContain(
+      'api_headless_playback: ${{ needs.staging-api.outputs.headless_playback }}',
+    );
+    const journey = jobSection(stagingWorkflow, 'e2e');
+    expect(journey).toContain('API_HEADLESS_PLAYBACK: ${{ inputs.api_headless_playback }}');
+    expect(journey).not.toContain('vars.HEADLESS_PLAYBACK_STAGING_ENABLED');
+  });
+
   test('the e2e job exposes EXPECTED_BUILD_SHA from inputs.expected_sha', () => {
     const section = jobSection(stagingWorkflow, 'e2e');
     expect(section).toContain('EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}');
