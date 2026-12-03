@@ -2,9 +2,9 @@
 """Read-only release-search benchmark and plan check for the MB mirror.
 
 Usage: search_bench.py --queries FILE [...] [--sample N] [--seed S] [--limit 25]
-    [--baseline] [--analyze N] [--dsn-file PATH] --out DIR
+    [--baseline] [--analyze N] --out NEW_DIR
 
-Connects via libpq env or a `postgresql://` URL in `--dsn-file` (never printed), read-only by
+Connects with PGHOST, PGUSER, ... (no service files; TCP needs verified TLS), read-only by
 `PGOPTIONS`, an asserted `transaction_read_only` and one READ ONLY snapshot per query that
 ends in ROLLBACK. Each query replays `PgRepo::search` (`SEARCH_SIMILARITY_TIERS`, stop at the
 first full page) and records wall `ms`, an index-only plan check per tier, `--baseline`
@@ -25,8 +25,8 @@ import statistics
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_SQL = (ROOT / "src" / "release_search.sql").read_text(encoding="utf-8").rstrip()
@@ -60,20 +60,14 @@ def literal(value: str) -> str:
     return f"convert_from(decode('{value.encode('utf-8').hex()}', 'hex'), 'UTF8')"
 
 
-def dsn_env(path: str | None) -> dict[str, str]:
-    env = {"PATH": os.environ["PATH"]}
-    if not path:
-        env.update((k, v) for k, v in os.environ.items() if k.startswith("PG"))
-    else:
-        url = urlsplit(Path(path).read_text(encoding="utf-8").strip())
-        options = dict(parse_qsl(url.query))
-        env.update({
-            "PGHOST": url.hostname or "", "PGPORT": str(url.port or 5432),
-            "PGUSER": unquote(url.username or ""), "PGPASSWORD": unquote(url.password or ""),
-            "PGDATABASE": unquote(url.path.lstrip("/")), "PGSSLMODE": options.get("sslmode", "verify-full"),
-            "PGSSLROOTCERT": options.get("sslrootcert", "system")})
-    env["PGOPTIONS"] = "-c default_transaction_read_only=on -c statement_timeout=30000"
-    env.setdefault("PGCONNECT_TIMEOUT", "10")
+def pg_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k.startswith("PG")}
+    if env.keys() & {"PGSERVICE", "PGSERVICEFILE", "PGSYSCONFDIR"}:
+        raise SystemExit("unset PGSERVICE/PGSERVICEFILE/PGSYSCONFDIR; connect with PGHOST, PGUSER, ...")
+    if not env.get("PGHOST", "/").startswith("/"):  # TCP: verified TLS only
+        env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=env.get("PGSSLROOTCERT", "system"))
+    env.update(PATH=os.environ["PATH"], PGCONNECT_TIMEOUT="10",
+               PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=30000")
     return env
 
 
@@ -90,7 +84,6 @@ class Psql:
         )
         self.lines: queue.Queue = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
-        self.send("\\timing on")
 
     def _pump(self) -> None:
         for line in self.proc.stdout:
@@ -102,9 +95,10 @@ class Psql:
         self.proc.stdin.write(sql + "\n\\echo " + self.MARK + "\n")
         self.proc.stdin.flush()
         rows, times, errors = [], [], []
+        deadline = time.monotonic() + REPLY_TIMEOUT_S
         while True:
             try:
-                line = self.lines.get(timeout=REPLY_TIMEOUT_S)
+                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
                 self.kill()
                 raise SystemExit(f"no psql reply in {REPLY_TIMEOUT_S} s")
@@ -144,8 +138,9 @@ def plan_violations(plan: dict, limit: int, analyzed: bool) -> list[str]:
                        for n in artist if analyzed and n.get("Actual Loops", 0) > limit]
 
 
-def page_sql(limit: int, offset: int) -> str:
-    return f"{RELEASE_SQL} LIMIT {limit} OFFSET {offset}"
+def page_sql(sql: str, limit: int) -> str:
+    """One JSON line per row, so catalogue text cannot fake rows, errors or the marker."""
+    return f"SELECT to_json(p) FROM ({sql} LIMIT {limit} OFFSET 0) p"
 
 
 def pct(values: list[float], p: float) -> float | None:
@@ -186,9 +181,10 @@ def run(args: argparse.Namespace) -> int:
     floors = tiers()
     sample = load_sample(args.queries, args.sample, args.seed)
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    psql = Psql(dsn_env(args.dsn_file))
+    out.mkdir(mode=0o700, parents=True)  # fresh and private: never clobber earlier reports
+    psql = Psql(pg_env())
     try:
+        psql.send("\\timing on")
         return bench(psql, floors, sample, args, out)
     finally:
         psql.kill()
@@ -209,7 +205,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
             # per search like the Worker's, so its plan cache starts fresh.
             rows, _, errors = psql.send(
                 "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\nSHOW transaction_read_only;\n"
-                f"PREPARE tier_page(text) AS {page_sql(args.limit, 0)};"
+                f"PREPARE tier_page(text) AS {page_sql(RELEASE_SQL, args.limit)};"
             )
             if errors or rows != ["on"]:
                 raise SystemExit("transaction is not read-only; refusing to run")
@@ -220,6 +216,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
                     f"SET LOCAL pg_trgm.similarity_threshold = {floor};\nEXECUTE tier_page({lit});"
                 )
                 elapsed += sum(times)
+                errors += [f"unframed row: {r[:80]}" for r in rows if not r.startswith("{")]
                 record["tiers"].append({"floor": floor, "rows": len(rows), "ms": round(sum(times), 2)})
                 record["errors"].extend(errors)
                 page = rows
@@ -229,7 +226,7 @@ def bench(psql: Psql, floors: list[str], sample: list[str], args: argparse.Names
             if args.baseline and not record["errors"]:
                 rows, times, errors = psql.send(
                     "SET LOCAL pg_trgm.similarity_threshold = 0.3;\n"
-                    f"{PRE_CHANGE_RELEASE_SQL.replace('$1', lit)} LIMIT {args.limit} OFFSET 0;"
+                    f"{page_sql(PRE_CHANGE_RELEASE_SQL.replace('$1', lit), args.limit)};"
                 )
                 record["baseline_ms"] = round(sum(times), 2)
                 record.update({"baseline_errors": errors} if errors else {"parity": rows == page})
@@ -289,7 +286,6 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=25)
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--analyze", type=int, default=0)
-    parser.add_argument("--dsn-file")
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
     if not 1 <= args.limit <= 25:

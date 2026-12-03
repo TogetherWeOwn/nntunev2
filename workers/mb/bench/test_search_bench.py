@@ -33,7 +33,8 @@ class BenchTest(unittest.TestCase):
         floors = bench.tiers()
         self.assertEqual(floors[-1], "0.3")
         self.assertEqual(floors, sorted(floors, key=float, reverse=True))
-        self.assertEqual(bench.page_sql(25, 0), f"{bench.RELEASE_SQL} LIMIT 25 OFFSET 0")
+        self.assertEqual(bench.page_sql(bench.RELEASE_SQL, 25),
+                         f"SELECT to_json(p) FROM ({bench.RELEASE_SQL} LIMIT 25 OFFSET 0) p")
 
     def test_plan_checks(self):
         self.assertEqual(bench.plan_violations(GOOD, 25, True), [])
@@ -68,15 +69,15 @@ class BenchTest(unittest.TestCase):
         self.assertEqual([bench.pct(range(1, 1001), p) for p in (0.5, 0.95, 0.99)], [500, 950, 990])
         self.assertEqual((bench.pct([7], 0.99), bench.pct([], 0.95)), (7, None))
 
-    def test_dsn_file_ignores_inherited_routing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "dsn"
-            path.write_text("postgresql://u:p@db.example:6432/mb?sslmode=require", encoding="utf-8")
-            with mock.patch.dict(os.environ, {"PGSERVICE": "other", "PGHOST": "other"}):
-                env = bench.dsn_env(str(path))
-        self.assertNotIn("PGSERVICE", env)
-        self.assertEqual((env["PGHOST"], env["PGPORT"], env["PGSSLMODE"]), ("db.example", "6432", "require"))
-
+    def test_env_refuses_service_files_and_forces_verified_tls(self):
+        with mock.patch.dict(os.environ, {"PGSERVICE": "other"}), self.assertRaises(SystemExit):
+            bench.pg_env()
+        with mock.patch.dict(os.environ, {"PGHOST": "db.example", "PGSSLMODE": "disable", "PGOPTIONS": "-c x=1"}):
+            env = bench.pg_env()
+        self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"]), ("verify-full", "system"))
+        self.assertIn("default_transaction_read_only=on", env["PGOPTIONS"])
+        with mock.patch.dict(os.environ, {"PGHOST": "/run/postgresql", "PGSSLMODE": "disable"}):
+            self.assertEqual(bench.pg_env()["PGSSLMODE"], "disable")
 
 if __name__ == "__main__":
     unittest.main()
