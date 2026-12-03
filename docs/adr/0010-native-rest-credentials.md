@@ -130,9 +130,11 @@ inside every path (threat-model §6 defense in depth).
 
 Play grants are cost-bearing playback, so `stream:read` covers the play
 lifecycle on `POST /v1/plays`, `POST /v1/plays/heartbeat` and
-`POST /v1/plays/{play_id}/end`. A headless client (any API client without
-a browser) can then hold a lease for as long as it plays and free it at
-once between tracks. `plays:write` stays scoped to play events. Before
+`POST /v1/plays/{play_id}/end` in the native grant flow (the
+[playback lease guide](../playback-leases.md); the web player's
+private-browser variant is separate). A headless client (any API client
+without a browser) can then keep a lease alive by heartbeat up to each
+play's fixed deadline and free it at once between tracks. `plays:write` stays scoped to play events. Before
 this amendment the `/v1/plays` scope-map entry named `plays:write`, but no
 bearer could mint a grant, so a key minted for play events never gains
 playback authority: the owner must mint a `stream:read` key.
