@@ -2156,6 +2156,15 @@ pub trait Store {
     ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
+    /// Whether the caller's own library (never a shared row) holds the track,
+    /// by exact job ID or recording MBID: the third-party playback gate.
+    fn owned_track_target(
+        &self,
+        _user_id: &str,
+        _target: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
     /// Resolve an owned or shared track, preferring an exact opaque job ID.
     fn resolve_member_track(
         &self,
@@ -7405,9 +7414,7 @@ where
     if crate::ledger::derive_play_idempotency_key(user_id, &body.track_id, "play").is_err() {
         return Err(validation_failed("invalid track_id"));
     }
-    // Private listening, and third-party playback by an API key (ADR 0006),
-    // need the track in the caller's own library.
-    if (private_deadline.is_some() || third_party)
+    if private_deadline.is_some()
         && !ctx
             .store
             .catalogue_member_target(
@@ -7415,6 +7422,17 @@ where
                 crate::target_identity::TargetKind::Track,
                 &body.track_id,
             )
+            .await
+            .map_err(|_| internal())?
+    {
+        return Err(not_found());
+    }
+    // Third-party playback by an API key (ADR 0006) needs the track in the
+    // caller's own library; a shared catalogue row is not membership.
+    if third_party
+        && !ctx
+            .store
+            .owned_track_target(user_id, &body.track_id)
             .await
             .map_err(|_| internal())?
     {
@@ -7705,7 +7723,27 @@ where
                 if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
                     return account_deleting_response();
                 }
-                (crate::playback::LeaseHeartbeat::Superseded, None)
+                // With headless playback on, an end can land between the
+                // read and the touch: re-read so it reports expired, not
+                // a takeover.
+                if !ctx.cfg.headless_playback {
+                    (crate::playback::LeaseHeartbeat::Superseded, None)
+                } else {
+                    let Ok(row) = ctx.store.playback_lease(user_id).await else {
+                        return internal();
+                    };
+                    let state = crate::playback::LeaseHeartbeat::classify(
+                        row.as_ref(),
+                        &body.session_id,
+                        &body.play_id,
+                        body.lease_epoch,
+                        ctx.now,
+                    );
+                    match state {
+                        crate::playback::LeaseHeartbeat::Expired => (state, None),
+                        _ => (crate::playback::LeaseHeartbeat::Superseded, None),
+                    }
+                }
             }
             Err(_) => return internal(),
         }
@@ -12272,6 +12310,29 @@ pub(crate) mod tests {
                         .release_mbid
                         .as_deref()
                         .is_some_and(|id| id.eq_ignore_ascii_case(target)),
+                }))
+        }
+        async fn owned_track_target(
+            &self,
+            user_id: &str,
+            target: &str,
+        ) -> Result<bool, StoreError> {
+            if *self.fail_catalogue_reads.borrow() {
+                return Err(StoreError);
+            }
+            Ok(self
+                .catalogue_library
+                .borrow()
+                .get(user_id)
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.job_id == target
+                            || (crate::catalogue::is_catalogue_mbid(target)
+                                && row
+                                    .recording_mbids
+                                    .iter()
+                                    .any(|id| id.eq_ignore_ascii_case(target)))
+                    })
                 }))
         }
         async fn resolve_member_track(
@@ -24182,6 +24243,52 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn headless_key_plays_need_own_membership_and_heartbeats_see_ends() {
+        let (mut h, _, secret) = play_bearer_harness("stream:read", false);
+        h.config = h.config.with_headless_playback(true);
+        let call = |path: &str, body: serde_json::Value| {
+            let req = Request {
+                method: "POST".into(),
+                path: path.into(),
+                cookie: None,
+                origin: None,
+                authorization: Some(format!("Bearer {secret}")),
+                stripe_signature: None,
+                body: body.to_string().into_bytes(),
+            };
+            let resp = block_on(handle(&h.ctx(), &req));
+            let json = serde_json::from_str(&resp.body).unwrap_or(serde_json::Value::Null);
+            (resp.status, json)
+        };
+        let start = serde_json::json!({"track_id": "track-9", "session_id": "player-1"});
+        // A shared catalogue row is not the caller's own membership.
+        let shared = unmatched_library_row("track-9");
+        let library = &h.store.catalogue_library;
+        library.borrow_mut().insert("".into(), vec![shared.clone()]);
+        assert_eq!(call("/v1/plays", start.clone()).0, 404);
+        assert!(h.store.playback_leases.borrow().is_empty());
+        library
+            .borrow_mut()
+            .insert("user-plays-1".into(), vec![shared]);
+        let (status, issued) = call("/v1/plays", start);
+        assert_eq!(status, 200, "{issued}");
+        // An end lands between a heartbeat's read and its touch: the
+        // heartbeat reports expired, never a takeover.
+        let mut released = h.store.playback_leases.borrow()["user-plays-1"].clone();
+        released.expires_at = 0;
+        *h.store.takeover_before_next_lease_touch.borrow_mut() = Some(released);
+        let beat = serde_json::json!({
+            "session_id": "player-1", "play_id": issued["play_id"],
+            "lease_epoch": issued["lease_epoch"],
+        });
+        let (status, body) = call("/v1/plays/heartbeat", beat);
+        assert_eq!(
+            (status, &body["lease"]),
+            (200, &serde_json::json!("expired"))
+        );
     }
 
     #[test]

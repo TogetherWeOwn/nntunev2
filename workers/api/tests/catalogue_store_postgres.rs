@@ -818,6 +818,24 @@ async fn member_target_queries_isolate_caller_and_kind() {
             "{kind:?} {target}"
         );
         assert_eq!(attempts.get(), 0);
+        // The third-party playback gate counts only the caller's own rows.
+        if matches!(kind, TargetKind::Track) {
+            let shared = matches!(
+                target,
+                "Job_Shared" | "DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD"
+            );
+            let store = catalogue_store_for_postgres_test(
+                seeded().await,
+                false,
+                Err(StoreError),
+                Rc::new(Cell::new(0)),
+            );
+            assert_eq!(
+                store.owned_track_target("u1", target).await.unwrap(),
+                expected && !shared,
+                "owned {target}"
+            );
+        }
     }
     let store = catalogue_store_for_postgres_test(
         seeded().await,
