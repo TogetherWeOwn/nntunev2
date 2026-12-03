@@ -61,6 +61,8 @@ impl MusicSourceStub {
                 _ => catalogue[*i].album_source_id == source_id,
             })
             .collect();
+        // A track id names one track: take the first catalogue match.
+        tracks.truncate(if kind == "track" { 1 } else { usize::MAX });
         if tracks.is_empty() {
             return error(404, "not_found", "unknown source_id");
         }

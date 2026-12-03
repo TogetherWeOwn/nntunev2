@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -89,16 +91,13 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     start(&s, "album", "alb-1", 0);
     let done = get(&s, "/v1/jobs/job-1", 3).json();
     let files = done["files"].as_array().unwrap();
-    let pos = |f: &Value| {
-        (
-            f["disc_number"].as_u64().unwrap(),
-            f["track_number"].as_u64().unwrap(),
-        )
-    };
+    let pos = |f: &Value| format!("{}.{}", f["disc_number"], f["track_number"]);
     assert_eq!(
         files.iter().map(pos).collect::<Vec<_>>(),
-        [(1, 1), (1, 2), (2, 0), (2, 1)]
+        ["1.1", "1.2", "2.0", "2.1"]
     );
+    let ids: BTreeSet<_> = files.iter().map(|f| f["file_id"].to_string()).collect();
+    assert_eq!(ids.len(), 4, "file ids are distinct");
 }
 
 #[test]
