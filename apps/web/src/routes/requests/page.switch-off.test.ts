@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import {
 	ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, type TrackRequestRelease, type TrackRequestSummary
@@ -16,7 +16,7 @@ const sources = import.meta.glob('./+page.svelte', {
 type Call = (...args: unknown[]) => Promise<unknown>;
 type State = {
 	summary: TrackRequestSummary | null; error: string; release: TrackRequestRelease | null;
-	results: unknown[] | null; actionError: string; notice: string; queryError: string;
+	results: unknown[] | null; actionError: string; notice: string; queryError: string; limitHit: boolean;
 };
 type Page = {
 	search(event: { preventDefault(): void }): Promise<void>;
@@ -43,7 +43,9 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 /** The search field's opening tag in the page markup. */
 const queryField = (source: string) => source.slice(source.indexOf('<input id="release-query"'), source.indexOf('/>', source.indexOf('<input id="release-query"')));
 
-async function mount(api: Record<string, Call>) {
+/** `extra` replaces page globals such as `setTimeout`, `Date` or `document`. */
+async function mount(api: Record<string, Call>, extra: Record<string, unknown> = {}) {
+	api = { readSessionBinding: () => Promise.resolve(BINDING), ...api };
 	const source = sources['./+page.svelte'];
 	const start = source.indexOf('>', source.indexOf('<script')) + 1;
 	const parsed = ts.createSourceFile('requests.ts', source.slice(start, source.indexOf('</script', start)), ts.ScriptTarget.Latest, true);
@@ -55,6 +57,8 @@ async function mount(api: Record<string, Call>) {
 	const sent: unknown[][] = [];
 	const fence = { isCurrent: () => true, run: async <T>(work: () => T) => work() };
 	let mounted: (() => void) | undefined;
+	const effects: (() => (() => void) | void)[] = [];
+	const withdrawPaywall = vi.fn();
 	class ApiClient {
 		constructor({ session }: { session: { binding?: string } }) {
 			for (const [name, send] of Object.entries(api))
@@ -67,27 +71,29 @@ async function mount(api: Record<string, Call>) {
 	}
 	const bindings = {
 		...presentation, ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS, nextUtcMonthStart,
-		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test',
+		LIBRARY_AUTH_TRANSITION_KEY, PUBLIC_API_BASE_URL: 'https://api.example.test', withdrawPaywall,
 		observeAccountSession: () => ({ prepare() {}, capture: async () => fence, dispose() {} }),
 		subscribeLocalAuthTransition: () => () => {},
 		onMount: (work: () => void) => { mounted = work; },
-		tick: () => Promise.resolve(),
-		document: { activeElement: null, getElementById: () => null },
+		tick: () => Promise.resolve(), untrack: <T>(work: () => T) => work(),
+		document: { activeElement: null, getElementById: () => null, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
 		field: { bound: queryField(source).match(/bind:value=\{(\w+)\}/)?.[1], onInput: queryField(source).match(/oninput=\{(.+)\} $/s)?.[1] },
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value }),
-		$derived: <T>(value: T) => value
+		$derived: <T>(value: T) => value,
+		$effect: (work: () => (() => void) | void) => { effects.push(work); },
+		...extra
 	};
 	const page = new Function(...Object.keys(bindings), `
 		${compiled}
 		return {
 			search, openRelease, ask, backToResults,
 			type: (text) => { eval(field.bound + ' = text'); eval(field.onInput)(); },
-			read: () => ({ summary, error, release, results, actionError, notice, queryError })
+			read: () => ({ summary, error, release, results, actionError, notice, queryError, limitHit })
 		};
 	`)(...Object.values(bindings)) as Page;
 	mounted?.();
 	await flush();
-	return { page, calls, sent, source };
+	return { page, calls, sent, source, effects, withdrawPaywall };
 }
 
 describe('member track-request page', () => {
@@ -120,7 +126,7 @@ describe('member track-request page', () => {
 		});
 		page.type('low tide');
 		await page.search({ preventDefault() {} });
-		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
 	});
 
@@ -130,7 +136,7 @@ describe('member track-request page', () => {
 			readTrackRequestRelease: off
 		});
 		await page.openRelease({ mbid: RELEASE_MBID });
-		expect(calls).toEqual(['readTrackRequests', 'readTrackRequestRelease', 'readTrackRequests']);
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'readTrackRequestRelease', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: SUMMARY, error: '', actionError: 'That release is no longer in the catalogue.' });
 	});
 
@@ -164,7 +170,7 @@ describe('member track-request page', () => {
 		page.type(`abc${'𝄞'.repeat(98)}`);
 		await page.search({ preventDefault() {} });
 		expect(page.read().queryError).toMatch(/^Enter 3 to 100 characters/);
-		expect(calls).toEqual(['readTrackRequests']);
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests']);
 
 		const hundred = `abc${'𝄞'.repeat(97)}`;
 		page.type(hundred);
@@ -182,7 +188,7 @@ describe('member track-request page', () => {
 		});
 		page.type('low tide');
 		await page.search({ preventDefault() {} });
-		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
 	});
 
@@ -217,15 +223,19 @@ describe('member track-request page', () => {
 		expect(page.read()).toMatchObject({ release: null, notice: 'Requested “Coral”.', actionError: '' });
 	});
 
-	it('clears the page when the request answers a replaced session', async () => {
-		const { page } = await mount({
+	it('restarts from a fresh binding read when the request answers a replaced session, sending it once', async () => {
+		const { page, calls, withdrawPaywall } = await mount({
 			readTrackRequests: () => Promise.resolve(SUMMARY),
 			readTrackRequestRelease: () => Promise.resolve(RELEASE),
 			createTrackRequest: () => Promise.reject(new ApiError(412, 'request_failed', 'session binding mismatch'))
 		});
 		await page.openRelease({ mbid: RELEASE_MBID });
 		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
-		expect(page.read()).toMatchObject({ summary: null, error: 'Your session changed. Reload this page to continue.' });
+		await flush();
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'readTrackRequestRelease', 'createTrackRequest',
+			'readSessionBinding', 'readTrackRequests']);
+		expect(page.read()).toMatchObject({ summary: SUMMARY, release: null, error: '', notice: '', actionError: '' });
+		expect(withdrawPaywall).toHaveBeenCalledTimes(1);
 	});
 
 	it('re-reads the summary after a request deadline and clears when it is switched off', async () => {
@@ -239,7 +249,7 @@ describe('member track-request page', () => {
 		});
 		page.type('low tide');
 		await page.search({ preventDefault() {} });
-		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'searchTrackRequestReleases', 'readTrackRequests']);
 		expect(page.read()).toMatchObject({ summary: null, error: 'Track requests aren’t available right now.' });
 	});
 
@@ -250,7 +260,7 @@ describe('member track-request page', () => {
 		});
 		page.type('low tide');
 		await page.search({ preventDefault() {} });
-		expect(calls).toEqual(['readTrackRequests', 'searchTrackRequestReleases']);
+		expect(calls).toEqual(['readSessionBinding', 'readTrackRequests', 'searchTrackRequestReleases']);
 		expect(page.read()).toMatchObject({ summary: SUMMARY, actionError: 'Search didn’t finish. Try again.' });
 	});
 
@@ -269,10 +279,13 @@ describe('member track-request page', () => {
 		expect(page.read()).toMatchObject({ results: [hit], release: RELEASE });
 
 		await page.search({ preventDefault() {} });
+		await flush();
+		// The fresh binding read still disagrees with the summary, so the restart ends the page.
 		expect(page.read()).toMatchObject({
 			summary: null, results: null, release: null, notice: '', actionError: '',
 			error: 'Your session changed. Reload this page to continue.'
 		});
+		expect(calls.slice(-2)).toEqual(['readSessionBinding', 'readTrackRequests']);
 	});
 
 	it('clears the release view instead of refreshing it when the post-request summary reads another session', async () => {
@@ -284,7 +297,99 @@ describe('member track-request page', () => {
 		});
 		await page.openRelease({ mbid: RELEASE_MBID });
 		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		await flush();
 		expect(page.read()).toMatchObject({ summary: null, release: null, error: 'Your session changed. Reload this page to continue.' });
 		expect(calls.filter((name) => name === 'readTrackRequestRelease')).toHaveLength(1);
+	});
+
+	it('reads the binding first and sends it on the summary, search and release reads', async () => {
+		const hit = { mbid: RELEASE_MBID, title: 'Low Tide', artist_name: null, year: null };
+		const { page, sent } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			searchTrackRequestReleases: () => Promise.resolve([hit]),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE)
+		});
+		page.type('low tide');
+		await page.search({ preventDefault() {} });
+		await page.openRelease(hit);
+		expect(sent).toEqual([['readSessionBinding', undefined], ['readTrackRequests', BINDING],
+			['searchTrackRequestReleases', BINDING, 'low tide'], ['readTrackRequestRelease', BINDING, RELEASE_MBID]]);
+	});
+
+	it('clears every account view and the quota prompt on a 412 read, then reads under the new binding', async () => {
+		const next = `${'c'.repeat(42)}A`;
+		const spentSummary = { ...SUMMARY, quota: { limit: 5, used: 5, remaining: 0, resets_at: 1_796_083_200 } };
+		let server = BINDING;
+		const hit = { mbid: RELEASE_MBID, title: 'Low Tide', artist_name: null, year: null };
+		const { page, sent, withdrawPaywall } = await mount({
+			readSessionBinding: () => Promise.resolve(server),
+			readTrackRequests: () => Promise.resolve({ ...spentSummary, binding: server }),
+			searchTrackRequestReleases: () => server === BINDING ? Promise.resolve([hit])
+				: Promise.reject(new ApiError(412, 'request_failed', 'session binding mismatch')),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.reject(new ApiError(402, 'plan_limit_exceeded', 'limit'))
+		});
+		page.type('low tide');
+		await page.search({ preventDefault() {} });
+		await page.openRelease(hit);
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		expect(page.read()).toMatchObject({ limitHit: true, release: RELEASE, results: [hit], actionError: expect.any(String) });
+
+		server = next;
+		await page.search({ preventDefault() {} });
+		await flush();
+		expect(withdrawPaywall).toHaveBeenCalledTimes(1);
+		expect(sent.slice(-3)).toEqual([['searchTrackRequestReleases', BINDING, 'low tide'], ['readSessionBinding', undefined],
+			['readTrackRequests', next]]);
+		expect(page.read()).toMatchObject({
+			summary: { ...spentSummary, binding: next }, error: '', results: null, release: null,
+			limitHit: false, actionError: '', notice: '', queryError: ''
+		});
+	});
+
+	it('refreshes a spent quota when its reset passes, by timer while visible and on return to the tab', async () => {
+		const spentSummary = { ...SUMMARY, quota: { limit: 5, used: 5, remaining: 0, resets_at: 1_796_083_200 } };
+		const reset = spentSummary.quota.resets_at * 1000;
+		let clock = reset - 5_000;
+		const timers: { work: () => void; delay: number }[] = [];
+		const listeners = new Map<string, () => void>();
+		const document = {
+			activeElement: null, getElementById: () => null, visibilityState: 'visible',
+			addEventListener: (name: string, work: () => void) => listeners.set(name, work),
+			removeEventListener: (name: string) => listeners.delete(name)
+		};
+		let reads = 0;
+		const { page, calls, effects } = await mount({
+			readTrackRequests: () => Promise.resolve(++reads === 1 ? spentSummary : SUMMARY)
+		}, {
+			document, Date: { now: () => clock },
+			setTimeout: (work: () => void, delay: number) => timers.push({ work, delay }), clearTimeout: () => {}
+		});
+		const stop = effects[0]() as () => void;
+		expect(timers.at(-1)?.delay).toBe(5_000);
+		clock = reset + 1;
+		timers.at(-1)!.work();
+		await flush();
+		expect(calls.filter((name) => name === 'readTrackRequests')).toHaveLength(2);
+		expect(page.read().summary).toEqual(SUMMARY);
+		stop();
+		expect(listeners.size).toBe(0);
+
+		// Hidden at the reset: no timer runs, and becoming visible again refreshes.
+		const away = { ...document, visibilityState: 'hidden' };
+		const hidden = await mount({ readTrackRequests: () => Promise.resolve(spentSummary) }, {
+			document: away, Date: { now: () => clock },
+			setTimeout: (work: () => void, delay: number) => timers.push({ work, delay }), clearTimeout: () => {}
+		});
+		const queued = timers.length;
+		hidden.effects[0]();
+		expect(timers).toHaveLength(queued);
+		const shown = listeners.get('visibilitychange')!;
+		expect(shown).toBeDefined();
+		expect(hidden.calls).toEqual(['readSessionBinding', 'readTrackRequests']);
+		away.visibilityState = 'visible';
+		shown();
+		await flush();
+		expect(hidden.calls).toEqual(['readSessionBinding', 'readTrackRequests', 'readTrackRequests']);
 	});
 });

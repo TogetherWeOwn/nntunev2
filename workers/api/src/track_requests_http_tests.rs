@@ -683,3 +683,108 @@ fn member_request_requires_the_summary_session_binding() {
     assert_eq!(me["quota"]["used"], 0);
     assert_eq!(ask(&h, &replaced, "recording", SONG_A).status, 201);
 }
+
+/// Rate slots any track-request route claimed.
+fn track_slots(h: &Harness) -> usize {
+    h.store.rate_limit_slots.borrow().keys().filter(|key| key.1.starts_with("track_requests.")).count()
+}
+
+fn payload_of(raw: Option<String>) -> Option<serde_json::Value> {
+    raw.map(|raw| serde_json::from_str(&raw).unwrap())
+}
+
+#[test]
+fn every_route_refuses_a_missing_or_replaced_binding_before_any_slot_sweep_or_read() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let plus = magic_login(&h, "plus@example.com");
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 201);
+    // A replacement session's binding does not bind the original cookie.
+    let plus_other = binding_of(&h, &magic_login(&h, "plus@example.com"));
+    let admin_other = binding_of(&h, &magic_login(&h, "admin@example.com"));
+    // Audio lands: any sweep that ran would fulfil the request.
+    h.store.track_shared_audio.borrow_mut().insert(SONG_A.to_string());
+    h.store.rate_limit_slots.borrow_mut().clear();
+    for (method, path, payload) in routes() {
+        let (cookie, other) = if path.starts_with("/v1/admin/") {
+            (&admin, &admin_other)
+        } else {
+            (&plus, &plus_other)
+        };
+        for binding in [None, Some("not-a-binding"), Some(other.as_str())] {
+            let resp = call(&h, method, &path, payload_of(payload.clone()), cookie, binding);
+            assert_eq!(resp.status, 412, "{method} {path}: {}", resp.body);
+            assert_eq!(body(&resp), json!({"error": "session binding mismatch"}), "{method} {path}");
+        }
+    }
+    assert_eq!(track_slots(&h), 0);
+    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+    assert_eq!(h.store.track_requests.borrow().len(), 1);
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+    assert!(h.store.track_audit.borrow().is_empty());
+    // The bound summary then sweeps as usual.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &plus));
+    assert_eq!(me["requests"][0]["status"], "fulfilled");
+}
+
+#[test]
+fn member_rows_carry_no_revision_but_the_admin_queue_does() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    let id = body(&ask(&h, &admin, "recording", SONG_A))["id"].as_str().unwrap().to_string();
+    let declined = json!({"status": "declined", "expected_status": "open", "expected_revision": 0});
+    let item = format!("/v1/admin/track-requests/{id}");
+    assert_eq!(put(&h, &item, Some(declined), &admin).status, 200);
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &admin));
+    assert_eq!(me["requests"][0]["status"], "declined");
+    assert_eq!(me["requests"][0].get("revision"), None, "{me}");
+    let queue = body(&send(&h, "GET", "/v1/admin/track-requests", None, &admin));
+    assert_eq!(queue["requests"][0]["revision"], 1);
+}
+
+#[test]
+fn a_deletion_fenced_member_claims_no_rate_slot() {
+    let h = enabled();
+    seed_user(&h, "plus1", "plus@example.com");
+    paid(&h, "plus1", "plus");
+    let plus = magic_login(&h, "plus@example.com");
+    assert_eq!(ask(&h, &plus, "recording", SONG_A).status, 201);
+    let binding = binding_of(&h, &plus);
+    h.store.deleting_users.borrow_mut().insert("plus1".into());
+    h.store.track_shared_audio.borrow_mut().insert(SONG_A.to_string());
+    h.store.rate_limit_slots.borrow_mut().clear();
+    // The summary still lists the request, but sweeps nothing.
+    let me = call(&h, "GET", "/v1/me/track-requests", None, &plus, Some(&binding));
+    assert_eq!(me.status, 200, "{}", me.body);
+    assert_eq!(body(&me)["requests"][0]["status"], "open");
+    for (method, path, payload) in routes().into_iter().filter(|r| r.0 == "POST") {
+        let resp = call(&h, method, &path, payload_of(payload), &plus, Some(&binding));
+        assert_eq!((resp.status, body(&resp)["code"].clone()), (409, json!("account_deleting")), "{path}");
+    }
+    assert_eq!(track_slots(&h), 0);
+    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+}
+
+#[test]
+fn admin_reads_refuse_a_demoted_or_fenced_admin_and_sweep_nothing() {
+    let h = enabled();
+    let admin = seed_admin(&h, "admin1", "admin@example.com");
+    assert_eq!(ask(&h, &admin, "recording", SONG_A).status, 201);
+    let binding = binding_of(&h, &admin);
+    h.store.track_shared_audio.borrow_mut().insert(SONG_A.to_string());
+    let unknown = h.call_full("GET", "/v1/no-such-route", None, None, None);
+    let refused = |step: &str| {
+        for path in ["/v1/admin/track-requests", "/v1/admin/plan-features"] {
+            let resp = call(&h, "GET", path, None, &admin, Some(&binding));
+            assert_eq!((resp.status, &resp.body), (404, &unknown.body), "{step} {path}");
+        }
+    };
+    h.store.user_roles.borrow_mut().insert("admin1".into(), "member".into());
+    refused("demoted");
+    h.store.user_roles.borrow_mut().insert("admin1".into(), crate::admin::ROLE_ADMIN.into());
+    h.store.deleting_users.borrow_mut().insert("admin1".into());
+    refused("fenced");
+    assert_eq!(h.store.track_requests.borrow()[0].status, "open");
+}

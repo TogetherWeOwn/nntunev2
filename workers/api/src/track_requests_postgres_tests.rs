@@ -757,6 +757,10 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         admin_queue_on(&mut client, ADMIN, NOW + 6).await.unwrap(),
         None
     );
+    assert_eq!(
+        admin_plan_features_on(&mut client, ADMIN).await.unwrap(),
+        None
+    );
     // A deletion-fenced member's read sweeps nothing either.
     assert!(!member_sweep_on(&mut client, DELETING, NOW + 6)
         .await
@@ -795,6 +799,50 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .find(|row| row.id == "req-a")
         .unwrap();
     assert_eq!(a.supporters, 1);
+
+    // The admin reads recheck the actor in the transaction that serves
+    // them: the unfenced admin's queue arrives already swept, and once
+    // demoted neither read returns anything or sweeps.
+    client
+        .batch_execute(&format!(
+            "UPDATE users SET deleting_at = NULL WHERE id = '{ADMIN}'"
+        ))
+        .await
+        .unwrap();
+    let queue = admin_queue_on(&mut client, ADMIN, NOW + 7)
+        .await
+        .unwrap()
+        .unwrap();
+    let b2 = queue.iter().find(|row| row.id == "req-b2").unwrap();
+    assert_eq!(
+        (b2.status.as_str(), b2.resolved_at),
+        ("fulfilled", Some(NOW + 7))
+    );
+    assert_eq!(
+        admin_plan_features_on(&mut client, ADMIN).await.unwrap(),
+        Some(plan_features_on(&client).await.unwrap())
+    );
+    client
+        .batch_execute(&format!(
+            "UPDATE users SET role = 'member' WHERE id = '{ADMIN}'; \
+             UPDATE track_requests SET status = 'open', resolved_at = NULL WHERE id = 'req-b2'"
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        admin_queue_on(&mut client, ADMIN, NOW + 8).await.unwrap(),
+        None
+    );
+    assert_eq!(
+        admin_plan_features_on(&mut client, ADMIN).await.unwrap(),
+        None
+    );
+    let b2: String = client
+        .query_one("SELECT status FROM track_requests WHERE id = 'req-b2'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(b2, "open");
 }
 
 /// Spawn one `create_on` on its own race-database connection.
