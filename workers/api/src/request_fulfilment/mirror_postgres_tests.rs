@@ -164,7 +164,8 @@ const C: &str = "c3c3c3c3-0000-4000-8000-0000000000";
 
 /// Text evidence never confirms past what it saw: an alternate take whose
 /// twin's home is a compilation, a title twin spelled with the letter-class
-/// apostrophe, a recording homed on another artist's release, and an artist
+/// apostrophe, a recording homed on another artist's release (also one only
+/// a wildcard matched), a no-break-space credit twin, and an artist
 /// whose releases overrun the bound. The source may spell a credit with the
 /// letter-class apostrophe and still match.
 #[tokio::test]
@@ -174,13 +175,15 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
         .batch_execute(&format!(
             "INSERT INTO mb_artist (mbid, name) VALUES ('{C}01', 'Credit Fixture'), \
                ('{C}02', 'Other Performer'), ('{C}03', 'Fixture N'' Credit'), \
-               ('{C}04', 'Prolific Fixture');
+               ('{C}04', 'Prolific Fixture'), ('{C}05', 'Fixture North-Star'), \
+               ('{C}06', 'Fixture NorthXStar'), ('{C}07', '\u{a0}Credit Fixture');
              INSERT INTO mb_artist (mbid, name) VALUES ('{VARIOUS}', 'Various Artists') \
                ON CONFLICT DO NOTHING;
              INSERT INTO mb_release (mbid, artist_mbid, title) VALUES \
                ('{C}10', '{C}01', 'Album'), ('{C}11', '{VARIOUS}', 'Comp'), \
                ('{C}12', '{C}02', 'Theirs'), ('{C}13', '{C}03', 'Lone'), \
-               ('00000000-0000-4000-8000-0000000000e1', '{C}04', 'First');
+               ('00000000-0000-4000-8000-0000000000e1', '{C}04', 'First'), \
+               ('{C}14', '{C}05', 'North'), ('{C}15', '{C}06', 'NorthX'), ('{C}16', '{C}07', 'Spaced');
              INSERT INTO mb_release (mbid, artist_mbid, title) \
                SELECT md5('prolific' || i)::uuid, '{C}04', 'More' FROM generate_series(1, 1000) i;
              INSERT INTO mb_recording (mbid, release_mbid, title, duration_ms) VALUES \
@@ -188,12 +191,16 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
                ('{C}22', '{C}10', 'Rock ''n'' Roll', 180000), \
                ('{C}23', '{C}10', 'Rock \u{2bc}n\u{2bc} Roll', 180300), \
                ('{C}24', '{C}12', 'Borrowed Song', 150000), ('{C}25', '{C}13', 'Lone Song', 150000), \
-               ('{C}26', '00000000-0000-4000-8000-0000000000e1', 'Only Song', 120000);
+               ('{C}26', '00000000-0000-4000-8000-0000000000e1', 'Only Song', 120000), \
+               ('{C}27', '{C}15', 'Star Song', 160000), ('{C}28', '{C}10', 'Spaced Song', 210000), \
+               ('{C}29', '{C}16', 'Spaced Song', 210300);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{C}10', '{C}20', 1, 1), ('{C}11', '{C}20', 1, 1), ('{C}10', '{C}21', 1, 2), \
                ('{C}10', '{C}22', 1, 3), ('{C}10', '{C}23', 1, 4), ('{C}10', '{C}24', 1, 5), \
                ('{C}12', '{C}24', 1, 1), ('{C}13', '{C}25', 1, 1), \
-               ('00000000-0000-4000-8000-0000000000e1', '{C}26', 1, 1);"
+               ('00000000-0000-4000-8000-0000000000e1', '{C}26', 1, 1), \
+               ('{C}14', '{C}27', 1, 1), ('{C}15', '{C}27', 1, 1), ('{C}10', '{C}28', 1, 6), \
+               ('{C}16', '{C}29', 1, 1);"
         ))
         .await
         .unwrap();
@@ -232,6 +239,18 @@ async fn mirror_text_evidence_never_confirms_past_what_it_saw() {
             "Only Song",
             120_000,
             "past the release bound",
+        ),
+        (
+            "Fixture North-Star",
+            "Star Song",
+            160_000,
+            "homed on a wildcard-only artist",
+        ),
+        (
+            "Credit Fixture",
+            "Spaced Song",
+            210_000,
+            "the no-break-space credit is seen",
         ),
     ] {
         assert_eq!(outcome(artist, title, ms).await, ambiguous, "{why}");
