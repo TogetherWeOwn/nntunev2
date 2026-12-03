@@ -1,14 +1,14 @@
-//! [`MusicSource`] operations for [`HttpMusicSource`] (wire contract v1).
+//! [`MusicSource`] operations for [`HttpMusicSource`] (wire contract v2).
 
 use crate::client::encode;
 use crate::link::WireLink;
-use crate::wire::{WireJob, WireSearch};
+use crate::wire::{WireJob, WireMatch};
 use crate::{
     config, FetchJob, FetchRequest, FileId, HttpMusicSource, HttpTransport, JobId, Method,
     MusicSource, MusicSourceError, SearchQuery, SignedLink, SourceTrack,
 };
 
-/// At most this many search hits are kept.
+/// At most this many search hits are kept (also the `limit` sent).
 pub const MAX_SEARCH_RESULTS: usize = 50;
 
 impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
@@ -19,15 +19,16 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
             other => other.clone(),
         };
         let pairs = query.query_pairs();
-        let qs: Vec<String> = pairs
+        let mut qs: Vec<String> = pairs
             .iter()
             .map(|(k, v)| format!("{k}={}", encode(v)))
             .collect();
-        let request = self.request(Method::Get, &format!("/v1/search?{}", qs.join("&")));
-        let found: WireSearch = self.call(request).await?;
+        qs.push(format!("limit={MAX_SEARCH_RESULTS}"));
+        let request = self.request(Method::Get, &format!("/v1/match?{}", qs.join("&")));
+        let found: WireMatch = self.call(request).await?;
         // The 1 MiB response cap bounds this list; the hit limit counts
         // only hits kept after filtering.
-        let hits = found.results.into_iter().map(SourceTrack::try_from);
+        let hits = found.items.into_iter().map(SourceTrack::try_from);
         let hits: Vec<SourceTrack> = hits.collect::<Result<_, _>>()?;
         // Drop hits whose own identifier contradicts the one searched for.
         let agrees = |t: &SourceTrack| match &query {
@@ -119,23 +120,31 @@ mod tests {
         }
     }
 
+    fn hit(id: &str, extra: &str) -> String {
+        format!(r#"{{"track_id":"{id}","title":"T","artists":[{{"name":"A"}}]{extra}}}"#)
+    }
+
+    fn hits(found: &str) -> String {
+        format!(r#"{{"items":[{found}]}}"#)
+    }
+
     #[test]
     fn search_sends_encoded_query_pairs() {
-        let hit = r#"{"source_id":"t1","kind":"track","artist":"A","title":"T"}"#;
-        let s = script(vec![reply(200, &format!(r#"{{"results":[{hit},{hit}]}}"#))]);
+        let both = format!("{},{}", hit("t1", ""), hit("t1", ""));
+        let s = script(vec![reply(200, &hits(&both))]);
         let q = SearchQuery::artist_title("AC/DC", "T?").unwrap();
         assert_eq!(run(client(&s).search(&q)).unwrap().len(), 2);
         let url = &s.sent.borrow()[0].url;
         assert!(
-            url.ends_with("/v1/search?artist=AC%2FDC&title=T%3F"),
+            url.ends_with("/v1/match?artist=AC%2FDC&title=T%3F&limit=50"),
             "{url}"
         );
 
         let s = script(vec![reply(
             200,
-            r#"{"results":[{"source_id":"t1","kind":"album","artist":"A","title":"T"}]}"#,
+            r#"{"items":[{"track_id":"t1","title":"T"}]}"#,
         )]);
-        assert!(run(client(&s).search(&q)).is_err());
+        assert!(run(client(&s).search(&q)).is_err(), "a hit needs an artist");
 
         let raw = SearchQuery::ArtistTitle {
             artist: " ".into(),
@@ -145,40 +154,23 @@ mod tests {
         let res = run(client(&s).search(&raw));
         assert!(matches!(res, Err(MusicSourceError::InvalidInput(_))));
 
-        let other =
-            r#"{"source_id":"t2","kind":"track","artist":"A","title":"T","isrc":"GBAAA2400002"}"#;
-        let same = r#"{"source_id":"t1","kind":"track","artist":"A","title":"T","isrc":"gb-aaa-24-00001"}"#;
-        let s = script(vec![reply(
-            200,
-            &format!(r#"{{"results":[{other},{same}]}}"#),
-        )]);
+        let other = hit("t2", r#","isrc":"GBAAA2400002""#);
+        let same = hit("t1", r#","isrc":"gb-aaa-24-00001""#);
+        let s = script(vec![reply(200, &hits(&format!("{other},{same}")))]);
         let q = SearchQuery::Isrc(crate::Isrc::parse("GBAAA2400001").unwrap());
-        let hits = run(client(&s).search(&q)).unwrap();
-        assert_eq!(
-            hits.iter()
-                .map(|h| h.source_id.as_str())
-                .collect::<Vec<_>>(),
-            ["t1"]
-        );
+        let found = run(client(&s).search(&q)).unwrap();
+        let ids: Vec<_> = found.iter().map(|h| h.source_id.as_str()).collect();
+        assert_eq!(ids, ["t1"]);
 
-        let bad =
-            r#"{"source_id":"t9","kind":"track","artist":"A","title":"T","upc":"999999999999"}"#;
-        let good =
-            r#"{"source_id":"t1","kind":"track","artist":"A","title":"T","upc":"0012345678905"}"#;
+        let bad = hit("t9", r#","upc":"999999999999""#);
+        let good = hit("t1", r#","upc":"0012345678905""#);
         let mut results = vec![bad; MAX_SEARCH_RESULTS];
         results.push(good);
-        let s = script(vec![reply(
-            200,
-            &format!(r#"{{"results":[{}]}}"#, results.join(",")),
-        )]);
+        let s = script(vec![reply(200, &hits(&results.join(",")))]);
         let q = SearchQuery::Upc(crate::Upc::parse("012345678905").unwrap());
-        let hits = run(client(&s).search(&q)).unwrap();
-        assert_eq!(
-            hits.iter()
-                .map(|h| h.source_id.as_str())
-                .collect::<Vec<_>>(),
-            ["t1"]
-        );
+        let found = run(client(&s).search(&q)).unwrap();
+        let ids: Vec<_> = found.iter().map(|h| h.source_id.as_str()).collect();
+        assert_eq!(ids, ["t1"]);
     }
 
     #[test]
