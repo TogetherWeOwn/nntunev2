@@ -20,9 +20,10 @@ const { make_s3_fixture, fetch: streamFetch } = require('./s3_stream_wasm.cjs');
 const PLAYS = Number(process.env.FIRST_BYTE_PLAYS ?? 40);
 const SCENARIOS = (process.env.FIRST_BYTE_SCENARIOS ?? '0:0,15:60,25:120').split(',').map(pair => {
   const values = /^\d+:\d+$/.test(pair) ? pair.split(':').map(Number) : [];
-  // Jitter reaches 1.25x; Node clamps longer timers to 1 ms.
-  if (values.length !== 2 || values.some(ms => ms > 60_000)) {
-    throw new Error(`scenario ${JSON.stringify(pair)} is not api_ms:s3_ms with each at most 60000`);
+  // Jitter reaches 1.25x. Stream aborts a custody call after 5 s, and Node
+  // clamps timers past 2^31 ms to 1 ms.
+  if (values.length !== 2 || values[0] > 3_000 || values[1] > 60_000) {
+    throw new Error(`scenario ${JSON.stringify(pair)} is not api_ms:s3_ms with api <= 3000 and s3 <= 60000`);
   }
   return values;
 });

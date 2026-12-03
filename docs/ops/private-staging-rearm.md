@@ -57,7 +57,9 @@ Worker secrets, checked by name in the Cloudflare dashboard before run A:
   both Workers.
 - On the API only: `PRIVATE_LISTENING_COHORT`,
   `PRIVATE_TRIAL_DATABASE_OID`, `PRIVATE_TRIAL_MIRROR_EVIDENCE`,
-  and `PRIVATE_TRIAL_UPLOAD_{TARGET,BEARER,PEPPER,PEPPER_VERSION}`.
+  `PRIVATE_TRIAL_UPLOAD_{TARGET,BEARER,PEPPER,PEPPER_VERSION}`, and the four
+  role pins `PRIVATE_TRIAL_{UPLOAD,AUTH,PUBLISH,ENROLL}_DB_ROLE`. The upload
+  route and the identity probes read the role pins.
 
 Rollback: delete every Worker binding whose name starts with
 `PRIVATE_TRIAL_` before the restore dispatch (section 6). Wrangler keeps
@@ -128,8 +130,10 @@ Arm variables: keep them absent for the A/B runs below.
    new run, because the gate requires attempt 1. Repeat step 4, requiring
    `PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE=true` on the new serving version.
    Then measure again with the same companion and client. If `main` moved,
-   restore (section 6, steps 1–3). Re-add the section 2 Worker secrets and
-   repeat step 2 on the new tip, then steps 3 and 4. Restore mounts the
+   restore (section 6, steps 1–4). Re-add the section 2 Worker secrets and
+   repeat the step 1 identity probes on the new tip, including `app`, whose
+   ledger check proves that the isolated catalog matches the new SHA's
+   migrations. Then repeat step 2, then steps 3 and 4. Restore mounts the
    ordinary API database and disables the companion upload route, so
    re-establish the cohort, owner session and companion (step 5) only after
    the new bootstrap serves. Then continue with step 6.
@@ -137,7 +141,7 @@ Arm variables: keep them absent for the A/B runs below.
 
 **On any failed or cancelled bootstrap**, stop. An earlier job may already
 have deployed an armed Worker, for example the API before Stream rechecks
-the `main` tip. Contain and restore at once (section 6, steps 1–3) on the
+the `main` tip. Contain and restore at once (section 6, steps 1–4) on the
 current reviewed tip before any further attempt.
 
 ## 5. Measurement
@@ -166,27 +170,27 @@ disposable HTTPS S3 origin with injected latency.
 
 ## 6. Restore and rollback
 
-1. Delete `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE` and
+1. If a companion was published, first record the approved disposition of
+   the retained Kofra companion with the provisioning record. These runs
+   publish only the tone B companion, so the tone A cleanup receipt in
+   [Retire and recover](private-staging-trial.md#retire-and-recover) does not
+   arise. Withdraw no access until this record exists.
+2. Delete `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE` and
    `PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION`. Clear the listening cohort and
    any unused `PRIVATE_MUSIC_STAGE_FIXTURE`. Revoke the synthetic owner
    session and drain armed runs.
-2. On `nntune-api-staging` and `nntune-stream-staging`, delete every Worker
+3. On `nntune-api-staging` and `nntune-stream-staging`, delete every Worker
    secret whose name starts with `PRIVATE_TRIAL_`, including the Kofra
    writer pair that bootstrap uploaded. On `nntune-stream-staging`, also
    delete the Kofra reader pair, `PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID` and
    `PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY`. Check by name that none
    remain. The restoration check below does not look for the reader pair.
    The `staging` environment's `KOFRA_S3_*` secrets stay in custody.
-3. Dispatch `deploy.yml` with `private_trial_prepare_mode=restore` and the
+4. Dispatch `deploy.yml` with `private_trial_prepare_mode=restore` and the
    current full `main` SHA. Require first-attempt API, Stream and Web
    success, and require the `staging-restoration-evidence` job to pass. It
    confirms that Stream has `PRIVATE_PLAYBACK_ENABLED=false` and that no
    `PRIVATE_TRIAL_` binding remains on the API or Stream.
-4. These runs publish only the tone B companion, so the tone A cleanup
-   receipt in [Retire and recover](private-staging-trial.md#retire-and-recover)
-   does not arise. Record the approved disposition of the retained Kofra
-   companion with the provisioning record instead, before withdrawing any
-   access.
 5. When no further run is planned, retire the stock target:
    [Confirm containment and stock-target withdrawal](private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal),
    then [Withdraw issued stock runtime logins](private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins)
