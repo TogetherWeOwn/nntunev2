@@ -126,7 +126,8 @@ jobs:
           fi
           python3 -EsB .github/scripts/production_ingest_database.py apply >> "$GITHUB_STEP_SUMMARY"
           python3 -EsB .github/scripts/production_ingest_database.py verify-logins >> "$GITHUB_STEP_SUMMARY"
-      - name: Provision the two cache-disabled ingest Hyperdrives
+      # Each pool is capped and read back strictly below its login CONNECTION LIMIT with headroom.
+      - name: Provision the two cache-disabled ingest Hyperdrives within the login connection limits
         if: inputs.phase == 'ingest-hyperdrive'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_HYPERDRIVE_API_TOKEN }}

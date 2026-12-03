@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -165,6 +166,26 @@ class ProductionIngestDatabaseTest(unittest.TestCase):
         self.assertIn(f"= 'programmatic-ingest {digest}'", query)
         with patch.object(step, "psql", return_value=""), self.assertRaises(ValueError):
             step.verify_login(env, "auth")
+        self.assertIn("AND r.rolconnlimit = 6", query)
+
+    def test_role_limit_leaves_headroom_above_the_hyperdrive_pool(self):
+        # The reviewed plan: the Window 3 rehearsal values, auth and writer role limit 6 over a pool of 5.
+        self.assertEqual(step.role_connection_limit("auth"), 6)
+        self.assertEqual(step.role_connection_limit("writer"), 6)
+        cases = {"rehearsal": (6, 5, 1, True), "default pool over a 4-limit login": (4, 60, 1, False),
+                 "pool equal to the limit": (6, 6, 1, False), "no headroom": (6, 5, 0, False),
+                 "unlimited role": (-1, 5, 1, False), "pool absent": (6, None, 1, False)}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "plan.json"
+            for name, (role, pool, headroom, fits) in cases.items():
+                login = {"role_connection_limit": role, "hyperdrive_origin_connection_limit": pool}
+                path.write_text(json.dumps({"headroom": headroom, "logins": {"auth": login}}))
+                with self.subTest(name):
+                    if fits:
+                        self.assertEqual(step.role_connection_limit("auth", path), role)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "lacks headroom"):
+                            step.role_connection_limit("auth", path)
 
 
 if __name__ == "__main__":

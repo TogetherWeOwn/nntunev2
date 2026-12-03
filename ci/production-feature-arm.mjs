@@ -1,6 +1,7 @@
 // Post-launch production feature arm: programmatic ingest Hyperdrives, Stream and API arm readback and apex smoke.
 // All diagnostics are fixed strings. Never print provider objects or secret-bearing exception text.
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { productionSmokeAccess, verifyProductionAccessDenial } from '../bin/smoke.mjs';
 import {
@@ -94,6 +95,31 @@ function ingestTarget(env, binding) {
   return { id, user, kind, name: `nntune-ingest-${kind.toLowerCase()}-production` };
 }
 
+// Reviewed per-login role CONNECTION LIMIT and Hyperdrive pool cap. verify-logins proves the live role limit.
+const CONNECTION_PLAN = JSON.parse(readFileSync(new URL('./production-ingest-connection-plan.json', import.meta.url),
+  'utf8'));
+
+// Hyperdrive's origin_connection_limit is a soft cap (Window 3 saw it overshoot by one), and its default of 60
+// exhausted a 4-connection login there. A pool must stay strictly below the role limit by at least the headroom.
+export function poolFitsRole(pool, roleLimit, headroom = CONNECTION_PLAN.headroom) {
+  return [pool, roleLimit, headroom].every(Number.isSafeInteger) && pool >= 1 && headroom >= 1 &&
+    pool + headroom <= roleLimit;
+}
+
+export function ingestConnectionPlan(kind, plan = CONNECTION_PLAN) {
+  const login = plan?.logins?.[kind.toLowerCase()];
+  requireMatch(poolFitsRole(login?.hyperdrive_origin_connection_limit, login?.role_connection_limit, plan?.headroom),
+    'Production ingest connection plan lacks headroom');
+  return { pool: login.hyperdrive_origin_connection_limit, role: login.role_connection_limit };
+}
+
+// The shared checks, then the live pool cap against the login's reviewed role limit.
+async function checkIngestHyperdrive(api, target, env, kind) {
+  const config = await checkHyperdrive(api, target, env);
+  requireMatch(poolFitsRole(config.origin_connection_limit, ingestConnectionPlan(kind).role),
+    'Production ingest Hyperdrive pool exceeds the login connection limit');
+}
+
 // Two separate cache-disabled verify-full configurations, one per dedicated login.
 export async function provisionIngestHyperdrives(api, { account, host }, env) {
   const mtls = hyperdriveTlsPolicy(env);
@@ -109,9 +135,10 @@ export async function provisionIngestHyperdrives(api, { account, host }, env) {
     requireMatch(matches.length <= 1, 'Multiple production ingest Hyperdrive configurations matched');
     requireMatch(matches.length === 1 || (password && password.length <= 2048), 'Production ingest password missing');
     const config = matches[0] ?? (await api(path, 'POST', { name, mtls, caching: { disabled: true },
+      origin_connection_limit: ingestConnectionPlan(kind).pool,
       origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user, password } })).result;
     requireMatch(HEX.test(config?.id), 'Production ingest Hyperdrive identity unavailable');
-    await checkHyperdrive(api, { account, host, user, hyperdrive: config.id }, env);
+    await checkIngestHyperdrive(api, { account, host, user, hyperdrive: config.id }, env, kind);
     ids[binding] = config.id;
   }
   requireMatch(new Set([...Object.values(ids), env.PRODUCTION_API_HYPERDRIVE_ID]).size === 3,
@@ -135,8 +162,8 @@ export async function checkFeatureApi(api, env, armed) {
       const { id } = ingestTarget(env, binding);
       requireMatch(HEX.test(id ?? '') && byName.get(binding)?.type === 'hyperdrive' && byName.get(binding).id === id,
         'Production ingest database binding differs');
-      await checkHyperdrive(api, { account, host: env.PRODUCTION_DB_HOST, user: ingestTarget(env, binding).user,
-        hyperdrive: id }, env);
+      await checkIngestHyperdrive(api, { account, host: env.PRODUCTION_DB_HOST, user: ingestTarget(env, binding).user,
+        hyperdrive: id }, env, INGEST[binding].kind);
     }
     requireMatch(Object.entries(INGEST_VARS).every(([name, text]) => byName.get(name)?.text === text) &&
       INGEST_SECRETS.every(name => byName.get(name)?.type === 'secret_text'), 'Production ingest arm differs');
@@ -264,9 +291,9 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
       hyperdrive: env.PRODUCTION_API_HYPERDRIVE_ID }, env);
     if (state === 'arm') {
       for (const binding of Object.keys(INGEST)) {
-        const { id, user } = ingestTarget(env, binding);
+        const { id, user, kind } = ingestTarget(env, binding);
         requireMatch(HEX.test(id ?? ''), 'Production ingest Hyperdrive pin differs');
-        await checkHyperdrive(api, { account, host, user, hyperdrive: id }, env);
+        await checkIngestHyperdrive(api, { account, host, user, hyperdrive: id }, env, kind);
       }
     }
     return null;

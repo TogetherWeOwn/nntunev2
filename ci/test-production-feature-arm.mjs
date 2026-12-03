@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkFeatureApi, checkFeatureStream, featureArm, smokeApex } from './production-feature-arm.mjs';
+import {
+  checkFeatureApi, checkFeatureStream, featureArm, ingestConnectionPlan, poolFitsRole, smokeApex,
+} from './production-feature-arm.mjs';
 
 const account = 'a'.repeat(32);
 const app = 'b'.repeat(32);
@@ -56,7 +58,7 @@ const armed = [
     'KOFRA_S3_RW_SECRET_ACCESS_KEY'].map(name => ({ name, type: 'secret_text' })),
 ];
 
-function provider(bindings, streamBindings = streamOff) {
+function provider(bindings, streamBindings = streamOff, pool = 5) {
   const script = `/accounts/${account}/workers/scripts/nntune-api`;
   const streamScript = `/accounts/${account}/workers/scripts/nntune-stream`;
   return async (path) => {
@@ -80,7 +82,7 @@ function provider(bindings, streamBindings = streamOff) {
       const user = config === auth ? env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN
         : env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN;
       return { result: { id: config, caching: { disabled: true }, mtls: { sslmode: 'verify-full', ca_certificate_id: ca },
-        origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user } } };
+        origin_connection_limit: pool, origin: { database: 'nntunev2_production', scheme: 'postgres', host, port: 5432, user } } };
     }
     throw new Error('unexpected ' + path);
   };
@@ -99,6 +101,25 @@ test('arm readback requires both production ingest bindings, the arm and every i
   await assert.rejects(checkFeatureApi(provider(armed), { ...env, DEPLOY_SHA: 'f'.repeat(40) }, true), /base bindings/);
   await assert.rejects(checkFeatureApi(provider(armed), {
     ...env, PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: 'nntune_ingest_session_auth.aaaaaaaaaa' }, true), /login differs/);
+});
+
+test('each ingest Hyperdrive pool stays below its login connection limit with headroom', async () => {
+  // The reviewed plan is the Window 3 rehearsal: role limit 6 over a pool of 5 for both logins.
+  assert.deepEqual(ingestConnectionPlan('AUTH'), { pool: 5, role: 6 });
+  assert.deepEqual(ingestConnectionPlan('WRITER'), { pool: 5, role: 6 });
+  assert.ok(poolFitsRole(5, 6, 1));
+  for (const [pool, role, headroom] of [[60, 4, 1], [6, 6, 1], [5, 6, 0], [5, -1, 1], [undefined, 6, 1], [5.5, 7, 1]]) {
+    assert.equal(poolFitsRole(pool, role, headroom), false, `${pool}/${role}/${headroom}`);
+  }
+  const plan = (pool, role) => ({ headroom: 1, logins: { auth: { role_connection_limit: role,
+    hyperdrive_origin_connection_limit: pool } } });
+  assert.throws(() => ingestConnectionPlan('AUTH', plan(60, 4)), /lacks headroom/);
+  assert.throws(() => ingestConnectionPlan('WRITER', plan(5, 6)), /lacks headroom/);
+  // Live readback: the default pool of 60, an absent cap, or a pool equal to the role limit is refused.
+  for (const pool of [60, null, 6]) {
+    await assert.rejects(checkFeatureApi(provider(armed, streamOff, pool), env, true), /pool exceeds/);
+  }
+  assert.equal((await checkFeatureApi(provider(armed, streamOff, 4), env, true)).version, version);
 });
 
 test('off readback refuses any remaining ingest arm or binding', async () => {
