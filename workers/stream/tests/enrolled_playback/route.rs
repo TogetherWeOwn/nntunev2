@@ -356,6 +356,34 @@ async fn pipelined_first_byte_overlaps_independent_round_trips() {
 }
 
 #[tokio::test]
+async fn pipelined_unsatisfiable_range_rechecks_the_lease_after_resolve() {
+    // Displaced: the overlapped first check passes and the next one fails.
+    let source = Source::new(Fault::Displaced);
+    source.pipelined.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: Some("bytes=-0".into()),
+        trace_id: None,
+    };
+    let mut started = false;
+    let outcome = serve::<_, Writer<'_>>(
+        &req,
+        b"test only, not a deployed secret",
+        Some(&source),
+        || source.time(),
+        |_| {
+            started = true;
+            Ok(None)
+        },
+        |_| panic!("nothing is delivered"),
+    )
+    .await;
+    assert_eq!(outcome.map_err(|error| error.status), Err(404));
+    assert!(!started, "no 416 discloses the length after displacement");
+}
+
+#[tokio::test]
 async fn pipelined_media_failure_returns_without_waiting_for_the_sidecar() {
     let source = TracedSource {
         inner: Source::new(Fault::None),

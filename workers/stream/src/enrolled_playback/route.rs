@@ -152,6 +152,11 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
             Some(range::content_range_value(slice, len)),
         ),
         RangeOutcome::Unsatisfiable => {
+            // The overlapped lease check may predate resolve; a 416 discloses
+            // the length, so confirm the lease after resolve first.
+            if pipelined && !source.lease_live(&grant).await {
+                return Err(ApiError::not_found());
+            }
             start(ResponseRange {
                 status: 416,
                 len: 0,
