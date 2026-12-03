@@ -1,21 +1,20 @@
-//! Wire contract v2 and the validated domain types built from it. Job
-//! start, status and file links still use the earlier job routes.
+//! Wire contract v2 and the validated domain types built from it. File
+//! links still use the earlier per-file route.
 //!
-//! Auth: `Authorization: Bearer <key>` on every `/v1` call; the signed file
+//! Auth: `Authorization: Bearer <key>` on every `/v1` call; a signed file
 //! URL carries its own signature and no auth header.
 //!
 //! - `GET  /v1/match?isrc=X` | `?upc=X` | `?artist=A&title=T` (+ `limit`)
 //!   → 200 [`WireMatch`]; `duration` is in seconds.
-//! - `POST /v1/jobs` `WireJobStart` + `Idempotency-Key: <client_ref>` → 202 [`WireJob`]
-//! - `GET  /v1/jobs/{job_id}` → 200 [`WireJob`] (`files` only when completed)
-//! - `POST /v1/jobs/{job_id}/files/{file_id}/link` → 200 `WireLink` (≤300 s)
-//! - Errors: `WireError`; 401 bad key, 404 unknown id or catalogue entity,
-//!   400 bad query, 422 unplayable job plan, 429 `jobs_in_flight_limit` +
-//!   `Retry-After` when the key's active jobs reach its cap.
-//! - Callback (optional, on completed|failed): `POST callback_url`, body a
-//!   [`WireJob`], headers `X-Music-Source-Timestamp` and
-//!   `X-Music-Source-Signature: sha256=<hex HMAC-SHA256(key, "<ts>.<body>")>`.
-//!   A callback is only a trigger: verify it, then re-read the job.
+//! - `POST /v1/jobs` [`WireJobStart`] → 202 [`WireJob`]. There is no
+//!   idempotency key, so a start is sent once and never retried inline.
+//! - `GET  /v1/jobs/{id}` → 200 [`WireJob`]; status `queued` | `running`
+//!   | `done` | `partial` | `failed` (the last three are terminal).
+//! - `POST /v1/jobs/{id}/files/{name}/link` → 200 `WireLink` (≤300 s).
+//! - Errors `{"error": code}`: 400 bad query or body, 401/403 bad key, 404
+//!   unknown job or catalogue entity, 422 unplayable job plan, 429
+//!   `jobs_in_flight_limit` + `Retry-After` at the key's job cap.
+//! - The optional `callback_url` is not used: callers poll the job.
 
 use serde::{Deserialize, Serialize};
 
@@ -54,56 +53,45 @@ pub struct WireAlbum {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireJobStart {
+    #[serde(rename = "type")]
     pub kind: String,
-    pub source_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callback_url: Option<String>,
+    pub id: String,
+    pub quality: u8,
 }
 
-/// Also the callback body. `Debug` redacts `error`, which may echo
-/// anything the source chose.
+/// Source text that may echo anything; `Debug` never prints it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireJob {
-    pub job_id: String,
-    pub kind: String,
-    pub source_id: String,
-    pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub files: Vec<WireFile>,
-}
+#[serde(transparent)]
+pub struct Hidden(pub String);
 
-impl std::fmt::Debug for WireJob {
+impl std::fmt::Debug for Hidden {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WireJob")
-            .field("job_id", &self.job_id)
-            .field("kind", &self.kind)
-            .field("source_id", &self.source_id)
-            .field("status", &self.status)
-            .field("error", &self.error.as_ref().map(|_| "<redacted>"))
-            .field("files", &self.files)
-            .finish()
+        f.write_str("<redacted>")
     }
 }
 
+/// The job object. Fields NNTune does not use are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireFile {
-    pub file_id: String,
-    pub isrc: Option<String>,
-    pub upc: Option<String>,
-    pub disc_number: Option<u32>,
-    pub track_number: Option<u32>,
-    pub duration_ms: Option<u32>,
-    pub bytes: Option<u64>,
-    pub sha256: Option<String>,
+pub struct WireJob {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub catalog_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub tracks: Vec<WireJobTrack>,
 }
 
-/// No `Debug`: `message` is free provider text.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireError {
-    pub error: String,
-    pub message: Option<String>,
+/// One planned track. `file` is the stored file name once it is `done`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireJobTrack {
+    pub status: String,
+    pub isrc: Option<String>,
+    pub disc_number: Option<u32>,
+    pub track_number: Option<u32>,
+    pub file: Option<String>,
+    pub bytes: Option<u64>,
+    pub error: Option<Hidden>,
 }
 
 /// What to search for. Artist and title are 1..=512 bytes after trimming.
@@ -170,8 +158,9 @@ impl FetchKind {
     }
 }
 
-/// Start a fetch. `client_ref` (the request id) is the idempotency key and
-/// must be a valid opaque id; `callback_url` is set by the caller's route.
+/// Start a fetch. `client_ref` (the request id) must be a valid opaque id;
+/// the contract has no idempotency key, so it is not sent. `callback_url`
+/// must be `None`: callers poll the job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchRequest {
     pub kind: FetchKind,
@@ -181,11 +170,11 @@ pub struct FetchRequest {
 }
 
 impl FetchRequest {
-    pub fn to_wire(&self) -> WireJobStart {
+    pub fn to_wire(&self, quality: u8) -> WireJobStart {
         WireJobStart {
             kind: self.kind.as_str().to_owned(),
-            source_id: self.source_id.to_string(),
-            callback_url: self.callback_url.clone(),
+            id: self.source_id.to_string(),
+            quality,
         }
     }
 }
@@ -223,7 +212,9 @@ impl std::fmt::Debug for JobState {
     }
 }
 
-/// One finished file. `sha256` is lowercase hex when present.
+/// One finished audio file, named by the source. `bytes` is always set;
+/// the contract publishes no digest, so `sha256` is `None` and the ingest
+/// hashes while streaming.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobFile {
     pub file_id: FileId,
@@ -296,59 +287,52 @@ impl TryFrom<WireTrack> for SourceTrack {
     }
 }
 
-impl TryFrom<WireFile> for JobFile {
+impl TryFrom<WireJobTrack> for JobFile {
     type Error = MusicSourceError;
-    fn try_from(w: WireFile) -> Result<Self, Self::Error> {
-        let sha256 = match w.sha256 {
-            Some(h)
-                if h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
-            {
-                Some(h)
-            }
-            Some(_) => return Err(MusicSourceError::BadResponse("bad sha256")),
-            None => None,
+    fn try_from(w: WireJobTrack) -> Result<Self, Self::Error> {
+        let (Some(name), Some(bytes)) = (w.file, w.bytes) else {
+            return Err(MusicSourceError::BadResponse(
+                "done track without file or bytes",
+            ));
         };
         Ok(Self {
-            file_id: FileId::parse(&w.file_id).or_else(|e| bad(e, "bad file_id"))?,
+            file_id: FileId::parse(&name).or_else(|e| bad(e, "bad file name"))?,
             isrc: opt(w.isrc.as_deref(), Isrc::parse, "bad isrc")?,
-            upc: opt(w.upc.as_deref(), Upc::parse, "bad upc")?,
+            upc: None,
             disc_number: w.disc_number,
             track_number: w.track_number,
-            duration_ms: w.duration_ms,
-            bytes: w.bytes,
-            sha256,
+            duration_ms: None,
+            bytes: Some(bytes),
+            sha256: None,
         })
     }
 }
 
 impl TryFrom<WireJob> for FetchJob {
     type Error = MusicSourceError;
+    /// `done` and `partial` both complete with the tracks that finished;
+    /// the caller decides whether the one it needs is among them.
     fn try_from(w: WireJob) -> Result<Self, Self::Error> {
-        if w.status != "completed" && !w.files.is_empty() {
-            return Err(MusicSourceError::BadResponse("files on an unfinished job"));
-        }
         let state = match w.status.as_str() {
             "queued" => JobState::Queued,
             "running" => JobState::Running,
-            "completed" => {
-                if w.files.is_empty() {
-                    return Err(MusicSourceError::BadResponse("completed job has no files"));
+            "done" | "partial" => {
+                let done = w.tracks.into_iter().filter(|t| t.status == "done");
+                let files: Vec<JobFile> = done.map(JobFile::try_from).collect::<Result<_, _>>()?;
+                if files.is_empty() {
+                    return Err(MusicSourceError::BadResponse("finished job has no files"));
                 }
-                let files: Vec<JobFile> = w
-                    .files
-                    .into_iter()
-                    .map(JobFile::try_from)
-                    .collect::<Result<_, _>>()?;
                 let mut ids: Vec<&FileId> = files.iter().map(|f| &f.file_id).collect();
                 ids.sort();
                 if ids.windows(2).any(|w| w[0] == w[1]) {
-                    return Err(MusicSourceError::BadResponse("duplicate file_id"));
+                    return Err(MusicSourceError::BadResponse("duplicate file name"));
                 }
                 JobState::Completed { files }
             }
             "failed" => {
-                let reason: String = w
-                    .error
+                let first = w.tracks.into_iter().find_map(|t| t.error);
+                let reason: String = first
+                    .map(|e| e.0)
                     .unwrap_or_default()
                     .chars()
                     .filter(|c| c.is_ascii_graphic() || *c == ' ')
@@ -360,9 +344,9 @@ impl TryFrom<WireJob> for FetchJob {
             _ => return Err(MusicSourceError::BadResponse("unknown job status")),
         };
         Ok(Self {
-            job_id: JobId::parse(&w.job_id).or_else(|e| bad(e, "bad job_id"))?,
+            job_id: JobId::parse(&w.id).or_else(|e| bad(e, "bad job id"))?,
             kind: FetchKind::parse(&w.kind)?,
-            source_id: SourceId::parse(&w.source_id).or_else(|e| bad(e, "bad source_id"))?,
+            source_id: SourceId::parse(&w.catalog_id).or_else(|e| bad(e, "bad catalog_id"))?,
             state,
         })
     }
@@ -400,44 +384,45 @@ mod tests {
 
     #[test]
     fn job_states_parse_and_reject_garbage() {
-        let done = r#"{"job_id":"j1","kind":"album","source_id":"a1","status":"completed",
-            "files":[{"file_id":"f1","isrc":"USRC17607839","bytes":10,"sha256":"%"}]}"#;
-        let sha = "a".repeat(64);
-        let w: WireJob = serde_json::from_str(&done.replace('%', &sha)).unwrap();
-        let JobState::Completed { files } = FetchJob::try_from(w).unwrap().state else {
+        let job = |status: &str, tracks: &str| {
+            let raw = format!(
+                r#"{{"id":"0f6c-1","type":"album","catalog_id":"a1","quality":6,"status":"{status}",
+                "progress":{{}},"assets":[],"tracks":[{tracks}]}}"#
+            );
+            FetchJob::try_from(serde_json::from_str::<WireJob>(&raw).unwrap())
+        };
+        let done = r#"{"status":"done","isrc":"GBDUW0000058","disc_number":1,"track_number":3,
+            "file":"01-03.flac","bytes":41939257,"attempts":1,"format_id":6,"error":null}"#;
+        let failed = r#"{"status":"failed","file":null,"error":"  no\u0007 luck sig=zzz "}"#;
+        let JobState::Completed { files } =
+            job("partial", &format!("{done},{failed}")).unwrap().state
+        else {
             panic!()
         };
-        assert_eq!(files[0].sha256.as_deref(), Some(sha.as_str()));
-
-        let w: WireJob = serde_json::from_str(&done.replace('%', "ABC")).unwrap();
+        assert_eq!((files.len(), files[0].file_id.as_str()), (1, "01-03.flac"));
         assert_eq!(
-            FetchJob::try_from(w),
-            Err(MusicSourceError::BadResponse("bad sha256"))
+            (files[0].bytes, files[0].sha256.as_deref()),
+            (Some(41_939_257), None)
         );
 
-        let dup = done
-            .replace("%", &sha)
-            .replace(r#"}]}"#, r#"},{"file_id":"f1"}]}"#);
-        let w: WireJob = serde_json::from_str(&dup).unwrap();
-        let err = MusicSourceError::BadResponse("duplicate file_id");
-        assert_eq!(FetchJob::try_from(w), Err(err));
+        let no_bytes = done.replace("41939257", "null");
+        let err = MusicSourceError::BadResponse("done track without file or bytes");
+        assert_eq!(job("done", &no_bytes), Err(err));
+        let err = MusicSourceError::BadResponse("duplicate file name");
+        assert_eq!(job("done", &format!("{done},{done}")), Err(err));
+        let err = MusicSourceError::BadResponse("finished job has no files");
+        assert_eq!(job("partial", failed), Err(err));
+        assert_eq!(job("queued", "").unwrap().state, JobState::Queued);
+        assert!(job("cancelled", "").is_err());
 
-        let failed = r#"{"job_id":"j1","kind":"track","source_id":"t1","status":"failed","error":"  no\u0007 luck sig=zzz "}"#;
-        let job = FetchJob::try_from(serde_json::from_str::<WireJob>(failed).unwrap()).unwrap();
+        let fail = job("failed", failed).unwrap();
         let reason = "no luck sig=zzz".to_owned();
-        assert_eq!(job.state, JobState::Failed { reason });
-        assert!(!format!("{job:?}").contains("zzz"));
-        let raw: WireJob = serde_json::from_str(failed).unwrap();
+        assert_eq!(fail.state, JobState::Failed { reason });
+        assert!(!format!("{fail:?}").contains("zzz"));
+        let raw: WireJobTrack = serde_json::from_str(failed).unwrap();
         assert!(!format!("{raw:?}").contains("zzz"));
 
-        let early = r#"{"job_id":"j1","kind":"track","source_id":"t1","status":"queued","files":[{"file_id":"f1"}]}"#;
-        let err = MusicSourceError::BadResponse("files on an unfinished job");
-        assert_eq!(
-            FetchJob::try_from(serde_json::from_str::<WireJob>(early).unwrap()),
-            Err(err)
-        );
-
-        let path = r#"{"job_id":"../x","kind":"track","source_id":"t1","status":"queued"}"#;
+        let path = r#"{"id":"../x","type":"track","catalog_id":"t1","status":"queued"}"#;
         assert!(FetchJob::try_from(serde_json::from_str::<WireJob>(path).unwrap()).is_err());
     }
 

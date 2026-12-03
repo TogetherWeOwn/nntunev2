@@ -2,8 +2,8 @@
 //!
 //! A music source is any service configured by base URL + API key that can
 //! search by ISRC, UPC or artist+title, run track or album fetch jobs,
-//! report job status (with an optional completion callback) and hand out a
-//! short-lived signed file link. NNTune never names or depends on a
+//! report job status and hand out a short-lived signed file link. NNTune
+//! never names or depends on a
 //! particular provider: everything here is the generic wire contract v2
 //! (see [`wire`]) and the matcher's input/output types (see [`matching`]).
 //!
@@ -107,10 +107,10 @@ impl std::error::Error for MusicSourceError {}
 pub trait MusicSource {
     /// Search the source catalogue. An empty list is a normal "no hit".
     async fn search(&self, query: &SearchQuery) -> Result<Vec<SourceTrack>, MusicSourceError>;
-    /// Start a track or album fetch job. `request.client_ref` is sent as the
-    /// idempotency key, so a retried start returns the same job.
+    /// Start a track or album fetch job. The contract has no idempotency
+    /// key, so the start is sent once: after a lost reply a job may exist.
     async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError>;
-    /// Authoritative job state. Callers re-read this after any callback.
+    /// Authoritative job state. Callers poll it.
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError>;
     /// A short-lived signed link for one finished file. `now_unix` is the
     /// caller's trusted clock: a link that is already expired or declares a

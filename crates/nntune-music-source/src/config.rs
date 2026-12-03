@@ -10,6 +10,8 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 15_000;
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 /// Simultaneous source jobs per key. The owner default is one.
 pub const DEFAULT_MAX_CONCURRENT_JOBS: u32 = 1;
+/// Job quality code for lossless 16-bit FLAC.
+pub const DEFAULT_QUALITY: u8 = 6;
 
 /// The source API key. It is never printed: `Debug` is redacted, there is
 /// no `Display` or `Serialize`, and the only accessor builds the header.
@@ -57,6 +59,7 @@ pub struct MusicSourceConfig {
     timeout_ms: u32,
     max_attempts: u32,
     max_concurrent_jobs: u32,
+    quality: u8,
 }
 
 impl MusicSourceConfig {
@@ -68,6 +71,7 @@ impl MusicSourceConfig {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             max_concurrent_jobs: DEFAULT_MAX_CONCURRENT_JOBS,
+            quality: DEFAULT_QUALITY,
         })
     }
 
@@ -83,6 +87,18 @@ impl MusicSourceConfig {
         self.max_attempts = max_attempts.clamp(1, 5);
         self.max_concurrent_jobs = max_concurrent_jobs.clamp(1, 16);
         self
+    }
+
+    /// Override the source's quality code sent with each job start.
+    pub fn with_quality(mut self, quality: u8) -> Self {
+        self.quality = quality;
+        self
+    }
+
+    /// Quality code sent with each job start (default
+    /// [`DEFAULT_QUALITY`], lossless 16-bit FLAC).
+    pub fn quality(&self) -> u8 {
+        self.quality
     }
 
     /// `https://host[:port][/prefix]` without a trailing slash.

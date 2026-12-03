@@ -191,7 +191,7 @@ pub struct FakeIngest {
 impl IngestHandoff for FakeIngest {
     async fn submit(&self, file: &PulledFile) -> Result<String, HandoffError> {
         let hex = |d: &str| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
-        if file.file.bytes.is_none() || !file.file.sha256.as_deref().is_some_and(hex) {
+        if file.file.bytes.is_none() || !file.file.sha256.as_deref().is_none_or(hex) {
             let code = "unverifiable_file";
             return Err(HandoffError {
                 retryable: false,
