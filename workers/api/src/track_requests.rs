@@ -37,11 +37,17 @@ pub const MEMBER_LIST_MAX: i64 = 100;
 pub const ADMIN_LIST_MAX: i64 = 200;
 /// Releases one mirror search returns.
 pub const SEARCH_MAX: i64 = 20;
+/// Candidate releases each search branch may contribute before ordering.
+const SEARCH_BRANCH_MAX: i64 = 200;
 /// Tracks one release view returns.
 pub const RELEASE_TRACKS_MAX: i64 = 500;
 /// Search text bounds, in characters after trimming.
 pub const QUERY_MIN_CHARS: usize = 3;
+/// Statement deadline for one mirror search.
+const SEARCH_TIMEOUT_MS: u64 = 2_000;
 pub const QUERY_MAX_CHARS: usize = 100;
+/// Copied mirror text is capped to the column CHECK.
+const TEXT_MAX_CHARS: usize = 1024;
 
 /// Audit action for an admin status change (old-to-new in `details`).
 pub const STATUS_CHANGED_AUDIT_ACTION: &str = "track_request.status_changed";
@@ -223,6 +229,10 @@ pub fn like_pattern(query: &str) -> String {
     }
     out.push('%');
     out
+}
+
+fn bounded_text(raw: String) -> String {
+    raw.chars().take(TEXT_MAX_CHARS).collect()
 }
 
 /// Server-resolved request target: the title and artist come from the
@@ -1061,6 +1071,139 @@ pub async fn admin_set_plan_feature_on(
     .await?;
     tx.commit().await.map_err(|_| StoreError)?;
     Ok(PlanFeatureOutcome::Applied { previous })
+}
+
+// --- MusicBrainz mirror -----------------------------------------------------------------
+//
+// CC0 core tables only (`mb_release`, `mb_recording`, `mb_track`,
+// `mb_artist`). Inputs reach `uuid` casts only after `is_catalogue_mbid`.
+
+const SEARCH_SQL: &str = "WITH hits AS (\
+       (SELECT r.mbid FROM mb_release r WHERE r.title ILIKE $1 LIMIT $3) \
+       UNION \
+       (SELECT r.mbid FROM mb_artist a JOIN mb_release r ON r.artist_mbid = a.mbid \
+        WHERE a.name ILIKE $1 LIMIT $3)) \
+     SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
+     FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
+
+fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
+    Ok(ReleaseHit {
+        mbid: get(row, "mbid")?,
+        title: get(row, "title")?,
+        artist_name: get(row, "artist_name")?,
+        year: get(row, "year")?,
+    })
+}
+
+pub async fn search_releases_on(
+    mirror: &mut impl PgConnect,
+    query: &str,
+) -> Result<Vec<ReleaseHit>, StoreError> {
+    let pattern = like_pattern(query);
+    let tx = mirror.read_only_snapshot().await.map_err(|_| StoreError)?;
+    tx.set_local_statement_timeout(SEARCH_TIMEOUT_MS)
+        .await
+        .map_err(|_| StoreError)?;
+    let rows = tx
+        .query_typed(
+            SEARCH_SQL,
+            &[
+                (&pattern, Type::TEXT),
+                (&SEARCH_MAX, Type::INT8),
+                (&SEARCH_BRANCH_MAX, Type::INT8),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let hits = rows.iter().map(release_hit).collect();
+    tx.rollback().await.map_err(|_| StoreError)?;
+    hits
+}
+
+const RELEASE_SQL: &str = "SELECT r.mbid::text AS mbid, r.title, a.name AS artist_name, r.year \
+     FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+     WHERE r.mbid = $1::text::uuid";
+
+const RELEASE_TRACKS_SQL: &str = "SELECT t.recording_mbid::text AS recording_mbid, rec.title, \
+     rec.duration_ms, t.medium_no, t.track_no \
+     FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+     WHERE t.release_mbid = $1::text::uuid \
+     ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2";
+
+/// One release and its tracklist, or `None` when the mirror lacks it.
+pub async fn release_on(
+    mirror: &impl PgQuery,
+    mbid: &str,
+) -> Result<Option<(ReleaseHit, Vec<ReleaseTrackHit>)>, StoreError> {
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return Ok(None);
+    }
+    let Some(release) = mirror
+        .query_typed_opt(RELEASE_SQL, &[(&mbid, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(None);
+    };
+    let tracks = mirror
+        .query_typed(
+            RELEASE_TRACKS_SQL,
+            &[(&mbid, Type::TEXT), (&RELEASE_TRACKS_MAX, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let tracks = tracks
+        .iter()
+        .map(|row| {
+            Ok(ReleaseTrackHit {
+                recording_mbid: get(row, "recording_mbid")?,
+                title: get(row, "title")?,
+                duration_ms: get(row, "duration_ms")?,
+                medium_no: get(row, "medium_no")?,
+                track_no: get(row, "track_no")?,
+            })
+        })
+        .collect::<Result<_, StoreError>>()?;
+    Ok(Some((release_hit(&release)?, tracks)))
+}
+
+const RECORDING_TARGET_SQL: &str = "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
+     LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
+
+/// Resolve a target's display text from the mirror; `None` when unknown.
+pub async fn resolve_target_on(
+    mirror: &impl PgQuery,
+    kind: TargetKind,
+    mbid: &str,
+) -> Result<Option<RequestTarget>, StoreError> {
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
+        return Ok(None);
+    }
+    let sql = match kind {
+        TargetKind::Recording => RECORDING_TARGET_SQL,
+        TargetKind::Release => RELEASE_SQL,
+    };
+    let Some(row) = mirror
+        .query_typed_opt(sql, &[(&mbid, Type::TEXT)])
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(None);
+    };
+    let title: String = get(&row, "title")?;
+    let artist_name: Option<String> = get(&row, "artist_name")?;
+    if title.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(RequestTarget {
+        kind,
+        mbid: mbid.to_string(),
+        title: bounded_text(title),
+        artist_name: artist_name.map(bounded_text),
+    }))
 }
 
 #[cfg(test)]
