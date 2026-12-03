@@ -700,7 +700,7 @@ jobs:
           art_enabled=""
           if [[ "${ART_STAGING_ENABLED:-}" == true && -n "${HYPERDRIVE_ID_MB:-}" ]]; then
             art_enabled='ART_ENABLED = "1"
-          ART_PUBLIC_ORIGIN = "https://art-staging.nntune.com"'
+          ART_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"'
           fi
           # Headless playback (docs/playback-leases.md): ntk_ keys on the play
           # routes and an absolute stream_url on the stream-staging custom
@@ -838,7 +838,7 @@ jobs:
           service = "nntune-mb-staging"
 
           [[env.staging.routes]]
-          pattern = "art-staging.nntune.com/v1/art/*"
+          pattern = "stream-staging.nntune.com/v1/art/*"
           zone_name = "nntune.com"
           EOF
           fi

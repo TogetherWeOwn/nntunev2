@@ -1292,8 +1292,10 @@ Prerequisites:
   `nntune-stream-staging`. The operator attaches it in Cloudflare because the
   deploy token cannot write DNS; Stream deploys leave it attached. It has no
   Access application: the Worker serves only grant-bearing
-  `GET /play/{track_id}` requests. After any Stream deploy, an unauthenticated
-  `GET /play/x` must answer 401.
+  `GET /play/{track_id}` requests. When [artwork](artwork.md) is armed, an API
+  Worker route also serves anonymous cached art at `/v1/art/*` on this
+  hostname. After any Stream deploy, an unauthenticated `GET /play/x` must
+  answer 401.
 - `GET /v1/tracks` and `GET /v1/tracks/{id}` read the catalogue mirror, so
   they answer 503 until the [MB staging mirror](#operator-runbook-enabling-staging-mb--staging-ingest)
   is armed.
@@ -1305,8 +1307,9 @@ staged as the `staging` environment secret `HEADLESS_ACCEPTANCE_KEY`. One of
 its recordings has a generated test tone in `nntunev2-audio-staging` under
 the legacy `track/{recording}` pointer. Dispatch
 `headless-staging-acceptance.yml` on `main` with that recording and the
-plan's `max_concurrent_streams`. To disarm, unset the variable, push, and
-detach the custom domain.
+plan's `max_concurrent_streams`. To disarm, unset the variable and push.
+Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
+only after an art-disarmed staging API deploy has succeeded.
 
 ### Gate incident reporting
 
