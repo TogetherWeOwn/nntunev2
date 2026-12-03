@@ -50,6 +50,8 @@ WEB_SUPPORT = (
     "ci/production-maintenance/", "ci/locked-wrangler/",
     ".github/scripts/check_web_bundle_budget.py",
     ".github/scripts/test_check_web_bundle_budget.py",
+    ".github/scripts/check_web_initial_js.py",
+    ".github/scripts/test_check_web_initial_js.py",
 )
 COMPONENT = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 PATH = rf"(?:{COMPONENT}/)*{COMPONENT}"
