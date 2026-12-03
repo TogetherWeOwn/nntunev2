@@ -50,13 +50,15 @@ Library yet. After the first published upload, the release operator proves an
 authenticated playback open and a bounded range read on the apex before
 treating playback as live.
 
-If an API or Stream phase is cancelled or times out after recording its prior
-version, a final `cancelled()` step runs `ci/production-restore-prior.sh`. It
-restores that version and requires it on three consecutive reads, within 240
-seconds, because GitHub force-stops a cancelled job soon after. The 50-minute
-reserve before activation keeps a job timeout from cutting the in-step recovery
-short. If the final step cannot confirm the prior version either, reconcile the
-Worker by hand before the next dispatch.
+Both arm phases first run `ci/production-kofra-probe.sh` with the writer and
+reader that dispatch will deploy, so `api-arm` re-proves the writer it ships.
+
+If an API or Stream phase ends unfinished after recording its prior version,
+whether it failed, was cancelled or timed out, a separate `recover` job runs
+`ci/production-restore-prior.sh` after the phase job exits. GitHub's
+cancellation cutoff therefore cannot stop it. It restores that version and
+requires it on three consecutive reads. If it cannot confirm the prior
+version, reconcile the Worker by hand before the next dispatch.
 
 A first launch admitted on a staging receipt may never have deployed Stream.
 Then `stream-arm` records the prior version as `absent`, and an unconfirmed

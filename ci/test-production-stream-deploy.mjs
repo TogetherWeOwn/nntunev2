@@ -89,13 +89,7 @@ test('after a cancelled phase, an activated candidate on either Worker is restor
   assert.equal(untouched.log.match(/node prior-stream/g).length, 3);
 });
 
-test('a cancelled restore stays inside its budget, and an unseeded Stream is never rolled back', () => {
-  const started = Date.now();
-  const stalled = run({ worker: 'nntune-stream', start: candidate, rollbackSticks: false,
-    extra: { RESTORE_BUDGET: '2', RECONCILE_INTERVAL: '1' } });
-  assert.equal(stalled.status, 1);
-  assert.ok(Date.now() - started < 10_000);
-  assert.match(stalled.out, /not confirmed serving after reconciliation/);
+test('an unseeded Stream is never rolled back', () => {
   const first = run({ readbackExit: 1, extra: { PRIOR_VERSION: 'absent' } });
   assert.equal(first.status, 1);
   assert.doesNotMatch(first.log, /rollback|prior-stream/);

@@ -59,6 +59,10 @@ jobs:
     # The deploy step refuses to activate unless its full recovery reserve remains inside this limit.
     timeout-minutes: 90
     environment: production
+    # Recorded before activation, so a later job can restore them after this one is cancelled or killed.
+    outputs:
+      api_prior: ${{ steps.prior.outputs.version }}
+      stream_prior: ${{ steps.stream-prior.outputs.version }}
     env:
       DEPLOY_SHA: ${{ inputs.sha }}
       PHASE: ${{ inputs.phase }}
@@ -99,6 +103,14 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Prove both production Kofra pairs before an API or Stream arm
+        if: inputs.phase == 'api-arm' || inputs.phase == 'stream-arm'
+        env:
+          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
+          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
+          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
+          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
+        run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
         env:
@@ -295,14 +307,6 @@ jobs:
           set -euo pipefail
           node ci/production-feature-arm.mjs "stream-verify:$STATE"
           node ci/production-feature-arm.mjs prior-stream | grep -E '^STREAM_VERSION=([0-9a-f-]{36}|absent)$' | sed 's/^STREAM_VERSION=/version=/' >> "$GITHUB_OUTPUT"
-      - name: Prove both production Kofra pairs before the Stream arm
-        if: inputs.phase == 'stream-arm'
-        env:
-          KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
-          KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
-          KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
-          KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
-        run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       - name: Install pinned Worker Rust for Stream
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
@@ -364,23 +368,51 @@ jobs:
           export EXPECTED_CUSTODY_FINGERPRINT
           DEPLOY_TOKEN="$deploy_token" ci/production-stream-deploy.sh "$STATE" "$config" "${deploy[@]}"
           echo "Production Stream playback $STATE confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
-      # A cancelled or timed-out job skips the in-step reconciliation, and Wrangler can still publish
-      # after its process is killed. Put the version recorded under the lock back and prove it.
-      - name: Restore the recorded prior version after a cancelled phase
-        if: cancelled() && (steps.prior.outputs.version != '' || steps.stream-prior.outputs.version != '')
+
+  recover:
+    # GitHub force-stops a cancelled job's steps after about five minutes and a timed-out job at once, so
+    # recovery runs as its own job, after the production job exits, still under the deploy-production lock.
+    name: Restore the recorded prior version after an unfinished phase
+    needs: production
+    if: always() && needs.production.result != 'success' && (needs.production.outputs.api_prior != '' || needs.production.outputs.stream_prior != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: production
+    env:
+      DEPLOY_SHA: ${{ inputs.sha }}
+      PHASE: ${{ inputs.phase }}
+      ACCEPTED_SHA: ${{ vars.PRODUCTION_FEATURE_ARM_SHA }}
+      ACCEPTED_MODE: ${{ vars.PRODUCTION_FEATURE_ARM_MODE }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+      PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
+      PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.7
+      - name: Install locked Wrangler
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: Restore and confirm the recorded prior version
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           DEPLOY_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
-          API_PRIOR: ${{ steps.prior.outputs.version }}
-          STREAM_PRIOR: ${{ steps.stream-prior.outputs.version }}
+          API_PRIOR: ${{ needs.production.outputs.api_prior }}
+          STREAM_PRIOR: ${{ needs.production.outputs.stream_prior }}
         run: |
           set -euo pipefail
           if [[ -n "$API_PRIOR" ]]; then worker=nntune-api PRIOR_VERSION="$API_PRIOR"; else worker=nntune-stream PRIOR_VERSION="$STREAM_PRIOR"; fi
           if [[ "$PRIOR_VERSION" == absent ]]; then
-            echo '::error::Cancelled before Stream was confirmed. Stream had no prior version, and no API playback routes to it.'
+            echo '::error::Stream had no prior version and no API playback routes to it. Rerun stream-arm or stream-disarm.'
             exit 1
           fi
-          # GitHub force-stops a cancelled job about five minutes later, so the restore keeps inside that.
-          export PRIOR_VERSION RESTORE_BUDGET=240 RECONCILE_INTERVAL=10
+          export PRIOR_VERSION
           ci/production-restore-prior.sh "$worker"
-          echo "Cancelled: the prior $worker version \`$PRIOR_VERSION\` serves at 100% on three consecutive reads." >> "$GITHUB_STEP_SUMMARY"
+          echo "Unfinished $PHASE: the prior $worker version \`$PRIOR_VERSION\` serves at 100% on three consecutive reads." >> "$GITHUB_STEP_SUMMARY"
