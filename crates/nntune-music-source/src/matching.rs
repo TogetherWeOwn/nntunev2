@@ -341,8 +341,9 @@ fn isrc_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths: &Length
 }
 
 /// Near-exact text form: lowercase, typographic quotes and dashes folded
-/// to ASCII, whitespace collapsed. Nothing else is stripped.
-fn fold(text: &str) -> String {
+/// to ASCII, whitespace collapsed. Nothing else is stripped. Public so a
+/// mirror lookup can narrow its candidates with the matcher's own rule.
+pub fn fold(text: &str) -> String {
     let mapped: String = text
         .chars()
         .flat_map(char::to_lowercase)

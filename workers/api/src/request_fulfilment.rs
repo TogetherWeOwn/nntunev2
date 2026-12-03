@@ -16,6 +16,11 @@ mod matching_tests;
 pub mod memory;
 #[cfg(test)]
 mod memory_tests;
+mod mirror;
+#[cfg(all(test, feature = "postgres-tests"))]
+mod mirror_postgres_tests;
+#[cfg(test)]
+mod mirror_tests;
 #[cfg(test)]
 mod model_tests;
 mod postgres;
@@ -42,6 +47,7 @@ pub use deps::FulfilmentDeps;
 pub use deps::MemoryDeps;
 
 pub use matching::match_target;
+pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use review::{review, ReviewDecision, ReviewOutcome};
