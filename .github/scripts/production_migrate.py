@@ -16,6 +16,45 @@ from staging_apply import SECRET_ENV, StagingApplyError, apply_files, load_entri
 DATABASE = "nntunev2_production"
 
 
+def ensure_owner_invitation(connection, email, code, query):
+    code_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+    address = quote_literal(email, label="owner email")
+    invited = query(connection, f"""
+        LOCK TABLE public.users, public.invite_codes IN SHARE ROW EXCLUSIVE MODE;
+        WITH clock AS (SELECT floor(extract(epoch FROM statement_timestamp()))::bigint AS at),
+        owner_invite AS (
+            SELECT id, expires_at, expiry_observed_at, clock.at
+            FROM public.invite_codes CROSS JOIN clock
+            WHERE NOT EXISTS (SELECT 1 FROM public.users)
+              AND (SELECT count(*) FROM public.invite_codes) = 1
+              AND code_hash = '{code_hash}' AND email = {address}
+              AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL
+              AND NOT used AND redeemed_at IS NULL AND redeemed_by IS NULL
+              AND revoked_at IS NULL AND revoked_by IS NULL
+        ),
+        issued AS (
+            INSERT INTO public.invite_codes (code_hash, created_at, email, expires_at)
+            SELECT '{code_hash}', at, {address}, at + 86400 FROM clock
+            WHERE NOT EXISTS (SELECT 1 FROM public.users)
+              AND NOT EXISTS (SELECT 1 FROM public.invite_codes)
+            RETURNING id
+        ),
+        renewed AS (
+            UPDATE public.invite_codes AS invite
+            SET expires_at = owner_invite.at + 86400
+            FROM owner_invite
+            WHERE invite.id = owner_invite.id
+              AND owner_invite.expires_at <= owner_invite.at
+              AND owner_invite.expiry_observed_at IS NULL
+            RETURNING invite.id
+        )
+        SELECT 'ready' WHERE EXISTS (SELECT 1 FROM issued)
+            OR EXISTS (SELECT 1 FROM renewed)
+            OR EXISTS (SELECT 1 FROM owner_invite WHERE expires_at > at);""", single_transaction=True)
+    if invited.strip() != "ready":
+        raise ValueError("First owner invitation refused")
+
+
 def verify_runtime(env):
     host = env["PRODUCTION_DB_HOST"]
     user = env["PRODUCTION_DB_RUNTIME_LOGIN"]
@@ -86,27 +125,7 @@ def migrate(env, *, now=time.time, query=psql, apply=apply_files):
                       DATABASE, {**env, SECRET_ENV: url})
     if now() > snapshot["review"]["window_end_at"]:
         raise ValueError("Database approval expired before owner invitation")
-    code_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
-    address = quote_literal(email, label="owner email")
-    invited = query(connection, f"""
-        LOCK TABLE public.users, public.invite_codes IN SHARE ROW EXCLUSIVE MODE;
-        WITH clock AS (SELECT floor(extract(epoch FROM statement_timestamp()))::bigint AS at),
-        issued AS (
-            INSERT INTO public.invite_codes (code_hash, created_at, email, expires_at)
-            SELECT '{code_hash}', at, {address}, at + 86400 FROM clock
-            WHERE NOT EXISTS (SELECT 1 FROM public.users)
-              AND NOT EXISTS (SELECT 1 FROM public.invite_codes)
-            RETURNING id
-        )
-        SELECT 'ready' WHERE EXISTS (SELECT 1 FROM issued) OR (
-            NOT EXISTS (SELECT 1 FROM public.users) AND
-            (SELECT count(*) FROM public.invite_codes) = 1 AND
-            EXISTS (SELECT 1 FROM public.invite_codes, clock
-                    WHERE code_hash = '{code_hash}' AND email = {address} AND NOT used
-                      AND revoked_at IS NULL AND expires_at > at)
-        );""", single_transaction=True)
-    if invited.strip() != "ready":
-        raise ValueError("First owner invitation refused")
+    ensure_owner_invitation(connection, email, code, query)
     return completed
 
 
