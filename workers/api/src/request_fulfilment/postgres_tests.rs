@@ -142,6 +142,18 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     let ((admitted, at), unlocked) = tokio::join!(admission, unlock);
     assert!(admitted && at >= unlocked);
 
+    // A join waiting behind a save that finishes the job starts a fresh job.
+    let finisher = connect().await;
+    let finish = "BEGIN; UPDATE fulfilment_jobs SET job = jsonb_set(job, '{state}', \
+                  '{\"state\": \"playable\"}') WHERE request_id = 'req-l'";
+    finisher.batch_execute(finish).await.unwrap();
+    let commit = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        finisher.batch_execute("COMMIT").await.unwrap();
+    };
+    let (late, ()) = tokio::join!(admit(&store, "req-m", other, Origin::Human), commit);
+    assert!(late && store.get("req-m").await.unwrap().is_some());
+
     let t = NOW - 1_000;
     let at = |j: FulfilmentJob| FulfilmentJob {
         due_at: t,
