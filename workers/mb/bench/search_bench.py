@@ -4,7 +4,7 @@
 Usage: search_bench.py --queries FILE [...] [--sample N] [--seed S] [--limit 25]
     [--baseline] [--analyze N] --out NEW_DIR
 
-Connects with PGHOST, PGUSER, ... (no service files; TCP needs verified TLS), read-only by
+Connects with PGHOST, PGUSER, ... (no service files; verified TLS), read-only by
 `PGOPTIONS`, an asserted `transaction_read_only` and one READ ONLY snapshot per query that
 ends in ROLLBACK. Each query replays `PgRepo::search` (`SEARCH_SIMILARITY_TIERS`, stop at the
 first full page) and records wall `ms`, an index-only plan check per tier, `--baseline`
@@ -71,9 +71,8 @@ def pg_env() -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k.startswith("PG")}
     if env.keys() & {"PGSERVICE", "PGSERVICEFILE", "PGSYSCONFDIR"}:
         raise SystemExit("unset PGSERVICE/PGSERVICEFILE/PGSYSCONFDIR; connect with PGHOST, PGUSER, ...")
-    if not env.get("PGHOST", "/").startswith("/"):  # TCP: verified TLS only
-        env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=env.get("PGSSLROOTCERT", "system"))
-    env.update(PATH=os.environ["PATH"], PGCONNECT_TIMEOUT="10",
+    env.update(PGSSLMODE="verify-full", PGSSLROOTCERT=env.get("PGSSLROOTCERT", "system"),  # ignored on sockets
+               PGGSSENCMODE="disable", PATH=os.environ["PATH"], PGCONNECT_TIMEOUT="10",
                PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=30000")
     return env
 
@@ -100,7 +99,9 @@ class Psql:
         deadline = time.monotonic() + REPLY_TIMEOUT_S
         while True:
             try:
-                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    raise queue.Empty
+                line = self.lines.get(timeout=remaining)
             except queue.Empty:
                 self.kill()
                 raise SystemExit(f"no psql reply in {REPLY_TIMEOUT_S} s")

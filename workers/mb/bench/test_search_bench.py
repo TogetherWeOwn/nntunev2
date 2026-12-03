@@ -93,10 +93,10 @@ class BenchTest(unittest.TestCase):
             bench.pg_env()
         with mock.patch.dict(os.environ, {"PGHOST": "db.example", "PGSSLMODE": "disable", "PGOPTIONS": "-c x=1"}):
             env = bench.pg_env()
-        self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"]), ("verify-full", "system"))
+        self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"], env["PGGSSENCMODE"]), ("verify-full", "system", "disable"))
         self.assertIn("default_transaction_read_only=on", env["PGOPTIONS"])
-        with mock.patch.dict(os.environ, {"PGHOST": "/run/postgresql", "PGSSLMODE": "disable"}):
-            self.assertEqual(bench.pg_env()["PGSSLMODE"], "disable")
+        with mock.patch.dict(os.environ, {"PGHOST": "/run/postgresql,db.example", "PGSSLMODE": "disable"}):
+            self.assertEqual(bench.pg_env()["PGSSLMODE"], "verify-full")
 
 if __name__ == "__main__":
     unittest.main()
