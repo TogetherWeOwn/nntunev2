@@ -1,0 +1,16 @@
+[package]
+name = "nntune-test-music-source"
+version = "0.1.0"
+edition = "2021"
+description = "NNTune v2 in-process stub of the generic music-source API; tests only"
+license = "MIT"
+repository = "https://github.com/TogetherWeOwn/nntunev2"
+publish = false
+
+[lib]
+name = "nntune_test_music_source"
+path = "src/lib.rs"
+
+# Only crates already in the audited lockfile; no HTTP server stack.
+[dependencies]
+serde_json = "1"
