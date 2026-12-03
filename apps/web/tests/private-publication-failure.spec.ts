@@ -107,7 +107,8 @@ test('retrying a failed second publication preserves the first track selected fo
 	expect(requestedTracks).toEqual([]);
 	await page.getByRole('region', { name: 'Player', exact: true }).getByRole('button', { name: 'Play', exact: true }).click();
 	await expect.poll(() => requestedTracks).toEqual([published.id]);
-	await expect(audio).toHaveAttribute('src', listener.mediaPath(published.id));
+	// The mock records the session when it grants playback, after the request event.
 	await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => !element.paused && element.currentTime > 0.2)).toBe(true);
+	await expect(audio).toHaveAttribute('src', listener.mediaPath(published.id));
 	expect(requestedTracks).toEqual([published.id]);
 });
