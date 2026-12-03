@@ -505,6 +505,282 @@ pub async fn sweep_fulfilled_on(
     }
 }
 
+/// Own or shared ledger rows already carrying the target. Ledger MBIDs
+/// compare case-insensitively, as the catalogue membership reads do.
+const AVAILABLE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM library l \
+     WHERE (l.user_id IS NULL OR l.user_id = $1) AND \
+       (($3 = 'release' AND lower(l.release_mbid) = $2) OR ($3 = 'recording' AND \
+         EXISTS (SELECT 1 FROM unnest(l.recording_mbids) AS m WHERE lower(m) = $2)))) \
+     AS available";
+
+/// Per-target serialization so concurrent first requests converge on one
+/// open row (the partial unique index is the backstop).
+const TARGET_LOCK_SQL: &str =
+    "SELECT pg_advisory_xact_lock(hashtext('track_request:' || $1 || ':' || $2))";
+
+/// Create a request or join the open one, spending one quota unit, in one
+/// transaction. Lock order: (members) the billing reconcile's per-user
+/// advisory lock, shared, so the live plan read below cannot interleave
+/// with a reconcile write; the caller's `users` row (serializes the
+/// caller's quota); the per-target advisory lock; the open request row;
+/// (members) the plan's feature row. Availability is read after the
+/// target locks, so a sweep that fulfilled the open row concurrently is
+/// matched by the ledger row that caused it, and before any repeat
+/// answer, so playable audio always answers `AlreadyAvailable`.
+pub async fn create_on(
+    client: &mut impl PgConnect,
+    user_id: &str,
+    target: &RequestTarget,
+    allowance: Allowance,
+    month: (u64, u64),
+    now: u64,
+    new_id: &str,
+) -> Result<CreateOutcome, StoreError> {
+    let kind = target.kind.as_str();
+    let tx = client.transaction().await.map_err(|_| StoreError)?;
+    if allowance != Allowance::Unlimited {
+        tx.query_typed(
+            "SELECT pg_advisory_xact_lock_shared(hashtext($1))",
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    }
+    let user = tx
+        .query_typed_opt(
+            "SELECT deleting_at IS NOT NULL AS deleting, role FROM users WHERE id = $1 \
+             FOR NO KEY UPDATE",
+            &[(&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+        .ok_or(StoreError)?;
+    if get::<bool>(&user, "deleting")? {
+        return Ok(CreateOutcome::AccountDeleting);
+    }
+    // Role writes lock this row FOR UPDATE: a demotion that committed
+    // after the handler's read revokes the unlimited allowance here.
+    let role: String = get(&user, "role")?;
+    if allowance == Allowance::Unlimited && !crate::admin::is_admin_role(Some(&role)) {
+        return Ok(CreateOutcome::NotEligible);
+    }
+    tx.query_typed(
+        TARGET_LOCK_SQL,
+        &[(&kind, Type::TEXT), (&target.mbid, Type::TEXT)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    let open = tx
+        .query_typed_opt(
+            "SELECT id FROM track_requests WHERE target_kind = $1 AND target_mbid = $2 \
+               AND status = 'open' FOR UPDATE",
+            &[(&kind, Type::TEXT), (&target.mbid, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let open = match open {
+        None => None,
+        Some(row) => {
+            let id: String = get(&row, "id")?;
+            // Lock the surviving supporter rows: an account erasure that
+            // is deleting one either commits first (the row is skipped)
+            // or waits for this transaction, so reuse is decided on
+            // supporters that still exist.
+            let supporters = tx
+                .query_typed(
+                    "SELECT user_id FROM track_request_supporters WHERE request_id = $1 \
+                     FOR KEY SHARE",
+                    &[(&id, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+            if supporters.is_empty() {
+                // Every supporter was erased: retire the row (it holds no
+                // member data) so the next asker starts a fresh request
+                // instead of inheriting its id and history.
+                tx.execute_typed(
+                    "DELETE FROM track_requests WHERE id = $1",
+                    &[(&id, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+                None
+            } else {
+                let mut supporting = false;
+                for row in &supporters {
+                    supporting |= get::<String>(row, "user_id")? == user_id;
+                }
+                Some((id, supporting))
+            }
+        }
+    };
+    let available = tx
+        .query_typed_one(
+            AVAILABLE_SQL,
+            &[
+                (&user_id, Type::TEXT),
+                (&target.mbid, Type::TEXT),
+                (&kind, Type::TEXT),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    if get::<bool>(&available, "available")? {
+        return Ok(CreateOutcome::AlreadyAvailable);
+    }
+    if let Some((id, true)) = &open {
+        return Ok(CreateOutcome::AlreadySupporting(id.clone()));
+    }
+    if let Allowance::Monthly { .. } = allowance {
+        // Resolve the live plan again under the billing lock: a downgrade
+        // or lapse that committed after the handler read governs here.
+        let rows = tx
+            .query_typed(
+                crate::billing::subscription_live_select_statement(),
+                &[(&user_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        if rows.len() > 1 {
+            return Err(StoreError);
+        }
+        let live = rows
+            .first()
+            .map(|row| {
+                Ok::<_, StoreError>(crate::playback::SubscriptionRow {
+                    plan_id: get(row, "plan_id")?,
+                    status: get(row, "status")?,
+                    cancel_at_period_end: get(row, "cancel_at_period_end")?,
+                    paid_through_at_unix: get(row, "paid_through_at_unix")?,
+                    grace_until_unix: get(row, "grace_until_unix")?,
+                    current_period_end_unix: get(row, "current_period_end_unix")?,
+                })
+            })
+            .transpose()?;
+        let effective = crate::billing::resolve_effective_plan(
+            live.as_ref().map(|row| row.as_view()),
+            i64::try_from(now).unwrap_or(i64::MAX),
+        );
+        if !effective.entitled || effective.plan == PlanId::Free {
+            return Ok(CreateOutcome::NotEligible);
+        }
+        let plan_id = effective.plan.as_str();
+        // Admin plan edits take this row FOR UPDATE: the spend sees the
+        // committed switch and quota, never the handler's earlier read.
+        let feature = tx
+            .query_typed_opt(
+                "SELECT enabled, monthly_quota FROM plan_features \
+                 WHERE plan_id = $1 AND feature = 'track_requests' FOR SHARE",
+                &[(&plan_id, Type::TEXT)],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+        let limit = match feature {
+            Some(row) if get::<bool>(&row, "enabled")? => {
+                get::<Option<i32>>(&row, "monthly_quota")?
+                    .map(|q| u32::try_from(q).map_err(|_| StoreError))
+                    .transpose()?
+                    .unwrap_or(0)
+            }
+            _ => return Ok(CreateOutcome::NotEligible),
+        };
+        let used = usage_on(&tx, user_id, month).await?;
+        if used >= limit {
+            return Ok(CreateOutcome::QuotaExhausted { used, limit });
+        }
+    }
+    let at = i64_of(now)?;
+    let (id, outcome) = match open {
+        Some((id, _)) => (id.clone(), CreateOutcome::Joined(id)),
+        None => {
+            tx.execute_typed(
+                "INSERT INTO track_requests (id, target_kind, target_mbid, title, artist_name, \
+                   status, created_at) VALUES ($1, $2, $3, $4, $5, 'open', $6)",
+                &[
+                    (&new_id, Type::TEXT),
+                    (&kind, Type::TEXT),
+                    (&target.mbid, Type::TEXT),
+                    (&target.title, Type::TEXT),
+                    (&target.artist_name, Type::TEXT),
+                    (&at, Type::INT8),
+                ],
+            )
+            .await
+            .map_err(|_| StoreError)?;
+            (
+                new_id.to_string(),
+                CreateOutcome::Created(new_id.to_string()),
+            )
+        }
+    };
+    tx.execute_typed(
+        "INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES ($1, $2, $3)",
+        &[(&id, Type::TEXT), (&user_id, Type::TEXT), (&at, Type::INT8)],
+    )
+    .await
+    .map_err(|_| StoreError)?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(outcome)
+}
+
+const TARGET_STATES_SQL: &str = "WITH wanted AS (\
+       SELECT * FROM unnest($2::text[], $3::text[]) AS w (mbid, kind)), \
+     lib AS MATERIALIZED (\
+       SELECT lower(l.release_mbid) AS release_mbid, \
+         ARRAY(SELECT lower(m) FROM unnest(l.recording_mbids) AS m) AS recording_mbids \
+       FROM library l WHERE (l.user_id IS NULL OR l.user_id = $1) \
+         AND (lower(l.release_mbid) = ANY ($2::text[]) OR EXISTS (SELECT 1 FROM \
+           unnest(l.recording_mbids) AS m WHERE lower(m) = ANY ($2::text[])))) \
+     SELECT w.mbid, w.kind, \
+       EXISTS (SELECT 1 FROM lib WHERE (w.kind = 'release' AND lib.release_mbid = w.mbid) \
+         OR (w.kind = 'recording' AND w.mbid = ANY (lib.recording_mbids))) AS available, \
+       r.id AS request_id, r.status AS request_status, \
+       COALESCE(r.status = 'open', FALSE) AS supporting, \
+       EXISTS (SELECT 1 FROM track_requests o JOIN track_request_supporters os \
+         ON os.request_id = o.id WHERE o.target_kind = w.kind AND o.target_mbid = w.mbid \
+           AND o.status = 'open') AS open_request \
+     FROM wanted w LEFT JOIN LATERAL (\
+       SELECT t.id, t.status FROM track_requests t \
+       JOIN track_request_supporters s ON s.request_id = t.id AND s.user_id = $1 \
+       WHERE t.target_kind = w.kind AND t.target_mbid = w.mbid \
+       ORDER BY CASE WHEN t.status = 'open' THEN 0 ELSE 1 END ASC, t.created_at DESC, t.id ASC \
+       LIMIT 1) r ON TRUE";
+
+/// Availability, the caller's own newest request (open first) and
+/// whether a joinable open request exists, for each target.
+pub async fn target_states_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    targets: &[(TargetKind, String)],
+) -> Result<Vec<TargetState>, StoreError> {
+    let mbids: Vec<&str> = targets.iter().map(|(_, mbid)| mbid.as_str()).collect();
+    let kinds: Vec<&str> = targets.iter().map(|(kind, _)| kind.as_str()).collect();
+    let rows = client
+        .query_typed(
+            TARGET_STATES_SQL,
+            &[
+                (&user_id, Type::TEXT),
+                (&mbids, Type::TEXT_ARRAY),
+                (&kinds, Type::TEXT_ARRAY),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            Ok(TargetState {
+                mbid: get(row, "mbid")?,
+                kind: get(row, "kind")?,
+                available: get(row, "available")?,
+                request_id: get(row, "request_id")?,
+                request_status: get(row, "request_status")?,
+                supporting: get(row, "supporting")?,
+                open_request: get(row, "open_request")?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
