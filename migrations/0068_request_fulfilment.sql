@@ -1,10 +1,6 @@
--- Request fulfilment (rows 161q/161p): the API's durable `FulfilmentStore`.
--- Dormant: nothing writes here until fulfilment is on. `fulfilment_jobs`
--- keeps each job as JSON; the queue reads columns generated from it;
--- `fulfilment_job_requests` maps human request ids to the job serving them;
--- a playable job fulfils those still-open `track_requests` and queues one
--- `track_request_notices` row per supporter. `fulfilment_run_locks` holds
--- one lease (epoch seconds) per cron run kind. Replay-safe and additive.
+-- Request fulfilment (rows 161q/161p): the API's durable `FulfilmentStore`,
+-- jobs as JSON with generated queue columns, the request-to-job map and
+-- supporter notices. Dormant until fulfilment is on; replay-safe, additive.
 
 SET search_path = public, pg_catalog;
 
@@ -43,16 +39,12 @@ CREATE INDEX IF NOT EXISTS idx_fulfilment_job_requests_job
     ON public.fulfilment_job_requests (job_id);
 
 CREATE TABLE IF NOT EXISTS public.track_request_notices (
-    request_id TEXT NOT NULL REFERENCES public.track_requests (id) ON DELETE CASCADE,
-    user_id    TEXT NOT NULL REFERENCES public.users (id) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
     created_at BIGINT NOT NULL,
-    PRIMARY KEY (request_id, user_id)
-);
-CREATE INDEX IF NOT EXISTS idx_track_request_notices_user
-    ON public.track_request_notices (user_id, created_at);
-
-CREATE TABLE IF NOT EXISTS public.fulfilment_run_locks (
-    name       TEXT PRIMARY KEY CHECK (name IN ('popular_feed')),
-    holder     TEXT NOT NULL CHECK (char_length(holder) BETWEEN 1 AND 128),
-    expires_at BIGINT NOT NULL
+    PRIMARY KEY (request_id, user_id),
+    -- Keyed to the supporter row, not `users`: queuing a notice never waits
+    -- on an account row lock, and erasure cascades through the supporter.
+    FOREIGN KEY (request_id, user_id)
+        REFERENCES public.track_request_supporters (request_id, user_id) ON DELETE CASCADE
 );

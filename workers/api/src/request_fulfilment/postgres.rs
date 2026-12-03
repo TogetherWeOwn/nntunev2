@@ -1,6 +1,4 @@
 //! The durable [`FulfilmentStore`] on the app database (migration 0068).
-//! Admission takes a per-target advisory lock; a join and a save of the
-//! same job serialize on the job row.
 
 use futures_util::lock::Mutex;
 use tokio_postgres::types::{FromSql, ToSql, Type};
@@ -19,7 +17,6 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         }
     }
 
-    /// The job `sql` finds by one text key.
     async fn first(&self, sql: &str, key: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         let client = self.client.lock().await;
         Ok(jobs(&*client, sql, &[(&key, Type::TEXT)]).await?.pop())
@@ -33,27 +30,18 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
 }
 
 type Param<'a> = (&'a (dyn ToSql + Sync), Type);
+type Res<T> = Result<T, StoreError>;
 
 fn db<T, E>(result: Result<T, E>) -> Result<T, StoreError> {
     result.map_err(|_| StoreError)
 }
 
-/// The first column of the one row `sql` returns.
-async fn one<T: for<'a> FromSql<'a>>(
-    pg: &impl PgQuery,
-    sql: &str,
-    params: &[Param<'_>],
-) -> Result<T, StoreError> {
-    db(db(pg.query_typed_one(sql, params).await)?.try_get(0))
+async fn one<T: for<'a> FromSql<'a>>(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<T> {
+    db(db(pg.query_typed_one(sql, p).await)?.try_get(0))
 }
 
-/// The jobs whose `job` JSON `sql` returns.
-async fn jobs(
-    pg: &impl PgQuery,
-    sql: &str,
-    params: &[Param<'_>],
-) -> Result<Vec<FulfilmentJob>, StoreError> {
-    let rows = db(pg.query_typed(sql, params).await)?;
+async fn jobs(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<Vec<FulfilmentJob>> {
+    let rows = db(pg.query_typed(sql, p).await)?;
     let job = |r: &tokio_postgres::Row| db(serde_json::from_str(db(r.try_get(0))?));
     rows.iter().map(job).collect()
 }
@@ -102,18 +90,18 @@ const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
         THEN '{\"state\": {\"state\": \"matching\"}}'::jsonb ELSE '{}'::jsonb END \
      WHERE request_id = $1";
 
-/// Fulfils the job's joined requests that are still open (never a
-/// declined one) and queues one notice per supporter of each row marked.
-const FULFIL_SQL: &str = "WITH marked AS ( \
-       UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
-         resolved_by = NULL, revision = r.revision + 1 \
-       WHERE r.status = 'open' AND r.id IN \
-         (SELECT m.request_id FROM fulfilment_job_requests m WHERE m.job_id = $1) \
-       RETURNING r.id) \
-     INSERT INTO track_request_notices (request_id, user_id, created_at) \
+/// Marks the job's still-open joined requests fulfilled. Its own statement,
+/// so the notices below see supporters that committed while it waited.
+const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
+       resolved_by = NULL, revision = r.revision + 1 \
+     WHERE r.status = 'open' AND r.id IN \
+       (SELECT m.request_id FROM fulfilment_job_requests m WHERE m.job_id = $1) \
+     RETURNING r.id";
+
+/// One notice per supporter of each request just marked.
+const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
      SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
-     JOIN marked ON marked.id = s.request_id \
-     ON CONFLICT (request_id, user_id) DO NOTHING";
+     WHERE s.request_id = ANY($1) ON CONFLICT (request_id, user_id) DO NOTHING";
 
 impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError> {
@@ -218,7 +206,14 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         if job.state == State::Playable && current.state != State::Playable {
             let params: [Param<'_>; 2] =
                 [(&job.request_id, Type::TEXT), (&job.updated_at, Type::INT8)];
-            db(tx.execute_typed(FULFIL_SQL, &params).await)?;
+            let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
+            let marked: Vec<String> = rows
+                .iter()
+                .map(|r| db(r.try_get(0)))
+                .collect::<Result<_, _>>()?;
+            let params: [Param<'_>; 2] =
+                [(&marked, Type::TEXT_ARRAY), (&job.updated_at, Type::INT8)];
+            db(tx.execute_typed(NOTICE_SQL, &params).await)?;
         }
         db(tx.commit().await)?;
         Ok(true)

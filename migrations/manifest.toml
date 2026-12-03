@@ -345,4 +345,4 @@ sha256 = "e6c4ca4e123a7583450a614fa594be2162dfd90dcf6e6dfc76e62f51c6efcc97"
 [[migration]]
 file = "0068_request_fulfilment.sql"
 target = "app"
-sha256 = "c6b51b9d45cbb982e7e1c7ba476d0ae3dd40ac799a993232f761afc07071b336"
+sha256 = "802c4dadd3183f1b17d340f1dd6771c67919fb671f119a7ed73415ca5e7a9815"
