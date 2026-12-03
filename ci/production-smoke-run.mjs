@@ -24,7 +24,12 @@ try {
     Number.isSafeInteger(plan.expiresAt), 'Protected production smoke identity differs');
   const api = cloudflare(env.CLOUDFLARE_API_TOKEN);
   const cleanup = () => retireProductionSmoke(plan, env);
-  if (process.argv[2] === 'recover') {
+  if (process.argv[2] === 'disarm') {
+    requireMatch(/^[1-9][0-9]*$/.test(env.PRODUCTION_SMOKE_RUN_ID ?? '') &&
+      plan.failedRun === env.PRODUCTION_SMOKE_RUN_ID, 'Missing protected failed-run pin');
+    await recoverSmokePair(api, plan);
+    console.log('Both smoke baselines restored and owned arm versions absent.');
+  } else if (process.argv[2] === 'recover') {
     await recoverSmokePair(api, plan);
     cleanup();
   } else {

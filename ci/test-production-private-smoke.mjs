@@ -16,9 +16,9 @@ const plain = (name, text) => ({ name, text, type: 'plain_text' });
 const secret = name => ({ name, type: 'secret_text' });
 const service = (name, value) => ({ name, service: value, type: 'service' });
 
-function provider() {
+function provider(initial = {}) {
   const api = 'nntune-api', stream = 'nntune-stream';
-  const live = { [api]: apiBase, [stream]: streamBase };
+  const live = { [api]: apiBase, [stream]: streamBase, ...initial };
   const changes = [];
   const off = [plain('PRIVATE_PLAYBACK_ENABLED', 'false'), plain('BUILD_SHA', sha)];
   const arm = [plain('PRIVATE_PLAYBACK_ENABLED', 'true'), plain('ENVIRONMENT', 'production'),
@@ -48,17 +48,37 @@ function provider() {
       if (method === 'DELETE') retired.add(version);
       return retired.has(version) ? null : { result: { id: version } };
     }
-    const [, name, resource, version] = path.match(/\/scripts\/([^/]+)\/([^/]+)(?:\/([^/]+))?$/);
+    const [endpoint, query] = path.split('?');
+    const [, name, resource, version] = endpoint.match(/\/scripts\/([^/]+)\/([^/]+)(?:\/([^/]+))?$/);
     if (resource === 'subdomain') return { result: { enabled: false, previews_enabled: false } };
     if (resource === 'versions') return { result: { id: version, resources: { bindings: bindings[version] } } };
     if (method === 'POST') {
-      live[name] = body.versions[0].version_id;
+      const target = body.versions[0].version_id;
+      const restoringBaseline = target === apiBase || target === streamBase;
+      assert.equal(query, restoringBaseline ? 'force=true' : undefined);
+      live[name] = target;
       changes.push(live[name]);
       return { result: readback(name) };
     }
     return { result: { deployments: [readback(name)] } };
   } };
 }
+
+test('recovery crosses rotated secrets only to restore the pinned resting builds', async () => {
+  const plan = { account, sha, scope, apiVersion, companionApiVersion, streamVersion,
+    apiBaseline: apiBase, streamBaseline: streamBase };
+  const current = { 'nntune-api': companionApiVersion, 'nntune-stream': streamBase };
+  const fixture = provider(current);
+  await recoverSmokePair(fixture.mock, plan);
+  assert.deepEqual(fixture.changes, [apiBase]);
+  assert.deepEqual(fixture.retired, new Set([apiVersion, companionApiVersion, streamVersion]));
+
+  const wrongBaseline = provider(current);
+  wrongBaseline.bindings[apiBase] = wrongBaseline.bindings[companionApiVersion];
+  await assert.rejects(recoverSmokePair(wrongBaseline.mock, plan), /Unconfirmed paired smoke disarm/);
+  assert.deepEqual(wrongBaseline.changes, []);
+  assert.equal(wrongBaseline.retired.size, 0);
+});
 
 test('production smoke disarms API and Stream before cleanup on success, failure and cancellation', async () => {
   for (const result of ['success', 'failure', 'cancel', 'companion-failure']) {
