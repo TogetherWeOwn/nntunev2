@@ -61,6 +61,7 @@ def main(env):
                        PRIVATE_PLAYBACK_ENVIRONMENT=checked(plan, "ENVIRONMENT", source["UUID_V4"]))
     api["hyperdrive"].extend({"binding": name, "id": value} for name, value in configs.items())
     api["services"] = [{"binding": "STREAM", "service": "nntune-stream"}]
+    api["version_metadata"] = {"binding": "PRIVATE_PRODUCTION_SMOKE_VERSION"}
     deadline = {"PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT": str(plan["expiresAt"])}
     api_keys = (*PLAY_SECRETS, *TRIAL_SECRETS, *(name + "_ROLE" for name in configs))
     api_secrets = {**source["first_launch_api_secrets"](env),

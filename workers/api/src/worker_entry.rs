@@ -10029,6 +10029,17 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         }
         let mut response =
             handle_with_transport_headers(&ctx, collected_request, &headers_map).await;
+        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+        if served_method == "GET" && req.path() == "/healthz" && response.status == 200 {
+            if let Some(version) = handlers::private_trial::worker::smoke_probe_version(
+                &env,
+                headers_map.get("x-nntune-smoke-scope").map(String::as_str),
+            ) {
+                response
+                    .extra_headers
+                    .push(("x-nntune-smoke-version".into(), version));
+            }
+        }
         if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
             catalogue_art::advertise(&origin, &req.path(), &mut response);
             // Boxed so the colour read adds no state to the dispatch future.
