@@ -35,6 +35,8 @@ nntune-subsonic = { version = "0.1.0", path = "../../crates/nntune-subsonic" }
 nntune-ssrf-guard = { version = "0.1.0", path = "../../crates/nntune-ssrf-guard" }
 # Generic music-source client types for missing-track fulfilment.
 nntune-music-source = { version = "0.1.0", path = "../../crates/nntune-music-source" }
+# Dormant popular-tracks auto-feed: planner and MusicBrainz matching.
+nntune-popular-feed = { version = "0.1.0", path = "../../crates/nntune-popular-feed" }
 # Shared NZB parser for admin ingest validation (default-features off:
 # no TLS transport in this worker's graph; same shape as
 # workers/ingest).

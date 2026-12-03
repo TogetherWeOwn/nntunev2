@@ -126,6 +126,13 @@ impl FulfilmentStore for MemoryStore {
         }))
     }
 
+    async fn auto_popular_since(&self, since: i64) -> Result<u32, StoreError> {
+        let js = self.jobs.borrow();
+        let fed = |j: &&FulfilmentJob| j.request_id.starts_with("auto-popular.");
+        let recent = |j: &&FulfilmentJob| j.created_at > since;
+        Ok(js.values().filter(fed).filter(recent).count() as u32)
+    }
+
     async fn source_slots_held(&self) -> Result<u32, StoreError> {
         let js = self.jobs.borrow();
         Ok(js.values().filter(|j| j.state.holds_source_slot()).count() as u32)

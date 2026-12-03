@@ -60,6 +60,6 @@
     }
   },
   "locks": {
-    "workers/api/Cargo.lock": "b8712dd4e931d1528d24cb8d5b52d1f0bb06fcefe301f8ca864fbf93e2000aca"
+    "workers/api/Cargo.lock": "0aa3097e49a6edcedab30d5afdd72fee5907c830e8023b06060b96fa26ab065f"
   }
 }

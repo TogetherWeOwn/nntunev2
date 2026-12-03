@@ -20,6 +20,7 @@ fn deps(enabled: bool) -> MemoryDeps {
             enabled,
             ..FulfilmentSettings::default()
         },
+        clock: std::cell::RefCell::new(vec![0]),
         ..MemoryDeps::default()
     }
 }
