@@ -1,5 +1,4 @@
-//! Cover dominant colour, computed once when a release's 250 px front cover
-//! is written to the cache. Reads only return the stored value.
+//! Cover dominant colour, computed once per 250 px release cover write.
 
 use image::{DynamicImage, GenericImageView};
 
@@ -20,9 +19,8 @@ fn grid(width: u32, height: u32) -> impl Iterator<Item = (u32, u32)> {
     })
 }
 
-/// The mean colour of the most populated 3-bit-per-channel bucket of a
-/// bounded sample. Ties go to the lowest bucket, so the result is
-/// deterministic. `None` when no sampled pixel is mostly opaque.
+/// Mean of the fullest 3-bit-per-channel bucket of a bounded sample; ties go
+/// to the lowest bucket. `None` when no sampled pixel is mostly opaque.
 pub(super) fn dominant(image: &DynamicImage) -> Option<String> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -35,11 +33,9 @@ pub(super) fn dominant(image: &DynamicImage) -> Option<String> {
             continue;
         }
         let index = usize::from(r >> 5) << 6 | usize::from(g >> 5) << 3 | usize::from(b >> 5);
-        let bucket = &mut buckets[index];
-        bucket[0] += 1;
-        bucket[1] += u32::from(r);
-        bucket[2] += u32::from(g);
-        bucket[3] += u32::from(b);
+        for (sum, value) in buckets[index].iter_mut().zip([1, r, g, b]) {
+            *sum += u32::from(value);
+        }
     }
     let [count, r, g, b] = buckets
         .iter()
@@ -53,11 +49,9 @@ pub(super) fn dominant(image: &DynamicImage) -> Option<String> {
 
 /// A stored value is served only if it is exactly `#rrggbb`.
 pub(super) fn valid(value: &str) -> bool {
-    value.len() == 7
-        && value.starts_with('#')
-        && value[1..]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    value.strip_prefix('#').is_some_and(|hex| {
+        hex.len() == 6 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 #[cfg(test)]

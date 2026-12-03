@@ -11,9 +11,8 @@ use worker::{Bucket, Conditional, Date, Env, HttpMetadata, Object, Request, Resp
 const IMMUTABLE: &str = "private, max-age=2592000, immutable";
 const MISS_MS: u64 = 3_600_000;
 const BLOCKED: &str = "blocked";
-/// Custom metadata on the 250 px release cover object. The colour lives on
-/// the same object as the image, so replacing or clearing that object
-/// replaces or clears the colour in the same write.
+/// Release cover object metadata: written with the image, so replacing or
+/// clearing the object replaces or clears the colour and revision too.
 const COVER_COLOR: &str = "cover_color";
 const COVER_REVISION: &str = "cover_revision";
 const COLOR_BATCH: usize = 100;
@@ -103,19 +102,34 @@ fn object_metadata(
     if let Some(credit) = &image.credit {
         metadata.insert("credit".into(), credit.clone());
     }
-    if target.kind == Kind::Release && size == "250" {
+    if target.kind != Kind::Release {
+        return metadata;
+    }
+    if let Some(revision) = &image.revision {
+        metadata.insert(COVER_REVISION.into(), revision.clone());
+    }
+    if size == "250" {
         let colour = color::dominant(decoded).unwrap_or_else(|| NO_COLOR.into());
         metadata.insert(COVER_COLOR.into(), colour);
-        if let Some(revision) = &image.revision {
-            metadata.insert(COVER_REVISION.into(), revision.clone());
-        }
     }
     metadata
 }
 
-/// Stored colours for up to [`COLOR_BATCH`] releases, from object metadata
-/// only. Nothing is fetched upstream or decoded here. Covers cached before
-/// colours existed read as null until their object is next written.
+/// The 250 px colour, served only when the advertised 500 px rendition is
+/// cached from the same CAA revision (never with a placeholder or old cover).
+fn served_color(
+    source: Option<HashMap<String, String>>,
+    advertised: Option<HashMap<String, String>>,
+) -> Option<String> {
+    let mut source = source?;
+    let revision = source.get(COVER_REVISION)?;
+    (advertised?.get(COVER_REVISION) == Some(revision))
+        .then(|| source.remove(COVER_COLOR))?
+        .filter(|colour| color::valid(colour))
+}
+
+/// Stored colours for up to [`COLOR_BATCH`] releases, from metadata heads only
+/// (no fetch or decode). Pre-colour covers read null until next written.
 pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
     if req.method() != worker::Method::Get
         || !env
@@ -128,28 +142,28 @@ pub(super) async fn colors(req: &Request, env: &Env) -> Result<Response> {
         return status(400, "private, no-store");
     };
     let bucket = env.bucket("ART_CACHE")?;
-    let heads = releases.iter().map(|mbid| {
+    // A failed read omits only that release; its colour reads as null.
+    let metadata = |mbid: &str, size: &'static str| {
         let key = Target {
             kind: Kind::Release,
             mbid,
         }
-        .key("250");
+        .key(size);
         let bucket = &bucket;
-        async move { bucket.head(&key).await }
+        async move {
+            let object = bucket.head(&key).await.ok()??;
+            (object.size() > 0).then(|| object.custom_metadata().ok())?
+        }
+    };
+    let heads = releases.iter().map(|mbid| async move {
+        futures_util::future::join(metadata(mbid, "250"), metadata(mbid, "500")).await
     });
     let mut found = serde_json::Map::new();
-    for (mbid, head) in releases
+    for (mbid, (source, advertised)) in releases
         .iter()
         .zip(futures_util::future::join_all(heads).await)
     {
-        // A failed read omits only that release; its colour reads as null.
-        let colour = head
-            .ok()
-            .flatten()
-            .filter(|object| object.size() > 0)
-            .and_then(|object| object.custom_metadata().ok()?.remove(COVER_COLOR))
-            .filter(|colour| color::valid(colour));
-        if let Some(colour) = colour {
+        if let Some(colour) = served_color(source, advertised) {
             found.insert(mbid.clone(), colour.into());
         }
     }
@@ -356,7 +370,6 @@ pub(super) async fn serve(req: &Request, env: &Env, target: Target<'_>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use image::{Rgba, RgbaImage};
 
     const MBID: &str = "76df3287-6cda-33eb-8e9a-044b5e15ffdd";
@@ -379,7 +392,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_250_release_cover_carries_a_colour_and_revision() {
+    fn colour_is_on_the_250_release_cover_and_served_only_with_its_500_revision() {
         let release = Target {
             kind: Kind::Release,
             mbid: MBID,
@@ -387,29 +400,24 @@ mod tests {
         let (image, decoded) = cover([0x20, 0x80, 0xc0, 255], ImageFormat::Png);
         let metadata = object_metadata(release, "250", &image, &decoded);
         assert_eq!(metadata[COVER_COLOR], "#2080c0");
-        assert_eq!(metadata[COVER_REVISION], "829521842");
-        for (kind, size) in [
-            (Kind::Release, "500"),
-            (Kind::Release, "1200"),
-            (Kind::Release, "original"),
-            (Kind::ReleaseGroup, "250"),
-            (Kind::Artist, "250"),
-        ] {
+        let advertised = object_metadata(release, "500", &image, &decoded);
+        assert_eq!(advertised.get(COVER_COLOR), None);
+        assert_eq!(advertised[COVER_REVISION], metadata[COVER_REVISION]);
+        let served = |a: Option<&HashMap<_, _>>| served_color(Some(metadata.clone()), a.cloned());
+        assert_eq!(served(Some(&advertised)).as_deref(), Some("#2080c0"));
+        let mut other = advertised.clone();
+        other.insert(COVER_REVISION.into(), "1".into());
+        assert_eq!(served(Some(&other)), None, "different 500 px revision");
+        assert_eq!(served(Some(&HashMap::new())), None, "legacy 500 px");
+        assert_eq!(served(None), None, "500 px missing or unreadable");
+        let (clear, clear_decoded) = cover([9, 9, 9, 0], ImageFormat::Png);
+        let marked = object_metadata(release, "250", &clear, &clear_decoded);
+        assert_eq!(marked[COVER_COLOR], NO_COLOR);
+        assert_eq!(served_color(Some(marked), Some(advertised)), None);
+        for kind in [Kind::ReleaseGroup, Kind::Artist] {
             let target = Target { kind, mbid: MBID };
-            assert!(object_metadata(target, size, &image, &decoded).is_empty());
+            assert!(object_metadata(target, "250", &image, &decoded).is_empty());
         }
-    }
-
-    #[test]
-    fn a_cover_without_a_colour_is_marked_computed_and_never_served() {
-        let release = Target {
-            kind: Kind::Release,
-            mbid: MBID,
-        };
-        let (image, decoded) = cover([9, 9, 9, 0], ImageFormat::Png);
-        let metadata = object_metadata(release, "250", &image, &decoded);
-        assert_eq!(metadata[COVER_COLOR], NO_COLOR);
-        assert!(!color::valid(NO_COLOR));
     }
 
     #[test]

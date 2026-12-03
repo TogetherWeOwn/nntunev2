@@ -318,11 +318,8 @@ fn cover_revision(location: &Url) -> Option<String> {
     let name = location.path_segments()?.next_back()?;
     let (stem, _) = name.split_once(['_', '.'])?;
     let id = stem.rsplit('-').next()?;
-    (stem.starts_with("mbid-")
-        && !id.is_empty()
-        && id.len() <= 20
-        && id.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| id.to_owned())
+    let digits = (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
+    (stem.starts_with("mbid-") && digits).then(|| id.to_owned())
 }
 
 #[cfg(test)]
@@ -346,23 +343,24 @@ mod tests {
 
     #[test]
     fn cover_revision_is_the_archive_image_id() {
-        let revision = |url| cover_revision(&Url::parse(url).unwrap());
-        assert_eq!(
-            revision("https://archive.org/download/mbid-76df3287-6cda-33eb-8e9a-044b5e15ffdd/mbid-76df3287-6cda-33eb-8e9a-044b5e15ffdd-829521842_thumb250.jpg").as_deref(),
-            Some("829521842")
-        );
-        assert_eq!(
-            revision("https://ia800.us.archive.org/1/items/mbid-abc/mbid-abc-12.jpg").as_deref(),
-            Some("12")
-        );
-        assert_eq!(
-            revision("https://archive.org/download/mbid-abc/front.jpg"),
-            None
-        );
-        assert_eq!(
-            revision("https://archive.org/download/mbid-abc/mbid-abc-x1_thumb250.jpg"),
-            None
-        );
+        let ok = "https://archive.org/download/mbid-76df3287-6cda-33eb-8e9a-044b5e15ffdd/mbid-76df3287-6cda-33eb-8e9a-044b5e15ffdd-829521842_thumb250.jpg";
+        for (url, expected) in [
+            (ok, Some("829521842")),
+            (
+                "https://ia800.us.archive.org/1/items/mbid-abc/mbid-abc-12.jpg",
+                Some("12"),
+            ),
+            ("https://archive.org/download/mbid-abc/front.jpg", None),
+            (
+                "https://archive.org/download/mbid-abc/mbid-abc-x1_thumb250.jpg",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                cover_revision(&Url::parse(url).unwrap()).as_deref(),
+                expected
+            );
+        }
     }
 
     #[test]
