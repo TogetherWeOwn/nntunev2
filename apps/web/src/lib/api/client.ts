@@ -390,8 +390,6 @@ export type TrackRequest = {
 	created_at: number;
 	resolved_at: number | null;
 	supporters: number;
-	/** Bumped on every write; an admin status write echoes the one it was shown. */
-	revision: number;
 };
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
@@ -443,9 +441,9 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	const row = value as Partial<TrackRequest> | null;
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
-		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters) || !isCount(row.revision)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, revision } = row;
-	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, revision };
+		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters } = row;
+	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
 }
 
 function toTrackRequestList(value: unknown, max: number): TrackRequest[] | null {
@@ -508,7 +506,8 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	const route = path.split('?', 1)[0];
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
-		(method === 'POST' && route === TRACK_REQUESTS);
+		(method === 'GET' && route === ME_TRACK_REQUESTS) ||
+		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route));
 }
 
 export class ApiClient {
@@ -773,6 +772,15 @@ export class ApiClient {
 		return { code: data.code, expires_at: data.expires_at };
 	}
 
+	/** The current session's binding, read side-effect free before any bound track-request call. */
+	async readSessionBinding(signal: AbortSignal): Promise<string> {
+		const { data, status } = await this.requestWithStatus<{ session_binding?: unknown } | null>(
+			'/v1/me/likes/session', { method: 'GET', cache: 'no-store', redirect: 'error', signal }
+		);
+		if (status !== 200 || !validSessionBinding(data?.session_binding)) throw invalidTrackRequests(status);
+		return data.session_binding;
+	}
+
 	/** Eligibility, this month's quota and the browser member's own requests. */
 	async readTrackRequests(signal: AbortSignal): Promise<TrackRequestSummary> {
 		const { data, status } = await this.requestWithStatus<Partial<Record<keyof TrackRequestSummary | 'session_binding', unknown>> | null>(
@@ -818,7 +826,7 @@ export class ApiClient {
 
 	/**
 	 * Request a recording or release, or join its open request. Never retry: a join spends quota.
-	 * Needs the summary's binding on the client session; a replaced session answers 412.
+	 * Needs the session binding on the client; a replaced session answers 412.
 	 */
 	async createTrackRequest(kind: TrackRequestKind, mbid: string, signal: AbortSignal): Promise<CreatedTrackRequest> {
 		if (!isKind(kind) || !isTrackRequestMbid(mbid)) throw new TypeError('Invalid track request target');

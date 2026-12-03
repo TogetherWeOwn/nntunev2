@@ -150,7 +150,7 @@
 					? active : lastFocused;
 			}
 			paywall = model;
-		});
+		}, () => { paywall = null; });
 		return () => {
 			document.removeEventListener('focusin', rememberFocus);
 			lifetime.abort();

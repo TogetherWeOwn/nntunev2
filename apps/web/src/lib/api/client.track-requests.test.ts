@@ -24,7 +24,7 @@ function client(status: number, body: unknown, headers: Record<string, string> =
 const signal = () => new AbortController().signal;
 const row = (over: Record<string, unknown> = {}) => ({
 	id: ID, kind: 'release', mbid: RELEASE, title: 'Album', artist_name: 'Artist', status: 'open',
-	created_at: 1_790_000_000, resolved_at: null, supporters: 2, revision: 3, ...over
+	created_at: 1_790_000_000, resolved_at: null, supporters: 2, ...over
 });
 const expectInvalid = async (promise: Promise<unknown>, status: number) => {
 	const error = await promise.catch((cause: unknown) => cause);
@@ -37,12 +37,21 @@ afterEach(() => vi.restoreAllMocks());
 describe('readTrackRequests', () => {
 	const quota = { limit: 5, used: 2, remaining: 3, resets_at: 1_796_083_200 };
 
-	it('returns eligibility, quota, rows and the session binding from a GET', async () => {
-		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1 })], session_binding: BINDING });
+	it('returns eligibility, quota, rows and the session binding from a bound GET, without member revisions', async () => {
+		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1, revision: 3 })], session_binding: BINDING });
 		const summary = await api.readTrackRequests(signal());
 		expect(summary).toEqual({ eligible: true, quota, requests: [row()], binding: BINDING });
 		expect(calls[0].url).toBe('https://api.example.com/v1/me/track-requests');
 		expect(calls[0].init.method).toBe('GET');
+		expect(bindingOf(calls[0])).toBe(BINDING);
+	});
+
+	it('reads the binding first from the unbound session endpoint', async () => {
+		const { api, calls } = client(200, { session_binding: BINDING }, {}, null);
+		await expect(api.readSessionBinding(signal())).resolves.toBe(BINDING);
+		expect(calls[0].url).toBe('https://api.example.com/v1/me/likes/session');
+		expect([calls[0].init.method, bindingOf(calls[0])]).toEqual(['GET', null]);
+		await expectInvalid(client(200, { session_binding: 'b' }, {}, null).api.readSessionBinding(signal()), 200);
 	});
 
 	it('accepts the admin unlimited quota and the ineligible null quota', async () => {
@@ -61,9 +70,6 @@ describe('readTrackRequests', () => {
 		['unknown status', { eligible: true, quota, requests: [row({ status: 'pending' })] }],
 		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
 		['duplicate ids', { eligible: true, quota, requests: [row(), row()] }],
-		['missing revision', { eligible: true, quota, requests: [row({ revision: undefined })] }],
-		['negative revision', { eligible: true, quota, requests: [row({ revision: -1 })] }],
-		['fractional revision', { eligible: true, quota, requests: [row({ revision: 1.5 })] }],
 		['missing requests', { eligible: true, quota }],
 		['missing binding', { eligible: true, quota, requests: [], session_binding: null }],
 		['malformed binding', { eligible: true, quota, requests: [], session_binding: 'b'.repeat(43) }]
@@ -85,7 +91,7 @@ describe('search and release reads', () => {
 		await expect(api.searchTrackRequestReleases('  album ', signal())).resolves.toEqual([hit]);
 		expect(calls[0].url).toBe('https://api.example.com/v1/track-requests/search');
 		expect(JSON.parse(String(calls[0].init.body))).toEqual({ query: 'album' });
-		expect(bindingOf(calls[0])).toBeNull();
+		expect(bindingOf(calls[0])).toBe(BINDING);
 		await expectInvalid(client(200, { releases: [{ ...hit, year: '1999' }] }).api.searchTrackRequestReleases('abc', signal()), 200);
 	});
 
@@ -113,6 +119,7 @@ describe('search and release reads', () => {
 			available: false, request_id: null, request_status: null, supporting: false, open_request: false });
 		expect(result.tracks[0]).toMatchObject({ request_status: 'open', supporting: true, open_request: true });
 		expect(JSON.parse(String(calls[0].init.body))).toEqual({ mbid: RELEASE });
+		expect(bindingOf(calls[0])).toBe(BINDING);
 
 		await expectInvalid(client(200, { ...body, release: { ...body.release, mbid: RECORDING } })
 			.api.readTrackRequestRelease(RELEASE, signal()), 200);

@@ -396,11 +396,13 @@ export function trackPaywallShown(track: TrackFn, model: PaywallModel): void {
 type PaywallListener = (model: PaywallModel) => void;
 
 const listeners = new Set<PaywallListener>();
+const withdrawals = new Set<() => void>();
 let pendingModel: PaywallModel | null = null;
 
-/** Subscribe to paywall displays (root layout). Returns the unsubscribe. */
-export function onPaywall(listener: PaywallListener): () => void {
+/** Subscribe to paywall displays (root layout), and with `withdraw` to {@link withdrawPaywall}. Returns the unsubscribe. */
+export function onPaywall(listener: PaywallListener, withdraw?: () => void): () => void {
 	listeners.add(listener);
+	if (withdraw) withdrawals.add(withdraw);
 	if (pendingModel !== null) {
 		const pending = pendingModel;
 		pendingModel = null;
@@ -408,7 +410,14 @@ export function onPaywall(listener: PaywallListener): () => void {
 	}
 	return () => {
 		listeners.delete(listener);
+		if (withdraw) withdrawals.delete(withdraw);
 	};
+}
+
+/** Close a shown or pending paywall whose limit belonged to a session the caller saw replaced. */
+export function withdrawPaywall(): void {
+	pendingModel = null;
+	for (const withdraw of withdrawals) withdraw();
 }
 
 function notifyListener(listener: PaywallListener, model: PaywallModel): void {

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
 		ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
@@ -8,7 +8,7 @@
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
-	import { nextUtcMonthStart } from '#lib/billing/planLimit.js';
+	import { nextUtcMonthStart, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
 		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
@@ -23,6 +23,10 @@
 	const refreshFailed = 'Requested. Couldn’t refresh the release; try again shortly.';
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	let owner: Fence | undefined;
+	/** The session every track-request call is bound to, read before the first summary. */
+	let binding: string | undefined;
+	/** `restart` reloads after a 412; `restarted` stays set until that reload shows a summary. */
+	let restart = false, restarted = false, resetTried = 0;
 	let summary = $state.raw<TrackRequestSummary | null>(null);
 	let request = $state<AbortController>();
 	let error = $state('');
@@ -46,7 +50,8 @@
 		if (summary && heading?.parentElement?.contains(document.activeElement)) heading.focus();
 		request?.abort();
 		request = undefined;
-		owner = undefined;
+		owner = binding = undefined;
+		restart = false;
 		summary = results = release = null;
 		notice = actionError = queryError = '';
 		limitHit = false;
@@ -60,9 +65,35 @@
 		if (cause.status === 401) return clear('Sign in to request missing tracks.', true), true;
 		if (cause.code === 'account_deleting') return clear('Track requests are unavailable while your account is scheduled for deletion.'), true;
 		if (cause.code === 'reauth_required') return clear('Sign out and sign in again, then reopen this page.'), true;
-		if (cause.status === 412) return clear(sessionChanged), true;
+		if (cause.status === 412) return invalidate(), true;
 		return false;
 	}
+
+	/** The server saw another session: drop every account view and the quota prompt, then reread once. */
+	function invalidate() {
+		withdrawPaywall();
+		if (restarted) return clear(sessionChanged);
+		clear('');
+		restart = restarted = true;
+	}
+
+	// A spent month unlocks at `resets_at`: refresh then while the tab is visible, and again on its return.
+	$effect(() => {
+		const at = (summary?.quota?.resets_at ?? 0) * 1000;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const check = () => untrack(() => {
+			clearTimeout(timer);
+			if (!at || document.visibilityState !== 'visible') return;
+			// Retry at most once a minute while the server still reports the passed reset.
+			const wait = Math.max(at - Date.now(), resetTried + 60_000 - Date.now());
+			if (wait > 0 || request || !owner) return void (timer = setTimeout(check, Math.min(Math.max(wait, 1_000), 2 ** 31 - 1)));
+			resetTried = Date.now();
+			void load(owner, () => {});
+		});
+		check();
+		document.addEventListener('visibilitychange', check);
+		return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', check); };
+	});
 
 	onMount(() => {
 		const unsubscribe = subscribeLocalAuthTransition(() => clear());
@@ -71,22 +102,32 @@
 	});
 
 	/**
-	 * Read the summary. A 404 means the feature is switched off and clears the
-	 * page; with `kept`, other failures call it instead of clearing. A summary
-	 * read under another session clears every account view instead of mixing them.
+	 * Read the session binding if none is held, then the summary under it. A 404 means the
+	 * feature is switched off and clears the page; with `kept`, other failures call it instead
+	 * of clearing. A summary read under another session invalidates every account view.
 	 */
-	function load(fence: Fence | undefined, kept?: () => void) {
-		return run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
-			if (summary && data.binding !== summary.binding) return clear(sessionChanged);
-			owner = guard;
-			summary = data;
-			if (!quotaSpent(data.quota)) limitHit = false;
-		}, (cause) => {
+	async function load(fence: Fence | undefined, kept?: () => void) {
+		const fail = (cause: unknown) => {
 			if (fatal(cause)) return;
 			if (cause instanceof ApiError && cause.status === 404) return clear();
 			if (kept) return kept();
 			clear('Couldn’t load your track requests. Reload to try again.');
-		});
+		};
+		if (!binding) {
+			await run(fence, (client, signal) => client.readSessionBinding(signal), (value, guard) => {
+				binding = value;
+				fence = guard;
+			}, fail);
+			if (!binding) return;
+		}
+		const expected = binding;
+		await run(fence, (client, signal) => client.readTrackRequests(signal), (data, guard) => {
+			if (binding !== expected || data.binding !== expected) return invalidate();
+			owner = guard;
+			summary = data;
+			restarted = false;
+			if (!quotaSpent(data.quota)) limitHit = false;
+		}, fail);
 	}
 
 	/** A 404, a transport failure with no status or the request deadline may mean the feature was switched off. */
@@ -107,7 +148,7 @@
 			const guard = fence ?? await account.capture();
 			// Box the settled outcome: hold the auth lock for dispatch, not the network wait.
 			const sent = guard && await guard.run(() => attempt.signal.aborted ? undefined : {
-				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding: summary?.binding } }), attempt.signal)
+				result: send(new ApiClient({ baseUrl: PUBLIC_API_BASE_URL, session: { owner: guard, binding } }), attempt.signal)
 					.then((value) => () => apply(value, guard), (cause) => () => fail(cause))
 			});
 			const publish = sent && await sent.result;
@@ -119,6 +160,10 @@
 			if (!applied && !attempt.signal.aborted) clear();
 		} finally {
 			if (request === attempt) request = undefined;
+			if (restart) {
+				restart = false;
+				void load(undefined);
+			}
 		}
 	}
 
