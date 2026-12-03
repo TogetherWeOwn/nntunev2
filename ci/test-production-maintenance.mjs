@@ -406,12 +406,11 @@ test('a regression during the release watch restores the verified previous Worke
 });
 
 test('a previous app version may carry only the Web Analytics token next to its assets', async (t) => {
-  const accept = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
-  accept.seed.bindings.push({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' });
-  await accept.run('record', {}, now, async () => 0);
-  const reordered = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
-  reordered.seed.bindings.unshift({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' });
-  await reordered.run('record', {}, now, async () => 0);
+  for (const add of ['push', 'unshift']) { // Either binding order is the same set.
+    const accept = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
+    accept.seed.bindings[add]({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' });
+    await accept.run('record', {}, now, async () => 0);
+  }
   for (const extra of [{ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'plain_text' }, { name: 'OTHER', type: 'secret_text' }]) {
     const reject = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
     reject.seed.bindings.push(extra);

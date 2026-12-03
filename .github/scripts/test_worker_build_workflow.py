@@ -200,6 +200,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     sent.append({"host": host})
                     self.sock = Mock(makefile=lambda mode: io.BytesIO(reply))
 
+                def connect(self):
+                    if reply is None:
+                        raise ConnectionRefusedError
+
                 def request(self, method, target, body=None, headers=None):
                     sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
 
@@ -226,8 +230,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 with self.assertRaises(unavailable, msg=(status, payload)) as raised:
                     module["provider_patch"]("/p", "synthetic", {})
                 self.assertNotIsInstance(raised.exception, module["OutcomeUnknown"])
-        with patch("http.client.HTTPSConnection", connection(b"")), self.assertRaises(module["OutcomeUnknown"]):
-            module["provider_patch"]("/p", "synthetic", {})
+        for reply, error in ((b"", module["OutcomeUnknown"]), (None, unavailable)):  # None: nothing was sent.
+            with patch("http.client.HTTPSConnection", connection(reply)), self.assertRaises(unavailable) as raised:
+                module["provider_patch"]("/p", "synthetic", {})
+            self.assertIs(type(raised.exception), error)
         for args in (["apply"], ["verify"], ["bogus"]):
             result = subprocess.run([sys.executable, "-I", str(path), *args], env={"PATH": "/usr/bin:/bin"},
                                     capture_output=True, text=True, timeout=10)

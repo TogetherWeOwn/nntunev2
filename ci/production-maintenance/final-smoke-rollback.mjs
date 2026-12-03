@@ -16,8 +16,7 @@ const allocation = (version_id, percentage = 100) => ({ version_id, percentage }
 const matches = (entry, expected) => Array.isArray(entry?.versions) && entry.versions.length === expected.length &&
   expected.every((v) => entry.versions.some((actual) =>
     actual?.version_id === v.version_id && actual.percentage === v.percentage));
-// An app version carries its assets and, from the RUM release on, the
-// protected upload's Web Analytics site token.
+// App versions carry their assets and, since the RUM release, the Web Analytics token.
 const ASSETS = { name: 'ASSETS', type: 'assets' };
 const APP_BINDINGS = [[ASSETS], [ASSETS, { name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' }]];
 // Wrangler may list the secret before the assets; compare the exact set.

@@ -35,8 +35,10 @@ class OutcomeUnknown(Unavailable):
 
 def provider_patch(path, token, body):
     # Fixed TLS origin, one JSON PATCH, no redirects, proxy, retries or response logs.
-    conn = http.client.HTTPSConnection(HOST, timeout=10)
+    conn, sent = http.client.HTTPSConnection(HOST, timeout=10), False
     try:
+        conn.connect()  # A refused connection or failed handshake sent nothing: never reconcile it.
+        sent = True
         conn.request("PATCH", path, body=json.dumps(body).encode(), headers={
             "Authorization": f"Bearer {token}", "Content-Type": "application/json",
             "Cache-Control": "no-cache, no-store",
@@ -46,7 +48,7 @@ def provider_patch(path, token, body):
     except (http.client.HTTPException, OSError, ValueError, Unavailable) as error:
         if isinstance(error, Unavailable) and str(error) != "provider-transport":
             raise  # Denied or a non-200 status: the write was refused.
-        raise OutcomeUnknown("provider-transport") from None
+        raise (OutcomeUnknown if sent else Unavailable)("provider-transport") from None
     finally:
         conn.close()
     payload = decode(raw, "provider-response-shape")
@@ -101,8 +103,7 @@ def apply(env, read=provider_result, patch=provider_patch, settings=None):
     try:
         result = patch(path, token, {"observability": settings})
     except OutcomeUnknown:
-        # A lost response may hide a committed write: decide from a fresh read.
-        # A denied or rejected PATCH is final and fails above.
+        # Only a sent write with a lost response may have committed: decide from a fresh read.
         try:
             result = read(path, token)
         except Unavailable:
