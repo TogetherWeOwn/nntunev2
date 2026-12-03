@@ -691,6 +691,11 @@ fn is_time(time: &str) -> bool {
             if f.is_empty() || f.len() > 6 || !f.bytes().all(|b| b.is_ascii_digit()) {
                 return false;
             }
+            // Postgres caps a time at 24:00:00: a fractional leap second
+            // in the day's last minute would abort the COPY chunk.
+            if (h, mi, sec) == (23, 59, 60) && f.bytes().any(|b| b != b'0') {
+                return false;
+            }
         }
     }
     true
@@ -847,6 +852,31 @@ mod tests {
         ] {
             assert_eq!(Table::parse(str), Some(table));
             assert_eq!(table.as_str(), str);
+        }
+    }
+
+    #[test]
+    fn credit_and_redirect_rows_reject_bad_fields() {
+        let credit = |pos: &str| format!("{}\t{pos}\t{}\t{}", MBID, MBID2, TS);
+        let bad = [("-1", reason::NEGATIVE_POSITION), ("x", reason::BAD_INT)];
+        for (pos, why) in bad {
+            assert_eq!(
+                validate_line(Table::RecordingArtist, 1, &credit(pos)),
+                Err((why, 1))
+            );
+        }
+        for table in [Table::RecordingRedirect, Table::ArtistRedirect] {
+            let uuid = format!("not-a-uuid\t{}\t{}", MBID2, TS);
+            assert_eq!(validate_line(table, 1, &uuid), Err((reason::BAD_UUID, 1)));
+            for when in ["not-a-time", "2024-12-31T23:59:60.5Z"] {
+                let ts = format!("{}\t{}\t{when}", MBID, MBID2);
+                assert_eq!(
+                    validate_line(table, 1, &ts),
+                    Err((reason::BAD_TIMESTAMP, 1))
+                );
+            }
+            let leap = format!("{}\t{}\t2024-12-31T23:59:60Z", MBID, MBID2);
+            assert!(validate_line(table, 1, &leap).is_ok());
         }
     }
 
