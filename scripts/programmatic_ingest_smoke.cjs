@@ -72,6 +72,14 @@ function partTarget(url, { origin, bucket, session }) {
     url.pathname.startsWith(keyPrefix) && objectTail.test(url.pathname.slice(keyPrefix.length));
 }
 
+// Kofra may omit the checksum echo; the Worker then proves the bytes by authenticated readback before
+// admission. Any echo must match, and the versioned staging bucket must always echo it.
+function partReceipt(response, { bucket, checksum }) {
+  const echo = response.headers.get('x-amz-checksum-sha256');
+  return response.status === 200 && /^"[\x21\x23-\x7e]{1,126}"$/.test(response.headers.get('etag') ?? '') &&
+    (echo === checksum || (echo === null && KOFRA_BUCKETS.includes(bucket)));
+}
+
 async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library, plaintext,
   access = {}, report = () => {}, checkAbort = false }) {
   const anonymous = client(sendApi, base, access);
@@ -111,9 +119,8 @@ async function exercise({ sendApi, sendS3, base, origin, bucket, bearer, library
         method: 'PUT', headers: signed.headers, body: bytes, redirect: 'error',
         signal: AbortSignal.timeout(60_000),
       }));
+      requireThat(partReceipt(uploaded, { bucket, checksum }), 'S3 part receipt');
       const etag = uploaded.headers.get('etag');
-      requireThat(uploaded.status === 200 && /^"[\x21\x23-\x7e]{1,126}"$/.test(etag ?? '') &&
-        uploaded.headers.get('x-amz-checksum-sha256') === checksum, 'S3 part receipt');
       parts.push({ part_number: number, etag, ciphertext_sha256: checksum });
     }
     report({ step: 'upload', http: 200, parts: parts.length });
@@ -190,7 +197,8 @@ async function main() {
     return;
   }
   const { RANK158_BEARER: bearer, RANK158_LIBRARY: library, RANK158_S3_ORIGIN: origin } = process.env;
-  const bucket = process.env.RANK158_S3_BUCKET || target.buckets[0];
+  // Like the target, an empty bucket override is refused rather than defaulted.
+  const bucket = process.env.RANK158_S3_BUCKET ?? target.buckets[0];
   requireThat(target.buckets.includes(bucket), 'admitted bucket');
   requireThat(process.argv[2] === 'verify' && uuid.test(library ?? '') &&
     /^ntk_[A-Za-z0-9_-]{43}$/.test(bearer ?? '') && /^https:\/\/[a-z0-9.-]+$/.test(origin ?? ''),
@@ -200,7 +208,7 @@ async function main() {
     bearer, library, plaintext, access, report, checkAbort: true });
 }
 
-module.exports = { exercise, partTarget, selectTarget };
+module.exports = { exercise, partReceipt, partTarget, selectTarget };
 if (require.main === module) {
   main().catch(() => {
     process.stderr.write('Window 3 verification failed. Reconcile the last reported step before retrying.\n');

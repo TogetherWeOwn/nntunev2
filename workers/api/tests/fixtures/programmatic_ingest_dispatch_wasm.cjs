@@ -8,7 +8,7 @@ const { join } = require('node:path');
 const { test } = require('node:test');
 const { connect } = require('../../../ingest/tests/fixtures/catalogue_postgres_socket.cjs');
 const { initiationReceipt } = require('../../../ingest/tests/fixtures/s3_fixture_protocol.cjs');
-const { exercise, partTarget, selectTarget } = require('../../../../scripts/programmatic_ingest_smoke.cjs');
+const { exercise, partReceipt, partTarget, selectTarget } = require('../../../../scripts/programmatic_ingest_smoke.cjs');
 
 const database = 'nntunev2_staging';
 const reader = 'nntune_ingest_session_auth';
@@ -247,6 +247,20 @@ module.exports = (dispatch) => {
     for (const name of ['', 'Production', 'prod', 'constructor']) {
       assert.throws(() => selectTarget({ RANK158_TARGET: name }), /known target/);
     }
+  });
+
+  test('verifier accepts an absent checksum echo only from Kofra', () => {
+    const checksum = Buffer.alloc(32, 7).toString('base64');
+    const receipt = (headers, status = 200) => new Response(null, { status, headers: { etag: '"part-1"', ...headers } });
+    for (const name of ['nntune-prod', 'nntune-staging']) {
+      assert.ok(partReceipt(receipt({}), { bucket: name, checksum }));
+      assert.ok(partReceipt(receipt({ 'x-amz-checksum-sha256': checksum }), { bucket: name, checksum }));
+      assert.ok(!partReceipt(receipt({ 'x-amz-checksum-sha256': 'A'.repeat(43) + '=' }), { bucket: name, checksum }));
+      assert.ok(!partReceipt(receipt({}, 201), { bucket: name, checksum }));
+    }
+    assert.ok(!partReceipt(receipt({}), { bucket, checksum }));
+    assert.ok(partReceipt(receipt({ 'x-amz-checksum-sha256': checksum }), { bucket, checksum }));
+    assert.ok(!partReceipt(new Response(null, { status: 200 }), { bucket: 'nntune-prod', checksum }));
   });
 
   test('verifier admits only each bucket family part key shape', () => {
