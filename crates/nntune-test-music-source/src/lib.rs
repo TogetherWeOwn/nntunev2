@@ -3,6 +3,8 @@
 //! Tests call [`MusicSourceStub::handle`] as their HTTP transport, with the
 //! clock injected as `now` (unix seconds). See `README.md` for the contract.
 
+pub mod flac;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -21,6 +23,8 @@ pub struct CatalogueTrack {
     pub disc_number: u32,
     pub track_number: u32,
     pub duration_ms: u32,
+    /// Synthesized FLAC with every metadata field above embedded as a tag.
+    pub flac: Vec<u8>,
 }
 
 /// Synthetic barcode of the default album.
@@ -45,17 +49,34 @@ impl StubConfig {
         ];
         let catalogue = rows
             .into_iter()
-            .map(|(n, album, title, track)| CatalogueTrack {
-                source_id: format!("trk-{n}"),
-                album_source_id: format!("alb-{album}"),
-                isrc: Some(format!("ZZNNT260000{n}")),
-                upc: (album == 1).then(|| DEFAULT_UPC.into()),
-                artist: "Stub Artist".into(),
-                title: title.into(),
-                album: if album == 1 { "Stub Album" } else { title }.into(),
-                disc_number: 1,
-                track_number: track,
-                duration_ms: 2043,
+            .map(|(n, album, title, track)| {
+                const FRAMES: u32 = 22;
+                let (isrc, number) = (format!("ZZNNT260000{n}"), track.to_string());
+                let album_name = if album == 1 { "Stub Album" } else { title };
+                let mut tags = vec![
+                    ("ISRC", isrc.as_str()),
+                    ("TITLE", title),
+                    ("ARTIST", "Stub Artist"),
+                ];
+                tags.extend([
+                    ("ALBUM", album_name),
+                    ("DISCNUMBER", "1"),
+                    ("TRACKNUMBER", number.as_str()),
+                ]);
+                tags.extend((album == 1).then_some(("BARCODE", DEFAULT_UPC)));
+                CatalogueTrack {
+                    source_id: format!("trk-{n}"),
+                    album_source_id: format!("alb-{album}"),
+                    flac: flac::tone(220 + 110 * n, FRAMES, &tags),
+                    isrc: Some(isrc),
+                    upc: (album == 1).then(|| DEFAULT_UPC.into()),
+                    artist: "Stub Artist".into(),
+                    title: title.into(),
+                    album: album_name.into(),
+                    disc_number: 1,
+                    track_number: track,
+                    duration_ms: flac::duration_ms(FRAMES),
+                }
             })
             .collect();
         Self {

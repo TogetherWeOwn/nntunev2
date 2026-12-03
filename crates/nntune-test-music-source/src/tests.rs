@@ -117,3 +117,93 @@ fn decode_keeps_invalid_escapes_and_never_panics() {
         200
     );
 }
+
+#[test]
+fn crcs_match_the_published_check_values() {
+    // CRC-8 (poly 0x07) and CRC-16/UMTS (poly 0x8005), both over "123456789".
+    assert_eq!(flac::crc8(b"123456789"), 0xF4);
+    assert_eq!(flac::crc16(b"123456789"), 0xFEE8);
+}
+
+/// Walks the whole stream: STREAMINFO then the last-block Vorbis comment,
+/// and exactly 22 frames with fixed header and subframe bytes, frame
+/// numbers, CRC-8 and CRC-16, so a stream without audio cannot pass.
+#[test]
+fn synthetic_flac_parses_end_to_end() {
+    let s = stub();
+    let flac = &s.config.catalogue[1].flac;
+    assert_eq!(&flac[..4], b"fLaC");
+    let be = |b: &[u8]| b.iter().fold(0u64, |n, x| n << 8 | u64::from(*x));
+    let le = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap()) as usize;
+    let (mut at, mut total, mut tags, mut kinds) = (4, 0, Vec::new(), Vec::new());
+    loop {
+        let (last, kind, len) = (
+            flac[at] & 0x80 != 0,
+            flac[at] & 0x7F,
+            be(&flac[at + 1..at + 4]) as usize,
+        );
+        let block = &flac[at + 4..at + 4 + len];
+        kinds.push((kind, last));
+        if kind == 0 {
+            assert_eq!(len, 34);
+            assert_eq!(
+                (be(&block[..2]), be(&block[2..4])),
+                (4096, 4096),
+                "block sizes"
+            );
+            total = be(&block[10..18]) & 0xF_FFFF_FFFF;
+            // 20-bit rate, 3-bit channels-1 (mono = 0), 5-bit bps-1 (16-bit = 15).
+            assert_eq!(be(&block[10..13]) >> 4, 44_100);
+            assert_eq!((be(&block[10..13]) & 0xF) >> 1, 0, "channels - 1");
+            assert_eq!(
+                ((be(&block[12..14]) >> 4) & 0x1F),
+                15,
+                "bits per sample - 1"
+            );
+        } else if kind == 4 {
+            let mut p = 4 + le(&block[..4]);
+            for _ in 0..le(&block[p..p + 4]) {
+                let n = le(&block[p + 4..p + 8]);
+                tags.push(String::from_utf8(block[p + 8..p + 8 + n].to_vec()).unwrap());
+                p += 4 + n;
+            }
+            assert_eq!(p + 4, len, "comment block is fully consumed");
+        }
+        at += 4 + len;
+        if last {
+            break;
+        }
+    }
+    assert_eq!(
+        kinds,
+        [(0, false), (4, true)],
+        "STREAMINFO, then the last-block comment"
+    );
+    let frame = 6 + 1 + 4096 * 2 + 2;
+    assert_eq!(flac.len() - at, 22 * frame, "exactly 22 full frames");
+    assert_eq!(total, 22 * 4096, "STREAMINFO sample count");
+    for (n, f) in flac[at..].chunks(frame).enumerate() {
+        // Sync + fixed blocking, block 4096 / 44.1 kHz, mono / 16-bit / reserved 0.
+        assert_eq!(&f[..4], &[0xFF, 0xF8, 0xC9, 0x08]);
+        assert_eq!(
+            (f[4] as usize, f[6]),
+            (n, 0x02),
+            "frame number, VERBATIM subframe"
+        );
+        assert_eq!(f[5], flac::crc8(&f[..5]));
+        assert_eq!(be(&f[frame - 2..]) as u16, flac::crc16(&f[..frame - 2]));
+    }
+    let expected = [
+        "ISRC=ZZNNT2600002",
+        "TITLE=Second Wind",
+        "ARTIST=Stub Artist",
+        "ALBUM=Stub Album",
+    ];
+    assert!(
+        expected.iter().all(|e| tags.contains(&e.to_string())),
+        "{tags:?}"
+    );
+    assert!(["DISCNUMBER=1", "TRACKNUMBER=2", "BARCODE=000000026123"]
+        .iter()
+        .all(|e| tags.contains(&e.to_string())));
+}

@@ -102,6 +102,7 @@ Scanned for this rule; nothing needed replacing:
 - **Tests loading audio from disk: none.** Existing audio-shaped test
   data is generated in memory — sine-tone WAVs in
   `crates/nntune-test-nntp` (generated in velmora-test-nntp), the
+  tagged sine-tone FLACs in `crates/nntune-test-music-source`, the
   deterministic demo WAV in the web
   app/e2e contract, and filename literals (`track.flac`) wrapped
   around synthetic byte buffers in the NZB/par2 parser tests. All are
