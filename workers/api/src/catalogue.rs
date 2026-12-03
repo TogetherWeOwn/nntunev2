@@ -950,7 +950,7 @@ pub struct TracksQuery {
 pub fn parse_tracks_query(query: &str) -> Option<TracksQuery> {
     let mut cursor = None;
     let mut limit = None;
-    for pair in query.split('&') {
+    for pair in query.split('&').filter(|_| !query.is_empty()) {
         let (name, value) = pair.split_once('=')?;
         match name {
             "cursor" if cursor.is_none() => cursor = Some(TrackCursor::decode(value)?),
@@ -1878,6 +1878,13 @@ mod tests {
         let cursor = TrackCursor::after(&occurrence(1, 1, 1)).unwrap();
         let wire = cursor.encode();
         assert_eq!(
+            parse_tracks_query(""),
+            Some(TracksQuery {
+                cursor: None,
+                limit: CATALOGUE_MAX_PAGE_SIZE
+            })
+        );
+        assert_eq!(
             parse_tracks_query("limit=1"),
             Some(TracksQuery {
                 cursor: None,
@@ -1916,6 +1923,53 @@ mod tests {
         ] {
             assert_eq!(parse_tracks_query(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn repeated_pages_return_each_key_once_in_order() {
+        let keys = [
+            (9, 1, 4),
+            (3, 2, 1),
+            (3, 1, 2),
+            (5, 1, 1),
+            (3, 1, 1),
+            (3, 1, 2),
+        ];
+        let rows: Vec<TrackDbRow> = keys
+            .iter()
+            .map(|(r, m, t)| occurrence(*r, *m, *t))
+            .collect();
+        let mut want: Vec<TrackCursor> = rows
+            .iter()
+            .map(|r| TrackCursor::after(r).unwrap())
+            .collect();
+        want.sort();
+        want.dedup();
+        for limit in [1, 2, want.len(), want.len() - 1] {
+            let (mut seen, mut cursor) = (Vec::new(), None);
+            loop {
+                let page = page_tracks(rows.clone(), cursor.as_ref(), limit).unwrap();
+                assert!(page.rows.len() <= limit);
+                let last = page.rows.last().map(|r| TrackCursor::after(r).unwrap());
+                seen.extend(page.rows.iter().map(|r| TrackCursor::after(r).unwrap()));
+                match page.next {
+                    Some(next) => {
+                        assert_eq!(
+                            Some(&next),
+                            last.as_ref(),
+                            "cursor is the last returned key"
+                        );
+                        cursor = Some(next);
+                    }
+                    None => break,
+                }
+            }
+            assert_eq!(seen, want, "limit {limit}");
+        }
+        // Exactly `limit` rows: no continuation. `limit + 1`: one.
+        let two: Vec<TrackDbRow> = rows[..2].to_vec();
+        assert_eq!(cut_track_page(two.clone(), 2).unwrap().next, None);
+        assert!(cut_track_page(two, 1).unwrap().next.is_some());
     }
 
     #[test]
