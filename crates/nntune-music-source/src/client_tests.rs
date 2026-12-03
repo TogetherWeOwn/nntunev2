@@ -118,12 +118,13 @@ fn caps_auth_and_bad_bodies_are_not_retried() {
     let big = "x".repeat(MAX_RESPONSE_BYTES + 1);
     #[rustfmt::skip]
     let cases = [
-        (reply(429, r#"{"error":"concurrency_limit"}"#), ConcurrencyCapReached { retry_after_s: Some(7) }),
+        (reply(429, r#"{"error":"jobs_in_flight_limit"}"#), ConcurrencyCapReached { retry_after_s: Some(7) }),
         (reply(429, "{}"), RateLimited { retry_after_s: Some(7) }),
         (reply(401, ""), Unauthorized),
         (reply(403, ""), Unauthorized),
         (reply(404, ""), NotFound),
         (reply(400, ""), BadRequest),
+        (reply(422, r#"{"error":"no_streamable_tracks"}"#), BadRequest),
         (reply(200, "not json"), BadResponse("invalid JSON")),
         (reply(200, &big), BadResponse("response too large")),
         (reply(409, ""), Server { status: 409 }),

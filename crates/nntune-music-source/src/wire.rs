@@ -1,14 +1,17 @@
-//! Wire contract v1 and the validated domain types built from it.
+//! Wire contract v2 and the validated domain types built from it. Job
+//! start, status and file links still use the earlier job routes.
 //!
 //! Auth: `Authorization: Bearer <key>` on every `/v1` call; the signed file
 //! URL carries its own signature and no auth header.
 //!
-//! - `GET  /v1/search?isrc=X` | `?upc=X` | `?artist=A&title=T` → 200 [`WireSearch`]
+//! - `GET  /v1/match?isrc=X` | `?upc=X` | `?artist=A&title=T` (+ `limit`)
+//!   → 200 [`WireMatch`]; `duration` is in seconds.
 //! - `POST /v1/jobs` `WireJobStart` + `Idempotency-Key: <client_ref>` → 202 [`WireJob`]
 //! - `GET  /v1/jobs/{job_id}` → 200 [`WireJob`] (`files` only when completed)
 //! - `POST /v1/jobs/{job_id}/files/{file_id}/link` → 200 `WireLink` (≤300 s)
-//! - Errors: `WireError`; 401 bad key, 404 unknown id, 400 bad query,
-//!   429 `concurrency_limit` + `Retry-After` when the key's active jobs ≥ cap.
+//! - Errors: `WireError`; 401 bad key, 404 unknown id or catalogue entity,
+//!   400 bad query, 422 unplayable job plan, 429 `jobs_in_flight_limit` +
+//!   `Retry-After` when the key's active jobs reach its cap.
 //! - Callback (optional, on completed|failed): `POST callback_url`, body a
 //!   [`WireJob`], headers `X-Music-Source-Timestamp` and
 //!   `X-Music-Source-Signature: sha256=<hex HMAC-SHA256(key, "<ts>.<body>")>`.
@@ -22,23 +25,31 @@ use crate::MusicSourceError;
 const MAX_TEXT: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireSearch {
-    pub results: Vec<WireTrack>,
+pub struct WireMatch {
+    pub items: Vec<WireTrack>,
+}
+
+/// One `/v1/match` item. Fields NNTune does not use are ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireTrack {
+    pub track_id: String,
+    pub isrc: Option<String>,
+    pub upc: Option<String>,
+    pub disc_number: Option<u32>,
+    pub track_number: Option<u32>,
+    /// Seconds.
+    pub duration: Option<u32>,
+    pub title: String,
+    /// Each element is an object with a `name` or a plain name string.
+    #[serde(default)]
+    pub artists: Vec<serde_json::Value>,
+    pub album: Option<WireAlbum>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WireTrack {
-    pub source_id: String,
-    pub kind: String,
-    pub album_source_id: Option<String>,
-    pub isrc: Option<String>,
-    pub upc: Option<String>,
-    pub artist: String,
-    pub title: String,
-    pub album: Option<String>,
-    pub disc_number: Option<u32>,
-    pub track_number: Option<u32>,
-    pub duration_ms: Option<u32>,
+pub struct WireAlbum {
+    pub id: Option<String>,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,7 +122,7 @@ impl SearchQuery {
         })
     }
 
-    /// Query-string pairs for `GET /v1/search` (values not yet encoded).
+    /// Query-string pairs for `GET /v1/match` (values not yet encoded).
     pub fn query_pairs(&self) -> Vec<(&'static str, &str)> {
         match self {
             Self::Isrc(isrc) => vec![("isrc", isrc.as_str())],
@@ -250,27 +261,37 @@ fn opt<T>(
     }
 }
 
+fn artist_names(artists: &[serde_json::Value]) -> String {
+    let name = |a: &serde_json::Value| match a {
+        serde_json::Value::String(n) => Some(n.trim().to_owned()),
+        other => other["name"].as_str().map(|n| n.trim().to_owned()),
+    };
+    let names: Vec<String> = artists
+        .iter()
+        .filter_map(name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.join(", ")
+}
+
 impl TryFrom<WireTrack> for SourceTrack {
     type Error = MusicSourceError;
     fn try_from(w: WireTrack) -> Result<Self, Self::Error> {
-        if w.kind != "track" {
-            return Err(MusicSourceError::BadResponse("search hit is not a track"));
-        }
+        let album = w.album.unwrap_or(WireAlbum {
+            id: None,
+            title: None,
+        });
         Ok(Self {
-            source_id: SourceId::parse(&w.source_id).or_else(|e| bad(e, "bad source_id"))?,
-            album_source_id: opt(
-                w.album_source_id.as_deref(),
-                SourceId::parse,
-                "bad album id",
-            )?,
+            source_id: SourceId::parse(&w.track_id).or_else(|e| bad(e, "bad track_id"))?,
+            album_source_id: opt(album.id.as_deref(), SourceId::parse, "bad album id")?,
             isrc: opt(w.isrc.as_deref(), Isrc::parse, "bad isrc")?,
             upc: opt(w.upc.as_deref(), Upc::parse, "bad upc")?,
-            artist: text(&w.artist).or_else(|e| bad(e, "bad artist"))?,
+            artist: text(&artist_names(&w.artists)).or_else(|e| bad(e, "bad artists"))?,
             title: text(&w.title).or_else(|e| bad(e, "bad title"))?,
-            album: opt(w.album.as_deref(), text, "bad album")?,
+            album: opt(album.title.as_deref(), text, "bad album")?,
             disc_number: w.disc_number,
             track_number: w.track_number,
-            duration_ms: w.duration_ms,
+            duration_ms: w.duration.and_then(|s| s.checked_mul(1_000)),
         })
     }
 }
@@ -352,15 +373,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_hit_round_trips_from_contract_json() {
-        let json = r#"{"results":[{"source_id":"t1","kind":"track","album_source_id":"a1",
-            "isrc":"USRC17607839","upc":null,"artist":"A","title":"T","album":"Al",
-            "disc_number":1,"track_number":2,"duration_ms":180000}]}"#;
-        let w: WireSearch = serde_json::from_str(json).unwrap();
-        let t = SourceTrack::try_from(w.results[0].clone()).unwrap();
-        assert_eq!(t.isrc.unwrap().as_str(), "USRC17607839");
-        assert_eq!((t.disc_number, t.track_number), (Some(1), Some(2)));
-        assert!(t.upc.is_none());
+    fn match_item_maps_seconds_artists_and_album() {
+        let json = r#"{"items":[{"track_id":"1068444","isrc":"GBDUW0000058","upc":"0724384960650",
+            "disc_number":1,"track_number":3,"duration":301,"title":"Digital Love","version":null,
+            "artists":[{"id":1,"name":"Duo"},"Guest"],"album":{"id":"0724384960650","title":"Al"},
+            "quality":{"max_bit_depth":16,"hires":false}}]}"#;
+        let w: WireMatch = serde_json::from_str(json).unwrap();
+        let t = SourceTrack::try_from(w.items[0].clone()).unwrap();
+        assert_eq!(t.isrc.unwrap().as_str(), "GBDUW0000058");
+        assert_eq!(
+            (t.disc_number, t.track_number, t.duration_ms),
+            (Some(1), Some(3), Some(301_000))
+        );
+        assert_eq!(
+            (t.artist.as_str(), t.album.as_deref()),
+            ("Duo, Guest", Some("Al"))
+        );
+        assert_eq!(t.album_source_id.unwrap().as_str(), "0724384960650");
+        let mut nameless = w.items[0].clone();
+        nameless.artists = vec![serde_json::json!({"id": 1})];
+        assert_eq!(
+            SourceTrack::try_from(nameless),
+            Err(MusicSourceError::BadResponse("bad artists"))
+        );
     }
 
     #[test]
