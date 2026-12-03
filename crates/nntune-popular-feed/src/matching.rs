@@ -2,11 +2,9 @@
 //! recording through the request matcher in `nntune-music-source`, then
 //! re-checks the blocklist against that recording's full artist credit.
 //!
-//! A valid recording MBID is used as given once the mirror confirms it.
-//! Anything else goes through [`match_track`]: an ISRC that names exactly
-//! one recording matches, and artist-and-title entries carry no length,
-//! so they wait for admin review unless an ISRC settles them. The matcher
-//! never guesses. Nothing calls this yet; the feed stays dormant.
+//! A mirror-confirmed recording MBID is used as given; otherwise
+//! [`match_track`] decides. Charts carry no length, so artist-and-title
+//! rows wait for admin review unless an ISRC settles them. Dormant.
 
 use crate::plan::Candidate;
 use crate::settings::Settings;
@@ -45,16 +43,6 @@ pub enum Basis {
     ArtistTitle,
 }
 
-impl Basis {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Mbid => "mbid",
-            Self::Isrc => "isrc",
-            Self::ArtistTitle => "artist_title",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resolution {
     Matched {
@@ -63,6 +51,9 @@ pub enum Resolution {
     },
     /// The matched recording credits a blocked artist.
     BlockedArtist,
+    /// The chart's recording MBID and its ISRC name different recordings
+    /// (merged sightings of two edits); waits for admin review.
+    IdConflict,
     /// Waits for admin review; reasons are sorted and unique.
     Review(Vec<ReviewReason>),
 }
@@ -92,8 +83,25 @@ fn source_track(c: &Candidate) -> SourceTrack {
     }
 }
 
-fn review(reason: ReviewReason) -> Resolution {
-    Resolution::Review(vec![reason])
+/// The matcher's recording for the entry's ISRC and text, or its reasons.
+async fn by_matcher<M: Mirror>(
+    candidate: &Candidate,
+    mirror: &M,
+) -> Result<Result<(String, Basis), Vec<ReviewReason>>, FeedError> {
+    let track = source_track(candidate);
+    let evidence = mirror.evidence(&track).await?;
+    Ok(match match_track(&track, &evidence) {
+        MatchOutcome::RecordingMatch {
+            recording_mbid,
+            basis: MatchBasis::Isrc,
+        } => Ok((recording_mbid, Basis::Isrc)),
+        MatchOutcome::RecordingMatch { recording_mbid, .. } => {
+            Ok((recording_mbid, Basis::ArtistTitle))
+        }
+        // Needs a barcode, which no chart supplies.
+        MatchOutcome::Match { recording_mbid, .. } => Ok((recording_mbid, Basis::Isrc)),
+        MatchOutcome::NeedsReview { reasons } => Err(reasons),
+    })
 }
 
 /// Resolves one candidate. Mirror failures are returned, not reviewed.
@@ -109,29 +117,24 @@ pub async fn resolve<M: Mirror>(
         .filter(|m| is_mbid(m));
     let (mbid, basis) = match given {
         Some(mbid) => (mbid.to_owned(), Basis::Mbid),
-        None => {
-            let track = source_track(candidate);
-            let evidence = mirror.evidence(&track).await?;
-            match match_track(&track, &evidence) {
-                MatchOutcome::RecordingMatch {
-                    recording_mbid,
-                    basis,
-                } => (
-                    recording_mbid,
-                    match basis {
-                        MatchBasis::Isrc => Basis::Isrc,
-                        MatchBasis::ArtistTitleLength => Basis::ArtistTitle,
-                    },
-                ),
-                // Needs a barcode, which no chart supplies.
-                MatchOutcome::Match { recording_mbid, .. } => (recording_mbid, Basis::Isrc),
-                MatchOutcome::NeedsReview { reasons } => return Ok(Resolution::Review(reasons)),
-            }
-        }
+        None => match by_matcher(candidate, mirror).await? {
+            Ok(found) => found,
+            Err(reasons) => return Ok(Resolution::Review(reasons)),
+        },
     };
     let Some(credit) = mirror.recording(&mbid).await? else {
-        return Ok(review(ReviewReason::NoCandidate));
+        return Ok(Resolution::Review(vec![ReviewReason::NoCandidate]));
     };
+    // A merged candidate may carry an MBID from one chart and an ISRC from
+    // another; when the ISRC names a recording, both must agree.
+    if basis == Basis::Mbid && source_track(candidate).isrc.is_some() {
+        if let Ok((other, _)) = by_matcher(candidate, mirror).await? {
+            let other = mirror.recording(&other).await?;
+            if other.map(|c| c.recording_mbid) != Some(credit.recording_mbid.clone()) {
+                return Ok(Resolution::IdConflict);
+            }
+        }
+    }
     let artists = credit
         .artist_mbids
         .iter()
