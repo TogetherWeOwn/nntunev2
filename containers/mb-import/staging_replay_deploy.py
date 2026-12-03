@@ -37,12 +37,14 @@ CURSORS = """pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(concat_ws('|',table_name,dump_id,lines_done), E'\n' ORDER BY table_name COLLATE "C")
     FROM public.mb_import_cursor), 'UTF8')), 'hex')"""
 # Digest of the public.mb_* schema (columns, constraints, indexes, triggers) after each mirror migration,
-# taken from the exact manifest files applied in order to an empty PostgreSQL 18 database.
+# taken with search_path=pg_catalog after applying the exact manifest files in order to an empty PostgreSQL 18 database.
 MIRROR_SCHEMA = {
-    "0064_mb_cc0_refresh_state.sql": "c5f9453791ca3a0cef4c3f48825363dc69bd824f85167db54907f2ee1e8991b5",
-    "0065_mb_mirror_slim.sql": "a42adde4b75518e3562db63c726cda5a6945cd7a00cfae8f6a0013f90e773733",
+    "0064_mb_cc0_refresh_state.sql": "01c4e5389b2a8f7a3c06e3d72e45a4e8e65818b8861f720574b123182b440df9",
+    "0065_mb_mirror_slim.sql": "c0e8c4fe4c13a9fe1f0255d93fcd115cd7a879906d3503844def8132b285a93d",
 }
 DISK_CAP = 50 * 1024 ** 3
+RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py", "migrations/manifest.toml")
+APPROVALS = "containers/mb-import/mirror-approvals.json"
 MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply")
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
@@ -241,8 +243,11 @@ def mirror_entries(read):
 
 def mirror_plan(env, entries):
     """Read-only: map the live schema and receipts onto the manifest's mirror entries."""
-    exists, schema, size, largest = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
-        SELECT to_regclass('public.schema_migrations') IS NOT NULL, {SCHEMA},
+    # A fixed search_path keeps deparsed names (public.gin_trgm_ops) independent of the role's default.
+    exists, seeded, schema, size, largest = sql(env, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='15s';
+        SET LOCAL search_path = pg_catalog;
+        SELECT to_regclass('public.schema_migrations') IS NOT NULL,
+            (SELECT count(*) FROM public.mb_import_state WHERE id = 1), {SCHEMA},
             pg_catalog.pg_database_size(current_database()),
             (SELECT max(pg_catalog.pg_total_relation_size(c.oid)) FROM pg_catalog.pg_class c
              WHERE {MB} AND c.relkind='r');
@@ -251,9 +256,12 @@ def mirror_plan(env, entries):
         SELECT file || ' ' || sha256 FROM public.schema_migrations ORDER BY file COLLATE "C";
         ROLLBACK;""") if exists == "t" else ""
     recorded = [tuple(row.split(" ")) for row in rows.splitlines()]
-    state = next((file for file, digest in MIRROR_SCHEMA.items() if digest == schema), None)
     files = [file for file, _ in entries]
+    # Tracked history decides which pin applies; a later migration may restore an earlier schema.
+    state = next((file for file in files[max(len(recorded) - 1, 0):] if MIRROR_SCHEMA.get(file) == schema), None)
     require(state in files, "unexpected_mirror_schema")
+    # 0001 also seeds the import singleton; a schema-only match must not certify it.
+    require(seeded == "1", "import_state_singleton_missing")
     done = files.index(state) + 1
     require(recorded == entries[:len(recorded)] and len(recorded) <= done, "ledger_does_not_match_schema")
     require(all(file in MIRROR_SCHEMA for file in files[done:]), "unpinned_mirror_migration")
@@ -266,8 +274,7 @@ def apply_migration(read, ref, env, file, record_only):
     """Run the tracked runner from the exact revision; it refuses gaps, drift and conflicting receipts."""
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        for path in (".github/scripts/apply_migration.py", ".github/scripts/migration_history.py",
-                     "migrations/manifest.toml", f"migrations/{file}"):
+        for path in (*RUNNER, f"migrations/{file}"):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_bytes(read(path))
         user, password = (urllib.parse.quote(env[key], safe="") for key in ("PGUSER", "PGPASSWORD"))
@@ -281,31 +288,55 @@ def apply_migration(read, ref, env, file, record_only):
         require(result.returncode == 0, f"runner_refused_{file}")
 
 
-def mirror(mode, ref, proof, read, migrator):
-    entries = mirror_entries(read)
+def quiet(migrator, remote):
     for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
         require(unit_off(unit), "competing_service_active")
+    require(remote is None or mirror_state(migrator) == remote, "replay_checkpoint_moved")
+
+
+def approved(read, mode, digest):
+    """The release approval for this exact plan merges to main through a reviewed PR."""
+    approvals = json.loads(read(APPROVALS))["approvals"]
+    return any(item.get("mode") == mode and item.get("plan") == digest and item.get("verdict") == "approve"
+               and all(isinstance(item.get(key), str) and item[key] for key in ("model", "reference"))
+               for item in approvals)
+
+
+def mirror(mode, ref, proof, read, migrator):
+    entries = mirror_entries(read)
+    quiet(migrator, None)
     remote = mirror_state(migrator)
     owner = sql(migrator, "SELECT current_user;")
     plan = mirror_plan(migrator, entries)
     sizes = ("database_bytes", "largest_table_bytes")
     state = {key: value for key, value in plan.items() if key not in sizes}
-    digest = hashlib.sha256(json.dumps(["mirror", ref, entries, state, remote, owner]).encode()).hexdigest()
-    receipt = DEPLOY / "mirror-plan.sha256"
+    # Bound to the code that writes, not the SHA, so an approval can merge before the write.
+    code = [hashlib.sha256(read(path)).hexdigest() for path in RUNNER]
+    receipt = DEPLOY / "mirror-plan.json"
+    # Each issuance is unique, so a refused or interrupted step always needs a new approval.
+    require(mode == "mirror-plan" or receipt.is_file(), "stale_plan")
+    nonce = os.urandom(16).hex() if mode == "mirror-plan" else json.loads(receipt.read_text())["nonce"]
+    branch = [migrator["PGHOST"], migrator["PGUSER"]]
+    digest = hashlib.sha256(json.dumps(
+        ["mirror", nonce, branch, code, entries, state, remote, owner]).encode()).hexdigest()
     if mode == "mirror-plan":
-        publish(receipt, digest.encode(), 0o600)
+        publish(receipt, json.dumps({"nonce": nonce, "plan": digest}).encode(), 0o600)
         print(json.dumps({"plan": digest, "ref": ref, **plan}))
         return
-    require(proof == digest == receipt.read_text(), "stale_plan")
+    require(proof == digest == json.loads(receipt.read_text())["plan"], "stale_plan")
+    require(approved(read, mode, digest), "plan_not_approved_on_main")
     # Recording historic receipts is its own approved step; it never runs with an apply.
     step = plan["record"] if mode == "mirror-record" else plan["apply"]
     require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")
     receipt.unlink()
-    for file, _ in step:
+    for file, sha in step:
+        quiet(migrator, remote)
         apply_migration(read, ref, migrator, file, mode == "mirror-record")
         after = mirror_plan(migrator, entries)
         require(after["schema"] == (plan["schema"] if mode == "mirror-record" else file) and
-                after["recorded"][-1][0] == file, "readback_mismatch")
+                after["recorded"][-1:] == [(file, sha)], "readback_mismatch")
+    # An applier started mid-step breaks the backup and replay-state pairing; never report success.
+    quiet(migrator, remote)
     print(json.dumps({"applied": [file for file, _ in step], **after}))
 
 

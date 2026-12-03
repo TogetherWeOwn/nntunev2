@@ -1,4 +1,5 @@
 import hashlib
+import json
 import shutil
 import sys
 import tempfile
@@ -56,8 +57,8 @@ class StagingTest(unittest.TestCase):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]
         base = deploy.MIRROR_SCHEMA["0064_mb_cc0_refresh_state.sql"]
-        def plan(schema, rows=None, size="1|1"):
-            replies = [f"{'f' if rows is None else 't'}|{schema}|{size}"] + ([] if rows is None else [rows])
+        def plan(schema, rows=None, size="1|1", seeded="1"):
+            replies = [f"{'f' if rows is None else 't'}|{seeded}|{schema}|{size}"] + ([] if rows is None else [rows])
             with patch.object(deploy, "sql", side_effect=replies):
                 return deploy.mirror_plan({}, entries)
         fresh = plan(base)
@@ -69,6 +70,8 @@ class StagingTest(unittest.TestCase):
                                      ("0" * 64, None, "unexpected_mirror_schema")):
             with self.assertRaisesRegex(deploy.Refused, reason):
                 plan(schema, rows)
+        with self.assertRaisesRegex(deploy.Refused, "import_state_singleton_missing"):
+            plan(base, seeded="0")
         with self.assertRaisesRegex(deploy.Refused, "insufficient_disk_headroom"):
             plan(base, size=f"{deploy.DISK_CAP}|1")
         with patch.dict(deploy.MIRROR_SCHEMA, clear=True, values={"0064_mb_cc0_refresh_state.sql": base}):
@@ -76,34 +79,95 @@ class StagingTest(unittest.TestCase):
                 plan(base)
 
     def test_mirror_steps_need_a_fresh_plan_and_stay_separate(self):
-        entries = [("0064_mb_cc0_refresh_state.sql", "2" * 64), ("0065_mb_mirror_slim.sql", "3" * 64)]
-        pending = {"schema": entries[0][0], "recorded": [], "record": entries[:1], "apply": entries[1:],
-                   "database_bytes": 1, "largest_table_bytes": 1}
+        entries = [("0001_mb_mirror.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
+                   ("0065_mb_mirror_slim.sql", "3" * 64)]
+        db = {"schema": deploy.MIRROR_SCHEMA[entries[1][0]], "ledger": [], "fail": None}
+        files = {path: b"runner" for path in deploy.RUNNER}
+        approvals = []
+        def read(path):
+            return json.dumps({"approvals": approvals}).encode() if path == deploy.APPROVALS else files[path]
+        def sql(env, statement, **_):
+            if "current_user;" in statement:
+                return "migrator"
+            if "to_regclass" in statement:
+                return f"{'t' if db['ledger'] else 'f'}|1|{db['schema']}|1|1"
+            return "\n".join(" ".join(row) for row in db["ledger"])
+        def runner(read, ref, env, file, record_only):
+            if db["fail"] == "silent":
+                return
+            # record-only writes a receipt; an apply also changes the schema in the same commit.
+            if not record_only:
+                db["schema"] = deploy.MIRROR_SCHEMA[file]
+            db["ledger"].append(next(entry for entry in entries if entry[0] == file))
+            if db["fail"] == file:
+                raise deploy.Refused("client_lost_after_commit")
+        def plan():
+            deploy.mirror("mirror-plan", "a" * 40, None, read, env)
+            return json.loads((Path(work) / "mirror-plan.json").read_text())["plan"]
+        def approve(mode, digest):
+            approvals.append({"mode": mode, "plan": digest, "verdict": "approve", "model": "m", "reference": "r"})
+        env = {"PGHOST": "mirror", "PGUSER": "migrator"}
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work)
         with (
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "mirror_entries", return_value=entries),
             patch.object(deploy, "unit_off", return_value=True), patch.object(deploy, "mirror_state", return_value="x"),
-            patch.object(deploy, "sql", return_value="migrator"),
-            patch.object(deploy, "mirror_plan", return_value=pending),
-            patch.object(deploy, "apply_migration") as runner,
+            patch.object(deploy, "sql", side_effect=sql), patch.object(deploy, "apply_migration", side_effect=runner),
         ):
             with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
-                deploy.mirror("mirror-apply", "a" * 40, "b" * 64, None, {})
-            deploy.mirror("mirror-plan", "a" * 40, None, None, {})
-            digest = (Path(work) / "mirror-plan.sha256").read_text()
-            with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
-                deploy.mirror("mirror-record", "c" * 40, digest, None, {})
+                deploy.mirror("mirror-record", "a" * 40, "b" * 64, read, env)
+            digest = plan()
+            self.assertNotEqual(plan(), digest, "every issuance is unique")
+            digest = plan()
+            with self.assertRaisesRegex(deploy.Refused, "plan_not_approved_on_main"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            approve("mirror-apply", digest)
+            with self.assertRaisesRegex(deploy.Refused, "plan_not_approved_on_main"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
             with self.assertRaisesRegex(deploy.Refused, "nothing_to_do_in_this_step"):
-                deploy.mirror("mirror-apply", "a" * 40, digest, None, {})
-            runner.assert_not_called()
-            with patch.object(deploy, "unit_off", return_value=False):
-                with self.assertRaisesRegex(deploy.Refused, "competing_service_active"):
-                    deploy.mirror("mirror-record", "a" * 40, digest, None, {})
+                deploy.mirror("mirror-apply", "c" * 40, digest, read, env)
+            approve("mirror-record", digest)
+            files[deploy.RUNNER[0]] = b"changed runner"
+            with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            files[deploy.RUNNER[0]] = b"runner"
+            for change, reason in (({"unit_off": False}, "competing_service_active"),
+                                   ({"mirror_state": ["x", "moved"]}, "replay_checkpoint_moved")):
+                key, value = next(iter(change.items()))
+                mock = {"side_effect": value} if isinstance(value, list) else {"return_value": value}
+                with patch.object(deploy, key, **mock), self.assertRaisesRegex(deploy.Refused, reason):
+                    deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            # The checkpoint check after the plan is consumed: retrying needs a new approval.
+            digest = plan()
+            approve("mirror-record", digest)
+            db["fail"] = "silent"
+            with self.assertRaisesRegex(deploy.Refused, "readback_mismatch"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            digest = plan()
+            approve("mirror-record", digest)
+            # An interrupted backfill resumes from the receipts it left.
+            db["fail"] = entries[0][0]
+            with self.assertRaisesRegex(deploy.Refused, "client_lost_after_commit"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            digest = plan()
+            approve("mirror-record", digest)
+            deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            self.assertEqual((db["ledger"], db["schema"]), (entries[:2], deploy.MIRROR_SCHEMA[entries[1][0]]))
+            # A lost response after the 0065 commit leaves nothing pending.
+            digest = plan()
+            approve("mirror-apply", digest)
+            db["fail"] = entries[2][0]
+            with self.assertRaisesRegex(deploy.Refused, "client_lost_after_commit"):
+                deploy.mirror("mirror-apply", "c" * 40, digest, read, env)
+            with patch("builtins.print") as printed:
+                plan()
+            final = json.loads(printed.call_args.args[0])
+            self.assertEqual((final["schema"], final["record"], final["apply"]), (entries[2][0], [], []))
             self.assertEqual(deploy.parse(f"mirror-plan {'a' * 40}"), ("mirror-plan", "a" * 40, None))
             with self.assertRaisesRegex(deploy.Refused, "incorrect_plan_argument"):
                 deploy.parse(f"mirror-apply {'a' * 40}")
-
 
 if __name__ == "__main__":
     unittest.main()
