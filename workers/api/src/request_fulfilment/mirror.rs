@@ -69,9 +69,10 @@ const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\
 /// Artists whose edge-trimmed name matches escaped `ILIKE` pattern `$1`
 /// (trigram-indexed, never Various Artists), their releases, then recordings
 /// on them titled like `$2`, one row per (recording, release artist). `over`
-/// says a bound was hit, or that some hit's own release is by another artist
-/// than the release it was found on (a credit there is no proof of who
-/// performed it; Various Artists homes excepted). One row always comes back.
+/// says a bound was hit, or that some hit's own release is missing or by
+/// another artist than the release it was found on, Various Artists
+/// included: a credit there is no proof of who performed it, so it can only
+/// add ambiguity. One row always comes back.
 pub(super) fn artist_title_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
     let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
@@ -82,8 +83,7 @@ pub(super) fn artist_title_sql() -> String {
          releases AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
            WHERE r.artist_mbid IN (SELECT mbid FROM artists) ORDER BY r.mbid LIMIT 1001), \
          hits AS (SELECT DISTINCT rec.mbid, rec.title, rec.duration_ms, a.name AS artist_name, \
-             coalesce(hr.artist_mbid <> rel.artist_mbid \
-               AND hr.artist_mbid <> '{VARIOUS_ARTISTS}'::uuid, false) AS foreign_home \
+             hr.artist_mbid IS DISTINCT FROM rel.artist_mbid AS foreign_home \
            FROM releases rel JOIN mb_artist a ON a.mbid = rel.artist_mbid \
            JOIN mb_track t ON t.release_mbid = rel.mbid \
            JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
@@ -95,6 +95,12 @@ pub(super) fn artist_title_sql() -> String {
            h.mbid::text AS mbid, h.title, h.duration_ms, h.artist_name, {isrcs} \
          FROM (SELECT 1) one LEFT JOIN hits h ON true"
     )
+}
+
+/// Characters whose Rust lowercase is not what Postgres's one-character
+/// `lower` gives (U+0130 lowers to `i` plus U+0307): any run there matches.
+fn case_unstable(c: char) -> bool {
+    matches!(c, '\u{130}' | '\u{307}' | '\u{212a}')
 }
 
 /// The characters the matcher's fold maps to an ASCII quote or dash.
@@ -118,11 +124,12 @@ pub(super) fn artist_pattern(artist: &str) -> Option<String> {
         for c in word.chars() {
             let folded = folds_to_punctuation(c);
             let letter = c.is_alphabetic() && !c.is_numeric();
-            let indexed = !folded && (letter || c.is_ascii_digit());
+            let indexed = !folded && !case_unstable(c) && (letter || c.is_ascii_digit());
             run = if indexed { run + 1 } else { 0 };
             selective |= run >= 3;
             match c {
                 '%' | '_' | '\\' => out.extend(['\\', c]),
+                c if case_unstable(c) => out.push('%'),
                 c if folded || !(c.is_ascii() || c.is_alphanumeric()) => out.push('_'),
                 c => out.push(c),
             }

@@ -14,6 +14,7 @@ fn artist_pattern_escapes_wildcards_loosens_punctuation_and_needs_a_selective_ru
     assert_eq!(p("Sigur R\u{f3}s").as_deref(), Some("Sigur%R\u{f3}s"));
     assert_eq!(p("Guns N\u{2bc} Roses").as_deref(), Some("Guns%N_%Roses"));
     assert_eq!(p("Rock\u{2bc}n\u{2bc}Roll").as_deref(), Some("Rock_n_Roll"));
+    assert_eq!(p("\u{130}stanbul Duo").as_deref(), Some("%stanbul%Duo"));
     for unselective in [
         " \t ",
         "U2",
@@ -47,7 +48,7 @@ fn every_lookup_is_bound_and_a_cut_short_list_is_detectable() {
         "> 1000",
         "FROM hits) > $3 OR coalesce(",
         "bool_or(foreign_home) FROM hits), false) AS over",
-        "hr.artist_mbid <> rel.artist_mbid",
+        "hr.artist_mbid IS DISTINCT FROM rel.artist_mbid AS foreign_home",
         "name ILIKE '%' || $1 || '%' AND btrim(name, '\t\n",
         "translate(rec.title, '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')",
         "coalesce(o.isrc = $4, false)",
