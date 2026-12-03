@@ -12,6 +12,10 @@ SET search_path = public, pg_catalog;
 --
 -- Rollback: containers/mb-import/README.md "Mirror slimming (0065)".
 
+-- Fail fast instead of queueing: a waiting ACCESS EXCLUSIVE request would
+-- block later catalogue reads past the Worker's 1500 ms database deadline.
+SET LOCAL lock_timeout = '500ms';
+
 ALTER TABLE public.mb_recording DROP CONSTRAINT IF EXISTS mb_recording_release_mbid_fkey;
 DROP INDEX IF EXISTS public.mb_recording_release_idx;
 DROP INDEX IF EXISTS public.mb_artist_sort_name_trgm_idx;

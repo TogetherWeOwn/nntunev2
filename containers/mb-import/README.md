@@ -419,38 +419,54 @@ the `mb_artist.sort_name` trigram index, and the
 `mb_recording.release_mbid` foreign key together with the index that
 served it. The column and every writer stay unchanged. The importer
 still files recordings whose release is missing as `fk_missing_release`
-(`import.sh` FK orphan split). Serving, ingest matching, catalogue and
-art reads use primary keys, `mb_track`, the release title trigram and
-the release artist and group indexes, all of which remain.
+(`import.sh` FK orphan split), and refresh and replay rewrite a
+recording whenever its canonical release changes. Serving, ingest
+matching, catalogue and art reads use primary keys, `mb_track`, the
+release title trigram and the release artist and group indexes, all of
+which remain.
 
-Apply it only after the Rank 168 production release is confirmed
-finished, through the release gate in
-[docs/ops.md](../../docs/ops.md#staging-promotion-checklist):
+**Apply path.** This is an Operator release task, not a staging
+migration: `staging_apply.py` accepts only `app` targets and the
+protected `mb-replay-staging.yml` dispatch applies only `0064`. Start
+only after the Rank 168 production release is confirmed finished. A
+release reviewer must answer APPROVE for the exact merged `main` SHA and
+the `0065` manifest SHA-256, recorded in the task thread, before step 1.
+The Operator then applies the file with the scoped mirror migrator, as
+for the ordered mirror migrations in
+[docs/ops.md](../../docs/ops.md#operator-runbook-enabling-staging-mb--staging-ingest).
 
-1. Stop `nntunev2-mb-replay.timer` and `nntunev2-mb-refresh.timer`, and
-   wait until neither service is active.
-2. Take a fresh PlanetScale backup of the mirror branch and record its ID.
+1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
+   the export refresh timer must stay inactive while replay owns the
+   checkpoint). Disable and stop it and wait until its service is inactive.
+2. Take a fresh PlanetScale backup of the mirror branch and record its
+   ID. In the same quiet period, copy the replay state directory's
+   `source.sqlite` and checkpoint so both can be restored together.
 3. As the observer, run `mirror-size.sql` and keep the output as the
    before measurement.
 4. Apply `0065` with `.github/scripts/apply_migration.py` as the mirror
-   migrator. Its 10 s lock timeout refuses rather than queueing behind a
-   reader; retry when idle.
+   migrator. The file sets a 500 ms lock timeout so a waiting lock cannot
+   hold catalogue reads past the Worker's 1500 ms database deadline. If
+   it refuses, retry when reads are quiet; nothing was changed.
 5. Reclaim space table by table, smallest first, as the table owner:
    `VACUUM (FULL, ANALYZE) public.mb_<table>;`. Each run needs free
    disk at least the table's total size from step 3 and blocks reads of
-   that table while it runs.
+   that table while it runs, so do this only while the mirror read
+   binding is unset or in an announced read window.
 6. Run `mirror-size.sql` again, then `check-readiness.py` and its
    probes. Post both measurements.
 7. Ask for allocated disk to be reduced to about 1.3 times the measured
-   database size, then restart the timers and confirm the next packet
-   applies.
+   database size. Re-enable only the applier recorded in step 1 and
+   confirm its next packet applies.
 
-Rollback, while writers are stopped:
+**Rollback.** Migrations are forward-only, so a rollback is a new,
+reviewed mirror migration applied the same way with the step 1 applier
+stopped. It runs inside the tracked runner's transaction, so it uses
+plain `CREATE INDEX`, which blocks writes but not reads:
 
 ```sql
-CREATE INDEX CONCURRENTLY IF NOT EXISTS mb_recording_release_idx
+CREATE INDEX IF NOT EXISTS mb_recording_release_idx
     ON public.mb_recording (release_mbid);
-CREATE INDEX CONCURRENTLY IF NOT EXISTS mb_artist_sort_name_trgm_idx
+CREATE INDEX IF NOT EXISTS mb_artist_sort_name_trgm_idx
     ON public.mb_artist USING gin (sort_name public.gin_trgm_ops);
 UPDATE public.mb_recording r SET release_mbid = NULL
     WHERE release_mbid IS NOT NULL
@@ -461,8 +477,11 @@ ALTER TABLE public.mb_recording ADD CONSTRAINT mb_recording_release_mbid_fkey
 ALTER TABLE public.mb_recording VALIDATE CONSTRAINT mb_recording_release_mbid_fkey;
 ```
 
-If that fails, restore the step 2 backup. The mirror can also be
-re-imported from the pinned CC0 export.
+If the catalogue itself must be restored, restore the step 2 backup and
+the matching step 2 replay state together before re-enabling the
+applier; restoring the database alone makes replay stop on a diverged
+checkpoint. The mirror can also be re-imported from the pinned CC0
+export.
 
 ## Dormant CC0 export refresh
 

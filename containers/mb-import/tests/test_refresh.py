@@ -70,6 +70,11 @@ class RefreshTest(unittest.TestCase):
                           "0065_mb_mirror_slim.sql"):
             sql((ROOT / "migrations" / migration).read_text())
         sql((ROOT / "migrations" / "0064_mb_cc0_refresh_state.sql").read_text())
+        # 0065 removes exactly these objects; the writers below run without them.
+        self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_class WHERE relname IN "
+                             "('mb_recording_release_idx', 'mb_artist_sort_name_trgm_idx')"), "0")
+        self.assertEqual(sql("SELECT count(*) FROM pg_catalog.pg_constraint "
+                             "WHERE conname = 'mb_recording_release_mbid_fkey'"), "0")
         self.assertEqual(sql(f"SELECT count(*) FROM {refresh.STATE}"), "0")
 
         with tempfile.TemporaryDirectory() as directory:
