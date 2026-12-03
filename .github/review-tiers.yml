@@ -1,12 +1,15 @@
-# Use the highest floor across the diff. Sensitive wins on overlap and by default.
-# Globs are repo-relative and case-sensitive. * stays within a segment;
-# ** as a segment spans zero or more segments. Sensitive names match whole
-# words in any segment, including snake_case, kebab-case and CamelCase.
-# A trailing slash covers descendants. See CONTRIBUTING.md for escalation.
+# Review floors. Sensitive wins on overlap and by default.
+# Globs are repo-relative and case-sensitive. * stays within a segment.
+# ** spans zero or more segments. A trailing slash covers descendants.
+# Security stems match compounds except in prose filenames.
+# See CONTRIBUTING.md for content-based escalation and review requirements.
 
 version: 2
 default_tier: sensitive
 
+sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts]
+sensitive_stems: [auth, session, secret, credential, crypto, sign, grant, token,
+  key, vault, passkey, webauthn, security, sigv4, hkdf, nonce, oidc, mfa, totp, cors, csp]
 sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reauth,
   session, sessions, login, signup, webauthn, passkey, passkeys, invite, invites,
   billing, payment, payments, stripe, crypto, encrypt, decrypt, encryption,
@@ -17,78 +20,105 @@ sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reau
   permission, permissions, role, roles, access, admit, custody, cookie, cookies,
   authorize, authorized, authenticate, authenticated, csrf, password, passwords,
   jwt, hmac, signature, membership, checkout, subscription, subscriptions, webhook,
-  gdpr, entitlement, entitlements, deploys, releases, launch, production, logout, signin, cert, tls, acl, rbac]
+  gdpr, entitlement, entitlements, retention, deploys, releases, launch, production, logout, signin, cert, tls, acl, rbac]
 
 tiers:
-  # API and Stream mix access control with product code. List ordinary source files explicitly.
+  # Source trees with mixed boundaries require explicit ordinary paths.
   ordinary: [
-    "README.md", "ROADMAP.md", "LICENSE", ".gitignore",
-    "docs/", "apps/web/", "crates/", "containers/",
+    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/",
+    "apps/web/src/", "apps/web/static/", "apps/web/tests/",
     "workers/api/tests/", "workers/api/README.md", "workers/api/src/playlist_import_preview.rs",
     "workers/stream/tests/", "workers/stream/README.md", "workers/stream/src/choose.rs",
-    "workers/stream/src/range.rs", "workers/stream/src/yenc.rs", "workers/ingest/", "workers/mb/",
-    "workers/observability/", "workers/repair/", "workers/transcode/", "workers/youtube/",
-    "fixtures/", "scripts/",
+    "workers/stream/src/range.rs", "workers/stream/src/yenc.rs",
+    "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
+    "fixtures/subsonic/getAlbum.json", "fixtures/synthetic-audio/player-seek/seek-fixture.wav",
+    "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
   ]
   sensitive:
-    # Review gates and their controlling policy.
+    # Review policy and CI (this file is always sensitive).
     - ".github/review-tiers.yml"
     - ".github/workflows/**"
     - ".github/scripts/**"
     - ".github/pull_request_template.md"
     - ".github/dependabot.yml"
     - ".github/worker-toolchain.json"
-    - ".github/fixtures/**"
-    - "scripts/post_pr_evidence.py"
     - "**/CODEOWNERS"
+    # Governance, agent and tool-permission files.
     - "AGENTS.md"
     - "CONTRIBUTING.md"
     - "REVIEW.md"
+    - "SECURITY.md"
     - ".claude/**"
+    - "**/skills/**"
+    - "**/settings*.json"
     # Dependency manifests, lockfiles (incl. dev deps) and install/build scripts.
     - "**/Cargo.toml"
-    - "**/Cargo.lock"
     - "**/package.json"
     - "**/package-lock.json"
-    - "**/pnpm-lock.yaml"
+    - "**/*lock*.y*ml"
     - "**/pnpm-workspace.yaml"
+    - "**/deny.toml"
+    - "release-please-config.json"
+    - ".gitleaks.toml"
+    - "**/[Dd]ockerfile*"
+    - "**/Containerfile*"
+    - "**/Makefile"
+    - "**/build.rs"
+    - "**/.cargo/**"
+    - "**/rust-toolchain*"
+    - "**/pyproject.toml"
     - "**/.npmrc"
     - "**/requirements*.txt"
-    - ".gitleaks.toml"
-    # DB migrations and schema management.
-    - "**/*schema.sql"
-    # Runtime bindings, infrastructure, deployment and release automation.
-    - "**/Dockerfile*"
-    - "ci/**"
+    # DB schema, migrations, tenant isolation, personal data.
+    - "**/sql/**"
+    - "**/db/**"
+    - "**/migrations/**"
+    - "migrations/**"
     - "config/**"
-    - "ops/**"
+    # Runtime/network/IAM config, infra and deploy/release paths.
+    - "**/wrangler.toml"
+    - "**/wrangler.toml.*"
+    - "**/wrangler.*.toml"
+    - "ci/**"
     - "bin/**"
-    - "docs/ops/**"
-    - "docs/ops.md"
-    - "containers/**/*.sh"
-    - "scripts/*staging*"
-    - "crates/nntune-config/**"
-    # Access boundaries, including mixed entry points that enforce them.
-    - "apps/web/src/hooks.server.ts"
+    - "ops/**"
+    # Executed with protected credentials or mixed trust boundaries.
+    - "workers/ingest/**"
+    - "crates/nntune-core/src/**"
+    - "fixtures/cc0/**"
+    - "fixtures/**/*.py"
+    - "**/tests/support/**"
+    - "e2e/**"
+    - "scripts/post_pr_evidence.py"
+    - ".github/fixtures/**"
+    # Browser trust boundaries.
+    - "apps/web/src/hooks*"
+    - "apps/web/src/env.ts"
     - "apps/web/src/app.html"
+    - "apps/web/src/service-worker*"
+    - "apps/web/src/routes/**/+server.ts"
+    - "apps/web/src/lib/server/**"
     - "apps/web/src/routes/+layout*"
     - "apps/web/src/routes/account/**"
     - "apps/web/src/routes/pricing/**"
     - "apps/web/src/routes/settings/**"
-    - "apps/web/src/lib/api/client*"
-    - "apps/web/src/lib/signed-in-email*"
-    - "workers/*/src/lib.rs"
-    - "crates/nntune-subsonic/src/**"
-    - "crates/nntune-ssrf-guard/**"
-    - "crates/nntune-logging/**"
-    - "workers/mb/src/snapshot.rs"
-    - "workers/ingest/src/*_fetch.rs"
-    - "workers/ingest/src/newznab.rs"
-    - "workers/ingest/src/multipart/s3_completion.rs"
-    - "workers/ingest/src/multipart/s3_fixture_*.rs"
-    - "crates/nntune-core/src/origin_sealer.rs"
-    - "scripts/private_trial_publication_locks.sql"
-    - "**/tokens.ts"
+    - "apps/web/src/lib/api/**"
+    - "apps/web/src/lib/billing/**"
+    - "apps/web/src/lib/security/**"
+    - "apps/web/src/lib/signed-in-email.ts"
+    - "apps/web/src/lib/attributions/contract*.ts"
+    - "apps/web/tests/account-*.spec.ts"
+    - "apps/web/*.config.*"
+    - "apps/web/static/_*"
+    - "apps/web/static/**/*.svg"
+    - "apps/web/static/**/*.js"
+    - "apps/web/static/**/*.html"
     - "**/.env*"
     - "**/*listen_history_control*"
+    # Sensitive docs (auth/billing/ops/security decisions, runbooks).
+    - "docs/security/**"
+    - "docs/adr/**"
+    - "docs/ops/**"
+    - "docs/design/**"
+    - "docs/ops.md"
     - "docs/deletion-grace-period-copy-deck.md"

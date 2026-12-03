@@ -37,7 +37,8 @@ Use .github/review-tiers.yml and CONTRIBUTING.md to choose the tier.
 T0 covers sensitive or unclassified paths and critical behavior.
 T1 covers classified ordinary paths, including docs.
 Review both sides of renames and all deletions. The highest floor applies.
-Declare T0 if the diff changes a critical boundary even in an ordinary path.
+Declare T0 for critical behavior even in an ordinary path, including public endpoints,
+untrusted input parsing, tenant isolation, or weakened or deleted tests, snapshots or gates.
 
 Claims: one behavior claim per C-number. For docs, state the documentation-only claim.
 Tests: one line per claim/test mapping; repository-relative path, optional ::test_name.
@@ -46,7 +47,8 @@ elsewhere in the repository. Inline tests in source files are allowed. Existing 
 belong in Verification, not this field. Duplicate mapping lines for multiple tests/claims.
 failed_before=yes|no|not-run describes what you actually observed. No invented red-before proof.
 proof= names the command/result/mutant or other evidence; never executes from this text.
-For documentation-only changes, state the verification performed in How tested.
+For documentation-only changes, use: - none | reason=Documentation-only, with no behavior change.
+State the verification performed in How tested.
 The validator checks shape and changed-file references, NOT test execution or truth of claims.
 
 High-risk checklist: keep D1-D8. Replace each placeholder with evidence or

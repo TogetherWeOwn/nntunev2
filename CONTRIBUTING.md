@@ -200,9 +200,10 @@ target's classifier from the repo root with
 Missing output or an error requires T0. Review the diff for
 auth/session and authorization, payments, secrets/key handling, database
 migrations, workflows/rulesets, release/deploy/infra (including dependency
-installation), and privacy or member export/deletion. Critical behavior,
-review policy changes, and uncertain classifications require T0. Declare
-the resulting tier in the Attestation.
+installation), privacy or member export/deletion, new or changed public
+endpoints, untrusted input parsing, tenant isolation, and weakened or
+deleted tests, snapshots or gates. These changes, review policy changes,
+and uncertain classifications require T0. Declare the tier in the Attestation.
 
 | Review tier | Independent read-only review before merge |
 | --- | --- |

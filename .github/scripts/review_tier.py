@@ -8,8 +8,10 @@ import sys
 import yaml
 
 DATA_SUBJECTS = {"account", "member", "user", "users", "personal", "data", "history", "favorites"}
-DATA_ACTIONS = {"export", "delete", "deletion", "erase", "purge"}
-WORD_BOUNDARY = re.compile(r"[^a-zA-Z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+DATA_ACTIONS = {"export", "delete", "deletion", "erase", "purge", "forget"}
+WORD_BOUNDARY = re.compile(
+    r"[^a-zA-Z0-9]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[a-zA-Z])(?=[0-9])|(?<=[0-9])(?=[a-zA-Z])"
+)
 
 
 def matches(pattern, path):
@@ -28,11 +30,20 @@ def classify(paths, policy):
     sensitive = [rule.split("/") for rule in policy["tiers"]["sensitive"]]
     ordinary = [rule.split("/") for rule in policy["tiers"]["ordinary"]]
     sensitive_names = set(policy["sensitive_names"])
+    stems = policy["sensitive_stems"]
+    suffixes = tuple(policy["sensitive_suffixes"])
     for path in paths:
         parts = path.split("/")
         names = {word.lower() for word in WORD_BOUNDARY.split(path)}
         member_data_change = DATA_SUBJECTS & names and DATA_ACTIONS & names
         if set(parts) & {"", ".", ".."} or sensitive_names & names or member_data_change:
+            return "T0"
+        code_path = path.lower()
+        if code_path.endswith(suffixes):
+            return "T0"
+        if code_path.endswith((".md", ".rst", ".txt")):
+            code_path = code_path.rpartition("/")[0]
+        if any(stem in code_path for stem in stems):
             return "T0"
         if any(matches(rule, parts) for rule in sensitive) or not any(matches(rule, parts) for rule in ordinary):
             return "T0"
