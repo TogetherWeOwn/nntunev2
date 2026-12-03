@@ -258,4 +258,16 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     assert!(store.acquire("run-b", t + 100, t + 200).await.unwrap());
     store.release("run-b").await.unwrap();
     assert!(store.acquire("run-c", t, t + 1).await.unwrap());
+    // A rival mid-acquire of the lapsed lease wins; the store waits, then loses.
+    let rival = connect().await;
+    let sql = format!("BEGIN; UPDATE fulfilment_run_locks SET holder = 'r', expires_at = {t} + 50");
+    rival.batch_execute(&sql).await.unwrap();
+    let commit = async {
+        await_blocked(&rival).await;
+        rival.batch_execute("COMMIT").await.unwrap();
+    };
+    let (won, ()) = tokio::join!(store.acquire("run-d", t + 2, t + 9), commit);
+    assert!(!won.unwrap());
+    let held = text(&observer, "SELECT holder FROM fulfilment_run_locks").await;
+    assert_eq!(held, "r");
 }

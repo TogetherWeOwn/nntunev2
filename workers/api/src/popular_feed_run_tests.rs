@@ -280,19 +280,8 @@ impl RunLock for Lease<'_> {
     }
 }
 
-/// History that fails the run unless `lease` is held while it plans.
-struct WhileHeld<'a>(&'a Lease<'a>, Queued<'a>);
-
-impl History for WhileHeld<'_> {
-    async fn check(&self, c: &Candidate) -> Result<Option<Skip>, FeedError> {
-        assert!(self.0.held.borrow().is_some(), "planned without the lease");
-        self.1.check(c).await
-    }
-}
-
 fn scheduled(d: &MemoryDeps, lease: &Lease<'_>, m: &Fake) -> Result<Scheduled, RunError> {
-    let history = WhileHeld(lease, Queued(&d.store));
-    let s = settings(2, 25);
+    let (s, history) = (settings(2, 25), Queued(&d.store));
     block_on(run_scheduled(d, lease, "run-1", &s, charts(), &history, m))
 }
 

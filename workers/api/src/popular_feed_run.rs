@@ -112,6 +112,8 @@ pub enum Scheduled {
 /// One cron run under the lease. The run starts at a trusted clock
 /// reading, never the event's scheduled time, and the lease is held from
 /// the cap count through the last insert or error, then given back.
+/// `holder` must be fresh per attempt, so a late release never frees a
+/// successor's lease.
 pub async fn run_scheduled<D: FulfilmentDeps, H: History, M: Mirror, L: RunLock>(
     deps: &D,
     lock: &L,
