@@ -83,10 +83,12 @@ impl FulfilmentStore for MemoryStore {
         if let Some(live) = live {
             live.origin = Origin::Human;
             live.priority = live.priority.max(job.priority);
-            joined
-                .entry(live.request_id.clone())
-                .or_default()
-                .push(id.clone());
+            let unreserved = live.state.as_str() == "fetching" && !live.state.holds_source_slot();
+            if unreserved {
+                live.state = State::Matching;
+            }
+            let list = joined.entry(live.request_id.clone()).or_default();
+            list.push(id.clone());
             return Ok(true);
         }
         if !auto {
@@ -99,10 +101,7 @@ impl FulfilmentStore for MemoryStore {
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
         let job = self.job(request_id);
         let mut jobs = self.jobs.borrow_mut();
-        if let Some(j) = jobs
-            .get_mut(request_id)
-            .filter(|_| self.race_after_get.take())
-        {
+        if let (true, Some(j)) = (self.race_after_get.take(), jobs.get_mut(request_id)) {
             j.version += 1;
         }
         Ok(job)
@@ -145,7 +144,8 @@ impl FulfilmentStore for MemoryStore {
         let Some(current) = jobs.get(&job.request_id) else {
             return Ok(false);
         };
-        if current.version != expected_version {
+        let replan = current.state == State::Matching && current.origin != job.origin;
+        if current.version != expected_version || replan {
             return Ok(false);
         }
         let became_playable = job.state == State::Playable && current.state != State::Playable;
@@ -159,13 +159,8 @@ impl FulfilmentStore for MemoryStore {
         };
         jobs.insert(job.request_id.clone(), saved);
         if became_playable {
-            for id in self
-                .joined
-                .borrow()
-                .get(&job.request_id)
-                .into_iter()
-                .flatten()
-            {
+            let joined = self.joined.borrow();
+            for id in joined.get(&job.request_id).into_iter().flatten() {
                 self.fulfilled.borrow_mut().push(id.clone());
                 self.notices.borrow_mut().push(id.clone());
             }

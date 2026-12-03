@@ -329,7 +329,10 @@ pub trait FulfilmentStore {
     /// `Failed`) joins it instead, raising it to human origin and priority,
     /// so one fetch serves every request on a target. A join keeps the
     /// job's version, so an in-flight save (which may hold handoff tickets)
-    /// still lands; `save` never lowers origin or priority. A join and a
+    /// still lands; `save` never lowers origin or priority, and refuses a
+    /// save from `Matching` whose origin predates a join, so the fetch
+    /// scope is chosen for the joined origin; a join likewise returns a
+    /// fetch not yet holding a slot to `Matching`. A join and a
     /// `save` of that job serialize: either the join lands first and a
     /// playable save fulfils it too, or the join sees the finished job and
     /// inserts a fresh human job.

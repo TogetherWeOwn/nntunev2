@@ -39,7 +39,6 @@ fn approve(source_id: &str) -> ReviewDecision {
 #[test]
 fn review_approves_only_a_listed_candidate_at_the_current_version() {
     let d = in_review(recording(), true);
-    // A reviewer on an older version loses at the compare-and-set save.
     assert_eq!(decide(&d, approve("t1"), 0), ReviewOutcome::Conflict);
     assert_eq!(decide(&d, approve("nope"), 1), ReviewOutcome::Conflict);
     // Another save lands after the read: the decision is refused before its
@@ -47,30 +46,24 @@ fn review_approves_only_a_listed_candidate_at_the_current_version() {
     d.store.race_after_get.set(true);
     let raced = decide(&d, ReviewDecision::Reject, 2);
     let job = d.store.job("r1").unwrap();
-    assert!(
-        raced == ReviewOutcome::Conflict && job.version == 2,
-        "{job:?}"
-    );
-    assert!(matches!(job.state, State::NeedsReview { .. }));
+    let refused = raced == ReviewOutcome::Conflict && job.version == 2;
+    assert!(refused && matches!(job.state, State::NeedsReview { .. }));
+    // With the version it read, the save itself refuses after the race.
+    d.store.race_after_get.set(true);
+    assert_eq!(decide(&d, approve("t1"), 2), ReviewOutcome::Conflict);
+    let job = d.store.job("r1").unwrap();
+    assert!(job.version == 3 && matches!(job.state, State::NeedsReview { .. }));
     let d = in_review(recording(), true);
     let missing = review(&d, "nope", approve("t1"), 1, 10);
     assert_eq!(block_on(missing), Ok(ReviewOutcome::NotFound));
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
 
     let job = d.store.job("r1").unwrap();
-    let State::Fetching {
-        scope,
-        chosen,
-        slot_reserved,
-        source_job_id,
-    } = &job.state
-    else {
+    let State::Fetching { scope, chosen, .. } = &job.state else {
         panic!("{job:?}")
     };
-    assert_eq!(
-        (scope, slot_reserved, source_job_id),
-        (&FetchScope::Track, &false, &None)
-    );
+    assert_eq!(*scope, FetchScope::Track);
+    assert!(!job.state.holds_source_slot() && job.state.source_job_id().is_none());
     assert_eq!(chosen.recording_mbid, Some(recording().mbid));
     assert_eq!((job.attempts, job.due_at, job.last_error), (0, 10, None));
     // A second reviewer holding the same version finds the job out of review.
@@ -93,26 +86,18 @@ fn review_refuses_a_source_id_listed_twice() {
 
 #[test]
 fn a_release_needs_a_candidate_with_a_source_album() {
-    let release = Target {
-        kind: TargetKind::Release,
-        mbid: REL.into(),
-    };
+    let mut release = recording();
+    (release.kind, release.mbid) = (TargetKind::Release, REL.into());
     let d = in_review(release.clone(), false);
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Conflict);
-    assert!(matches!(
-        d.store.job("r1").unwrap().state,
-        State::NeedsReview { .. }
-    ));
+    let state = d.store.job("r1").unwrap().state;
+    assert!(matches!(state, State::NeedsReview { .. }));
     let d = in_review(release, true);
     assert_eq!(decide(&d, approve("t1"), 1), ReviewOutcome::Applied);
-    let state = d.store.job("r1").unwrap().state;
-    assert!(matches!(
-        state,
-        State::Fetching {
-            scope: FetchScope::Album,
-            ..
-        }
-    ));
+    let State::Fetching { scope, .. } = d.store.job("r1").unwrap().state else {
+        panic!("not fetching")
+    };
+    assert_eq!(scope, FetchScope::Album);
 }
 
 #[test]
