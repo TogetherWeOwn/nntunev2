@@ -100,8 +100,7 @@ fn a_start_is_never_resent_once_its_outcome_is_unknown() {
     let second = with_second(&mut d);
     let retry_after_s = None;
     let cap = MusicSourceError::ConcurrencyCapReached { retry_after_s };
-    // Last first: r1 is capped; r2 then loses the reply.
-    *d.source.start_errors.borrow_mut() = vec![MusicSourceError::Timeout, cap];
+    *d.source.start_errors.borrow_mut() = vec![cap];
     enqueue(&d, "r1", recording());
     enqueue(&d, "r2", second);
     block_on(run_tick(&d, 0)).unwrap();
@@ -114,11 +113,13 @@ fn a_start_is_never_resent_once_its_outcome_is_unknown() {
     d.source.crash_after_start.set(true);
     let tick = std::panic::AssertUnwindSafe(|| block_on(run_tick(&d, r1.due_at)));
     assert!(std::panic::catch_unwind(tick).is_err());
+    assert_eq!(d.source.started.borrow()[0].client_ref.as_str(), "r1");
+    // The next tick fails r1 unsent, frees its slot and starts r2, whose reply is lost.
+    *d.source.start_errors.borrow_mut() = vec![MusicSourceError::Timeout];
     block_on(run_tick(&d, r1.due_at + 1)).unwrap();
     let reason = "source_start_unconfirmed".to_string();
     let unconfirmed = State::Failed { reason };
     assert_eq!(d.store.job("r1").unwrap().state, unconfirmed);
-    block_on(run_tick(&d, r1.due_at + 3600)).unwrap();
     assert_eq!(d.store.job("r2").unwrap().state, unconfirmed);
     assert!(d.source.started.borrow().len() == 1 && d.source.start_errors.borrow().is_empty());
 }
