@@ -82,6 +82,24 @@ function productionRequest(env, signal) {
   };
 }
 
+export async function waitForSmokeApiVersion(plan, env, version, signal) {
+  requireMatch(UUID.test(version) && HEX.test(plan.scope), 'Invalid smoke API readiness pins');
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(35_000)]);
+  const request = productionRequest(env, deadline);
+  for (let attempt = 0; attempt < 30 && !deadline.aborted; attempt++) {
+    const response = await request('/healthz', undefined, {
+      headers: { 'x-nntune-smoke-scope': plan.scope, 'Cache-Control': 'no-cache' },
+    }).catch(() => null);
+    if (response) {
+      const ready = response.ok && response.headers.get('x-nntune-smoke-version') === version;
+      await response.body?.cancel();
+      if (ready) return;
+    }
+    await delay(1_000, undefined, { signal: deadline }).catch(() => {});
+  }
+  throw new Error('Exact smoke API data-plane version unavailable');
+}
+
 export async function publishProductionCompanion(plan, env, signal) {
   requireMatch(UUID.test(plan.companion), 'Invalid synthetic companion identity');
   const body = readFileSync(new URL('tone-b.flac', fixtures));

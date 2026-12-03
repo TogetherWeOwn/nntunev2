@@ -79,6 +79,18 @@ fn var(env: &Env, name: &str) -> Option<String> {
     Some(env.var(name).ok()?.to_string())
 }
 
+pub(crate) fn smoke_probe_version(env: &Env, requested_scope: Option<&str>) -> Option<String> {
+    let scope = var(env, "PRIVATE_PRODUCTION_SMOKE_SCOPE")?;
+    if Some(scope.as_str()) != requested_scope || production_smoke_deadline(env).is_none() {
+        return None;
+    }
+    let version = env
+        .get_binding::<WorkerVersionMetadata>("PRIVATE_PRODUCTION_SMOKE_VERSION")
+        .ok()?
+        .id();
+    crate::meter_sink::is_uuid_shaped(&version).then_some(version)
+}
+
 fn secret(env: &Env, name: &str) -> Result<Zeroizing<String>, TrialError> {
     env.secret(name)
         .map(|value| Zeroizing::new(value.to_string()))

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { recoverSmokePair, runSmokePair } from './production-private-smoke.mjs';
-import { publishProductionCompanion } from './production-smoke-measure.mjs';
+import { publishProductionCompanion, waitForSmokeApiVersion } from './production-smoke-measure.mjs';
 
 const id = value => `${value.repeat(8)}-1111-4111-8111-111111111111`;
 const account = '1'.repeat(32);
@@ -138,6 +138,24 @@ test('recovery after refused arming does not retire an unrelated inactive versio
   await assert.rejects(recoverSmokePair(fixture.mock, plan), /Retirement target does not belong to this smoke/);
   assert.deepEqual(fixture.changes, []);
   assert.deepEqual(fixture.retired, new Set());
+});
+
+test('smoke readiness waits for the exact data-plane version before uploading', async t => {
+  const env = { PRODUCTION_ACCESS_CLIENT_ID: 'dummy-id', PRODUCTION_ACCESS_CLIENT_SECRET: 'dummy-secret' };
+  const observed = [apiBase, companionApiVersion];
+  const request = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://nntune.com/healthz');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers['x-nntune-smoke-scope'], scope);
+    return new Response(null, { headers: { 'x-nntune-smoke-version': observed.shift() } });
+  });
+  await waitForSmokeApiVersion({ scope }, env, companionApiVersion, new AbortController().signal);
+  assert.equal(request.mock.callCount(), 2);
+  const stopped = new AbortController();
+  stopped.abort();
+  await assert.rejects(waitForSmokeApiVersion({ scope }, env, apiVersion, stopped.signal),
+    /Exact smoke API data-plane version unavailable/);
+  assert.equal(request.mock.callCount(), 2);
 });
 
 test('companion publication sends Tone B once and requires the reserved track and digest', async t => {
