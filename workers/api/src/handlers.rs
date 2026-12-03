@@ -266,6 +266,10 @@ pub struct Config {
     pub stripe_webhook_secret: Option<String>,
     pub(crate) paid_invite_billing: bool,
     pub(crate) stripe_portal_configuration: Option<String>,
+    /// Missing-track requests (`crate::track_requests`, migration 0066):
+    /// off unless the Worker var `TRACK_REQUESTS_ENABLED` is exactly
+    /// `"1"`. Off, every request route is the plain unknown-path 404.
+    pub(crate) track_requests: bool,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -387,6 +391,7 @@ impl Config {
             stripe_webhook_secret: None,
             paid_invite_billing: false,
             stripe_portal_configuration: None,
+            track_requests: false,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -5449,7 +5454,6 @@ where
 #[path = "listen_history_controls.rs"]
 mod listen_history_controls;
 
-#[allow(dead_code, unused_imports)] // Prepared, with no production route or caller.
 #[path = "track_requests_http.rs"]
 mod track_requests_http;
 
@@ -9535,6 +9539,19 @@ where
     }
 }
 
+/// A route handler's future, built in this short-lived frame and kept on
+/// the heap, as for [`dispatch_playback`]: `dispatch_request` then holds
+/// only a pointer for the arm. (`Box::pin` of the `async fn` call inside
+/// `dispatch_request` still built it on that frame and overflowed the
+/// 2 MiB debug test stack.)
+#[inline(never)]
+fn heap_route<'a, F>(make: impl FnOnce() -> F) -> Pin<Box<dyn Future<Output = Response> + 'a>>
+where
+    F: Future<Output = Response> + 'a,
+{
+    Box::pin(make())
+}
+
 async fn dispatch_request<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -9599,6 +9616,7 @@ where
         return dispatch_browser_route(ctx, req, route, expected_session_binding, bearer).await;
     }
     use listen_history_controls as listens;
+    use track_requests_http as requests;
     if let ("GET", Some(user_id)) = (
         req.method.as_str(),
         crate::native_rest::admin_invite_tree_user(bare_path),
@@ -9743,6 +9761,31 @@ where
         ("POST", path) if path.starts_with("/v1/admin/invites/") => {
             admin_invite_revoke(ctx, req).await
         }
+        // Missing-track requests (migration 0066): dormant unless the
+        // flag is on, so with it off each path is the unknown-path 404.
+        // Member paths are cookie-session only and outside the bearer
+        // scope map; admin paths keep the non-enumerable posture.
+        // A separately hosted web origin preflights the JSON member
+        // POSTs; only while the flag is on (off, preflight stays 404).
+        (
+            "OPTIONS",
+            requests::ME_PATH
+            | requests::CREATE_PATH
+            | requests::SEARCH_PATH
+            | requests::RELEASE_PATH,
+        ) if ctx.cfg.track_requests => preflight_response(),
+        ("GET", requests::ME_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::me(ctx, req, expected_session_binding)).await
+        }
+        ("POST", requests::CREATE_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::create(ctx, req, expected_session_binding)).await
+        }
+        ("POST", requests::SEARCH_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::search(ctx, req, expected_session_binding)).await
+        }
+        ("POST", requests::RELEASE_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::release(ctx, req, expected_session_binding)).await
+        }
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served
         // native paths); unserved shapes stay 404 on preflight too.
@@ -9781,6 +9824,11 @@ pub(crate) mod tests {
 
     mod paid_invite_clock {
         include!("paid_invite_clock_tests.rs");
+    }
+
+    #[allow(dead_code)] // Helpers for the request tests that follow.
+    mod track_requests_http {
+        include!("track_requests_http_tests.rs");
     }
 
     #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]

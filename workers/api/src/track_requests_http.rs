@@ -275,3 +275,165 @@ where
         Err(_) => internal(),
     }
 }
+
+/// `POST /v1/track-requests/release` — one mirror release with each
+/// track's availability and request state for the caller.
+pub(super) async fn release<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, _, body): (_, _, ReleaseBody) = match eligible_post(
+        ctx,
+        req,
+        "track_requests.search",
+        SEARCHES_PER_MINUTE,
+        expected,
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    if !crate::catalogue::is_catalogue_mbid(&body.mbid) {
+        return not_found();
+    }
+    let (release, tracks) = match ctx.store.track_request_release(&body.mbid).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    };
+    let mut targets = vec![(TargetKind::Release, release.mbid.clone())];
+    for track in &tracks {
+        let target = (TargetKind::Recording, track.recording_mbid.clone());
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    let states = match ctx
+        .store
+        .track_request_states(&claims.user_id, &targets)
+        .await
+    {
+        Ok(states) => states,
+        Err(_) => return internal(),
+    };
+    let state_of = |kind: TargetKind, mbid: &str| {
+        states
+            .iter()
+            .find(|state| state.kind == kind.as_str() && state.mbid == mbid)
+            .map(|state| {
+                serde_json::json!({
+                    "available": state.available,
+                    "request_id": state.request_id,
+                    "request_status": state.request_status,
+                    "supporting": state.supporting,
+                    "open_request": state.open_request,
+                })
+            })
+            .unwrap_or_else(|| serde_json::json!({"available": false}))
+    };
+    let tracks: Vec<serde_json::Value> = tracks
+        .iter()
+        .map(|track| {
+            let mut value = serde_json::json!(track);
+            if let (Some(object), serde_json::Value::Object(state)) = (
+                value.as_object_mut(),
+                state_of(TargetKind::Recording, &track.recording_mbid),
+            ) {
+                object.extend(state);
+            }
+            value
+        })
+        .collect();
+    let mut release_value = serde_json::json!(release);
+    if let (Some(object), serde_json::Value::Object(state)) = (
+        release_value.as_object_mut(),
+        state_of(TargetKind::Release, &release.mbid),
+    ) {
+        object.extend(state);
+    }
+    json_response(
+        200,
+        serde_json::json!({"release": release_value, "tracks": tracks}),
+    )
+}
+
+/// `POST /v1/track-requests` — request a recording or release, or join
+/// its open request. Quota is enforced in the store transaction. Requires
+/// the session binding the summary read returned.
+pub(super) async fn create<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, allowance, body): (_, _, CreateBody) = match eligible_post(
+        ctx,
+        req,
+        "track_requests.create",
+        CREATES_PER_MINUTE,
+        expected,
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    let Some(kind) = TargetKind::parse(&body.kind) else {
+        return validation_failed("kind must be recording or release");
+    };
+    if !crate::catalogue::is_catalogue_mbid(&body.mbid) {
+        return validation_failed("mbid must be a MusicBrainz id");
+    }
+    // Lowercase canonical form: the queue dedupes on the exact text.
+    let mbid = body.mbid.to_ascii_lowercase();
+    let target = match ctx.store.track_request_target(kind, &mbid).await {
+        Ok(Some(target)) => target,
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    };
+    let Ok(new_id) = random_id::<16>() else {
+        return internal();
+    };
+    let month = tr::month_window(ctx.now);
+    let outcome = match ctx
+        .store
+        .create_track_request(&claims.user_id, &target, allowance, month, ctx.now, &new_id)
+        .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => return internal(),
+    };
+    let (status, id, label) = match outcome {
+        CreateOutcome::Created(id) => (201, id, "created"),
+        CreateOutcome::Joined(id) => (200, id, "joined"),
+        CreateOutcome::AlreadySupporting(id) => (200, id, "already_requested"),
+        CreateOutcome::AlreadyAvailable => return coded("conflict", "already available"),
+        CreateOutcome::QuotaExhausted { limit, .. } => return quota_refusal(limit),
+        CreateOutcome::NotEligible => return not_eligible(),
+        CreateOutcome::AccountDeleting => return account_deleting_response(),
+    };
+    json_response(
+        status,
+        serde_json::json!({
+            "id": id,
+            "outcome": label,
+            "kind": kind.as_str(),
+            "mbid": mbid,
+            "title": target.title,
+            "artist_name": target.artist_name,
+        }),
+    )
+}
