@@ -21,6 +21,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 
+import production_smoke_admission as smoke_admission
+from staging_admission import Refused as SmokeAdmissionRefused
+
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("staging_admission_under_test", HERE / "staging_admission.py")
 sa = importlib.util.module_from_spec(_spec)
@@ -2646,31 +2649,43 @@ class WiringTests(Base):
         import production_smoke_admission as smoke
         from staging_admission import Refused
 
+        test = self
+        opening = f"timestamp [build-identity] build identity: web = API = head = {SHA}\n".encode()
+        closing = f"timestamp [build-identity-final] build identity: web = API = head = {SHA}\n".encode()
+
         class FakeStaging:
-            def __init__(self, api_outcome):
+            def __init__(self, api_outcome, log=opening + closing):
                 self.api_outcome = api_outcome
+                self.log = log
 
             def runs(self, _route):
                 return [{"id": 5}]
 
-            def attempt_jobs(self, _run_id, _attempt):
+            def attempt_jobs(self, run_id, attempt):
+                test.assertEqual((run_id, attempt), ("5", "1"))
                 jobs = {
                     "staging-api": [("Deploy api to staging", self.api_outcome), ("Record API deployment outcome", "success")],
                     "staging-web": [("Deploy to staging", "success")],
-                    "post-deploy-e2e / full journey (signup → library → meter → limits)": [
+                    smoke.JOURNEY: [
                         ("Check staging c***figurati***", "success"), ("Run full journey", "success"),
                         ("Enforce journey evidence gate (all-skipped must fail)", "success"),
                     ],
                 }
-                return [{"name": name, "head_sha": SHA, "status": "completed", "conclusion": "success",
+                return [{"id": job_id, "name": name, "head_sha": SHA, "status": "completed", "conclusion": "success",
                          "steps": [{"name": step, "status": "completed", "conclusion": outcome, "number": i}
                                    for i, (step, outcome) in enumerate(steps, 1)]}
-                        for name, steps in jobs.items()]
+                        for job_id, (name, steps) in enumerate(jobs.items(), 1)]
+
+            def read(self, route, limit):
+                test.assertEqual((route, limit), ("jobs/3/logs", smoke.MAX_JOURNEY_LOG))
+                return self.log
 
         with patch.object(smoke, "trusted_run"):
             with self.assertRaisesRegex(Refused, "deployment or journey step skipped"):
                 smoke.closure_staging(FakeStaging("skipped"), SHA)
             self.assertEqual(smoke.closure_staging(FakeStaging("success"), SHA), "5")
+            with self.assertRaisesRegex(Refused, "Staged journey build identity differs"):
+                smoke.closure_staging(FakeStaging("success", opening), SHA)
 
     def test_smoke_refuses_after_a_completed_promotion_even_when_release_failed(self):
         from production_smoke_admission import first_launch_only
@@ -2994,6 +3009,33 @@ class StagingPushReadbackTests(unittest.TestCase):
                 self.assert_pending(snapshot)
 
         self.assert_pending(b'{"runs":{},"runs":{}}')
+
+
+class ProductionSmokeCandidateTests(unittest.TestCase):
+    def test_pinned_dispatch_checkout_does_not_read_live_main(self):
+        env = {
+            "DEPLOY_SHA": SHA, "GITHUB_SHA": SHA, "GITHUB_WORKFLOW_SHA": SHA,
+            "GITHUB_REPOSITORY": smoke_admission.REPO, "GITHUB_REF": "refs/heads/main",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_RUN_ATTEMPT": "1",
+        }
+        with patch.object(smoke_admission, "git", return_value=(SHA + "\n").encode()) as git:
+            self.assertEqual(smoke_admission.verify_dispatch_checkout(env), SHA)
+            git.assert_called_once_with("rev-parse", "HEAD")
+            for key, value in (("GITHUB_SHA", OTHER_SHA), ("GITHUB_WORKFLOW_SHA", OTHER_SHA),
+                               ("GITHUB_RUN_ATTEMPT", "2"), ("GITHUB_EVENT_NAME", "push")):
+                with self.subTest(key=key), self.assertRaises(SmokeAdmissionRefused):
+                    smoke_admission.verify_dispatch_checkout({**env, key: value})
+            git.return_value = (OTHER_SHA + "\n").encode()
+            with self.assertRaises(SmokeAdmissionRefused):
+                smoke_admission.verify_dispatch_checkout(env)
+
+    def test_both_pinned_staging_journey_identities_are_required(self):
+        opening = f"timestamp [build-identity] build identity: web = API = head = {SHA}\n".encode()
+        closing = f"timestamp [build-identity-final] build identity: web = API = head = {SHA}\n".encode()
+        smoke_admission.verify_journey_identities(opening + closing, SHA)
+        for log in (opening, closing, opening + closing.replace(SHA.encode(), OTHER_SHA.encode())):
+            with self.subTest(log=log), self.assertRaises(SmokeAdmissionRefused):
+                smoke_admission.verify_journey_identities(log, SHA)
 
 
 if __name__ == "__main__":

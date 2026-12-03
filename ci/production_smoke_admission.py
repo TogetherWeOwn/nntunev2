@@ -7,13 +7,27 @@ from pathlib import Path
 from production_smoke_enrollment import BOOTSTRAP_RUN, CLOSURE_SHA, ENROLLMENT, verify_enrollment
 from staging_admission import (
     Actions, CONTRACT, MAX_ARCHIVE, POLICY, ROOT, SHA,
-    current_identity, current_main, digest, git, parse_json, read_archive, require, require_steps,
+    digest, git, parse_json, read_archive, require, require_steps,
 )
 
 PRODUCER = ".github/workflows/production-first-launch.yml"
 REPO = "TogetherWeOwn/nntunev2"
 RUN = re.compile(r"[1-9][0-9]{0,15}")
 DEPLOYMENT = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+JOURNEY = "post-deploy-e2e / full journey (signup → library → meter → limits)"
+MAX_JOURNEY_LOG = 32 * 1024 * 1024
+
+
+def verify_dispatch_checkout(env):
+    sha = env.get("DEPLOY_SHA", "")
+    require(SHA.fullmatch(sha) and env.get("GITHUB_REPOSITORY") == REPO
+            and env.get("GITHUB_REF") == "refs/heads/main"
+            and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and env.get("GITHUB_RUN_ATTEMPT") == "1"
+            and env.get("GITHUB_SHA") == env.get("GITHUB_WORKFLOW_SHA") == sha
+            and git("rev-parse", "HEAD").decode().strip() == sha,
+            "Production smoke requires the pinned protected dispatch checkout")
+    return sha
 
 
 def trusted_run(actions, run_id, workflow, sha, event):
@@ -37,7 +51,7 @@ def closure_staging(actions, sha):
     required = {
         "staging-api": ("Deploy api to staging", "Record API deployment outcome"),
         "staging-web": ("Deploy to staging",),
-        "post-deploy-e2e / full journey (signup → library → meter → limits)": (
+        JOURNEY: (
             # The pinned workflow makes staging configuration a prerequisite
             # of both executed steps. Actions can mask the prerequisite's name.
             "Run full journey", "Enforce journey evidence gate (all-skipped must fail)"),
@@ -50,7 +64,18 @@ def closure_staging(actions, sha):
         # A real API deployment sets the journey's strict opening and closing
         # identity assertions. A green unconfigured API job is insufficient.
         require_steps(matches[0], steps, "Exact-build staging deployment or journey step skipped")
+        if name == JOURNEY:
+            job_id = str(matches[0].get("id"))
+            require(RUN.fullmatch(job_id), "Invalid staged journey job ID")
+            verify_journey_identities(actions.read(f"jobs/{job_id}/logs", MAX_JOURNEY_LOG), sha)
     return run_id
+
+
+def verify_journey_identities(log, sha):
+    lines = log.splitlines()
+    for phase in ("build-identity", "build-identity-final"):
+        expected = f"[{phase}] build identity: web = API = head = {sha}".encode()
+        require(any(line.endswith(expected) for line in lines), "Staged journey build identity differs")
 
 
 def first_launch_only(actions):
@@ -97,16 +122,11 @@ def receipt(sha, run_id, staging_id, deployments):
 
 
 if __name__ == "__main__":
-    sha, mode = os.environ["DEPLOY_SHA"], sys.argv[1]
-    require(SHA.fullmatch(sha) and os.environ.get("GITHUB_REPOSITORY") == REPO
-            and os.environ.get("GITHUB_REF") == "refs/heads/main", "Wrong production smoke repository or candidate")
+    sha, mode = verify_dispatch_checkout(os.environ), sys.argv[1]
     actions = Actions(REPO, os.environ["GITHUB_TOKEN"])
-    require(sha == git("rev-parse", "HEAD").decode().strip() and sha == current_main(sha),
-            "Production smoke requires the current candidate")
     verify_enrollment(parse_json((ROOT / POLICY).read_bytes()))
     if mode in ("prepare", "verify"):
         first_launch_only(actions)
-        current_identity(os.environ, sha)
     if mode == "prepare":
         print(closure_staging(actions, sha))
     elif mode == "verify":
