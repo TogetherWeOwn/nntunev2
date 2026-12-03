@@ -159,8 +159,9 @@ configure_pg_env_from_database_url
 # Credits load forward only at D, the one updated_at (DUMP_TS) on every row.
 # Refuse D older than the newest stored credit; re-run the newer dump.
 if [[ " ${tables[*]} " == *" recording_artist "* ]]; then
-  credit_ts="$(awk -F'\t' '{ print $NF }' "$dump_dir/mbdump-recording_artist.tsv" | sort -u)"
-  if [[ ! "$credit_ts" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$ ]]; then
+  ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$'
+  credit_ts="$(awk -F'\t' '{ print $NF }' "$dump_dir/mbdump-recording_artist.tsv" | { grep -E "$ts_re" || true; } | sort -u)"
+  if [[ ! "$credit_ts" =~ $ts_re ]]; then
     echo "import: refusing recording_artist dump without one curated timestamp" >&2
     exit 1
   fi
@@ -194,6 +195,7 @@ for table in "${tables[@]}"; do
   tsv="$dump_dir/mbdump-$table.tsv"
   prune_sql=""
   final_prune_sql=""
+  chunk_guard_sql=""
   case "$table" in
     artist)
       columns="mbid, name, sort_name, \"type\", country, updated_at"
@@ -266,6 +268,8 @@ for table in "${tables[@]}"; do
       # Final prune at the dump timestamp D (checked above, never older than
       # stored credits): older rows of every recording this dump wrote.
       final_prune_sql="DELETE FROM mb_recording_artist old WHERE old.updated_at < '$credit_ts' AND old.recording_mbid IN (SELECT w.recording_mbid FROM mb_recording_artist w WHERE w.updated_at = '$credit_ts');"
+      # Each credit chunk re-checks D under one lock against overlapping imports.
+      chunk_guard_sql="DO \$g\$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('mb_recording_artist')); IF EXISTS (SELECT 1 FROM mb_recording_artist WHERE updated_at > '$credit_ts') THEN RAISE EXCEPTION 'recording_artist: newer credits stored; re-run the newer dump'; END IF; END \$g\$;"
       ;;
     recording_redirect|artist_redirect)
       # Keyed by the merged-away MBID like the entity tables, and like them
@@ -711,6 +715,7 @@ EOF
     fi
     advanced="$(psql -q -v ON_ERROR_STOP=1 -tAX <<SQL
 BEGIN;
+$chunk_guard_sql
 CREATE TEMP TABLE stage (LIKE mb_${table}) ON COMMIT DROP;
 \copy stage ($columns, line_no) FROM '$work/valid.tsv' WITH (FORMAT text)
 INSERT INTO mb_${table} ($columns, line_no) SELECT $columns, line_no FROM stage

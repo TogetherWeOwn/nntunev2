@@ -174,7 +174,7 @@ Optional `DUMP_SEQ` must contain only ASCII decimal digits and fit PostgreSQL
 before a bounded range check, so arbitrarily long digit strings cannot wrap
 Bash arithmetic. Invalid input is refused before writes. Unset or empty leaves
 replication state alone; zero, equal and older sequences never seed backwards.
-A valid forward sequence seeds only after every table finishes (`import.sh:741-762`).
+A valid forward sequence seeds only after every table finishes (`import.sh:746-767`).
 
 The ETL's positional mapping follows the official
 [MusicBrainz `CreateTables.sql`](https://github.com/metabrainz/musicbrainz-server/blob/master/admin/sql/CreateTables.sql)
@@ -211,7 +211,7 @@ field order; use an extract from the matching schema revision. Derivations:
   validator's normalized IDs while the DLQ keeps the exact original dump
   bytes. (Sources: `etl.py` `main`
   (canonical recording, membership rows); `migrations/0016_mb_track.sql`;
-  `import.sh:609-621` (FK specs);
+  `import.sh:613-625` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
   pinned GIDs (artist `youtube` / `youtube music` / `free streaming` /
@@ -269,7 +269,7 @@ check every parent) — as `fk_missing_artist` / `fk_missing_release_group` /
 aborting the chunk. (Sources: `crates/mb-import-validate/src/lib.rs:98-114`
 (reason codes), `:283-293` (`bad_escape` rule);
 `crates/mb-import-validate/src/main.rs:136` (`invalid_encoding` on
-non-UTF-8 bytes); `import.sh:596-691`
+non-UTF-8 bytes); `import.sh:600-695`
 (FK orphan split); `migrations/0014_mb_import_resume_dlq.sql`;
 `migrations/0001_mb_mirror.sql:57-65`.)
 
@@ -406,8 +406,8 @@ old row, leaving a visible gap rather than a stale recording. No
 data-destroying migrations in this path; 0014/0016 swap constraints in
 place (cursor PK, DLQ unique, `table_name` checks), and 0030 adds its six
 tables the same way (extending the cursor/DLQ `table_name` checks in
-place). (Sources: `import.sh:278-305`
-(prune, DLQ gap), `:692-734` (single transaction, forward-only
+place). (Sources: `import.sh:282-309`
+(prune, DLQ gap), `:696-739` (single transaction, forward-only
 guard, final-chunk prune); `test-import.sh:570-586` (older dump leaves rows alone);
 `migrations/0016_mb_track.sql:38-43` (check swaps);
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
@@ -531,21 +531,18 @@ export.
 `migrations/0070_mb_recording_credits.sql` adds the CC0 tables
 `mb_recording_artist` (each position of a recording's own credit),
 `mb_recording_redirect` and `mb_artist_redirect` (merged-away MBID to
-current entity), and indexes `mb_recording_isrc.isrc`. Deleting a
-recording cascades to its credit rows; artists and redirect targets have
-no foreign key. The ETL refuses dangling references and credit positions
-above 32767. With `MB_IMPORT_CREDITS=1`, `import.sh` loads the three
-files after `recording_isrc`, files missing parents in the DLQ, refuses
-credits older than the newest stored one before any write, and prunes
-older rows of each recording at the dump's own timestamp. Redirects are
-never pruned.
+current entity), and indexes `mb_recording_isrc.isrc`. Deleting a recording
+cascades to its credits; artists and redirect targets have no foreign key.
+The ETL refuses dangling references and credit positions above 32767. With
+`MB_IMPORT_CREDITS=1`, `import.sh` loads the three files after
+`recording_isrc`, files orphans in the DLQ, refuses (under a lock, in every
+chunk) credits older than the newest stored one, and prunes older rows of
+each recording at the dump's timestamp. Redirects are never pruned.
 
-Activation is blocked until hourly replay maintains these tables and the
-mirror modes support the cursor-pin transition. A replay delete between
-the orphan check and the upsert can leave a dangling redirect, and even
-a failed flagged import inserts cursor rows that change `CURSOR_SHA`.
-Rollback, like 0065, is a tracked forward migration with its own
-`MIRROR_SCHEMA` pin that drops the three tables and the index.
+Activation waits for hourly replay of these tables and the cursor-pin
+transition: a replay delete mid-chunk can leave a dangling redirect, and
+even a failed flagged import changes `CURSOR_SHA`. Rollback, like 0065, is
+a forward migration with its own `MIRROR_SCHEMA` pin dropping all four.
 
 ## Dormant CC0 export refresh
 
