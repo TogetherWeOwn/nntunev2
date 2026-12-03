@@ -26,12 +26,50 @@ logs with query redaction while that outbound path exists. The staging alert
 consumer has a credential-bearing Discord webhook path. The retired YouTube
 spike has no serving deployment.
 
-For `nntune.com`, enable automatic Cloudflare Web Analytics on the proxied
-hostname. Check the injected beacon and same-origin collector after the
-production apex cutover using public, signed-in, member and admin page loads.
-Also check a magic-link page with a synthetic token and verify its beacon
-payload omits the token. Confirm page loads and Core Web Vitals appear in Web
-Analytics. Use an Access-authenticated session for protected pages.
+The web Worker adds the same-origin loader
+[`rum-init.js`](../apps/web/static/rum-init.js) to every page it renders when
+its runtime `CF_WEB_ANALYTICS_TOKEN` holds a 32-character hex site token.
+Otherwise it adds nothing. The loader starts the Cloudflare beacon (Web Vitals
+and single-page navigations), which strips queries, fragments and URL
+credentials before it reports to `https://cloudflareinsights.com`. SvelteKit's
+static fallback error document, used when the root layout fails, has no loader.
+
+The beacon also reads the navigation timing entry, which keeps the URL a
+document opened with. So a document opened from a magic link (`token` query)
+or an invite link (`invite` fragment parameter) never starts the beacon. A
+later navigation to such a URL, such as an invite link pasted into an open
+tab, is held until the beacon has started and then replayed out of its sight.
+That needs the Navigation API, so browsers without it get no beacon.
+
+The web app reads the token when an isolate starts, and Cloudflare may keep
+isolates running across a binding-only change. A code upload starts fresh ones.
+
+Production RUM for `nntune.com` is a
+[production release task](../CONTRIBUTING.md#production-releases) on
+`nntune-web`. Never run `wrangler secret put` or `secret delete` against
+production: both deploy outside the protected workflow, and the rollback
+verifier ([`final-smoke-rollback.mjs`](../ci/production-maintenance/final-smoke-rollback.mjs))
+accepts only an assets-only version. After the production apex cutover:
+
+1. Add a Web Analytics site for `nntune.com` with JS snippet installation and
+   automatic injection off, so pages carry one beacon.
+2. Land a reviewed change to the
+   [production web workflow](../.github/workflows/deploy-production.yml) that
+   passes the token from a repository secret with its protected upload
+   (Wrangler `--secrets-file`) and lets the rollback verifier accept that one
+   secret binding next to `ASSETS`. The workflow always writes the binding,
+   empty when the repository secret is unset, since an upload otherwise
+   inherits the previous value.
+3. Run the protected production web promotion of a commit whose web Worker
+   code differs from the deployed one, so no isolate keeps the old token.
+4. Load public, signed-in, member and admin pages, using an Access-authenticated
+   session for protected ones. Confirm one `data-cf-beacon` script per page, no
+   CSP violations, no beacon after opening synthetic magic and invite links, and
+   page loads and Core Web Vitals in Web Analytics.
+
+To switch RUM off, clear the repository secret, promote a new commit and confirm that
+pages carry no `rum-init.js` loader. Staging has no rollback verifier: from
+`apps/web`, run `npx wrangler secret put CF_WEB_ANALYTICS_TOKEN --env staging`.
 
 Read [Cloudflare Billable Usage](https://developers.cloudflare.com/observability/pricing/)
 before release. Workers Logs and Traces share 50 GB of ingestion and 10 GB-month

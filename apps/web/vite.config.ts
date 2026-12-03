@@ -6,8 +6,7 @@ import { minify } from 'terser';
 
 import { cspSources } from './src/lib/security/headers.js';
 import { YOUTUBE_API_ORIGIN, YOUTUBE_EMBED_ORIGIN } from './src/lib/player/musicVideo.js';
-
-const CLOUDFLARE_BEACON = 'https://static.cloudflareinsights.com/beacon.min.js';
+import { CLOUDFLARE_BEACON_SRC as CLOUDFLARE_BEACON, CLOUDFLARE_RUM_ORIGIN } from './src/lib/observability/web-analytics.js';
 
 // Build-time commit SHA for the deployed-build identity surface
 // (`src/lib/build.ts` -> `GET /api/build`). GitHub Actions always sets
@@ -114,8 +113,9 @@ export default defineConfig(({ command, mode, isPreview }) => {
 					mode: 'nonce',
 					directives: {
 						'default-src': ['self'],
-						// Cloudflare injects its integrity-tagged beacon at the edge.
-						// Its same-origin collector is already covered by connect-src.
+						// The Cloudflare Web Analytics beacon: edge-injected (same-origin
+						// collector) or added by hooks.server.ts when CF_WEB_ANALYTICS_TOKEN
+						// is set (cross-origin collector, listed in connect-src).
 						'script-src': [
 							'self',
 							CLOUDFLARE_BEACON,
@@ -131,7 +131,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
 						'style-src-attr': ['unsafe-inline'],
 						'img-src': ['self', 'data:', 'blob:'],
 						'media-src': apiSources,
-						'connect-src': apiSources,
+						'connect-src': [...apiSources, CLOUDFLARE_RUM_ORIGIN],
 						'font-src': ['self'],
 						'worker-src': ['self'],
 						'manifest-src': ['self'],

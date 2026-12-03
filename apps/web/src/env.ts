@@ -28,5 +28,10 @@ export const variables = defineEnvVars({
 		public: true,
 		description: 'Base URL of the workers/api worker. Empty means same-origin.',
 		schema: (value) => value ?? ''
+	},
+	CF_WEB_ANALYTICS_TOKEN: {
+		description:
+			'Cloudflare Web Analytics site token. Unset or empty serves no RUM beacon (src/lib/observability/web-analytics.ts).',
+		schema: (value) => value ?? ''
 	}
 });
