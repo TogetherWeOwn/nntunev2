@@ -1,6 +1,7 @@
 //! Playback enforcement core: the pure decisions behind grant issuance
-//! (subscription gate, hour cap, one-concurrent-stream lease) plus the
-//! `playback_leases` statements (migration 0031).
+//! (subscription gate, hour cap, concurrent-stream leases) plus the
+//! `playback_leases` (migration 0031) and `playback_lease_slots` (migration
+//! 0067) statements.
 //!
 //! Pure Rust, native + wasm32, NO Worker runtime imports — same
 //! constraint as `billing` / `plan_limits` / `ledger`. Time arrives only
@@ -20,7 +21,9 @@
 //! per-play deadline is fixed at acquisition and caps both lease and
 //! grant expiry. After expiry, issuance goes through the new-play gates.
 //!
-//! Lease rules (one row per user, holder = client session id):
+//! Lease rules (one row per user and lease slot, holder = client session
+//! id; slot 0 is `playback_leases`, slots 1 and up `playback_lease_slots`,
+//! up to the plan's `max_concurrent_streams`, see [`choose_lease_slot`]):
 //! - Ordinary leases use [`LEASE_TTL_SECS`] and a client heartbeat every
 //!   [`HEARTBEAT_INTERVAL_SECS`]. Private browser playback uses a fixed
 //!   track window capped by the account, invitation and grant deadlines.
@@ -271,6 +274,101 @@ impl LeaseEnd {
     }
 }
 
+/// Highest slot count a plan can use: slot 0 plus `playback_lease_slots`
+/// slots 1..=63 (migration 0067 CHECK).
+pub const MAX_LEASE_SLOTS: u32 = 64;
+
+/// One account lease slot: 0 is the `playback_leases` row, 1 and up are
+/// `playback_lease_slots` rows.
+pub type SlotRow = (u32, LeaseRow);
+
+/// Where a NEW play's lease goes, decided under the account lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotChoice {
+    /// Write the lease into this slot.
+    Use(u32),
+    /// Every usable slot is live for another holder.
+    Held { retry_after_secs: u64 },
+}
+
+/// Pick the slot for a NEW play by `session_id`, allowing at most
+/// `max_streams` live leases (at least one; capped at
+/// [`MAX_LEASE_SLOTS`]). Live leases in every slot count, including slots
+/// at or above a lowered cap:
+/// 1. the session's live lease is replaced in place if its slot is below
+///    the cap, else `Held` (one session never holds two live leases);
+/// 2. otherwise, while fewer than `max_streams` leases are live, the
+///    session's own lapsed slot or the lowest free slot below the cap;
+/// 3. otherwise, with `takeover`, the live slot below the cap that would
+///    lapse first (never a free slot: that would exceed the cap);
+/// 4. otherwise `Held`, retrying when the first live lease lapses.
+pub fn choose_lease_slot(
+    rows: &[SlotRow],
+    session_id: &str,
+    max_streams: u32,
+    takeover: bool,
+    now: u64,
+) -> SlotChoice {
+    let cap = max_streams.clamp(1, MAX_LEASE_SLOTS);
+    let usable = |slot: u32| slot < cap;
+    let live: Vec<&SlotRow> = rows.iter().filter(|(_, row)| row.is_live(now)).collect();
+    let held = |live: &[&SlotRow]| SlotChoice::Held {
+        retry_after_secs: live
+            .iter()
+            .map(|(_, row)| row.retry_after_secs(now))
+            .min()
+            .unwrap_or(0),
+    };
+    // A session's live lease is replaced in place: the live count never
+    // grows. A live lease above a lowered cap is never reused or doubled;
+    // the session ends it or waits for it to lapse.
+    if let Some((slot, row)) = live.iter().find(|(_, row)| row.session_id == session_id) {
+        return if usable(*slot) {
+            SlotChoice::Use(*slot)
+        } else {
+            SlotChoice::Held {
+                retry_after_secs: row.retry_after_secs(now),
+            }
+        };
+    }
+    let is_free = |slot: &u32| !live.iter().any(|(taken, _)| taken == slot);
+    if u32::try_from(live.len()).unwrap_or(u32::MAX) < cap {
+        let own = rows
+            .iter()
+            .find(|(slot, row)| usable(*slot) && row.session_id == session_id)
+            .map(|(slot, _)| *slot);
+        if let Some(slot) = own.filter(is_free).or_else(|| (0..cap).find(is_free)) {
+            return SlotChoice::Use(slot);
+        }
+    }
+    // At or over the cap a new lease must displace a live one in place.
+    if takeover {
+        if let Some((slot, _)) = live
+            .iter()
+            .filter(|(slot, _)| usable(*slot))
+            .min_by_key(|(slot, row)| (row.expires_at.min(row.continuation_deadline), *slot))
+        {
+            return SlotChoice::Use(*slot);
+        }
+    }
+    held(&live)
+}
+
+/// The row a heartbeat or end for `play_id` is judged against: the slot
+/// holding that play, else any other slot (so a reused slot reads
+/// `superseded`), else `None` (`expired`). Play ids are unique per
+/// account, so at most one slot can hold the play.
+pub fn holder_row(slots: Vec<SlotRow>, play_id: &str) -> Option<LeaseRow> {
+    let mut fallback = None;
+    for (_, row) in slots {
+        if row.play_id == play_id {
+            return Some(row);
+        }
+        fallback.get_or_insert(row);
+    }
+    fallback
+}
+
 // --- Statements: parameterized lease access ---------------------------------
 //
 // The Worker binds fields positionally and never interpolates. Epoch and
@@ -322,6 +420,53 @@ pub fn playback_lease_touch_statement() -> &'static str {
 /// refusal. A release can only shorten a lease, never extend one.
 pub fn playback_lease_release_statement() -> &'static str {
     "UPDATE playback_leases SET expires_at = 0, updated_at = GREATEST(playback_leases.updated_at, $5) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_leases.expires_at > $5 AND COALESCE(CASE WHEN playback_leases.continuation_epoch = playback_leases.epoch THEN playback_leases.continuation_deadline END, playback_leases.expires_at) > $5 RETURNING epoch"
+}
+
+/// Parameters: user_id. Every lease slot the user has, ordered by slot:
+/// slot 0 from `playback_leases`, slots 1 and up from
+/// `playback_lease_slots`.
+pub fn playback_lease_slots_select_statement() -> &'static str {
+    "SELECT 0 AS slot, session_id, track_id, play_id, epoch, expires_at, COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, expires_at) AS continuation_deadline FROM playback_leases WHERE user_id = $1 UNION ALL SELECT slot, session_id, track_id, play_id, epoch, expires_at, continuation_deadline FROM playback_lease_slots WHERE user_id = $1 ORDER BY slot"
+}
+
+/// Parameters: as [`playback_lease_acquire_statement`] plus `$9` slot
+/// (1..=63). The same conditional upsert on one extra slot row.
+pub fn playback_lease_slot_acquire_statement() -> &'static str {
+    "INSERT INTO playback_lease_slots (user_id, slot, session_id, track_id, play_id, epoch, expires_at, updated_at, continuation_deadline) SELECT $1, $9, $2, $3, $4, 1, LEAST($5, $8), $6, $8 FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence ON CONFLICT (user_id, slot) DO UPDATE SET session_id = EXCLUDED.session_id, track_id = EXCLUDED.track_id, play_id = EXCLUDED.play_id, epoch = playback_lease_slots.epoch + 1, expires_at = EXCLUDED.expires_at, updated_at = EXCLUDED.updated_at, continuation_deadline = EXCLUDED.continuation_deadline WHERE playback_lease_slots.expires_at <= $6 OR playback_lease_slots.continuation_deadline <= $6 OR playback_lease_slots.session_id = EXCLUDED.session_id OR $7 RETURNING epoch"
+}
+
+/// Parameters: user_id, now. Seals the user's lapsed extra slots (expiry
+/// 0, terminal like a release) under the account lock before a slot is
+/// chosen. A heartbeat that waited on that lock with an earlier timestamp
+/// then cannot revive a slot the acquisition counted as free and push the
+/// account over its cap.
+pub fn playback_lease_slots_seal_statement() -> &'static str {
+    "UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1 AND expires_at > 0 AND (expires_at <= $2 OR continuation_deadline <= $2)"
+}
+
+/// Parameters: user_id, now. The slot 0 twin of
+/// [`playback_lease_slots_seal_statement`]: a lapsed `playback_leases` row
+/// (idle expiry or per-play deadline) becomes terminal so no delayed touch
+/// can revive it beside a lease admitted under the same lock.
+pub fn playback_lease_seal_statement() -> &'static str {
+    "UPDATE playback_leases SET expires_at = 0 WHERE user_id = $1 AND expires_at > 0 AND (expires_at <= $2 OR (continuation_epoch = epoch AND continuation_deadline <= $2))"
+}
+
+/// Parameters: as [`playback_lease_touch_statement`], on extra slots.
+pub fn playback_lease_slot_touch_statement() -> &'static str {
+    "UPDATE playback_lease_slots SET expires_at = LEAST(GREATEST(playback_lease_slots.expires_at, $5), playback_lease_slots.continuation_deadline), updated_at = GREATEST(playback_lease_slots.updated_at, $6) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_lease_slots.expires_at > $6 AND playback_lease_slots.continuation_deadline > $6 RETURNING expires_at"
+}
+
+/// Parameters: as [`playback_lease_release_statement`], on extra slots.
+pub fn playback_lease_slot_release_statement() -> &'static str {
+    "UPDATE playback_lease_slots SET expires_at = 0, updated_at = GREATEST(playback_lease_slots.updated_at, $5) FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence WHERE user_id = $1 AND session_id = $2 AND play_id = $3 AND epoch = $4 AND playback_lease_slots.expires_at > $5 AND playback_lease_slots.continuation_deadline > $5 RETURNING epoch"
+}
+
+/// Parameters: user_id, now. The earliest lapse among the user's live
+/// extra slots, or NULL when none is live. One-lease callers (private
+/// listening, browser and Subsonic playback) refuse while this is set.
+pub fn playback_lease_slots_live_statement() -> &'static str {
+    "SELECT MIN(LEAST(expires_at, continuation_deadline)) AS lapse FROM playback_lease_slots WHERE user_id = $1 AND expires_at > $2 AND continuation_deadline > $2"
 }
 
 #[cfg(test)]
@@ -494,6 +639,137 @@ mod tests {
         assert!(!row.is_live(NOW));
         assert!(!row.is_live(NOW - 60));
         assert_eq!(row.retry_after_secs(NOW), 0);
+    }
+
+    fn slot(slot: u32, session: &str, play: &str, expires_at: u64) -> SlotRow {
+        (
+            slot,
+            LeaseRow {
+                session_id: session.to_string(),
+                track_id: "track".to_string(),
+                play_id: play.to_string(),
+                epoch: 1,
+                expires_at,
+                continuation_deadline: NOW + 900,
+            },
+        )
+    }
+
+    #[test]
+    fn slot_choice_fills_free_slots_up_to_the_plan_cap() {
+        use SlotChoice::{Held, Use};
+        assert_eq!(choose_lease_slot(&[], "a", 2, false, NOW), Use(0));
+        let one = [slot(0, "a", "p0", NOW + 30)];
+        assert_eq!(choose_lease_slot(&one, "b", 2, false, NOW), Use(1));
+        // Cap 1 keeps the single-lease rules.
+        assert_eq!(
+            choose_lease_slot(&one, "b", 1, false, NOW),
+            Held {
+                retry_after_secs: 30
+            }
+        );
+        assert_eq!(choose_lease_slot(&one, "b", 1, true, NOW), Use(0));
+        assert_eq!(
+            choose_lease_slot(&one, "b", 0, false, NOW),
+            Held {
+                retry_after_secs: 30
+            }
+        );
+        // Same session replaces its own slot without counting against the cap.
+        let full = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", NOW + 10)];
+        assert_eq!(choose_lease_slot(&full, "b", 2, false, NOW), Use(1));
+        // The third holder waits for the first lapse, or takes over the
+        // slot that would lapse first.
+        assert_eq!(
+            choose_lease_slot(&full, "c", 2, false, NOW),
+            Held {
+                retry_after_secs: 10
+            }
+        );
+        assert_eq!(choose_lease_slot(&full, "c", 2, true, NOW), Use(1));
+        // A released (expiry 0) or lapsed slot is reused, lowest first.
+        let freed = [slot(0, "a", "p0", 0), slot(1, "b", "p1", NOW)];
+        assert_eq!(choose_lease_slot(&freed, "c", 2, false, NOW), Use(0));
+        let gap = [slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", 0)];
+        assert_eq!(choose_lease_slot(&gap, "c", 2, false, NOW), Use(1));
+        // Live rows above a lowered cap still count until they lapse.
+        let downgraded = [slot(0, "a", "p0", NOW + 30), slot(2, "b", "p2", NOW + 5)];
+        assert_eq!(
+            choose_lease_slot(&downgraded, "c", 2, false, NOW),
+            Held {
+                retry_after_secs: 5
+            }
+        );
+        assert_eq!(
+            choose_lease_slot(&downgraded, "b", 2, false, NOW),
+            Held {
+                retry_after_secs: 5
+            }
+        );
+        assert_eq!(choose_lease_slot(&downgraded, "c", 2, true, NOW), Use(0));
+        // A takeover at the cap never opens a free slot beside a live
+        // lease above a lowered cap.
+        let lowered = [slot(0, "a", "p0", 0), slot(1, "b", "p1", NOW + 20)];
+        assert_eq!(
+            choose_lease_slot(&lowered, "c", 1, true, NOW),
+            Held {
+                retry_after_secs: 20
+            }
+        );
+        // A session whose only live lease sits above a lowered cap never
+        // gains a second live lease.
+        let above = [slot(2, "b", "p2", NOW + 7)];
+        assert_eq!(
+            choose_lease_slot(&above, "b", 2, false, NOW),
+            Held {
+                retry_after_secs: 7
+            }
+        );
+        assert_eq!(choose_lease_slot(&above, "c", 2, false, NOW), Use(0));
+        // A session's own lapsed slot is reused before a lower free slot.
+        let own = [slot(1, "a", "p1", 0)];
+        assert_eq!(choose_lease_slot(&own, "a", 2, false, NOW), Use(1));
+        // The cap is bounded by the slot table.
+        let many: Vec<SlotRow> = (0..MAX_LEASE_SLOTS)
+            .map(|n| slot(n, &format!("s{n}"), &format!("p{n}"), NOW + 30))
+            .collect();
+        assert_eq!(
+            choose_lease_slot(&many, "x", u32::MAX, false, NOW),
+            Held {
+                retry_after_secs: 30
+            }
+        );
+    }
+
+    #[test]
+    fn holder_row_matches_the_play_then_any_slot() {
+        let rows = vec![slot(0, "a", "p0", NOW + 30), slot(1, "b", "p1", NOW + 30)];
+        assert_eq!(holder_row(rows.clone(), "p1").unwrap().play_id, "p1");
+        assert_eq!(holder_row(rows, "gone").unwrap().play_id, "p0");
+        assert_eq!(holder_row(Vec::new(), "p0"), None);
+    }
+
+    #[test]
+    fn slot_statements_match_exact_text() {
+        assert!(playback_lease_slots_select_statement()
+            .ends_with("FROM playback_lease_slots WHERE user_id = $1 ORDER BY slot"));
+        assert!(playback_lease_slot_acquire_statement()
+            .contains("ON CONFLICT (user_id, slot) DO UPDATE"));
+        assert!(playback_lease_slot_release_statement()
+            .starts_with("UPDATE playback_lease_slots SET expires_at = 0,"));
+        assert!(playback_lease_slots_seal_statement()
+            .starts_with("UPDATE playback_lease_slots SET expires_at = 0 WHERE user_id = $1"));
+        assert!(playback_lease_seal_statement()
+            .starts_with("UPDATE playback_leases SET expires_at = 0 WHERE user_id = $1"));
+        for statement in [
+            playback_lease_slot_acquire_statement(),
+            playback_lease_slot_touch_statement(),
+            playback_lease_slot_release_statement(),
+        ] {
+            assert!(statement.contains(
+                "FROM (SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE) AS writer_fence"
+            ));
+        }
     }
 
     #[test]

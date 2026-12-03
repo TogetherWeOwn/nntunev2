@@ -14,11 +14,15 @@ AND (
         SELECT 1 FROM public.listen_events AS started
         WHERE started.user_id = $1 AND started.playback_id = $2
           AND started.phase = 0 AND started.track_id = $3
-    ) OR ($5 = 0 AND EXISTS (
+    ) OR ($5 = 0 AND (EXISTS (
         SELECT 1 FROM public.playback_leases AS lease
         WHERE lease.user_id = $1 AND lease.play_id = play.id
           AND lease.track_id = $3 AND lease.expires_at > $6
-    ))
+    ) OR EXISTS (
+        SELECT 1 FROM public.playback_lease_slots AS lease
+        WHERE lease.user_id = $1 AND lease.play_id = play.id
+          AND lease.track_id = $3 AND lease.expires_at > $6
+    )))
 )
 ON CONFLICT (user_id, playback_id, phase) DO UPDATE
 SET event = listen_events.event
