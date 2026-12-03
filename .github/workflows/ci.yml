@@ -1624,19 +1624,21 @@ jobs:
       # Apply only the mirror-target migrations (base 0001 + importer 0014
       # + track membership 0016 + replication ledger 0017 + W6b slice
       # 0030 + slimming 0065, so the importer runs without the dropped
-      # recording FK/index); app migrations need the full app schema
+      # recording FK/index, + credits/redirects 0070); app migrations need the full app schema
       # and run in api-migrations.
       - name: Apply mirror migrations
-        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql
+        run: |
+          psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql
         env:
-          DATABASE_URL: host=localhost port=5432 user=postgres dbname=postgres
+          DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           # These pre-convention migrations carry no search_path header, so pin
           # the session exactly like workers/api/tests/run_migration_tests.sh.
           PGOPTIONS: '-c search_path=public,pg_catalog'
       - name: Run import integration suite in the shipped image
         run: >-
           docker run --rm --network host
-          -e DATABASE_URL='host=localhost port=5432 user=postgres dbname=postgres'
+          -e DATABASE_URL='host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch'
           -e ALLOW_TEST_TRUNCATE=1
           -v "$GITHUB_WORKSPACE/containers/mb-import/test-import.sh:/job/test-import.sh:ro"
           mb-import:ci bash /job/test-import.sh

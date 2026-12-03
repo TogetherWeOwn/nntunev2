@@ -47,6 +47,9 @@ const RETIRED_OUTPUTS: &[&str] = &[
     "mbdump-recording_url.tsv",
     "mbdump-recording_music_video.tsv",
     "mbdump-recording_isrc.tsv",
+    "mbdump-recording_artist.tsv",
+    "mbdump-recording_redirect.tsv",
+    "mbdump-artist_redirect.tsv",
 ];
 
 fn fixture_dir() -> std::path::PathBuf {

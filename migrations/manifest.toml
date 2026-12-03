@@ -351,3 +351,8 @@ sha256 = "802c4dadd3183f1b17d340f1dd6771c67919fb671f119a7ed73415ca5e7a9815"
 file = "0069_fulfilment_run_locks.sql"
 target = "app"
 sha256 = "574cb4179b005f319078abb81888a25b8ffcc30d383f47512e930318de853f1a"
+
+[[migration]]
+file = "0070_mb_recording_credits.sql"
+target = "mirror"
+sha256 = "ccf83f183f5e427d001f1d418586ceb79a2d585c77f2dd7e86093da5a25442b5"
