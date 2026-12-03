@@ -232,6 +232,15 @@ jobs:
       programmatic_ingest: ${{ steps.programmatic.outputs.mode }}
       mb_staging: ${{ steps.mb.outputs.mode }}
     steps:
+      # Every path that can render Stream config passes this gate first.
+      - name: Validate the pipelined first-byte selector
+        env:
+          PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE: ${{ vars.PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE }}
+        run: |
+          case "$PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE" in
+            ''|false|true) ;;
+            *) echo "::error::PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE has an invalid value"; exit 1 ;;
+          esac
       - name: Admit private trial preparation on protected main
         id: prepare
         if: ${{ github.event_name == 'workflow_dispatch' && (inputs.private_trial_prepare_mode != 'off' || inputs.private_trial_prepare_ref != '') }}

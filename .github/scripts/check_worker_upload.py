@@ -398,6 +398,15 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         trial.update(storage, PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION=OBSERVATION,
                      PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE="true")
         gate = job_text(wf_text, "gate")
+        selector = step_text(gate, "Validate the pipelined first-byte selector")
+        check("        if:" not in selector and gate.index(selector) < gate.index("      - name: Admit private trial"),
+              "the pipelined selector check must run first on every gate path")
+        check_variable_mappings(selector, ["PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE"], {})
+        for value, ok in (("", True), ("false", True), ("true", True), ("yes", False), ("TRUE", False)):
+            checked = run(["bash", "-e", "-c", run_script(selector)], cwd=tree,
+                          env={**env, "PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE": value},
+                          label=f"gate pipelined selector {value!r}")
+            check((checked.returncode == 0) == ok, f"gate pipelined selector mishandled {value!r}")
         preflight = step_text(gate, "Validate private staging trial settings")
         condition = ("        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || "
                      "(github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || "
