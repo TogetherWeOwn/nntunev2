@@ -12,6 +12,8 @@ pub(crate) struct Job {
     source_id: String,
     pub(crate) key: String,
     created: u64,
+    pub(crate) callback_url: Option<String>,
+    pub(crate) callback_sent: bool,
     /// Catalogue indexes, in disc and track order.
     pub(crate) tracks: Vec<usize>,
 }
@@ -82,6 +84,8 @@ impl MusicSourceStub {
             source_id,
             key: key.to_string(),
             created: now,
+            callback_url: body["callback_url"].as_str().map(str::to_string),
+            callback_sent: false,
             tracks,
         };
         let response = respond(202, self.job_json(&job, now));
@@ -98,7 +102,10 @@ impl MusicSourceStub {
     }
 
     pub(crate) fn status(&self, job: &Job, now: u64) -> &'static str {
-        let elapsed = now.saturating_sub(job.created);
+        // Before its creation time a job is only queued, never terminal.
+        let Some(elapsed) = now.checked_sub(job.created) else {
+            return "queued";
+        };
         if elapsed < self.config.start_after_secs {
             "queued"
         } else if elapsed < self.config.complete_after_secs {
