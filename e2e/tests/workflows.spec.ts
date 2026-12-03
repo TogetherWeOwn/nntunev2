@@ -890,7 +890,8 @@ const stagingWorkerDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ git
 const stagingS3SecretOption = "steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp)";
 const stagingStreamDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption + " || '' }}";
 const stagingApiDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption
-  + " || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}";
+  + " || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp)"
+  + " || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}";
 const PRIVATE_TRIAL_CLEANUP_JOB = 'staging-private-trial-cleanup';
 
 function jobSection(workflow: string, job: string): string {

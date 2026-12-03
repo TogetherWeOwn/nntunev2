@@ -1,0 +1,64 @@
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location(
+    "staging_music_source_secret", Path(__file__).with_name("staging_music_source_secret.py")
+)
+script = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(script)
+
+KEY = "k3y-value"
+
+
+class MusicSourceSecretTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_with(self, **outcomes):
+        env = {"RUNNER_TEMP": str(self.dir), script.NAME: KEY, **outcomes}
+        script.main(env)
+
+    def read(self, name):
+        return json.loads((self.dir / name).read_text())
+
+    def test_writes_its_own_file_when_no_other_secrets_file_is_uploaded(self):
+        self.run_with(PRIVATE_S3_OUTCOME="skipped", TRIAL_IDENTITY_OUTCOME="skipped")
+        self.assertEqual(self.read("music-source.json"), {script.NAME: KEY})
+        self.assertEqual((self.dir / "music-source.json").stat().st_mode & 0o777, 0o600)
+
+    def test_joins_the_file_the_deploy_uploads(self):
+        for winner, outcomes in (
+            ("private-staging-s3.json", {"PRIVATE_S3_OUTCOME": "success", "TRIAL_IDENTITY_OUTCOME": "success"}),
+            ("trial-identity-runner.json", {"TRIAL_IDENTITY_OUTCOME": "success"}),
+        ):
+            with self.subTest(winner=winner):
+                (self.dir / winner).write_text(json.dumps({"OTHER": "x"}))
+                self.run_with(**outcomes)
+                self.assertEqual(self.read(winner), {"OTHER": "x", script.NAME: KEY})
+                self.assertFalse((self.dir / "music-source.json").exists())
+                (self.dir / winner).unlink()
+
+    def test_refuses_a_missing_or_malformed_key(self):
+        for key in ("", "has space", "x" * 513):
+            with self.subTest(key=len(key)):
+                with self.assertRaises(SystemExit) as raised:
+                    script.main({"RUNNER_TEMP": str(self.dir), script.NAME: key})
+                self.assertNotIn(key or "\0", str(raised.exception))
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_refuses_to_overwrite_an_existing_key(self):
+        (self.dir / "private-staging-s3.json").write_text(json.dumps({script.NAME: "old"}))
+        with self.assertRaises(SystemExit):
+            self.run_with(PRIVATE_S3_OUTCOME="success")
+        self.assertEqual(self.read("private-staging-s3.json"), {script.NAME: "old"})
+
+
+if __name__ == "__main__":
+    unittest.main()

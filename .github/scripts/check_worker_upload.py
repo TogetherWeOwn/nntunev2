@@ -56,7 +56,14 @@ STAGING_S3_SECRET_OPTION = (
     "steps.private-s3.outcome == 'success' && "
     "format('--secrets-file {0}/private-staging-s3.json', runner.temp)"
 )
-API_SECRET_SUFFIX = " ${{ " + STAGING_S3_SECRET_OPTION + " || " + DISARMED_IDENTITY_SECRET_OPTION + " || '' }}"
+MUSIC_SOURCE_SECRET_OPTION = (
+    "steps.music-source.outcome == 'success' && "
+    "format('--secrets-file {0}/music-source.json', runner.temp)"
+)
+API_SECRET_SUFFIX = (
+    " ${{ " + STAGING_S3_SECRET_OPTION + " || " + DISARMED_IDENTITY_SECRET_OPTION
+    + " || " + MUSIC_SOURCE_SECRET_OPTION + " || '' }}"
+)
 STREAM_SECRET_SUFFIX = " ${{ " + STAGING_S3_SECRET_OPTION + " || '' }}"
 SYNTHETIC_INVOCATION_URL = "https://staging.example.test/v1/plans"
 INVOCATION_RECORD_MAX_BYTES = 4096

@@ -609,6 +609,8 @@ jobs:
           PRIVATE_TRIAL_APP_DB_STAGING_ID: ${{ vars.PRIVATE_TRIAL_APP_DB_STAGING_ID }}
           API_RP_ID_STAGING: ${{ vars.API_RP_ID_STAGING }}
           API_RP_ORIGIN_STAGING: ${{ vars.API_RP_ORIGIN_STAGING }}
+          REQUEST_FULFILMENT_STAGING_ENABLED: ${{ vars.REQUEST_FULFILMENT_STAGING_ENABLED }}
+          MUSIC_SOURCE_BASE_URL: ${{ vars.MUSIC_SOURCE_BASE_URL }}
         run: |
           set -euo pipefail
           # The Worker refuses to start unless RP_ORIGIN is the canonical
@@ -677,6 +679,17 @@ jobs:
           fi
           private_playback=$(python3 -I ../../.github/scripts/staging_stream_config.py --api-vars)
           programmatic_ingest=$(python3 -I ../../.github/scripts/staging_programmatic_ingest.py vars)
+          # Request fulfilment (161q), off unless the repo variable arms it.
+          # The source key is a Worker secret from its own step below.
+          request_fulfilment=""
+          if [[ "${REQUEST_FULFILMENT_STAGING_ENABLED:-}" == true ]]; then
+            if [[ ! "${MUSIC_SOURCE_BASE_URL:-}" =~ ^https://[a-z0-9.-]+$ ]]; then
+              echo "::error::MUSIC_SOURCE_BASE_URL must be https://<host>"
+              exit 1
+            fi
+            request_fulfilment="REQUEST_FULFILMENT_ENABLED = \"1\"
+          MUSIC_SOURCE_BASE_URL = \"${MUSIC_SOURCE_BASE_URL}\""
+          fi
           # Generated, never committed: bindings + public vars only, no
           # secrets. HYPERDRIVE_CACHING_DISABLED=1 is set here only because
           # the gate step above passed for this env's Hyperdrive config
@@ -750,6 +763,7 @@ jobs:
           ${art_enabled}
           ${private_playback}
           ${programmatic_ingest}
+          ${request_fulfilment}
 
           [env.staging.observability]
           enabled = true
@@ -895,6 +909,14 @@ jobs:
           else
             python3 -I .github/scripts/staging_stream_config.py --worker-s3-credentials api
           fi
+      - name: Prepare the request-fulfilment source key
+        id: music-source
+        if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && vars.REQUEST_FULFILMENT_STAGING_ENABLED == 'true'
+        env:
+          MUSIC_SOURCE_API_KEY: ${{ secrets.MUSIC_SOURCE_API_KEY }}
+          PRIVATE_S3_OUTCOME: ${{ steps.private-s3.outcome }}
+          TRIAL_IDENTITY_OUTCOME: ${{ steps.trial-identity-secret.outcome }}
+        run: python3 -I .github/scripts/staging_music_source_secret.py
       - name: Recheck staging operation before API deploy
         if: needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != ''
         env:
@@ -912,7 +934,7 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || '' }}
+          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
             status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
