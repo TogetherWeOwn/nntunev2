@@ -24,7 +24,7 @@ struct Row {
 pub fn parse(body: &[u8]) -> Result<Vec<Entry>, FeedError> {
     let doc: Doc = serde_json::from_slice(body).map_err(|_| FeedError::Malformed)?;
     let rows = (1..).zip(doc.feed.results).filter_map(|(position, r)| {
-        if r.kind.as_deref().is_some_and(|k| k != "songs") {
+        if r.kind.as_deref() != Some("songs") {
             return None;
         }
         Some(Entry {

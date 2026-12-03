@@ -158,8 +158,26 @@ fn rss_chart_lists_songs_in_order() {
     assert!(entries
         .iter()
         .all(|e| e.isrc.is_none() && e.recording_mbid.is_none()));
-    let album = br#"{"feed":{"results":[{"artistName":"A","name":"B","kind":"albums"}]}}"#;
-    assert_eq!(rss_chart::parse(album), Ok(vec![]));
+    let other = br#"{"feed":{"results":[{"artistName":"A","name":"B","kind":"albums"},
+        {"artistName":"A","name":"B","kind":null},{"artistName":"A","name":"B"}]}}"#;
+    assert_eq!(rss_chart::parse(other), Ok(vec![]));
+}
+
+#[test]
+fn rss_and_html_charts_stop_at_the_cap() {
+    let song = r#"{"artistName":"A","name":"T","kind":"songs"}"#;
+    let rss = format!(
+        r#"{{"feed":{{"results":[{}]}}}}"#,
+        vec![song; 201].join(",")
+    );
+    let rows: String = (1..=201)
+        .map(|i| format!("<tr><td>{i}</td><td>A - T</td></tr>"))
+        .collect();
+    let html = format!("<tbody>{rows}</tbody>");
+    for parsed in [rss_chart::parse(rss.as_bytes()), html_chart::parse(&html)] {
+        let entries = parsed.unwrap();
+        assert_eq!((entries.len(), entries[199].position), (MAX_CHART, 200));
+    }
 }
 
 #[test]
@@ -184,6 +202,22 @@ fn html_chart_reads_position_artist_and_title() {
     assert_eq!(
         html_chart::parse("<table></table>"),
         Err(FeedError::Malformed)
+    );
+}
+
+#[test]
+fn html_chart_tokenizes_markup_instead_of_splitting_strings() {
+    let html = r#"<!-- <tbody></tbody> --><table><tbody>
+        <tr><th scope="row">12</th><td>+3</td>
+            <td><a title="Tour > dates">A - B</a> - <a class='t'>Song (w/ Guests)</a> (w/ <a>C</a>)</td></tr>
+        <tr><td>4</td><td><a><b>Sigur</b> R&#xF3;s</a> - <a>Hopp&#X00ED;polla</a></td></tr>
+    </tbody></table>"#;
+    assert_eq!(
+        names(&html_chart::parse(html).unwrap()),
+        [
+            (12, "A - B", "Song (w/ Guests)"),
+            (4, "Sigur Rós", "Hoppípolla")
+        ]
     );
 }
 
