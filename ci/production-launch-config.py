@@ -63,6 +63,31 @@ def private_playback(env):
     }
 
 
+def canonical_api_key(env, name, *, exact_length=False):
+    raw = env.get(name, "")
+    try:
+        material = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)
+    except ValueError:
+        raise ValueError(f"{name} is missing or invalid") from None
+    canonical = base64.urlsafe_b64encode(material).decode("ascii").rstrip("=")
+    legacy = base64.b64encode(material).decode("ascii")
+    if len(material) < 32 or (exact_length and len(material) != 32) or raw not in (canonical, legacy):
+        raise ValueError(f"{name} is missing or invalid")
+    return canonical
+
+
+def first_launch_api_secrets(env):
+    """Preserve legacy key bytes while emitting the Worker's canonical encoding."""
+    mail = {name: env.get(name, "") for name in ("EMAIL_API_KEY", "EMAIL_WEBHOOK_URL")}
+    if not all(mail.values()):
+        raise ValueError("Production first-launch mail credentials are missing")
+    return {
+        "SESSION_SECRET_BASE64": canonical_api_key(env, "SESSION_SECRET_BASE64"),
+        "VAULT_KEK_BASE64": canonical_api_key(env, "VAULT_KEK_BASE64", exact_length=True),
+        **mail,
+    }
+
+
 def api_config(env, *, verified_hyperdrive_ids):
     app_db = checked(env, "PRODUCTION_API_HYPERDRIVE_ID", HYPERDRIVE_ID)
     mirror_db = env.get("PRODUCTION_MB_HYPERDRIVE_ID", "")
@@ -316,6 +341,7 @@ def main():
     parser.add_argument("target", choices=("api", "stream", "kofra-storage", "edge"))
     parser.add_argument("--verified-hyperdrive-id", action="append", default=[])
     parser.add_argument("--kofra-secrets-file", type=Path)
+    parser.add_argument("--api-secrets-file", type=Path)
     args = parser.parse_args()
     targets = {"stream": stream_config, "kofra-storage": kofra_storage, "edge": edge_plan}
     try:
@@ -323,6 +349,13 @@ def main():
             result = api_config(os.environ, verified_hyperdrive_ids=args.verified_hyperdrive_id)
         else:
             result = targets[args.target](os.environ)
+        if args.api_secrets_file:
+            if args.target != "api":
+                raise ValueError("First-launch API secrets require the API target")
+            secrets = first_launch_api_secrets(os.environ)
+            os.umask(0o077)
+            with args.api_secrets_file.open("x", encoding="ascii") as output:
+                json.dump(secrets, output)
         if args.kofra_secrets_file:
             if args.target not in ("api", "stream"):
                 raise ValueError("Kofra secrets require a Worker target")

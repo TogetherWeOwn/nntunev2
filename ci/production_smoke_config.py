@@ -12,7 +12,6 @@ from staging_admission import require
 ENDPOINT = "https://smoke-origin.nntune.com"
 BUCKET = "nntune-prod-smoke"
 TRIAL_DATABASES = ("APP", "UPLOAD", "AUTH", "PUBLISH", "ENROLL")
-APP_SECRETS = ("SESSION_SECRET_BASE64", "VAULT_KEK_BASE64", "EMAIL_API_KEY", "EMAIL_WEBHOOK_URL")
 PLAY_SECRETS = ("PRIVATE_PLAYBACK_ROOT_KEY", "PRIVATE_PLAYBACK_CUSTODY_SECRET", "PLAY_GRANT_SECRET", "METER_SINK_SECRET")
 TRIAL_SECRETS = ("PRIVATE_TRIAL_UPLOAD_TARGET", "PRIVATE_LISTENING_COHORT", "PRIVATE_TRIAL_UPLOAD_BEARER",
                  "PRIVATE_TRIAL_UPLOAD_PEPPER", "PRIVATE_TRIAL_UPLOAD_PEPPER_VERSION", "PRIVATE_TRIAL_MIRROR_EVIDENCE",
@@ -64,7 +63,7 @@ def main(env):
     api["services"] = [{"binding": "STREAM", "service": "nntune-stream"}]
     deadline = {"PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT": str(plan["expiresAt"])}
     api_keys = (*PLAY_SECRETS, *TRIAL_SECRETS, *(name + "_ROLE" for name in configs))
-    api_secrets = {**{name: env[name] for name in APP_SECRETS},
+    api_secrets = {**source["first_launch_api_secrets"](env),
                    **{name: plan["apiSecrets"][name] for name in api_keys}, **deadline,
                    "PRIVATE_TRIAL_DATABASE_OID": str(plan["databaseOid"])}
     companion_overrides = plan["companionApiSecrets"]

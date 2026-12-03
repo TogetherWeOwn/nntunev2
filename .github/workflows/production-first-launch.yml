@@ -337,10 +337,10 @@ jobs:
           umask 077
           bundle="$RUNNER_TEMP/production-api-secrets.json"
           config="$PWD/workers/api/production.generated.json"
-          trap 'rm -- "$bundle" "$config"' EXIT
+          trap 'for file in "$bundle" "$config"; do if [[ -f "$file" ]]; then rm -- "$file"; fi; done' EXIT
           PRODUCTION_SUBSONIC_ENABLED=false PRODUCTION_MB_HYPERDRIVE_ID= \
-            python3 -I ci/production-launch-config.py api --verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID" > "$config"
-          python3 -I -c 'import json, os; names = ("SESSION_SECRET_BASE64", "VAULT_KEK_BASE64", "EMAIL_API_KEY", "EMAIL_WEBHOOK_URL"); values = {n: os.environ[n] for n in names}; assert all(values.values()); print(json.dumps(values))' > "$bundle"
+            python3 -I ci/production-launch-config.py api --verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID" \
+              --api-secrets-file "$bundle" > "$config"
           unset SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           CLOUDFLARE_API_TOKEN="$API_TOKEN" ci/locked-wrangler/npx wrangler deploy --config "$config" --secrets-file "$bundle" > "$RUNNER_TEMP/production-wrangler-output" 2>&1 ||
