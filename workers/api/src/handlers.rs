@@ -9805,6 +9805,9 @@ pub(crate) mod tests {
         track_plan_features: RefCell<Vec<crate::track_requests::PlanFeatureRow>>,
         track_requests: RefCell<Vec<crate::track_requests::TrackRequestRow>>,
         track_supporters: RefCell<Vec<(String, String, u64)>>,
+        track_shared_audio: RefCell<HashSet<String>>,
+        track_own_audio: RefCell<HashSet<(String, String)>>,
+        track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
         track_audit: RefCell<Vec<String>>,
         /// Users whose history holds any paid coverage
         /// (`ever_subscribed` → the `lapsed` discriminator).
@@ -12258,6 +12261,336 @@ pub(crate) mod tests {
                     ..row.clone()
                 })
                 .collect())
+        }
+        async fn create_track_request(
+            &self,
+            user_id: &str,
+            target: &crate::track_requests::RequestTarget,
+            allowance: crate::track_requests::Allowance,
+            month: (u64, u64),
+            now: u64,
+            new_id: &str,
+        ) -> Result<crate::track_requests::CreateOutcome, StoreError> {
+            use crate::track_requests::{Allowance, CreateOutcome, TrackRequestRow};
+            if !self.users.borrow().contains_key(user_id) {
+                return Err(StoreError);
+            }
+            if self.deleting_users.borrow().contains(user_id) {
+                return Ok(CreateOutcome::AccountDeleting);
+            }
+            let open = self
+                .track_requests
+                .borrow()
+                .iter()
+                .find(|row| {
+                    row.kind == target.kind.as_str()
+                        && row.mbid == target.mbid
+                        && row.status == "open"
+                })
+                .map(|row| row.id.clone());
+            if let Some(id) = &open {
+                if self
+                    .track_supporters
+                    .borrow()
+                    .iter()
+                    .any(|(req, user, _)| req == id && user == user_id)
+                {
+                    return Ok(CreateOutcome::AlreadySupporting(id.clone()));
+                }
+            }
+            if self.track_shared_audio.borrow().contains(&target.mbid)
+                || self
+                    .track_own_audio
+                    .borrow()
+                    .contains(&(user_id.to_string(), target.mbid.clone()))
+            {
+                return Ok(CreateOutcome::AlreadyAvailable);
+            }
+            if let Allowance::Monthly { plan_id, .. } = allowance {
+                // Re-read the plan row, as the spend transaction does.
+                let limit = match self
+                    .track_plan_features
+                    .borrow()
+                    .iter()
+                    .find(|row| row.plan_id == plan_id)
+                {
+                    Some(row) if row.enabled => row.monthly_quota.unwrap_or(0),
+                    _ => return Ok(CreateOutcome::NotEligible),
+                };
+                let used = self.track_request_usage(user_id, month).await?;
+                if used >= limit {
+                    return Ok(CreateOutcome::QuotaExhausted { used, limit });
+                }
+            }
+            let (id, outcome) = match open {
+                Some(id) => (id.clone(), CreateOutcome::Joined(id)),
+                None => {
+                    self.track_requests.borrow_mut().push(TrackRequestRow {
+                        id: new_id.to_string(),
+                        kind: target.kind.as_str().to_string(),
+                        mbid: target.mbid.clone(),
+                        title: target.title.clone(),
+                        artist_name: target.artist_name.clone(),
+                        status: "open".to_string(),
+                        created_at: now,
+                        resolved_at: None,
+                        supporters: 0,
+                        revision: 0,
+                    });
+                    (
+                        new_id.to_string(),
+                        CreateOutcome::Created(new_id.to_string()),
+                    )
+                }
+            };
+            self.track_supporters
+                .borrow_mut()
+                .push((id, user_id.to_string(), now));
+            Ok(outcome)
+        }
+        async fn admin_track_requests(
+            &self,
+            actor_user_id: &str,
+            now: u64,
+        ) -> Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError> {
+            if !crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) || self.deleting_users.borrow().contains(actor_user_id)
+            {
+                return Ok(None);
+            }
+            self.sweep_track_requests(now, None).await?;
+            let supporters = self.track_supporters.borrow();
+            let mut rows: Vec<_> = self
+                .track_requests
+                .borrow()
+                .iter()
+                .map(|row| crate::track_requests::TrackRequestRow {
+                    supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
+                    ..row.clone()
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                (a.status != "open")
+                    .cmp(&(b.status != "open"))
+                    .then(b.supporters.cmp(&a.supporters))
+                    .then(b.created_at.cmp(&a.created_at))
+                    .then(a.id.cmp(&b.id))
+            });
+            Ok(Some(rows))
+        }
+        async fn reserve_member_rate_limit(
+            &self,
+            user_id: &str,
+            action: &str,
+            limit: u64,
+            now: u64,
+            window_secs: u64,
+        ) -> Result<Option<bool>, StoreError> {
+            if !self.users.borrow().contains_key(user_id)
+                || self.deleting_users.borrow().contains(user_id)
+            {
+                return Ok(None);
+            }
+            self.reserve_rate_limit(user_id, action, limit, now, window_secs)
+                .await
+                .map(Some)
+        }
+        async fn sweep_track_requests(
+            &self,
+            now: u64,
+            supporter: Option<&str>,
+        ) -> Result<u64, StoreError> {
+            let shared = self.track_shared_audio.borrow();
+            let supporters = self.track_supporters.borrow();
+            let mut swept = 0;
+            for row in self.track_requests.borrow_mut().iter_mut() {
+                let in_scope = supporter
+                    .is_none_or(|user| supporters.iter().any(|s| s.0 == row.id && s.1 == user));
+                if in_scope && row.status == "open" && shared.contains(&row.mbid) {
+                    row.status = "fulfilled".to_string();
+                    row.resolved_at = Some(now);
+                    row.revision += 1;
+                    swept += 1;
+                }
+            }
+            Ok(swept)
+        }
+        async fn admin_set_track_request_status(
+            &self,
+            actor_user_id: &str,
+            request_id: &str,
+            expected: crate::track_requests::RequestStatus,
+            expected_revision: u64,
+            status: crate::track_requests::RequestStatus,
+            _source_ip: &str,
+            now: u64,
+        ) -> Result<crate::track_requests::StatusOutcome, StoreError> {
+            use crate::track_requests::{RequestStatus, StatusOutcome};
+            if !crate::admin::is_admin_role(
+                self.user_roles
+                    .borrow()
+                    .get(actor_user_id)
+                    .map(String::as_str),
+            ) {
+                return Ok(StatusOutcome::ActorNotAdmin);
+            }
+            let mut rows = self.track_requests.borrow_mut();
+            let Some(index) = rows.iter().position(|row| row.id == request_id) else {
+                return Ok(StatusOutcome::NotFound);
+            };
+            let previous = RequestStatus::parse(&rows[index].status).ok_or(StoreError)?;
+            if previous != expected || rows[index].revision != expected_revision {
+                return Ok(StatusOutcome::Stale { current: previous });
+            }
+            if previous == status {
+                return Ok(StatusOutcome::Applied { previous });
+            }
+            if status == RequestStatus::Open
+                && rows.iter().any(|row| {
+                    row.kind == rows[index].kind
+                        && row.mbid == rows[index].mbid
+                        && row.status == "open"
+                })
+            {
+                return Ok(StatusOutcome::OpenConflict);
+            }
+            rows[index].status = status.as_str().to_string();
+            rows[index].resolved_at = (status != RequestStatus::Open).then_some(now);
+            rows[index].revision += 1;
+            self.track_audit
+                .borrow_mut()
+                .push(crate::track_requests::STATUS_CHANGED_AUDIT_ACTION.to_string());
+            Ok(StatusOutcome::Applied { previous })
+        }
+        async fn track_request_states(
+            &self,
+            user_id: &str,
+            targets: &[(crate::track_requests::TargetKind, String)],
+        ) -> Result<Vec<crate::track_requests::TargetState>, StoreError> {
+            let requests = self.track_requests.borrow();
+            let supporters = self.track_supporters.borrow();
+            Ok(targets
+                .iter()
+                .map(|(kind, mbid)| {
+                    let supported = |row: &crate::track_requests::TrackRequestRow,
+                                     user: Option<&str>| {
+                        supporters
+                            .iter()
+                            .any(|s| s.0 == row.id && user.is_none_or(|user| s.1 == user))
+                    };
+                    let matching = || {
+                        requests
+                            .iter()
+                            .filter(|row| row.kind == kind.as_str() && &row.mbid == mbid)
+                    };
+                    let request = matching()
+                        .filter(|row| supported(row, Some(user_id)))
+                        .min_by_key(|row| {
+                            (row.status != "open", std::cmp::Reverse(row.created_at))
+                        });
+                    let open_request =
+                        matching().any(|row| row.status == "open" && supported(row, None));
+                    crate::track_requests::TargetState {
+                        mbid: mbid.clone(),
+                        kind: kind.as_str().to_string(),
+                        available: self.track_shared_audio.borrow().contains(mbid)
+                            || self
+                                .track_own_audio
+                                .borrow()
+                                .contains(&(user_id.to_string(), mbid.clone())),
+                        request_id: request.map(|row| row.id.clone()),
+                        request_status: request.map(|row| row.status.clone()),
+                        supporting: request.is_some_and(|row| row.status == "open"),
+                        open_request,
+                    }
+                })
+                .collect())
+        }
+        async fn track_request_search(
+            &self,
+            query: &str,
+        ) -> Result<Vec<crate::track_requests::ReleaseHit>, StoreError> {
+            let needle = query.to_lowercase();
+            let mut hits: Vec<_> = self
+                .track_mirror
+                .borrow()
+                .iter()
+                .filter(|(_, (kind, title))| {
+                    *kind == crate::track_requests::TargetKind::Release
+                        && title.to_lowercase().contains(&needle)
+                })
+                .map(|(mbid, (_, title))| crate::track_requests::ReleaseHit {
+                    mbid: mbid.clone(),
+                    title: title.clone(),
+                    artist_name: Some("Fixture Artist".to_string()),
+                    year: None,
+                })
+                .collect();
+            hits.sort_by(|a, b| a.title.cmp(&b.title).then(a.mbid.cmp(&b.mbid)));
+            Ok(hits)
+        }
+        async fn track_request_release(
+            &self,
+            mbid: &str,
+        ) -> Result<
+            Option<(
+                crate::track_requests::ReleaseHit,
+                Vec<crate::track_requests::ReleaseTrackHit>,
+            )>,
+            StoreError,
+        > {
+            use crate::track_requests::{ReleaseHit, ReleaseTrackHit, TargetKind};
+            let mirror = self.track_mirror.borrow();
+            let Some((TargetKind::Release, title)) = mirror.get(mbid) else {
+                return Ok(None);
+            };
+            // Every fixture recording belongs to every fixture release.
+            let mut recordings: Vec<_> = mirror
+                .iter()
+                .filter(|(_, (kind, _))| *kind == TargetKind::Recording)
+                .collect();
+            recordings.sort_by(|a, b| a.0.cmp(b.0));
+            let tracks = recordings
+                .iter()
+                .enumerate()
+                .map(|(index, (recording, (_, title)))| ReleaseTrackHit {
+                    recording_mbid: (*recording).clone(),
+                    title: title.clone(),
+                    duration_ms: None,
+                    medium_no: 1,
+                    track_no: index as i16 + 1,
+                })
+                .collect();
+            Ok(Some((
+                ReleaseHit {
+                    mbid: mbid.to_string(),
+                    title: title.clone(),
+                    artist_name: Some("Fixture Artist".to_string()),
+                    year: None,
+                },
+                tracks,
+            )))
+        }
+        async fn track_request_target(
+            &self,
+            kind: crate::track_requests::TargetKind,
+            mbid: &str,
+        ) -> Result<Option<crate::track_requests::RequestTarget>, StoreError> {
+            Ok(self
+                .track_mirror
+                .borrow()
+                .get(mbid)
+                .filter(|(stored, _)| *stored == kind)
+                .map(|(_, title)| crate::track_requests::RequestTarget {
+                    kind,
+                    mbid: mbid.to_string(),
+                    title: title.clone(),
+                    artist_name: Some("Fixture Artist".to_string()),
+                }))
         }
         async fn app_settings(&self) -> Result<Vec<(String, String)>, StoreError> {
             Ok(self
