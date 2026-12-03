@@ -77,7 +77,10 @@ impl FulfilmentStore for MemoryStore {
         let js = self.jobs.borrow();
         let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
         // Stable: ties keep request-id order from the map.
-        due.sort_by_key(|j| (std::cmp::Reverse(j.priority), j.due_at, j.created_at));
+        let ingesting = |j: &FulfilmentJob| matches!(j.state, State::Ingesting { .. });
+        let late = |j: &FulfilmentJob| !(j.state.holds_source_slot() || ingesting(j));
+        let rank = |j: &FulfilmentJob| (std::cmp::Reverse(j.priority), j.due_at, j.created_at);
+        due.sort_by_key(|j| (late(j), rank(j)));
         due.truncate(limit);
         Ok(due)
     }

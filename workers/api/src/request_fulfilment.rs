@@ -314,8 +314,9 @@ pub trait FulfilmentStore {
     /// Inserts a queued job; `false` when one already exists.
     async fn insert(&self, job: &FulfilmentJob) -> Result<bool, StoreError>;
     async fn get(&self, request_id: &str) -> Result<Option<FulfilmentJob>, StoreError>;
-    /// Workable jobs with `due_at <= now`, by `priority` descending, then
-    /// `due_at`, then `created_at`.
+    /// Workable jobs with `due_at <= now`: slot holders and ingests first (so
+    /// jobs waiting for a slot cannot starve its holder), then by `priority`
+    /// descending, then `due_at`, then `created_at`.
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError>;
     /// Any job on this target, in any state and of any origin.
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError>;

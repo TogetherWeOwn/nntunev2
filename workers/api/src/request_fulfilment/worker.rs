@@ -1,20 +1,25 @@
 //! The tick: advances due jobs through fetch, pull, ingest and playable.
 
 use nntune_music_source::{
-    FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource, MusicSourceError,
-    SourceId,
+    FetchJob, FetchKind, FetchRequest, FileId, JobFile, JobId, JobState, MusicSource,
+    MusicSourceError, SourceId,
 };
 
 use super::matching::match_target;
 use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SECS};
 use super::{
-    Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob,
+    Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob as Job,
     FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, PulledFile,
     State, StoreError, Target, TargetKind,
 };
 
 const MAX_STEPS_PER_JOB: usize = 8;
 const TICK_BATCH: usize = 16;
+/// Files linked and handed off per step; most files one source job may list.
+const PULL_BATCH: usize = 8;
+const MAX_JOB_FILES: usize = 100;
+/// A fetch or ingest fails this long after it began (polls keep `updated_at`).
+const DEADLINE_SECS: i64 = 2 * 86_400;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TickReport {
@@ -43,55 +48,51 @@ pub async fn run_tick<D: FulfilmentDeps>(deps: &D, now: i64) -> Result<TickRepor
                 break;
             }
             report.advanced += 1;
-            job = FulfilmentJob {
-                version: expected + 1,
-                ..next
-            };
+            job = next;
+            job.version = expected + 1;
         }
     }
     Ok(report)
 }
 
-fn fetch_request(
-    scope: FetchScope,
-    chosen: &Chosen,
-    request_id: &str,
-    callback_url: Option<String>,
-) -> Option<FetchRequest> {
-    let (kind, raw) = match scope {
-        FetchScope::Album => (
-            FetchKind::Album,
-            chosen.candidate.album_source_id.as_deref()?,
-        ),
-        FetchScope::Track => (FetchKind::Track, chosen.candidate.source_id.as_str()),
+fn fetch_request(s: FetchScope, c: &Chosen, id: &str, cb: Option<String>) -> Option<FetchRequest> {
+    let (kind, raw) = match s {
+        FetchScope::Album => (FetchKind::Album, c.candidate.album_source_id.as_deref()?),
+        FetchScope::Track => (FetchKind::Track, c.candidate.source_id.as_str()),
     };
     Some(FetchRequest {
         kind,
         source_id: SourceId::parse(raw).ok()?,
-        client_ref: SourceId::parse(request_id).ok()?,
-        callback_url,
+        client_ref: SourceId::parse(id).ok()?,
+        callback_url: cb,
     })
 }
 
-/// Errors proving no job started, unless an earlier start was uncertain.
-fn refused_start(e: &MusicSourceError) -> bool {
-    matches!(
-        e,
-        MusicSourceError::ConcurrencyCapReached { .. }
-            | MusicSourceError::RateLimited { .. }
-            | MusicSourceError::Unauthorized
-            | MusicSourceError::NotFound
-            | MusicSourceError::BadRequest
-            | MusicSourceError::InvalidInput(_)
-            | MusicSourceError::InvalidConfig(_)
-    )
+/// Whether a status read still names the item this job asked for.
+fn same_item(s: FetchScope, c: &Chosen, id: &str, fetch: &FetchJob) -> bool {
+    let want = fetch_request(s, c, id, None);
+    want.is_some_and(|w| w.kind == fetch.kind && w.source_id == fetch.source_id)
 }
 
-async fn step<D: FulfilmentDeps>(
-    deps: &D,
-    job: FulfilmentJob,
-    now: i64,
-) -> Result<FulfilmentJob, StoreError> {
+/// Schedules the next poll without restarting the phase's clock.
+fn later(mut job: Job, due: i64) -> Job {
+    job.due_at = due;
+    job.last_error = None;
+    job
+}
+
+/// A fetch holding its slot; `id` once the source job has started.
+fn held(scope: FetchScope, chosen: Chosen, id: Option<String>) -> State {
+    let (slot_reserved, source_job_id) = (true, id);
+    State::Fetching {
+        scope,
+        chosen,
+        slot_reserved,
+        source_job_id,
+    }
+}
+
+async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = deps.settings();
     Ok(match job.state.clone() {
         State::Queued => transition(job, State::Matching, now, now),
@@ -105,17 +106,7 @@ async fn step<D: FulfilmentDeps>(
             if deps.store().source_slots_held().await? >= settings.max_simultaneous {
                 return Ok(wait(job, None, "waiting_for_slot", now));
             }
-            let state = State::Fetching {
-                scope,
-                chosen,
-                slot_reserved: true,
-                source_job_id: None,
-            };
-            FulfilmentJob {
-                state,
-                updated_at: now,
-                ..job
-            }
+            transition(job, held(scope, chosen, None), now, now)
         }
         State::Fetching {
             scope,
@@ -129,25 +120,11 @@ async fn step<D: FulfilmentDeps>(
             };
             match deps.source().start_fetch(&request).await {
                 Ok(fetch) => {
-                    let state = State::Fetching {
-                        scope,
-                        chosen,
-                        slot_reserved: true,
-                        source_job_id: Some(fetch.job_id.to_string()),
-                    };
+                    let state = held(scope, chosen, Some(fetch.job_id.to_string()));
                     transition(job, state, now, now)
                 }
-                Err(e) if job.attempts == 0 && refused_start(&e) => {
-                    let state = State::Fetching {
-                        scope,
-                        chosen,
-                        slot_reserved: false,
-                        source_job_id: None,
-                    };
-                    source_failure(settings, FulfilmentJob { state, ..job }, e, now)
-                }
-                Err(e) if refused_start(&e) => source_failure(settings, job, e, now),
-                Err(_) => retry(settings, job, "source_start_uncertain", now),
+                // Idempotent by `client_ref`: no error proves that no job started.
+                Err(e) => source_failure(settings, job, e, now),
             }
         }
         State::Fetching {
@@ -160,34 +137,34 @@ async fn step<D: FulfilmentDeps>(
                 return Ok(fail(job, "invalid_source_id", now));
             };
             match deps.source().job_status(&job_id).await {
+                Ok(f) if !same_item(scope, &chosen, &job.request_id, &f) => {
+                    fail(job, "source_job_mismatch", now)
+                }
                 Ok(fetch) => match fetch.state {
-                    JobState::Queued | JobState::Running => {
-                        let state = State::Fetching {
-                            scope,
-                            chosen,
-                            slot_reserved: true,
-                            source_job_id: Some(id),
-                        };
-                        transition(job, state, now + POLL_SECS, now)
+                    JobState::Queued | JobState::Running
+                        if now - job.updated_at >= DEADLINE_SECS =>
+                    {
+                        fail(job, "fetch_overdue", now)
                     }
+                    JobState::Queued | JobState::Running => later(job, now + POLL_SECS),
                     JobState::Failed { .. } => fail(job, "source_job_failed", now),
+                    JobState::Completed { files } if files.len() > MAX_JOB_FILES => {
+                        fail(job, "too_many_files", now)
+                    }
                     JobState::Completed { files } => {
-                        let files = identify_files(&job.target, &chosen, files);
+                        let files = identify_files(&job.target, scope, &chosen, files);
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())
                         {
                             return Ok(fail(job, "target_file_missing", now));
                         }
-                        transition(
-                            job,
-                            State::Pulling {
-                                source_job_id: id,
-                                chosen,
-                                files,
-                            },
-                            now,
-                            now,
-                        )
+                        let source_job_id = id;
+                        let state = State::Pulling {
+                            source_job_id,
+                            chosen,
+                            files,
+                        };
+                        transition(job, state, now, now)
                     }
                 },
                 Err(e) => source_failure(settings, job, e, now),
@@ -202,27 +179,44 @@ async fn step<D: FulfilmentDeps>(
                 return Ok(fail(job, "invalid_source_id", now));
             };
             let now_unix = u64::try_from(now).unwrap_or(0);
-            for file in files.iter_mut().filter(|f| f.ticket.is_none()) {
-                let Ok(file_id) = FileId::parse(&file.file_id) else {
-                    return Ok(fail(job, "invalid_source_id", now));
+            // An error keeps the tickets already issued, so no file is resent.
+            let (id, c) = (source_job_id.clone(), chosen.clone());
+            let keep = |files| Job {
+                state: State::Pulling {
+                    source_job_id: id,
+                    chosen: c,
+                    files,
+                },
+                ..job.clone()
+            };
+            let todo: Vec<_> = (0..files.len())
+                .filter(|&i| files[i].ticket.is_none())
+                .collect();
+            for i in todo.into_iter().take(PULL_BATCH) {
+                let Ok(file_id) = FileId::parse(&files[i].file_id) else {
+                    return Ok(fail(keep(files), "invalid_source_id", now));
                 };
                 let link = match deps.source().signed_link(&job_id, &file_id, now_unix).await {
-                    Ok(link) => link,
-                    Err(e) => return Ok(source_failure(settings, job, e, now)),
+                    Ok(link) if link.is_usable(now_unix) => link,
+                    // The client reports an expired link as a bad response.
+                    Ok(_) | Err(MusicSourceError::BadResponse(_)) => {
+                        return Ok(retry(settings, keep(files), "link_unusable", now))
+                    }
+                    Err(e) => return Ok(source_failure(settings, keep(files), e, now)),
                 };
-                if !link.is_usable(now_unix) {
-                    return Ok(retry(settings, job, "link_unusable", now));
-                }
                 let pulled = PulledFile {
                     request_id: job.request_id.clone(),
                     link,
-                    file: file.clone(),
+                    file: files[i].clone(),
                     release_mbid: chosen.release_mbid.clone(),
                 };
                 match deps.ingest().submit(&pulled).await {
-                    Ok(ticket) => file.ticket = Some(ticket),
-                    Err(e) => return Ok(handoff_failure(settings, job, e, now)),
+                    Ok(ticket) => files[i].ticket = Some(ticket),
+                    Err(e) => return Ok(handoff_failure(settings, keep(files), e, now)),
                 }
+            }
+            if files.iter().any(|f| f.ticket.is_none()) {
+                return Ok(keep(files));
             }
             transition(job, State::Ingesting { files }, now, now)
         }
@@ -236,12 +230,16 @@ async fn step<D: FulfilmentDeps>(
                     Err(e) => return Ok(handoff_failure(settings, job, e, now)),
                 }
             }
-            if files.iter().any(|f| f.status == FileStatus::Pending) {
-                transition(job, State::Ingesting { files }, now + POLL_SECS, now)
-            } else if target_playable(&job.target, &files) {
+            if target_playable(&job.target, &files) {
                 transition(job, State::Playable, now, now)
-            } else {
+            } else if !files.iter().any(|f| f.status == FileStatus::Pending) {
                 fail(job, "ingest_failed", now)
+            } else if now - job.updated_at >= DEADLINE_SECS {
+                fail(job, "ingest_overdue", now)
+            } else {
+                let mut job = job;
+                job.state = State::Ingesting { files };
+                later(job, now + POLL_SECS)
             }
         }
         State::NeedsReview { .. } | State::Playable | State::Failed { .. } => job,
@@ -256,12 +254,17 @@ fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
     })
 }
 
-/// Claims the track fetch's only file, or the album file at the matched
+/// Claims the track fetch's only file, or the one album file at the matched
 /// position whose ISRC (when both carry one) agrees; no others.
-fn identify_files(target: &Target, chosen: &Chosen, files: Vec<JobFile>) -> Vec<FileProgress> {
-    let single = files.len() == 1;
+fn identify_files(
+    target: &Target,
+    scope: FetchScope,
+    chosen: &Chosen,
+    files: Vec<JobFile>,
+) -> Vec<FileProgress> {
+    let single = scope == FetchScope::Track && files.len() == 1;
     let c = &chosen.candidate;
-    files
+    let mut out: Vec<FileProgress> = files
         .into_iter()
         .map(|f| {
             let isrc = f.isrc.as_ref().map(|v| v.as_str().to_owned());
@@ -291,17 +294,16 @@ fn identify_files(target: &Target, chosen: &Chosen, files: Vec<JobFile>) -> Vec<
                 status: FileStatus::Pending,
             }
         })
-        .collect()
+        .collect();
+    if out.iter().filter(|f| f.recording_mbid.is_some()).count() > 1 {
+        out.iter_mut().for_each(|f| f.recording_mbid = None);
+    }
+    out
 }
 
-fn handoff_failure(
-    settings: &FulfilmentSettings,
-    job: FulfilmentJob,
-    err: HandoffError,
-    now: i64,
-) -> FulfilmentJob {
+fn handoff_failure(s: &FulfilmentSettings, job: Job, err: HandoffError, now: i64) -> Job {
     if err.retryable {
-        retry(settings, job, err.code, now)
+        retry(s, job, err.code, now)
     } else {
         fail(job, err.code, now)
     }

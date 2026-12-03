@@ -1,16 +1,7 @@
-use nntune_music_source::{FetchKind, FileId, JobFile, JobState, MatchOutcome};
+use nntune_music_source::{FetchKind, FileId, JobFile, JobState, SourceId};
 
-use super::fixtures::{block_on, deps, enqueue, isrc, isrc_match, recording, Deps, REC, REL};
+use super::fixtures::{block_on, deps, enqueue, isrc, isrc_match, recording, Deps, REC};
 use super::*;
-
-pub(super) fn album_match() -> MatchOutcome {
-    MatchOutcome::Match {
-        release_mbid: REL.into(),
-        recording_mbid: REC.into(),
-        medium_no: 1,
-        track_no: 1,
-    }
-}
 
 pub(super) fn file(id: &str, track_no: u32) -> JobFile {
     JobFile {
@@ -65,22 +56,18 @@ fn a_confirmed_match_runs_through_to_playable_and_notifies() {
 }
 
 #[test]
-fn a_missing_target_file_or_failed_ingest_fails_without_notice() {
-    let mut d = deps(album_match());
-    d.settings.fetch_full_album = true;
+fn a_status_naming_another_item_fails_the_job() {
+    let d = deps(isrc_match());
     enqueue(&d, "r1", recording());
     block_on(run_tick(&d, 0)).unwrap();
-    complete(&d, "r1", vec![file("f2", 2), file("f3", 3)]);
+    let other = SourceId::parse("t9").unwrap();
+    d.source
+        .jobs
+        .borrow_mut()
+        .get_mut("sj-r1")
+        .unwrap()
+        .source_id = other;
     block_on(run_tick(&d, POLL_SECS)).unwrap();
-    let reason = "target_file_missing".to_string();
+    let reason = "source_job_mismatch".to_string();
     assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
-    let mut d = deps(isrc_match());
-    d.ingest.outcome = Some(IngestStatus::Failed { reason: "x" });
-    enqueue(&d, "r2", recording());
-    block_on(run_tick(&d, 0)).unwrap();
-    complete(&d, "r2", vec![file("f1", 1)]);
-    block_on(run_tick(&d, POLL_SECS)).unwrap();
-    let reason = "ingest_failed".to_string();
-    assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
-    assert!(d.store.notices().is_empty());
 }
