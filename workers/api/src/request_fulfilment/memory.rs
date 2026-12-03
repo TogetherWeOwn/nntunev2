@@ -131,11 +131,15 @@ impl FulfilmentStore for MemoryStore {
 }
 
 /// Ingest fake: idempotent per (request, file), refuses unverifiable files;
-/// known tickets poll as `outcome` (default playable).
+/// known tickets poll as `outcome` (default playable), pending for a file id
+/// in `pending`, or a permanent error for one in `broken`, after `poll_errors`.
 #[derive(Default)]
 pub struct FakeIngest {
     pub submitted: RefCell<Vec<PulledFile>>,
     pub outcome: Option<IngestStatus>,
+    pub pending: Vec<String>,
+    pub broken: Vec<String>,
+    pub poll_errors: RefCell<Vec<HandoffError>>,
 }
 
 impl IngestHandoff for FakeIngest {
@@ -158,7 +162,23 @@ impl IngestHandoff for FakeIngest {
     async fn poll(&self, ticket_id: &str) -> Result<IngestStatus, HandoffError> {
         let submitted = self.submitted.borrow();
         let known = submitted.iter().any(|f| ticket(f) == ticket_id);
+        if let Some(e) = self.poll_errors.borrow_mut().pop() {
+            return Err(e);
+        }
+        let has = |l: &Vec<String>| l.iter().any(|f| ticket_id.ends_with(&format!(":{f}")));
+        if has(&self.broken) {
+            return Err(HandoffError {
+                retryable: false,
+                code: "ingest_rejected",
+            });
+        }
+        let waits = has(&self.pending);
         let outcome = self.outcome.clone().unwrap_or(IngestStatus::Playable);
+        let outcome = if waits {
+            IngestStatus::Pending
+        } else {
+            outcome
+        };
         known.then_some(outcome).ok_or(HandoffError {
             retryable: false,
             code: "unknown_ticket",
@@ -171,13 +191,19 @@ fn ticket(file: &PulledFile) -> String {
 }
 
 /// Source fake: `results` by ISRC, UPC or `artist/title`; idempotent `jobs`;
-/// `errors` fail searches, last first.
+/// `errors` fail searches and `start_errors` fail starts, last first;
+/// `link_errors` fail one link request per file id.
 #[derive(Default)]
 pub struct MemorySource {
     pub results: BTreeMap<String, Vec<SourceTrack>>,
     pub started: RefCell<Vec<FetchRequest>>,
     pub jobs: RefCell<BTreeMap<String, FetchJob>>,
     pub errors: RefCell<Vec<MusicSourceError>>,
+    pub start_errors: RefCell<Vec<MusicSourceError>>,
+    pub link_errors: RefCell<BTreeMap<String, MusicSourceError>>,
+    /// Each link request's file and clock, and a fixed expiry.
+    pub links: RefCell<Vec<(String, u64)>>,
+    pub link_expiry: Option<u64>,
     pub searches: RefCell<Vec<SearchQuery>>,
 }
 
@@ -196,6 +222,9 @@ impl MusicSource for MemorySource {
     }
 
     async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
+        if let Some(e) = self.start_errors.borrow_mut().pop() {
+            return Err(e);
+        }
         self.started.borrow_mut().push(request.clone());
         let job = FetchJob {
             job_id: JobId::parse(&format!("sj-{}", request.client_ref))?,
@@ -227,6 +256,10 @@ impl MusicSource for MemorySource {
         file: &FileId,
         now_unix: u64,
     ) -> Result<SignedLink, MusicSourceError> {
+        self.links.borrow_mut().push((file.to_string(), now_unix));
+        if let Some(e) = self.link_errors.borrow_mut().remove(file.as_str()) {
+            return Err(e);
+        }
         // Like the source: only a file listed on a completed job has a link.
         let jobs = self.jobs.borrow();
         let listed = match jobs.get(job.as_str()).map(|j| &j.state) {
@@ -238,7 +271,7 @@ impl MusicSource for MemorySource {
         }
         Ok(SignedLink {
             url: format!("https://source.invalid/{job}/{file}?sig=secret-token"),
-            expires_at_unix: now_unix + 60,
+            expires_at_unix: self.link_expiry.unwrap_or(now_unix + 60),
         })
     }
 }

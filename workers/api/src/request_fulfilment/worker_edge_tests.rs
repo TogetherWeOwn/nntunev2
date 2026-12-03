@@ -1,0 +1,350 @@
+use nntune_music_source::{FetchKind, MatchBasis, MatchOutcome, MusicSourceError, SourceId, Upc};
+
+use super::fixtures::{
+    block_on, deps, enqueue, isrc, isrc_match, recording, track, Deps, REC, REL,
+};
+use super::matching_tests::album_on;
+use super::worker_tests::{complete, file, started_kinds};
+use super::*;
+
+const HEX: &str = "abcdef12-3456-4789-8abc-def123456789";
+const REC2: &str = "33333333-3333-4333-8333-333333333333";
+
+/// Adds a second recording, found as `t2` by its own ISRC.
+fn with_second(d: &mut Deps) -> Target {
+    let mut hints = d.mirror.hints[REC].clone();
+    hints.isrcs = vec!["GBAAA0000002".into()];
+    d.mirror.hints.insert(REC2.into(), hints);
+    let found = vec![track("t2", 2)];
+    d.source.results.insert("GBAAA0000002".into(), found);
+    let recording_mbid = REC2.into();
+    let basis = MatchBasis::Isrc;
+    let outcome = MatchOutcome::RecordingMatch {
+        recording_mbid,
+        basis,
+    };
+    d.mirror.outcomes.insert("t2".into(), outcome);
+    let mut second = recording();
+    second.mbid = REC2.into();
+    second
+}
+
+/// A full-album request whose barcode evidence confirms the release.
+fn album_deps() -> Deps {
+    let mut d = deps(isrc_match());
+    d.settings.fetch_full_album = true;
+    let mut t1 = track("t1", 1);
+    t1.upc = Some(Upc::parse("012345678905").unwrap());
+    d.source.results.insert("GBAAA0000001".into(), vec![t1]);
+    let key = "t1@012345678905/1".to_string();
+    d.mirror.outcomes.insert(key, album_on(REL));
+    d
+}
+
+#[test]
+fn a_missing_target_file_or_failed_ingest_fails_without_notice() {
+    // An album file is the target only alone at its position with no other ISRC.
+    let (mut lone, mut wrong) = (file("f2", 2), file("f1", 1));
+    (lone.isrc, wrong.isrc) = (None, Some(isrc(9)));
+    for files in [vec![lone], vec![wrong], vec![file("f1", 1), file("f3", 1)]] {
+        let d = album_deps();
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        assert_eq!(started_kinds(&d)[0].0, FetchKind::Album);
+        complete(&d, "r1", files);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        let reason = "target_file_missing".to_string();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+        assert!(d.store.notices().is_empty() && d.ingest.submitted.borrow().is_empty());
+    }
+    let mut d = deps(isrc_match());
+    d.ingest.outcome = Some(IngestStatus::Failed { reason: "x" });
+    enqueue(&d, "r2", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r2", vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let reason = "ingest_failed".to_string();
+    assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
+    assert!(d.store.notices().is_empty());
+}
+
+#[test]
+fn a_disabled_worker_does_nothing() {
+    let mut d = deps(isrc_match());
+    enqueue(&d, "r1", recording());
+    d.settings.enabled = false;
+    assert_eq!(block_on(run_tick(&d, 0)), Ok(TickReport::default()));
+    assert_eq!(d.store.job("r1").unwrap().state, State::Queued);
+}
+
+#[test]
+fn auto_popular_jobs_never_widen_or_notify() {
+    // The barcode evidence that widens a human request leaves this a track.
+    let d = album_deps();
+    let auto_id = auto_popular_request_id(&recording());
+    let auto = enqueue_request(&d, &auto_id, recording(), Requester::AutoFeed, 0);
+    assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
+    block_on(run_tick(&d, 0)).unwrap();
+    let kinds = started_kinds(&d);
+    assert_eq!(kinds, vec![(FetchKind::Track, "t1".to_string())]);
+    complete(&d, &auto_id, vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.store.job(&auto_id).unwrap().state, State::Playable);
+    assert!(d.store.fulfilled().is_empty() && d.store.notices().is_empty());
+}
+
+#[test]
+fn a_start_error_keeps_its_slot_unless_the_source_rejects_it() {
+    let mut d = deps(isrc_match());
+    d.settings.max_attempts = 1;
+    let second = with_second(&mut d);
+    let retry_after_s = None;
+    let cap = MusicSourceError::ConcurrencyCapReached { retry_after_s };
+    let errors = vec![MusicSourceError::BadRequest, cap, MusicSourceError::Timeout];
+    *d.source.start_errors.borrow_mut() = errors;
+    enqueue(&d, "r1", recording());
+    enqueue(&d, "r2", second);
+    block_on(run_tick(&d, 0)).unwrap();
+    // Attempts never run out while the start is unconfirmed.
+    let r1 = d.store.job("r1").unwrap();
+    assert!(r1.state.holds_source_slot() && r1.state.source_job_id().is_none());
+    assert_eq!(r1.last_error.as_deref(), Some("source_unconfirmed"));
+    let r2 = d.store.job("r2").unwrap();
+    assert_eq!(r2.last_error.as_deref(), Some("waiting_for_slot"));
+    block_on(run_tick(&d, r1.due_at)).unwrap();
+    let r1 = d.store.job("r1").unwrap();
+    assert!(r1.state.holds_source_slot() && (r1.attempts, r1.updated_at) == (2, 0));
+    assert!(d.source.started.borrow().is_empty());
+    block_on(run_tick(&d, r1.due_at)).unwrap();
+    let reason = "source_rejected".to_string();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+    block_on(run_tick(&d, r1.due_at + 3600)).unwrap();
+    assert!(d.store.job("r2").unwrap().state.source_job_id().is_some());
+}
+
+#[test]
+fn the_simultaneous_cap_holds_the_second_fetch() {
+    let mut d = deps(isrc_match());
+    let second = with_second(&mut d);
+    enqueue(&d, "r1", recording());
+    enqueue(&d, "r2", second);
+    block_on(run_tick(&d, 0)).unwrap();
+    assert_eq!(d.source.started.borrow().len(), 1);
+    let held = d.store.job("r2").unwrap();
+    let waits = !held.state.holds_source_slot() && held.attempts == 0;
+    assert!(waits, "{held:?}");
+    complete(&d, "r1", vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    assert_eq!(d.source.started.borrow().len(), 2);
+}
+
+#[test]
+fn an_album_fetch_claims_only_the_matched_slot() {
+    // Only the target's own file decides, whichever ticket stays pending.
+    for (pending, state) in [("f1", "ingesting"), ("f2", "playable")] {
+        let mut d = album_deps();
+        d.ingest.pending = vec![pending.into()];
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        assert_eq!(d.store.job("r1").unwrap().state.as_str(), state);
+        assert_eq!(d.store.notices().len(), usize::from(pending == "f2"));
+        let sent = d.ingest.submitted.borrow();
+        let mbids = sent.iter().map(|p| p.file.recording_mbid.as_deref());
+        assert!(mbids.eq([Some(REC), None]));
+        assert!(sent.iter().all(|p| p.release_mbid.as_deref() == Some(REL)));
+    }
+}
+
+#[test]
+fn a_pull_error_keeps_issued_tickets_and_an_expired_link_retries() {
+    let d = album_deps();
+    let expired = MusicSourceError::BadResponse("signed link expired");
+    let errs = &d.source.link_errors;
+    errs.borrow_mut().insert("f2".into(), expired);
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1), file("f2", 2)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    let State::Pulling { files, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    let tickets: Vec<_> = files.iter().map(|f| f.ticket.is_some()).collect();
+    assert_eq!(tickets, [true, false]);
+    let error = job.last_error.as_deref();
+    assert_eq!((job.attempts, error), (1, Some("link_unusable")));
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let links = d.source.links.borrow();
+    let asked: Vec<_> = links.iter().map(|l| l.0.clone()).collect();
+    assert_eq!(asked, ["f1", "f2", "f2"]);
+}
+
+#[test]
+fn slot_holders_come_before_jobs_waiting_for_their_slot() {
+    // An auto-popular job holds the only slot; 16 human jobs wait for it.
+    let d = deps(isrc_match());
+    let auto_id = auto_popular_request_id(&recording());
+    let auto = enqueue_request(&d, &auto_id, recording(), Requester::AutoFeed, 0);
+    assert_eq!(block_on(auto), Ok(EnqueueOutcome::Queued));
+    block_on(run_tick(&d, 0)).unwrap();
+    let holder = d.store.job(&auto_id).unwrap();
+    for n in 0..16 {
+        let mut waiting = holder.clone();
+        waiting.request_id = format!("w{n}");
+        waiting.target.mbid = format!("{n:08}-0000-4000-8000-000000000000");
+        (waiting.origin, waiting.priority) = (Origin::Human, Origin::Human.priority());
+        if let State::Fetching {
+            slot_reserved,
+            source_job_id,
+            ..
+        } = &mut waiting.state
+        {
+            (*slot_reserved, *source_job_id) = (false, None);
+        }
+        assert_eq!(block_on(d.store.insert(&waiting)), Ok(true));
+    }
+    complete(&d, &auto_id, vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.store.job(&auto_id).unwrap().state, State::Playable);
+}
+
+#[test]
+fn a_long_album_pulls_in_batches_and_an_oversized_one_fails() {
+    let d = album_deps();
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    let files = (1..=100).map(|n| file(&format!("f{n}"), 1 + u32::from(n > 1)));
+    complete(&d, "r1", files.collect());
+    // One poll then seven steps of eight files fill this tick's eight steps.
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    let State::Pulling { files, .. } = &job.state else {
+        panic!("{job:?}")
+    };
+    assert_eq!(files.iter().filter(|f| f.ticket.is_some()).count(), 56);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.ingest.submitted.borrow().len(), 100);
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let d = album_deps();
+    enqueue(&d, "r2", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    let files = (0..101).map(|n| file(&format!("f{n}"), 1)).collect();
+    complete(&d, "r2", files);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    let reason = "too_many_files".to_string();
+    assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
+}
+
+#[test]
+fn an_overdue_fetch_keeps_its_slot_and_an_overdue_ingest_fails() {
+    const DAYS_2: i64 = 2 * 86_400;
+    let d = deps(isrc_match());
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    // Polls and waits leave the phase's clock alone.
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().updated_at, 0);
+    // With no way to cancel, the source job keeps its slot until it ends.
+    block_on(run_tick(&d, DAYS_2)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert!(job.state.holds_source_slot());
+    assert_eq!(job.last_error.as_deref(), Some("fetch_overdue"));
+    assert_eq!((job.due_at, job.updated_at), (DAYS_2 + 3600, 0));
+    complete(&d, "r1", vec![file("f1", 1)]);
+    block_on(run_tick(&d, job.due_at)).unwrap();
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let mut d = deps(isrc_match());
+    d.ingest.pending = vec!["f1".into()];
+    enqueue(&d, "r2", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r2", vec![file("f1", 1)]);
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    // A pending poll and a retried error keep the deadline, which beats a retry.
+    let (retryable, code) = (true, "ingest_busy");
+    for at in [2 * POLL_SECS, 3 * POLL_SECS, POLL_SECS + DAYS_2] {
+        let busy = (at > 2 * POLL_SECS).then_some(HandoffError { retryable, code });
+        d.ingest.poll_errors.borrow_mut().extend(busy);
+        let job = d.store.job("r2").unwrap();
+        let phase = (job.updated_at, job.state.as_str());
+        assert_eq!(phase, (POLL_SECS, "ingesting"));
+        block_on(run_tick(&d, at.max(job.due_at))).unwrap();
+    }
+    let reason = "ingest_overdue".to_string();
+    assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
+}
+
+#[test]
+fn a_status_naming_another_item_fails_the_job() {
+    // Another source item of the same kind, or the same item as an album.
+    for (kind, id) in [(FetchKind::Track, "t9"), (FetchKind::Album, "t1")] {
+        let d = deps(isrc_match());
+        enqueue(&d, "r1", recording());
+        block_on(run_tick(&d, 0)).unwrap();
+        complete(&d, "r1", vec![file("f1", 1)]);
+        if let Some(job) = d.source.jobs.borrow_mut().get_mut("sj-r1") {
+            (job.kind, job.source_id) = (kind, SourceId::parse(id).unwrap());
+        }
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        let reason = "source_job_mismatch".to_string();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
+        assert!(d.ingest.submitted.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_sibling_ticket_error_never_holds_back_the_target() {
+    for files in [["f1", "f2"], ["f2", "f1"]] {
+        let mut d = album_deps();
+        d.ingest.broken = vec!["f2".into()];
+        // The matcher's MBID is upper case; the playable check ignores case.
+        let hints = d.mirror.hints[REC].clone();
+        d.mirror.hints.insert(HEX.into(), hints);
+        let mut upper = album_on(REL);
+        if let MatchOutcome::Match { recording_mbid, .. } = &mut upper {
+            *recording_mbid = HEX.to_uppercase();
+        }
+        d.mirror.outcomes.insert("t1@012345678905/1".into(), upper);
+        let mut target = recording();
+        target.mbid = HEX.into();
+        enqueue(&d, "r1", target);
+        block_on(run_tick(&d, 0)).unwrap();
+        let n = |f: &str| f[1..].parse().unwrap();
+        complete(&d, "r1", files.iter().map(|f| file(f, n(f))).collect());
+        block_on(run_tick(&d, POLL_SECS)).unwrap();
+        assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+        assert_eq!(d.store.notices(), vec!["r1".to_string()]);
+    }
+}
+
+#[test]
+fn links_are_judged_by_the_trusted_clock_not_the_tick() {
+    let mut d = deps(isrc_match());
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1)]);
+    let now = POLL_SECS as u64 + 7;
+    d.clock = vec![now].into();
+    block_on(run_tick(&d, POLL_SECS)).unwrap();
+    assert_eq!(*d.source.links.borrow(), [("f1".into(), now + 30)]);
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+}
+
+#[test]
+fn a_link_expired_on_arrival_is_never_handed_off() {
+    let mut d = deps(isrc_match());
+    enqueue(&d, "r1", recording());
+    block_on(run_tick(&d, 0)).unwrap();
+    complete(&d, "r1", vec![file("f1", 1)]);
+    // Valid when requested (clock 900), expired by the reply (clock 1000);
+    // the tick's own time (900) would still call it usable.
+    (d.clock, d.source.link_expiry) = (vec![1_000, 900].into(), Some(1_000));
+    block_on(run_tick(&d, 900)).unwrap();
+    let job = d.store.job("r1").unwrap();
+    assert_eq!(job.state.as_str(), "pulling");
+    assert_eq!(job.last_error.as_deref(), Some("link_unusable"));
+    assert!(d.ingest.submitted.borrow().is_empty());
+}

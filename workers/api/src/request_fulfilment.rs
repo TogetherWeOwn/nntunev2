@@ -23,6 +23,8 @@ mod seams;
 mod transitions;
 mod worker;
 #[cfg(test)]
+mod worker_edge_tests;
+#[cfg(test)]
 mod worker_tests;
 
 pub use seams::{HandoffError, IngestHandoff, IngestStatus, Mirror, PulledFile, TargetHints};
