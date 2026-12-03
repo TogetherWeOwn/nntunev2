@@ -221,7 +221,11 @@ mod tests {
 
     #[test]
     fn stops_one_byte_past_the_cap_on_an_unsized_oversized_body() {
-        let endless = std::iter::repeat_with(|| Ok(vec![7u8; 4096])).take(1024);
+        // A trailing error proves the read stops at the cap instead of
+        // draining the rest of the stream.
+        let endless = std::iter::repeat_with(|| Ok(vec![7u8; 4096]))
+            .take(1024)
+            .chain([Err(())]);
         let body = read(endless.collect(), 10_000).unwrap();
         assert_eq!(body.len(), 10_001);
         // The real cap is what the client checks against.
