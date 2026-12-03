@@ -311,6 +311,11 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
             config = config.with_qa_auth_token(&token);
         }
     }
+    // Headless playback (`docs/playback-leases.md`): off unless the
+    // operator sets the var; off, the play routes behave as before.
+    if truthy("HEADLESS_PLAYBACK") {
+        config = config.with_headless_playback(true);
+    }
     // Dedicated native-REST bearer keyring (ADR 0010, migration 0019):
     // both halves present and valid, or neither (endpoints fail closed
     // per-request). A half-configured keyring refuses to start, like the

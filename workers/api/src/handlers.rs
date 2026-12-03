@@ -312,6 +312,11 @@ pub struct Config {
     /// [`Config::with_stream_public_origin`] admits only the reviewed
     /// NNTune stream hosts, so a grant is never pointed at another host.
     pub stream_public_origin: Option<String>,
+    /// Headless playback (`HEADLESS_PLAYBACK` var, default off): `stream:read`
+    /// bearers may start, renew, heartbeat and end plays, `POST
+    /// /v1/plays/{play_id}/end` exists, and renewals that lost their play
+    /// answer 409. Off, play routes behave exactly as before these landed.
+    pub headless_playback: bool,
 }
 
 /// The only stream origins a play response may name, each bound to the
@@ -389,6 +394,7 @@ impl Config {
             qa_auth_token: None,
             build_sha: crate::logging::BUILD_SHA_UNKNOWN.to_string(),
             stream_public_origin: None,
+            headless_playback: false,
         })
     }
 
@@ -526,6 +532,13 @@ impl Config {
     /// 404; only an explicit staging flag enables capture + retrieval.
     pub fn with_qa_code_seam(mut self, enabled: bool) -> Self {
         self.qa_code_seam = enabled;
+        self
+    }
+
+    /// Switch on headless playback ([`Config::headless_playback`]). The
+    /// constructor keeps it off.
+    pub fn with_headless_playback(mut self, enabled: bool) -> Self {
+        self.headless_playback = enabled;
         self
     }
 
@@ -7070,9 +7083,10 @@ where
 // binding, so subscription, the monthly hour cap, and the
 // one-concurrent-stream lease are all evaluated here before a grant is
 // minted (`crate::playback` documents the gate order and lease rules).
-// Issue, heartbeat and end accept a cookie session (exact Origin) or an
-// in-scope `stream:read` bearer admitted by the gate in `handle()`
-// (invalid keys plain-404 before dispatch, never rescued by a cookie).
+// Issue, heartbeat and end accept a cookie session (exact Origin) or, with
+// `Config::headless_playback` on, an in-scope `stream:read` bearer admitted
+// by the gate in `handle()` (invalid keys plain-404 before dispatch, never
+// rescued by a cookie). Off, there is no end route and bearers are not served.
 // The client contract is `docs/playback-leases.md`.
 
 // Distinguishes private leases from paid leases when the cohort is disabled.
@@ -7453,18 +7467,20 @@ where
     // A renewal that missed its continuation never replaces a play the
     // same session has since started, nor revives one it ended. Only
     // unbound legacy callers whose own play simply lapsed fall through to
-    // the new-start gates.
-    let stale_renewal = lost_continuation
-        || body.play_id.as_deref().is_some_and(|play_id| {
-            lease.as_ref().is_some_and(|row| {
-                row.session_id == body.session_id
-                    && if row.play_id == play_id {
-                        row.expires_at == 0
-                    } else {
-                        row.is_live(ctx.now)
-                    }
-            })
-        });
+    // the new-start gates. Headless playback only: off, a lost renewal
+    // falls through as before.
+    let stale_renewal = ctx.cfg.headless_playback
+        && (lost_continuation
+            || body.play_id.as_deref().is_some_and(|play_id| {
+                lease.as_ref().is_some_and(|row| {
+                    row.session_id == body.session_id
+                        && if row.play_id == play_id {
+                            row.expires_at == 0
+                        } else {
+                            row.is_live(ctx.now)
+                        }
+                })
+            }));
     if (strict_continuation && body.play_id.is_some()) || stale_renewal {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
@@ -9257,7 +9273,7 @@ pub fn is_known_path(path: &str) -> bool {
 /// (unserved) posture. The scope map still classifies the real admin
 /// operations `SessionOnly` for the bearer gate; preflight simply never
 /// consults it for these paths.
-fn options_preflight_served(path: &str) -> bool {
+fn options_preflight_served(path: &str, headless_playback: bool) -> bool {
     if path == "/v1/admin" || path.starts_with("/v1/admin/") {
         return false;
     }
@@ -9292,7 +9308,7 @@ fn options_preflight_served(path: &str) -> bool {
     ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
         .iter()
         .any(|method| {
-            crate::native_rest::scope_for_operation(method, path)
+            crate::native_rest::scope_for_operation_with(method, path, headless_playback)
                 != crate::native_rest::RouteDecision::Deny
         })
 }
@@ -9348,8 +9364,9 @@ pub(crate) fn preflight_response() -> Response {
 /// closed here with that same plain 404 — uniform posture, never a distinct
 /// 401 that would disclose route existence — and is never rescued by a cookie.
 /// `POST /v1/plays`, its heartbeat and `/v1/plays/{play_id}/end` are the
-/// other landed exception: a gate-passing `stream:read` bearer is served as
-/// its own account, and a header-absent call uses the session cookie.
+/// other landed exception: with headless playback on, a gate-passing
+/// `stream:read` bearer is served as its own account; otherwise (and for a
+/// header-absent call) the session cookie is used.
 pub async fn handle<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -9544,7 +9561,11 @@ where
     let mut bearer_credential: Option<String> = None;
     let (bare_path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     if let crate::native_rest::RouteDecision::Bearer(required) =
-        crate::native_rest::scope_for_operation(&req.method, bare_path)
+        crate::native_rest::scope_for_operation_with(
+            &req.method,
+            bare_path,
+            ctx.cfg.headless_playback,
+        )
     {
         // Only a presented Authorization header enters the bearer gate:
         // header-absent callers (session cookies, anonymous) fall through
@@ -9563,15 +9584,14 @@ where
         admin_invite_window_close_id, browser_route, ADMIN_INVITE_BATCH_PATH,
         ADMIN_INVITE_WINDOWS_PATH,
     };
-    if let Some(route) = browser_route(&req.method, &req.path) {
-        return dispatch_browser_route(
-            ctx,
-            req,
-            route,
-            expected_session_binding,
-            bearer_user.as_deref().zip(bearer_credential.as_deref()),
-        )
-        .await;
+    if let Some(route) = browser_route(&req.method, &req.path, ctx.cfg.headless_playback) {
+        // Off, a gate-passing bearer is never served by the play routes:
+        // they take the cookie session, as before headless playback.
+        let bearer = bearer_user
+            .as_deref()
+            .zip(bearer_credential.as_deref())
+            .filter(|_| ctx.cfg.headless_playback);
+        return dispatch_browser_route(ctx, req, route, expected_session_binding, bearer).await;
     }
     use listen_history_controls as listens;
     if let ("GET", Some(user_id)) = (
@@ -9721,7 +9741,9 @@ where
         // Preflight answers exactly the served paths (exact dispatch
         // paths, the single-segment revoke id, and the scope-map-served
         // native paths); unserved shapes stay 404 on preflight too.
-        ("OPTIONS", path) if options_preflight_served(path) => preflight_response(),
+        ("OPTIONS", path) if options_preflight_served(path, ctx.cfg.headless_playback) => {
+            preflight_response()
+        }
         _ => not_found(),
     }
 }
@@ -22702,7 +22724,7 @@ pub(crate) mod tests {
             "/v1/me/private-session/extra",
         ] {
             assert!(!is_known_path(path), "{path}");
-            assert!(!options_preflight_served(path), "{path}");
+            assert!(!options_preflight_served(path, false), "{path}");
             for method in ["GET", "HEAD", "PUT", "POST", "PATCH", "DELETE", "OPTIONS"] {
                 assert_eq!(
                     crate::native_rest::scope_for_operation(method, path),
@@ -24061,6 +24083,98 @@ pub(crate) mod tests {
         assert_eq!(*h.store.playback_leases.borrow(), leases);
         assert_eq!(*h.store.play_windows.borrow(), windows);
         assert_eq!(*h.store.stream_seconds.borrow(), seconds);
+    }
+
+    #[test]
+    fn play_issue_in_scope_bearer_requires_origin_and_session() {
+        for occupied in [false, true] {
+            for (has_cookie, origin) in [
+                (false, None),
+                (false, Some(ORIGIN)),
+                (true, None),
+                (true, Some("https://wrong-origin.example")),
+            ] {
+                // Also pin ordering before configuration/body validation:
+                // an unconfigured minter + malformed body must still be 401.
+                for configured in [true, false] {
+                    let (mut h, cookie, secret) = play_bearer_harness("plays:write", occupied);
+                    if !configured {
+                        h.config.play_grant_secret = None;
+                    }
+                    let valid_body = serde_json::json!({
+                        "track_id": "track-9", "session_id": "new-tab", "takeover": true,
+                    })
+                    .to_string();
+                    let body = if configured {
+                        valid_body.as_bytes()
+                    } else {
+                        b"{"
+                    };
+                    assert_play_bearer_refused(
+                        &h,
+                        &secret,
+                        has_cookie.then_some(cookie.as_str()),
+                        origin,
+                        body,
+                        401,
+                    );
+                    let rows =
+                        block_on(h.store.native_credentials_for_user("user-plays-1")).unwrap();
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(
+                        rows[0].last_used_at,
+                        Some(NOW),
+                        "scope gate admitted bearer"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn headless_playback_off_keeps_play_routes_as_before() {
+        use crate::native_rest::Scope::{PlaysWrite, StreamRead};
+        use crate::native_rest::{scope_for_operation, scope_for_operation_with, RouteDecision};
+        assert!(!cfg().headless_playback, "off by default");
+        let paths = ["/v1/plays", "/v1/plays/heartbeat", "/v1/plays/p1/end"];
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
+            for path in paths {
+                assert_eq!(
+                    scope_for_operation_with(method, path, false),
+                    scope_for_operation(method, path),
+                    "{method} {path}"
+                );
+            }
+        }
+        // Off: the grant keeps its plays:write gate and the heartbeat is
+        // Deny, as before; on, the whole lifecycle is stream:read.
+        assert_eq!(
+            scope_for_operation("POST", paths[0]),
+            RouteDecision::Bearer(PlaysWrite)
+        );
+        assert_eq!(scope_for_operation("POST", paths[1]), RouteDecision::Deny);
+        for path in paths {
+            assert_eq!(
+                scope_for_operation_with("POST", path, true),
+                RouteDecision::Bearer(StreamRead)
+            );
+        }
+        // Off, the end route does not exist: it answers exactly like an
+        // unserved sibling path, for a session and for a preflight.
+        let h = play_harness();
+        let cookie = play_user(&h);
+        let call = |method: &str, path: &str, cookie: Option<String>| {
+            let resp = h.call_full(method, path, Some("{}".into()), cookie, Some(ORIGIN));
+            (resp.status, resp.body)
+        };
+        for (method, cookie) in [("POST", Some(cookie)), ("OPTIONS", None)] {
+            assert_eq!(
+                call(method, "/v1/plays/p1/end", cookie.clone()),
+                call(method, "/v1/plays/p1/finish", cookie),
+                "{method}"
+            );
+        }
+        assert!(h.store.playback_leases.borrow().is_empty());
     }
 
     #[test]
@@ -33932,7 +34046,7 @@ pub(crate) mod tests {
         for path in RETIRED_VAULT_PATHS {
             assert!(!is_known_path(path), "{path} must not be a known path");
             assert!(
-                !options_preflight_served(path),
+                !options_preflight_served(path, false),
                 "{path} must not clear a browser preflight"
             );
             for method in RETIRED_VAULT_METHODS {

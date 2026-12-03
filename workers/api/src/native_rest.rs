@@ -478,7 +478,13 @@ pub(crate) fn play_end_target(path: &str) -> Option<&str> {
         .filter(|play_id| !play_id.is_empty() && !play_id.contains('/'))
 }
 
-pub(crate) fn browser_route<'a>(method: &str, path: &'a str) -> Option<BrowserSessionRoute<'a>> {
+/// `headless_playback` is [`crate::handlers::Config::headless_playback`]:
+/// off, the end route does not exist (exactly as before it landed).
+pub(crate) fn browser_route<'a>(
+    method: &str,
+    path: &'a str,
+    headless_playback: bool,
+) -> Option<BrowserSessionRoute<'a>> {
     use crate::handlers::BOUND_TASTE_PATH;
     use BrowserSessionRoute::*;
 
@@ -491,7 +497,7 @@ pub(crate) fn browser_route<'a>(method: &str, path: &'a str) -> Option<BrowserSe
         ("PUT", "/v1/me/private-session") => Some(PrivateSession),
         ("POST", "/v1/plays") => Some(PlayIssue),
         ("POST", "/v1/plays/heartbeat") => Some(PlayHeartbeat),
-        ("POST", path) => play_end_target(path).map(PlayEnd),
+        ("POST", path) if headless_playback => play_end_target(path).map(PlayEnd),
         ("PUT", path) => like_track_target(path).map(LikeTrack),
         ("DELETE", path) => like_track_target(path).map(UnlikeTrack),
         _ => None,
@@ -530,10 +536,28 @@ pub(crate) fn admin_invite_window_close_id(path: &str) -> Option<i64> {
 /// An endpoint added after ADR 0010 stays `Deny` until this map is
 /// explicitly updated: no implementation may infer a scope from a
 /// resource name or a similar operation.
+///
+/// This is the map with headless playback off (the default); see
+/// [`scope_for_operation_with`].
 pub fn scope_for_operation(method: &str, path: &str) -> RouteDecision {
+    scope_for_operation_with(method, path, false)
+}
+
+/// The scope map with the `HEADLESS_PLAYBACK` flag applied. Off, the play
+/// grant keeps `plays:write` (gate-checked, then served only to a cookie
+/// session), the heartbeat is `Deny` and the end route does not exist. On,
+/// grant, heartbeat and end are `stream:read` (ADR 0010 play-grant
+/// boundary).
+pub fn scope_for_operation_with(
+    method: &str,
+    path: &str,
+    headless_playback: bool,
+) -> RouteDecision {
     use RouteDecision::{Bearer, Deny, SessionOnly};
-    if let Some(route) = browser_route(method, path) {
+    if let Some(route) = browser_route(method, path, headless_playback) {
         return match route {
+            BrowserSessionRoute::PlayIssue if !headless_playback => Bearer(Scope::PlaysWrite),
+            BrowserSessionRoute::PlayHeartbeat if !headless_playback => Deny,
             BrowserSessionRoute::PlayIssue
             | BrowserSessionRoute::PlayHeartbeat
             | BrowserSessionRoute::PlayEnd(_) => Bearer(Scope::StreamRead),
