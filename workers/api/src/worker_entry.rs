@@ -10122,30 +10122,31 @@ mod tests {
 
     #[test]
     fn route_path_keeps_the_query_only_for_paged_lists() {
-        for (method, path, url, want) in [
-            (
-                Method::Get,
-                "/v1/tracks",
-                "/v1/tracks?limit=2",
-                "/v1/tracks?limit=2",
-            ),
-            (Method::Get, "/v1/tracks", "/v1/tracks", "/v1/tracks"),
-            (
-                Method::Get,
-                "/v1/releases",
-                "/v1/releases?limit=2",
-                "/v1/releases",
-            ),
-            (
-                Method::Head,
-                "/v1/tracks",
-                "/v1/tracks?limit=2",
-                "/v1/tracks",
-            ),
+        for (method, url, want) in [
+            (Method::Get, "/v1/tracks?limit=2", "/v1/tracks?limit=2"),
+            (Method::Get, "/v1/tracks", "/v1/tracks"),
+            (Method::Get, "/v1/releases?limit=2", "/v1/releases"),
+            (Method::Head, "/v1/tracks?limit=2", "/v1/tracks"),
         ] {
+            let path = url.split('?').next().unwrap_or_default();
             let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
             assert_eq!(route_path(method, path.into(), parse), want, "{url}");
         }
+    }
+
+    #[test]
+    fn art_advertising_rewrites_the_paged_tracks_envelope() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let mut response = handlers::not_found();
+        (response.status, response.body) = (
+            200,
+            serde_json::json!({"items": [row], "next_cursor": null}).to_string(),
+        );
+        catalogue_art::advertise("https://art.example", "/v1/tracks", &mut response);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let want = format!("https://art.example/v1/art/release/{release}/500");
+        assert_eq!(body["items"][0]["art_url"], want.as_str());
     }
 
     #[test]
