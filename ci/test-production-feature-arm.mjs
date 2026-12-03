@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkFeatureApi, featureArm, smokeApex } from './production-feature-arm.mjs';
+import { checkFeatureApi, checkFeatureStream, featureArm, smokeApex } from './production-feature-arm.mjs';
 
 const account = 'a'.repeat(32);
 const app = 'b'.repeat(32);
@@ -10,6 +10,25 @@ const ca = 'c1111111-1111-1111-1111-111111111111';
 const host = 'nntune.postgres.psdb.cloud';
 const sha = 'e'.repeat(40);
 const version = '11111111-1111-4111-8111-111111111111';
+const streamVersion = '22222222-2222-4222-8222-222222222222';
+const pins = { ENVIRONMENT: '00000000-0000-4000-8000-000000000001', LIBRARY: '00000000-0000-4000-8000-000000000002',
+  S3_CONFIGURATION: '00000000-0000-4000-8000-000000000003', ROOT_VERSION: '00000000-0000-4000-8000-000000000004' };
+const playbackEnv = { PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'true', KOFRA_S3_REGION: 'us-east-1',
+  ...Object.fromEntries(Object.entries(pins).map(([name, value]) => [`PRIVATE_PLAYBACK_PRODUCTION_${name}`, value])) };
+const plain = (name, text) => ({ name, type: 'plain_text', text });
+const secret = name => ({ name, type: 'secret_text' });
+const custody = ['PRIVATE_PLAYBACK_ROOT_KEY', 'PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PLAY_GRANT_SECRET',
+  'METER_SINK_SECRET'].map(secret);
+const streamOff = [plain('BUILD_SHA', 'e'.repeat(40)), plain('ENVIRONMENT', 'production'),
+  { name: 'API', type: 'service', service: 'nntune-api' },
+  { name: 'NNTP_POOL', type: 'durable_object_namespace', class_name: 'NntpPool' },
+  plain('PRIVATE_PLAYBACK_ENABLED', 'false')];
+const streamArmed = [...streamOff.filter(row => row.name !== 'PRIVATE_PLAYBACK_ENABLED'),
+  plain('PRIVATE_PLAYBACK_ENABLED', 'true'), plain('PRIVATE_PLAYBACK_S3_BUCKET', 'nntune-prod'),
+  plain('PRIVATE_PLAYBACK_S3_ENDPOINT', 'https://s3.kofra.app'), plain('PRIVATE_PLAYBACK_S3_REGION', 'us-east-1'),
+  plain('PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS', 'true'), plain('PRIVATE_PLAYBACK_S3_CONFIGURATION', pins.S3_CONFIGURATION),
+  plain('PRIVATE_PLAYBACK_ROOT_VERSION', pins.ROOT_VERSION), plain('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT', 'f'.repeat(64)),
+  secret('PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID'), secret('PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY'), ...custody];
 const env = {
   CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_API_HYPERDRIVE_ID: app, PRODUCTION_DB_HOST: host,
   PRODUCTION_DB_CA_CERTIFICATE_ID: ca,
@@ -23,6 +42,7 @@ const base = [
   { name: 'RP_ORIGIN', type: 'plain_text', text: 'https://nntune.com' },
   { name: 'HYPERDRIVE', type: 'hyperdrive', id: app },
   { name: 'HYPERDRIVE_CACHING_DISABLED', type: 'plain_text', text: '1' },
+  { name: 'PRIVATE_PLAYBACK_ENABLED', type: 'plain_text', text: 'false' },
 ];
 const armed = [
   ...base,
@@ -36,9 +56,18 @@ const armed = [
     'KOFRA_S3_RW_SECRET_ACCESS_KEY'].map(name => ({ name, type: 'secret_text' })),
 ];
 
-function provider(bindings) {
+function provider(bindings, streamBindings = streamOff) {
   const script = `/accounts/${account}/workers/scripts/nntune-api`;
+  const streamScript = `/accounts/${account}/workers/scripts/nntune-stream`;
   return async (path) => {
+    if (path === streamScript + '/deployments') {
+      return { result: { deployments: [{ id: streamVersion, strategy: 'percentage',
+        versions: [{ version_id: streamVersion, percentage: 100 }] }] } };
+    }
+    if (path === streamScript + '/subdomain') return { result: { enabled: false, previews_enabled: false } };
+    if (path === streamScript + '/versions/' + streamVersion) {
+      return { result: { id: streamVersion, resources: { bindings: streamBindings } } };
+    }
     if (path === script + '/deployments') {
       return { result: { deployments: [{ id: version, strategy: 'percentage',
         versions: [{ version_id: version, percentage: 100 }] }] } };
@@ -119,3 +148,123 @@ test('armed apex smoke needs anonymous denial, the exact build, 401 without a be
     await assert.rejects(smokeApex({ ...access, PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: '' }, true,
       apex(json(403, { error: 'forbidden' })), now), /apex smoke failed/);
   });
+
+const apiPlayback = bindings => [...bindings.filter(row => row.name !== 'PRIVATE_PLAYBACK_ENABLED'),
+  plain('PRIVATE_PLAYBACK_ENABLED', 'true'), plain('PRIVATE_PLAYBACK_S3_BUCKET', 'nntune-prod'),
+  plain('PRIVATE_PLAYBACK_ENVIRONMENT', pins.ENVIRONMENT), plain('PRIVATE_PLAYBACK_LIBRARY', pins.LIBRARY),
+  plain('PRIVATE_PLAYBACK_S3_CONFIGURATION', pins.S3_CONFIGURATION), plain('PRIVATE_PLAYBACK_ROOT_VERSION', pins.ROOT_VERSION),
+  plain('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT', 'f'.repeat(64)), secret('PRIVATE_LISTENING_COHORT'),
+  { name: 'STREAM', type: 'service', service: 'nntune-stream' }, ...custody];
+
+test('Stream arm readback pins the build, Kofra read-only storage, configuration and custody', async () => {
+  const armedEnv = { ...env, ...playbackEnv };
+  assert.equal((await checkFeatureStream(provider(base, streamArmed), armedEnv, true)).version, streamVersion);
+  await checkFeatureStream(provider(base, streamOff), env, false);
+  await assert.rejects(checkFeatureStream(provider(base, streamArmed), env, true), /not enabled/);
+  await assert.rejects(checkFeatureStream(provider(base, streamArmed), armedEnv, false), /not disarmed/);
+  await assert.rejects(checkFeatureStream(provider(base, streamOff), armedEnv, true), /playback arm differs/);
+  await assert.rejects(checkFeatureStream(provider(base, streamArmed.filter(row => row.name !== 'NNTP_POOL')), armedEnv,
+    true), /base bindings/);
+  for (const drop of ['PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY', 'PRIVATE_PLAYBACK_CUSTODY_SECRET', 'METER_SINK_SECRET',
+    'PRIVATE_PLAYBACK_ROOT_VERSION']) {
+    await assert.rejects(checkFeatureStream(provider(base, streamArmed.filter(row => row.name !== drop)), armedEnv, true),
+      /playback arm differs/);
+  }
+  const otherConfig = { ...armedEnv, PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION: '00000000-0000-4000-8000-000000000009' };
+  await assert.rejects(checkFeatureStream(provider(base, streamArmed), otherConfig, true), /playback arm differs/);
+  for (const [bindings, state] of [[streamArmed, true], [streamOff, false]]) {
+    for (const inherited of ['KOFRA_S3_RW_ACCESS_KEY_ID', 'PRIVATE_LISTENING_COHORT', 'PROGRAMMATIC_INGEST_POLICY']) {
+      await assert.rejects(checkFeatureStream(provider(base, [...bindings, secret(inherited)]),
+        state ? armedEnv : env, state), /base bindings/);
+    }
+  }
+  await assert.rejects(checkFeatureStream(provider(base, streamArmed),
+    { ...armedEnv, EXPECTED_CUSTODY_FINGERPRINT: 'a'.repeat(64) }, true), /playback arm differs/);
+  assert.equal((await checkFeatureStream(provider(base, streamArmed),
+    { ...armedEnv, EXPECTED_CUSTODY_FINGERPRINT: 'f'.repeat(64) }, true)).fingerprint, 'f'.repeat(64));
+  for (const extra of [plain('PRIVATE_PLAYBACK_READ_OBSERVATION', 'x'), secret('PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT')]) {
+    await assert.rejects(checkFeatureStream(provider(base, [...streamArmed, extra]), armedEnv, true), /base bindings/);
+  }
+  await assert.rejects(checkFeatureStream(provider(base, streamArmed), { ...armedEnv, DEPLOY_SHA: 'f'.repeat(40) }, true),
+    /base bindings/);
+});
+
+test('API playback readback follows the Environment arm and disarm turns it off', async () => {
+  const armedEnv = { ...env, ...playbackEnv };
+  await checkFeatureApi(provider(apiPlayback(armed), streamArmed), armedEnv, true);
+  // The serving Stream must still be armed with the same custody fingerprint.
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed)), armedEnv, true), /Stream playback arm differs/);
+  const rotated = streamArmed.map(row => row.name === 'PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT'
+    ? plain(row.name, 'a'.repeat(64)) : row);
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed), rotated), armedEnv, true), /API playback arm differs/);
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed), streamArmed),
+    { ...armedEnv, EXPECTED_CUSTODY_FINGERPRINT: 'a'.repeat(64) }, true), /arm differs/);
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed).filter(row => row.name !== 'PRIVATE_LISTENING_COHORT'),
+    streamArmed), armedEnv, true), /API playback arm differs/);
+  // Wrangler inherits secrets, so the API refuses an inherited Stream read credential in either state.
+  for (const [bindings, state] of [[apiPlayback(armed), true], [base, false]]) {
+    await assert.rejects(checkFeatureApi(provider([...bindings, secret('PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID')],
+      streamArmed), state ? armedEnv : env, state), /base bindings/);
+  }
+  await assert.rejects(checkFeatureApi(provider(armed), armedEnv, true), /API playback arm differs/);
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed)), env, true), /not disarmed/);
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(base)), armedEnv, false), /not disarmed/);
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed).filter(row => row.name !== 'STREAM'), streamArmed),
+    armedEnv, true), /API playback arm differs/);
+});
+
+test('playback phases refuse the wrong order', async () => {
+  const zone = '9'.repeat(32);
+  const accepted = { ...env, ...playbackEnv, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+    PRODUCTION_DB_CA_CERTIFICATE_ID: ca };
+  const withZone = inner => async (path) => (path === '/zones/' + zone
+    ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path));
+  const phase = name => ({ ...accepted, ACCEPTED_MODE: name, PHASE: name });
+  // API arm with playback needs the same-build armed Stream first.
+  await assert.rejects(featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamOff)) }),
+    /playback arm differs/);
+  // With the Stream gate met, verification proceeds past it to the CA and Hyperdrive checks.
+  await assert.rejects(featureArm('verify:arm', phase('api-arm'), { api: withZone(provider(base, streamArmed)) }),
+    error => !/playback/.test(error.message) && /mtls_certificates|Hyperdrive/.test(error.message));
+  // Stream disarm needs the API playback route already off.
+  const off = { ...phase('stream-disarm'), PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'false' };
+  await assert.rejects(featureArm('stream-verify:off', off, { api: withZone(provider(apiPlayback(armed), streamArmed)) }),
+    /Disarm the API/);
+  await featureArm('stream-verify:off', off, { api: withZone(provider(base, streamArmed)) });
+  await assert.rejects(featureArm('stream-verify:arm', { ...phase('stream-arm'), PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'false' },
+    { api: withZone(provider(base)) }), /not enabled/);
+  // A Stream rearm would replace shared custody under a live API playback route.
+  await assert.rejects(featureArm('stream-verify:arm', phase('stream-arm'),
+    { api: withZone(provider(apiPlayback(armed), streamArmed)) }), /Disarm the API/);
+  await featureArm('stream-verify:arm', phase('stream-arm'), { api: withZone(provider(base, streamOff)) });
+  assert.equal((await featureArm('stream-readback:arm', phase('stream-arm'),
+    { api: withZone(provider(base, streamArmed)) })).version, streamVersion);
+});
+
+test('API playback custody is checked before deploy, and a deploy without playback drops the cohort', async () => {
+  const zone = '9'.repeat(32);
+  const accepted = { ...env, ...playbackEnv, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+    ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm', EXPECTED_CUSTODY_FINGERPRINT: 'f'.repeat(64) };
+  const withZone = inner => async (path) => (path === '/zones/' + zone
+    ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path));
+  await featureArm('custody:arm', accepted, { api: withZone(provider(base, streamArmed)) });
+  await assert.rejects(featureArm('custody:arm', { ...accepted, EXPECTED_CUSTODY_FINGERPRINT: 'a'.repeat(64) },
+    { api: withZone(provider(base, streamArmed)) }), /playback arm differs/);
+  await assert.rejects(featureArm('custody:arm', { ...accepted, PRIVATE_PLAYBACK_PRODUCTION_ENABLED: 'false' },
+    { api: withZone(provider(base, streamArmed)) }), /not enabled/);
+  const deletes = [];
+  const request = async (url, init) => {
+    deletes.push([url, init.method, init.headers.Authorization]);
+    return new Response(JSON.stringify({ success: true, errors: [], result: null }), { status: 200 });
+  };
+  const off = { ...accepted, DEPLOY_API_TOKEN: 'deploy-token' };
+  const withCohort = [...base, secret('PRIVATE_LISTENING_COHORT')];
+  await featureArm('drop-cohort:off', off, { api: withZone(provider(withCohort)), request });
+  assert.equal(deletes.length, 1);
+  assert.match(deletes[0][0], /\/workers\/scripts\/nntune-api\/secrets\/PRIVATE_LISTENING_COHORT$/);
+  assert.deepEqual(deletes[0].slice(1), ['DELETE', 'Bearer deploy-token']);
+  await featureArm('drop-cohort:off', off, { api: withZone(provider(base)), request });
+  assert.equal(deletes.length, 1);
+  // The off readback refuses a kept cohort.
+  await assert.rejects(checkFeatureApi(provider(withCohort), env, false), /not disarmed/);
+});
