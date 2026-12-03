@@ -467,6 +467,15 @@ pub(crate) enum BrowserSessionRoute<'a> {
     PrivateSession,
     PlayIssue,
     PlayHeartbeat,
+    PlayEnd(&'a str),
+}
+
+/// `POST /v1/plays/{play_id}/end`: one non-empty segment. The handler
+/// validates the play id itself.
+pub(crate) fn play_end_target(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/plays/")?
+        .strip_suffix("/end")
+        .filter(|play_id| !play_id.is_empty() && !play_id.contains('/'))
 }
 
 pub(crate) fn browser_route<'a>(method: &str, path: &'a str) -> Option<BrowserSessionRoute<'a>> {
@@ -482,6 +491,7 @@ pub(crate) fn browser_route<'a>(method: &str, path: &'a str) -> Option<BrowserSe
         ("PUT", "/v1/me/private-session") => Some(PrivateSession),
         ("POST", "/v1/plays") => Some(PlayIssue),
         ("POST", "/v1/plays/heartbeat") => Some(PlayHeartbeat),
+        ("POST", path) => play_end_target(path).map(PlayEnd),
         ("PUT", path) => like_track_target(path).map(LikeTrack),
         ("DELETE", path) => like_track_target(path).map(UnlikeTrack),
         _ => None,
@@ -524,8 +534,9 @@ pub fn scope_for_operation(method: &str, path: &str) -> RouteDecision {
     use RouteDecision::{Bearer, Deny, SessionOnly};
     if let Some(route) = browser_route(method, path) {
         return match route {
-            BrowserSessionRoute::PlayIssue => Bearer(Scope::PlaysWrite),
-            BrowserSessionRoute::PlayHeartbeat => Deny,
+            BrowserSessionRoute::PlayIssue
+            | BrowserSessionRoute::PlayHeartbeat
+            | BrowserSessionRoute::PlayEnd(_) => Bearer(Scope::StreamRead),
             _ => SessionOnly,
         };
     }

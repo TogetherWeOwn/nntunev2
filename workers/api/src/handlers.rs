@@ -7070,14 +7070,20 @@ where
 // binding, so subscription, the monthly hour cap, and the
 // one-concurrent-stream lease are all evaluated here before a grant is
 // minted (`crate::playback` documents the gate order and lease rules).
-// Cookie-session only for now: the scope map keeps `Bearer(PlaysWrite)`
-// on this path, so a presented native-rest bearer is gate-checked in
-// `handle()` (invalid keys plain-404 before dispatch, never rescued by a
-// cookie) but cannot mint until native bearer dispatch lands; the
-// heartbeat path is `Deny` in the scope map and never enters the gate.
+// Issue, heartbeat and end accept a cookie session (exact Origin) or an
+// in-scope `stream:read` bearer admitted by the gate in `handle()`
+// (invalid keys plain-404 before dispatch, never rescued by a cookie).
+// The client contract is `docs/playback-leases.md`.
 
 // Distinguishes private leases from paid leases when the cohort is disabled.
 pub(crate) const PRIVATE_PLAY_PREFIX: &str = "private_";
+
+/// Per-key budget for bearer playback calls (start, renewal, heartbeat,
+/// end), across every source IP. One play needs about six a minute (a
+/// heartbeat every 15 s plus renewals), so this admits dozens of
+/// concurrent plays while bounding one key's lease and grant work.
+pub(crate) const BEARER_PLAYBACK_REQUESTS_PER_MIN: u64 = 300;
+const BEARER_PLAYBACK_WINDOW_SECS: u64 = 60;
 
 fn is_private_play_id(play_id: &str) -> bool {
     // Standard play ids encode 16 bytes in 22 unpadded base64url characters.
@@ -7283,7 +7289,7 @@ where
 async fn play_issue<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    claims: SessionClaims,
+    user_id: &str,
     binding_verified: bool,
 ) -> Response
 where
@@ -7294,9 +7300,9 @@ where
 {
     let body = parse_body::<PlayIssueBody>(req);
     let issued = if binding_verified {
-        issue_play(ctx, &claims.user_id, body, true).await
+        issue_play(ctx, user_id, body, true).await
     } else {
-        issue_play_for_user(ctx, &claims.user_id, body).await
+        issue_play_for_user(ctx, user_id, body).await
     };
     match issued {
         Ok(issued) => issued.into_response(ctx.cfg),
@@ -7400,6 +7406,7 @@ where
     // touch either re-extends the same epoch or reports the caller
     // lost the lease between the read and now. Only legacy callers
     // fall through to new-start gates after a lost continuation.
+    let mut lost_continuation = false;
     if let (Some(play_id), Some(row)) = (body.play_id.as_deref(), lease.as_ref()) {
         if row.is_continuation(&body.session_id, play_id, &body.track_id, ctx.now) {
             if is_private_play_id(play_id) && private_deadline.is_none() {
@@ -7436,12 +7443,29 @@ where
                         deadline,
                     );
                 }
-                Ok(false) => {}
+                // The touch lost to a concurrent end, takeover or expiry:
+                // never fall through to a new start on a stale read.
+                Ok(false) => lost_continuation = true,
                 Err(_) => return Err(internal()),
             }
         }
     }
-    if strict_continuation && body.play_id.is_some() {
+    // A renewal that missed its continuation never replaces a play the
+    // same session has since started, nor revives one it ended. Only
+    // unbound legacy callers whose own play simply lapsed fall through to
+    // the new-start gates.
+    let stale_renewal = lost_continuation
+        || body.play_id.as_deref().is_some_and(|play_id| {
+            lease.as_ref().is_some_and(|row| {
+                row.session_id == body.session_id
+                    && if row.play_id == play_id {
+                        row.expires_at == 0
+                    } else {
+                        row.is_live(ctx.now)
+                    }
+            })
+        });
+    if (strict_continuation && body.play_id.is_some()) || stale_renewal {
         if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
             return Err(account_deleting_response());
         }
@@ -7588,7 +7612,7 @@ where
 async fn play_heartbeat<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    claims: SessionClaims,
+    user_id: &str,
 ) -> Response
 where
     S: Store + SingleUseStore,
@@ -7598,10 +7622,10 @@ where
 {
     // Same fence as issuance (ADR 0002 rule 3): a deleting account's
     // heartbeat is the typed 409, never an `active` extension.
-    if matches!(ctx.store.account_deleting(&claims.user_id).await, Ok(true)) {
+    if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
         return account_deleting_response();
     }
-    let private_deadline = match ctx.private_listening_deadline(&claims.user_id).await {
+    let private_deadline = match ctx.private_listening_deadline(user_id).await {
         Ok(deadline) => deadline,
         Err(response) => return response,
     };
@@ -7626,7 +7650,7 @@ where
     if !valid_client_session_id(&body.session_id) {
         return validation_failed("invalid session_id");
     }
-    let lease = match ctx.store.playback_lease(&claims.user_id).await {
+    let lease = match ctx.store.playback_lease(user_id).await {
         Ok(row) => row,
         Err(_) => return internal(),
     };
@@ -7651,7 +7675,7 @@ where
         match ctx
             .store
             .touch_playback_lease(
-                &claims.user_id,
+                user_id,
                 &body.session_id,
                 &body.play_id,
                 body.lease_epoch,
@@ -7667,7 +7691,7 @@ where
             // answers the typed 409; otherwise report the truth, do
             // not extend a lost lease.
             Ok(false) => {
-                if matches!(ctx.store.account_deleting(&claims.user_id).await, Ok(true)) {
+                if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
                     return account_deleting_response();
                 }
                 (crate::playback::LeaseHeartbeat::Superseded, None)
@@ -7682,6 +7706,100 @@ where
         body_json["lease_expires_at"] = serde_json::json!(expires);
     }
     json_response(200, body_json)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlayEndBody {
+    session_id: String,
+    lease_epoch: u64,
+}
+
+/// Release: `POST /v1/plays/{play_id}/end` frees the caller's lease at
+/// once, so a headless player can start its next track without waiting
+/// out the idle TTL. Always 200 for lease state: `released` freed it now,
+/// `expired` means the matching lease had already ended (including an
+/// earlier release, so retries are idempotent), and `superseded` means
+/// another holder owns the row, which is left untouched. A grant already
+/// minted for the play stays valid until its own expiry, exactly as after
+/// a takeover; bytes it fetches are still metered to the account.
+async fn play_end<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    user_id: &str,
+    play_id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::playback::{LeaseEnd, LeaseHeartbeat};
+
+    // Same fence and cohort gate as the heartbeat (ADR 0002 rule 3).
+    if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
+        return account_deleting_response();
+    }
+    let private_deadline = match ctx.private_listening_deadline(user_id).await {
+        Ok(deadline) => deadline,
+        Err(response) => return response,
+    };
+    let Some(body) = parse_body::<PlayEndBody>(req) else {
+        return validation_failed("invalid request");
+    };
+    if crate::private_playback::browser::is_browser_play(play_id)
+        || (is_private_play_id(play_id) && private_deadline.is_none())
+    {
+        return not_found();
+    }
+    if !valid_client_session_id(&body.session_id)
+        || !crate::ledger::is_valid_key_field(play_id, crate::ledger::MAX_PLAY_ID_LEN)
+    {
+        return validation_failed("invalid request");
+    }
+    let lease = match ctx.store.playback_lease(user_id).await {
+        Ok(row) => row,
+        Err(_) => return internal(),
+    };
+    let epoch = lease.as_ref().map_or(body.lease_epoch, |row| row.epoch);
+    let state = match LeaseHeartbeat::classify(
+        lease.as_ref(),
+        &body.session_id,
+        play_id,
+        body.lease_epoch,
+        ctx.now,
+    ) {
+        LeaseHeartbeat::Expired => LeaseEnd::Expired,
+        LeaseHeartbeat::Superseded => LeaseEnd::Superseded,
+        LeaseHeartbeat::Active => match ctx
+            .store
+            .release_playback_lease(
+                user_id,
+                &body.session_id,
+                play_id,
+                body.lease_epoch,
+                ctx.now,
+            )
+            .await
+        {
+            Ok(true) => LeaseEnd::Released,
+            // Zero rows: the lease was displaced or ended between the read
+            // and the write, or the deletion fence closed. Either way this
+            // caller holds nothing; the fence race answers the typed 409.
+            Ok(false) => {
+                if matches!(ctx.store.account_deleting(user_id).await, Ok(true)) {
+                    return account_deleting_response();
+                }
+                LeaseEnd::Superseded
+            }
+            Err(_) => return internal(),
+        },
+    };
+    json_response(
+        200,
+        serde_json::json!({"lease": state.as_str(), "lease_epoch": epoch}),
+    )
 }
 
 // --- Meter sink (internal) ---------------------------------------------------
@@ -9229,10 +9347,9 @@ pub(crate) fn preflight_response() -> Response {
 /// until its route lands the same way. A presented-but-invalid bearer fails
 /// closed here with that same plain 404 — uniform posture, never a distinct
 /// 401 that would disclose route existence — and is never rescued by a cookie.
-/// `POST /v1/plays` is the other landed exception: it runs as a
-/// cookie-session route behind the same gate, so a cookie-only caller is
-/// served by the handler while a gate-passing bearer still needs the session
-/// (native bearer issuance is a later slice).
+/// `POST /v1/plays`, its heartbeat and `/v1/plays/{play_id}/end` are the
+/// other landed exception: a gate-passing `stream:read` bearer is served as
+/// its own account, and a header-absent call uses the session cookie.
 pub async fn handle<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -9259,6 +9376,7 @@ where
     Box::pin(dispatch_request(ctx, req, expected_session_binding)).await
 }
 
+#[cfg(test)]
 async fn dispatch_browser_session<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -9271,9 +9389,56 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    dispatch_browser_route(ctx, req, route, expected, None).await
+}
+
+async fn dispatch_browser_route<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    route: crate::native_rest::BrowserSessionRoute<'_>,
+    expected: Option<&str>,
+    bearer: Option<(&str, &str)>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
     use crate::native_rest::BrowserSessionRoute::*;
 
-    let playback = matches!(route, PlayIssue | PlayHeartbeat);
+    let playback = matches!(route, PlayIssue | PlayHeartbeat | PlayEnd(_));
+    // The bearer gate already admitted an in-scope `stream:read` key for
+    // this exact operation. Select that auth mode alone: no cookie, Origin
+    // or session binding is read, and a presented bearer is never rescued
+    // by a cookie (an invalid one was answered before dispatch). Each key
+    // also spends its own playback request budget, whatever its source IP.
+    if let (true, Some((user_id, credential_id))) = (playback, bearer) {
+        match ctx
+            .store
+            .reserve_rate_limit(
+                credential_id,
+                "native_rest.playback_credential_min",
+                BEARER_PLAYBACK_REQUESTS_PER_MIN,
+                ctx.now,
+                BEARER_PLAYBACK_WINDOW_SECS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
+            Err(_) => return unavailable(),
+        }
+        return match route {
+            // Strict continuation: a renewal naming a play that is no
+            // longer live answers 409 instead of starting a new play, so a
+            // delayed renewal cannot displace the session's next track.
+            PlayIssue => play_issue(ctx, req, user_id, true).await,
+            PlayHeartbeat => play_heartbeat(ctx, req, user_id).await,
+            PlayEnd(play_id) => play_end(ctx, req, user_id, play_id).await,
+            _ => unreachable!("playback routes only"),
+        };
+    }
     let authenticated = if playback {
         ctx.authenticate(req, true).await
     } else {
@@ -9317,8 +9482,9 @@ where
         TastePut { .. } => me_taste_put(ctx, req, claims, binding).await,
         TasteClear { .. } => me_taste_clear(ctx, req, claims, binding).await,
         PrivateSession => me_private_session(ctx, req, claims).await,
-        PlayIssue => play_issue(ctx, req, claims, binding.is_some()).await,
-        PlayHeartbeat => play_heartbeat(ctx, req, claims).await,
+        PlayIssue => play_issue(ctx, req, &claims.user_id, binding.is_some()).await,
+        PlayHeartbeat => play_heartbeat(ctx, req, &claims.user_id).await,
+        PlayEnd(play_id) => play_end(ctx, req, &claims.user_id, play_id).await,
     }
 }
 
@@ -9350,6 +9516,7 @@ where
     // lookup budgets, so the arms reuse this row — never a second
     // `authorize_bearer` call, which would double-spend rate-limit budgets.
     let mut bearer_user: Option<String> = None;
+    let mut bearer_credential: Option<String> = None;
     let (bare_path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
     if let crate::native_rest::RouteDecision::Bearer(required) =
         crate::native_rest::scope_for_operation(&req.method, bare_path)
@@ -9359,7 +9526,10 @@ where
         // to the dispatch below.
         if req.authorization.is_some() {
             match authorize_bearer(ctx, req.authorization.as_deref(), required).await {
-                Ok(row) => bearer_user = Some(row.record.user_id.clone()),
+                Ok(row) => {
+                    bearer_user = Some(row.record.user_id.clone());
+                    bearer_credential = Some(row.record.id.clone());
+                }
                 Err(resp) => return resp,
             }
         }
@@ -9369,7 +9539,14 @@ where
         ADMIN_INVITE_WINDOWS_PATH,
     };
     if let Some(route) = browser_route(&req.method, &req.path) {
-        return dispatch_browser_session(ctx, req, route, expected_session_binding).await;
+        return dispatch_browser_route(
+            ctx,
+            req,
+            route,
+            expected_session_binding,
+            bearer_user.as_deref().zip(bearer_credential.as_deref()),
+        )
+        .await;
     }
     use listen_history_controls as listens;
     if let ("GET", Some(user_id)) = (
@@ -23859,52 +24036,6 @@ pub(crate) mod tests {
         assert_eq!(*h.store.playback_leases.borrow(), leases);
         assert_eq!(*h.store.play_windows.borrow(), windows);
         assert_eq!(*h.store.stream_seconds.borrow(), seconds);
-    }
-
-    #[test]
-    fn play_issue_in_scope_bearer_requires_origin_and_session() {
-        for occupied in [false, true] {
-            for (has_cookie, origin) in [
-                (false, None),
-                (false, Some(ORIGIN)),
-                (true, None),
-                (true, Some("https://wrong-origin.example")),
-            ] {
-                // Also pin ordering before configuration/body validation:
-                // an unconfigured minter + malformed body must still be 401.
-                for configured in [true, false] {
-                    let (mut h, cookie, secret) = play_bearer_harness("plays:write", occupied);
-                    if !configured {
-                        h.config.play_grant_secret = None;
-                    }
-                    let valid_body = serde_json::json!({
-                        "track_id": "track-9", "session_id": "new-tab", "takeover": true,
-                    })
-                    .to_string();
-                    let body = if configured {
-                        valid_body.as_bytes()
-                    } else {
-                        b"{"
-                    };
-                    assert_play_bearer_refused(
-                        &h,
-                        &secret,
-                        has_cookie.then_some(cookie.as_str()),
-                        origin,
-                        body,
-                        401,
-                    );
-                    let rows =
-                        block_on(h.store.native_credentials_for_user("user-plays-1")).unwrap();
-                    assert_eq!(rows.len(), 1);
-                    assert_eq!(
-                        rows[0].last_used_at,
-                        Some(NOW),
-                        "scope gate admitted bearer"
-                    );
-                }
-            }
-        }
     }
 
     #[test]
