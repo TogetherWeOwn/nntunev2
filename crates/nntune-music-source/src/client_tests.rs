@@ -127,6 +127,8 @@ fn caps_auth_and_bad_bodies_are_not_retried() {
         (reply(422, r#"{"error":"no_streamable_tracks"}"#), BadRequest),
         (reply(200, "not json"), BadResponse("invalid JSON")),
         (reply(200, &big), BadResponse("response too large")),
+        // A redirect the Worker transport surfaces (manual mode) is never followed.
+        (reply(302, ""), Server { status: 302 }),
         (reply(409, ""), Server { status: 409 }),
         (reply(501, ""), Server { status: 501 }),
     ];
