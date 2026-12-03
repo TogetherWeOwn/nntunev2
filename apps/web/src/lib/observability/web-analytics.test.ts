@@ -21,18 +21,10 @@ describe('webAnalyticsBeacon', () => {
 });
 
 describe('withWebAnalytics', () => {
-	it('leaves pages untouched when the beacon is off', () => {
-		expect(withWebAnalytics(PAGE, '')).toBe(PAGE);
-	});
-
 	it('inserts the beacon once, before the closing head tag', () => {
 		const beacon = webAnalyticsBeacon(TOKEN);
-		const html = withWebAnalytics(PAGE, beacon);
-		expect(html).toBe(PAGE.replace('</head>', `${beacon}</head>`));
-		expect(html.split(RUM_LOADER_SRC)).toHaveLength(2);
-	});
-
-	it('ignores chunks without a head', () => {
-		expect(withWebAnalytics('<main></main>', webAnalyticsBeacon(TOKEN))).toBe('<main></main>');
+		expect(withWebAnalytics(PAGE, beacon)).toBe(PAGE.replace('</head>', `${beacon}</head>`));
+		expect(withWebAnalytics('<main></main>', beacon)).toBe('<main></main>');
+		expect(withWebAnalytics(PAGE, '')).toBe(PAGE);
 	});
 });
