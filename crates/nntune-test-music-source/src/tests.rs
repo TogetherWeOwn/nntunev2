@@ -150,7 +150,7 @@ fn synthetic_flac_parses_end_to_end() {
             for _ in 0..le(&block[p..p + 4]) {
                 let n = le(&block[p + 4..p + 8]);
                 tags.push(String::from_utf8(block[p + 8..p + 8 + n].to_vec()).unwrap());
-                p += 8 + n;
+                p += 4 + n;
             }
             assert_eq!(p + 4, len, "comment block is fully consumed");
         }
