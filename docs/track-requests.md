@@ -10,8 +10,8 @@ it on.
 The API Worker var `TRACK_REQUESTS_ENABLED` must be exactly `"1"`. Any
 other value, or no value, leaves every route below answering a normally
 sized request with the plain unknown-path 404 before authentication or any
-database read. An oversized body is refused by the shared body limit
-before route matching (413), so it never reaches that 404. Migration
+database read. A body over the shared body limit is refused before route
+matching with `400 invalid_request`, so it never reaches that 404. Migration
 `0066_track_requests.sql` only adds tables and seeds paid-tier defaults.
 It changes no existing rows.
 
@@ -89,9 +89,11 @@ Request outcomes:
   `x-plan-limit: track_requests_month=<n>` and
   `x-plan-reset: next-utc-month`. Both headers are exposed to the
   configured web origin.
-  The refusal names no date. The web client dates it from the summary's
-  `resets_at` when it has one, and otherwise from the start of the next
-  UTC month, which is the same boundary.
+  The refusal names no date. The web client has two date sources: the
+  page's inline spent-quota line uses the summary's `resets_at`, while the
+  paywall dialog always uses the start of the next UTC month by the
+  browser clock. They differ only across a month rollover, when a summary
+  read before midnight UTC still names the earlier reset.
 - `403 forbidden` when the caller is not eligible.
 - `409 account_deleting` on any member POST while the account is in
   deletion grace, even once ineligible. No rate slot is claimed.
