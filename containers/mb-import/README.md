@@ -412,6 +412,107 @@ guard, final-chunk prune); `test-import.sh:555-565` (older dump leaves rows alon
 `migrations/0014_mb_import_resume_dlq.sql:28-29,46-49` (PK/unique swaps);
 `migrations/0030_mb_mirror_w6b.sql:103-114` (`table_name` check extension).)
 
+## Mirror slimming (0065)
+
+`migrations/0065_mb_mirror_slim.sql` drops storage that no query uses:
+the `mb_artist.sort_name` trigram index, and the
+`mb_recording.release_mbid` foreign key together with the index that
+served it. The column and every writer stay unchanged. The importer
+still files recordings whose release is missing as `fk_missing_release`
+(`import.sh` FK orphan split), and refresh and replay rewrite a
+recording whenever its canonical release changes. Serving, ingest
+matching, catalogue and art reads use primary keys, `mb_track`, the
+release title trigram and the release artist and group indexes, all of
+which remain.
+
+**Apply path: none yet, so `0065` ships dormant.** Merging it changes no
+database. No protected workflow can apply it today: `staging_apply.py`
+and the production schema lane select only `app` migrations, and the
+protected `mb-replay-staging.yml` dispatch is pinned to `0064`. Do not
+run `apply_migration.py` against the mirror by hand. The steps below
+start only after a reviewed change adds `0065` to a protected mirror
+apply path, and only after the Rank 168 production release is confirmed
+finished.
+Production reuses this mirror through a read-only Hyperdrive
+([personal production](../../docs/ops/personal-production.md)), so
+follow the [production release](../../CONTRIBUTING.md#production-releases)
+gate: a release reviewer must answer APPROVE for the exact merged `main`
+SHA and the `0065` manifest SHA-256, recorded in the task thread, with an
+announced catalogue read window, before step 1. Steps 0 to 7 then run
+through that protected path.
+
+0. Preflight, read only: `public.schema_migrations` on the mirror must
+   hold a receipt with the manifest SHA-256 for every mirror migration
+   before `0065`. The replay deploy creates `0064` without a receipt, and
+   the runner refuses `0065` while one is missing. Stop if any receipt is
+   missing or differs. Record a missing `0064` only through the
+   protected path's `--record-only` mode, after independently verifying its table matches
+   the exact file bytes, as a separately approved step; never use it to
+   skip a refusal. Check provider free disk: it must exceed the largest
+   table's total size plus its indexes and WAL for the rewrite, with the
+   50 GiB cap in mind.
+1. Record which applier is enabled (normally `nntunev2-mb-replay.timer`;
+   the export refresh timer must stay inactive while replay owns the
+   checkpoint). Disable and stop it and wait until its service is inactive.
+2. Take a fresh PlanetScale backup of the mirror branch, record its ID
+   and wait until the provider reports it complete. In the same quiet period, copy the replay state directory's
+   `source.sqlite` and checkpoint so both can be restored together.
+3. As the observer, run `mirror-size.sql` and keep the output as the
+   before measurement. Also record exact `count(*)` for the ten catalogue
+   tables; with writers stopped they must not change during the window.
+4. Apply `0065` through the protected path, only inside the announced read window: while its exclusive
+   lock request waits (the runner allows up to 10 s), later catalogue reads
+   queue behind it, past the Worker's 1500 ms database deadline. If it
+   refuses or the client loses its connection, read back
+   `public.schema_migrations` for the exact `0065` receipt and check all
+   three objects before retrying or continuing: a commit can land after
+   the client gave up.
+5. Reclaim space table by table, smallest first, as the table owner:
+   `SET lock_timeout = '500ms'; VACUUM (FULL, ANALYZE) public.mb_<table>;`
+   (retry a refused table when reads are quiet). Each run needs free
+   disk at least the table's total size from step 3 and blocks reads of
+   that table while it runs, so do this only while the mirror read
+   binding is unset or in an announced read window.
+6. Run `mirror-size.sql` again. Compare the ten exact counts with step 3
+   (they must match; `check-readiness.py` compares against the original
+   import evidence, so it can reject a mirror replay has since moved).
+   Run its release search and ordered recording probes. Post both
+   measurements.
+7. Ask for allocated disk to be reduced to about 1.3 times the measured
+   database size. Re-enable only the applier recorded in step 1 and
+   confirm its next packet applies.
+
+**Rollback.** Migrations are forward-only, so a rollback is a new,
+reviewed mirror migration applied the same way with the step 1 applier
+stopped. It runs inside the tracked runner's transaction, so it uses
+plain `CREATE INDEX`, which blocks writes but not reads:
+
+```sql
+CREATE INDEX IF NOT EXISTS mb_recording_release_idx
+    ON public.mb_recording (release_mbid);
+CREATE INDEX IF NOT EXISTS mb_artist_sort_name_trgm_idx
+    ON public.mb_artist USING gin (sort_name public.gin_trgm_ops);
+UPDATE public.mb_recording r SET release_mbid = NULL
+    WHERE release_mbid IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM public.mb_release p WHERE p.mbid = r.release_mbid);
+ALTER TABLE public.mb_recording ADD CONSTRAINT mb_recording_release_mbid_fkey
+    FOREIGN KEY (release_mbid) REFERENCES public.mb_release (mbid)
+    ON DELETE SET NULL NOT VALID;
+ALTER TABLE public.mb_recording VALIDATE CONSTRAINT mb_recording_release_mbid_fkey;
+```
+
+If the catalogue itself must be restored, restore the step 2 backup and
+the matching step 2 replay state together. The backup predates `0065`
+and its receipt, and the runner refuses any later mirror migration until
+that receipt exists. Keep the applier paused, re-apply exactly `0065`
+through the protected path first (any corrective migration only after
+it), then verify the `0065` receipt, its three schema effects and that
+the readers and the applier target the restored mirror before
+re-enabling the applier. The replay outbox can recover only one packet, so restoring the
+database alone, or pairing it with a later replay state, makes replay
+stop on a diverged checkpoint. The mirror can also be re-imported from the pinned CC0
+export.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw
