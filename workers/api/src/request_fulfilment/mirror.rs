@@ -56,38 +56,52 @@ pub(super) fn isrc_sql() -> String {
 
 /// Title key both sides share: lowercase alphanumerics only, so every pair
 /// the matcher's fold calls equal is kept (the matcher refilters exactly).
-const TITLE_KEY: &str = "regexp_replace(lower({}), '[^[:alnum:]]+', '', 'g')";
+/// The fold's letter-class apostrophe (U+02BC) and the case mappings Rust
+/// and Postgres may disagree on are removed or pinned first.
+const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
+     '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
 
 /// Artists by escaped `ILIKE` pattern `$1` (trigram-indexed, never Various
-/// Artists), their releases, then recordings on them titled like `$2` whose
-/// own release is by one of those artists, reported under that artist.
-/// One row always comes back; `over` says a bound was hit.
+/// Artists), their releases, then recordings on them titled like `$2`, one
+/// row per (recording, release artist). `over` says a bound was hit, or that
+/// some hit's own release is by an artist outside the match (a compilation
+/// credit is no proof of who performed it). One row always comes back.
 pub(super) fn artist_title_sql() -> String {
     let key = |col: &str| TITLE_KEY.replace("{}", col);
     let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
     format!(
         "WITH artists AS (SELECT mbid FROM mb_artist WHERE name ILIKE $1 \
            AND mbid <> '{VARIOUS_ARTISTS}'::uuid ORDER BY mbid LIMIT 21), \
-         releases AS (SELECT r.mbid FROM mb_release r \
+         releases AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
            WHERE r.artist_mbid IN (SELECT mbid FROM artists) ORDER BY r.mbid LIMIT 1001), \
-         hits AS (SELECT DISTINCT ON (rec.mbid) rec.mbid, rec.title, rec.duration_ms, \
-             ha.name AS artist_name \
-           FROM releases rel JOIN mb_track t ON t.release_mbid = rel.mbid \
+         hits AS (SELECT DISTINCT rec.mbid, rec.title, rec.duration_ms, a.name AS artist_name, \
+             coalesce(hr.artist_mbid NOT IN (SELECT mbid FROM artists) \
+               AND hr.artist_mbid <> '{VARIOUS_ARTISTS}'::uuid, false) AS foreign_home \
+           FROM releases rel JOIN mb_artist a ON a.mbid = rel.artist_mbid \
+           JOIN mb_track t ON t.release_mbid = rel.mbid \
            JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
-           JOIN mb_release hr ON hr.mbid = rec.release_mbid \
-           JOIN mb_artist ha ON ha.mbid = hr.artist_mbid \
-           WHERE ha.mbid IN (SELECT mbid FROM artists) AND {rec_key} = {src_key} \
-           ORDER BY rec.mbid LIMIT $3 + 1) \
+           LEFT JOIN mb_release hr ON hr.mbid = rec.release_mbid \
+           WHERE {rec_key} = {src_key} ORDER BY rec.mbid, artist_name LIMIT $3 + 1) \
          SELECT (SELECT count(*) FROM artists) > 20 OR (SELECT count(*) FROM releases) > 1000 \
-           OR (SELECT count(*) FROM hits) > $3 AS over, \
+           OR (SELECT count(*) FROM hits) > $3 \
+           OR coalesce((SELECT bool_or(foreign_home) FROM hits), false) AS over, \
            h.mbid::text AS mbid, h.title, h.duration_ms, h.artist_name, {isrcs} \
          FROM (SELECT 1) one LEFT JOIN hits h ON true"
     )
 }
 
-/// An `ILIKE` pattern for `artist`: wildcards escaped, any quote or dash a
-/// one-character wildcard, whitespace runs `%`. `None` unless some run of
-/// three alphanumerics keeps the trigram index selective.
+/// The characters the matcher's fold maps to an ASCII quote or dash.
+fn folds_to_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '"' | '-' | '\u{2018}' | '\u{2019}' | '\u{02bc}' | '\u{201c}' | '\u{201d}'
+    ) || ('\u{2010}'..='\u{2015}').contains(&c)
+}
+
+/// An `ILIKE` pattern for `artist`: wildcards escaped, anything the matcher
+/// folds to a quote or dash, or other non-ASCII punctuation, a one-character
+/// wildcard; whitespace runs `%`. `None` unless some run of three letters or
+/// ASCII digits keeps the trigram index selective.
 pub(super) fn artist_pattern(artist: &str) -> Option<String> {
     let (mut out, mut run, mut selective) = (String::new(), 0, false);
     for word in artist.split_whitespace() {
@@ -95,12 +109,14 @@ pub(super) fn artist_pattern(artist: &str) -> Option<String> {
             out.push('%');
         }
         for c in word.chars() {
-            run = if c.is_alphanumeric() { run + 1 } else { 0 };
+            let folded = folds_to_punctuation(c);
+            let letter = c.is_alphabetic() && !c.is_numeric();
+            let indexed = !folded && (letter || c.is_ascii_digit());
+            run = if indexed { run + 1 } else { 0 };
             selective |= run >= 3;
             match c {
                 '%' | '_' | '\\' => out.extend(['\\', c]),
-                c if c.is_alphanumeric() => out.push(c),
-                c if matches!(c, '\'' | '"' | '-') || !c.is_ascii() => out.push('_'),
+                c if folded || !(c.is_ascii() || c.is_alphanumeric()) => out.push('_'),
                 c => out.push(c),
             }
         }

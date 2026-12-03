@@ -12,7 +12,18 @@ fn artist_pattern_escapes_wildcards_loosens_punctuation_and_needs_a_selective_ru
     assert_eq!(p("Guns N\u{2019} Roses").as_deref(), Some("Guns%N_%Roses"));
     assert_eq!(p("Jay-Z \"x\"").as_deref(), Some("Jay_Z%_x_"));
     assert_eq!(p("Sigur R\u{f3}s").as_deref(), Some("Sigur%R\u{f3}s"));
-    for unselective in [" \t ", "U2", "%_%", "a-b-c", "ab cd"] {
+    assert_eq!(p("Guns N\u{2bc} Roses").as_deref(), Some("Guns%N_%Roses"));
+    assert_eq!(p("Rock\u{2bc}n\u{2bc}Roll").as_deref(), Some("Rock_n_Roll"));
+    for unselective in [
+        " \t ",
+        "U2",
+        "%_%",
+        "a-b-c",
+        "ab cd",
+        "a\u{2bc}b\u{2bc}c",
+        "\u{216b}\u{216b}\u{216b}",
+        "\u{2460}\u{2461}\u{2462}",
+    ] {
         assert_eq!(p(unselective), None, "{unselective:?}");
     }
 }
@@ -34,8 +45,10 @@ fn every_lookup_is_bound_and_a_cut_short_list_is_detectable() {
         "LIMIT $3 + 1)",
         "> 20 OR",
         "> 1000",
-        "> $3 AS over",
-        "ha.mbid IN (SELECT mbid FROM artists)",
+        "FROM hits) > $3 OR coalesce(",
+        "bool_or(foreign_home) FROM hits), false) AS over",
+        "hr.artist_mbid NOT IN (SELECT mbid FROM artists)",
+        "translate(rec.title, '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')",
         "coalesce(o.isrc = $4, false)",
     ] {
         assert!(text.contains(needle), "{needle}: {text}");
