@@ -595,22 +595,58 @@ test('a stored window holding healthy rows is reduced over its failures only', a
   }
 });
 
-test('legacy rate windows are discarded, keep their cooldown, and are never written', async () => {
+const legacyWindow = (cooldownUntil) => ({
+  windows: [{ start: START, end: START + 60000, count: 2, shards: 1, incomplete: false }],
+  lost: null, cooldownUntil,
+});
+
+test('upgrade discards legacy rate windows but keeps their cooldown', async () => {
   const h = await harness();
-  h.storage.data.set('windows:v1', {
-    windows: [{ start: START, end: START + 60000, count: 2, shards: 1, incomplete: false }],
-    lost: null, cooldownUntil: START + 300000,
-  });
+  h.storage.data.set('windows:v1', legacyWindow(START + 300000));
   h.storage.data.set(`rows:${START}:0`, [observation(true), observation(true)]);
   h.storage.alarm = START + 60000;
   await h.restart(); await h.close();
   assert.equal(h.calls.fetch.length, 0, 'a legacy rate window must not be evaluated as failure-only');
-  assert.deepEqual([...h.storage.data.keys()].filter((key) => !key.startsWith('windows:v2')), [],
-    'legacy state and shards are deleted');
+  assert.equal(h.storage.data.has(`rows:${START}:0`), false, 'legacy shards are deleted');
+  assert.deepEqual(h.storage.data.get('windows:v1'), { windows: [], lost: null, cooldownUntil: START + 300000 },
+    'a rollback finds no legacy window to misread, only the cooldown');
   h.clock.now = START + 120000; await ingestBreach(h);
-  assert.equal(h.storage.data.has('windows:v1'), false, 'a rollback must find no legacy window to misread');
   await h.restart(); await h.close(START + 180000);
   assert.equal(h.calls.fetch.length, 0, 'the legacy cooldown still suppresses delivery');
+  bounded(h);
+});
+
+test('a reserved cooldown is mirrored for a rollback and kept on re-upgrade', async () => {
+  const h = await harness();
+  await ingestBreach(h);
+  await h.restart(); await h.close();
+  assertPost(h);
+  const reserved = h.storage.data.get('windows:v2').cooldownUntil;
+  assert.ok(reserved > START);
+  assert.equal(h.storage.data.get('windows:v1').cooldownUntil, reserved, 'the previous build would honour it');
+  // Re-upgrade after the previous build reserved a later cooldown: keep the later one.
+  h.storage.data.set('windows:v1', { windows: [], lost: null, cooldownUntil: reserved + 1000 });
+  h.clock.now = START + 120000; await ingestBreach(h);
+  assert.equal(h.storage.data.get('windows:v2').cooldownUntil, reserved + 1000);
+  bounded(h);
+});
+
+test('re-upgrade drops windows the previous build saw traffic for and caps a far cooldown', async () => {
+  const h = await harness();
+  h.clock.now = START; await h.ingest(input([observation(true)]));
+  assert.equal(h.storage.data.get('windows:v2').windows.length, 1, 'control: a pending failure-only window');
+  // Rollback: the previous build opened its own rate window in the same minute.
+  h.storage.data.set('windows:v1', legacyWindow(START + 10 ** 9));
+  h.storage.data.set(`rows:${START}:0`, [observation(false), observation(true)]);
+  h.clock.now = START + 1000; await h.ingest(input([observation(true)]));
+  const state = h.storage.data.get('windows:v2');
+  assert.equal(state.windows.length, 1, 'only a fresh window remains');
+  assert.equal(state.windows[0].start, START + 1000, 'the pre-rollback window was discarded');
+  assert.equal(h.storage.data.has(`rows:${START}:0`), false);
+  assert.equal(h.storage.data.has(`rows:v2:${START}:0`), false);
+  assert.equal(state.cooldownUntil, START + 1000 + 300000, 'a carried cooldown is capped at one cooldown');
+  await h.restart(); await h.close(START + 61000);
+  assert.equal(h.calls.fetch.length, 0, 'one failure after re-upgrade cannot breach');
   bounded(h);
 });
 

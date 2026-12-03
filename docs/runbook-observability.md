@@ -134,7 +134,8 @@ attachment state in the private deployment record. Never record secret values.
    prohibit crossing a DO lifecycle migration. No new migration, Worker deletion,
    namespace deletion or durable-history deletion is an undo step here.
    Rolling back past the failure-only runtime is safe mid-window: that build
-   keeps its windows under `windows:v2`, which the previous build never reads.
+   keeps its windows under `windows:v2`, which the previous build never reads,
+   and mirrors its alert cooldown into the `windows:v1` record that build uses.
 3. On the first deployment there is no pre-creation version to restore. Keep the
    consumer unattached, pause the lane and preserve the Worker/namespace. Fix
    forward through an exact-head reviewed PR; do not invent a rollback ID.

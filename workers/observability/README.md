@@ -54,11 +54,13 @@ unconnected; this runtime is not a health probe, synthetic or auto-rollback.
   denominator the rate is always 100%, so the rule alerts when at least 2
   failures land in one window. Two is the fewest failures the old 20-invocation,
   >1/20 rule could ever breach on. The alert's window label ends `failures only`.
-- Failure-only windows are stored under `windows:v2` and `rows:v2:*`. The
-  first transaction after upgrade deletes the previous build's `windows:v1`
-  rate state and shards, keeping only its cooldown deadline. A rollback to the
-  previous build therefore finds no v1 window and cannot read a failure-only
-  sample as a complete rate sample.
+- Failure-only windows are stored under `windows:v2` and `rows:v2:*`. Every
+  write also leaves a window-free `windows:v1` record holding the shared
+  cooldown. The previous build's rate windows and shards are deleted on first
+  use, so a rollback finds only the cooldown and never a failure-only sample to
+  misread. On re-upgrade, if the previous build opened windows meanwhile,
+  pending v2 windows are discarded too, and the later cooldown is kept (capped
+  at one cooldown ahead).
   Only an eligible breach rendered by the existing renderer may attempt delivery.
   Closed shards/tombstones are cleaned and no alarm is rearmed when idle.
 - The alarm transaction removes closed windows and reserves a **global 300000ms

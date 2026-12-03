@@ -12,8 +12,8 @@ const DELIVERY_MS = 5000;
 const SHARD_ROWS = 64;
 const VALUE_BYTES = 65536;
 // Failure-only windows live under their own keys. The previous build's
-// rate windows (v1) hold healthy rows, so neither build may read the other's:
-// v1 state is discarded here, and a rollback finds no v1 window to misread.
+// rate windows (v1) hold healthy rows, so neither build may read the other's
+// windows. v1 keeps only a window-free record carrying the shared cooldown.
 const STATE_KEY = 'windows:v2';
 const LEGACY_STATE_KEY = 'windows:v1';
 const LEGACY_SHARD_LIMIT = Math.ceil(OBSERVATION_LIMIT / SHARD_ROWS);
@@ -130,21 +130,34 @@ const shardKeys = (window) => Array.from({ length: window.shards }, (_, i) => sh
 
 async function readState(tx) {
   const legacy = await tx.get(LEGACY_STATE_KEY);
-  const state = await tx.get(STATE_KEY);
-  if (legacy === undefined) return state ?? { windows: [], lost: null, cooldownUntil: 0 };
-  // Drop the legacy rate state and its bounded shards; keep only its cooldown.
-  const keys = [LEGACY_STATE_KEY];
-  for (const window of Array.isArray(legacy?.windows) ? legacy.windows.slice(0, 2) : []) {
-    if (!Number.isSafeInteger(window?.start)) continue;
-    for (let i = 0; i < LEGACY_SHARD_LIMIT; i += 1) keys.push(`rows:${window.start}:${i}`);
+  const state = await tx.get(STATE_KEY) ?? { windows: [], lost: null, cooldownUntil: 0 };
+  if (legacy === undefined) return state;
+  const legacyWindows = Array.isArray(legacy?.windows) ? legacy.windows.slice(0, 2) : [];
+  if (legacyWindows.length || (legacy?.lost ?? null) !== null) {
+    // The previous build ran since this one last wrote: its rate windows are
+    // unreadable here, and pending failure-only windows missed its traffic.
+    const legacyKeys = [];
+    for (const window of legacyWindows) {
+      if (!Number.isSafeInteger(window?.start)) continue;
+      for (let i = 0; i < LEGACY_SHARD_LIMIT; i += 1) legacyKeys.push(`rows:${window.start}:${i}`);
+    }
+    if (legacyKeys.length) await tx.delete(legacyKeys);
+    const pendingKeys = state.windows.flatMap(shardKeys);
+    if (pendingKeys.length) await tx.delete(pendingKeys);
+    state.windows = [];
+    state.lost = null;
   }
-  await tx.delete(keys);
-  const cooldownUntil = Number.isSafeInteger(legacy?.cooldownUntil) ? legacy.cooldownUntil : 0;
-  return state ?? { windows: [], lost: null, cooldownUntil };
+  // Keep the later cooldown across builds, never more than one cooldown ahead.
+  const carried = Number.isSafeInteger(legacy?.cooldownUntil)
+    ? Math.min(legacy.cooldownUntil, Date.now() + COOLDOWN_MS) : 0;
+  state.cooldownUntil = Math.max(state.cooldownUntil, carried);
+  return state;
 }
 
 async function saveState(tx, state) {
   await tx.put(STATE_KEY, state);
+  // A window-free v1 record carries the cooldown, so a rollback still honours it.
+  await tx.put(LEGACY_STATE_KEY, { windows: [], lost: null, cooldownUntil: state.cooldownUntil });
   const deadlines = state.windows.map((window) => window.end);
   if (state.lost !== null) deadlines.push(state.lost.end);
   if (deadlines.length) await tx.setAlarm(Math.min(...deadlines));
