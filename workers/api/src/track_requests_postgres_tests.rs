@@ -658,7 +658,10 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         ))
         .await
         .unwrap();
-    assert!(!admin_sweep_on(&mut client, ADMIN, NOW + 6).await.unwrap());
+    assert_eq!(
+        admin_queue_on(&mut client, ADMIN, NOW + 6).await.unwrap(),
+        None
+    );
     // A deletion-fenced member's read sweeps nothing either.
     assert!(!member_sweep_on(&mut client, DELETING, NOW + 6)
         .await

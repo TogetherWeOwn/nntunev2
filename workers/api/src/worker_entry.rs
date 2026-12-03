@@ -6989,15 +6989,15 @@ impl Store for PgStore {
         .await
     }
 
-    async fn admin_sweep_track_requests(
+    async fn admin_track_requests(
         &self,
         actor_user_id: &str,
         now: u64,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<Vec<crate::track_requests::TrackRequestRow>>, StoreError> {
         Self::bounded(
             async {
                 let mut client = self.connect().await?;
-                crate::track_requests::admin_sweep_on(&mut client, actor_user_id, now).await
+                crate::track_requests::admin_queue_on(&mut client, actor_user_id, now).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7022,19 +7022,6 @@ impl Store for PgStore {
                     }
                     None => crate::track_requests::sweep_fulfilled_on(&client, now, None).await,
                 }
-            },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
-    async fn admin_track_requests(
-        &self,
-    ) -> Result<Vec<crate::track_requests::TrackRequestRow>, StoreError> {
-        Self::bounded(
-            async {
-                let client = self.connect().await?;
-                crate::track_requests::admin_requests_on(&client).await
             },
             TOTAL_TIMEOUT_MS,
         )
