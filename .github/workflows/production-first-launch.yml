@@ -81,7 +81,8 @@ jobs:
             ${{ vars.PRODUCTION_FIRST_LAUNCH_MODE != '' || vars.PRODUCTION_ACCEPTED_SHA != '' ||
                 vars.PRODUCTION_MIGRATED_SHA != '' || vars.PRODUCTION_DB_CA_CERTIFICATE_ID != '' ||
                 secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_SMOKE_CUSTODY != '' ||
-                vars.PRODUCTION_REPLACED_API_SHA != '' || vars.PRODUCTION_MAINTENANCE_SHA != '' ||
+                vars.PRODUCTION_REPLACED_API_SHA != '' || vars.PRODUCTION_REPLACED_API_DEPLOYMENT != '' ||
+                vars.PRODUCTION_REPLACED_API_VERSION != '' || vars.PRODUCTION_MAINTENANCE_SHA != '' ||
                 secrets.PRODUCTION_API_DEPLOY_TOKEN != '' || secrets.PRODUCTION_EDGE_API_TOKEN != '' ||
                 secrets.PRODUCTION_HYPERDRIVE_API_TOKEN != '' ||
                 secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' ||
@@ -201,10 +202,16 @@ jobs:
           PHASE: ${{ inputs.phase }}
           QUALIFY: ${{ inputs.qualify_first_launch }}
           REPLACED_API_SHA: ${{ vars.PRODUCTION_REPLACED_API_SHA }}
+          REPLACED_API_DEPLOYMENT: ${{ vars.PRODUCTION_REPLACED_API_DEPLOYMENT }}
+          REPLACED_API_VERSION: ${{ vars.PRODUCTION_REPLACED_API_VERSION }}
         run: |
           set -euo pipefail
           mode="$PHASE"
-          if [[ "$QUALIFY" == true ]]; then test -z "$REPLACED_API_SHA"; mode="qualify-$PHASE"; fi
+          if [[ "$QUALIFY" == true ]]; then
+            mode="qualify-$PHASE"
+            if [[ "$PHASE" != api ]]; then test -z "$REPLACED_API_SHA"; fi
+          fi
+          if [[ "$mode" != qualify-api ]]; then test -z "$REPLACED_API_DEPLOYMENT$REPLACED_API_VERSION"; fi
           [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$mode" && "$DOMAIN" == nntune.com && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           printf 'ACCEPTED_MODE=%s\n' "$PHASE" >> "$GITHUB_ENV"
       - name: Ensure the PostgreSQL client for database phases
@@ -307,6 +314,9 @@ jobs:
           HYPERDRIVE_ID_PROD: ${{ vars.HYPERDRIVE_ID_PROD }}
           PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
           PRODUCTION_REPLACED_API_SHA: ${{ vars.PRODUCTION_REPLACED_API_SHA }}
+          PRODUCTION_REPLACED_API_DEPLOYMENT: ${{ vars.PRODUCTION_REPLACED_API_DEPLOYMENT }}
+          PRODUCTION_REPLACED_API_VERSION: ${{ vars.PRODUCTION_REPLACED_API_VERSION }}
+          QUALIFY_FIRST_LAUNCH: ${{ inputs.qualify_first_launch }}
           PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
           PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
           PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
@@ -370,6 +380,8 @@ jobs:
           PRODUCTION_SMOKE_PREPARATION: ${{ secrets.PRODUCTION_SMOKE_PREPARATION }}
           PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
           PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
+          PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
+          PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
           PRODUCTION_INVITES_REQUIRED: "true"
           PRODUCTION_SUBSONIC_ENABLED: "false"
           SESSION_SECRET_BASE64: ${{ secrets.PRODUCTION_SESSION_SECRET_BASE64 }}
@@ -381,7 +393,8 @@ jobs:
           umask 077
           trap 'for file in "$RUNNER_TEMP"/smoke-*-secrets.json; do if test -f "$file"; then rm -- "$file"; fi; done' EXIT
           python3 -EsB ci/production_smoke_config.py
-          unset PRODUCTION_SMOKE_PREPARATION SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
+          unset PRODUCTION_SMOKE_PREPARATION PRODUCTION_DB_HOST PRODUCTION_DB_RUNTIME_LOGIN
+          unset SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-smoke-wrangler.log"
           node --input-type=module -e '
             import {cloudflare} from "./ci/production-first-launch-provider.mjs";

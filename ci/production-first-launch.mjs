@@ -232,9 +232,23 @@ export async function firstLaunch(mode, env, { api = cloudflare(env.CLOUDFLARE_A
   requireMatch(HEX.test(hyperdrive), 'Production Hyperdrive pin differs');
   await checkHyperdrive(api, pins, env);
   if (mode === 'api-preflight') {
+    const { PRODUCTION_REPLACED_API_SHA: prior, PRODUCTION_REPLACED_API_DEPLOYMENT: deployment,
+      PRODUCTION_REPLACED_API_VERSION: version } = env;
+    const replaceQualified = env.QUALIFY_FIRST_LAUNCH === 'true' && Boolean(prior || deployment || version);
+    if (replaceQualified) {
+      requireMatch(SHA.test(prior) && prior !== sha && UUID.test(deployment) && UUID.test(version),
+        'Unrouted API predecessor approval is incomplete');
+    }
     const existing = await api(`/accounts/${account}/workers/scripts/${API}/settings`, 'GET', undefined, true);
-    if (existing === null) return { deploy: true };
-    const live = await checkApi(api, pins, env.PRODUCTION_REPLACED_API_SHA);
+    if (existing === null) {
+      requireMatch(!replaceQualified, 'Approved unrouted API predecessor is missing');
+      return { deploy: true };
+    }
+    const live = await checkApi(api, pins, prior);
+    if (replaceQualified) {
+      requireMatch(live.build === prior && live.id === deployment && live.version === version,
+        'Serving API differs from the approved unrouted predecessor');
+    }
     if (live.build === sha) return { deploy: false };
     const workers = await listing(api, `/accounts/${account}/workers/workers`);
     const matches = workers.filter(worker => worker.name === API);

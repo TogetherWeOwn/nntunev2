@@ -53,7 +53,18 @@ after release approval. Dispatch from protected main with the approved SHA and p
 
 For a green exact candidate with enrolled Product and QA approval, use the protected `qualify-<phase>` acceptance mode and `qualify_first_launch=true`. Keep the apex on Access-protected Web maintenance. Prepare the separate `nntunev2_production_smoke` database, synthetic identities, five verified Hyperdrives and the companion admission. Use only the dedicated versioned `nntune-prod-smoke` bucket behind the paced origin.
 
+For a qualified API successor before cutover, verify the existing migration
+manifest and ledger against the successor before setting `PRODUCTION_MIGRATED_SHA`.
+In the protected `qualify-api` phase, pin the unrouted predecessor's build,
+deployment and version in `PRODUCTION_REPLACED_API_SHA`,
+`PRODUCTION_REPLACED_API_DEPLOYMENT` and `PRODUCTION_REPLACED_API_VERSION`.
+Clear those pins before the next phase.
+
 Set `PRODUCTION_SMOKE_PREPARATION` and run `smoke-prepare` with the protected qualification mode. Pin the candidate, account, scope, cutoff, resting and uploaded versions, synthetic sessions, companion and observation IDs, database OID and four object keys in `PRODUCTION_SMOKE_CUSTODY`. Use the same cutoff in the private cohort and both arms. Issue the prepared activation promptly within 30 minutes and supply the matching `smoke_scope`.
+The preparation plan carries bare SQL roles. Hyperdrive origin logins append
+the branch suffix from the protected production runtime login and use the same
+production database host. The generated Worker secrets retain the bare roles
+for the SQL identity checks.
 
 Both Workers are restored and their armed versions retired before removing fixtures and proving absence. Use the same-SHA successful run ID as `production_smoke_run_id` for promotion. Preserve recovery custody until cleanup is verified.
 
