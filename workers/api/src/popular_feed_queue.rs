@@ -39,8 +39,11 @@ fn is_mbid(s: &str) -> bool {
         })
 }
 
-/// Queues up to `budget` matched recordings. A store error stops the run;
-/// jobs already queued stay (each insert is idempotent on its id).
+/// Queues up to `budget` matched recordings. Each job is stamped with the
+/// trusted clock as it is admitted, never before `now` (the run's start),
+/// so a slow run can't date its jobs early and free daily-cap room before
+/// they are 24 hours old. A store error stops the run; jobs already queued
+/// stay (each insert is idempotent on its id).
 pub async fn enqueue_matched<D: FulfilmentDeps>(
     deps: &D,
     recording_mbids: &[&str],
@@ -65,7 +68,11 @@ pub async fn enqueue_matched<D: FulfilmentDeps>(
             break;
         }
         let id = auto_popular_request_id(&target);
-        match enqueue_request(deps, &id, target, Requester::AutoFeed, now).await? {
+        let clock = deps
+            .now_unix()
+            .map(|t| i64::try_from(t).unwrap_or(i64::MAX));
+        let at = clock.map_or(now, |t| t.max(now));
+        match enqueue_request(deps, &id, target, Requester::AutoFeed, at).await? {
             EnqueueOutcome::Queued => out.queued.push(id),
             EnqueueOutcome::AlreadyQueued => out.existing += 1,
             EnqueueOutcome::Disabled => {

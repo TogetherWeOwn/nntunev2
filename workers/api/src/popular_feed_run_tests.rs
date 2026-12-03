@@ -152,6 +152,27 @@ fn repeated_runs_never_pass_the_daily_cap() {
 }
 
 #[test]
+fn a_slow_run_dates_its_jobs_at_admission() {
+    let (d, s, m) = (deps(), settings(1, 1), Fake::default());
+    // The run starts at 0 but admits its job 30 s later.
+    *d.clock.borrow_mut() = vec![30];
+    assert_eq!(queued(&run(&d, &s, &m, 0)), [id(RECS[0])]);
+    assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 30);
+
+    // A run starting a day after the first run's start still sees that job.
+    *d.clock.borrow_mut() = vec![DAY as u64 + 1];
+    let next = run(&d, &s, &m, DAY).unwrap();
+    assert_eq!((next.created_before, next.budget), (1, 0));
+    assert!(next.enqueue.queued.is_empty());
+
+    // A clock behind the run's start never dates a job before it.
+    let (d, m) = (deps(), Fake::default());
+    *d.clock.borrow_mut() = vec![5];
+    run(&d, &s, &m, 50);
+    assert_eq!(d.store.job(&id(RECS[0])).unwrap().created_at, 50);
+}
+
+#[test]
 fn a_human_join_still_counts_against_the_cap() {
     let (d, s, m) = (deps(), settings(5, 2), Fake::default());
     assert_eq!(queued(&run(&d, &s, &m, 0)), [id(RECS[0]), id(RECS[1])]);
