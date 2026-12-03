@@ -12736,6 +12736,15 @@ mod tests {
     fn trial_and_smoke_connections_redial_every_store_call() {
         let gates = [None, Some(Some(false)), Some(Some(true)), Some(None)];
         assert_eq!(gates.map(reuses_app_connection), [true, true, false, false]);
+        // Production reads the gate from Env before it may take the idle client.
+        let connect = include_str!("worker_entry.rs")
+            .split_once("fn connect(&self) -> Result<crate::postgres::PooledClient")
+            .unwrap()
+            .1;
+        let gate = connect
+            .find("self.env.as_ref().map(trial_database_armed)")
+            .unwrap();
+        assert!(gate < connect.find("take_open").unwrap());
     }
 
     #[test]

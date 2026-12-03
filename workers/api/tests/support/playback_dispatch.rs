@@ -251,20 +251,10 @@ async fn an_expired_loan_is_discarded_so_the_next_store_call_dials_fresh() {
         })
         .await;
     assert!(expired, "the 100 ms budget must cut pg_sleep(5) off");
-    assert_eq!(
-        reused, first,
-        "a finished loan returns its connection for reuse"
-    );
+    assert_eq!(reused, first, "a finished loan is reused");
     assert_ne!(after_expiry, first, "the cut-off loan must never be reused");
-    assert!(
-        closed,
-        "a closed arming gate (past the smoke deadline) must not reuse the idle client"
-    );
-    assert_eq!(
-        checkouts.get(),
-        2,
-        "only the expiry forces a second connection"
-    );
+    assert!(closed, "a closed gate must not reuse the client");
+    assert_eq!(checkouts.get(), 2, "only the expiry redials");
 }
 
 #[tokio::test]
