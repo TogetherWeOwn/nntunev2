@@ -10109,61 +10109,31 @@ mod tests {
     }
 
     #[test]
-    fn art_advertising_covers_the_paged_tracks_envelope() {
-        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
-        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
-        for (path, body) in [
-            ("/v1/tracks", serde_json::json!([row.clone()])),
+    fn route_path_keeps_the_query_only_for_paged_lists() {
+        for (method, path, url, want) in [
             (
+                Method::Get,
                 "/v1/tracks",
-                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
+                "/v1/tracks?limit=2",
+                "/v1/tracks?limit=2",
+            ),
+            (Method::Get, "/v1/tracks", "/v1/tracks", "/v1/tracks"),
+            (
+                Method::Get,
+                "/v1/releases",
+                "/v1/releases?limit=2",
+                "/v1/releases",
+            ),
+            (
+                Method::Head,
+                "/v1/tracks",
+                "/v1/tracks?limit=2",
+                "/v1/tracks",
             ),
         ] {
-            let mut response = handlers::Response {
-                status: 200,
-                body: body.to_string(),
-                set_cookie: None,
-                retry_after: None,
-                extra_headers: Vec::new(),
-            };
-            catalogue_art::advertise("https://art.nntune.com", path, &mut response);
-            let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-            let url = body
-                .get("items")
-                .map(|items| &items[0])
-                .or_else(|| body.get(0))
-                .unwrap_or(&body)["art_url"]
-                .clone();
-            assert_eq!(url, want.as_str(), "{path}");
+            let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
+            assert_eq!(route_path(method, path.into(), parse), want, "{url}");
         }
-    }
-
-    #[test]
-    fn route_path_keeps_the_query_only_for_paged_lists() {
-        let url = |query: &'static str| {
-            move || url::Url::parse(&format!("https://api.example{query}")).ok()
-        };
-        assert_eq!(
-            route_path(Method::Get, "/v1/tracks".into(), url("/v1/tracks?limit=2")),
-            "/v1/tracks?limit=2"
-        );
-        assert_eq!(
-            route_path(Method::Get, "/v1/tracks".into(), url("/v1/tracks")),
-            "/v1/tracks"
-        );
-        assert_eq!(
-            route_path(
-                Method::Get,
-                "/v1/releases".into(),
-                url("/v1/releases?limit=2")
-            ),
-            "/v1/releases"
-        );
-        assert_eq!(
-            route_path(Method::Head, "/v1/tracks".into(), url("/v1/tracks?limit=2")),
-            "/v1/tracks"
-        );
     }
 
     #[test]

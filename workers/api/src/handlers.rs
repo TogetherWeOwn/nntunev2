@@ -32520,7 +32520,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tracks_cursor_pages_through_the_api_and_keeps_the_bare_array() {
-        let h = harness();
+        let h = peppered_harness();
         seed_user(&h, "u1", "a@example.com");
         let cookie = magic_login(&h, "a@example.com");
         for n in [11, 12, 21] {
@@ -32548,6 +32548,28 @@ pub(crate) mod tests {
         let last = get(&format!("/v1/tracks?cursor={cursor}&limit=2"));
         assert_eq!(mbids(&last), [paged_ids(21).1]);
         assert!(last["next_cursor"].is_null());
+        // A scoped bearer pages the same way: the gate scopes the bare path.
+        let key = mint_call(
+            &h,
+            &cookie,
+            serde_json::json!({"scopes": ["library:read"], "ttl_secs": 3600}),
+        );
+        let key = format!(
+            "Bearer {}",
+            mint_secret(&serde_json::from_str(&key.body).unwrap())
+        );
+        let bearer = |path: &str| {
+            let resp = h.call_bearer("GET", path, Some(key.clone()));
+            assert_eq!(resp.status, 200, "{path}: {}", resp.body);
+            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+        };
+        let page = bearer("/v1/tracks?limit=2");
+        assert_eq!(mbids(&page), mbids(&first));
+        let next = bearer(&format!(
+            "/v1/tracks?cursor={}&limit=2",
+            page["next_cursor"].as_str().unwrap()
+        ));
+        assert_eq!(mbids(&next), [paged_ids(21).1]);
         let bare = get("/v1/tracks");
         assert_eq!(bare.as_array().unwrap().len(), 3);
         assert_eq!(bare[0]["mbid"], paged_ids(11).1.as_str());
