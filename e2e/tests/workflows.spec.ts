@@ -4042,9 +4042,10 @@ test.describe('headless staging acceptance workflow', () => {
     const bin = mkdtempSync(join(process.env.PAPERCLIP_RUN_SCRATCH_DIR || tmpdir(), 'acceptance-stub-'));
     try {
       const marker = join(bin, 'ran');
-      writeFileSync(join(bin, 'python3'), `#!/bin/sh\necho "$@" > "${marker}"\n`);
+      // The marker path reaches the stub as data, never as shell source.
+      writeFileSync(join(bin, 'python3'), '#!/bin/sh\necho "$@" > "$ACCEPTANCE_STUB_MARKER"\n');
       chmodSync(join(bin, 'python3'), 0o755);
-      const result = runShell(script!, { ...env, PATH: `${bin}:${process.env.PATH}` });
+      const result = runShell(script!, { ...env, ACCEPTANCE_STUB_MARKER: marker, PATH: `${bin}:${process.env.PATH}` });
       return { ...result, args: existsSync(marker) ? readFileSync(marker, 'utf8').trim() : undefined };
     } finally {
       rmSync(bin, { recursive: true, force: true });
