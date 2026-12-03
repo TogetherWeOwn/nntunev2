@@ -23,6 +23,26 @@ KOFRA = {
     "KOFRA_S3_BUCKET": "nntune-prod",
     "KOFRA_S3_RO_SECRET_ACCESS_KEY": "synthetic-omitted-secret",
 }
+import base64 as _b64
+import hashlib as _hashlib
+import hmac as _hmac
+
+PEPPER = "W1tb" * 11
+BEARER = "ntk_" + "K" * 43
+HMAC = _hmac.new(_b64.urlsafe_b64decode(PEPPER), BEARER.encode(), _hashlib.sha256).hexdigest()
+POLICY = ('{"environment":"00000000-0000-4000-8000-000000000001","library":"00000000-0000-4000-8000-000000000002",'
+          '"configuration":"00000000-0000-4000-8000-000000000003","root_version":"00000000-0000-4000-8000-000000000004",'
+          '"credentials":[{"id":"fixture_credential","hmac_sha256":"' + HMAC + '"}]}')
+INGEST = {
+    "PRODUCTION_PROGRAMMATIC_INGEST_POLICY": POLICY, "PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT": "3b" * 32,
+    "PRODUCTION_DATABASE_OID": "24680", "PRODUCTION_NATIVE_REST_PEPPER_BASE64": PEPPER,
+    "PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER": BEARER,
+    "PRODUCTION_NATIVE_REST_PEPPER_VERSION": "1",
+    "PRODUCTION_PROGRAMMATIC_INGEST_SEED": (
+        '{"environment":"00000000-0000-4000-8000-000000000001","library":"00000000-0000-4000-8000-000000000002",'
+        '"user_id":"owner","credential_id":"fixture_credential","key_prefix":"ntk_fixture",'
+        '"key_hmac":"' + HMAC + '","pepper_version":"1","expires_at":"1800000000"}'),
+}
 PLAYBACK = {f"PRIVATE_PLAYBACK_PRODUCTION_{name}": f"00000000-0000-4000-8000-00000000000{index}"
             for index, name in enumerate(("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION"), 1)}
 
@@ -82,7 +102,7 @@ class ProductionLaunchConfig(unittest.TestCase):
 
     def test_armed_workers_pin_kofra_roles_and_omit_credentials_from_config(self):
         auth, writer = "d" * 32, "e" * 32
-        env = BASE | KOFRA | PLAYBACK | {
+        env = BASE | KOFRA | PLAYBACK | INGEST | {
             "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
             "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth, "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
             "KOFRA_S3_RW_ACCESS_KEY_ID": "FIXTUREWRITE", "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-writer",
@@ -98,7 +118,12 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(stream["vars"]["PRIVATE_PLAYBACK_S3_BUCKET"], "nntune-prod")
         self.assertEqual(launch.kofra_secrets(env, "api", api), {
             "KOFRA_S3_RW_ACCESS_KEY_ID": "FIXTUREWRITE", "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-writer",
+            "PROGRAMMATIC_INGEST_POLICY": launch.json.dumps(launch.json.loads(POLICY), separators=(",", ":"),
+                                                            sort_keys=True),
+            "PROGRAMMATIC_INGEST_MEDIA_ROOT": "3b" * 32, "PROGRAMMATIC_INGEST_DATABASE_OID": "24680",
+            "NATIVE_REST_PEPPER_BASE64": "W1tb" * 11, "NATIVE_REST_PEPPER_VERSION": "1",
         })
+        self.assertNotIn("3b" * 32, repr(api))
         self.assertEqual(launch.kofra_secrets(env, "stream", stream), {
             "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID": "FIXTUREREAD",
             "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY": "synthetic-omitted-secret",
@@ -108,6 +133,48 @@ class ProductionLaunchConfig(unittest.TestCase):
             launch.kofra_secrets(env, "api", launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,)))
         with self.assertRaisesRegex(ValueError, "KOFRA_S3_BUCKET"):
             launch.stream_config(env | {"KOFRA_S3_BUCKET": "nntune-staging"})
+
+    def test_ingest_secrets_refuse_malformed_policy_and_root(self):
+        launch.ingest_secrets(INGEST)
+        loads = launch.json.loads
+        bad_policies = [
+            "", "[]", "{}", POLICY.replace("4000", "1000", 1),
+            launch.json.dumps({**loads(POLICY), "extra": 1}),
+            launch.json.dumps({**loads(POLICY), "credentials": []}),
+            launch.json.dumps({**loads(POLICY), "credentials": loads(POLICY)["credentials"] * 2}),
+            POLICY.replace(HMAC, HMAC.upper()),
+        ]
+        for policy in bad_policies:
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, "POLICY"):
+                launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_POLICY": policy})
+        seed = loads(INGEST["PRODUCTION_PROGRAMMATIC_INGEST_SEED"])
+        for change in ({"credential_id": "other"}, {"key_hmac": "e" * 64}, {"library": seed["environment"]},
+                       {"pepper_version": "2"}):
+            with self.subTest(seed=change), self.assertRaisesRegex(ValueError, "SEED"):
+                launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_SEED": launch.json.dumps(seed | change)})
+        # Padded, standard-alphabet, short and non-canonical peppers would break the live API.
+        for pepper in ("W1tb" * 10 + "W1s=", "+" * 43, "W1tb" * 10 + "W1", "W1tb" * 10 + "W1t"):
+            with self.subTest(pepper=pepper), self.assertRaisesRegex(ValueError, "PEPPER_BASE64"):
+                launch.ingest_secrets(INGEST | {"PRODUCTION_NATIVE_REST_PEPPER_BASE64": pepper})
+        for bearer in ("", "ntk_" + "K" * 42 + "-", "ntk_" + "L" * 43):
+            with self.subTest(bearer=bearer), self.assertRaisesRegex(ValueError, "SMOKE_BEARER"):
+                launch.ingest_secrets(INGEST | {"PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER": bearer})
+        # Both ends of the Worker's 32..256-byte pepper range are accepted.
+        for size in (32, 256):
+            pepper = _b64.urlsafe_b64encode(bytes(range(size % 256)) if size < 256 else bytes(range(256))).rstrip(b"=")
+            pepper = pepper.decode()
+            digest = _hmac.new(_b64.urlsafe_b64decode(pepper + "=" * (-len(pepper) % 4)), BEARER.encode(),
+                               _hashlib.sha256).hexdigest()
+            env = INGEST | {"PRODUCTION_NATIVE_REST_PEPPER_BASE64": pepper,
+                            "PRODUCTION_PROGRAMMATIC_INGEST_POLICY": POLICY.replace(HMAC, digest),
+                            "PRODUCTION_PROGRAMMATIC_INGEST_SEED":
+                                INGEST["PRODUCTION_PROGRAMMATIC_INGEST_SEED"].replace(HMAC, digest)}
+            with self.subTest(size=size):
+                self.assertEqual(launch.ingest_secrets(env)["NATIVE_REST_PEPPER_BASE64"], pepper)
+        for key, bad in (("PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT", "3B" * 32),
+                         ("PRODUCTION_DATABASE_OID", "0"), ("PRODUCTION_NATIVE_REST_PEPPER_VERSION", "")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                launch.ingest_secrets(INGEST | {key: bad})
 
     def test_storage_refuses_other_origins_and_buckets(self):
         for key, bad in (
