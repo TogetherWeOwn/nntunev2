@@ -162,6 +162,16 @@ test('ingest-hyperdrive creates both configs with the planned cap and refuses an
     await assert.rejects(provisionIngestHyperdrives(stale, { account, host }, secrets), /pool exceeds/);
     assert.deepEqual(stale.writes, []);
   }
+  // A partial rollout: auth exists, the writer is created but reads back over its cap, and the run refuses.
+  const authRow = { id: auth, name: 'nntune-ingest-auth-production' };
+  const partial = provider(base, streamOff, { [auth]: 5, [writer]: 6 }, [authRow]);
+  await assert.rejects(provisionIngestHyperdrives(partial, { account, host }, secrets), /pool exceeds/);
+  assert.deepEqual(partial.writes.map(body => body.name), ['nntune-ingest-writer-production']);
+  // After the in-place cap repair, a fresh dispatch reuses both IDs and creates nothing.
+  const repaired = provider(base, streamOff, 5, [authRow, { id: writer, name: 'nntune-ingest-writer-production' }]);
+  assert.deepEqual(await provisionIngestHyperdrives(repaired, { account, host }, secrets),
+    { PROGRAMMATIC_INGEST_AUTH_DB: auth, PROGRAMMATIC_INGEST_WRITER_DB: writer });
+  assert.deepEqual(repaired.writes, []);
 });
 
 test('api-arm preflight refuses an over-cap writer while the auth pool passes', async () => {
@@ -218,7 +228,8 @@ globalThis.fetch = async (url, { method }) => {
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: 'synthetic', STUB_LOG: log, STUB_CA_PEM: planetscaleCa };
     assert.throws(() => execFileSync(process.execPath,
       ['--import', pathToFileURL(stub).href, join(tmp, 'ci/production-feature-arm.mjs'), 'hyperdrive'],
-      { env: child, stdio: 'pipe' }), error => error.status === 1 && error.stderr.toString() ===
+      { env: child, stdio: 'pipe' }), error => error.status === 1 && error.stdout.length === 0 &&
+      error.stderr.toString() ===
       'Feature-arm operation refused. Reconcile protected records and provider audit before retrying.\n');
     const calls = readFileSync(log, 'utf8');
     assert.match(calls, /GET \/client\/v4\/accounts\/a+\/hyperdrive\/configs/);
