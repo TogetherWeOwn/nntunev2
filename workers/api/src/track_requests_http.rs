@@ -54,6 +54,8 @@ struct CreateBody {
 struct StatusBody {
     status: String,
     expected_status: String,
+    /// The request revision the page last saw.
+    expected_revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +63,8 @@ struct StatusBody {
 struct PlanFeatureBody {
     enabled: bool,
     monthly_quota: Option<u32>,
+    /// The plan feature revision the page last saw (0 for no row).
+    expected_revision: u64,
 }
 
 fn coded(code: &str, message: &str) -> Response {
@@ -502,7 +506,7 @@ fn valid_request_id(raw: &str) -> bool {
 }
 
 /// `PUT /v1/admin/track-requests/{id}` — decline, fulfil or reopen, only
-/// from `expected_status` and under the page's session binding.
+/// from `expected_status` at `expected_revision` and under the page's session binding.
 pub(super) async fn admin_set_status<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -539,7 +543,15 @@ where
     };
     match ctx
         .store
-        .admin_set_track_request_status(&claims.user_id, id, prior, status, &ctx.source_ip, ctx.now)
+        .admin_set_track_request_status(
+            &claims.user_id,
+            id,
+            prior,
+            body.expected_revision,
+            status,
+            &ctx.source_ip,
+            ctx.now,
+        )
         .await
     {
         Ok(StatusOutcome::Applied { previous }) => json_response(
@@ -585,6 +597,7 @@ where
                                 "enabled": row.enabled,
                                 "monthly_quota": row.monthly_quota,
                                 "updated_at": row.updated_at,
+                                "revision": row.revision,
                             },
                         },
                     })
@@ -600,8 +613,8 @@ where
 }
 
 /// `PUT /v1/admin/plan-features/{plan}/track_requests` — switch the
-/// feature for one paid plan and set its monthly quota, under the page's
-/// session binding.
+/// feature for one paid plan and set its monthly quota, only from
+/// `expected_revision` and under the page's session binding.
 pub(super) async fn admin_set_plan_feature<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -653,6 +666,7 @@ where
         .admin_set_track_request_plan_feature(
             &claims.user_id,
             plan_id,
+            body.expected_revision,
             body.enabled,
             body.monthly_quota,
             &ctx.source_ip,
@@ -673,6 +687,7 @@ where
             }),
         ),
         Ok(PlanFeatureOutcome::PlanMissing | PlanFeatureOutcome::ActorNotAdmin) => not_found(),
+        Ok(PlanFeatureOutcome::Stale) => coded("conflict", "this plan's settings changed"),
         Err(_) => internal(),
     }
 }
