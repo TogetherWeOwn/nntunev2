@@ -81,8 +81,8 @@ fn later(mut job: Job, due: i64) -> Job {
     job
 }
 
-/// A fetch holding its slot frees it only on a rejection. A lost reply may
-/// hide a started source job, so other errors back off (capped) without end.
+/// A fetch holding its slot frees it only on a rejection; other errors back
+/// off (capped) without end.
 fn held_failure(s: &FulfilmentSettings, job: Job, e: MusicSourceError, now: i64) -> Job {
     use MusicSourceError as E;
     let rejected = matches!(e, E::Unauthorized | E::BadRequest | E::NotFound);
@@ -92,6 +92,19 @@ fn held_failure(s: &FulfilmentSettings, job: Job, e: MusicSourceError, now: i64)
     let mut endless = s.clone();
     endless.max_attempts = u32::MAX;
     retry(&endless, job, "source_unconfirmed", now)
+}
+
+/// The contract has no idempotency key, so a start whose outcome is unknown
+/// (lost reply, server error, unreadable echo) is never resent: the job fails
+/// rather than risk a second source job. A cap or rate limit started nothing.
+fn start_failure(s: &FulfilmentSettings, job: Job, e: MusicSourceError, now: i64) -> Job {
+    use MusicSourceError as E;
+    match e {
+        E::Timeout | E::Transport | E::Server { .. } | E::BadResponse(_) => {
+            fail(job, "source_start_unconfirmed", now)
+        }
+        e => held_failure(s, job, e, now),
+    }
 }
 
 /// A fetch holding its slot; `id` once the source job has started.
@@ -136,7 +149,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, job: Job, now: i64) -> Result<Job, St
                     let state = held(scope, chosen, Some(fetch.job_id.to_string()));
                     transition(job, state, now, now)
                 }
-                Err(e) => held_failure(settings, job, e, now),
+                Err(e) => start_failure(settings, job, e, now),
             }
         }
         State::Fetching {

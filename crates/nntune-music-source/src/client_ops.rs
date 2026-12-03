@@ -211,7 +211,20 @@ mod tests {
     }
 
     #[test]
-    fn job_status_rejects_a_different_job() {
+    fn job_status_maps_its_job_and_rejects_a_different_one() {
+        let track = r#"{"status":"done","file":"01.flac","bytes":9}"#;
+        let done = JOB
+            .replace("queued", "done")
+            .replace("[]", &format!("[{track}]"));
+        let s = script(vec![reply(200, &done)]);
+        let job = run(client(&s).job_status(&JobId::parse("j1").unwrap())).unwrap();
+        let JobState::Completed { files } = job.state else {
+            panic!("{:?}", job.state)
+        };
+        assert_eq!(
+            (files[0].file_id.as_str(), files[0].bytes),
+            ("01.flac", Some(9))
+        );
         let s = script(vec![reply(200, &JOB.replace("j1", "j2"))]);
         let res = run(client(&s).job_status(&JobId::parse("j1").unwrap()));
         assert!(matches!(res, Err(MusicSourceError::BadResponse(_))));

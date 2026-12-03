@@ -88,9 +88,12 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
     assert_eq!(ingest.submitted.borrow().len(), 1);
     assert_eq!(now(ingest.poll(&ticket)), Ok(IngestStatus::Playable));
     assert_eq!(now(ingest.poll("nope")).unwrap_err().code, "unknown_ticket");
+    // A fresh fake: a file with no declared digest is accepted (the ingest hashes).
+    let fresh = FakeIngest::default();
     let mut undigested = pulled.clone();
     undigested.file.sha256 = None;
-    assert!(now(ingest.submit(&undigested)).is_ok(), "the ingest hashes");
+    assert!(now(fresh.submit(&undigested)).is_ok());
+    assert_eq!(fresh.submitted.borrow().len(), 1);
     for (bytes, sha256) in [(None, Some("ab".repeat(32))), (Some(1), Some("ab".into()))] {
         let mut bare = pulled.clone();
         (bare.file.bytes, bare.file.sha256) = (bytes, sha256);

@@ -94,32 +94,31 @@ fn auto_popular_jobs_never_widen_or_notify() {
 }
 
 #[test]
-fn a_start_error_keeps_its_slot_unless_the_source_rejects_it() {
+fn a_start_is_never_resent_once_its_outcome_is_unknown() {
     let mut d = deps(isrc_match());
     d.settings.max_attempts = 1;
     let second = with_second(&mut d);
-    let retry_after_s = None;
-    let cap = MusicSourceError::ConcurrencyCapReached { retry_after_s };
-    let errors = vec![MusicSourceError::BadRequest, cap, MusicSourceError::Timeout];
+    let cap = MusicSourceError::ConcurrencyCapReached {
+        retry_after_s: None,
+    };
+    // Last first: r1 is capped, then loses the reply; r2 is then rejected.
+    let errors = vec![MusicSourceError::BadRequest, MusicSourceError::Timeout, cap];
     *d.source.start_errors.borrow_mut() = errors;
     enqueue(&d, "r1", recording());
     enqueue(&d, "r2", second);
     block_on(run_tick(&d, 0)).unwrap();
-    // Attempts never run out while the start is unconfirmed.
+    // A cap started nothing, so the slot is kept and the start retried.
     let r1 = d.store.job("r1").unwrap();
     assert!(r1.state.holds_source_slot() && r1.state.source_job_id().is_none());
-    assert_eq!(r1.last_error.as_deref(), Some("source_unconfirmed"));
     let r2 = d.store.job("r2").unwrap();
     assert_eq!(r2.last_error.as_deref(), Some("waiting_for_slot"));
     block_on(run_tick(&d, r1.due_at)).unwrap();
-    let r1 = d.store.job("r1").unwrap();
-    assert!(r1.state.holds_source_slot() && (r1.attempts, r1.updated_at) == (2, 0));
-    assert!(d.source.started.borrow().is_empty());
-    block_on(run_tick(&d, r1.due_at)).unwrap();
-    let reason = "source_rejected".to_string();
+    let reason = "source_start_unconfirmed".to_string();
     assert_eq!(d.store.job("r1").unwrap().state, State::Failed { reason });
     block_on(run_tick(&d, r1.due_at + 3600)).unwrap();
-    assert!(d.store.job("r2").unwrap().state.source_job_id().is_some());
+    let reason = "source_rejected".to_string();
+    assert_eq!(d.store.job("r2").unwrap().state, State::Failed { reason });
+    assert!(d.source.started.borrow().is_empty());
 }
 
 #[test]
