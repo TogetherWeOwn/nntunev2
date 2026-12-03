@@ -74,7 +74,7 @@ class StagingTest(unittest.TestCase):
         ledger = "\n".join(" ".join(entry) for entry in rollback)
         with (patch.dict(deploy.MIRROR_SCHEMA, {"0066_restore.sql": base}),
               patch.object(deploy, "sql", side_effect=[f"t|1|{base}|1|1", ledger])):
-            self.assertEqual(deploy.mirror_plan({}, rollback)["schema"], "0066_restore.sql", "the last receipt picks the pin")
+            self.assertEqual(deploy.mirror_plan({}, rollback)["schema"], "0066_restore.sql")
         for schema, rows, reason in ((base, f"0065_mb_mirror_slim.sql {'3' * 64}", "ledger_does_not_match_schema"),
                                      (base, f"0001_a.sql {'9' * 64}", "ledger_does_not_match_schema"),
                                      ("0" * 64, None, "unexpected_mirror_schema")):
