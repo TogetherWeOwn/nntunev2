@@ -93,6 +93,7 @@ pub mod private_playback;
 ))]
 #[path = "../tests/fixtures/private_trial_dispatch_wasm.rs"]
 mod private_trial_dispatch_wasm;
+pub mod popular_feed_queue;
 pub mod random;
 pub mod rate_limit;
 pub mod realtime_presence;
