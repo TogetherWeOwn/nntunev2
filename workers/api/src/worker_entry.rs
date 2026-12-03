@@ -1261,6 +1261,11 @@ fn reuses_app_connection(gate: Option<Option<bool>>) -> bool {
     matches!(gate, None | Some(Some(false)))
 }
 
+#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+thread_local! {
+    static TEST_GATE: std::cell::Cell<Option<Option<bool>>> = const { std::cell::Cell::new(None) };
+}
+
 struct PgStore {
     env: Option<Env>,
     trace_id: String,
@@ -1476,10 +1481,10 @@ where
     test_connect_store(connect, crate::postgres::AppClientSlot::unpooled())
 }
 
-/// Test-only: backend PIDs of a finished loan, the next call, and the call
-/// after a 100 ms budget cuts a loan off, plus whether that call failed.
+/// Test-only: PIDs of a finished loan, the next call and the call after a
+/// cut-off loan; whether the cut-off and a closed-gate checkout failed.
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
-pub async fn pooled_loan_expiry_for_postgres_test<F, Fut>(connect: F) -> (i32, i32, i32, bool)
+pub async fn pooled_loan_expiry_for_postgres_test<F, Fut>(connect: F) -> (i32, i32, i32, bool, bool)
 where
     F: Fn() -> Fut + 'static,
     Fut: Future<Output = Result<tokio_postgres::Client, StoreError>> + 'static,
@@ -1515,7 +1520,11 @@ where
         100,
     )
     .await;
-    (first, reused, pid().await, expired.is_err())
+    let after = pid().await;
+    TEST_GATE.set(Some(None));
+    let closed = store.connect().await.is_err();
+    TEST_GATE.set(None);
+    (first, reused, after, expired.is_err(), closed)
 }
 
 #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
@@ -2349,7 +2358,10 @@ impl PgStore {
     /// The request's idle app connection, else a fresh [`Self::connect_owned`].
     async fn connect(&self) -> Result<crate::postgres::PooledClient<'_>, StoreError> {
         // Re-run the arming gate per checkout: trial and smoke connections redial.
-        let shared = reuses_app_connection(self.env.as_ref().map(trial_database_armed));
+        let gate = self.env.as_ref().map(trial_database_armed);
+        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+        let gate = TEST_GATE.get().or(gate);
+        let shared = reuses_app_connection(gate);
         let slot = shared.then_some(&self.app_client);
         if let Some(client) = slot.and_then(crate::postgres::AppClientSlot::take_open) {
             return Ok(crate::postgres::PooledClient::new(client, slot));
@@ -2363,6 +2375,10 @@ impl PgStore {
         #[cfg(all(target_arch = "wasm32", feature = "billing-owned-wasm-test"))]
         if self.webhook_ack_control() {
             return Self::bounded(billing_webhook_ack_test::connect(), TOTAL_TIMEOUT_MS).await;
+        }
+        #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
+        if TEST_GATE.get() == Some(None) {
+            return Err(StoreError);
         }
         #[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
         if let Some(client) = self.test_client.borrow_mut().take() {
@@ -12686,7 +12702,6 @@ mod tests {
         );
     }
 
-    /// Records whether a deadline expired while this probe's loan was out.
     struct ExpiryProbe(std::rc::Rc<std::cell::Cell<Option<bool>>>, u64);
 
     impl Drop for ExpiryProbe {
@@ -12719,19 +12734,8 @@ mod tests {
 
     #[test]
     fn trial_and_smoke_connections_redial_every_store_call() {
-        // Shared: Env-less test stores and ordinary app connections. Redialed:
-        // armed trial/smoke connections and a closed gate (past the deadline).
         let gates = [None, Some(Some(false)), Some(Some(true)), Some(None)];
         assert_eq!(gates.map(reuses_app_connection), [true, true, false, false]);
-        let source = include_str!("worker_entry.rs");
-        let connect = source
-            .split_once("async fn connect(&self) -> Result<crate::postgres::PooledClient")
-            .unwrap()
-            .1;
-        let connect = connect.split_once("\n    }\n").unwrap().0;
-        let gate =
-            connect.find("reuses_app_connection(self.env.as_ref().map(trial_database_armed))");
-        assert!(gate.is_some_and(|gate| connect.find("take_open").is_some_and(|take| gate < take)));
     }
 
     #[test]

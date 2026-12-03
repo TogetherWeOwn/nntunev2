@@ -244,17 +244,22 @@ async fn an_expired_loan_is_discarded_so_the_next_store_call_dials_fresh() {
     use std::{cell::Cell, rc::Rc};
     let checkouts = Rc::new(Cell::new(0));
     let counted = Rc::clone(&checkouts);
-    let (first, reused, after_expiry, expired) = pooled_loan_expiry_for_postgres_test(move || {
-        counted.set(counted.get() + 1);
-        playback_client()
-    })
-    .await;
+    let (first, reused, after_expiry, expired, closed) =
+        pooled_loan_expiry_for_postgres_test(move || {
+            counted.set(counted.get() + 1);
+            playback_client()
+        })
+        .await;
     assert!(expired, "the 100 ms budget must cut pg_sleep(5) off");
     assert_eq!(
         reused, first,
         "a finished loan returns its connection for reuse"
     );
     assert_ne!(after_expiry, first, "the cut-off loan must never be reused");
+    assert!(
+        closed,
+        "a closed arming gate (past the smoke deadline) must not reuse the idle client"
+    );
     assert_eq!(
         checkouts.get(),
         2,
