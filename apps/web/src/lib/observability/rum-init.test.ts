@@ -12,20 +12,39 @@ interface Appended {
 	defer: boolean;
 	src: string;
 	attributes: Record<string, string>;
+	onload?: () => void;
 }
 
-function load(href: string, options: { navigation?: string; token?: string | null } = {}): Appended[] {
+type PushState = (state: unknown, title: string, url?: string | null) => void;
+
+interface Loaded {
+	appended: Appended[];
+	navigation: EventTarget;
+	history: { pushState: PushState };
+	pushed: string[];
+}
+
+function loadWindow(href: string, options: { navigation?: string; token?: string | null } = {}): Loaded {
 	const appended: Appended[] = [];
+	const pushed: string[] = [];
+	const navigation = new EventTarget();
+	const history = { pushState: ((_state, _title, url) => void pushed.push(`page:${url}`)) as PushState };
 	const siteToken = options.token === undefined ? TOKEN : options.token;
 	const document = {
 		currentScript: { getAttribute: (name: string) => (name === 'data-site-token' ? siteToken : null) },
 		createElement: () => {
-			const element: Appended & { setAttribute(name: string, value: string): void } = {
+			const element: Appended & {
+				setAttribute(name: string, value: string): void;
+				addEventListener(type: string, listener: () => void): void;
+			} = {
 				defer: false,
 				src: '',
 				attributes: {},
 				setAttribute(name, value) {
 					element.attributes[name] = value;
+				},
+				addEventListener(type, listener) {
+					if (type === 'load') element.onload = listener;
 				}
 			};
 			return element;
@@ -35,8 +54,26 @@ function load(href: string, options: { navigation?: string; token?: string | nul
 	const performance = {
 		getEntriesByType: (type: string) => (type === 'navigation' ? [{ name: options.navigation ?? href }] : [])
 	};
-	new Function('document', 'location', 'performance', LOADER)(document, new URL(href), performance);
-	return appended;
+	const window = { navigation, history };
+	new Function('window', 'document', 'location', 'performance', LOADER)(window, document, new URL(href), performance);
+	return { appended, navigation, history, pushed };
+}
+
+function load(href: string, options: { navigation?: string; token?: string | null } = {}): Appended[] {
+	return loadWindow(href, options).appended;
+}
+
+// Simulates the beacon's Navigation API listener, added after the loader's.
+function beaconSeesNavigation(navigation: EventTarget, destination: string): boolean {
+	let seen = false;
+	const listener = () => {
+		seen = true;
+	};
+	navigation.addEventListener('navigate', listener);
+	const event = Object.assign(new Event('navigate'), { destination: { url: destination } });
+	navigation.dispatchEvent(event);
+	navigation.removeEventListener('navigate', listener);
+	return seen;
 }
 
 describe('rum-init.js', () => {
@@ -57,6 +94,27 @@ describe('rum-init.js', () => {
 	it('leaves a document opened from an invite link without the beacon', () => {
 		expect(load('https://nntune.test/signup#invite=synthetic')).toEqual([]);
 		expect(load('https://nntune.test/signup', { navigation: 'https://nntune.test/signup#invite=synthetic' })).toEqual([]);
+	});
+
+	it('keeps same-document credential navigations away from the beacon', () => {
+		const { navigation } = loadWindow('https://nntune.test/signup');
+		expect(beaconSeesNavigation(navigation, 'https://nntune.test/signup#invite=synthetic')).toBe(false);
+		expect(beaconSeesNavigation(navigation, 'https://nntune.test/auth/magic?token=synthetic')).toBe(false);
+		expect(beaconSeesNavigation(navigation, 'https://nntune.test/library')).toBe(true);
+	});
+
+	it('routes credential pushState calls around the beacon wrapper', () => {
+		const { appended, history, pushed } = loadWindow('https://nntune.test/signup');
+		const page = history.pushState;
+		// Where the Navigation API is missing, the beacon wraps pushState on load.
+		history.pushState = (state, title, url) => {
+			pushed.push(`beacon:${url}`);
+			page(state, title, url);
+		};
+		appended[0].onload?.();
+		history.pushState(null, '', '/signup#invite=synthetic');
+		history.pushState(null, '', '/library');
+		expect(pushed).toEqual(['page:/signup#invite=synthetic', 'beacon:/library', 'page:/library']);
 	});
 
 	it('does nothing without a well-formed site token', () => {
