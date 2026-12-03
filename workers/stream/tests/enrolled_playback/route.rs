@@ -162,8 +162,12 @@ async fn interrupting_one_track_preserves_the_other_tracks_cursor_and_receipt() 
 async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
     let key = b"test only, not a deployed secret";
     assert!(nntune_stream::grant::verify(TOKEN, key, 10).is_err());
-    for case in fixture::cases() {
+    for (pipelined, case) in [false, true]
+        .into_iter()
+        .flat_map(|pipelined| fixture::cases().map(move |case| (pipelined, case)))
+    {
         let source = Source::new(case.fault);
+        source.pipelined.set(pipelined);
         let track = if case.fault == Fault::WrongTrack {
             "other"
         } else {
@@ -207,7 +211,7 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
         assert_eq!(
             outcome.map_or_else(|error| error.status, |()| status),
             case.status,
-            "{:?}",
+            "{:?} pipelined={pipelined}",
             case.fault
         );
         assert_eq!(
@@ -226,6 +230,201 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
             (!slice.is_empty()).then_some(slice)
         );
     }
+}
+
+/// Records when each round trip starts and ends; every call yields once so
+/// overlapping calls are observable on a single-threaded executor.
+struct TracedSource {
+    inner: Source,
+    events: RefCell<Vec<String>>,
+    /// Fail the media GET while the sidecar page never completes.
+    media_fails: bool,
+}
+
+impl TracedSource {
+    async fn traced<T>(&self, name: &str, call: impl std::future::Future<Output = T>) -> T {
+        self.events.borrow_mut().push(format!("{name}>"));
+        tokio::task::yield_now().await;
+        let value = call.await;
+        self.events.borrow_mut().push(format!("{name}<"));
+        value
+    }
+}
+
+impl PrivateSource for TracedSource {
+    type Body = <Source as PrivateSource>::Body;
+
+    async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>> {
+        self.traced("resolve", self.inner.resolve(grant)).await
+    }
+
+    async fn lease_live(&self, grant: &Grant) -> bool {
+        self.traced("lease", self.inner.lease_live(grant)).await
+    }
+
+    fn pipelined(&self) -> bool {
+        self.inner.pipelined()
+    }
+
+    async fn media(&self, get: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>> {
+        if self.media_fails {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
+        self.traced("media", self.inner.media(get)).await
+    }
+
+    async fn page(
+        &self,
+        bucket: &str,
+        pin: ReadbackPin<'_>,
+        length: u32,
+        until: SystemTime,
+    ) -> io::Result<(String, Vec<u8>)> {
+        if self.media_fails {
+            std::future::pending::<()>().await;
+        }
+        self.traced("page", self.inner.page(bucket, pin, length, until))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn pipelined_first_byte_overlaps_independent_round_trips() {
+    let key = b"test only, not a deployed secret";
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: None,
+        trace_id: None,
+    };
+    let mut served = Vec::new();
+    for pipelined in [false, true] {
+        let source = TracedSource {
+            inner: Source::new(Fault::None),
+            events: RefCell::default(),
+            media_fails: false,
+        };
+        source.inner.pipelined.set(pipelined);
+        let output = RefCell::new(Vec::new());
+        let aborted = Cell::new(false);
+        let first_byte = RefCell::new(None);
+        serve(
+            &req,
+            key,
+            Some(&source),
+            || source.inner.time(),
+            |_| {
+                *first_byte.borrow_mut() = Some(source.events.borrow().clone());
+                Ok(Some(Writer {
+                    output: &output,
+                    fault: Fault::None,
+                    aborted: &aborted,
+                    closed: None,
+                    revoke_on_write: None,
+                }))
+            },
+            |_| {},
+        )
+        .await
+        .expect("plays");
+        assert_eq!(output.into_inner(), FLAC);
+        served.push(first_byte.into_inner().expect("first byte"));
+    }
+    let trace = |calls: &[&str]| {
+        calls
+            .iter()
+            .map(|call| call.to_string())
+            .collect::<Vec<_>>()
+    };
+    // Five serial round trips before the first byte.
+    assert_eq!(
+        served[0],
+        trace(&[
+            "resolve>", "resolve<", "lease>", "lease<", "media>", "media<", "page>", "page<",
+            "lease>", "lease<",
+        ])
+    );
+    // Three overlapped stages: resolve with the first lease check, the media
+    // GET with its first sidecar page, then the part's own lease check.
+    assert_eq!(
+        served[1],
+        trace(&[
+            "resolve>", "lease>", "resolve<", "lease<", "media>", "page>", "media<", "page<",
+            "lease>", "lease<",
+        ])
+    );
+}
+
+#[tokio::test]
+async fn pipelined_unsatisfiable_range_rechecks_the_lease_after_resolve() {
+    // Displaced: the overlapped first check passes and the next one fails.
+    let source = Source::new(Fault::Displaced);
+    source.pipelined.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: Some("bytes=-0".into()),
+        trace_id: None,
+    };
+    let mut started = false;
+    let outcome = serve::<_, Writer<'_>>(
+        &req,
+        b"test only, not a deployed secret",
+        Some(&source),
+        || source.time(),
+        |_| {
+            started = true;
+            Ok(None)
+        },
+        |_| panic!("nothing is delivered"),
+    )
+    .await;
+    assert_eq!(outcome.map_err(|error| error.status), Err(404));
+    assert!(!started, "no 416 discloses the length after displacement");
+}
+
+#[tokio::test]
+async fn pipelined_media_failure_returns_without_waiting_for_the_sidecar() {
+    let source = TracedSource {
+        inner: Source::new(Fault::None),
+        events: RefCell::default(),
+        media_fails: true,
+    };
+    source.inner.pipelined.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: None,
+        trace_id: None,
+    };
+    let output = RefCell::new(Vec::new());
+    let aborted = Cell::new(false);
+    let mut started = false;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        serve(
+            &req,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || source.inner.time(),
+            |_| {
+                started = true;
+                Ok(Some(Writer {
+                    output: &output,
+                    fault: Fault::None,
+                    aborted: &aborted,
+                    closed: None,
+                    revoke_on_write: None,
+                }))
+            },
+            |_| panic!("nothing is delivered"),
+        ),
+    )
+    .await
+    .expect("a failed media GET does not wait for its pending sidecar");
+    assert_eq!(outcome.map_err(|error| error.status), Err(502));
+    assert!(!started);
+    assert!(output.into_inner().is_empty());
 }
 
 struct DeadlineSource {

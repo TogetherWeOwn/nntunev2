@@ -111,6 +111,7 @@ pub(super) struct Source {
     pub(super) expected_media_end: Cell<u64>,
     pub(super) corrupt_final_frame_once: Cell<bool>,
     pub(super) pause_last_byte: Cell<Option<Rc<FrameGate>>>,
+    pub(super) pipelined: Cell<bool>,
 }
 
 impl Source {
@@ -178,6 +179,7 @@ impl Source {
             expected_media_end: Cell::new(sealed_len),
             corrupt_final_frame_once: Cell::new(false),
             pause_last_byte: Cell::new(None),
+            pipelined: Cell::new(false),
         }
     }
 
@@ -275,6 +277,10 @@ impl PrivateSource for Source {
             && !self.revoked.get()
             && self.fault != Fault::LeaseLost
             && !(checked && self.fault == Fault::Displaced)
+    }
+
+    fn pipelined(&self) -> bool {
+        self.pipelined.get()
     }
 
     async fn media(&self, get: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>> {

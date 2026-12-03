@@ -45,6 +45,12 @@ pub struct S3EnrolledPlayback<'a, B> {
 }
 
 impl<'a> EnrolledPlayback<'a> {
+    /// The committed page of the media GET's first chunk, so the caller can
+    /// read that sidecar alongside the GET instead of after it.
+    pub fn first_page(&mut self, now: SystemTime) -> Result<Option<u32>, PlaybackError> {
+        Ok(self.next_chunk(now)?.map(|chunk| chunk.selection.page))
+    }
+
     /// Open the response's one media GET after the caller authorizes the snapshot.
     /// The opener selects the independently configured reader, signs the exact
     /// bucket, key, version and span, and disables redirects and decoding.
