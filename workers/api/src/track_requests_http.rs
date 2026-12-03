@@ -1,0 +1,277 @@
+//! HTTP surface for missing-track requests (`crate::track_requests`).
+//!
+//! Dispatch reaches these handlers only while `Config::track_requests` is
+//! on; off, every path below is the plain unknown-path 404. Member routes
+//! are cookie-session only (a presented bearer is the plain 404, like the
+//! listen-history controls) and are absent from the bearer scope map.
+//! Admin routes reuse `authenticate_admin`, so the admin namespace stays
+//! non-enumerable.
+
+use super::*;
+use crate::track_requests::{self as tr, Allowance, CreateOutcome, TargetKind};
+
+pub(super) const ME_PATH: &str = "/v1/me/track-requests";
+pub(super) const CREATE_PATH: &str = "/v1/track-requests";
+pub(super) const SEARCH_PATH: &str = "/v1/track-requests/search";
+pub(super) const RELEASE_PATH: &str = "/v1/track-requests/release";
+
+const SEARCHES_PER_MINUTE: u64 = 30;
+const CREATES_PER_MINUTE: u64 = 20;
+/// Member-read sweeps per member per minute (each scans the shared
+/// ledger for that member's open requests).
+const SWEEPS_PER_MINUTE: u64 = 4;
+/// Dimension named on the quota refusal's `x-plan-limit` header.
+pub(super) const QUOTA_DIMENSION: &str = "track_requests_month";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchBody {
+    query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleaseBody {
+    mbid: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    kind: String,
+    mbid: String,
+}
+
+fn coded(code: &str, message: &str) -> Response {
+    let error = crate::api_error::ApiError::by_code(code, message);
+    json_response(error.status, serde_json::json!(error))
+}
+
+fn not_eligible() -> Response {
+    coded("forbidden", "track requests need a paid plan")
+}
+
+/// The plan-limit wire (`docs/api-errors.md`) for a spent monthly quota:
+/// 402 `plan_limit_exceeded` with the dimension, the cap and the static
+/// month reset hint. Names only, never account data.
+fn quota_refusal(limit: u32) -> Response {
+    Response {
+        status: 402,
+        body: format!(
+            "{{\"code\":\"plan_limit_exceeded\",\"message\":\"{}\",\"retryable\":false,\"{}\":\"{}\"}}",
+            crate::plan_limits::PLAN_LIMIT_MESSAGE,
+            crate::plan_limits::UPGRADE_KEY,
+            crate::plan_limits::UPGRADE_URL,
+        ),
+        set_cookie: None,
+        retry_after: None,
+        extra_headers: vec![
+            (
+                crate::plan_limits::LIMIT_HEADER.to_string(),
+                format!("{QUOTA_DIMENSION}={limit}"),
+            ),
+            (
+                crate::plan_limits::RESET_HEADER.to_string(),
+                "next-utc-month".to_string(),
+            ),
+        ],
+    }
+}
+
+/// A JSON object body only: serde structs also accept positional arrays.
+fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
+    if req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
+        return None;
+    }
+    parse_body::<T>(req)
+}
+
+/// Session member plus their allowance (`None` = not eligible). Every
+/// route first requires the page's session binding (`expected`), so no
+/// read, sweep or write runs under a session that replaced the page's one.
+async fn member<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    mutation: bool,
+    expected: Option<&str>,
+) -> Result<(SessionClaims, Option<Allowance>), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    if req.authorization.is_some() {
+        return Err(not_found());
+    }
+    let (claims, _) = ctx.authenticate(req, mutation).await?;
+    require_session_binding(&claims, expected)?;
+    let role = ctx
+        .store
+        .user_role(&claims.user_id)
+        .await
+        .map_err(|_| internal())?;
+    if crate::admin::is_admin_role(role.as_deref()) {
+        return Ok((claims, Some(Allowance::Unlimited)));
+    }
+    let subscription = ctx
+        .store
+        .live_subscription(&claims.user_id)
+        .await
+        .map_err(|_| internal())?;
+    let effective = crate::billing::resolve_effective_plan(
+        subscription.as_ref().map(|row| row.as_view()),
+        i64::try_from(ctx.now).unwrap_or(i64::MAX),
+    );
+    if !effective.entitled {
+        return Ok((claims, None));
+    }
+    let features = ctx
+        .store
+        .track_request_plan_features()
+        .await
+        .map_err(|_| internal())?;
+    Ok((claims, tr::allowance(false, &effective, &features)))
+}
+
+/// Eligible member with a parsed JSON object body and a rate slot claimed
+/// under the deletion fence (a fenced account claims none).
+async fn eligible_post<S, M, D, N, T>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    scope: &str,
+    per_minute: u64,
+    expected: Option<&str>,
+) -> Result<(SessionClaims, Allowance, T), Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+    T: for<'de> Deserialize<'de>,
+{
+    let (claims, allowance) = member(ctx, req, true, expected).await?;
+    let deleting = ctx.store.account_deleting(&claims.user_id).await;
+    if deleting.map_err(|_| internal())? {
+        return Err(account_deleting_response());
+    }
+    let allowance = allowance.ok_or_else(not_eligible)?;
+    let body = object_body::<T>(req).ok_or_else(|| validation_failed("invalid request"))?;
+    match ctx
+        .store
+        .reserve_member_rate_limit(&claims.user_id, scope, per_minute, ctx.now, 60)
+        .await
+    {
+        Ok(Some(true)) => Ok((claims, allowance, body)),
+        Ok(Some(false)) => Err(throttled(60)),
+        Ok(None) => Err(account_deleting_response()),
+        Err(_) => Err(internal()),
+    }
+}
+
+/// `GET /v1/me/track-requests` — eligibility, this month's quota, the
+/// caller's requests and the session binding the page's writes must echo.
+/// Ineligible callers still see their past requests.
+pub(super) async fn me<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let (claims, allowance) = match member(ctx, req, false, expected).await {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    // Best effort and throttled per member: a skipped or failed sweep
+    // leaves requests open until a later read or the admin queue sweeps;
+    // it never hides the caller's list.
+    if let Ok(Some(true)) = ctx
+        .store
+        .reserve_member_rate_limit(
+            &claims.user_id,
+            "track_requests.sweep",
+            SWEEPS_PER_MINUTE,
+            ctx.now,
+            60,
+        )
+        .await
+    {
+        let _ = ctx
+            .store
+            .sweep_track_requests(ctx.now, Some(&claims.user_id))
+            .await;
+    }
+    let month = tr::month_window(ctx.now);
+    let quota = match allowance {
+        None => serde_json::Value::Null,
+        Some(allowance) => {
+            let used = match ctx.store.track_request_usage(&claims.user_id, month).await {
+                Ok(used) => used,
+                Err(_) => return internal(),
+            };
+            let (limit, remaining) = match allowance {
+                Allowance::Unlimited => (None, None),
+                Allowance::Monthly { limit, .. } => (Some(limit), Some(limit.saturating_sub(used))),
+            };
+            serde_json::json!({
+                "limit": limit, "used": used, "remaining": remaining, "resets_at": month.1,
+            })
+        }
+    };
+    let Ok(rows) = ctx.store.member_track_requests(&claims.user_id).await else {
+        return internal();
+    };
+    // Members never see `revision`: its count would reveal moderation
+    // history. Only the admin queue carries it.
+    let mut requests = serde_json::json!(rows);
+    for row in requests.as_array_mut().into_iter().flatten() {
+        row.as_object_mut().and_then(|row| row.remove("revision"));
+    }
+    json_response(
+        200,
+        serde_json::json!({
+            "eligible": allowance.is_some(),
+            "quota": quota,
+            "requests": requests,
+            "session_binding": session_binding(&claims),
+        }),
+    )
+}
+
+/// `POST /v1/track-requests/search` — mirror releases by title or artist.
+pub(super) async fn search<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let body: SearchBody = match eligible_post(
+        ctx,
+        req,
+        "track_requests.search",
+        SEARCHES_PER_MINUTE,
+        expected,
+    )
+    .await
+    {
+        Ok((_, _, body)) => body,
+        Err(resp) => return resp,
+    };
+    let Some(query) = tr::normalize_query(&body.query) else {
+        return validation_failed("query must be 3 to 100 characters with a 3-letter word");
+    };
+    match ctx.store.track_request_search(&query).await {
+        Ok(releases) => json_response(200, serde_json::json!({"releases": releases})),
+        Err(_) => internal(),
+    }
+}

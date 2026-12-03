@@ -5436,6 +5436,10 @@ where
 #[path = "listen_history_controls.rs"]
 mod listen_history_controls;
 
+#[allow(dead_code, unused_imports)] // Prepared, with no production route or caller.
+#[path = "track_requests_http.rs"]
+mod track_requests_http;
+
 #[allow(dead_code)] // Prepared, with no production route or caller.
 #[path = "listen_history_receiver.rs"]
 mod listen_history_receiver;

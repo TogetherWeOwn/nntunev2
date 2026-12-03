@@ -7175,6 +7175,47 @@ impl Store for PgStore {
         .await
     }
 
+    async fn reserve_member_rate_limit(
+        &self,
+        user_id: &str,
+        action: &str,
+        limit: u64,
+        now: u64,
+        window_secs: u64,
+    ) -> Result<Option<bool>, StoreError> {
+        let budget = RateLimitBudget {
+            scope_key: user_id,
+            action,
+            limit,
+            window_secs,
+        };
+        Self::bounded(
+            async {
+                let mut client = self.connect().await?;
+                let now_i = i64_of(now)?;
+                let tx = client.transaction().await.map_err(|_| StoreError)?;
+                // ADR 0002 rule 3: the share lock holds off a deletion marker
+                // until the slot commits; a fenced account claims no slot.
+                let live = tx
+                    .query_typed_opt(
+                        "SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+                        &[(&user_id, Type::TEXT)],
+                    )
+                    .await
+                    .map_err(|_| StoreError)?;
+                if live.is_none() || !rate_limit_budget_admissible(&budget) {
+                    return Ok(live.map(|_| false));
+                }
+                delete_expired_rate_limit_slots(&tx, now_i).await?;
+                let claimed = claim_rate_limit_slot(&tx, &budget, now, now_i).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(Some(claimed.is_some()))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn sweep_track_requests(
         &self,
         now: u64,
@@ -8248,9 +8289,15 @@ fn render_header_pairs(
         ));
     }
     // Caller-supplied extra headers are rendered after the security set.
+    // The allowed origin may read the binding and the plan-limit wire.
+    let exposed = [
+        handlers::SESSION_BINDING_HEADER,
+        crate::plan_limits::LIMIT_HEADER,
+        crate::plan_limits::RESET_HEADER,
+    ];
     for (name, value) in &response.extra_headers {
         pairs.push((name.clone(), value.clone()));
-        if name == handlers::SESSION_BINDING_HEADER && !cors.is_empty() {
+        if exposed.contains(&name.as_str()) && !cors.is_empty() {
             pairs.push(("access-control-expose-headers".into(), name.clone()));
         }
     }
@@ -10949,6 +10996,35 @@ mod tests {
                 headers.contains(&("access-control-expose-headers".into(), binding.clone())),
                 origin == Some(allowed)
             );
+        }
+    }
+
+    #[test]
+    fn render_exposes_plan_limit_headers_only_to_the_allowed_origin() {
+        let limit = (
+            crate::plan_limits::LIMIT_HEADER.to_string(),
+            "track_requests_month=1".to_string(),
+        );
+        let reset = (
+            crate::plan_limits::RESET_HEADER.to_string(),
+            "next-utc-month".to_string(),
+        );
+        let response = handlers::Response {
+            status: 402,
+            body: "{}".into(),
+            set_cookie: None,
+            retry_after: None,
+            extra_headers: vec![limit.clone(), reset.clone()],
+        };
+        let allowed = "https://app.example";
+        for origin in [None, Some(allowed), Some("https://other.example")] {
+            let cors = cors_headers(response.status, origin, allowed);
+            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
+            for (name, value) in [&limit, &reset] {
+                assert!(headers.contains(&(name.clone(), value.clone())));
+                let expose = ("access-control-expose-headers".to_string(), name.clone());
+                assert_eq!(headers.contains(&expose), origin == Some(allowed));
+            }
         }
     }
 
