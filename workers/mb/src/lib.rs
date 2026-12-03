@@ -3570,7 +3570,8 @@ mod tests {
     #[test]
     fn search_tiers_stop_at_a_full_page_or_return_the_last_tier() {
         let (hits, floors) = run_tiers(1, None);
-        assert_eq!(hits.unwrap()[0].mbid, "hit-1-0");
+        let hits = hits.unwrap();
+        assert_eq!((hits.len(), hits[0].mbid.as_str()), (25, "hit-1-0"));
         assert_eq!(floors, ["0.7", "0.5"]);
         // Short pages fall through to the last (original) tier's page.
         let (hits, floors) = run_tiers(usize::MAX, None);
