@@ -1,6 +1,5 @@
 use super::*;
 use crate::Entry;
-use nntune_music_source::MbRecording;
 use std::cell::RefCell;
 
 const REC: &str = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
@@ -131,7 +130,16 @@ fn a_chart_mbid_and_isrc_naming_different_recordings_wait_for_review() {
     // The ISRC's recording was merged into the chart MBID's: they agree.
     mirror.credits[1] = (OTHER, credit(REC, &[ARTIST]));
     assert_eq!(plain(&c, &mirror), Ok(hit(REC, Basis::Mbid)));
-    // An ISRC the matcher cannot settle leaves the MBID to decide.
+    // An ambiguous ISRC must still list the MBID's recording.
+    mirror
+        .evidence
+        .recordings_for_isrc
+        .push(recording(MERGED, &[ISRC]));
+    mirror.credits.push((MERGED, credit(MERGED, &[ARTIST])));
+    assert_eq!(plain(&c, &mirror), Ok(hit(REC, Basis::Mbid)));
+    mirror.credits[1] = (OTHER, credit(OTHER, &[ARTIST]));
+    assert_eq!(plain(&c, &mirror), Ok(Resolution::IdConflict));
+    // An ISRC the mirror has no recording for leaves the MBID to decide.
     mirror.evidence = MbEvidence::default();
     assert_eq!(plain(&c, &mirror), Ok(hit(REC, Basis::Mbid)));
 }
@@ -190,23 +198,25 @@ fn the_blocklist_covers_the_full_mb_credit_and_the_chart_credit() {
 }
 
 #[test]
-fn resolve_all_keeps_order_lists_each_match_once_and_stops_on_a_mirror_failure() {
-    let mut mirror = Fake::default();
-    mirror.credits.push((REC, credit(REC, &[ARTIST])));
-    let picked = vec![candidate(None, Some(REC)), candidate(None, None)];
-    let out = block_on(resolve_all(picked.clone(), &Settings::default(), &mirror)).unwrap();
-    let resolutions: Vec<_> = out.iter().map(|r| &r.resolution).collect();
-    let review = Resolution::Review(vec![ReviewReason::NoCandidate]);
-    assert_eq!(resolutions, [&hit(REC, Basis::Mbid), &review]);
-    assert_eq!(out[0].candidate, picked[0]);
-    let other = Resolved {
-        candidate: picked[0].clone(),
-        resolution: hit(OTHER, Basis::Isrc),
+fn matched_lists_each_recording_once_and_mirror_failures_propagate() {
+    let r = |resolution| Resolved {
+        candidate: candidate(None, None),
+        resolution,
     };
-    let listed = [out[0].clone(), out[1].clone(), other, out[0].clone()];
+    let listed = [
+        r(hit(REC, Basis::Mbid)),
+        r(Resolution::IdConflict),
+        r(hit(OTHER, Basis::Isrc)),
+        r(hit(REC, Basis::Isrc)),
+    ];
     assert_eq!(matched(&listed), [REC, OTHER]);
 
-    mirror.fail = true;
-    let err = block_on(resolve_all(picked, &Settings::default(), &mirror));
-    assert_eq!(err, Err(FeedError::Store));
+    let mirror = Fake {
+        fail: true,
+        ..Fake::default()
+    };
+    assert_eq!(
+        plain(&candidate(None, None), &mirror),
+        Err(FeedError::Store)
+    );
 }

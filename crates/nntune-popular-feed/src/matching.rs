@@ -10,7 +10,8 @@ use crate::plan::Candidate;
 use crate::settings::Settings;
 use crate::{is_mbid, FeedError};
 use nntune_music_source::{
-    match_track, Isrc, MatchBasis, MatchOutcome, MbEvidence, ReviewReason, SourceId, SourceTrack,
+    match_track, Isrc, MatchBasis, MatchOutcome, MbEvidence, MbRecording, ReviewReason, SourceId,
+    SourceTrack,
 };
 
 #[cfg(test)]
@@ -83,26 +84,8 @@ fn source_track(c: &Candidate) -> SourceTrack {
     }
 }
 
-/// The matcher's recording for the entry's ISRC and text, or its reasons.
-async fn by_matcher<M: Mirror>(
-    candidate: &Candidate,
-    mirror: &M,
-) -> Result<Result<(String, Basis), Vec<ReviewReason>>, FeedError> {
-    let track = source_track(candidate);
-    let evidence = mirror.evidence(&track).await?;
-    Ok(match match_track(&track, &evidence) {
-        MatchOutcome::RecordingMatch {
-            recording_mbid,
-            basis: MatchBasis::Isrc,
-        } => Ok((recording_mbid, Basis::Isrc)),
-        MatchOutcome::RecordingMatch { recording_mbid, .. } => {
-            Ok((recording_mbid, Basis::ArtistTitle))
-        }
-        // Needs a barcode, which no chart supplies.
-        MatchOutcome::Match { recording_mbid, .. } => Ok((recording_mbid, Basis::Isrc)),
-        MatchOutcome::NeedsReview { reasons } => Err(reasons),
-    })
-}
+/// Mirror lookups that may confirm a chart MBID against its ISRC.
+const MAX_ISRC_ROWS: usize = 10;
 
 /// Resolves one candidate. Mirror failures are returned, not reviewed.
 pub async fn resolve<M: Mirror>(
@@ -115,24 +98,46 @@ pub async fn resolve<M: Mirror>(
         .recording_mbid
         .as_deref()
         .filter(|m| is_mbid(m));
+    let track = source_track(candidate);
     let (mbid, basis) = match given {
         Some(mbid) => (mbid.to_owned(), Basis::Mbid),
-        None => match by_matcher(candidate, mirror).await? {
-            Ok(found) => found,
-            Err(reasons) => return Ok(Resolution::Review(reasons)),
+        None => match match_track(&track, &mirror.evidence(&track).await?) {
+            MatchOutcome::RecordingMatch {
+                recording_mbid,
+                basis: MatchBasis::ArtistTitleLength,
+            } => (recording_mbid, Basis::ArtistTitle),
+            // A barcode match (no chart supplies one) is ISRC-confirmed too.
+            MatchOutcome::RecordingMatch { recording_mbid, .. }
+            | MatchOutcome::Match { recording_mbid, .. } => (recording_mbid, Basis::Isrc),
+            MatchOutcome::NeedsReview { reasons } => return Ok(Resolution::Review(reasons)),
         },
     };
     let Some(credit) = mirror.recording(&mbid).await? else {
         return Ok(Resolution::Review(vec![ReviewReason::NoCandidate]));
     };
     // A merged candidate may carry an MBID from one chart and an ISRC from
-    // another; when the ISRC names a recording, both must agree.
-    if basis == Basis::Mbid && source_track(candidate).isrc.is_some() {
-        if let Ok((other, _)) = by_matcher(candidate, mirror).await? {
-            let other = mirror.recording(&other).await?;
-            if other.map(|c| c.recording_mbid) != Some(credit.recording_mbid.clone()) {
-                return Ok(Resolution::IdConflict);
+    // another: the MBID must be one of the ISRC's recordings, if it has any.
+    if let (Basis::Mbid, Some(isrc)) = (basis, &track.isrc) {
+        let evidence = mirror.evidence(&track).await?;
+        let carries = |r: &&MbRecording| {
+            let mut isrcs = r.isrcs.iter().map(|i| Isrc::parse(i).ok());
+            isrcs.any(|i| i.as_ref() == Some(isrc))
+        };
+        let rows: Vec<_> = evidence
+            .recordings_for_isrc
+            .iter()
+            .filter(carries)
+            .collect();
+        let mut agree = rows.is_empty();
+        for r in rows.iter().take(MAX_ISRC_ROWS) {
+            let canon = mirror.recording(&r.recording_mbid).await?;
+            agree = canon.is_some_and(|c| c.recording_mbid == credit.recording_mbid);
+            if agree {
+                break;
             }
+        }
+        if !agree {
+            return Ok(Resolution::IdConflict);
         }
     }
     let artists = credit
@@ -149,24 +154,6 @@ pub async fn resolve<M: Mirror>(
         recording_mbid: credit.recording_mbid,
         basis,
     })
-}
-
-/// Resolves every planned pick in order. The first mirror failure ends
-/// the run so nothing half-matched is enqueued.
-pub async fn resolve_all<M: Mirror>(
-    picked: Vec<Candidate>,
-    settings: &Settings,
-    mirror: &M,
-) -> Result<Vec<Resolved>, FeedError> {
-    let mut out = Vec::with_capacity(picked.len());
-    for candidate in picked {
-        let resolution = resolve(&candidate, settings, mirror).await?;
-        out.push(Resolved {
-            candidate,
-            resolution,
-        });
-    }
-    Ok(out)
 }
 
 /// Matched recording MBIDs in pick order, each once: the enqueue input.
