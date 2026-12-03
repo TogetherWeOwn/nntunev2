@@ -9432,7 +9432,7 @@ where
         // Strict continuation: a renewal naming a play that is no longer
         // live answers 409 instead of starting a new play, so a delayed
         // renewal cannot displace the session's next track.
-        return Box::pin(dispatch_playback(ctx, req, route, user_id, true)).await;
+        return dispatch_playback(ctx, req, route, user_id, true).await;
     }
     let authenticated = if playback {
         ctx.authenticate(req, true).await
@@ -9479,21 +9479,25 @@ where
         PrivateSession => me_private_session(ctx, req, claims).await,
         PlayIssue | PlayHeartbeat | PlayEnd(_) => {
             let strict = binding.is_some();
-            Box::pin(dispatch_playback(ctx, req, route, &claims.user_id, strict)).await
+            dispatch_playback(ctx, req, route, &claims.user_id, strict).await
         }
     }
 }
 
-/// The playback routes for an authenticated account. Boxed at both call
-/// sites so the grant, heartbeat and end futures stay off the stack of
-/// every other browser-session route.
-async fn dispatch_playback<S, M, D, N>(
-    ctx: &Ctx<'_, S, M, D, N>,
-    req: &Request,
-    route: crate::native_rest::BrowserSessionRoute<'_>,
-    user_id: &str,
+/// The playback routes for an authenticated account. A plain function
+/// that returns the boxed future: the large grant, heartbeat and end state
+/// is built in this short-lived frame and lives on the heap, so the
+/// browser-session poll chain above it holds only a pointer. (`Box::pin`
+/// of an `async fn` call would build the whole future on the caller's
+/// stack first, which overflowed the 2 MiB test stack in debug builds.)
+#[inline(never)]
+fn dispatch_playback<'a, S, M, D, N>(
+    ctx: &'a Ctx<'_, S, M, D, N>,
+    req: &'a Request,
+    route: crate::native_rest::BrowserSessionRoute<'a>,
+    user_id: &'a str,
     strict_continuation: bool,
-) -> Response
+) -> std::pin::Pin<Box<dyn Future<Output = Response> + 'a>>
 where
     S: Store + SingleUseStore,
     M: Mailer,
@@ -9502,9 +9506,9 @@ where
 {
     use crate::native_rest::BrowserSessionRoute::{PlayEnd, PlayHeartbeat, PlayIssue};
     match route {
-        PlayIssue => play_issue(ctx, req, user_id, strict_continuation).await,
-        PlayHeartbeat => play_heartbeat(ctx, req, user_id).await,
-        PlayEnd(play_id) => play_end(ctx, req, user_id, play_id).await,
+        PlayIssue => Box::pin(play_issue(ctx, req, user_id, strict_continuation)),
+        PlayHeartbeat => Box::pin(play_heartbeat(ctx, req, user_id)),
+        PlayEnd(play_id) => Box::pin(play_end(ctx, req, user_id, play_id)),
         _ => unreachable!("playback routes only"),
     }
 }
