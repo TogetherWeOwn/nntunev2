@@ -19,32 +19,35 @@ their IDs.
 These need provider access, a recorded approval or possibly new spending, so
 the trial operator cannot do them alone.
 
+The current trial target is the dedicated stock PostgreSQL database. The
+PlanetScale two-login path (`staging-trial-isolated-setup`) does not apply
+to it.
+
 | Item | Exact requirement | Rollback |
 | --- | --- | --- |
-| Isolated database, origin and two logins | Setup steps 1–3 of the [trial runbook](private-staging-trial.md#setup-and-trial), including the catalog preflight and ACL preparation | Withdraw access, step 2 of [Retire and recover](private-staging-trial.md#retire-and-recover) |
-| `board_approval` reference | Matches `^[A-Za-z0-9._/-]{1,200}$`; required by every `staging-trial-isolated-setup` dispatch (`check`, `grant`, `verify-overlay`) | None; keep the record |
-| Five cache-disabled trial Hyperdrive configs | One each for `UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`, `APP`, all on the new isolated origin | Delete the five configs after `fence` and `retire` |
-| Trial schema | `migrations-staging-apply` with `file=private-trial` and the `PRIVATE_TRIAL_SCHEMA_{WRITER,READER}_ROLE` inputs | Retire with the database |
+| Approval and staging window | A recorded owner or board approval that covers the window and any new spending | None; keep the record |
+| C0 capacity | The C0 Access and Tunnel capacity check in [Stock PostgreSQL trial preflight](stock-postgresql-trial-preflight.md#c0-access-and-tunnel-capacity) | None |
+| C1 stock target | A new PostgreSQL container, connector, Tunnel, DNS records, operator and serving Access apps, and origin CA, provisioned with fresh target-bound inputs, plus the reviewed catalog apply, as in [Stage C2](private-staging-trial.md#stage-c2-hyperdrive-origin-connection). Keep a provisioning record in the form of [Start from the provisioning record](private-staging-trial-recovery.md#start-from-the-provisioning-record) | [Retire the attempt by exact ID](private-staging-trial-recovery.md#retire-the-attempt-by-exact-id) |
+| Five cache-disabled trial Hyperdrive configs | One each for `UPLOAD`, `AUTH`, `PUBLISH`, `ENROLL`, `APP`, all on the new origin with `caching.disabled=true` | Delete only after the Worker detachment readback in [Confirm containment and stock-target withdrawal](private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal) |
+| Runtime logins | The four serving roles, the app role and the cleanup role where issued, through the reviewed stock target script | [Withdraw issued stock runtime logins](private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins) |
 
 ## 2. Secrets (names only)
 
 Present in the `staging` environment and kept as they are:
 `KOFRA_S3_RW_ACCESS_KEY_ID`, `KOFRA_S3_RW_SECRET_ACCESS_KEY`,
-`KOFRA_S3_RO_ACCESS_KEY_ID`, `KOFRA_S3_RO_SECRET_ACCESS_KEY` (the two pairs
-must differ), `ISOLATED_TRIAL_OWNER_URL`, `ISOLATED_TRIAL_AMBIENT_PLAN`,
-`ISOLATED_TRIAL_BRANCH_READ`.
+`KOFRA_S3_RO_ACCESS_KEY_ID`, `KOFRA_S3_RO_SECRET_ACCESS_KEY`. The deploy
+gives the read-write pair to the API and the read-only pair to Stream, and
+refuses identical pairs. The remaining `ISOLATED_TRIAL_*` secrets pin the
+withdrawn PlanetScale branch. The stock target does not use them; leave them
+untouched.
 
-To add in the `staging` environment. Rollback: delete each one after
-withdrawal.
+To add in the `staging` environment, never at repository scope. Rollback:
+delete each one after withdrawal.
 
-- `ISOLATED_TRIAL_TARGET`, `ISOLATED_TRIAL_ROLE_SCOPE`,
-  `ISOLATED_TRIAL_EXECUTOR_URL`, `ISOLATED_TRIAL_READER_URL`,
-  `ISOLATED_TRIAL_WRITER_URL`. `staging-trial-isolated-setup` reads
-  `ISOLATED_TRIAL_TARGET` as a secret, not a variable.
-- `PRIVATE_TRIAL_IDENTITY_TOKEN` and `SELFHOST_TRIAL_PINS`, for the identity
-  probes.
-- `PRIVATE_MUSIC_STAGE_FIXTURE`. It is single-use, so stage a fresh value
-  for each armed journey.
+- `PRIVATE_TRIAL_IDENTITY_TOKEN` and `SELFHOST_TRIAL_PINS`, bound to the new
+  stock target, for the identity probes.
+- `PRIVATE_MUSIC_STAGE_FIXTURE`, only if an armed journey is also planned.
+  It is single-use. The A/B in section 4 does not need it.
 
 Worker secrets, checked by name in the Cloudflare dashboard before run A:
 
@@ -54,12 +57,14 @@ Worker secrets, checked by name in the Cloudflare dashboard before run A:
   both Workers.
 - On the API only: `PRIVATE_LISTENING_COHORT`,
   `PRIVATE_TRIAL_DATABASE_OID`, `PRIVATE_TRIAL_MIRROR_EVIDENCE`,
-  `PRIVATE_TRIAL_UPLOAD_{TARGET,BEARER,PEPPER,PEPPER_VERSION}` and
-  `PRIVATE_TRIAL_APP_DB_ROLE`.
+  and `PRIVATE_TRIAL_UPLOAD_{TARGET,BEARER,PEPPER,PEPPER_VERSION}`.
 
-Rollback: delete the API-only trial secrets after withdrawal. Keep the shared
-playback custody secrets, because headless playback also uses
-`PLAY_GRANT_SECRET`.
+Rollback: delete every Worker binding whose name starts with
+`PRIVATE_TRIAL_` before the restore dispatch (section 6). Wrangler keeps
+secrets across deploys, including the API's Kofra writer pair that bootstrap
+uploads, and the restoration check refuses any `PRIVATE_TRIAL_` binding.
+Keep the shared playback custody secrets, because headless playback also
+uses `PLAY_GRANT_SECRET`.
 
 ## 3. Variables
 
@@ -79,9 +84,10 @@ the gate requires them empty.
 | `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE` | A: **unset**; B: `true` | gate step `Validate the pipelined first-byte selector` | delete |
 | `PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION` | unset | gate | delete |
 
-Kofra endpoint and region come from the `staging` environment's
-`KOFRA_S3_ENDPOINT=https://s3.kofra.app` and `KOFRA_S3_REGION=us-east-1`,
-which are already set. Leave `PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT` and
+The preflight and bootstrap also require the `staging` environment's
+`KOFRA_S3_BUCKET=nntune-staging`, `KOFRA_S3_ENDPOINT=https://s3.kofra.app`
+and `KOFRA_S3_REGION=us-east-1`, which are already set. Endpoint and region
+come from there. Leave `PRIVATE_PLAYBACK_STAGING_S3_ENDPOINT` and
 `PRIVATE_PLAYBACK_STAGING_S3_REGION` unset.
 
 Arm variables: keep them absent for the A/B runs below.
@@ -98,37 +104,54 @@ Arm variables: keep them absent for the A/B runs below.
 1. Complete sections 1–3 and the identity probes
    (`private_trial_identity_mode=upload`, then `all`, then `app`) on the
    current protected `main`.
-2. Dispatch `staging-trial-provider-preflight` with `mode=kofra` on the
-   current `main` tip. Require a pass.
+2. Dispatch `staging-trial-provider-preflight` from protected `main` with
+   `mode=kofra` and its `ref` input set to the full `main` SHA. Require a
+   pass.
 3. **Run A.** With `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE` unset,
    dispatch `deploy.yml` from protected `main` with
    `private_trial_prepare_mode=bootstrap` and `private_trial_prepare_ref` set
    to the full `main` SHA. Require first-attempt API, Stream and Web success.
-   The Stream job summary must show the Kofra bucket and no
-   `PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE`.
-4. Prepare the synthetic owner and companion as in
+4. Read the serving `nntune-stream-staging` version's bindings read-only,
+   through the dashboard or the Workers versions API with a read token. Match
+   that version to the Stream job's receipt. Require
+   `PRIVATE_PLAYBACK_ENABLED=true` and `PRIVATE_PLAYBACK_S3_BUCKET=nntune-staging`,
+   with no `PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE` binding. Record the version
+   ID and the verdict only. The Stream receipt itself records neither the
+   bucket nor the selector.
+5. Prepare the synthetic owner, cohort and companion as in
    [Prepare the synthetic accounts and companion](private-staging-trial.md#prepare-the-synthetic-accounts-and-companion-on-protected-staging).
    The companion upload lands in `nntune-staging` and is retained; the app
    has no Kofra delete path.
-5. Measure run A (section 5).
-6. **Run B.** Set `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE=true`. If
-   `main` has not moved, dispatch the same `bootstrap` again. The rerun must
-   be a new run, because the gate requires attempt 1. Confirm that the Stream
-   summary shows `PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE = "true"`, then
-   measure again with the same companion and client. If `main` moved, run
-   `restore` first and repeat from step 3 on the new tip.
-7. Restore (section 6).
+6. Measure run A (section 5).
+7. **Run B.** Set `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE=true`. If
+   `main` has not moved, dispatch the same `bootstrap` again. It has to be a
+   new run, because the gate requires attempt 1. Repeat step 4, requiring
+   `PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE=true` on the new serving version.
+   Then measure again with the same companion and client. If `main` moved,
+   restore (section 6, steps 1–3). Re-add the section 2 Worker secrets, and
+   re-establish the cohort, the owner session and the companion. Then repeat
+   from step 3 on the new tip.
+8. Restore (section 6).
+
+**On any failed or cancelled bootstrap**, stop. An earlier job may already
+have deployed an armed Worker, for example the API before Stream rechecks
+the `main` tip. Contain and restore at once (section 6, steps 1–3) on the
+current reviewed tip before any further attempt.
 
 ## 5. Measurement
 
 Use the same client host, track and range for both runs, and interleave
 nothing else on staging during them.
 
-- **Client time to first byte:** at least 30 plays per run. Start each play
-  through the API (`POST /v1/plays` for a headless key, or the browser
-  playback relay under `/v1/plays/media/`) and time the media request with
-  `curl -o /dev/null -w '%{time_starttransfer}'`, using
-  `range: bytes=0-0` and a fresh grant per play. Record p50 and p95.
+- **Client response start:** at least 30 plays per run, through the
+  browser playback flow. Headless `POST /v1/plays` grants take the legacy R2
+  path, and the media relay under `/v1/plays/media/` answers 404 without a
+  same-origin fetch and the owner session. Drive the web player in a real
+  browser, signed in as the synthetic owner. For each play, read the media
+  request's Resource Timing (`responseStart - startTime`). Count a sample only
+  when the response is 206 with the expected `Content-Range` and body length.
+  Record p50 and p95. This is response-start timing; the offline harness
+  times the first body byte.
 - **Server wall time:** Stream staging logs every invocation at sampling
   1.0. Read the `stream.request.served` `duration_ms` for the same plays.
   Record p50 and p95.
@@ -141,16 +164,28 @@ disposable HTTPS S3 origin with injected latency.
 
 ## 6. Restore and rollback
 
-1. Delete `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE`,
-   `PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION`, the listening cohort and the
-   unused `PRIVATE_MUSIC_STAGE_FIXTURE`. Revoke the synthetic owner session
-   and drain armed runs.
-2. Dispatch `deploy.yml` with `private_trial_prepare_mode=restore` and the
+1. Delete `PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE` and
+   `PRIVATE_PLAYBACK_STAGING_READ_OBSERVATION`. Clear the listening cohort and
+   any unused `PRIVATE_MUSIC_STAGE_FIXTURE`. Revoke the synthetic owner
+   session and drain armed runs.
+2. On `nntune-api-staging` and `nntune-stream-staging`, delete every Worker
+   secret whose name starts with `PRIVATE_TRIAL_`, including the Kofra
+   writer pair that bootstrap uploaded. Check by name that none remain.
+3. Dispatch `deploy.yml` with `private_trial_prepare_mode=restore` and the
    current full `main` SHA. Require first-attempt API, Stream and Web
-   readbacks, with Stream reporting `private_playback_enabled=false`.
-3. When no further run is planned, follow
-   [Retire and recover](private-staging-trial.md#retire-and-recover). Then
-   delete the section 3 variables and the section 2 trial secrets.
+   success, and require the `staging-restoration-evidence` job to pass. It
+   confirms that Stream has `PRIVATE_PLAYBACK_ENABLED=false` and that no
+   `PRIVATE_TRIAL_` binding remains on the API or Stream.
+4. When no further run is planned, retire the stock target:
+   [Confirm containment and stock-target withdrawal](private-staging-trial-recovery.md#confirm-containment-and-stock-target-withdrawal),
+   then [Withdraw issued stock runtime logins](private-staging-trial-recovery.md#withdraw-issued-stock-runtime-logins)
+   for every issued serving, app and cleanup role. Delete the five Hyperdrive
+   configs only after the detachment readback, then delete the section 3
+   variables and the section 2 trial secrets.
+5. These runs publish only the tone B companion, so the tone A cleanup
+   receipt in [Retire and recover](private-staging-trial.md#retire-and-recover)
+   does not arise. Record the approved disposition of the retained Kofra
+   companion with the provisioning record instead.
 
 `docs/ops.md` (private Stream staging) restores with
 `STREAM_STAGING_DEPLOY_ENABLED=true` and a fresh push instead. That path

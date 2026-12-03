@@ -2,6 +2,8 @@
 // Time to first audio byte for armed private playback, pipelined first byte
 // off versus on. Runs the real Stream WASM fetch handler against a disposable
 // HTTPS S3 origin and a custody API stub, each with an injected latency.
+// Illustrative only: a 17-byte seek, loopback TLS and equal per-service
+// delays, not Kofra's transfer sizes, connections or the browser relay.
 // Not a test: it prints measurements. Build and environment as in the CI
 // "disposable HTTPS" step, then:
 //   node workers/stream/tests/fixtures/first_byte_measure.cjs
@@ -16,8 +18,11 @@ const { setTimeout: sleep } = require('node:timers/promises');
 const { make_s3_fixture, fetch: streamFetch } = require('./s3_stream_wasm.cjs');
 
 const PLAYS = Number(process.env.FIRST_BYTE_PLAYS ?? 40);
-const SCENARIOS = (process.env.FIRST_BYTE_SCENARIOS ?? '0:0,15:60,25:120')
-  .split(',').map(pair => pair.split(':').map(Number));
+const SCENARIOS = (process.env.FIRST_BYTE_SCENARIOS ?? '0:0,15:60,25:120').split(',').map(pair => {
+  if (!/^\d+:\d+$/.test(pair)) throw new Error(`scenario ${JSON.stringify(pair)} is not api_ms:s3_ms`);
+  return pair.split(':').map(Number);
+});
+if (!Number.isInteger(PLAYS) || PLAYS < 1) throw new Error('FIRST_BYTE_PLAYS must be a positive integer');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const mac = (key, value) => createHmac('sha256', key).update(value).digest();
 const jitter = ms => (ms ? sleep(ms * (0.75 + Math.random() / 2)) : Promise.resolve());
@@ -126,6 +131,9 @@ async function main() {
       for (const mode of i % 2 ? ['on', 'off'] : ['off', 'on']) samples[mode].push(await play(mode === 'on'));
     }
     for (const mode of ['off', 'on']) {
+      // Every measured play must make the same reads, or the medians compare different work.
+      const shapes = new Set(samples[mode].map(s => `${s.s3}/${s.api}`));
+      if (shapes.size !== 1) throw new Error(`${mode}: reads differ across plays: ${[...shapes]}`);
       const ttfb = samples[mode].map(s => s.ttfb).sort((a, b) => a - b);
       rows.push({ api_ms: apiMs, s3_ms: s3Ms, pipelined: mode, plays: ttfb.length,
         p50_ms: +pct(ttfb, 0.5).toFixed(1), p95_ms: +pct(ttfb, 0.95).toFixed(1),
