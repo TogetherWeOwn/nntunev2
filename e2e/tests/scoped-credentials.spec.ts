@@ -68,16 +68,22 @@ const ISSUE_PATH = '/v1/credentials';
 /**
  * Headless playback arm the same-run staging-api deploy shipped
  * (`API_HEADLESS_PLAYBACK`, read from its generated config). Empty means
- * the API did not deploy this run, so the arm is unknown; any other value
- * fails closed.
+ * the API did not deploy this run, so the arm is unknown. Empty after a
+ * reported deploy (`API_DEPLOY_OUTCOME=deployed`) and any other value fail
+ * closed.
  */
 type HeadlessArm = 'armed' | 'off' | 'unknown';
-function deployedHeadlessArm(): HeadlessArm {
-  const raw = process.env.API_HEADLESS_PLAYBACK ?? '';
+function deployedHeadlessArm(env: NodeJS.ProcessEnv = process.env): HeadlessArm {
+  const raw = env.API_HEADLESS_PLAYBACK ?? '';
   if (raw === 'true') return 'armed';
   if (raw === 'false') return 'off';
-  if (raw === '') return 'unknown';
-  throw new Error('[scoped-credentials] API_HEADLESS_PLAYBACK must be empty, false or true');
+  if (raw !== '') {
+    throw new Error('[scoped-credentials] API_HEADLESS_PLAYBACK must be empty, false or true');
+  }
+  if (env.API_DEPLOY_OUTCOME === 'deployed') {
+    throw new Error('[scoped-credentials] API_HEADLESS_PLAYBACK is missing after a reported API deploy');
+  }
+  return 'unknown';
 }
 
 type MatrixCase = {
@@ -386,6 +392,12 @@ test.describe('credential contract table (offline, no staging)', () => {
     expect(liveMatrixCase(playsOff, 'armed', 403)).toBe(playsOff);
     const search = matrixCase(bearerOnlyMatrix(false), 'search-own');
     expect(liveMatrixCase(search, 'unknown', 403)).toBe(search);
+    // The arm is unknown only when the API did not deploy this run.
+    expect(deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'true', API_DEPLOY_OUTCOME: 'deployed' })).toBe('armed');
+    expect(deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'false', API_DEPLOY_OUTCOME: 'deployed' })).toBe('off');
+    expect(deployedHeadlessArm({ API_DEPLOY_OUTCOME: 'unconfigured' })).toBe('unknown');
+    expect(() => deployedHeadlessArm({ API_DEPLOY_OUTCOME: 'deployed' })).toThrow(/missing after a reported API deploy/);
+    expect(() => deployedHeadlessArm({ API_HEADLESS_PLAYBACK: 'yes' })).toThrow(/must be empty, false or true/);
     const headers = bearerHeaders('SECRET_SENTINEL');
     expect(Object.keys(headers).some((k) => /^(cookie|origin)$/i.test(k))).toBe(false);
   });
