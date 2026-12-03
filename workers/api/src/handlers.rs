@@ -2029,9 +2029,7 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::catalogue::TrackDbRow>, StoreError>> {
         async { Ok(Vec::new()) }
     }
-    /// One keyset page of the caller's member track occurrences, resuming
-    /// strictly after `cursor`. The default pages the full member list in
-    /// memory; the Postgres store pushes the keyset into SQL.
+    /// Keyset page after `cursor`; this default pages in memory.
     fn catalogue_tracks_page(
         &self,
         user_id: &str,
@@ -5136,10 +5134,8 @@ where
     }
 }
 
-/// `GET /v1/tracks`: member track occurrences in `mb_track` key order.
-/// No query keeps the bare first-page array; `cursor`/`limit` return
-/// `{"items", "next_cursor"}` keyset pages (README). A malformed query is
-/// a 422 after authentication. Auth matches [`catalogue_artists`].
+/// `GET /v1/tracks`: the bare first-page array, or keyset pages with
+/// `cursor`/`limit` (README; 422 when malformed, after authentication).
 async fn catalogue_tracks<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -5156,17 +5152,18 @@ where
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
-    let paged = !query.is_empty();
-    let parsed = if paged {
-        match crate::catalogue::parse_tracks_query(query) {
-            Some(parsed) => parsed,
-            None => return validation_failed("invalid tracks query"),
-        }
-    } else {
-        crate::catalogue::TracksQuery {
-            cursor: None,
-            limit: crate::catalogue::CATALOGUE_MAX_PAGE_SIZE,
-        }
+    let track_items =
+        |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
+            rows.iter().map(crate::catalogue::track_response).collect()
+        };
+    if query.is_empty() {
+        return match ctx.store.catalogue_tracks(&user_id).await {
+            Ok(rows) => catalogue_response(&track_items(&rows)),
+            Err(_) => unavailable(),
+        };
+    }
+    let Some(parsed) = crate::catalogue::parse_tracks_query(query) else {
+        return validation_failed("invalid tracks query");
     };
     let page = match ctx
         .store
@@ -5176,14 +5173,7 @@ where
         Ok(page) => page,
         Err(_) => return unavailable(),
     };
-    let items: Vec<crate::catalogue::TrackResponse> = page
-        .rows
-        .iter()
-        .map(crate::catalogue::track_response)
-        .collect();
-    if !paged {
-        return catalogue_response(&items);
-    }
+    let items = track_items(&page.rows);
     catalogue_response(&serde_json::json!({
         "items": items,
         "next_cursor": page.next.as_ref().map(crate::catalogue::TrackCursor::encode),

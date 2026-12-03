@@ -1955,9 +1955,7 @@ impl PgStore {
         connected
     }
 
-    /// One keyset mirror page over the caller's member pairs (see
-    /// [`crate::catalogue::tracks_page_statement`]), fetching one extra row
-    /// to decide whether a next page exists.
+    /// Keyset mirror page over member pairs, probing `limit + 1` rows.
     async fn mirror_track_page(
         &self,
         pairs: &[(String, String)],
@@ -6272,8 +6270,8 @@ impl Store for PgStore {
         .await
     }
 
-    /// Keyset page: the member pairs of [`Self::catalogue_tracks`], then
-    /// [`Self::mirror_track_page`].
+    /// Keyset page over a bounded batch of `limit + 1` member releases at
+    /// or after the cursor, then [`Self::mirror_track_page`].
     async fn catalogue_tracks_page(
         &self,
         user_id: &str,
@@ -6283,10 +6281,16 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
+                let after = cursor.map(|c| c.release_mbid.clone());
+                let releases = i64::try_from(limit + 1).map_err(|_| StoreError)?;
                 let member = client
                     .query_typed(
-                        crate::catalogue::catalogue_member_track_pairs_statement(),
-                        &[(&user_id, Type::TEXT)],
+                        crate::catalogue::catalogue_member_pair_batch_statement(),
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&after, Type::TEXT),
+                            (&releases, Type::INT8),
+                        ],
                     )
                     .await
                     .map_err(|_| {
@@ -6296,8 +6300,17 @@ impl Store for PgStore {
                     .iter()
                     .map(catalogue_member_pair_from_row)
                     .collect::<Result<_, _>>()?;
+                let mut batch: Vec<&str> = member.iter().map(|m| m.release_mbid.as_str()).collect();
+                batch.dedup();
                 let pairs = crate::catalogue::member_pair_arrays(&member);
-                self.mirror_track_page(&pairs, cursor, limit).await
+                let mut page = self.mirror_track_page(&pairs, cursor, limit).await?;
+                // A full batch may hold more member releases beyond it.
+                if page.next.is_none() && batch.len() > limit {
+                    page.next = batch
+                        .last()
+                        .and_then(|r| crate::catalogue::after_release(r));
+                }
+                Ok(page)
             },
             TOTAL_TIMEOUT_MS,
         )

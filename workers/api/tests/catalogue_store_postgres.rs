@@ -2602,6 +2602,9 @@ async fn keyset_store(rows: &[(&str, u32, u32)]) -> impl Store {
             "INSERT INTO library (user_id, job_id, release_mbid, recording_mbids) VALUES ($1, $2, $3, ARRAY[upper($4)])",
             &[owner, &format!("job-{position}"), &release, &recording],
         ).await.unwrap();
+        if *position >= 700 {
+            continue; // Ledger-only: the mirror has no occurrence.
+        }
         mirror.batch_execute(&format!(
             "INSERT INTO mb_release VALUES ('{release}', 'Album', NULL, NULL, NULL) ON CONFLICT DO NOTHING;
              INSERT INTO mb_recording VALUES ('{recording}', 'Song', 1) ON CONFLICT DO NOTHING;
@@ -2619,14 +2622,19 @@ fn own(owner: &'static str, positions: &[u32]) -> Vec<(&'static str, u32, u32)> 
 async fn tracks_page_store_sweeps_by_keyset_without_duplicates_or_gaps() {
     let original = [11, 12, 21, 31, 32, 33, 51];
     let mut members = original.to_vec();
-    // Inserted between pages: 13 and 61 land ahead of the cursor, 14 and
-    // 22 behind it. 41 belongs to another user and never appears.
+    // Between pages 13/61 land ahead of the cursor, 14/22 behind; 41 is u2's.
+    // Ledger-only releases 70..72 fill a batch with no rows: skip cursor.
     let mut inserts = [13, 61, 14, 22].into_iter();
     let (mut seen, mut cursor, mut pages) = (Vec::new(), None, 0);
     loop {
         pages += 1;
         assert!(pages < 20, "sweep must terminate");
-        let rows = [own("u1", &members), own("u2", &[41])].concat();
+        let rows = [
+            own("u1", &members),
+            own("u1", &[701, 711, 721]),
+            own("u2", &[41]),
+        ]
+        .concat();
         let page = keyset_store(&rows)
             .await
             .catalogue_tracks_page("u1", cursor.as_ref(), 2)
