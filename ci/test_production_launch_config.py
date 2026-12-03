@@ -45,6 +45,17 @@ INGEST = {
 }
 PLAYBACK = {f"PRIVATE_PLAYBACK_PRODUCTION_{name}": f"00000000-0000-4000-8000-00000000000{index}"
             for index, name in enumerate(("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION"), 1)}
+PLAYBACK_SECRETS = {"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "4c" * 32,
+                    "PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET": "synthetic-custody-" + "k" * 20,
+                    "PRODUCTION_PLAY_GRANT_SECRET": "synthetic-grant-" + "g" * 20,
+                    "PRODUCTION_METER_SINK_SECRET": "synthetic-meter-" + "m" * 20,
+                    "PRODUCTION_PRIVATE_LISTENING_COHORT":
+                        '{"owner_user_id":"owner-1","invite_ids":[7],"expires_at":4102444800}'}
+COHORT = '{"expires_at":4102444800,"invite_ids":[7],"owner_user_id":"owner-1"}'
+CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "4c" * 32,
+           "PRIVATE_PLAYBACK_CUSTODY_SECRET": "synthetic-custody-" + "k" * 20,
+           "PLAY_GRANT_SECRET": "synthetic-grant-" + "g" * 20,
+           "METER_SINK_SECRET": "synthetic-meter-" + "m" * 20}
 
 
 class ProductionLaunchConfig(unittest.TestCase):
@@ -98,11 +109,11 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertNotIn("services", api)
         self.assertEqual(api["vars"]["PRIVATE_PLAYBACK_ENABLED"], "false")
         self.assertEqual(launch.stream_config(env)["vars"],
-                         {"ENVIRONMENT": "production", "PRIVATE_PLAYBACK_ENABLED": "false"})
+                         {"ENVIRONMENT": "production", "BUILD_SHA": "c" * 40, "PRIVATE_PLAYBACK_ENABLED": "false"})
 
     def test_armed_workers_pin_kofra_roles_and_omit_credentials_from_config(self):
         auth, writer = "d" * 32, "e" * 32
-        env = BASE | KOFRA | PLAYBACK | INGEST | {
+        env = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | INGEST | {
             "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
             "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth, "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
             "KOFRA_S3_RW_ACCESS_KEY_ID": "FIXTUREWRITE", "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-writer",
@@ -121,14 +132,38 @@ class ProductionLaunchConfig(unittest.TestCase):
             "PROGRAMMATIC_INGEST_POLICY": launch.json.dumps(launch.json.loads(POLICY), separators=(",", ":"),
                                                             sort_keys=True),
             "PROGRAMMATIC_INGEST_MEDIA_ROOT": "3b" * 32, "PROGRAMMATIC_INGEST_DATABASE_OID": "24680",
-            "NATIVE_REST_PEPPER_BASE64": "W1tb" * 11, "NATIVE_REST_PEPPER_VERSION": "1",
+            "NATIVE_REST_PEPPER_BASE64": "W1tb" * 11, "NATIVE_REST_PEPPER_VERSION": "1", **CUSTODY,
+            "PRIVATE_LISTENING_COHORT": COHORT,
         })
         self.assertNotIn("3b" * 32, repr(api))
         self.assertEqual(launch.kofra_secrets(env, "stream", stream), {
             "PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID": "FIXTUREREAD",
-            "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY": "synthetic-omitted-secret",
+            "PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY": "synthetic-omitted-secret", **CUSTODY,
         })
+        self.assertEqual(stream["vars"]["BUILD_SHA"], "c" * 40)
         self.assertNotIn("FIXTURE", repr((api, stream)))
+        self.assertNotIn("synthetic-custody", repr((api, stream)))
+        playback_only = env | {"PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "false"}
+        self.assertEqual(launch.kofra_secrets(playback_only, "api",
+                                              launch.api_config(playback_only, verified_hyperdrive_ids=(APP_DB,))),
+                         CUSTODY | {"PRIVATE_LISTENING_COHORT": COHORT})
+        fingerprint = api["vars"]["PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT"]
+        self.assertRegex(fingerprint, "^[0-9a-f]{64}$")
+        self.assertEqual(stream["vars"]["PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT"], fingerprint)
+        rotated = launch.stream_config(env | {"PRODUCTION_PLAY_GRANT_SECRET": "synthetic-grant-" + "h" * 20})
+        self.assertNotEqual(rotated["vars"]["PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT"], fingerprint)
+        for cohort in ("", "{}", '{"owner_user_id":"o","invite_ids":[0],"expires_at":4102444800}',
+                       '{"owner_user_id":"o","invite_ids":[1],"expires_at":1}',
+                       '{"owner_user_id":"o","invite_ids":[1],"expires_at":4102444800,"extra":1}'):
+            with self.subTest(cohort=cohort), self.assertRaisesRegex(ValueError, "COHORT"):
+                launch.kofra_secrets(env | {"PRODUCTION_PRIVATE_LISTENING_COHORT": cohort}, "api", api)
+        self.assertNotIn("PRIVATE_LISTENING_COHORT", launch.kofra_secrets(env, "stream", stream))
+        for name in ("PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY", "PRODUCTION_PLAY_GRANT_SECRET", "PRODUCTION_METER_SINK_SECRET"):
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, name):
+                launch.kofra_secrets(env | {name: "short"}, "stream", stream)
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            launch.kofra_secrets(env | {"PRODUCTION_PLAY_GRANT_SECRET": CUSTODY["PRIVATE_PLAYBACK_CUSTODY_SECRET"]},
+                                 "stream", stream)
         with self.assertRaisesRegex(ValueError, "armed production Worker"):
             launch.kofra_secrets(env, "api", launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,)))
         with self.assertRaisesRegex(ValueError, "KOFRA_S3_BUCKET"):

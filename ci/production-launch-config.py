@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -58,6 +59,7 @@ def private_playback(env):
         "PRIVATE_PLAYBACK_S3_BUCKET": storage["bucket"],
         **{f"PRIVATE_PLAYBACK_{name}": checked(env, f"PRIVATE_PLAYBACK_PRODUCTION_{name}", UUID_V4)
            for name in ("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION")},
+        "PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT": custody_fingerprint(env),
     }
 
 
@@ -120,7 +122,8 @@ def stream_config(env):
     for key in ("env", "build", "routes"):
         config.pop(key, None)
     config.update(workers_dev=False, preview_urls=False, compatibility_flags=["enable_request_signal"])
-    variables = {"ENVIRONMENT": "production", **private_playback(env)}
+    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}"),
+                 **private_playback(env)}
     variables.pop("PRIVATE_PLAYBACK_ENVIRONMENT", None)
     variables.pop("PRIVATE_PLAYBACK_LIBRARY", None)
     if variables["PRIVATE_PLAYBACK_ENABLED"] == "true":
@@ -196,19 +199,73 @@ def ingest_secrets(env):
     }
 
 
+def playback_secrets(env):
+    """Shared API and Stream playback custody, supplied only to an armed deploy."""
+    secrets = {
+        "PRIVATE_PLAYBACK_ROOT_KEY": checked(env, "PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY", r"[0-9a-f]{64}"),
+        "PRIVATE_PLAYBACK_CUSTODY_SECRET": checked(env, "PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET", r"[!-~]{32,253}"),
+        "PLAY_GRANT_SECRET": checked(env, "PRODUCTION_PLAY_GRANT_SECRET", r"[!-~]{32,253}"),
+        # Stream signs delivered-byte settlements to the API with it.
+        "METER_SINK_SECRET": checked(env, "PRODUCTION_METER_SINK_SECRET", r"[!-~]{32,253}"),
+    }
+    if len(set(secrets.values())) != len(secrets):
+        raise ValueError("Production playback secrets must be distinct")
+    return secrets
+
+
+def custody_fingerprint(env):
+    """Keyed by the random root key, so the published value reveals nothing about the secrets.
+
+    API and Stream each carry it as a plain var; equal values prove both hold the same custody set.
+    """
+    secrets = playback_secrets(env)
+    message = "\0".join(("nntune-production-playback-custody-v1", secrets["PRIVATE_PLAYBACK_CUSTODY_SECRET"],
+                          secrets["PLAY_GRANT_SECRET"], secrets["METER_SINK_SECRET"]))
+    return hmac.new(bytes.fromhex(secrets["PRIVATE_PLAYBACK_ROOT_KEY"]), message.encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def listening_cohort(env, now=None):
+    """The owner-only private listening policy the API playback route requires."""
+    try:
+        cohort = json.loads(env.get("PRODUCTION_PRIVATE_LISTENING_COHORT", ""))
+    except json.JSONDecodeError:
+        cohort = None
+    now = int(time.time()) if now is None else now
+    if not (isinstance(cohort, dict) and {"owner_user_id", "invite_ids", "expires_at"} <= set(cohort)
+            <= {"owner_user_id", "invite_ids", "expires_at", "library_scope"}
+            and isinstance(cohort["owner_user_id"], str) and re.fullmatch(r"[!-~]{1,128}", cohort["owner_user_id"])
+            and isinstance(cohort["invite_ids"], list) and len(cohort["invite_ids"]) <= 8
+            and all(type(item) is int and item > 0 for item in cohort["invite_ids"])
+            and type(cohort["expires_at"]) is int and cohort["expires_at"] > now
+            and isinstance(cohort.get("library_scope", {}), dict)):
+        raise ValueError("PRODUCTION_PRIVATE_LISTENING_COHORT is missing or invalid")
+    rendered = json.dumps(cohort, separators=(",", ":"), sort_keys=True)
+    if len(rendered) > 1024:
+        raise ValueError("PRODUCTION_PRIVATE_LISTENING_COHORT is missing or invalid")
+    return rendered
+
+
 def kofra_secrets(env, worker, config):
     fields = {"ACCESS_KEY_ID": r"[a-zA-Z0-9]{1,128}", "SECRET_ACCESS_KEY": r"[!-~]{1,256}"}
     variables = config["vars"]
-    extra = {}
+    pairs = []
+    secrets = {}
     if worker == "api" and variables.get("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED") == "true":
-        role, prefix = "RW", "KOFRA_S3_RW"
-        extra = ingest_secrets(env)
-    elif worker == "stream" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
-        role, prefix = "RO", "PRIVATE_PLAYBACK_S3_ENV"
-    else:
+        pairs.append(("RW", "KOFRA_S3_RW"))
+        secrets.update(ingest_secrets(env))
+    if worker == "stream" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
+        pairs.append(("RO", "PRIVATE_PLAYBACK_S3_ENV"))
+    if worker in ("api", "stream") and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
+        secrets.update(playback_secrets(env))
+    if worker == "api" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
+        secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
+    if not secrets:
         raise ValueError("Kofra secrets require an armed production Worker")
-    return {**{f"{prefix}_{field}": checked(env, f"KOFRA_S3_{role}_{field}", pattern)
-               for field, pattern in fields.items()}, **extra}
+    for role, prefix in pairs:
+        secrets.update({f"{prefix}_{field}": checked(env, f"KOFRA_S3_{role}_{field}", pattern)
+                        for field, pattern in fields.items()})
+    return secrets
 
 
 def edge_plan(env):
