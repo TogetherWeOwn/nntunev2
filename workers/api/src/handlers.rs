@@ -1494,12 +1494,14 @@ pub trait Store {
         async { Err(StoreError) }
     }
     /// Upsert one plan's feature row with its audit row, re-checking the
-    /// actor's role under the admin write lock.
+    /// actor's role under the admin write lock, only from the revision the
+    /// caller last saw.
     #[allow(clippy::too_many_arguments)]
     fn admin_set_track_request_plan_feature(
         &self,
         _actor_user_id: &str,
         _plan_id: &str,
+        _expected_revision: u64,
         _enabled: bool,
         _monthly_quota: Option<u32>,
         _source_ip: &str,
@@ -1560,12 +1562,15 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::track_requests::TrackRequestRow>, StoreError>> {
         async { Err(StoreError) }
     }
-    /// Set one request's status from `expected`, with its audit row.
+    /// Set one request's status from `expected` at `expected_revision`,
+    /// with its audit row.
+    #[allow(clippy::too_many_arguments)]
     fn admin_set_track_request_status(
         &self,
         _actor_user_id: &str,
         _request_id: &str,
         _expected: crate::track_requests::RequestStatus,
+        _expected_revision: u64,
         _status: crate::track_requests::RequestStatus,
         _source_ip: &str,
         _now: u64,
@@ -12049,6 +12054,7 @@ pub(crate) mod tests {
             &self,
             actor_user_id: &str,
             plan_id: &str,
+            expected_revision: u64,
             enabled: bool,
             monthly_quota: Option<u32>,
             _source_ip: &str,
@@ -12067,11 +12073,15 @@ pub(crate) mod tests {
             let Some(row) = rows.iter_mut().find(|row| row.plan_id == plan_id) else {
                 return Ok(PlanFeatureOutcome::PlanMissing);
             };
+            if row.revision != expected_revision {
+                return Ok(PlanFeatureOutcome::Stale);
+            }
             let previous = (row.updated_at != 0 || row.enabled || row.monthly_quota.is_some())
                 .then_some((row.enabled, row.monthly_quota));
             row.enabled = enabled;
             row.monthly_quota = monthly_quota;
             row.updated_at = now;
+            row.revision += 1;
             self.track_audit
                 .borrow_mut()
                 .push(crate::track_requests::PLAN_FEATURE_CHANGED_AUDIT_ACTION.to_string());
@@ -12182,6 +12192,7 @@ pub(crate) mod tests {
                         created_at: now,
                         resolved_at: None,
                         supporters: 0,
+                        revision: 0,
                     });
                     (
                         new_id.to_string(),
@@ -12224,6 +12235,7 @@ pub(crate) mod tests {
                 if in_scope && row.status == "open" && shared.contains(&row.mbid) {
                     row.status = "fulfilled".to_string();
                     row.resolved_at = Some(now);
+                    row.revision += 1;
                     swept += 1;
                 }
             }
@@ -12256,6 +12268,7 @@ pub(crate) mod tests {
             actor_user_id: &str,
             request_id: &str,
             expected: crate::track_requests::RequestStatus,
+            expected_revision: u64,
             status: crate::track_requests::RequestStatus,
             _source_ip: &str,
             now: u64,
@@ -12274,7 +12287,7 @@ pub(crate) mod tests {
                 return Ok(StatusOutcome::NotFound);
             };
             let previous = RequestStatus::parse(&rows[index].status).ok_or(StoreError)?;
-            if previous != expected {
+            if previous != expected || rows[index].revision != expected_revision {
                 return Ok(StatusOutcome::Stale { current: previous });
             }
             if previous == status {
@@ -12291,6 +12304,7 @@ pub(crate) mod tests {
             }
             rows[index].status = status.as_str().to_string();
             rows[index].resolved_at = (status != RequestStatus::Open).then_some(now);
+            rows[index].revision += 1;
             self.track_audit
                 .borrow_mut()
                 .push(crate::track_requests::STATUS_CHANGED_AUDIT_ACTION.to_string());

@@ -291,7 +291,8 @@ pub enum StatusOutcome {
     NotFound,
     /// Reopening would create a second open request for the same target.
     OpenConflict,
-    /// The locked status differs from the caller's expected prior status.
+    /// The locked status or revision differs from the one the caller
+    /// last saw.
     Stale {
         current: RequestStatus,
     },
@@ -304,6 +305,8 @@ pub enum PlanFeatureOutcome {
         previous: Option<(bool, Option<u32>)>,
     },
     PlanMissing,
+    /// The row's revision differs from the one the caller last saw.
+    Stale,
     ActorNotAdmin,
 }
 
@@ -865,13 +868,15 @@ pub async fn admin_sweep_on(
 }
 
 /// Set one request's status with its audit row, only from the caller's
-/// `expected` prior status. Reopening takes the per-target lock first so
+/// `expected` prior status and revision. Reopening takes the per-target lock first so
 /// it cannot race a member's create into a second open row.
+#[allow(clippy::too_many_arguments)]
 pub async fn admin_set_status_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
     request_id: &str,
     expected: RequestStatus,
+    expected_revision: u64,
     status: RequestStatus,
     source_ip: &str,
     now: u64,
@@ -900,7 +905,7 @@ pub async fn admin_set_status_on(
     // erased) while this transaction waited on the target lock.
     let Some(locked) = tx
         .query_typed_opt(
-            "SELECT status FROM track_requests WHERE id = $1 FOR UPDATE",
+            "SELECT status, revision FROM track_requests WHERE id = $1 FOR UPDATE",
             &[(&request_id, Type::TEXT)],
         )
         .await
@@ -909,7 +914,8 @@ pub async fn admin_set_status_on(
         return Ok(StatusOutcome::NotFound);
     };
     let previous = RequestStatus::parse(&get::<String>(&locked, "status")?).ok_or(StoreError)?;
-    if previous != expected {
+    let revision = u64_of(get(&locked, "revision")?)?;
+    if previous != expected || revision != expected_revision {
         return Ok(StatusOutcome::Stale { current: previous });
     }
     if previous == status {
@@ -919,8 +925,8 @@ pub async fn admin_set_status_on(
     let updated = match status {
         RequestStatus::Open => {
             tx.execute_typed(
-                "UPDATE track_requests SET status = 'open', resolved_at = NULL, resolved_by = NULL \
-                 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
+                "UPDATE track_requests SET status = 'open', resolved_at = NULL, resolved_by = NULL, \
+                 revision = revision + 1 WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM track_requests o \
                    WHERE o.target_kind = $2 AND o.target_mbid = $3 AND o.status = 'open')",
                 &[
                     (&request_id, Type::TEXT),
@@ -932,7 +938,8 @@ pub async fn admin_set_status_on(
         }
         RequestStatus::Fulfilled | RequestStatus::Declined => {
             tx.execute_typed(
-                "UPDATE track_requests SET status = $2, resolved_at = $3, resolved_by = $4 WHERE id = $1",
+                "UPDATE track_requests SET status = $2, resolved_at = $3, resolved_by = $4, \
+                 revision = revision + 1 WHERE id = $1",
                 &[
                     (&request_id, Type::TEXT),
                     (&status.as_str(), Type::TEXT),
@@ -968,12 +975,14 @@ pub async fn admin_set_status_on(
     Ok(StatusOutcome::Applied { previous })
 }
 
-/// Upsert one plan's `track_requests` feature row with its audit row.
+/// Upsert one plan's `track_requests` feature row with its audit row,
+/// only from the caller's `expected_revision` (0 for an absent row).
 #[allow(clippy::too_many_arguments)]
 pub async fn admin_set_plan_feature_on(
     client: &mut impl PgConnect,
     actor_user_id: &str,
     plan_id: &str,
+    expected_revision: u64,
     enabled: bool,
     monthly_quota: Option<u32>,
     source_ip: &str,
@@ -1001,12 +1010,19 @@ pub async fn admin_set_plan_feature_on(
     .map_err(|_| StoreError)?;
     let previous = tx
         .query_typed_opt(
-            "SELECT enabled, monthly_quota FROM plan_features \
+            "SELECT enabled, monthly_quota, revision FROM plan_features \
              WHERE plan_id = $1 AND feature = 'track_requests' FOR UPDATE",
             &[(&plan_id, Type::TEXT)],
         )
         .await
         .map_err(|_| StoreError)?;
+    let revision = match &previous {
+        Some(row) => u64_of(get(row, "revision")?)?,
+        None => 0,
+    };
+    if revision != expected_revision {
+        return Ok(PlanFeatureOutcome::Stale);
+    }
     let previous = match previous {
         Some(row) => Some((
             get::<bool>(&row, "enabled")?,
@@ -1020,11 +1036,12 @@ pub async fn admin_set_plan_feature_on(
         .map(|q| i32::try_from(q).map_err(|_| StoreError))
         .transpose()?;
     tx.execute_typed(
-        "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, updated_by) \
-         VALUES ($1, 'track_requests', $2, $3, $4, $5) \
+        "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, \
+           updated_by, revision) \
+         VALUES ($1, 'track_requests', $2, $3, $4, $5, 1) \
          ON CONFLICT (plan_id, feature) DO UPDATE SET enabled = EXCLUDED.enabled, \
            monthly_quota = EXCLUDED.monthly_quota, updated_at = EXCLUDED.updated_at, \
-           updated_by = EXCLUDED.updated_by",
+           updated_by = EXCLUDED.updated_by, revision = plan_features.revision + 1",
         &[
             (&plan_id, Type::TEXT),
             (&enabled, Type::BOOL),
