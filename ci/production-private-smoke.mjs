@@ -78,27 +78,50 @@ async function restore(api, plan, pair) {
         ownedArm(await version(api, live, id, 'retirement target'), plan, name, id),
       'Retirement target does not belong to this smoke');
       // Cloudflare refuses to delete a version that a past deployment still references (409, code 10339).
-      retirement.push({ path, live, baseline, id, deployments: await armDeployments(api, live, baseline.version, id) });
+      retirement.push({ path, live, deployments: await armDeployments(api, live, baseline.version, id) });
     }
   }
-  for (const { path, live, baseline, id, deployments } of retirement) {
+  for (const { path, live, deployments } of retirement) {
     for (const deployment of deployments) {
-      await retire(api, `${live.path}/deployments/${deployment}`,
-        async () => !(await armDeployments(api, live, baseline.version, id)).includes(deployment),
+      const exact = `${live.path}/deployments/${deployment}`;
+      await retire(api, exact, async () => await api(exact, 'GET', undefined, true) === null,
         'Smoke deployment still exists');
     }
     await retire(api, path, async () => await api(path, 'GET', undefined, true) === null, 'Smoke version still exists');
   }
 }
 
+async function deploymentHistory(api, live) {
+  const rows = [];
+  for (let page = 1; page <= 50; page += 1) {
+    const { result, result_info: info } = await api(`${live.path}/deployments?page=${page}`);
+    requireMatch(Array.isArray(result?.deployments), 'Deployment history unavailable');
+    rows.push(...result.deployments);
+    if (info === undefined && page === 1) return rows;
+    requireMatch(info?.page === page && Number.isSafeInteger(info.total_pages) && info.total_pages >= page,
+      'Deployment history page differs');
+    if (page === info.total_pages) return rows;
+  }
+  throw new Error('Deployment history incomplete');
+}
+
 async function armDeployments(api, live, baseline, id) {
-  const { result } = await api(live.path + '/deployments');
-  const [current, ...past] = Array.isArray(result?.deployments) ? result.deployments : [];
+  const rows = await deploymentHistory(api, live);
+  const ids = rows.map(row => row?.id);
+  requireMatch(ids.every(value => typeof value === 'string' && UUID.test(value)) && new Set(ids).size === ids.length,
+    'Deployment history identity differs');
+  const [current, ...past] = rows;
   requireMatch(current?.versions?.length === 1 && current.versions[0].version_id === baseline &&
     current.versions[0].percentage === 100, 'Retirement no longer rests on the pinned version');
-  const owned = past.filter(row => row?.versions?.some(entry => entry?.version_id === id));
-  requireMatch(owned.every(row => UUID.test(row.id) && row.versions.length === 1),
+  const owned = past.filter(row => row.versions?.some(entry => entry?.version_id === id));
+  requireMatch(owned.every(row => row.versions.length === 1 && row.versions[0].percentage === 100),
     'Smoke deployment is shared with another version');
+  for (const { id: deployment } of owned) {
+    const { result } = await api(`${live.path}/deployments/${deployment}`);
+    requireMatch(result?.id === deployment && result.versions?.length === 1 &&
+      result.versions[0].version_id === id && result.versions[0].percentage === 100,
+      'Smoke deployment readback differs');
+  }
   return owned.map(row => row.id);
 }
 
