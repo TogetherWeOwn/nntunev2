@@ -220,8 +220,9 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 impl MusicSourceStub {
-    /// Panics on a configuration the client would reject: links must sit on
-    /// a public `https://` DNS name and live 1 to 300 seconds.
+    /// Panics unless links sit on a public `https://` DNS name with no port
+    /// or path and live 1 to 300 seconds. That is stricter than the client,
+    /// which also accepts public IPs, ports and base paths.
     pub fn new(config: StubConfig) -> Self {
         // A DNS name of 2+ letter-digit-hyphen labels with an alphabetic TLD,
         // so no path, port, userinfo, IP literal or single-label host.

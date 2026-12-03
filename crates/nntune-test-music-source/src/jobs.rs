@@ -102,7 +102,10 @@ impl MusicSourceStub {
     }
 
     pub(crate) fn status(&self, job: &Job, now: u64) -> &'static str {
-        let elapsed = now.saturating_sub(job.created);
+        // Before its creation time a job is only queued, never terminal.
+        let Some(elapsed) = now.checked_sub(job.created) else {
+            return "queued";
+        };
         if elapsed < self.config.start_after_secs {
             "queued"
         } else if elapsed < self.config.complete_after_secs {

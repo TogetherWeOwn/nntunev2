@@ -43,11 +43,7 @@ fn link(s: &MusicSourceStub, job: &str, file: &str, now: u64) -> Response {
 fn signed_link_serves_the_flac_until_it_expires() {
     let s = stub();
     start(&s, KEY, "trk-1", 100);
-    assert_eq!(
-        link(&s, "job-1", "job-1.0", 101).status,
-        404,
-        "no link before completion"
-    );
+    assert_eq!(link(&s, "job-1", "job-1.0", 101).status, 404); // not yet complete
 
     let issued = link(&s, "job-1", "job-1.0", 110).json();
     assert_eq!(issued["expires_at"], 410);
@@ -66,15 +62,9 @@ fn signed_link_serves_the_flac_until_it_expires() {
     for at in [410, 411] {
         assert_eq!(s.handle(&anonymous, at).status, 403, "expired at {at}");
     }
-    let tampered = Request {
-        url: url.replace("expires=410", "expires=999"),
-        ..anonymous
-    };
-    assert_eq!(
-        s.handle(&tampered, 200).status,
-        403,
-        "signature covers expiry"
-    );
+    // The signature covers the expiry.
+    let tampered = req(KEY, "GET", &url.replace("expires=410", "expires=999"), "");
+    assert_eq!(s.handle(&tampered, 200).status, 403);
 }
 
 #[test]
@@ -94,28 +84,15 @@ fn links_only_for_files_the_job_published() {
         .as_str()
         .unwrap()
         .replace("/job-2.0?", "/job-1.0?");
-    let swapped = Request {
-        method: "GET".into(),
-        url,
-        ..Default::default()
-    };
-    assert_eq!(
-        s.handle(&swapped, 3).status,
-        403,
-        "signature covers the file id"
-    );
-    assert_eq!(
-        link(&s, "job-1", "job-2.0", 3).status,
-        404,
-        "another job's real file"
-    );
+    assert_eq!(s.handle(&req(KEY, "GET", &url, ""), 3).status, 403);
+    assert_eq!(link(&s, "job-1", "job-2.0", 3).status, 404); // another job's file
     for alias in ["job-1.00", "job-1.+0", "job-1.1", "job-1"] {
         assert_eq!(link(&s, "job-1", alias, 3).status, 404, "{alias}");
     }
 }
 
 #[test]
-fn rejects_link_settings_the_client_refuses() {
+fn rejects_link_settings_outside_the_stub_rules() {
     let https = "https://music.example.com";
     let bad = [
         ("http://music.example.com", 300),
@@ -137,6 +114,23 @@ fn rejects_link_settings_the_client_refuses() {
 }
 
 #[test]
+fn nothing_before_creation_and_edge_inputs_are_refused() {
+    let mut config = StubConfig::with_default_catalogue(KEY);
+    (config.start_after_secs, config.complete_after_secs) = (0, 0);
+    let s = MusicSourceStub::new(config);
+    start(&s, KEY, "trk-1", 100);
+    assert!(s.take_callbacks(99).is_empty()); // before creation
+    assert_eq!(link(&s, "job-1", "job-1.0", 99).status, 404);
+    assert_eq!(link(&s, "job-1", "job-1.0", 100).status, 200);
+    assert_eq!(s.take_callbacks(100).len(), 1);
+    let malformed = req(KEY, "GET", "/v1/files/job-1.0?expires=soon&sig=00", "");
+    assert_eq!(s.handle(&malformed, 100).status, 403, "malformed expiry");
+    start(&s, KEY, "trk-2", u64::MAX - 1);
+    let overflow = link(&s, "job-2", "job-2.0", u64::MAX - 1);
+    assert_eq!(overflow.status, 500, "an expiry past the clock is refused");
+}
+
+#[test]
 fn one_signed_callback_per_terminal_job() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.api_keys.push(OTHER.into());
@@ -152,10 +146,7 @@ fn one_signed_callback_per_terminal_job() {
     assert!(s.take_callbacks(2).is_empty());
     let callbacks = s.take_callbacks(304);
     assert_eq!(callbacks.len(), 2);
-    assert!(
-        s.take_callbacks(999).is_empty(),
-        "each callback is sent once"
-    );
+    assert!(s.take_callbacks(999).is_empty()); // each is sent once
     let owners = [
         (KEY, OTHER, CALLBACK, "job-1", "completed"),
         (OTHER, KEY, other_cb, "job-2", "failed"),
