@@ -135,3 +135,210 @@ pub enum MatchOutcome {
     /// Not safe to decide automatically; reasons are sorted and unique.
     NeedsReview { reasons: Vec<ReviewReason> },
 }
+
+/// An ISRC recording may differ from the source by at most this much.
+pub const ISRC_LENGTH_TOLERANCE_MS: u32 = 5_000;
+/// Artist + title matches must agree on length within this much.
+pub const ARTIST_TITLE_LENGTH_TOLERANCE_MS: u32 = 2_000;
+
+use std::collections::BTreeMap;
+
+use crate::Isrc;
+
+/// One path's result: decided, contradicted (stop and review) or unable
+/// to decide (try the next, weaker path).
+enum Step {
+    Decided(MatchOutcome),
+    Conflict(ReviewReason),
+    Inconclusive(Option<ReviewReason>),
+}
+
+/// Match one source track against its mirror evidence. Pure and
+/// deterministic: duplicate rows are merged and evidence order never
+/// changes the result.
+pub fn match_track(source: &crate::SourceTrack, evidence: &MbEvidence) -> MatchOutcome {
+    let mut reasons = Vec::new();
+    let lengths = all_lengths(evidence);
+    let steps: [&dyn Fn() -> Step; 2] = [
+        &|| barcode_step(source, &evidence.releases_for_barcode, &lengths),
+        &|| isrc_step(source, &evidence.recordings_for_isrc, &lengths),
+    ];
+    for step in steps {
+        match step() {
+            Step::Decided(outcome) => return outcome,
+            Step::Conflict(reason) => {
+                reasons.push(reason);
+                return review(reasons);
+            }
+            Step::Inconclusive(reason) => reasons.extend(reason),
+        }
+    }
+    if reasons.is_empty() {
+        reasons.push(ReviewReason::NoCandidate);
+    }
+    review(reasons)
+}
+
+fn review(mut reasons: Vec<ReviewReason>) -> MatchOutcome {
+    reasons.sort();
+    reasons.dedup();
+    MatchOutcome::NeedsReview { reasons }
+}
+
+/// Every known length per recording MBID, across all evidence lists, so a
+/// length conflict in any list blocks a match on any path.
+type Lengths<'a> = BTreeMap<&'a str, Vec<u32>>;
+
+fn all_lengths(evidence: &MbEvidence) -> Lengths<'_> {
+    let tracks = evidence.releases_for_barcode.iter().flat_map(|r| &r.tracks);
+    let tracks = tracks.map(|t| (t.recording_mbid.as_str(), t.length_ms));
+    let rows = evidence
+        .recordings_for_isrc
+        .iter()
+        .chain(&evidence.recordings_for_artist_title);
+    let rows = rows.map(|r| (r.recording_mbid.as_str(), r.length_ms));
+    let mut map = Lengths::new();
+    for (mbid, length) in tracks.chain(rows) {
+        map.entry(mbid).or_default().extend(length);
+    }
+    map
+}
+
+/// How a recording's known lengths compare with the source duration.
+#[derive(PartialEq)]
+enum Fit {
+    /// No length on one side.
+    Unknown,
+    Close,
+    Far,
+    /// Rows disagree: some close, some far.
+    Mixed,
+}
+
+fn fit(lengths: &Lengths, mbid: &str, duration_ms: Option<u32>, tolerance_ms: u32) -> Fit {
+    let known = lengths.get(mbid).map_or(&[][..], Vec::as_slice);
+    let Some(d) = duration_ms.filter(|_| !known.is_empty()) else {
+        return Fit::Unknown;
+    };
+    match known
+        .iter()
+        .filter(|l| l.abs_diff(d) > tolerance_ms)
+        .count()
+    {
+        0 => Fit::Close,
+        n if n == known.len() => Fit::Far,
+        _ => Fit::Mixed,
+    }
+}
+
+/// All mirror rows for one recording, merged: every valid ISRC (sorted,
+/// unique).
+struct Merged<'a> {
+    mbid: &'a str,
+    isrcs: Vec<Isrc>,
+}
+
+fn merge<'a>(rows: impl Iterator<Item = (&'a str, &'a [String])>) -> Vec<Merged<'a>> {
+    let mut by_mbid: BTreeMap<&str, Vec<Isrc>> = BTreeMap::new();
+    for (mbid, isrcs) in rows {
+        let parsed = isrcs.iter().filter_map(|raw| Isrc::parse(raw).ok());
+        by_mbid.entry(mbid).or_default().extend(parsed);
+    }
+    let merged = by_mbid.into_iter().map(|(mbid, mut isrcs)| {
+        isrcs.sort();
+        isrcs.dedup();
+        Merged { mbid, isrcs }
+    });
+    merged.collect()
+}
+
+fn recordings<'a>(rows: impl Iterator<Item = &'a MbRecording>) -> Vec<Merged<'a>> {
+    merge(rows.map(|r| (r.recording_mbid.as_str(), r.isrcs.as_slice())))
+}
+
+fn barcode_step(source: &crate::SourceTrack, releases: &[MbRelease], lengths: &Lengths) -> Step {
+    let Some(upc) = &source.upc else {
+        return Step::Inconclusive(None);
+    };
+    // Duplicate release rows merge their tracklists.
+    let mut by_release: BTreeMap<&str, Vec<&MbReleaseTrack>> = BTreeMap::new();
+    for release in releases.iter().filter(|r| upc.same_product(&r.barcode)) {
+        by_release
+            .entry(&release.release_mbid)
+            .or_default()
+            .extend(&release.tracks);
+    }
+    if by_release.is_empty() {
+        return Step::Inconclusive(None);
+    }
+    let (Some(disc), Some(track)) = (source.disc_number, source.track_number) else {
+        return Step::Inconclusive(Some(ReviewReason::BarcodePositionMissing));
+    };
+    let Some(isrc) = &source.isrc else {
+        return Step::Inconclusive(Some(ReviewReason::BarcodeIsrcMissing));
+    };
+    let (mut confirmed, mut mismatch, mut length_conflict) = (Vec::new(), false, false);
+    for (release_mbid, tracks) in by_release {
+        let at = tracks
+            .into_iter()
+            .filter(|t| t.medium_no == disc && t.track_no == track);
+        let at = merge(at.map(|t| (t.recording_mbid.as_str(), t.isrcs.as_slice())));
+        match at.as_slice() {
+            [] => {}
+            [m] if m.isrcs.contains(isrc) => {
+                match fit(
+                    lengths,
+                    m.mbid,
+                    source.duration_ms,
+                    ISRC_LENGTH_TOLERANCE_MS,
+                ) {
+                    Fit::Far | Fit::Mixed => length_conflict = true,
+                    _ => confirmed.push((release_mbid, m.mbid)),
+                }
+            }
+            _ => mismatch = true,
+        }
+    }
+    if length_conflict {
+        return Step::Conflict(ReviewReason::IsrcLengthMismatch);
+    }
+    match confirmed.as_slice() {
+        [(release, recording)] if !mismatch => Step::Decided(MatchOutcome::Match {
+            release_mbid: (*release).to_owned(),
+            recording_mbid: (*recording).to_owned(),
+            medium_no: disc,
+            track_no: track,
+        }),
+        [] if !mismatch => Step::Conflict(ReviewReason::BarcodePositionNotOnRelease),
+        [] => Step::Conflict(ReviewReason::BarcodeIsrcMismatch),
+        _ => Step::Conflict(ReviewReason::BarcodeAmbiguous),
+    }
+}
+
+fn isrc_step(source: &crate::SourceTrack, rows: &[MbRecording], lengths: &Lengths) -> Step {
+    let Some(isrc) = &source.isrc else {
+        return Step::Inconclusive(None);
+    };
+    let mut candidates = recordings(rows.iter());
+    candidates.retain(|m| m.isrcs.contains(isrc));
+    match candidates.as_slice() {
+        [] => Step::Inconclusive(None),
+        [m] => match fit(
+            lengths,
+            m.mbid,
+            source.duration_ms,
+            ISRC_LENGTH_TOLERANCE_MS,
+        ) {
+            Fit::Far | Fit::Mixed => Step::Conflict(ReviewReason::IsrcLengthMismatch),
+            _ => Step::Decided(MatchOutcome::RecordingMatch {
+                recording_mbid: m.mbid.to_owned(),
+                basis: MatchBasis::Isrc,
+            }),
+        },
+        _ => Step::Conflict(ReviewReason::IsrcAmbiguous),
+    }
+}
+
+#[cfg(test)]
+#[path = "matching_tests.rs"]
+mod tests;
