@@ -11,9 +11,10 @@ import subprocess
 import tempfile
 import tomllib
 import urllib.parse
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+APPLIER_LOCKS = (Path("/var/lib/nntunev2-mb-replay/replay.lock"), Path("/var/lib/nntunev2-mb-refresh/refresh.lock"))
 REPOSITORY = "https://github.com/TogetherWeOwn/nntunev2.git"
 DEPLOY = Path("/var/lib/nntunev2-mb-staging")
 CONFIG = Path("/etc/nntunev2/mb-replay-deploy.json")
@@ -294,15 +295,45 @@ def quiet(migrator, remote):
     require(remote is None or mirror_state(migrator) == remote, "replay_checkpoint_moved")
 
 
-def approved(read, mode, digest):
-    """The release approval for this exact plan merges to main through a reviewed PR."""
-    approvals = json.loads(read(APPROVALS))["approvals"]
-    return any(item.get("mode") == mode and item.get("plan") == digest and item.get("verdict") == "approve"
-               and all(isinstance(item.get(key), str) and item[key] for key in ("model", "reference"))
-               for item in approvals)
+def approved(read, mode, digest, planned_ref):
+    """The release approval for this exact plan and candidate SHA merges to main through a reviewed PR."""
+    def unique(pairs):
+        keys = [key for key, _ in pairs]
+        require(len(keys) == len(set(keys)), "invalid_approvals")
+        return dict(pairs)
+    document = json.loads(read(APPROVALS), object_pairs_hook=unique)
+    require(isinstance(document, dict) and set(document) == {"approvals"} and
+            isinstance(document["approvals"], list), "invalid_approvals")
+    fields = {"mode", "plan", "ref", "verdict", "model", "reference"}
+    for item in document["approvals"]:
+        require(isinstance(item, dict) and set(item) == fields and all(isinstance(v, str) for v in item.values())
+                and item["mode"] in MIRROR_MODES[1:] and re.fullmatch(r"[a-f0-9]{64}", item["plan"])
+                and re.fullmatch(r"[a-f0-9]{40}", item["ref"]) and item["verdict"] == "approve"
+                and item["model"].strip() and item["reference"].strip(), "invalid_approvals")
+    return any(item["mode"] == mode and item["plan"] == digest and item["ref"] == planned_ref
+               for item in document["approvals"])
+
+
+def applier_locks():
+    """Hold the appliers' own host locks, so neither can start until the step ends."""
+    stack = ExitStack()
+    for path in APPLIER_LOCKS:
+        if path.parent.is_dir():
+            handle = stack.enter_context(path.open("a"))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                stack.close()
+                raise Refused("applier_running") from None
+    return stack
 
 
 def mirror(mode, ref, proof, read, migrator):
+    with applier_locks():
+        locked_mirror(mode, ref, proof, read, migrator)
+
+
+def locked_mirror(mode, ref, proof, read, migrator):
     entries = mirror_entries(read)
     quiet(migrator, None)
     remote = mirror_state(migrator)
@@ -315,16 +346,16 @@ def mirror(mode, ref, proof, read, migrator):
     receipt = DEPLOY / "mirror-plan.json"
     # Each issuance is unique, so a refused or interrupted step always needs a new approval.
     require(mode == "mirror-plan" or receipt.is_file(), "stale_plan")
-    nonce = os.urandom(16).hex() if mode == "mirror-plan" else json.loads(receipt.read_text())["nonce"]
+    issued = {"nonce": os.urandom(16).hex(), "ref": ref} if mode == "mirror-plan" else json.loads(receipt.read_text())
     branch = [migrator["PGHOST"], migrator["PGUSER"]]
     digest = hashlib.sha256(json.dumps(
-        ["mirror", nonce, branch, code, entries, state, remote, owner]).encode()).hexdigest()
+        ["mirror", issued["nonce"], issued["ref"], branch, code, entries, state, remote, owner]).encode()).hexdigest()
     if mode == "mirror-plan":
-        publish(receipt, json.dumps({"nonce": nonce, "plan": digest}).encode(), 0o600)
+        publish(receipt, json.dumps({**issued, "plan": digest}).encode(), 0o600)
         print(json.dumps({"plan": digest, "ref": ref, **plan}))
         return
     require(proof == digest == json.loads(receipt.read_text())["plan"], "stale_plan")
-    require(approved(read, mode, digest), "plan_not_approved_on_main")
+    require(approved(read, mode, digest, issued["ref"]), "plan_not_approved_on_main")
     # Recording historic receipts is its own approved step; it never runs with an apply.
     step = plan["record"] if mode == "mirror-record" else plan["apply"]
     require(bool(step) and not (mode == "mirror-apply" and plan["record"]), "nothing_to_do_in_this_step")

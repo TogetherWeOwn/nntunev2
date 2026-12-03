@@ -53,6 +53,11 @@ class StagingTest(unittest.TestCase):
                 migrate.assert_not_called()
                 install.assert_not_called()
 
+    def test_approvals_reject_duplicate_keys(self):
+        document = b'{"approvals": [{"mode": "mirror-apply"}], "approvals": []}'
+        with self.assertRaisesRegex(deploy.Refused, "invalid_approvals"):
+            deploy.approved(lambda path: document, "mirror-apply", "0" * 64, "a" * 40)
+
     def test_mirror_plan_maps_schema_and_receipts(self):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),
                    ("0065_mb_mirror_slim.sql", "3" * 64)]
@@ -104,15 +109,18 @@ class StagingTest(unittest.TestCase):
         def plan():
             deploy.mirror("mirror-plan", "a" * 40, None, read, env)
             return json.loads((Path(work) / "mirror-plan.json").read_text())["plan"]
-        def approve(mode, digest):
-            approvals.append({"mode": mode, "plan": digest, "verdict": "approve", "model": "m", "reference": "r"})
+        def approve(mode, digest, ref="a" * 40):
+            approvals.append({"mode": mode, "plan": digest, "ref": ref, "verdict": "approve",
+                              "model": "m", "reference": "r"})
         env = {"PGHOST": "mirror", "PGUSER": "migrator"}
         work = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, work)
+        lock = Path(work) / "replay.lock"
         with (
             patch.object(deploy, "DEPLOY", Path(work)), patch.object(deploy, "mirror_entries", return_value=entries),
             patch.object(deploy, "unit_off", return_value=True), patch.object(deploy, "mirror_state", return_value="x"),
             patch.object(deploy, "sql", side_effect=sql), patch.object(deploy, "apply_migration", side_effect=runner),
+            patch.object(deploy, "APPLIER_LOCKS", (lock, Path(work) / "absent" / "refresh.lock")),
         ):
             with self.assertRaisesRegex(deploy.Refused, "stale_plan"):
                 deploy.mirror("mirror-record", "a" * 40, "b" * 64, read, env)
@@ -122,8 +130,17 @@ class StagingTest(unittest.TestCase):
             with self.assertRaisesRegex(deploy.Refused, "plan_not_approved_on_main"):
                 deploy.mirror("mirror-record", "c" * 40, digest, read, env)
             approve("mirror-apply", digest)
+            approve("mirror-record", digest, ref="c" * 40)
             with self.assertRaisesRegex(deploy.Refused, "plan_not_approved_on_main"):
                 deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            approvals.append({"mode": "mirror-record", "plan": digest, "verdict": "approve"})
+            with self.assertRaisesRegex(deploy.Refused, "invalid_approvals"):
+                deploy.mirror("mirror-record", "c" * 40, digest, read, env)
+            approvals.pop()
+            with lock.open("a") as held:
+                deploy.fcntl.flock(held, deploy.fcntl.LOCK_EX)
+                with self.assertRaisesRegex(deploy.Refused, "applier_running"):
+                    deploy.mirror("mirror-record", "c" * 40, digest, read, env)
             with self.assertRaisesRegex(deploy.Refused, "nothing_to_do_in_this_step"):
                 deploy.mirror("mirror-apply", "c" * 40, digest, read, env)
             approve("mirror-record", digest)

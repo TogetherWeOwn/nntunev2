@@ -426,45 +426,30 @@ release title trigram and the release artist and group indexes, all of
 which remain.
 
 **Apply path: the protected `mb-replay-staging.yml` mirror modes.**
-`staging_apply.py` and the production schema lane select only `app`
-migrations; never run `apply_migration.py` against the mirror by hand.
-The forced command reads the manifest's `mirror` entries from the
-dispatched `main` SHA and checks every file against its SHA-256. It
-refuses while any applier unit is active and compares a digest of the
-live `public.mb_*` schema, deparsed with `search_path = pg_catalog`, with
-the digest pinned in `MIRROR_SCHEMA`. The digests come from applying the
-exact files in order to an empty PostgreSQL 18 database. Once receipts
-exist, the last receipt decides which pin applies. A new mirror migration
-therefore needs a reviewed digest pin before this path will apply it.
+Never run `apply_migration.py` against the mirror by hand. The forced
+command checks the manifest's `mirror` entries at the dispatched `main`
+SHA, holds the replay and refresh jobs' host locks for its whole run,
+and compares the live `public.mb_*` schema digest with the reviewed pins
+in `MIRROR_SCHEMA` (exact files applied in order to empty PostgreSQL 18).
 
-- `mirror-plan` is read only. It prints a new single-use plan digest, the
-  schema state, the recorded receipts, the receipts still to `record`,
-  the migrations to `apply`, and the database and largest-table sizes. It
-  refuses when the database plus its largest table exceeds the 50 GiB
-  cap, or when the `mb_import_state` singleton that `0001` seeds is
-  missing.
-- `mirror-record` writes only the missing receipts, through the runner's
-  `--record-only`. It runs only when the live schema already equals the
-  pinned digest of the last migration it records. The Rank 157 mirror
-  has no `public.schema_migrations` at all, so its first run records
-  `0001` through `0064`.
-- `mirror-apply` runs only with no receipt missing. It applies each
-  pending entry in manifest order through `apply_migration.py` from the
-  same SHA. After each one it reads back the receipt and the pinned
-  schema digest.
+- `mirror-plan` is read only. It prints a single-use plan digest, the
+  receipts to `record`, the migrations to `apply` and the sizes. It
+  refuses near the 50 GiB cap or without the `0001` import singleton.
+- `mirror-record` writes only missing receipts (`--record-only`), and
+  only when the live schema equals the pin of the last one. The Rank 157
+  mirror has no `public.schema_migrations`, so it records `0001`–`0064`.
+- `mirror-apply` applies pending entries in order through the runner,
+  reading back each receipt and schema pin.
 
-Each write step needs the digest from the latest `mirror-plan` and a
-release approval for it on `main`: an entry in
-[`mirror-approvals.json`](mirror-approvals.json) with the `mode`, `plan`,
-`verdict: "approve"`, the reviewer `model` and a `reference` to the
-recorded review, merged through a reviewed PR. A digest is bound to a
-fresh random issuance, the configured mirror host and branch user, the
-runner and manifest bytes, the migration entries, the receipts, the
-schema, the replay checkpoint and the database user. It is consumed when
-a write starts, so any refusal or interruption needs a new plan and
-approval. Each write step rechecks the applier units and the replay
-checkpoint before every migration and once at the end. A restored backup
-converges forward: plan again, then record or apply what it reports.
+Each write needs the latest plan's digest and a merged entry for it in
+[`mirror-approvals.json`](mirror-approvals.json): exactly `mode`, `plan`,
+the plan's `ref`, `verdict: "approve"`, the release reviewer's `model`
+and a `reference` to the review recorded in the task thread. Malformed
+entries refuse every write. A plan binds a fresh nonce, the mirror host
+and branch user, the runner bytes, receipts, schema and replay
+checkpoint, and is consumed when a write starts. Units and checkpoint
+are rechecked before each migration and at the end. After a refusal or a
+restored backup, plan again and continue from what it reports.
 
 Run these steps only after the Rank 168 production release is confirmed
 finished.
