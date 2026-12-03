@@ -36,6 +36,7 @@ pub struct MemoryDeps {
     pub store: MemoryStore,
     pub mirror: MemoryMirror,
     pub ingest: FakeIngest,
+    pub clock: Option<u64>,
 }
 
 #[cfg(any(test, feature = "request-fulfilment-test-support"))]
@@ -58,5 +59,8 @@ impl FulfilmentDeps for MemoryDeps {
     }
     fn ingest(&self) -> &FakeIngest {
         &self.ingest
+    }
+    fn now_unix(&self) -> Option<u64> {
+        self.clock
     }
 }

@@ -22,7 +22,7 @@ fn release() -> Target {
 }
 
 /// A barcode match placing the requested recording on `release_mbid`.
-fn album_on(release_mbid: &str) -> MatchOutcome {
+pub(super) fn album_on(release_mbid: &str) -> MatchOutcome {
     let (release_mbid, recording_mbid) = (release_mbid.into(), REC.into());
     MatchOutcome::Match {
         release_mbid,
