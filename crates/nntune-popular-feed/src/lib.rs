@@ -9,7 +9,9 @@
 //! admin review. Nothing calls this crate yet; the feed stays dormant.
 
 pub mod chart_api;
+pub mod html_chart;
 pub mod listenbrainz;
+pub mod rss_chart;
 #[cfg(test)]
 mod tests;
 

@@ -1,0 +1,79 @@
+{
+ "feed": {
+  "title": "Top Songs",
+  "country": "us",
+  "updated": "Thu, 3 Dec 2026 00:58:45 +0000",
+  "results": [
+   {
+    "artistName": "Mariah Carey",
+    "id": "585972803",
+    "name": "All I Want for Christmas Is You",
+    "releaseDate": "1994-10-28",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Ella Langley",
+    "id": "1844932150",
+    "name": "Choosin' Texas",
+    "releaseDate": "2025-10-17",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Bobby Helms",
+    "id": "1358462132",
+    "name": "Jingle Bell Rock",
+    "releaseDate": "1957-12-02",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Kelly Clarkson",
+    "id": "720861445",
+    "name": "Underneath the Tree",
+    "releaseDate": "2013-10-25",
+    "kind": "songs"
+   },
+   {
+    "artistName": "The Ronettes",
+    "id": "336037282",
+    "name": "Sleigh Ride",
+    "releaseDate": "1963-11-22",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Drake",
+    "id": "6769568596",
+    "name": "Janice STFU",
+    "releaseDate": "2026-05-15",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Morgan Wallen",
+    "id": "6812477290",
+    "name": "Last Thing You Need",
+    "releaseDate": "2026-09-17",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Morgan Wallen",
+    "id": "6792676860",
+    "name": "Been By Now",
+    "releaseDate": "2026-07-24",
+    "kind": "songs"
+   },
+   {
+    "artistName": "KAROL G, Judeline & rusowsky",
+    "id": "6796864754",
+    "name": "BbY WOW",
+    "releaseDate": "2026-08-05",
+    "kind": "songs"
+   },
+   {
+    "artistName": "Wham!",
+    "id": "202117984",
+    "name": "Last Christmas (Single Version)",
+    "releaseDate": "1984-12-01",
+    "kind": "songs"
+   }
+  ]
+ }
+}

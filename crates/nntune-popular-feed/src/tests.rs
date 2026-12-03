@@ -1,11 +1,14 @@
 //! Fixtures are source responses recorded on 2026-12-03, trimmed to the
-//! fields the parsers read (tags dropped).
+//! fields the parsers read (tags dropped; the HTML page reduced to its
+//! chart table).
 
 use super::*;
 
 const LB_ARTIST: &str = include_str!("../tests/fixtures/artist_top_recordings.json");
 const API_CHART: &str = include_str!("../tests/fixtures/chart_api_tracks.json");
 const API_TRACK: &str = include_str!("../tests/fixtures/chart_api_track.json");
+const RSS: &str = include_str!("../tests/fixtures/rss_chart_songs.json");
+const HTML: &str = include_str!("../tests/fixtures/html_chart_daily.html");
 const DM: &str = "8538e728-ca0b-4321-b7e5-cff6565dd4c0";
 const SILENCE: &str = "8caee4aa-bc6e-454d-b8ab-16695a398c75";
 const VIOLATOR: &str = "f534d67f-8da8-485f-9758-f92edab6d4ee";
@@ -138,6 +141,50 @@ fn chart_api_stops_at_the_cap_in_source_order() {
     let entries = chart_api::parse_chart(body.as_bytes()).unwrap();
     assert_eq!(entries.len(), MAX_CHART);
     assert_eq!(names(&entries)[MAX_CHART - 1], (200, "A", "T200"));
+}
+
+#[test]
+fn rss_chart_lists_songs_in_order() {
+    let entries = rss_chart::parse(RSS.as_bytes()).unwrap();
+    assert_eq!(entries.len(), 10);
+    assert_eq!(
+        names(&entries)[0],
+        (1, "Mariah Carey", "All I Want for Christmas Is You")
+    );
+    assert_eq!(
+        names(&entries)[8],
+        (9, "KAROL G, Judeline & rusowsky", "BbY WOW")
+    );
+    assert!(entries
+        .iter()
+        .all(|e| e.isrc.is_none() && e.recording_mbid.is_none()));
+    let album = br#"{"feed":{"results":[{"artistName":"A","name":"B","kind":"albums"}]}}"#;
+    assert_eq!(rss_chart::parse(album), Ok(vec![]));
+}
+
+#[test]
+fn html_chart_reads_position_artist_and_title() {
+    let entries = html_chart::parse(HTML).unwrap();
+    assert_eq!(entries.len(), 10);
+    assert_eq!(
+        names(&entries)[..3],
+        [
+            (1, "Mariah Carey", "All I Want for Christmas Is You"),
+            (2, "Wham!", "Last Christmas"),
+            (3, "Justice", "Flower In A Hurricane"),
+        ]
+    );
+    assert_eq!(names(&entries)[6], (7, "KAROL G", "BbY WOW"));
+    let row = "<tbody><tr><td>12</td><td><a>Simon &amp; Garfunkel</a> - <b>Mrs. Robinson &#8211; Live</b> &x;</td></tr>\
+               <tr><td>x</td><td>A - B</td></tr><tr><td>3</td><td>no dash</td></tr></tbody>";
+    assert_eq!(
+        names(&html_chart::parse(row).unwrap()),
+        [(12, "Simon & Garfunkel", "Mrs. Robinson – Live &x;")]
+    );
+    assert_eq!(
+        html_chart::parse("<table></table>"),
+        Err(FeedError::Malformed)
+    );
 }
 
 #[test]
