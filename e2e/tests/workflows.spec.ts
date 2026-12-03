@@ -1879,6 +1879,11 @@ ${mbMirror}`);
   });
 
   test('generated TOML arms headless playback with the paired stream origin only when enabled', () => {
+    const generator = jobSection(deployWorkflow, 'staging-api')
+      .split('      - name: Generate staging wrangler.toml\n')[1]!.split('\n      - ')[0]!;
+    expect(generator, 'the generator reads the repository arm variable').toContain(
+      '          HEADLESS_PLAYBACK_STAGING_ENABLED: ${{ vars.HEADLESS_PLAYBACK_STAGING_ENABLED }}\n',
+    );
     const armed = generateConfig({ HEADLESS_PLAYBACK_STAGING_ENABLED: 'true' });
     expect(armed.status, armed.output).toBe(0);
     expect(parseToml(armed.toml!)).toMatchObject({
@@ -4057,6 +4062,19 @@ test.describe('headless staging acceptance workflow', () => {
     expect(workflow).toContain("github.ref == 'refs/heads/main' && github.ref_protected &&");
     expect(workflow).toContain('permissions:\n  contents: read\n');
     expect(workflow).toContain('NNTUNE_ACCEPTANCE_BASE_URL: https://staging.nntune.com\n');
+  });
+
+  test('the run step binds the staged key, Access token and dispatch inputs', () => {
+    const step = workflow.split('      - name: Run the acceptance client\n')[1]!;
+    for (const binding of [
+      'NNTUNE_ACCEPTANCE_KEY: ${{ secrets.HEADLESS_ACCEPTANCE_KEY }}',
+      'NNTUNE_ACCEPTANCE_TRACK_ID: ${{ inputs.track_id }}',
+      'MAX_STREAMS: ${{ inputs.max_streams }}',
+      'CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}',
+      'CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}',
+    ]) {
+      expect(step.split('        run: |\n')[0], binding).toContain(`          ${binding}\n`);
+    }
   });
 
   test('valid inputs invoke the client with the stream leg required', () => {
