@@ -41,6 +41,14 @@ pub struct WireTrack {
     pub duration_ms: Option<u32>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireJobStart {
+    pub kind: String,
+    pub source_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_url: Option<String>,
+}
+
 /// Also the callback body. `Debug` redacts `error`, which may echo
 /// anything the source chose.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +86,13 @@ pub struct WireFile {
     pub duration_ms: Option<u32>,
     pub bytes: Option<u64>,
     pub sha256: Option<String>,
+}
+
+/// No `Debug`: `message` is free provider text.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireError {
+    pub error: String,
+    pub message: Option<String>,
 }
 
 /// What to search for. Artist and title are 1..=512 bytes after trimming.
@@ -152,6 +167,16 @@ pub struct FetchRequest {
     pub source_id: SourceId,
     pub client_ref: SourceId,
     pub callback_url: Option<String>,
+}
+
+impl FetchRequest {
+    pub fn to_wire(&self) -> WireJobStart {
+        WireJobStart {
+            kind: self.kind.as_str().to_owned(),
+            source_id: self.source_id.to_string(),
+            callback_url: self.callback_url.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
