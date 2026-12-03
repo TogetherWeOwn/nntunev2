@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -193,10 +193,36 @@ test('a malformed plan refuses ingest checks with fixed text and leaves disarm a
     assert.equal((await copy.featureArm('prior', phase('api-disarm'), { api })).version, version);
     assert.equal((await copy.featureArm('prior-stream', phase('stream-disarm'), { api })).version, streamVersion);
     await assert.rejects(copy.featureArm('verify:arm', phase('api-arm'), { api }), SyntaxError);
-    // At the CLI boundary the failure is the fixed diagnostic alone, never the parser's text.
-    assert.throws(() => execFileSync(process.execPath, [join(tmp, 'ci/production-feature-arm.mjs'), 'hyperdrive'],
-      { env: { PATH: process.env.PATH }, stdio: 'pipe' }), error => error.stderr.toString() ===
+    // At the CLI boundary, an admitted ingest-hyperdrive run reaches the plan through a stubbed Cloudflare. It
+    // fails with the fixed diagnostic alone, never the parser's text, and writes nothing.
+    const stub = join(tmp, 'fetch-stub.mjs');
+    writeFileSync(stub, `import { appendFileSync } from 'node:fs';
+const log = process.env.STUB_LOG;
+globalThis.fetch = async (url, { method }) => {
+  const path = new URL(url).pathname;
+  appendFileSync(log, method + ' ' + path + '\\n');
+  const result = path.endsWith('/associations') ? [{ service: 'hyperdrive', status: 'active' }]
+    : path.includes('/mtls_certificates/') ? { id: process.env.PRODUCTION_DB_CA_CERTIFICATE_ID, ca: true,
+      certificates: process.env.STUB_CA_PEM }
+    : path.endsWith('/hyperdrive/configs') && method === 'GET' ? []
+    : path.startsWith('/client/v4/zones/') ? { id: process.env.PRODUCTION_ZONE_ID, name: 'nntune.com',
+      account: { id: process.env.CLOUDFLARE_ACCOUNT_ID }, status: 'active' } : null;
+  return new Response(JSON.stringify({ success: result !== null, errors: [], result }),
+    { status: result === null ? 500 : 200 });
+};
+`);
+    const log = join(tmp, 'calls');
+    writeFileSync(log, '');
+    const child = { ...phase('ingest-hyperdrive'), PATH: process.env.PATH, CLOUDFLARE_API_TOKEN: 'synthetic',
+      PRODUCTION_DB_CA_CERTIFICATE_ID: ca, PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: 'synthetic',
+      PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: 'synthetic', STUB_LOG: log, STUB_CA_PEM: planetscaleCa };
+    assert.throws(() => execFileSync(process.execPath,
+      ['--import', pathToFileURL(stub).href, join(tmp, 'ci/production-feature-arm.mjs'), 'hyperdrive'],
+      { env: child, stdio: 'pipe' }), error => error.status === 1 && error.stderr.toString() ===
       'Feature-arm operation refused. Reconcile protected records and provider audit before retrying.\n');
+    const calls = readFileSync(log, 'utf8');
+    assert.match(calls, /GET \/client\/v4\/accounts\/a+\/hyperdrive\/configs/);
+    assert.doesNotMatch(calls, /POST/);
   } finally {
     rmSync(tmp, { recursive: true });
   }
