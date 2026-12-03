@@ -134,3 +134,11 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["runti
 # whatever checkout happens to contain this directory (cargo's own suggested
 # fix). No behavior change at a repo-root checkout.
 [workspace]
+
+# Release Worker module: whole-program LTO with one codegen unit drops the
+# unused code paths and duplicate generic copies that separately compiled
+# units keep (CEIL-API: measured smaller Wasm and less V8 compile per
+# cold isolate). Responses are unchanged; only code layout differs.
+[profile.release]
+lto = "fat"
+codegen-units = 1

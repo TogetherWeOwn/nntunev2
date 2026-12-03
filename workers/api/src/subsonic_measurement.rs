@@ -133,6 +133,14 @@ fn reject(reason: StagingRejection) -> WorkerResult<Response> {
     respond_fixed_rejection(reason, RejectionFormat::Xml)
 }
 
+/// Whether a measurement lease is configured: the first check [`mount`]
+/// makes. The fetch entry gates on it synchronously so requests without a
+/// lease never instantiate (or compile) the mount future.
+#[cfg(not(feature = "staging-body-wasm-test"))]
+pub(super) fn leased(env: &Env) -> bool {
+    var(env, "SUBSONIC_MEASUREMENT_LEASE").is_some()
+}
+
 #[cfg(not(feature = "staging-body-wasm-test"))]
 pub(super) async fn mount(request: &web_sys::Request, env: &Env) -> Option<WorkerResult<Response>> {
     let raw = var(env, "SUBSONIC_MEASUREMENT_LEASE")?;

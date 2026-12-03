@@ -9671,11 +9671,12 @@ where
 /// the heap, as for [`dispatch_playback`]: `dispatch_request` then holds
 /// only a pointer for the arm. (`Box::pin` of the `async fn` call inside
 /// `dispatch_request` still built it on that frame and overflowed the
-/// 2 MiB debug test stack.)
+/// 2 MiB debug test stack.) Behind `dyn Future`, each route's state machine
+/// is also its own Wasm function, which V8 compiles only when it first runs.
 #[inline(never)]
-fn heap_route<'a, F>(make: impl FnOnce() -> F) -> Pin<Box<dyn Future<Output = Response> + 'a>>
+fn heap_route<'a, T, F>(make: impl FnOnce() -> F) -> Pin<Box<dyn Future<Output = T> + 'a>>
 where
-    F: Future<Output = Response> + 'a,
+    F: Future<Output = T> + 'a,
 {
     Box::pin(make())
 }
@@ -9732,7 +9733,8 @@ where
         // header-absent callers (session cookies, anonymous) fall through
         // to the dispatch below.
         if req.authorization.is_some() {
-            match authorize_bearer(ctx, req.authorization.as_deref(), required).await {
+            match heap_route(|| authorize_bearer(ctx, req.authorization.as_deref(), required)).await
+            {
                 Ok(row) => {
                     bearer_user = Some(row.record.user_id.clone());
                     bearer_credential = Some(row.record.id.clone());
@@ -9752,7 +9754,10 @@ where
             .as_deref()
             .zip(bearer_credential.as_deref())
             .filter(|_| ctx.cfg.headless_playback);
-        return dispatch_browser_route(ctx, req, route, expected_session_binding, bearer).await;
+        return heap_route(|| {
+            dispatch_browser_route(ctx, req, route, expected_session_binding, bearer)
+        })
+        .await;
     }
     use listen_history_controls as listens;
     use track_requests_http as requests;
@@ -9760,89 +9765,114 @@ where
         req.method.as_str(),
         crate::native_rest::admin_invite_tree_user(bare_path),
     ) {
-        return admin_invite_tree(ctx, req, user_id, query).await;
+        return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
     }
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET" | "POST", ADMIN_INVITE_WINDOWS_PATH) => admin_invite_windows(ctx, req).await,
+        ("GET" | "POST", ADMIN_INVITE_WINDOWS_PATH) => {
+            heap_route(|| admin_invite_windows(ctx, req)).await
+        }
         ("POST", path) if admin_invite_window_close_id(path).is_some() => {
-            admin_invite_windows(ctx, req).await
+            heap_route(|| admin_invite_windows(ctx, req)).await
         }
         ("GET", "/healthz") => json_response(
             200,
             serde_json::json!({"ok": true, "build_sha": ctx.cfg.build_sha}),
         ),
-        ("POST", "/v1/auth/passkey/register/start") => register_start(ctx, req).await,
-        ("POST", "/v1/auth/passkey/register/finish") => register_finish(ctx, req).await,
-        ("POST", "/v1/auth/passkey/login/start") => login_start(ctx, req).await,
-        ("POST", "/v1/auth/passkey/login/finish") => login_finish(ctx, req).await,
-        ("POST", "/v1/session/reauthenticate/start") => session_reauth_start(ctx, req).await,
-        ("POST", "/v1/session/reauthenticate/finish") => session_reauth_finish(ctx, req).await,
-        ("POST", "/v1/auth/magic/start") => magic_start(ctx, req).await,
-        ("POST", "/v1/auth/magic/finish") => magic_finish(ctx, req).await,
-        ("POST", "/v1/session/refresh") => session_refresh(ctx, req).await,
-        ("POST", "/v1/session/logout") => session_logout(ctx, req).await,
-        ("POST", "/v1/session/revoke-all") => session_revoke_all(ctx, req).await,
-        ("GET", "/v1/plans") => plans_list(ctx, req).await,
-        ("GET", "/v1/me/usage") => usage_get(ctx, req).await,
-        ("GET", "/v1/me/subscription") => subscription_get(ctx, req).await,
-        ("GET", _) if bare_path == crate::native_rest::MEMBER_INVITE_HISTORY_PATH => {
-            member_invite_history(ctx, req, query).await
+        ("POST", "/v1/auth/passkey/register/start") => {
+            heap_route(|| register_start(ctx, req)).await
         }
-        ("GET", crate::native_rest::MEMBER_INVITES_PATH) => member_invite_summary(ctx, req).await,
-        ("POST", crate::native_rest::MEMBER_INVITES_PATH) => member_invite_issue(ctx, req).await,
-        ("GET", "/v1/me/likes") => me_likes_list(ctx, req).await,
-        ("GET", "/v1/me/likes/session") => me_likes_session(ctx, req).await,
-        ("GET", "/v1/me/history") => me_history_list(ctx, req).await,
-        ("POST", QA_TEST_CODES_PATH) => qa_test_codes(ctx, req).await,
-        ("POST", QA_TEST_ACCOUNTS_PATH) => qa_test_accounts(ctx, req).await,
+        ("POST", "/v1/auth/passkey/register/finish") => {
+            heap_route(|| register_finish(ctx, req)).await
+        }
+        ("POST", "/v1/auth/passkey/login/start") => heap_route(|| login_start(ctx, req)).await,
+        ("POST", "/v1/auth/passkey/login/finish") => heap_route(|| login_finish(ctx, req)).await,
+        ("POST", "/v1/session/reauthenticate/start") => {
+            heap_route(|| session_reauth_start(ctx, req)).await
+        }
+        ("POST", "/v1/session/reauthenticate/finish") => {
+            heap_route(|| session_reauth_finish(ctx, req)).await
+        }
+        ("POST", "/v1/auth/magic/start") => heap_route(|| magic_start(ctx, req)).await,
+        ("POST", "/v1/auth/magic/finish") => heap_route(|| magic_finish(ctx, req)).await,
+        ("POST", "/v1/session/refresh") => heap_route(|| session_refresh(ctx, req)).await,
+        ("POST", "/v1/session/logout") => heap_route(|| session_logout(ctx, req)).await,
+        ("POST", "/v1/session/revoke-all") => heap_route(|| session_revoke_all(ctx, req)).await,
+        ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
+        ("GET", "/v1/me/usage") => heap_route(|| usage_get(ctx, req)).await,
+        ("GET", "/v1/me/subscription") => heap_route(|| subscription_get(ctx, req)).await,
+        ("GET", _) if bare_path == crate::native_rest::MEMBER_INVITE_HISTORY_PATH => {
+            heap_route(|| member_invite_history(ctx, req, query)).await
+        }
+        ("GET", crate::native_rest::MEMBER_INVITES_PATH) => {
+            heap_route(|| member_invite_summary(ctx, req)).await
+        }
+        ("POST", crate::native_rest::MEMBER_INVITES_PATH) => {
+            heap_route(|| member_invite_issue(ctx, req)).await
+        }
+        ("GET", "/v1/me/likes") => heap_route(|| me_likes_list(ctx, req)).await,
+        ("GET", "/v1/me/likes/session") => heap_route(|| me_likes_session(ctx, req)).await,
+        ("GET", "/v1/me/history") => heap_route(|| me_history_list(ctx, req)).await,
+        ("POST", QA_TEST_CODES_PATH) => heap_route(|| qa_test_codes(ctx, req)).await,
+        ("POST", QA_TEST_ACCOUNTS_PATH) => heap_route(|| qa_test_accounts(ctx, req)).await,
         // NZB intake cap guard: refuses capped callers with the plan-limit
         // wire, 404s everyone else until the write path lands. The scope
         // map denies this path to bearer credentials, so the gate above
         // skips it and the guard owns session authentication.
-        ("POST", "/api/ingest") => ingest_cap_guard(ctx, req).await,
-        ("POST", listens::EXPORT_PATH) => listens::export(ctx, req).await,
-        ("DELETE", listens::CLEAR_PATH) => listens::clear(ctx, req).await,
+        ("POST", "/api/ingest") => heap_route(|| ingest_cap_guard(ctx, req)).await,
+        ("POST", listens::EXPORT_PATH) => heap_route(|| listens::export(ctx, req)).await,
+        ("DELETE", listens::CLEAR_PATH) => heap_route(|| listens::clear(ctx, req)).await,
         // Internal meter sink: HMAC-authenticated inside the handler
         // (crate::meter_sink), no session/bearer surface. The scope
         // map denies this path to bearer credentials, so the gate
         // above never sees its Authorization header; it is absent
         // from `is_known_path` on purpose (no browser preflight).
-        ("POST", crate::meter_sink::SINK_PATH) => meter_sink_ingest(ctx, req).await,
-        ("POST", "/v1/subsonic-credentials") => subsonic_handlers::mint(ctx, req).await,
-        ("GET", "/v1/subsonic-credentials") => subsonic_handlers::list(ctx, req).await,
-        ("DELETE", path) if path.starts_with("/v1/subsonic-credentials/") => {
-            subsonic_handlers::revoke(ctx, req).await
+        ("POST", crate::meter_sink::SINK_PATH) => heap_route(|| meter_sink_ingest(ctx, req)).await,
+        ("POST", "/v1/subsonic-credentials") => {
+            heap_route(|| subsonic_handlers::mint(ctx, req)).await
         }
-        ("POST", "/v1/credentials") => credentials_mint(ctx, req).await,
-        ("GET", "/v1/credentials") => credentials_list(ctx, req).await,
+        ("GET", "/v1/subsonic-credentials") => {
+            heap_route(|| subsonic_handlers::list(ctx, req)).await
+        }
+        ("DELETE", path) if path.starts_with("/v1/subsonic-credentials/") => {
+            heap_route(|| subsonic_handlers::revoke(ctx, req)).await
+        }
+        ("POST", "/v1/credentials") => heap_route(|| credentials_mint(ctx, req)).await,
+        ("GET", "/v1/credentials") => heap_route(|| credentials_list(ctx, req)).await,
         // Stripe webhook carve-out: unauthenticated by design (the
         // `Stripe-Signature` HMAC over the raw body is the auth), so it
         // bypasses the bearer gate above like the cookie/session paths do
         // — and the scope map keeps the path `Deny` so bearer credentials
         // can never enter it. Deliberately outside `is_known_path`.
         ("POST", BILLING_WEBHOOK_PATH) if ctx.cfg.paid_billing_enabled() => {
-            billing_webhook(ctx, req).await
+            heap_route(|| billing_webhook(ctx, req)).await
         }
         ("POST", paid_invite_billing::CHECKOUT | paid_invite_billing::PORTAL)
             if ctx.cfg.paid_billing_enabled() =>
         {
-            paid_invite_billing::browser_purchase(ctx, req, expected_session_binding).await
+            heap_route(|| paid_invite_billing::browser_purchase(ctx, req, expected_session_binding))
+                .await
         }
         // Catalogue slice 1: session-or-bearer reads over the
         // ingest ledger plus the MusicBrainz mirror.
-        ("GET", "/v1/library") => catalogue_library(ctx, req, bearer_user.as_deref()).await,
+        ("GET", "/v1/library") => {
+            heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await
+        }
         // Legacy alias the M1 journey owns: the same entries as
         // `/v1/library`, never a reshaped contract — but outside the
         // bearer scope map, so its handler owns authentication (the
         // `/api/ingest` precedent): a presented `Authorization` header is
         // verified as a session with no cookie rescue, a header-absent
         // call falls back to the session cookie.
-        ("GET", "/api/library") => catalogue_library_alias(ctx, req).await,
-        ("GET", "/v1/artists") => catalogue_artists(ctx, req, bearer_user.as_deref()).await,
-        ("GET", "/v1/releases") => catalogue_releases(ctx, req, bearer_user.as_deref()).await,
+        ("GET", "/api/library") => heap_route(|| catalogue_library_alias(ctx, req)).await,
+        ("GET", "/v1/artists") => {
+            heap_route(|| catalogue_artists(ctx, req, bearer_user.as_deref())).await
+        }
+        ("GET", "/v1/releases") => {
+            heap_route(|| catalogue_releases(ctx, req, bearer_user.as_deref())).await
+        }
         // The entry preserves this list's query string (cursor, limit).
         ("GET", _) if bare_path == "/v1/tracks" => {
-            catalogue_tracks(ctx, req, bearer_user.as_deref(), query).await
+            heap_route(|| catalogue_tracks(ctx, req, bearer_user.as_deref(), query)).await
         }
         ("GET", path)
             if path
@@ -9850,7 +9880,7 @@ where
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
             let mbid = &path["/v1/tracks/".len()..];
-            catalogue_track(ctx, req, bearer_user.as_deref(), mbid).await
+            heap_route(|| catalogue_track(ctx, req, bearer_user.as_deref(), mbid)).await
         }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)
@@ -9858,47 +9888,51 @@ where
                 .strip_prefix("/v1/releases/")
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
-            catalogue_release(ctx, req, bearer_user.as_deref()).await
+            heap_route(|| catalogue_release(ctx, req, bearer_user.as_deref())).await
         }
         // Single-segment credential ids only; deeper shapes 404 inside
         // the handler. `options_preflight_served` keeps browser preflights
         // working for these dynamic paths (exact-path `is_known_path`
         // cannot name them).
         ("DELETE", path) if path.starts_with("/v1/credentials/") => {
-            credentials_revoke(ctx, req).await
+            heap_route(|| credentials_revoke(ctx, req)).await
         }
-        ("GET", "/v1/admin/settings") => admin_settings_list(ctx, req).await,
-        ("POST", "/v1/admin/ingest") => admin_ingest_upload(ctx, req).await,
+        ("GET", "/v1/admin/settings") => heap_route(|| admin_settings_list(ctx, req)).await,
+        ("POST", "/v1/admin/ingest") => heap_route(|| admin_ingest_upload(ctx, req)).await,
         // The entry preserves the list query string for this
         // route (the runtime strips it by default), so the status
         // filter and window survive to the handler in production.
         ("GET", path) if path == "/v1/admin/ingest" || path.starts_with("/v1/admin/ingest?") => {
-            admin_ingest_list(ctx, req).await
+            heap_route(|| admin_ingest_list(ctx, req)).await
         }
         // Single-segment job ids only; deeper or malformed shapes 404
         // inside the handler.
-        ("GET", path) if path.starts_with("/v1/admin/ingest/") => admin_ingest_get(ctx, req).await,
+        ("GET", path) if path.starts_with("/v1/admin/ingest/") => {
+            heap_route(|| admin_ingest_get(ctx, req)).await
+        }
         // Single-segment setting keys and `{id}/role` only; deeper or
         // malformed shapes 404 inside the handlers. Neither path gets
         // an `is_known_path` or preflight answer: the admin namespace
         // is non-enumerable (see `options_preflight_served`).
         ("PUT", path) if path.starts_with("/v1/admin/settings/") => {
-            admin_setting_put(ctx, req).await
+            heap_route(|| admin_setting_put(ctx, req)).await
         }
         ("PUT", path) if path.starts_with("/v1/admin/users/") => {
-            admin_user_role_put(ctx, req).await
+            heap_route(|| admin_user_role_put(ctx, req)).await
         }
         // Admin invites (migration 0033): issue, list (with the
         // `/status/{s}` and `/issuer/{id}` segment filters), revoke.
         // Same non-enumerable posture as the rest of the namespace.
-        ("POST", "/v1/admin/invites") => admin_invite_issue(ctx, req).await,
-        ("POST", ADMIN_INVITE_BATCH_PATH) => admin_invite_batch_issue(ctx, req).await,
-        ("GET", "/v1/admin/invites") => admin_invite_list(ctx, req).await,
+        ("POST", "/v1/admin/invites") => heap_route(|| admin_invite_issue(ctx, req)).await,
+        ("POST", ADMIN_INVITE_BATCH_PATH) => {
+            heap_route(|| admin_invite_batch_issue(ctx, req)).await
+        }
+        ("GET", "/v1/admin/invites") => heap_route(|| admin_invite_list(ctx, req)).await,
         ("GET", path) if path.starts_with("/v1/admin/invites/") => {
-            admin_invite_list(ctx, req).await
+            heap_route(|| admin_invite_list(ctx, req)).await
         }
         ("POST", path) if path.starts_with("/v1/admin/invites/") => {
-            admin_invite_revoke(ctx, req).await
+            heap_route(|| admin_invite_revoke(ctx, req)).await
         }
         // Missing-track requests (migration 0066): dormant unless the
         // flag is on, so with it off each path is the unknown-path 404.

@@ -9942,6 +9942,15 @@ pub(crate) fn request_trace(req: &Request) -> String {
 #[path = "catalogue_art.rs"]
 mod catalogue_art;
 
+/// Box a large branch behind `dyn Future` so its state machine compiles as a
+/// separate Wasm function. V8 compiles Wasm lazily per function, so a cold
+/// isolate compiles only the branches a request takes.
+fn boxed<'a, T>(
+    future: impl Future<Output = T> + 'a,
+) -> std::pin::Pin<Box<dyn Future<Output = T> + 'a>> {
+    Box::pin(future)
+}
+
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
@@ -9962,19 +9971,20 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         )
     };
     if req.path().starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
-        let result = catalogue_art::public(&env, &req.path(), req.method()).await;
+        let result = boxed(catalogue_art::public(&env, &req.path(), req.method())).await;
         return finish_early(result, "/v1/art/{image}");
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if crate::ingest_session_http::Route::claims(&req.path()) {
-        let result = crate::ingest_session_worker::dispatch(req, &env).await;
+        let result = boxed(crate::ingest_session_worker::dispatch(req, &env)).await;
         return finish_early(result, "/v1/ingest/sessions/{action}");
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if req.path() == handlers::private_trial::worker::IDENTITY_PATH {
-        let response =
-            handlers::private_trial::worker::probe_identity(&req, &env, &build_sha, &trace_id)
-                .await;
+        let response = boxed(handlers::private_trial::worker::probe_identity(
+            &req, &env, &build_sha, &trace_id,
+        ))
+        .await;
         return finish_early(render(&response, &[], &trace_id), "private_trial_identity");
     }
     let Some(config) = config_from_env(&env) else {
@@ -10094,16 +10104,23 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let stream_get = async |get: handlers::browser_playback_relay::StreamGet<'_>| {
         stream_service_get(&env, &req, &trace_id, get).await
     };
-    let playback_response =
-        match private_browser_custody::dispatch(&env, ctx.store, &config, &request, &collected)
-            .await
-        {
-            // Custody dispatch only matches two static paths.
-            Some(response) => Some((format!("POST {}", request.path), Ok(response))),
-            None => relay_media(&ctx, &request, &collected, &headers_map, stream_get)
-                .await
-                .map(|response| ("GET /v1/plays/media/{track}/{tab}/{play}".into(), response)),
-        };
+    let playback_response = match boxed(private_browser_custody::dispatch(
+        &env, ctx.store, &config, &request, &collected,
+    ))
+    .await
+    {
+        // Custody dispatch only matches two static paths.
+        Some(response) => Some((format!("POST {}", request.path), Ok(response))),
+        None => boxed(relay_media(
+            &ctx,
+            &request,
+            &collected,
+            &headers_map,
+            stream_get,
+        ))
+        .await
+        .map(|response| ("GET /v1/plays/media/{track}/{tab}/{play}".into(), response)),
+    };
     if let Some((route, result)) = playback_response {
         let result = result.and_then(|response| response.map_err(|_| handlers::unavailable()));
         let mut error_class = None;
@@ -10133,42 +10150,46 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         );
         return Ok(response);
     }
-    let response = dispatch_collected(collected, request, async |collected_request| {
-        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-        if let Some(selection) = trial.as_ref() {
-            return handlers::private_trial::upload(
-                &ctx,
-                &collected_request,
-                Some(selection.target()),
-                async |permit, body| selection.run(&env, permit, body).await,
-            )
-            .await;
-        }
-        let mut response =
-            handle_with_transport_headers(&ctx, collected_request, &headers_map).await;
-        #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-        if served_method == "GET" && req.path() == "/healthz" && response.status == 200 {
-            if let Some(version) = handlers::private_trial::worker::smoke_probe_version(
-                &env,
-                headers_map.get("x-nntune-smoke-scope").map(String::as_str),
-            ) {
-                response
-                    .extra_headers
-                    .push(("x-nntune-smoke-version".into(), version));
+    let response = boxed(dispatch_collected(
+        collected,
+        request,
+        async |collected_request| {
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if let Some(selection) = trial.as_ref() {
+                return boxed(handlers::private_trial::upload(
+                    &ctx,
+                    &collected_request,
+                    Some(selection.target()),
+                    async |permit, body| selection.run(&env, permit, body).await,
+                ))
+                .await;
             }
-        }
-        if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
-            catalogue_art::advertise(&origin, &req.path(), &mut response);
-            // Boxed so the colour read adds no state to the dispatch future.
-            Box::pin(catalogue_art::cover_colors(
-                &env,
-                &req.path(),
-                &mut response,
-            ))
-            .await;
-        }
-        response
-    })
+            let mut response =
+                handle_with_transport_headers(&ctx, collected_request, &headers_map).await;
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if served_method == "GET" && req.path() == "/healthz" && response.status == 200 {
+                if let Some(version) = handlers::private_trial::worker::smoke_probe_version(
+                    &env,
+                    headers_map.get("x-nntune-smoke-scope").map(String::as_str),
+                ) {
+                    response
+                        .extra_headers
+                        .push(("x-nntune-smoke-version".into(), version));
+                }
+            }
+            if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
+                catalogue_art::advertise(&origin, &req.path(), &mut response);
+                // Boxed so the colour read adds no state to the dispatch future.
+                Box::pin(catalogue_art::cover_colors(
+                    &env,
+                    &req.path(),
+                    &mut response,
+                ))
+                .await;
+            }
+            response
+        },
+    ))
     .await;
     // One structured line per served request: route, status, latency, and
     // the error registry code when the response maps to one.
