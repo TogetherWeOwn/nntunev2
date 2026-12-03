@@ -88,7 +88,7 @@ type MatrixCase = {
   path: string;
   expectedStatus: 401 | 403 | 404;
   reason: string;
-  /** The verdict depends on the headless arm, so it needs a known arm live. */
+  /** The verdict depends on the headless arm (see liveMatrixCase). */
   armDependent?: true;
 };
 
@@ -158,6 +158,25 @@ function bearerOnlyMatrix(headlessArmed: boolean): ReadonlyArray<MatrixCase> {
 
 const LIVE_HEADLESS_ARM = deployedHeadlessArm();
 const BEARER_ONLY_MATRIX = bearerOnlyMatrix(LIVE_HEADLESS_ARM === 'armed');
+
+/**
+ * The case a live response is judged against. A known arm keeps its own
+ * exact verdict. With the arm unknown (staging-api did not deploy this
+ * run, so an earlier Worker serves), an arm-dependent leg is held to the
+ * exact refusal of whichever mode the status names: 403 must be the armed
+ * scope-gate body, anything else the headless-off 401 grant-stage body.
+ * Either way a grant never passes.
+ */
+function liveMatrixCase(c: MatrixCase, arm: HeadlessArm, status: number): MatrixCase {
+  if (!c.armDependent || arm !== 'unknown') return c;
+  return matrixCase(bearerOnlyMatrix(status === 403), c.id);
+}
+
+function matrixCase(matrix: ReadonlyArray<MatrixCase>, id: string): MatrixCase {
+  const found = matrix.find((m) => m.id === id);
+  if (!found) throw new Error(`[scoped-credentials] no matrix case ${id}`);
+  return found;
+}
 
 async function assertMatrixRefusal(
   res: Pick<APIResponse, 'status' | 'headers' | 'text'>,
@@ -356,6 +375,17 @@ test.describe('credential contract table (offline, no staging)', () => {
       expect(new Set(matrix.map((c) => c.id)).size).toBe(matrix.length);
       expect(matrix.filter((c) => c.armDependent).map((c) => c.id)).toEqual(['plays-own']);
     }
+    // Unknown arm: judged by the refusal it names, never accepting a grant.
+    const playsOff = matrixCase(bearerOnlyMatrix(false), 'plays-own');
+    const playsArmed = matrixCase(bearerOnlyMatrix(true), 'plays-own');
+    for (const status of [200, 201, 401, 404, 500]) {
+      expect(liveMatrixCase(playsOff, 'unknown', status).expectedStatus, `unknown ${status}`).toBe(401);
+    }
+    expect(liveMatrixCase(playsOff, 'unknown', 403).expectedStatus).toBe(403);
+    expect(liveMatrixCase(playsArmed, 'off', 401)).toBe(playsArmed);
+    expect(liveMatrixCase(playsOff, 'armed', 403)).toBe(playsOff);
+    const search = matrixCase(bearerOnlyMatrix(false), 'search-own');
+    expect(liveMatrixCase(search, 'unknown', 403)).toBe(search);
     const headers = bearerHeaders('SECRET_SENTINEL');
     expect(Object.keys(headers).some((k) => /^(cookie|origin)$/i.test(k))).toBe(false);
   });
@@ -594,10 +624,6 @@ test.describe('staging credential lifecycle', () => {
         return;
       }
       requireApiAccount(account, 'scoped-credentials-matrix');
-      if (c.armDependent && LIVE_HEADLESS_ARM === 'unknown') {
-        test.skip(true, 'staging-api did not deploy this run; its headless playback arm is unknown.');
-        return;
-      }
 
       // MINT ONLY uses the session surface (bounded retry over store blips).
       const { secret } = await mintCredential(
@@ -623,7 +649,7 @@ test.describe('staging credential lifecycle', () => {
                 {},
                 'scoped-credentials-matrix',
               );
-        await assertMatrixRefusal(res, c);
+        await assertMatrixRefusal(res, liveMatrixCase(c, LIVE_HEADLESS_ARM, res.status()));
       } finally {
         await bearerOnly.dispose();
       }
