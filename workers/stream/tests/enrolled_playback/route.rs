@@ -162,7 +162,10 @@ async fn interrupting_one_track_preserves_the_other_tracks_cursor_and_receipt() 
 async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
     let key = b"test only, not a deployed secret";
     assert!(nntune_stream::grant::verify(TOKEN, key, 10).is_err());
-    for (case, pipelined) in fixture::cases().flat_map(|case| [(case, false), (case, true)]) {
+    for (pipelined, case) in [false, true]
+        .into_iter()
+        .flat_map(|pipelined| fixture::cases().map(move |case| (pipelined, case)))
+    {
         let source = Source::new(case.fault);
         source.pipelined.set(pipelined);
         let track = if case.fault == Fault::WrongTrack {
@@ -234,6 +237,8 @@ async fn private_route_authenticates_flac_and_accounts_for_writer_prefixes() {
 struct TracedSource {
     inner: Source,
     events: RefCell<Vec<String>>,
+    /// Fail the media GET while the sidecar page never completes.
+    media_fails: bool,
 }
 
 impl TracedSource {
@@ -262,6 +267,9 @@ impl PrivateSource for TracedSource {
     }
 
     async fn media(&self, get: S3Get<'_>) -> io::Result<S3GetReply<Self::Body>> {
+        if self.media_fails {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
         self.traced("media", self.inner.media(get)).await
     }
 
@@ -272,6 +280,9 @@ impl PrivateSource for TracedSource {
         length: u32,
         until: SystemTime,
     ) -> io::Result<(String, Vec<u8>)> {
+        if self.media_fails {
+            std::future::pending::<()>().await;
+        }
         self.traced("page", self.inner.page(bucket, pin, length, until))
             .await
     }
@@ -291,6 +302,7 @@ async fn pipelined_first_byte_overlaps_independent_round_trips() {
         let source = TracedSource {
             inner: Source::new(Fault::None),
             events: RefCell::default(),
+            media_fails: false,
         };
         source.inner.pipelined.set(pipelined);
         let output = RefCell::new(Vec::new());
@@ -341,6 +353,50 @@ async fn pipelined_first_byte_overlaps_independent_round_trips() {
             "lease>", "lease<",
         ])
     );
+}
+
+#[tokio::test]
+async fn pipelined_media_failure_returns_without_waiting_for_the_sidecar() {
+    let source = TracedSource {
+        inner: Source::new(Fault::None),
+        events: RefCell::default(),
+        media_fails: true,
+    };
+    source.inner.pipelined.set(true);
+    let req = PlayRouteRequest {
+        track_id: "track".into(),
+        token: Some(TOKEN.into()),
+        range: None,
+        trace_id: None,
+    };
+    let output = RefCell::new(Vec::new());
+    let aborted = Cell::new(false);
+    let mut started = false;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        serve(
+            &req,
+            b"test only, not a deployed secret",
+            Some(&source),
+            || source.inner.time(),
+            |_| {
+                started = true;
+                Ok(Some(Writer {
+                    output: &output,
+                    fault: Fault::None,
+                    aborted: &aborted,
+                    closed: None,
+                    revoke_on_write: None,
+                }))
+            },
+            |_| panic!("nothing is delivered"),
+        ),
+    )
+    .await
+    .expect("a failed media GET does not wait for its pending sidecar");
+    assert_eq!(outcome.map_err(|error| error.status), Err(502));
+    assert!(!started);
+    assert!(output.into_inner().is_empty());
 }
 
 struct DeadlineSource {

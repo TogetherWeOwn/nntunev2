@@ -48,9 +48,8 @@ pub trait PrivateSource {
     async fn resolve(&self, grant: &Grant) -> Option<CatalogueMedia<'_>>;
     async fn lease_live(&self, grant: &Grant) -> bool;
     /// Overlap independent round trips before the first byte: the first
-    /// lease check with resolve, the first sidecar page with the media GET,
-    /// and the first part's lease check with its frame open. Every part is
-    /// still released only after its own lease check passes.
+    /// lease check with resolve and the first sidecar page with the media
+    /// GET. Each part's own lease check still runs after its read.
     fn pipelined(&self) -> bool {
         false
     }
@@ -99,17 +98,26 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     }
     let source = source.ok_or_else(ApiError::not_found)?;
     let pipelined = source.pipelined();
-    let (resolved, early_lease) = if pipelined {
-        let (resolved, live) = join(source.resolve(&grant), source.lease_live(&grant)).await;
-        (resolved, Some(live))
+    let resolved = if pipelined {
+        let lease = async {
+            match source.lease_live(&grant).await {
+                true => Ok(()),
+                false => Err(ApiError::not_found()),
+            }
+        };
+        let resolve = async { source.resolve(&grant).await.ok_or_else(ApiError::not_found) };
+        try_join(resolve, lease).await?.0
     } else {
-        (source.resolve(&grant).await, None)
+        source
+            .resolve(&grant)
+            .await
+            .ok_or_else(ApiError::not_found)?
     };
     let CatalogueMedia {
         reference,
         mut pins,
         media,
-    } = resolved.ok_or_else(ApiError::not_found)?;
+    } = resolved;
     let cutoff = UNIX_EPOCH
         .checked_add(Duration::from_secs(grant.exp_unix))
         .ok_or_else(ApiError::unauthorized)?;
@@ -125,10 +133,7 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
         || digest != resolved_digest
         || len == 0
         || now() >= until
-        || !match early_lease {
-            Some(live) => live,
-            None => source.lease_live(&grant).await,
-        }
+        || (!pipelined && !source.lease_live(&grant).await)
     {
         return Err(ApiError::not_found());
     }
@@ -192,18 +197,18 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     } else {
         None
     };
-    let (opened, prefetched) = join(
-        play.open_s3(&now, async |get| source.media(get).await),
-        async {
-            match first_page {
-                Some(index) => Some(load_page(index).await),
-                None => None,
-            }
-        },
-    )
-    .await;
-    let mut play = opened.map_err(|_| unavailable())?;
-    let mut cached = prefetched.transpose()?;
+    let open = async {
+        play.open_s3(&now, async |get| source.media(get).await)
+            .await
+            .map_err(|_| unavailable())
+    };
+    let prefetch = async {
+        match first_page {
+            Some(index) => load_page(index).await.map(Some),
+            None => Ok(None),
+        }
+    };
+    let (mut play, mut cached) = try_join(open, prefetch).await?;
     let mut start = Some(|| {
         start(ResponseRange {
             status,
@@ -224,9 +229,6 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     });
     let result = async {
         while let Some(index) = play.next_page(now()).map_err(|_| unavailable())? {
-            // Later parts keep the check after their read, so a revocation
-            // during a slow read still stops that part.
-            let overlap = pipelined && writer.is_none();
             let next = async {
                 let open = async {
                     if cached
@@ -241,14 +243,8 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
                         .map_err(|_| unavailable())?
                         .ok_or_else(unavailable)
                 };
-                let (part, live) = if overlap {
-                    let (part, live) = join(open, source.lease_live(&grant)).await;
-                    (part?, live)
-                } else {
-                    let part = open.await?;
-                    (part, source.lease_live(&grant).await)
-                };
-                if !live {
+                let part = open.await?;
+                if !source.lease_live(&grant).await {
                     return Err(ApiError::not_found());
                 }
                 if now() >= until {
@@ -311,28 +307,29 @@ pub async fn serve<S: PrivateSource, W: OriginalWriter>(
     result
 }
 
-/// Poll both futures on the same task until each completes.
-async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
+/// Poll both futures on the same task. Return the first error at once and
+/// drop the other future, which cancels its pending I/O.
+async fn try_join<T, U, E>(
+    a: impl Future<Output = Result<T, E>>,
+    b: impl Future<Output = Result<U, E>>,
+) -> Result<(T, U), E> {
     let (mut a, mut b) = (pin!(a), pin!(b));
     let (mut left, mut right) = (None, None);
     poll_fn(|cx| {
         if left.is_none() {
             if let Poll::Ready(value) = a.as_mut().poll(cx) {
-                left = Some(value);
+                left = Some(value?);
             }
         }
         if right.is_none() {
             if let Poll::Ready(value) = b.as_mut().poll(cx) {
-                right = Some(value);
+                right = Some(value?);
             }
         }
-        match (left.take(), right.take()) {
-            (Some(left), Some(right)) => Poll::Ready((left, right)),
-            (l, r) => {
-                (left, right) = (l, r);
-                Poll::Pending
-            }
+        if left.is_some() && right.is_some() {
+            return Poll::Ready(Ok((left.take().unwrap(), right.take().unwrap())));
         }
+        Poll::Pending
     })
     .await
 }
