@@ -7,7 +7,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [maintenance, migrate, hyperdrive, api, cutover, smoke-prepare, smoke, recover-edge]
+        options: [maintenance, migrate, hyperdrive, api, cutover, smoke-prepare, smoke, recover-edge, recover-smoke]
       sha:
         description: Full release SHA
         required: true
@@ -17,7 +17,7 @@ on:
         required: false
         type: string
       production_smoke_run_id:
-        description: First-attempt production smoke receipt for this exact SHA
+        description: First-attempt production smoke run for promotion evidence or recovery
         type: string
       qualify_first_launch:
         description: Prepare the invite-only maintenance deployment for its one-time production smoke
@@ -59,12 +59,24 @@ jobs:
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
-          if [[ "$PHASE" != recover-edge ]]; then
+          if [[ "$PHASE" != recover-edge && "$PHASE" != recover-smoke ]]; then
             test "$ENABLED" = true
             if [[ "$QUALIFY" != true && -z "$PRODUCTION_SMOKE_RUN_ID" ]]; then
               test "$DEPLOY_SHA" = "$GITHUB_SHA"
             fi
           fi
+      - name: Verify the failed protected smoke run
+        if: inputs.phase == 'recover-smoke'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILED_RUN: ${{ inputs.production_smoke_run_id }}
+          QUALIFY: ${{ inputs.qualify_first_launch }}
+        run: |
+          set -euo pipefail
+          [[ "$QUALIFY" == false && "$FAILED_RUN" =~ ^[1-9][0-9]+$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$FAILED_RUN"
+          gh api "$endpoint" --jq 'select(.path == ".github/workflows/production-first-launch.yml" and .event == "workflow_dispatch" and .head_branch == "main" and .run_attempt == 1 and .status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled")) | .id' | grep -Fx "$FAILED_RUN"
+          gh api "$endpoint/attempts/1/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Run the authorized production phase") | .steps[] | select(.name == "Run paired production smoke" and (.conclusion == "failure" or .conclusion == "cancelled"))] | length' | grep -Fx 1
 
   staging-evidence:
     name: Verify staged private journey evidence
@@ -93,13 +105,13 @@ jobs:
                 secrets.PRODUCTION_EMAIL_API_KEY != '' || secrets.PRODUCTION_EMAIL_WEBHOOK_URL != '' }}
         run: test "$INHERITED" = false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.phase != 'recover-edge'
+        if: inputs.phase != 'recover-edge' && inputs.phase != 'recover-smoke'
         with:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify exact candidate CI and private staging receipt
-        if: inputs.phase != 'recover-edge'
+        if: inputs.phase != 'recover-edge' && inputs.phase != 'recover-smoke'
         env:
           DEPLOY_SHA: ${{ inputs.sha }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -224,7 +236,7 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.phase == 'recover-edge' && github.sha || inputs.sha }}
+          ref: ${{ (inputs.phase == 'recover-edge' || inputs.phase == 'recover-smoke') && github.sha || inputs.sha }}
           fetch-depth: ${{ inputs.phase == 'smoke' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -445,6 +457,16 @@ jobs:
         timeout-minutes: 8
         env: *smoke-env
         run: exec node ci/production-smoke-run.mjs recover
+      - name: Restore the exact resting smoke versions and retire the arms
+        if: inputs.phase == 'recover-smoke'
+        timeout-minutes: 8
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_SMOKE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          PRODUCTION_SMOKE_CUSTODY: ${{ secrets.PRODUCTION_SMOKE_CUSTODY }}
+          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
+          SMOKE_SCOPE: ${{ inputs.smoke_scope }}
+        run: exec node ci/production-smoke-run.mjs disarm
       - name: Record production smoke receipt
         if: inputs.phase == 'smoke' && steps.smoke.outcome == 'success'
         env:

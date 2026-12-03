@@ -13,8 +13,9 @@ async function version(api, live, id, label) {
   return byName;
 }
 
-async function allocate(api, live, id) {
-  const { result } = await api(live.path + '/deployments', 'POST', {
+async function allocate(api, live, id, { restore = false } = {}) {
+  const path = live.path + '/deployments';
+  const { result } = await api(restore ? path + '?force=true' : path, 'POST', {
     strategy: 'percentage', versions: [{ version_id: id, percentage: 100 }],
   });
   requireMatch(UUID.test(result?.id), 'Smoke allocation response unavailable');
@@ -43,11 +44,16 @@ async function restore(api, plan, pair) {
   for (const [name, baseline, armed] of pair) {
     try {
       const current = await serving(api, account, name);
+      const resting = await version(api, current, baseline.version, 'resting rollback target');
+      requireMatch(resting.get('BUILD_SHA')?.text === plan.sha &&
+        resting.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'false' && !resting.has(SCOPE),
+      'Smoke rollback target is not the pinned resting version');
       if (current.version === baseline.version) continue;
       requireMatch(armed.includes(current.version), 'Newer deployment blocks smoke rollback');
       requireMatch(ownedArm(await version(api, current, current.version, 'active smoke'), plan, name, current.version),
         'Active version does not belong to this smoke');
-      await allocate(api, current, baseline.version);
+      // Cloudflare requires force when a rollback crosses changed secret bindings.
+      await allocate(api, current, baseline.version, { restore: true });
     } catch (error) {
       failures.push(error);
     }

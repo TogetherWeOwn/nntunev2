@@ -667,6 +667,24 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn(BUILD, items[stream_build])
         self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', items[stream_build])
 
+    def test_first_launch_smoke_recovery_has_separate_authority(self):
+        workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
+        preflight = job(workflow, "preflight")
+        self.assertIn("if: inputs.phase == 'recover-smoke'", preflight)
+        self.assertIn('"$GITHUB_RUN_ATTEMPT" == 1', preflight)
+        self.assertIn('"$QUALIFY" == false', preflight)
+        self.assertIn('"Run paired production smoke"', preflight)
+        self.assertIn('"failure" or .conclusion == "cancelled"', preflight)
+
+        production = job(workflow, "production")
+        self.assertIn("environment: production", production)
+        self.assertIn('"$ACCEPTED_MODE" == "$mode"', production)
+        recovery, = [step for step in steps(production) if "production-smoke-run.mjs disarm" in step]
+        self.assertIn("if: inputs.phase == 'recover-smoke'", recovery)
+        self.assertIn("PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}", recovery)
+        self.assertNotIn("PRODUCTION_SMOKE_CLEANUP_", recovery)
+        self.assertNotIn("PRODUCTION_ACCESS_", recovery)
+
     def test_wrangler_dry_runs_use_matching_profiles(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
         items = steps(ci)
