@@ -16,6 +16,12 @@ const GENERAL_SLOTS = 2 * ROLE_LIMIT + 10;
 const TABLES = ['artist', 'artist_url', 'recording', 'recording_isrc', 'recording_music_video',
   'recording_url', 'release', 'release_group', 'track', 'url'].map(name => `mb_${name}`);
 const CATALOGUE = TABLES.map(name => `'${name}'`).join(', ');
+const ROW_CATALOGUE = `n.nspname='public' AND c.relname IN (${CATALOGUE})`;
+const COMPACT_ACTIVE = `EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE n.nspname='mb_pruned' AND c.relname='mb_cutover_active' AND c.relkind='r')`;
+const COMPACT_CATALOGUE = `(${COMPACT_ACTIVE}) AND n.nspname='mb_pruned'
+  AND c.relname NOT IN ('mb_build_artifact', 'mb_cc0_refresh_state', 'mb_cutover_active')
+  AND c.relkind IN ('r','v')`;
 
 function postgres(pins, login, password, statement) {
   const directory = mkdtempSync(join(tmpdir(), 'mb-reader-'));
@@ -73,8 +79,9 @@ function targetSql(pins) {
   return `EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND datname='${DATABASE}' AND oid=${pins.oid})
     AND current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
       - coalesce(current_setting('reserved_connections', true)::int, 0) >= ${GENERAL_SLOTS}
-    AND (SELECT count(*) FROM pg_index WHERE indexrelid IN ('public.mb_artist_url_url_idx'::regclass,
-      'public.mb_recording_url_url_idx'::regclass) AND indisvalid AND indisready) = 2`;
+    AND ((${COMPACT_ACTIVE}) OR (SELECT count(*) FROM pg_index
+      WHERE indexrelid IN (to_regclass('public.mb_artist_url_url_idx'), to_regclass('public.mb_recording_url_url_idx'))
+        AND indisvalid AND indisready) = 2)`;
 }
 
 function readerSql(role) {
@@ -90,7 +97,7 @@ function readerSql(role) {
       AND has_schema_privilege(r.oid,n.oid,'USAGE')
       AND (has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
         OR has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES')
-        OR CASE WHEN n.nspname='public' AND c.relname IN (${CATALOGUE})
+        OR CASE WHEN (${ROW_CATALOGUE}) OR (${COMPACT_CATALOGUE})
           THEN NOT has_table_privilege(r.oid,c.oid,'SELECT') ELSE has_any_column_privilege(r.oid,c.oid,'SELECT') END)))
     AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE CASE WHEN c.relkind='S' THEN has_schema_privilege(r.oid,n.oid,'USAGE')
@@ -98,7 +105,9 @@ function readerSql(role) {
     AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE p.proowner=r.oid OR (p.prosecdef AND n.nspname NOT IN ('pg_catalog','information_schema')
         AND has_schema_privilege(r.oid,n.oid,'USAGE') AND has_function_privilege(r.oid,p.oid,'EXECUTE')))
-    AND has_schema_privilege(r.oid,'public','USAGE'))`;
+    AND has_schema_privilege(r.oid,'public','USAGE')
+    AND (NOT (${COMPACT_ACTIVE}) OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='mb_pruned'
+      AND has_schema_privilege(r.oid,n.oid,'USAGE'))))`;
 }
 
 export async function provisionReader(env, cf, sql = postgres) {
@@ -123,20 +132,35 @@ export async function provisionReader(env, cf, sql = postgres) {
     AND (SELECT rolconnlimit NOT BETWEEN 0 AND ${POOL_CAP} FROM pg_roles WHERE rolname='${pins.login.exec(pins.staging)[1]}')
     AND has_database_privilege(current_user,current_database(),'CONNECT WITH GRANT OPTION')
     AND has_schema_privilege(current_user,'public','USAGE WITH GRANT OPTION')
-    AND (SELECT bool_and(has_table_privilege(current_user,'public.' || name,'SELECT WITH GRANT OPTION'))
-      FROM unnest(ARRAY[${CATALOGUE}]) name); ROLLBACK;`) === 't', 'Mirror origin admission refused');
+    AND (NOT (${COMPACT_ACTIVE}) OR EXISTS (SELECT FROM pg_namespace n WHERE n.nspname='mb_pruned'
+      AND has_schema_privilege(current_user,n.oid,'USAGE WITH GRANT OPTION')))
+    AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE ((${ROW_CATALOGUE}) OR (${COMPACT_CATALOGUE}))
+        AND NOT has_table_privilege(current_user,c.oid,'SELECT WITH GRANT OPTION')); ROLLBACK;`) === 't',
+  'Mirror origin admission refused');
 
   const { password, verifier } = readerCredential();
   const login = `${READER}.${pins.branch}`;
   const ready = readerSql(READER);
   ownerSql(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s';
+    SELECT pg_advisory_xact_lock(392204, 164);
     DO $$ BEGIN IF NOT ((${target}) AND (${absent})) THEN RAISE EXCEPTION 'mirror target changed'; END IF; END $$;
     SET LOCAL createrole_self_grant = '';
     CREATE ROLE ${READER} LOGIN NOINHERIT CONNECTION LIMIT ${ROLE_LIMIT} PASSWORD '${verifier}';
     ALTER ROLE ${READER} SET default_transaction_read_only = on;
     GRANT CONNECT ON DATABASE ${DATABASE} TO ${READER};
     GRANT USAGE ON SCHEMA public TO ${READER};
-    GRANT SELECT ON ${TABLES.map(name => `public.${name}`).join(', ')} TO ${READER};
+    DO $grants$
+    DECLARE item record;
+    BEGIN
+      IF ${COMPACT_ACTIVE} THEN GRANT USAGE ON SCHEMA mb_pruned TO ${READER}; END IF;
+      FOR item IN SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE (${ROW_CATALOGUE}) OR (${COMPACT_CATALOGUE})
+      LOOP
+        EXECUTE format('GRANT SELECT ON %I.%I TO %I', item.nspname, item.relname, '${READER}');
+      END LOOP;
+    END
+    $grants$;
     DO $$ BEGIN IF NOT (${ready}) THEN RAISE EXCEPTION 'reader grant mismatch'; END IF; END $$;
     COMMIT;`);
   requireMatch(sql(pins, login, password, `BEGIN READ ONLY;

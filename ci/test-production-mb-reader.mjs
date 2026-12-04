@@ -71,7 +71,10 @@ test('admits only a limited read login and caps staging before provisioning prod
   assert.match(sqlCalls[0], /reserved_connections[\s\S]*>= 22/);
   assert.match(sqlCalls[0], /SELECT WITH GRANT OPTION/);
   assert.match(sqlCalls[1], /CREATE ROLE nntune_mb_production_reader LOGIN NOINHERIT CONNECTION LIMIT 6 PASSWORD 'SCRAM-SHA-256\$4096:/);
-  assert.match(sqlCalls[1], /GRANT SELECT ON public\.mb_artist,.*public\.mb_url TO nntune_mb_production_reader/);
+  assert.match(sqlCalls[1], /'mb_artist',.*'mb_url'/);
+  assert.match(sqlCalls[1], /GRANT SELECT ON %I\.%I TO %I/);
+  assert.match(sqlCalls[1], /GRANT USAGE ON SCHEMA mb_pruned TO nntune_mb_production_reader/);
+  assert.match(sqlCalls[2], /c.relname NOT IN \('mb_build_artifact', 'mb_cc0_refresh_state', 'mb_cutover_active'\)/);
   assert.match(sqlCalls[2], /pg_auth_members/);
   assert.match(sqlCalls[2], /has_any_column_privilege/);
   assert.match(sqlCalls[2], /default_transaction_read_only/);

@@ -4,16 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Plan, apply a verified plan, or disable replay
+        description: Inspect, apply, or pause replay on the shared mirror
         type: choice
-        options: [plan, apply, rollback, mirror-plan, mirror-record, mirror-apply]
+        options: [plan, apply, rollback, mirror-plan, mirror-record, mirror-apply, compact-pause, compact-build, compact-status, compact-activate, compact-resume, compact-retire, compact-undo]
         required: true
       ref:
         description: Full current protected main SHA
         type: string
         required: true
       plan:
-        description: Plan digest for apply only
+        description: Plan digest for a checkpoint-bound write
         type: string
         default: ''
 
@@ -35,7 +35,7 @@ jobs:
     environment:
       name: staging
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 90
     steps:
       - name: Run the restricted staging mirror command
         env:
@@ -49,8 +49,8 @@ jobs:
           set -euo pipefail
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$ ]]
           case "$ACTION" in
-            apply|mirror-record|mirror-apply) [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] ;;
-            plan|rollback|mirror-plan) [[ -z "$PLAN" ]] ;;
+            apply|mirror-record|mirror-apply|compact-activate|compact-resume|compact-retire|compact-undo) [[ "$PLAN" =~ ^[0-9a-f]{64}$ ]] ;;
+            plan|rollback|mirror-plan|compact-pause|compact-build|compact-status) [[ -z "$PLAN" ]] ;;
             *) exit 2 ;;
           esac
           [[ -n "$KEY" && -n "$KNOWN_HOSTS" ]]
