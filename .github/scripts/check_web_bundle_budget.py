@@ -12,15 +12,15 @@ over-budget total prints a WARNING with the measured bytes and largest files,
 emits a GitHub warning annotation and job-summary line, and exits 0. It never
 claims the bundle fits. Measurement errors below still fail.
 
-Budget: ``BUDGET_CLIENT_JS_BYTES = 614_400`` (600 KiB of raw client JS).
-Measured 578,797 B on main in Actions run 47357876396 on 2026-12-04.
-The budget leaves 35,603 B (~6.2%) of headroom during the web redesign.
+Budget: ``BUDGET_CLIENT_JS_BYTES = 600_000`` (raw client JS).
+Measured 581,418 B on the route-split build in Actions run 47372570047 on 2026-12-04.
+The budget leaves 18,582 B (~3.2%) of headroom during the web redesign.
 
 How to update the budget (deliberately, in its own PR):
 1. Note the total this script prints in the Actions ``web-build`` job.
-2. Confirm the growth is expected (review the dependency/route change).
-3. Bump ``BUDGET_CLIENT_JS_BYTES`` below with a comment citing the reason,
-   and update the matching paragraph in ``apps/web/README.md``.
+2. Verify the total and account for any expected dependency or route growth.
+3. Update ``BUDGET_CLIENT_JS_BYTES`` below and cite the measurement in
+   ``apps/web/README.md`` and ``docs/web-code-splitting-plan.md``.
 Never bump the budget just to make a red build green.
 
 Fail-closed: a missing build output dir, an empty bundle, a 0 B total or a
@@ -41,7 +41,7 @@ import sys
 from pathlib import Path
 
 # Pinned budget, raw bytes. See module docstring for how to update.
-BUDGET_CLIENT_JS_BYTES = 614_400  # 600 KiB; main baseline in the docstring above.
+BUDGET_CLIENT_JS_BYTES = 600_000
 
 CLIENT_DIR_PARTS = ("apps", "web", ".svelte-kit", "output", "client")
 
