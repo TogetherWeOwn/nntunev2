@@ -71,7 +71,6 @@ on:
       open_public_edge:
         description: Open apex and www after verifying app sign-in on this promotion
         type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -585,6 +584,7 @@ jobs:
       - name: Open and verify the public production edge
         if: inputs.open_public_edge
         env: &edge-env
+          ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           PRODUCTION_EDGE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
@@ -696,15 +696,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - name: Require accepted SHA for public edge recovery
-        if: inputs.mode == 'recover-public-edge'
-        env:
-          ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
-        run: test "$DEPLOY_SHA" = "$ACCEPTED_SHA"
-      - name: Restore and verify the production public edge
-        if: inputs.mode == 'recover-public-edge'
-        env: *edge-env
-        run: node ci/production-public-edge.mjs restore
       - name: Verify the original protected rollout and load its sealed intent
         if: inputs.mode == 'recover-worker'
         id: source
@@ -738,6 +729,10 @@ jobs:
         if: inputs.mode == 'recover-worker'
         env: *recovery-env
         run: node ci/production-maintenance/final-smoke-rollback.mjs recover
+      - name: Restore and verify the production public edge
+        if: inputs.mode == 'recover-public-edge'
+        env: *edge-env
+        run: node ci/production-public-edge.mjs restore
 
   release:
     name: release

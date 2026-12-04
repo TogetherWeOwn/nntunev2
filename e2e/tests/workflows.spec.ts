@@ -966,7 +966,8 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
 
   test('post-deploy smoke and journey share one runner and block qualification on failure', () => {
     const jobs = stagingWorkflow.split('\njobs:\n')[1]!;
-    expect([...jobs.matchAll(/^  ([\w-]+):/gm)].map((m) => m[1])).toEqual(['e2e']);
+    expect([...jobs.matchAll(/^  ([\w-]+):/gm)].map((m) => m[1])).toEqual(['e2e', 'production-public-smoke']);
+    expect(jobSection(stagingWorkflow, 'production-public-smoke')).toMatch(/^    if: github.event_name == 'schedule'$/m);
     const job = jobSection(stagingWorkflow, 'e2e');
     expect(job).toContain("name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }}");
     expect(job).not.toMatch(/^    (if|needs):/m);

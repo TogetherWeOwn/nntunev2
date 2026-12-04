@@ -13,8 +13,7 @@ protected dispatch and 30-minute production watch.
 ## Public edge after owner enrollment
 
 After owner enrollment and `401 invalid_invite` readback, promote with `open_public_edge=true`.
-The apex policy disables Access enforcement while preserving the original policies. Use `recover-public-edge` with the accepted SHA to restore Access and remove the cutover's www records. API preparation uses `access_transition=true`.
-The TWO music bot uses `NNTUNE_API_KEY` (`ntk_`) with `NNTUNE_ACCESS_CLIENT_*` unset.
+The apex policy disables Access enforcement while preserving the original policies. Use `recover-public-edge` with the accepted SHA to restore Access and remove the cutover's www records.
 
 ## Production inventory
 

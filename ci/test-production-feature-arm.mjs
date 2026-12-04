@@ -461,7 +461,8 @@ test('every mode needs the accepted SHA, phase, first attempt and production zon
 });
 
 test('armed apex smoke checks the public API build, 401 without a bearer and 403 outside the policy',
-  async () => {
+  async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }));
     const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
       DEPLOY_SHA: sha, PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: 'ntk_' + 'K'.repeat(43) };
     const now = async () => {};

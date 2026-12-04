@@ -192,11 +192,8 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- Prod hostname `nntune.com` (decided 2026-10-21, repo variable
-  `PRODUCTION_DOMAIN`; no record yet): the apex attaches to the web
-  prod Worker after the staging end-to-end run passes on the new
-  hostname, with `www` redirecting to the apex (see the production
-  seed precondition).
+- After the [public edge cutover](ops/personal-production.md#public-edge-after-owner-enrollment),
+  both production hosts serve the homepage. Sign-in and other www page requests use the apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;
