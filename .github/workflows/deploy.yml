@@ -1973,6 +1973,16 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SUBSONIC_STAGING_WORKERS_READ_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
         run: timeout -k 2s 30s python3 -I .github/scripts/private_staging_evidence.py observe > "$RUNNER_TEMP/build-identity.json"
+      # The ordinary post-deploy journey includes this spec automatically.
+      - name: Report staging cold-load CWV
+        working-directory: e2e
+        timeout-minutes: 10
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+        run: npm run e2e:staging -- tests/cwv-staging.spec.ts
       - name: Qualify private listening
         id: qualify-private-listening
         working-directory: e2e
