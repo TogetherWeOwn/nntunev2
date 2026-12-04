@@ -101,6 +101,9 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let s = MusicSourceStub::new(config);
     start(&s, "album", "alb-1", 0);
     let done = get(&s, "/v1/jobs/job-1", 3).json();
+    // Five tracks of the template's FLAC plus the cover.
+    let bytes = 5 * template.flac.len() + crate::jobs::COVER.len();
+    assert_eq!(done["progress"]["bytes"], bytes);
     // Distinct file names, one per track in (disc, track) order; a repeated
     // position or track 0 falls back to its list index.
     #[rustfmt::skip]
