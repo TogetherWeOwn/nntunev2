@@ -104,6 +104,22 @@ on:
         required: true
       CF_ACCESS_CLIENT_SECRET:
         required: true
+      PRIVATE_TRIAL_IDENTITY_TOKEN:
+        required: true
+      SELFHOST_TRIAL_PINS:
+        required: true
+      PLANETSCALE_MIGRATOR_URL_STAGING:
+        required: true
+      PRIVATE_STAGING_COMPARISON_API:
+        required: true
+      KOFRA_S3_RW_ACCESS_KEY_ID:
+        required: true
+      KOFRA_S3_RW_SECRET_ACCESS_KEY:
+        required: true
+      KOFRA_S3_RO_ACCESS_KEY_ID:
+        required: true
+      KOFRA_S3_RO_SECRET_ACCESS_KEY:
+        required: true
     outputs:
       web_pin:
         value: ${{ jobs.staging-web.outputs.private_pin }}

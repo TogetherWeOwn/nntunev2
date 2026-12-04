@@ -68,6 +68,15 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      # Explicitly pass each name so the called staging jobs receive its environment value.
+      PRIVATE_TRIAL_IDENTITY_TOKEN: ${{ secrets.PRIVATE_TRIAL_IDENTITY_TOKEN }}
+      SELFHOST_TRIAL_PINS: ${{ secrets.SELFHOST_TRIAL_PINS }}
+      PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
+      PRIVATE_STAGING_COMPARISON_API: ${{ secrets.PRIVATE_STAGING_COMPARISON_API }}
+      KOFRA_S3_RW_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RW_ACCESS_KEY_ID }}
+      KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY }}
+      KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
+      KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
 
   serving-identities:
     needs: upload-identity
