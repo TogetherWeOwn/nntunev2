@@ -23,7 +23,8 @@ def main():
         raise ValueError("Expected the staging PlanetScale host")
     fixtures = [
         {"email": f"e2e-signup-{secrets.token_hex(12)}@example.test", "code": secrets.token_urlsafe(16)}
-        for _ in range(3)
+        # Start and finish fixtures each have an independent Playwright retry.
+        for _ in range(4)
     ]
     rows = ", ".join(
         f"('{fixture['email']}', '{hashlib.sha256(fixture['code'].encode()).hexdigest()}')"

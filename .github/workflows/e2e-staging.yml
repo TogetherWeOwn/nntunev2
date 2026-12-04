@@ -104,7 +104,7 @@ jobs:
     name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }} # Exact name used by staging admission.
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.post_deploy && 40 || 10 }}
-    environment: staging
+    environment: {name: staging, deployment: false}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
@@ -134,6 +134,24 @@ jobs:
             fi
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Ensure the staging fixture client is available
+        if: inputs.post_deploy && steps.staging.outputs.configured == 'true'
+        timeout-minutes: 3
+        run: |
+          if ! command -v psql >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+
+      # This environment-only credential is available only in the trusted
+      # fixture step before the job installs or executes browser dependencies.
+      - name: Issue signup journey fixtures
+        if: inputs.post_deploy && steps.staging.outputs.configured == 'true'
+        timeout-minutes: 3
+        env:
+          PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
+        run: python3 -EsB .github/scripts/staging_signup_invites.py
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: steps.staging.outputs.configured == 'true'
@@ -193,12 +211,6 @@ jobs:
       # admin ingest can seed a curated track on staging. Live legs are
       # signup, library arrival, returning-user login and the provider
       # 430 control; the gate below budgets the parked skips.
-
-      - name: Issue signup journey fixtures
-        if: success() && inputs.post_deploy && steps.smoke.outcome == 'success'
-        env:
-          PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
-        run: python3 -EsB .github/scripts/staging_signup_invites.py
 
       - name: Run full journey
         id: journey
