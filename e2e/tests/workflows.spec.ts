@@ -1845,6 +1845,7 @@ ${mbMirror}`);
             QA_CODE_SEAM: '1',
           },
           observability: { enabled: true, head_sampling_rate: 1 },
+          triggers: { crons: ['0 * * * *'] },
           hyperdrive: [
             { binding: 'HYPERDRIVE', id: 'dummy-hyperdrive-staging' },
             { binding: 'MB_DB', id: 'dummy-mb-mirror' },
@@ -1856,9 +1857,14 @@ ${mbMirror}`);
 
   test('generated TOML sets the request-fulfilment flag only when armed', () => {
     for (const [armed, flag] of [[undefined, undefined], ['false', undefined], ['true', '1']] as const) {
-      const result = generateConfig(armed ? { REQUEST_FULFILMENT_ARMED: armed } : {});
+      const result = generateConfig(armed ? {
+        REQUEST_FULFILMENT_ARMED: armed, REQUEST_FULFILMENT_INGEST_DB_ID: 'dummy-fulfilment',
+      } : {});
       expect(result.status, result.output).toBe(0);
-      expect((parseToml(result.toml!) as { env: { staging: { vars: Record<string, string> } } }).env.staging.vars.REQUEST_FULFILMENT_ENABLED).toBe(flag);
+      const config = parseToml(result.toml!) as { env: { staging: { vars: Record<string, string> } } };
+      expect(config.env.staging.vars.REQUEST_FULFILMENT_ENABLED).toBe(flag);
+      expect(config).toHaveProperty('env.staging.triggers.crons',
+        flag ? ['0 * * * *', '*/5 * * * *'] : ['0 * * * *']);
     }
   });
 

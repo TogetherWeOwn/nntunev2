@@ -46,6 +46,8 @@ mod review;
 #[cfg(test)]
 mod review_tests;
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) mod runtime;
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 mod runtime_ingest;
 mod scheduled;
 mod seams;
