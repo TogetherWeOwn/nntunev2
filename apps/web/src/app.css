@@ -30,6 +30,73 @@ a {
 	padding-inline: var(--nt-space-3);
 }
 
+.nt-workbench-page {
+	inline-size: 100%;
+	max-inline-size: var(--nt-workbench-max);
+	margin-inline: auto;
+	padding: 1.9rem var(--nt-workbench-gutter) 2.2rem;
+	line-height: normal;
+}
+
+.nt-workbench-title {
+	margin: 0;
+	font-size: var(--nt-page-title-size);
+	font-weight: var(--nt-weight-display);
+	letter-spacing: var(--nt-page-title-tracking);
+	line-height: var(--nt-page-title-leading);
+}
+.nt-workbench-heading {
+	margin: 0;
+	font-size: var(--nt-section-title-size);
+	font-weight: var(--nt-weight-display);
+	letter-spacing: var(--nt-section-title-tracking);
+	line-height: var(--nt-section-title-leading);
+}
+.nt-workbench-eyebrow {
+	font-size: var(--nt-eyebrow-size);
+	font-weight: var(--nt-weight-display);
+	letter-spacing: var(--nt-eyebrow-tracking);
+	text-transform: uppercase;
+}
+.nt-cover-card {
+	position: relative;
+	display: block;
+	min-inline-size: 0;
+	padding: var(--nt-card-padding, .55rem);
+	border: 1px solid var(--nt-border);
+	border-radius: var(--nt-radius);
+	background: var(--nt-bg-raised);
+	color: var(--nt-fg);
+	text-decoration: none;
+}
+.nt-cover-card:hover { border-color: color-mix(in srgb, var(--nt-accent) 45%, var(--nt-border)); }
+.nt-cover-card-art { position: relative; display: block; overflow: hidden; border-radius: .42rem; }
+.nt-cover-card-art img { display: block; inline-size: 100%; aspect-ratio: 1; object-fit: cover; background: var(--nt-surface-pane); }
+.nt-cover-card-play {
+	position: absolute;
+	inset: auto .42rem .42rem auto;
+	display: grid;
+	place-items: center;
+	inline-size: 2rem;
+	aspect-ratio: 1;
+	border: 1px solid #e3edff55;
+	border-radius: 50%;
+	background: #111827de;
+	color: #fff;
+}
+.nt-cover-card:is(:hover, :focus-within) .nt-cover-card-play { background: var(--nt-accent); color: var(--nt-accent-fg); }
+.nt-cover-card-text { display: block; padding: .55rem .12rem .24rem; line-height: 1.2; }
+.nt-cover-card-text :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nt-cover-card-text strong { font-size: .84rem; font-weight: 800; }
+.nt-cover-card-text small { margin-block-start: .26rem; color: var(--nt-fg-muted); font-size: .72rem; }
+
+@media (width <= 40rem) {
+	.nt-workbench-page { padding: 1.12rem .85rem 1.35rem; }
+	.nt-cover-card { --nt-card-padding: .38rem; }
+	.nt-workbench-title { font-size: 2.02rem; }
+	.nt-workbench-heading { font-size: 1.19rem; }
+}
+
 .nt-appearance {
 	display: flex;
 	align-items: center;
