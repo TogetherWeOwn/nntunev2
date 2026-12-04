@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from check_feed_access import TOKEN_FILE, read_token
-from live_replay import publish, stage_packet
+from live_replay import backfill_links, publish, stage_packet
 from live_source import BASELINE, BASELINE_DIGEST, connect, seed
 from refresh import RefreshError, require_verified_transport
 from stream_extract import extract
@@ -44,6 +44,8 @@ def cycle(args, report):
     with closing(connect(args.work / "source.sqlite")) as db:
         sequence, timestamp = publish(db, args.work)
         report.update(sequence=sequence, published_at=timestamp.isoformat())
+        if backfilled := backfill_links(db, args.work):
+            report.update(backfilled=backfilled)
         last = sequence
         while (latest := live_feed.latest(token)) != last:
             if latest < last:

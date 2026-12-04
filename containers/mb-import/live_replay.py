@@ -5,11 +5,12 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from live_projection import project, scopes
-from live_source import mutate
+from live_projection import BACKFILL_TABLES, LEGACY_LINKS, LINKS, link_rows, project, scopes
+from live_source import LINK_FORMAT, mutate
 from refresh import SCHEMA_SEQUENCE, STATE, TABLES, RefreshError, emit, psql, write_changes, write_delta
 
 MAX_OUTBOX = 128 << 20
+MAX_BACKFILL = 2 << 30  # About ten times the expected staging link backfill.
 
 
 def local_state(db):
@@ -100,3 +101,68 @@ def publish(db, work):
     if mirror_state() != local:
         raise RefreshError("checkpoint_diverged")
     return local[0], timestamp
+
+
+def published_links(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projection_link'").fetchone() is None:
+        return LEGACY_LINKS
+    return tuple(gid for (gid,) in db.execute("SELECT gid FROM projection_link"))
+
+
+def backfill_links(db, work):
+    """Publish the rows of newly allowlisted link types before any packet can change them.
+
+    A packet's delta assumes the mirror holds every projected row it removes or
+    replaces, so a link type joins the projection only after this one guarded
+    transaction copies its rows at the published checkpoint. Rows the mirror
+    already holds must match; a retry after a lost commit is a no-op.
+    """
+    published = published_links(db)
+    if set(published) - set(LINKS):
+        raise RefreshError("link_allowlist_narrowed")
+    added = [gid for gid in LINKS if gid not in published]
+    if not added:
+        return 0
+    (sequence, digest), timestamp, _ = local_state(db)
+    if mirror_state() != (sequence, digest):
+        raise RefreshError("checkpoint_diverged")
+    # Fence off older replay builds before the mirror can hold backfilled rows.
+    # EXTRA also syncs the journal unlink, so power loss cannot undo the fence.
+    db.execute("PRAGMA synchronous=EXTRA")
+    db.execute(f"PRAGMA user_version={LINK_FORMAT}")
+    db.execute("PRAGMA synchronous=FULL")
+    rows = 0
+    with tempfile.TemporaryFile(dir=work) as sql:
+        emit(sql, "BEGIN;", "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
+             f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={sequence} "
+             f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{digest}' FOR UPDATE) THEN",
+             "RAISE EXCEPTION 'mirror checkpoint changed'; END IF; END $$;",
+             "LOCK TABLE " + ",".join(f"public.mb_{table}" for table in BACKFILL_TABLES)
+             + " IN SHARE ROW EXCLUSIVE MODE;")
+        for table, lines in link_rows(db, added, timestamp):
+            names, keys, _ = TABLES[table]
+            columns = names.split()
+            key = ",".join(columns[i] for i in keys)
+            emit(sql, f"CREATE TEMP TABLE new_{table} (LIKE public.mb_{table} INCLUDING DEFAULTS, PRIMARY KEY ({key}));",
+                 f"COPY new_{table} ({','.join(columns)}) FROM STDIN;")
+            for line in lines:
+                sql.write(line)
+                rows += 1
+                if sql.tell() > MAX_BACKFILL:
+                    raise RefreshError("link_backfill_too_large")
+            emit(sql, r"\.", "DO $$ BEGIN",
+                 f"IF EXISTS (SELECT FROM new_{table} new JOIN public.mb_{table} live USING ({key}) WHERE "
+                 f"ROW({','.join(f'live.{c}' for c in columns)}) IS DISTINCT FROM "
+                 f"ROW({','.join(f'new.{c}' for c in columns)})) THEN",
+                 "RAISE EXCEPTION 'mirror differs from the link backfill'; END IF; END $$;",
+                 f"INSERT INTO public.mb_{table} ({','.join(columns)},updated_at) SELECT {','.join(columns)},"
+                 f"'{timestamp.isoformat()}' FROM new_{table} ON CONFLICT ({key}) DO NOTHING;")
+        emit(sql, "COMMIT;")
+        sql.seek(0)
+        psql(script=sql)
+    with db:
+        # One SQLite transaction: an interrupted marker write must not leave an empty table.
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE IF NOT EXISTS projection_link (gid TEXT PRIMARY KEY)")
+        db.executemany("INSERT OR IGNORE INTO projection_link VALUES (?)", ((gid,) for gid in LINKS))
+    return rows

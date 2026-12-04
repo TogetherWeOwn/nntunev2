@@ -829,6 +829,8 @@ jobs:
         run: python3 -B containers/mb-import/tests/test_live_source.py
       - name: Run offline MusicBrainz checkpoint tests
         run: python3 -B containers/mb-import/tests/test_live_replay.py
+      - name: Check the art lookup's link names reach the mirror allowlists
+        run: python3 -B containers/mb-import/tests/test_art_link_allowlist.py
       - name: Run offline MusicBrainz timer and alert tests
         run: python3 -B containers/mb-import/tests/test_live_job.py
       - name: Run offline MusicBrainz staging release tests
@@ -1654,7 +1656,10 @@ jobs:
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
-        run: python3 -B containers/mb-import/tests/test_live_replay.py ReplayTest.test_postgres_rollback_retry_and_replay_noop
+        run: >-
+          python3 -B containers/mb-import/tests/test_live_replay.py
+          ReplayTest.test_postgres_rollback_retry_and_replay_noop
+          ReplayTest.test_postgres_link_backfill_lets_replay_remove_backfilled_links
 
   # Offline release, policy and docs guards share one runner. Keep this job
   # id in ci-ok's needs.

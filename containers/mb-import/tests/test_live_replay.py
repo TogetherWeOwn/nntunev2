@@ -1,7 +1,9 @@
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +16,9 @@ from live_source import BASELINE, connect
 from refresh import RefreshError, TABLES
 from test_live_source import seed_fixture
 from test_refresh import sql
+
+
+LEGACY_ABSENT = ("96969696-9696-4969-8969-969696969696", "97979797-9797-4979-8979-979797979797")
 
 
 def packet(sequence, timestamp, digest, changes):
@@ -75,8 +80,83 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT kind, id FROM dirty").fetchall(), [])
         self.assertNotIn(b"LOCK TABLE", outbox)
 
-    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
-    def test_postgres_rollback_retry_and_replay_noop(self):
+    def backfill(self):
+        scripts = []
+
+        def psql(script):
+            # The fence must be committed before the mirror sees any backfill SQL.
+            with closing(sqlite3.connect(self.work / "source.sqlite")) as other:
+                self.assertEqual(other.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
+            scripts.append(script.read())
+
+        with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(replay, "psql", psql):
+            return replay.backfill_links(self.db, self.work), scripts
+
+    def test_link_backfill_publishes_new_link_types_once_at_the_checkpoint(self):
+        rows, (script,) = self.backfill()
+        self.assertEqual(rows, 4)
+        (sequence, digest), _, _ = self.base
+        self.assertIn(f"sequence={sequence} AND schema_sequence=31 AND snapshot_sha256='{digest}' FOR UPDATE".encode(),
+                      script)
+        self.assertIn(b"96969696-9696-4969-8969-969696969696\thttps://www.wikidata.org/wiki/Q42\n", script)
+        self.assertIn(b"11111111-1111-4111-8111-111111111111\t97979797-9797-4979-8979-979797979797\timage\n", script)
+        self.assertNotIn(b"youtube", script)
+        self.assertEqual(replay.published_links(self.db), replay.LINKS)
+        self.assertEqual(self.backfill(), (0, []))
+        # Builds that predate the backfill refuse any store whose user_version != 1.
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        self.assertNotEqual(version, 1)
+        self.assertEqual(version, replay.LINK_FORMAT)
+        connect(self.work / "source.sqlite").close()
+
+    def test_interrupted_link_marker_write_leaves_the_legacy_set(self):
+        real = self.db
+
+        class Interrupt:
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            def __enter__(self):
+                return real.__enter__()
+
+            def __exit__(self, *exc):
+                return real.__exit__(*exc)
+
+            def executemany(self, *args):
+                raise KeyboardInterrupt
+
+        self.db = Interrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.backfill()
+        self.db = real
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        rows, (script,) = self.backfill()
+        self.assertEqual(rows, 4)
+        self.assertNotIn(b"youtube", script)
+
+    def test_link_backfill_refuses_a_moved_checkpoint_or_narrowed_allowlist(self):
+        with patch.object(replay, "mirror_state", return_value=(self.base[0][0] - 1, self.base[0][1])), \
+                patch.object(replay, "psql") as sql, self.assertRaisesRegex(RefreshError, "checkpoint_diverged"):
+            replay.backfill_links(self.db, self.work)
+        sql.assert_not_called()
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], 1)
+        with patch.object(replay, "MAX_BACKFILL", 100), self.assertRaisesRegex(RefreshError, "link_backfill_too_large"):
+            self.backfill()
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        with patch.object(replay, "mirror_state", return_value=self.base[0]), patch.object(
+            replay, "psql", side_effect=RefreshError("mirror transaction or connection failed")
+        ), self.assertRaises(RefreshError):
+            replay.backfill_links(self.db, self.work)  # A lost commit response leaves the marker pending.
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        self.assertEqual(self.db.execute("PRAGMA user_version").fetchone()[0], replay.LINK_FORMAT)
+        self.db.execute("CREATE TABLE projection_link (gid TEXT PRIMARY KEY)")
+        self.db.execute("INSERT INTO projection_link VALUES ('00000000-0000-4000-8000-000000000000')")
+        with self.assertRaisesRegex(RefreshError, "link_allowlist_narrowed"):
+            self.backfill()
+
+    def postgres_mirror(self, legacy=False):
+        """Load the expected ETL output; legacy drops the rows of link types added since the first import."""
         admin = {"PATH": os.environ["PATH"], "PGHOST": "127.0.0.1", "PGHOSTADDR": "127.0.0.1",
                  "PGPORT": "5432", "PGUSER": "postgres", "PGDATABASE": "nntune_mb_import_ci",
                  "PGPASSWORD": "synthetic-fixture-only"}
@@ -93,9 +173,41 @@ class ReplayTest(unittest.TestCase):
             sql((TESTS.parents[2] / "migrations" / migration).read_text())
         for table, (names, _, _) in TABLES.items():
             contents = (TESTS / "expected" / f"mbdump-{table}.tsv").read_text()
+            if legacy:
+                contents = "".join(line for line in contents.splitlines(keepends=True)
+                                   if not any(new in line for new in LEGACY_ABSENT))
             sql(f"COPY mb_{table} ({names.replace(' ', ',')},updated_at) FROM STDIN;\n{contents}\\.\n")
         (sequence, digest), timestamp, _ = self.base
         sql(f"INSERT INTO {replay.STATE} VALUES (true,{sequence},31,'{timestamp.isoformat()}','{digest}')")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_link_backfill_lets_replay_remove_backfilled_links(self):
+        self.postgres_mirror(legacy=True)
+        self.assertEqual(sql("SELECT count(*) FROM mb_artist_url"), "2")
+        sql("INSERT INTO mb_url (mbid,url,updated_at) VALUES "
+            "('97979797-9797-4979-8979-979797979797','https://changed.example/',now())")
+        with self.assertRaisesRegex(RefreshError, "mirror transaction or connection failed"):
+            replay.backfill_links(self.db, self.work)
+        self.assertEqual(replay.published_links(self.db), replay.LEGACY_LINKS)
+        sql("DELETE FROM mb_url WHERE mbid='97979797-9797-4979-8979-979797979797'")
+        self.assertEqual(replay.backfill_links(self.db, self.work), 4)
+        self.assertEqual(sql("SELECT string_agg(link_name, ',' ORDER BY link_name) FROM mb_artist_url"),
+                         "free streaming,image,wikidata,youtube")
+        self.db.execute("DROP TABLE projection_link")
+        self.assertEqual(replay.backfill_links(self.db, self.work), 4)
+        self.assertEqual(sql("SELECT count(*) FROM mb_artist_url"), "4")
+        removal = packet(self.packet.sequence, self.packet.timestamp, self.packet.digest, (
+            change("l_artist_url", "d", {"id": "340"}, {}),
+        ))
+        self.assertTrue(replay.stage_packet(self.db, removal, self.work))
+        self.assertEqual(replay.publish(self.db, self.work)[0], removal.sequence)
+        self.assertEqual(sql("SELECT string_agg(link_name, ',' ORDER BY link_name) FROM mb_artist_url"),
+                         "free streaming,image,youtube")
+        self.assertEqual(sql("SELECT count(*) FROM mb_url WHERE mbid='96969696-9696-4969-8969-969696969696'"), "0")
+
+    @unittest.skipUnless(os.environ.get("MB_REFRESH_TEST_POSTGRES") == "disposable-ci", "disposable CI PostgreSQL")
+    def test_postgres_rollback_retry_and_replay_noop(self):
+        self.postgres_mirror()
         sql(f"""CREATE FUNCTION refuse_checkpoint() RETURNS trigger LANGUAGE plpgsql
             AS $$ BEGIN RAISE EXCEPTION 'fixture rollback'; END $$;
             CREATE TRIGGER reject_refresh BEFORE UPDATE ON {replay.STATE}

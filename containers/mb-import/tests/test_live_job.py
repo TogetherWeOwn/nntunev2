@@ -96,14 +96,17 @@ class JobTest(unittest.TestCase):
             patch.object(job, "connect") as connect,
             patch.object(job, "publish", side_effect=published) as publish,
             patch.object(job, "stage_packet") as stage,
+            patch.object(job, "backfill_links", return_value=3) as backfill,
         ):
             order.attach_mock(publish, "publish")
             order.attach_mock(stage, "stage")
+            order.attach_mock(backfill, "backfill")
             order.attach_mock(feed.download, "download")
             job.cycle(args, report)
         db = connect.return_value
         self.assertEqual(order.mock_calls, [
             call.publish(db, self.work),
+            call.backfill(db, self.work),
             call.download(190837, "synthetic-only", args.keyring, args.signer, self.work),
             call.stage(db, "first", self.work),
             call.publish(db, self.work),
@@ -111,7 +114,7 @@ class JobTest(unittest.TestCase):
             call.stage(db, "second", self.work),
             call.publish(db, self.work),
         ])
-        self.assertEqual((report["sequence"], report["applied"]), (190838, 2))
+        self.assertEqual((report["sequence"], report["applied"], report["backfilled"]), (190838, 2, 3))
 
     def test_systemd_read_only_token_credential(self):
         credential = self.work / "token"

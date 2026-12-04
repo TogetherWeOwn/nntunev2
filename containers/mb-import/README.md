@@ -214,8 +214,8 @@ field order; use an extract from the matching schema revision. Derivations:
   `import.sh:613-625` (FK specs);
   `crates/mb-import-validate/src/lib.rs` (`Position` check).)
 - Legacy URL and music-video slices keep only allowlisted link types, resolved from their
-  pinned GIDs (artist `youtube` / `youtube music` / `free streaming` /
-  `streaming`, recording `free streaming`, recording-recording
+  pinned GIDs (`ALLOWLISTED_LINKS` in `etl.py`: artist `youtube` / `youtube music` / `free streaming` /
+  `streaming` / `wikidata` / `image`, recording `free streaming`, recording-recording
   `music video`); a dump missing any pinned GID fails closed, as does a
   link input that projects zero allowlisted links. `mbdump-url.tsv` holds
   only URLs targeted by kept links — the upstream `url` table is far larger
@@ -626,6 +626,25 @@ Worker read binding is part of the separate Window 2 activation.
    If a real lookup edit exceeds the projection bound, keep the checkpoint
    at the last committed packet and qualify a larger bounded replay or a
    freshly verified source and mirror baseline before resuming.
+
+**Link-type backfill.** A packet delta assumes the mirror already holds
+every row it removes or replaces, so a newly allowlisted link type cannot
+simply join the replay projection. Each run first publishes any pending
+outbox, then compares `LINKS` with the source store's `projection_link`
+table. A store without that table has published `LEGACY_LINKS`. For added
+types it copies every projected `url`, `artist_url` and `recording_url` row
+in one transaction guarded by the published checkpoint. Rows the mirror
+already holds must match or the run stops. Only then does it record the
+widened set and fetch packets. The run report carries `backfilled` rows. A
+lost commit retries as a no-op; removing a link type fails closed with
+`link_allowlist_narrowed`. Ship a widened allowlist through the normal
+rollback, plan and apply sequence, so the first cycle performs the backfill
+before the timer is enabled. Before its first mirror write the backfill
+moves the source store to format 2, which replay builds without
+`projection_link` refuse (`source_format_change`). They could otherwise drop
+a backfilled link from the store while its mirror row stays. To undo a
+backfill, restore the pre-backfill provider backup and the matching source
+store together.
 
 To pause replay, disable and stop its timer. If a rollback requires restoring
 the catalogue, restore the provider backup and the matching local source
