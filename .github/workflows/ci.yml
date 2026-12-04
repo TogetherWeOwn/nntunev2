@@ -2012,6 +2012,15 @@ jobs:
             exit 1
           fi
           grep -Eiq '^x-request-id: [^[:space:]]+' "$headers"
+          # A host outside the deployed origins must not receive a member page or its data.
+          for path in /library /library/__data.json; do
+            status=$(curl --silent --show-error --max-time 5 --header 'Host: web.example.test' \
+              --write-out '%{http_code}' --output /dev/null "$base$path")
+            if [[ "$status" != 404 ]]; then
+              echo "Expected the session gate for $path, got HTTP $status"
+              exit 1
+            fi
+          done
           curl --fail --silent --show-error --max-time 5 "$base/api/build" |
             jq -e --arg sha "$(git rev-parse HEAD)" '.sha == $sha'
       - name: Dry-run the first-release maintenance Worker (no deployment)
