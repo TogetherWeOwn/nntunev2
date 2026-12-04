@@ -93,8 +93,7 @@ def seed_database(site, password):
 
 
 def api(cloud, method, path, body=None, content_type='application/json'):
-    url = f'{sweep.CF}/accounts/{cloud.a}/{path}'
-    status, payload = cloud.http(method, url, cloud.t, body, content_type)
+    status, payload = cloud.http(method, f'{sweep.CF}/accounts/{cloud.a}/{path}', cloud.t, body, content_type)
     if status not in (200, 201, 204) or payload.get('success') is False:
         raise RuntimeError(f'{method} test-site provider operation failed ({status})')
     return payload.get('result')
@@ -103,7 +102,6 @@ def api(cloud, method, path, body=None, content_type='application/json'):
 def deploy(key, sha, subdomain, artifact):
     config = site_settings(key, sha, subdomain)
     site = config['name'].removesuffix('-app')
-    host = config['vars']['RP_ID']
     work = Path(artifact).resolve()
     app = work / 'bundle/app.js'
     if not app.is_file() or not (work / 'assets').is_dir() or any(p.is_symlink() for p in work.rglob('*')):
@@ -133,7 +131,7 @@ def deploy(key, sha, subdomain, artifact):
     publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
              'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
              'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
-    smoke(f'https://{host}', key, sha)
+    smoke('https://' + config['vars']['RP_ID'], key, sha)
 
 
 def publish(config, secrets_):

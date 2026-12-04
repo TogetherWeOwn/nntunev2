@@ -47,6 +47,8 @@ jobs:
       - &node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: {node-version: '24', package-manager-cache: false}
+      - run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - run: python3 -I .github/scripts/worker_tools.py install
       - name: Build and package Web and API without deployment credentials
         env:
           SOURCE: ${{ github.event.pull_request.head.sha }}
@@ -56,8 +58,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE"
           pnpm --dir apps/web install --frozen-lockfile
           pnpm --dir apps/web build
-          python3 -I .github/scripts/worker_rust_provenance.py rust
-          python3 -I .github/scripts/worker_tools.py install
           (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-api.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-api.log"
           git diff --exit-code -- workers/api/Cargo.lock

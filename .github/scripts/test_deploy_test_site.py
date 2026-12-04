@@ -35,4 +35,6 @@ class SiteConfig(unittest.TestCase):
         opener = make_opener.return_value
         opener.open.side_effect = [*replies, HTTPError(base, 404, 'test', {}, None)]
         site.smoke(base, 'key', sha)
-        self.assertEqual(opener.open.call_count, 4)
+        *protected, public = opener.open.call_args_list
+        self.assertEqual([call.args[0].get_header('X-nntune-test-site-key') for call in protected], ['key'] * 3)
+        self.assertEqual(public.args[0], base + '/healthz')
