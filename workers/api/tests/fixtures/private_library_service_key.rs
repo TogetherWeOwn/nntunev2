@@ -151,4 +151,22 @@ pub(super) async fn exercise(
     let zero = opened(open(writer, bot, NEXT_KEY, track, "guild-5", false).await);
     let grant = zero.relay().grant.token.clone();
     assert_eq!(load(writer, &grant, true).await.unwrap().relay().lease, zero.relay().lease);
+    // A start waits on an uncommitted cap cut and is held under the new cap.
+    writer
+        .execute(
+            "UPDATE public.playback_lease_slots SET expires_at = 0 WHERE user_id = $1 AND slot = 2",
+            &[&bot],
+        )
+        .await
+        .unwrap();
+    let mut owner = super::connect().await;
+    let cut = owner.transaction().await.unwrap();
+    let lowered = "UPDATE public.service_accounts SET max_concurrent_streams = 2 WHERE user_id = $1";
+    cut.execute(lowered, &[&bot]).await.unwrap();
+    let (start, committed) = tokio::join!(open(writer, bot, NEXT_KEY, track, "guild-6", false), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        cut.commit().await
+    });
+    committed.unwrap();
+    assert!(matches!(start, ServiceOpen::Held { max_streams: 2, .. }));
 }
