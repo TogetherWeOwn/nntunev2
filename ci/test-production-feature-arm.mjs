@@ -75,7 +75,7 @@ test('MusicBrainz rejects foreign origins, stale pool caps and retired bindings'
   const database = 'postgres';
   const originHost = 'mirror.postgres.psdb.cloud';
   const branch = 'bbbbbbbbbb';
-  const login = `pscale_api_reader123.${branch}`;
+  const login = `nntune_mb_production_reader.${branch}`;
   const pins = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_MB_DB_HOST: originHost,
     PRODUCTION_MB_DB_LOGIN: login, PRODUCTION_MB_BRANCH_ID: branch, PRODUCTION_MB_DB_NAME: database,
     PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: '5' };
@@ -99,12 +99,12 @@ test('MusicBrainz rejects foreign origins, stale pool caps and retired bindings'
   }
   for (const login of ['postgres.bbbbbbbbbb', env.PRODUCTION_DB_RUNTIME_LOGIN,
     env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN, env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN,
-    'nntune_mb_production_reader.bbbbbbbbbb', 'pscale_api_reader123.cccccccccc']) {
+    'pscale_api_reader123.bbbbbbbbbb', 'nntune_mb_production_reader.cccccccccc']) {
     await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider(config), { ...pins, PRODUCTION_MB_DB_LOGIN: login }),
       /reader pins/);
   }
   await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider(config), {
-    ...pins, PRODUCTION_MB_BRANCH_ID: 'aaaaaaaaaa', PRODUCTION_MB_DB_LOGIN: 'pscale_api_reader123.aaaaaaaaaa',
+    ...pins, PRODUCTION_MB_BRANCH_ID: 'aaaaaaaaaa', PRODUCTION_MB_DB_LOGIN: 'nntune_mb_production_reader.aaaaaaaaaa',
   }), /reader pins/);
   await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider({ ...config, origin_connection_limit: 60 }),
     { ...pins, PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: '60' }), /pool differs/);

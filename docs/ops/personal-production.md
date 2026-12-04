@@ -173,11 +173,11 @@ This lane accepts an optional production MusicBrainz reader on either API
 phase. Set the verified `PRODUCTION_MB_HYPERDRIVE_ID`, `PRODUCTION_MB_DB_NAME`
 (`postgres`), `PRODUCTION_MB_BRANCH_ID`, and
 `PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT` (`5`) in the protected
-production Environment. Supply the verified origin and the generated
-`pscale_api_*.<branch>` login from the `nntune_mb_production_reader` provisioning
-receipt as `PRODUCTION_MB_DB_HOST` and `PRODUCTION_MB_DB_LOGIN` secrets. Admission checks
-the dedicated origin, live uncached pool cap and verified TLS before the API
-deploy. Readback verifies the serving build, exact `MB_DB` binding and live
+production Environment. Supply the verified origin and the provisioned SQL
+login `nntune_mb_production_reader.<branch-id>` as `PRODUCTION_MB_DB_HOST` and
+`PRODUCTION_MB_DB_LOGIN` secrets. Admission checks the exact mirror branch,
+dedicated origin, live uncached pool cap and verified TLS before the API deploy.
+Readback verifies the serving build, exact `MB_DB` binding and live
 Hyperdrive settings again. Verify authenticated catalogue reads after activation.
 To withdraw the binding, clear the Hyperdrive
 pin and redeploy the current API phase before revoking the login.
