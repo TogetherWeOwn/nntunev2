@@ -1,13 +1,26 @@
 -- Build a read projection from one consistent CC0 mirror snapshot.
--- Run only in the isolated database described in docs/ops/mb-mirror-disk.md.
+-- The protected mirror command supplies the reconciled live checkpoint.
+-- An ordinary invocation can only target the rehearsal database.
+-- Install the supported roaringbitmap extension in public before building.
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 
+\if :{?compact_expected_checkpoint}
+SELECT set_config('nntune.compact_expected_checkpoint', :'compact_expected_checkpoint', true) IS NOT NULL AS checkpoint_set \gset
+\endif
 DO $$
 BEGIN
-    IF current_database() <> 'nntune_mb_prune_rehearsal' THEN
-        RAISE EXCEPTION 'expected the isolated mirror pruning database';
+    IF current_database() = 'nntune_mb_prune_rehearsal'
+        OR current_database() ~ '^ts-nntunev2-[a-z0-9]{1,32}-db$' THEN
+        RETURN;
+    END IF;
+    IF current_database() <> 'postgres' OR NOT EXISTS (
+        SELECT FROM public.mb_cc0_refresh_state
+        WHERE singleton AND concat_ws('|', sequence, schema_sequence, snapshot_sha256)
+            = current_setting('nntune.compact_expected_checkpoint', true)
+    ) THEN
+        RAISE EXCEPTION 'expected the rehearsal database or the exact live mirror checkpoint';
     END IF;
 END
 $$;
@@ -15,106 +28,10 @@ $$;
 CREATE SCHEMA mb_pruned;
 REVOKE ALL ON SCHEMA mb_pruned FROM PUBLIC;
 
-CREATE TABLE mb_pruned.mb_artist AS
-SELECT mbid, name, sort_name, type, country FROM public.mb_artist;
-ALTER TABLE mb_pruned.mb_artist ADD PRIMARY KEY (mbid);
-CREATE INDEX ON mb_pruned.mb_artist USING gin (name public.gin_trgm_ops);
-
-CREATE TABLE mb_pruned.mb_release_group AS
-SELECT mbid, name, artist_mbid, type FROM public.mb_release_group;
-ALTER TABLE mb_pruned.mb_release_group ADD PRIMARY KEY (mbid);
-
-CREATE TABLE mb_pruned.mb_release AS
-SELECT mbid, artist_mbid, title, release_type, year, caa_url, release_group_mbid
-FROM public.mb_release;
-ALTER TABLE mb_pruned.mb_release ADD PRIMARY KEY (mbid);
-CREATE INDEX ON mb_pruned.mb_release USING gin (title public.gin_trgm_ops);
-CREATE INDEX ON mb_pruned.mb_release (artist_mbid) WHERE artist_mbid IS NOT NULL;
-CREATE INDEX ON mb_pruned.mb_release (release_group_mbid) WHERE release_group_mbid IS NOT NULL;
-
-CREATE TABLE mb_pruned.mb_recording AS
-SELECT mbid, release_mbid, title, track_no, duration_ms FROM public.mb_recording;
-ALTER TABLE mb_pruned.mb_recording ADD PRIMARY KEY (mbid);
-CREATE INDEX ON mb_pruned.mb_recording USING gin (title public.gin_trgm_ops);
-
-CREATE TABLE mb_pruned.mb_release_tracks (
-    release_mbid uuid PRIMARY KEY,
-    recording_mbids uuid[] COMPRESSION lz4 NOT NULL,
-    medium_nos smallint[] COMPRESSION lz4 NOT NULL,
-    track_nos smallint[] COMPRESSION lz4 NOT NULL,
-    CHECK (cardinality(recording_mbids) > 0
-        AND cardinality(recording_mbids) = cardinality(medium_nos)
-        AND cardinality(recording_mbids) = cardinality(track_nos))
-);
-INSERT INTO mb_pruned.mb_release_tracks
-SELECT release_mbid,
-       array_agg(recording_mbid ORDER BY medium_no, track_no),
-       array_agg(medium_no ORDER BY medium_no, track_no),
-       array_agg(track_no ORDER BY medium_no, track_no)
-FROM public.mb_track
-GROUP BY release_mbid;
-
-CREATE VIEW mb_pruned.mb_track AS
-SELECT p.release_mbid, t.recording_mbid, t.medium_no, t.track_no
-FROM mb_pruned.mb_release_tracks p
-CROSS JOIN LATERAL unnest(p.recording_mbids, p.medium_nos, p.track_nos)
-    AS t(recording_mbid, medium_no, track_no);
-
-CREATE TABLE mb_pruned.mb_url AS
-SELECT mbid, url FROM public.mb_url;
-ALTER TABLE mb_pruned.mb_url ADD PRIMARY KEY (mbid);
-
-CREATE TABLE mb_pruned.mb_artist_url AS
-SELECT artist_mbid, url_mbid, link_name FROM public.mb_artist_url;
-ALTER TABLE mb_pruned.mb_artist_url ADD PRIMARY KEY (artist_mbid, url_mbid, link_name);
-
-CREATE TABLE mb_pruned.mb_recording_url AS
-SELECT recording_mbid, url_mbid, link_name, is_video FROM public.mb_recording_url;
-ALTER TABLE mb_pruned.mb_recording_url ADD PRIMARY KEY (recording_mbid, url_mbid, link_name);
-
-CREATE TABLE mb_pruned.mb_recording_music_video AS
-SELECT recording_a_mbid, recording_b_mbid FROM public.mb_recording_music_video;
-ALTER TABLE mb_pruned.mb_recording_music_video ADD PRIMARY KEY (recording_a_mbid, recording_b_mbid);
-CREATE INDEX ON mb_pruned.mb_recording_music_video (recording_b_mbid);
-
-CREATE TABLE mb_pruned.mb_recording_isrc AS
-SELECT recording_mbid, isrc FROM public.mb_recording_isrc;
-ALTER TABLE mb_pruned.mb_recording_isrc ADD PRIMARY KEY (recording_mbid, isrc);
-CREATE INDEX ON mb_pruned.mb_recording_isrc (isrc);
-
--- This schema has no writer. Preserve the source snapshot identity so a
--- later readback can detect a comparison against a different checkpoint.
-CREATE TABLE mb_pruned.mb_cc0_refresh_state AS
-SELECT singleton, sequence, schema_sequence, published_at, snapshot_sha256
-FROM public.mb_cc0_refresh_state WHERE singleton;
-DO $$
-BEGIN
-    IF (SELECT count(*) FROM mb_pruned.mb_cc0_refresh_state) <> 1 THEN
-        RAISE EXCEPTION 'expected one verified source checkpoint';
-    END IF;
-END
-$$;
-
-COMMIT;
-
--- The compact rehearsal is assembled in follow-on changes.
-\if false
--- Build a read projection from one consistent CC0 mirror snapshot.
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-SET LOCAL search_path = pg_catalog;
-SET LOCAL lock_timeout = '5s';
-
-DO $$
-BEGIN
-    IF current_database() <> 'nntune_mb_prune_rehearsal'
-        AND current_database() !~ '^ts-nntunev2-[a-z0-9]{1,32}-db$' THEN
-        RAISE EXCEPTION 'expected an isolated mirror rehearsal database';
-    END IF;
-END
-$$;
-
-CREATE SCHEMA mb_pruned;
-REVOKE ALL ON SCHEMA mb_pruned FROM PUBLIC;
+\if :{?compact_build_sha}
+CREATE TABLE mb_pruned.mb_build_artifact (sha text PRIMARY KEY CHECK (sha ~ '^[a-f0-9]{64}$'));
+INSERT INTO mb_pruned.mb_build_artifact VALUES (:'compact_build_sha');
+\endif
 
 CREATE FUNCTION mb_pruned.mb_bucket(mbid uuid) RETURNS integer
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
@@ -511,6 +428,152 @@ AS $$
     ORDER BY 3 DESC, 2, 1
 $$;
 
+CREATE TABLE mb_pruned.mb_recording_pages (
+    bucket integer PRIMARY KEY,
+    mbids uuid[] COMPRESSION lz4 NOT NULL,
+    release_ids integer[] COMPRESSION lz4 NOT NULL,
+    missing_release_mbids uuid[] COMPRESSION lz4 NOT NULL,
+    title_ids integer[] COMPRESSION lz4 NOT NULL,
+    track_nos smallint[] COMPRESSION lz4 NOT NULL,
+    durations integer[] COMPRESSION lz4 NOT NULL
+);
+INSERT INTO mb_pruned.mb_recording_pages
+SELECT bucket, array_agg(mbid ORDER BY slot), array_agg(release_id ORDER BY slot),
+       array_agg(missing_release_mbid ORDER BY slot), array_agg(title_id ORDER BY slot),
+       array_agg(track_no ORDER BY slot), array_agg(duration_ms ORDER BY slot)
+FROM recording_seed JOIN title_seed USING (title)
+GROUP BY bucket;
+
+CREATE VIEW mb_pruned.mb_recording AS
+SELECT rec.mbid, coalesce(rel.mbids[rec.release_id & 32767], rec.missing_release_mbid) AS release_mbid,
+       name.titles[rec.title_id % 256 + 1] AS title, rec.track_no, rec.duration_ms
+FROM mb_pruned.mb_recording_pages p
+CROSS JOIN LATERAL unnest(p.mbids, p.release_ids, p.missing_release_mbids, p.title_ids, p.track_nos, p.durations)
+    AS rec(mbid, release_id, missing_release_mbid, title_id, track_no, duration_ms)
+JOIN mb_pruned.mb_recording_title_pages name ON name.page = rec.title_id / 256
+LEFT JOIN mb_pruned.mb_release_pages rel ON rel.bucket = rec.release_id >> 15;
+
+CREATE FUNCTION mb_pruned.mb_recording_lookup(wanted uuid[])
+RETURNS TABLE (mbid uuid, release_mbid uuid, title text, track_no smallint, duration_ms integer)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT ids.mbid, coalesce(rel.mbids[p.release_ids[s.slot] & 32767], p.missing_release_mbids[s.slot]),
+           name.titles[p.title_ids[s.slot] % 256 + 1], p.track_nos[s.slot], p.durations[s.slot]
+    FROM (SELECT DISTINCT unnest(wanted) AS mbid) ids
+    JOIN mb_pruned.mb_recording_pages p ON p.bucket = mb_pruned.mb_bucket(ids.mbid)
+    CROSS JOIN LATERAL (SELECT array_position(p.mbids, ids.mbid) AS slot) s
+    JOIN mb_pruned.mb_recording_title_pages name ON name.page = p.title_ids[s.slot] / 256
+    LEFT JOIN mb_pruned.mb_release_pages rel ON rel.bucket = p.release_ids[s.slot] >> 15
+$$;
+
+CREATE FUNCTION mb_pruned.mb_recording_search(wanted text, page_limit integer, page_offset integer)
+RETURNS TABLE (mbid uuid, label text, score real)
+LANGUAGE sql STABLE
+AS $$
+    WITH candidates AS MATERIALIZED (
+        SELECT * FROM mb_pruned.mb_title_matches(
+            0, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::real, 0.3::real)
+        )
+    -- A full page of distinct titles at a score guarantees at least that many recordings.
+    ), score_cutoff AS (
+        SELECT c.score
+        FROM candidates c ORDER BY c.score DESC
+        LIMIT 1 OFFSET greatest(0, page_limit::bigint + page_offset - 1)
+    ), matches AS (
+        SELECT n.page, n.titles[c.title_id % 256 + 1] AS title, c.score,
+               coalesce(n.recording_ends[c.title_id % 256], 0) AS first_id,
+               n.recording_ends[c.title_id % 256 + 1] AS last_id
+        FROM candidates c
+        JOIN mb_pruned.mb_recording_title_pages n ON n.page = c.title_id / 256
+        WHERE c.score >= coalesce((SELECT s.score FROM score_cutoff s), 0)
+    ), ranked AS (
+        SELECT m.*, sum(m.last_id - m.first_id) OVER (ORDER BY m.score DESC, m.title) AS end_at
+        FROM matches m
+    ), selected AS MATERIALIZED (
+        SELECT r.*, r.end_at - (r.last_id - r.first_id) AS start_at
+        FROM ranked r
+        WHERE r.end_at > page_offset
+          AND r.end_at - (r.last_id - r.first_id) < page_offset::bigint + page_limit
+    )
+    SELECT p.mbids[r.recording_id & 32767], s.title, s.score
+    FROM selected s
+    JOIN mb_pruned.mb_recording_title_pages n ON n.page = s.page
+    CROSS JOIN LATERAL unnest(n.recording_ids[
+        s.first_id + greatest(page_offset - s.start_at, 0) + 1:
+        s.last_id - greatest(s.end_at - page_offset::bigint - page_limit, 0)
+    ]) AS r(recording_id)
+    JOIN mb_pruned.mb_recording_pages p ON p.bucket = r.recording_id >> 15
+    ORDER BY s.score DESC, s.title, p.mbids[r.recording_id & 32767]::text;
+$$;
+
+CREATE TABLE mb_pruned.mb_track_pages (
+    bucket integer PRIMARY KEY,
+    track_ends integer[] COMPRESSION lz4 NOT NULL,
+    recording_ids integer[] COMPRESSION lz4 NOT NULL,
+    medium_nos smallint[] COMPRESSION lz4 NOT NULL,
+    track_nos smallint[] COMPRESSION lz4 NOT NULL,
+    CHECK (cardinality(track_ends) > 0
+        AND track_ends[cardinality(track_ends)] = cardinality(recording_ids)
+        AND cardinality(recording_ids) = cardinality(medium_nos)
+        AND cardinality(recording_ids) = cardinality(track_nos))
+);
+INSERT INTO mb_pruned.mb_track_pages
+WITH release_counts AS (
+    SELECT release_mbid, count(*) AS tracks
+    FROM public.mb_track GROUP BY release_mbid
+), release_ends AS (
+    -- Reuse the release directory. A release with no occurrences repeats
+    -- its predecessor's offset and therefore has an empty track span.
+    SELECT r.bucket, r.slot,
+           (sum(coalesce(c.tracks, 0)) OVER (PARTITION BY r.bucket ORDER BY r.slot))::integer AS end_at
+    FROM release_seed r LEFT JOIN release_counts c ON c.release_mbid = r.mbid
+), directories AS (
+    SELECT bucket, array_agg(end_at ORDER BY slot) AS track_ends
+    FROM release_ends GROUP BY bucket
+), occurrences AS (
+    SELECT mb_pruned.mb_bucket(t.release_mbid) AS bucket,
+           array_agg((rec.bucket << 15) | rec.slot ORDER BY t.release_mbid, t.medium_no, t.track_no) AS recording_ids,
+           array_agg(t.medium_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS medium_nos,
+           array_agg(t.track_no ORDER BY t.release_mbid, t.medium_no, t.track_no) AS track_nos
+    FROM public.mb_track t JOIN recording_seed rec ON rec.mbid = t.recording_mbid GROUP BY 1
+)
+SELECT bucket, track_ends, recording_ids, medium_nos, track_nos
+FROM directories JOIN occurrences USING (bucket);
+
+CREATE VIEW mb_pruned.mb_track AS
+SELECT r.mbid AS release_mbid, rec.mbids[t.recording_id & 32767] AS recording_mbid, t.medium_no, t.track_no
+FROM mb_pruned.mb_track_pages p
+JOIN mb_pruned.mb_release_pages releases USING (bucket)
+CROSS JOIN LATERAL unnest(releases.mbids) WITH ORDINALITY AS r(mbid, slot)
+CROSS JOIN LATERAL (
+    SELECT coalesce(p.track_ends[r.slot - 1], 0) + 1 AS first_track, p.track_ends[r.slot] AS last_track
+) b
+CROSS JOIN LATERAL unnest(p.recording_ids[b.first_track:b.last_track],
+                          p.medium_nos[b.first_track:b.last_track],
+                          p.track_nos[b.first_track:b.last_track])
+    AS t(recording_id, medium_no, track_no)
+JOIN mb_pruned.mb_recording_pages rec ON rec.bucket = t.recording_id >> 15;
+
+CREATE FUNCTION mb_pruned.mb_tracks_for_release(wanted uuid)
+RETURNS TABLE (recording_mbid uuid, medium_no smallint, track_no smallint)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    SELECT rec.mbids[t.recording_id & 32767], t.medium_no, t.track_no
+    FROM mb_pruned.mb_track_pages p
+    JOIN mb_pruned.mb_release_pages releases USING (bucket)
+    CROSS JOIN LATERAL (SELECT array_position(releases.mbids, wanted) AS slot) s
+    CROSS JOIN LATERAL (
+        SELECT coalesce(p.track_ends[s.slot - 1], 0) + 1 AS first_track, p.track_ends[s.slot] AS last_track
+        WHERE s.slot IS NOT NULL
+    ) b
+    CROSS JOIN LATERAL unnest(p.recording_ids[b.first_track:b.last_track],
+                              p.medium_nos[b.first_track:b.last_track],
+                              p.track_nos[b.first_track:b.last_track])
+        AS t(recording_id, medium_no, track_no)
+    JOIN mb_pruned.mb_recording_pages rec ON rec.bucket = t.recording_id >> 15
+    WHERE p.bucket = mb_pruned.mb_bucket(wanted)
+$$;
+
 CREATE TABLE mb_pruned.mb_url_pages AS
 SELECT mb_pruned.mb_bucket(mbid) AS bucket,
        array_agg(mbid ORDER BY mbid) AS mbids,
@@ -657,4 +720,22 @@ AS $$
                           THEN right(keys.code, 4)::smallint END
 $$;
 
-\endif
+-- This schema has no writer. Preserve the source snapshot identity so a
+-- later readback can detect a comparison against a different checkpoint.
+CREATE TABLE mb_pruned.mb_cc0_refresh_state AS
+SELECT singleton, sequence, schema_sequence, published_at, snapshot_sha256
+FROM public.mb_cc0_refresh_state WHERE singleton;
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM mb_pruned.mb_cc0_refresh_state) <> 1 THEN
+        RAISE EXCEPTION 'expected one verified source checkpoint';
+    END IF;
+END
+$$;
+
+SELECT format('ANALYZE %I.%I', n.nspname, c.relname)
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'mb_pruned' AND c.relkind = 'r'
+\gexec
+
+COMMIT;
