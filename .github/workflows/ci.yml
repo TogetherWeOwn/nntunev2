@@ -544,6 +544,8 @@ jobs:
         3010c515042da51394d87e53576ab997511dea028057301f8a4ad8b230f5344e1adc29b888e3f445710a9585a6155a560c37fa45b7ba1919be9a2b771aa3068d pool/universe/p/pgbouncer/pgbouncer_1.26.1-1_amd64.deb
         152a159b1baa585e1633911df51a5d9915a44628e33367945ac15c9c4dde69743ac6fb78eb706434d6167488ba4f9d4c7c58f18810b6cc6065f475ddd171e1b4 pool/main/o/openssl/libssl4_4.0.3-1ubuntu1_amd64.deb
         583297e37a73120caec231658d793d3eed3196fa7c18504449df923af44efad26f02aa2e4d1a535f15b35fde3820b773cd08d0fbab60512ae75f7f6fb9cdc25f pool/main/o/openssl/openssl-provider-legacy_4.0.3-1ubuntu1_amd64.deb
+        2e4203c7b5e55051daf3ee67a15ac4fa68197025f0433276a3a36204a07a764274b04b9700cc0fcfab7baa79e93d0e7aec6a77377f4a111a430bf671e4a17285 pool/main/c/c-ares/libcares2_1.34.9-1_amd64.deb
+        09e13a10c6753d0d4fb897b7048cd45938cb2686bd66e349a59a50e3e29b0825c4237fca4c311c91d7ea7bc750b1db3ef9bc69413535a3f25dd22d4e2b1824f2 pool/main/libe/libevent/libevent-2.1-7t64_2.1.13-stable-1build1_amd64.deb
     services:
       postgres:
         image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
@@ -598,9 +600,8 @@ jobs:
             fi
             packages+=("$target")
           done <<< "${POOLER_PACKAGES%$'\n'}"
-          test "${#packages[@]}" -eq 3
-          # Extract only the verified payloads. The pooler runs unprivileged
-          # with its own OpenSSL libraries and the runner's system libraries.
+          test "${#packages[@]}" -eq 5
+          # Extract verified runtime libraries alongside the unprivileged pooler.
           prefix="$RUNNER_TEMP/billing-pooler"
           mkdir -- "$prefix"
           for package in "${packages[@]}"; do
@@ -2325,7 +2326,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      NEEDS_WRANGLER: ${{ contains(fromJSON('["bundles","ledger","s3"]'), matrix.leg) }}
+      # The trial cleanup fixture resolves Miniflare through Wrangler.
+      NEEDS_WRANGLER: ${{ matrix.leg != 'boundary' }}
     permissions:
       contents: read
     services:
@@ -2365,6 +2367,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
+          trap 'printf "%s\n" "::warning::Wasm fixture compiler cache setup failed. Fixture builds will run without it."' ERR
           release=sccache-v0.12.0-x86_64-unknown-linux-musl
           curl -fsSL --connect-timeout 5 --max-time 25 --retry 2 \
             "https://github.com/mozilla/sccache/releases/download/v0.12.0/$release.tar.gz" \
@@ -2440,7 +2443,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: ${{ env.NEEDS_WRANGLER == 'true' && 'pnpm' || '' }}
+          package-manager-cache: false
+          cache: ${{ env.NEEDS_WRANGLER == 'true' && matrix.leg != 'bundles' && 'pnpm' || '' }}
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Exercise construction ledger on wasm32 release
         if: matrix.leg == 'ledger'
@@ -2755,8 +2759,8 @@ jobs:
       - name: Report Wasm fixture compiler cache usage
         if: steps.fixture-compiler.outputs.wrapper != ''
         env:
-          FIXTURE_RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
-        run: '"$FIXTURE_RUSTC_WRAPPER" --show-stats >> "$GITHUB_STEP_SUMMARY"'
+          FIXTURE_COMPILER: ${{ steps.fixture-compiler.outputs.wrapper }}
+        run: '"$FIXTURE_COMPILER" --show-stats >> "$GITHUB_STEP_SUMMARY"'
       # The S3 leg compiles API, Ingest and Stream, so one writer supplies
       # the dependency objects shared by the remaining fixture legs.
       - name: Save Wasm fixture compiler outputs from protected main

@@ -148,6 +148,8 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertNotIn("sudo", pool)
         self.assertLess(pool.index('valid_package "$digest" "$target"'),
                         pool.index('dpkg-deb --extract "$package" "$prefix"'))
+        self.assertIn("pool/main/c/c-ares/libcares2_", pool)
+        self.assertIn("pool/main/libe/libevent/libevent-2.1-7t64_", pool)
         self.assertIn('"$prefix/usr/sbin/pgbouncer" -d', pool)
 
     def test_staging_build_does_not_restore_or_save_package_caches(self):
