@@ -69,7 +69,7 @@ test('expired private invite is refused without opening Library or requesting a 
 	});
 	const entry = await page.goto(inviteUrl.href);
 	expect(entry?.headers()['referrer-policy']).toBe('no-referrer');
-	const inviteCode = page.getByRole('textbox', { name: 'Invite code (if you have one)' });
+	const inviteCode = page.getByRole('textbox', { name: 'Invite code' });
 	await expect(inviteCode).toHaveValue(invite.code);
 	await expect(page).toHaveURL(signupUrl.href);
 	expect(await page.evaluate(() => history.length - Reflect.get(window, '__signupInitialHistoryLength'))).toBe(0);

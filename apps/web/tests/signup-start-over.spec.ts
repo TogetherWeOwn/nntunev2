@@ -26,7 +26,7 @@ import { expect, test, type Page } from '@playwright/test';
  */
 
 const SIGNUP_GENERIC =
-	"That didn't work — re-enter the code (and invite code, if you have one) from the email and try again. If it keeps failing, start over to get a fresh code.";
+	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
 const DISMISSAL = 'You dismissed the passkey prompt';
 // Valid base64 (the client decodes the challenge into creation options):
 // 'first' then 'second'.

@@ -35,7 +35,7 @@ test('private invite expires after opening signup and before submitting', async 
 			starts.push({ at: now, body });
 			// The API decides expiry at submission, with the cutoff second excluded.
 			if (body?.invite_code !== invite.code || invite.expires_at <= now) {
-				return route.fulfill({ status: 401, json: { error: 'check your email and try again' } });
+				return route.fulfill({ status: 401, json: { code: 'invalid_invite', retryable: false, message: 'This invite has expired. Ask for a new invite.' } });
 			}
 			const challenge: RegisterStartResponse = {
 				challenge: 'Zmlyc3Q=', user_id: 'dXNlcg', rp_id: signupUrl.hostname
@@ -52,7 +52,7 @@ test('private invite expires after opening signup and before submitting', async 
 	});
 
 	await page.goto(inviteUrl.href);
-	await expect(page.getByLabel('Invite code (if you have one)')).toHaveValue(invite.code);
+	await expect(page.getByLabel('Invite code')).toHaveValue(invite.code);
 	await page.getByLabel('Email', { exact: true }).fill(email);
 	const submit = page.getByRole('button', { name: 'Create account with passkey' });
 	await expect(submit).toBeEnabled();
@@ -65,7 +65,7 @@ test('private invite expires after opening signup and before submitting', async 
 			candidate.request().method() === 'POST'),
 		submit.click()
 	]);
-	await expect(page.getByRole('alert')).toHaveText('Something went wrong. Try again.');
+	await expect(page.getByRole('alert')).toHaveText('This invite has expired. Ask for a new invite.');
 	expect(response.status()).toBe(401);
 	await expect(page.getByLabel(signup.emailCode, { exact: true })).toHaveCount(0);
 	await expect(page).toHaveURL((url) => url.origin === signupUrl.origin && url.pathname === signup.path);

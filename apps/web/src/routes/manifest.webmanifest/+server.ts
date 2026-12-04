@@ -9,7 +9,7 @@ const MANIFEST = {
 	name: 'NNTune',
 	short_name: 'NNTune',
 	description:
-		'NNTune: search, streaming, library management and offline caching are not wired yet. Sign up to choose an account plan.',
+		'NNTune is invite-only. Log in to your account or register with an invite code.',
 	start_url: '/',
 	scope: '/',
 	display: 'standalone',

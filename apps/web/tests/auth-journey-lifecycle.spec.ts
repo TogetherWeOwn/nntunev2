@@ -42,7 +42,7 @@ const observed = new WeakMap<Page, { calls: BoundaryCall[]; unhandled: string[] 
 const EMAIL = 'alice@example.com';
 const LOGIN_ERROR = 'Sign-in failed. Try again or use an email link.';
 const SIGNUP_ERROR =
-	"That didn't work — re-enter the code (and invite code, if you have one) from the email and try again. If it keeps failing, start over to get a fresh code.";
+	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
 const AUTH_PATHS = {
 	login: '/v1/auth/passkey/login',
 	signup: '/v1/auth/passkey/register',

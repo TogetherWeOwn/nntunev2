@@ -6,7 +6,7 @@
 	<title>NNTune — your music, on your terms</title>
 	<meta
 		name="description"
-		content="NNTune: search, streaming, library management and offline caching are not wired yet. Sign up to choose an account plan."
+		content="NNTune is invite-only. Log in to your account or register with an invite code."
 	/>
 </svelte:head>
 
@@ -15,18 +15,15 @@
 		<div class="landing-copy nt-public-stack">
 			<h1 id="landing-title">NNTune</h1>
 			<p>
-				<strong>Your music, on your terms.</strong> Search, streaming, library management and offline caching are
-				not wired yet. Sign up to choose an account plan.
+				<strong>Your music, on your terms.</strong> NNTune is invite-only. You’ll need an invite code to register.
 			</p>
 			<div class="nt-public-actions">
-				<a class="nt-button" href="/signup">Get started <Icon name="arrow-right" size={18} /></a>
-				<a class="nt-button nt-button--ghost" href="/pricing">See plans</a>
+				<a class="nt-button" href="/login">Log in</a>
+				<a class="nt-button nt-button--ghost" href="/signup">Register <Icon name="arrow-right" size={18} /></a>
 			</div>
 		</div>
 		<div class="landing-art" aria-hidden="true">
-			<div class="landing-record">
-				<span><Icon name="mark" size="54%" /></span>
-			</div>
+			<div class="landing-record"><Icon name="mark" size="32%" /></div>
 		</div>
 	</section>
 </main>
@@ -42,7 +39,6 @@
 	.landing-copy {
 		align-content: center;
 		padding: clamp(1.5rem, 5vw, 4rem);
-		gap: var(--nt-space-4);
 	}
 
 	.landing-copy h1 {
@@ -74,16 +70,7 @@
 		border: 1px solid var(--nt-border);
 		border-radius: 50%;
 		background: repeating-radial-gradient(circle, transparent 0 7px, var(--nt-border) 8px 9px), var(--nt-bg-raised);
+		color: var(--nt-accent);
 		box-shadow: var(--nt-shadow);
-	}
-
-	.landing-record span {
-		display: grid;
-		place-items: center;
-		inline-size: 41%;
-		aspect-ratio: 1;
-		border-radius: 50%;
-		background: var(--nt-accent);
-		color: var(--nt-accent-fg);
 	}
 </style>

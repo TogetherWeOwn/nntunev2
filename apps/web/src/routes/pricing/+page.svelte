@@ -87,15 +87,13 @@
 </svelte:head>
 
 <main class="nt-public-container nt-public-page pricing-page">
-	<header class="nt-public-stack pricing-intro">
-		<h1>Plans and pricing</h1>
-		<p>
-			NNTune is an invite-only, curated listening service. Every plan includes the full
-			catalogue and lossless audio — plans differ only in how many hours a month you can
-			listen. Browsing, search and your library are always available; a plan is what turns
-			on playback.
-		</p>
-	</header>
+	<h1>Plans and pricing</h1>
+	<p>
+		NNTune is an invite-only, curated listening service. Every plan includes the full
+		catalogue and lossless audio — plans differ only in how many hours a month you can
+		listen. Browsing, search and your library are always available; a plan is what turns
+		on playback.
+	</p>
 
 	{#if checkoutError}
 		<div class="nt-public-stack"><p role="alert">{checkoutError}</p></div>
@@ -122,7 +120,7 @@
 							strips inter-element whitespace, so without it text extraction
 							jams cells and word-boundary matching on the values fails).
 							Rendered output is unchanged: HTML collapses the spaces. -->
-						<td class="plan-price">{formatPricePerMonth(plan)}{' '}</td>
+						<td><strong>{formatPricePerMonth(plan)}</strong>{' '}</td>
 						<td>{plan.streamHoursMonth}{' '}</td>
 						<td>{plan.maxConcurrentStreams}{' '}</td>
 						<td>
@@ -162,9 +160,13 @@
 		display: grid;
 		gap: clamp(1.25rem, 3vw, 2rem);
 	}
-	.pricing-intro p,
+	.pricing-page > p,
 	section p {
 		max-inline-size: 68ch;
+	}
+	.pricing-page > p {
+		margin: 0;
+		color: var(--nt-fg-muted);
 	}
 	.plan-table-scroll {
 		container-type: inline-size;
@@ -200,14 +202,6 @@
 	}
 	th[scope='row'] {
 		min-inline-size: 10rem;
-	}
-	td :global(.nt-button) {
-		white-space: nowrap;
-	}
-	.plan-price {
-		font-size: var(--nt-text-lg);
-		font-weight: var(--nt-weight-display);
-		white-space: nowrap;
 	}
 	small {
 		font-weight: var(--nt-weight-body);

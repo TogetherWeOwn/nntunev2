@@ -89,7 +89,7 @@ test('signup finish limit preserves the code and challenge for retry', async ({ 
 	});
 
 	await page.goto(`/signup#invite=${invite}`);
-	await expect(page.getByLabel('Invite code (if you have one)', { exact: true })).toHaveValue(invite);
+	await expect(page.getByLabel('Invite code', { exact: true })).toHaveValue(invite);
 	await page.getByTestId('signup-email').fill('alice@example.com');
 	await page.getByTestId('signup-submit').click();
 	await page.getByLabel('Email code').fill('fixture-code');

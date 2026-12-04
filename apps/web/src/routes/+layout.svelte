@@ -449,9 +449,11 @@
 
 <svelte:document onclick={onDocumentClick} />
 
-<a class="skip-link" href="#main-content" onclick={focusMain}>Skip to content</a>
+{#if page.route.id !== '/'}
+	<a class="skip-link" href="#main-content" onclick={focusMain}>Skip to content</a>
+{/if}
 
-{#if isPublicRoute}
+{#if isPublicRoute && page.route.id !== '/'}
 	<header class="nt-public-topbar" data-testid="shell-topbar">
 		<div class="nt-public-container nt-public-topbar-inner">
 			{@render brand('/')}
@@ -469,6 +471,8 @@
 			</div>
 		</div>
 	</header>
+	{@render children()}
+{:else if isPublicRoute}
 	{@render children()}
 {:else}
 	<header class="nt-topbar" data-testid="shell-topbar">
