@@ -149,16 +149,19 @@ export function poolFitsRole(pool, roleLimit, headroom) {
 export async function checkMusicBrainzHyperdrive(api, env) {
   const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MB_HYPERDRIVE_ID: hyperdrive,
     PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_DATABASE: database } = env;
+  const readerBranch = /^nntune_mb_production_reader\.([a-z0-9]{10,12})$/.exec(user ?? '')?.[1];
+  const appBranch = env.PRODUCTION_DB_RUNTIME_LOGIN?.split('.').at(-1);
   requireMatch(HEX.test(hyperdrive ?? '') &&
     ![env.PRODUCTION_API_HYPERDRIVE_ID, env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID,
       env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID, 'f446a99b2ae147549049d6d02298eb48',
       '1c6460d5112448888031973c87f671bc'].includes(hyperdrive) &&
     /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') && host !== env.PRODUCTION_DB_HOST &&
-    /^[a-z0-9_]+\.[a-z0-9]{10,12}$/.test(user ?? '') && database === 'postgres',
+    readerBranch && appBranch && readerBranch !== appBranch && database === 'postgres',
   'Production MusicBrainz reader pins differ');
   const config = await checkHyperdrive(api, { account, hyperdrive, host, user, database }, env);
-  const cap = Number(env.PRODUCTION_MB_POOL_CAP);
-  requireMatch(Number.isSafeInteger(cap) && cap >= MIN_POOL && config.origin_connection_limit === cap,
+  // The provisioning plan gives this role six connections, allowing one beyond the pool cap.
+  const reviewedCap = 5;
+  requireMatch(env.PRODUCTION_MB_POOL_CAP === String(reviewedCap) && config.origin_connection_limit === reviewedCap,
     'Production MusicBrainz pool differs');
 }
 
