@@ -9,7 +9,9 @@ declare global {
 			libraryShareOwner?: string;
 			nowPlayingFromMini?: true;
 		}
-		// interface Platform {}
+		interface Platform {
+			env?: { SESSION_API?: { fetch: typeof fetch } };
+		}
 	}
 }
 

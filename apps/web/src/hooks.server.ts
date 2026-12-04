@@ -35,7 +35,9 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const requestId = traceId.slice(0, 16);
 	event.locals.traceId = traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
-	const response = beacon
+	const response = event.url.pathname === '/admin'
+		? new Response(null, { status: 303, headers: { location: '/admin/invites' } })
+		: beacon
 		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
 		: await resolve(event);
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {

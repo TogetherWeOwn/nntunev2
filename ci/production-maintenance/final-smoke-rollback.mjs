@@ -18,7 +18,9 @@ const matches = (entry, expected) => Array.isArray(entry?.versions) && entry.ver
     actual?.version_id === v.version_id && actual.percentage === v.percentage));
 // App versions carry their assets and, since the RUM release, the Web Analytics token.
 const ASSETS = { name: 'ASSETS', type: 'assets' };
-const APP_BINDINGS = [[ASSETS], [ASSETS, { name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' }]];
+const RUM = { name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' };
+const SESSION_API = { name: 'SESSION_API', type: 'service', service: 'nntune-api' };
+const APP_BINDINGS = [[ASSETS], [ASSETS, RUM], [ASSETS, SESSION_API], [ASSETS, RUM, SESSION_API]];
 // Wrangler may list the secret before the assets; compare the exact set.
 const byName = (bindings) => Array.isArray(bindings) ?
   [...bindings].sort((a, b) => String(a?.name).localeCompare(String(b?.name))) : bindings;
