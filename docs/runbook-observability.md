@@ -51,10 +51,9 @@ Production RUM for `nntune.com` is a
 production: both deploy outside the protected workflow. The production web
 upload always writes `CF_WEB_ANALYTICS_TOKEN` from the `production` Environment
 secret `PRODUCTION_CF_WEB_ANALYTICS_TOKEN`, or `off` when unset. The rollback
-verifier (`final-smoke-rollback.mjs`) also accepts a previous version with that
-secret next to `ASSETS`. The zone-bound `nntune.com` Web Analytics site has
-automatic injection off, so pages carry one beacon; staging uses the same site
-token. To switch production RUM on:
+verifier (`final-smoke-rollback.mjs`) also accepts that secret next to `ASSETS`.
+The `nntune.com` site has automatic injection off, so pages carry one beacon;
+staging uses the same site token. To switch production RUM on:
 
 1. Set `PRODUCTION_CF_WEB_ANALYTICS_TOKEN` in the `production` Environment.
 2. Run the protected production web promotion of a commit whose web Worker

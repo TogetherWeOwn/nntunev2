@@ -264,6 +264,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(apply["run"],
                          "exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply")
         self.assertEqual(apply["if"], "inputs.mode == 'promote'")
+        self.assertRegex(steps[at["Require effective production query redaction before upload"]]["run"], r"redaction\.py$")
         self.assertEqual(sum("redaction.py apply" in str(step.get("run")) for step in steps), 1)
         self.assertFalse([step["name"] for step in steps if "continue-on-error" in step])
         early = steps[at["Require a valid production Web Analytics token before any production write"]]
@@ -859,6 +860,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         [step] = [s for s in jobs["deploy-production"]["steps"]
                   if s.get("name") == "Upload reviewed production version without changing triggers"]
         self.assertEqual(step["env"]["RUM_TOKEN"], "${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}")
+        self.assertNotIn("--arg", step["run"])  # The token reaches jq through its environment, never argv.
         with tempfile.TemporaryDirectory() as temp:
             stub = Path(temp, "npx")
             stub.write_text('#!/bin/bash\nwhile [ "$1" != --secrets-file ]; do shift; done\ncat "$2"\n')
