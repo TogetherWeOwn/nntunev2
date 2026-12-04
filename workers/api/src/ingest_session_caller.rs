@@ -147,7 +147,7 @@ impl<'a> OpenedUpload<'a> {
             verified,
             retain_until,
             reader,
-            async |_: &CompletionScope<'_>| Ok(i64::MAX),
+            async |_: &mut Transaction<'_>, _: &CompletionScope<'_>| Ok(i64::MAX),
         )
         .await
     }
@@ -163,16 +163,18 @@ impl<'a> OpenedUpload<'a> {
             &str,
             &CompletionScope<'_>,
         ) -> Result<Option<CurrentAuthorization>, StoreError>,
+        publish: impl AsyncFnOnce(&mut Transaction<'_>, &PreparedUpload<'_>) -> Result<(), UploadError>,
     ) -> Result<CommittedOutcome, UploadError> {
-        let job = self.prepared.job;
+        let prepared = self.prepared;
         self.commit_inner(
             writer,
             auth,
             verified,
             retain_until,
             &reader,
-            async |scope: &CompletionScope<'_>| {
-                reauthorize(auth, scope, job, Action::Upload, &reader)
+            async |tx: &mut Transaction<'_>, scope: &CompletionScope<'_>| {
+                publish(tx, &prepared).await?;
+                reauthorize(auth, scope, prepared.job, Action::Upload, &reader)
                     .await
                     .map_err(outcome_error)
             },
@@ -190,7 +192,10 @@ impl<'a> OpenedUpload<'a> {
             &str,
             &CompletionScope<'_>,
         ) -> Result<Option<CurrentAuthorization>, StoreError>,
-        before_commit: impl AsyncFnOnce(&CompletionScope<'_>) -> Result<i64, UploadError>,
+        before_commit: impl AsyncFnOnce(
+            &mut Transaction<'_>,
+            &CompletionScope<'_>,
+        ) -> Result<i64, UploadError>,
     ) -> Result<CommittedOutcome, UploadError> {
         let auth_until = self.prepared.authorize(auth)?;
         let target = self.target.target();
@@ -237,7 +242,7 @@ impl<'a> OpenedUpload<'a> {
         )
         .await
         .map_err(outcome_error)?;
-        let auth_until = auth_until.min(before_commit(&scope).await?);
+        let auth_until = auth_until.min(before_commit(&mut tx, &scope).await?);
         tx.query_typed_opt(
             "SELECT 1 WHERE clock_timestamp() < to_timestamp($1::bigint::double precision)",
             &[(&auth_until, Type::INT8)],

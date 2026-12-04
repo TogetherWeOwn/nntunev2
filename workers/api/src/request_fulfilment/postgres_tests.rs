@@ -271,3 +271,36 @@ async fn store_orders_due_work_and_guards_plans_and_the_lease() {
     let held = text(&observer, "SELECT holder FROM fulfilment_run_locks").await;
     assert_eq!(held, "r");
 }
+
+#[tokio::test]
+async fn owner_tick_ignores_member_and_feed_jobs() {
+    let observer = connect().await;
+    let owner = "rf-private-owner";
+    let recording = "a0a00000-0000-4000-8000-000000000001";
+    let member_track = "a0a00000-0000-4000-8000-000000000002";
+    observer
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at, role) VALUES
+           ('{owner}', 'rf-private-owner@example.test', 1, 'admin'),
+           ('rf-private-member', 'rf-private-member@example.test', 1, 'member');
+         INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES
+           ('rf-private-request', 'recording', '{recording}', 'Owner track', 1),
+           ('rf-member-request', 'recording', '{member_track}', 'Member track', 1);
+         INSERT INTO track_request_supporters VALUES
+           ('rf-private-request', '{owner}', 1), ('rf-member-request', 'rf-private-member', 1);"
+        ))
+        .await
+        .unwrap();
+    let all = PgFulfilmentStore::new(connect().await);
+    assert!(admit(&all, "rf-member-request", member_track, Origin::Human).await);
+    let feed = format!("auto-popular.recording.{recording}");
+    assert!(admit(&all, &feed, recording, Origin::AutoPopular).await);
+
+    let scoped = PgFulfilmentStore::for_owner(connect().await, owner.to_owned());
+    assert!(admit(&scoped, "rf-private-request", recording, Origin::Human).await);
+    let due = scoped.due(NOW, 16).await.unwrap();
+    let [only] = due.as_slice() else {
+        panic!("expected exactly one owner job");
+    };
+    assert_eq!(only.request_id, "rf-private-request");
+}

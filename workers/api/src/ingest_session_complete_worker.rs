@@ -11,7 +11,7 @@ use nntune_core::{
 use nntune_ingest::{
     digest_candidate_store::CandidateIntent,
     multipart::{
-        readback_inventory::CompletedReadbackInventory,
+        readback_inventory::{CompletedReadbackInventory, VerifiedCompletedReadback},
         resume_checkpoint::ResumeBinding,
         s3_completion::{ProgrammaticPartReceipt, S3CompletionSender},
         session_outcome::CompletionScope,
@@ -20,7 +20,7 @@ use nntune_ingest::{
         Plan,
     },
 };
-use tokio_postgres::{types::Type, Client};
+use tokio_postgres::{types::Type, Client, Transaction};
 
 use crate::{
     handlers::StoreError,
@@ -64,6 +64,33 @@ pub async fn complete_active(
     receipts: &CompleteRequest<'_>,
     storage: &CompleteStorage<'_>,
     reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
+) -> Result<(), CompletionError> {
+    complete_and_publish(
+        writer,
+        auth,
+        intent,
+        request,
+        receipts,
+        storage,
+        reload,
+        async |_, _, _| Ok(()),
+    )
+    .await
+}
+
+pub(crate) async fn complete_and_publish(
+    writer: &mut Client,
+    auth: Authorization<'_>,
+    intent: &UploadIntent,
+    request: &Request<'_>,
+    receipts: &CompleteRequest<'_>,
+    storage: &CompleteStorage<'_>,
+    reload: impl AsyncFn(&str) -> Result<Option<CurrentAuthorization>, StoreError>,
+    publish: impl AsyncFnOnce(
+        &mut Transaction<'_>,
+        &PreparedUpload<'_>,
+        &VerifiedCompletedReadback<'_, '_>,
+    ) -> Result<(), UploadError>,
 ) -> Result<(), CompletionError> {
     if !intent.provider_open || !receipts.matches(intent) {
         return Err(Upload(Refused));
@@ -212,6 +239,9 @@ pub async fn complete_active(
                 &verified,
                 storage.retain_until,
                 async |id: &str, _: &CompletionScope<'_>| reload(id).await,
+                async |tx: &mut Transaction<'_>, prepared: &PreparedUpload<'_>| {
+                    publish(tx, prepared, &verified).await
+                },
             )
             .await
             .map_err(|_| Unconfirmed)?;
