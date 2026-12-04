@@ -103,12 +103,14 @@ test('relay telemetry updates and restores settings on the exact live version', 
   const writes = [];
   let drift = false;
   const api = async (target, method = 'GET', body) => {
-    assert.ok(fixtures.has(target));
     if (method === 'PATCH') {
-      assert.equal(target, path + '/settings');
+      assert.equal(target, path + '/script-settings');
       writes.push(body);
-      if (!drift) fixtures.set(target, body);
+      if (!drift) fixtures.set(path + '/settings', body);
+      return { result: fixtures.get(path + '/settings') };
     }
+    assert.equal(method, 'GET');
+    assert.ok(fixtures.has(target));
     return { result: fixtures.get(target) };
   };
   await setObservability(env, api, true);

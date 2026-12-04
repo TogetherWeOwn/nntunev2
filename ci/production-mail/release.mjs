@@ -208,9 +208,10 @@ export async function setObservability(env, api, enabled) {
   requireMatch(version?.id === live.version &&
     version.resources?.bindings?.some(binding => binding.name === 'BUILD_SHA' && binding.text === pin.build_sha),
   'Mail relay telemetry build differs');
-  const path = live.path + '/settings';
-  await api(path, 'PATCH', { observability: enabled ? observability : disabledObservability });
-  await verifyObservability(api, path, enabled);
+  await api(live.path + '/script-settings', 'PATCH', {
+    observability: enabled ? observability : disabledObservability,
+  });
+  await verifyObservability(api, live.path + '/settings', enabled);
   await confirmLive();
   console.log(`Verified mail relay telemetry ${enabled ? 'enabled' : 'disabled'} on ${live.version}`);
 }
