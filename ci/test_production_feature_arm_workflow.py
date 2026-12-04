@@ -150,5 +150,38 @@ class IngestHyperdrivePreflightTest(unittest.TestCase):
         self.assertEqual(ran, ["python3 verify-logins", "node hyperdrive"])
 
 
+class HeadlessFlagWiringTest(unittest.TestCase):
+    """The headless flag comes only from the production Environment, reaches the pre-deploy verify and the
+    deploy on api-arm, and never reaches a disarm."""
+
+    FLAG = "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"
+    ARM_ONLY = "${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}"
+
+    def setUp(self):
+        self.jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+
+    def step(self, prefix):
+        (step,) = [s for s in self.jobs["production"]["steps"] if s.get("name", "").startswith(prefix)]
+        return step
+
+    def test_preflight_refuses_the_flag_outside_the_environment(self):
+        (guard,) = [s for s in self.jobs["preflight"]["steps"] if "UNPROTECTED_APPROVAL" in s.get("env", {})]
+        self.assertIn(f"vars.{self.FLAG} != ''", guard["env"]["UNPROTECTED_APPROVAL"])
+        self.assertIn('"$UNPROTECTED_APPROVAL" == false', guard["run"])
+        self.assertNotIn("environment", self.jobs["preflight"])
+
+    def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
+        for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):
+            with self.subTest(step=prefix):
+                self.assertEqual(self.step(prefix)["env"][self.FLAG], self.ARM_ONLY)
+        self.assertEqual(self.jobs["production"]["environment"], "production")
+        users = [s.get("name") for job in self.jobs.values() for s in job.get("steps", [])
+                 if self.FLAG in str(s.get("env", {}))]
+        self.assertEqual(users, ["Require an exact protected main dispatch with green CI",
+                                 "Verify Hyperdrives and record the serving rollback version",
+                                 "Deploy the API arm state, read it back and smoke the apex"])
+        self.assertNotIn(self.FLAG, str(self.jobs["production"].get("env", {})))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -92,13 +92,17 @@ production music is in Kofra storage. `/v1/credentials` and `ntk_` keys need
 only the ingest arm, so keys can be issued while headless playback stays off.
 Before treating headless playback as live, run the headless acceptance client
 (`workers/api/tests/api_acceptance.py --require-stream`) against
-`https://nntune.com` with a production key for a library track. It must get a
-`206` range read.
+`https://nntune.com` with the intended client's own key and Access token, on a
+library track held only in Kofra storage. It must get a `206` range read whose
+bytes match the known object.
 
 The apex stays behind Access. A machine client needs both its `ntk_` key and a
 Cloudflare Access service token included by its own `non_identity` policy on
 the production Access application. One token and one policy per client, so
-either can be revoked alone.
+either can be revoked alone. The first-launch Access verifier
+(`ci/production-first-launch.mjs`, used by the cutover and smoke-window phases)
+still expects exactly the owner and release-smoke policies, so remove the
+client policies before rerunning either phase and restore them afterwards.
 
 `stream.nntune.com` is a Workers custom domain on `nntune-stream`, attached by
 the operator outside the deploy lanes. After any Stream deploy, confirm it is
