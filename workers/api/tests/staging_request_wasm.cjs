@@ -3,8 +3,24 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { browser_playback_ready_test: playbackReady, dispatch_headers_test: dispatchHeaders,
-  staging_input_test: collect } =
+  staging_input_test: collect, text_binding_test: textBinding } =
   require(process.env.STAGING_BODY_WASM_JS);
+
+test('text bindings keep blank values distinct from absent bindings', () => {
+  const reads = [];
+  const env = new Proxy({ VAR: 'example', SECRET: 'synthetic', BLANK: '', OTHER: {} }, {
+    get(target, name, receiver) {
+      reads.push(name);
+      return Reflect.get(target, name, receiver);
+    },
+  });
+  assert.equal(textBinding(env, 'VAR'), 'example');
+  assert.equal(textBinding(env, 'SECRET'), 'synthetic');
+  assert.equal(textBinding(env, 'BLANK'), '');
+  assert.equal(textBinding(env, 'ABSENT'), undefined);
+  assert.deepEqual(reads, ['VAR', 'SECRET', 'BLANK', 'ABSENT']);
+  assert.equal(textBinding(env, 'OTHER'), undefined);
+});
 
 test('native dispatch reads only consumed headers with the platform normalization', () => {
   const request = new Request('https://example.test/v1/plays', {

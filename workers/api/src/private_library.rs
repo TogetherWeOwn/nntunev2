@@ -227,9 +227,9 @@ pub(crate) async fn page(
     user: &str,
     policy: &PrivateListening,
     max_title_bytes: Option<i32>,
-) -> Result<Vec<LibraryEntry>, StoreError> {
+) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
     let Some(scope) = &policy.library_scope else {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     };
     let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
     // The owner reads their own verified publications. Invitees still need
@@ -238,67 +238,91 @@ pub(crate) async fn page(
         concat!(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
-            ") ",
+            "), page AS (",
             include_str!("private_library_projection.sql"),
+            ", s.accepted_seq, s.track_id ",
             include_str!("private_library_owner_page.sql"),
-            " ORDER BY s.accepted_seq DESC, s.track_id LIMIT $8"
+            " ORDER BY s.accepted_seq DESC, s.track_id LIMIT $8",
+            ") SELECT page.*, access.allowed FROM access LEFT JOIN page ON true ",
+            "ORDER BY page.accepted_seq DESC, page.track_id"
         )
     } else {
         concat!(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
-            ") ",
+            "), page AS (",
             // The source title is NOT NULL. A NULL projection rejects the
             // page without transferring an oversized title to the Worker.
             include_str!("private_library_projection.sql"),
+            ", a.accepted_seq, a.track_id ",
             include_str!("private_library_page.sql"),
-            " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8"
+            " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8",
+            ") SELECT page.*, access.allowed FROM access LEFT JOIN page ON true ",
+            "ORDER BY page.accepted_seq DESC, page.track_id"
         )
     };
-    db.query_typed(
-        statement,
-        &[
-            (&user, Type::TEXT),
-            (&policy.owner_user_id, Type::TEXT),
-            (&policy.invite_ids, Type::INT8_ARRAY),
-            (&scope.environment_id, Type::TEXT),
-            (&scope.library_id, Type::TEXT),
-            (
-                &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
-                Type::INT8,
-            ),
-            (&None::<&str>, Type::TEXT),
-            (&limit, Type::INT8),
-            (&max_title_bytes, Type::INT4),
-        ],
-    )
-    .await
-    .map_err(|_| StoreError)?
-    .iter()
-    .map(|row| {
-        let id: String = row.try_get(0).map_err(|_| StoreError)?;
-        let position = |column| -> Result<Option<i16>, StoreError> {
-            Ok(i16::try_from(row.try_get::<_, i32>(column).map_err(|_| StoreError)?).ok())
-        };
-        Ok(LibraryEntry {
-            occurrence_key: format!("private:{id}"),
-            id,
-            like_target_id: None,
-            recording_mbids: row
-                .try_get::<_, Option<String>>(1)
-                .map_err(|_| StoreError)?
-                .into_iter()
-                .collect(),
-            release_mbid: row.try_get(2).map_err(|_| StoreError)?,
-            title: Some(row.try_get::<_, String>(3).map_err(|_| StoreError)?),
-            duration_ms: row.try_get(4).map_err(|_| StoreError)?,
-            track_no: position(5usize)?,
-            medium_no: position(6usize)?,
-            artist: None,
-            artist_mbid: None,
-            release: None,
-            art_url: None,
+    let rows = db
+        .query_typed(
+            statement,
+            &[
+                (&user, Type::TEXT),
+                (&policy.owner_user_id, Type::TEXT),
+                (&policy.invite_ids, Type::INT8_ARRAY),
+                (&scope.environment_id, Type::TEXT),
+                (&scope.library_id, Type::TEXT),
+                (
+                    &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
+                    Type::INT8,
+                ),
+                (&None::<&str>, Type::TEXT),
+                (&limit, Type::INT8),
+                (&max_title_bytes, Type::INT4),
+            ],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let first = rows.first().ok_or(StoreError)?;
+    if !first
+        .try_get::<_, bool>("allowed")
+        .map_err(|_| StoreError)?
+    {
+        return Ok(None);
+    }
+    // The left join supplies one row with a null track ID for an authorized
+    // account with no visible publications.
+    if first
+        .try_get::<_, Option<&str>>(0)
+        .map_err(|_| StoreError)?
+        .is_none()
+    {
+        return Ok(Some(Vec::new()));
+    }
+    rows.iter()
+        .map(|row| {
+            let id: String = row.try_get(0).map_err(|_| StoreError)?;
+            let position = |column| -> Result<Option<i16>, StoreError> {
+                Ok(i16::try_from(row.try_get::<_, i32>(column).map_err(|_| StoreError)?).ok())
+            };
+            Ok(LibraryEntry {
+                occurrence_key: format!("private:{id}"),
+                id,
+                like_target_id: None,
+                recording_mbids: row
+                    .try_get::<_, Option<String>>(1)
+                    .map_err(|_| StoreError)?
+                    .into_iter()
+                    .collect(),
+                release_mbid: row.try_get(2).map_err(|_| StoreError)?,
+                title: Some(row.try_get::<_, String>(3).map_err(|_| StoreError)?),
+                duration_ms: row.try_get(4).map_err(|_| StoreError)?,
+                track_no: position(5usize)?,
+                medium_no: position(6usize)?,
+                artist: None,
+                artist_mbid: None,
+                release: None,
+                art_url: None,
+            })
         })
-    })
-    .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }

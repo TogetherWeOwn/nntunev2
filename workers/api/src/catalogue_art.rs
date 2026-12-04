@@ -318,23 +318,27 @@ pub(super) async fn subsonic(
     }
 }
 
-pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Response) {
-    let (kind, key, field) = match path {
-        "/v1/artists" => ("artist", "mbid", "image_url"),
-        "/v1/releases" => ("release", "mbid", "art_url"),
-        detail if detail.starts_with("/v1/releases/") => ("release", "mbid", "art_url"),
-        "/v1/tracks" | "/v1/library" | "/api/library" => ("release", "release_mbid", "art_url"),
-        track if track.starts_with("/v1/tracks/") => ("release", "release_mbid", "art_url"),
-        _ => return,
-    };
-    let single = path.starts_with("/v1/tracks/");
-    if response.status != 200 {
-        return;
+fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match path {
+        "/v1/artists" => Some(("artist", "mbid", "image_url")),
+        "/v1/releases" => Some(("release", "mbid", "art_url")),
+        detail if detail.starts_with("/v1/releases/") => Some(("release", "mbid", "art_url")),
+        "/v1/tracks" | "/v1/library" | "/api/library" => {
+            Some(("release", "release_mbid", "art_url"))
+        }
+        track if track.starts_with("/v1/tracks/") => Some(("release", "release_mbid", "art_url")),
+        _ => None,
     }
-    let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
-        return;
-    };
-    let rows = match &mut body {
+}
+
+fn advertise(
+    origin: &str,
+    path: &str,
+    body: &mut serde_json::Value,
+    (kind, key, field): (&str, &str, &str),
+) {
+    let single = path.starts_with("/v1/tracks/");
+    let rows = match body {
         serde_json::Value::Array(rows) => rows.as_mut_slice(),
         item if single => std::slice::from_mut(item),
         list if list["items"].is_array() => list["items"]
@@ -350,7 +354,6 @@ pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Respo
         row[field] =
             public_art_url(origin, kind, row[key].as_str().unwrap_or_default(), "500").into();
     }
-    response.body = body.to_string();
 }
 
 const COLOR_FIELD: &str = "cover_dominant_color";
@@ -464,21 +467,31 @@ async fn stored_colors(env: &Env, releases: &[String]) -> HashMap<String, String
     found.into_iter().flatten().flatten().flatten().collect()
 }
 
-/// Fills `cover_dominant_color` on release and track rows from the values
-/// stored with each release's 250 px front cover.
-pub(super) async fn cover_colors(env: &Env, path: &str, response: &mut handlers::Response) {
-    if response.status != 200 {
+/// Checks the route before reading artwork configuration from the Worker.
+pub(super) fn response_origin(env: &Env, path: &str) -> Option<String> {
+    artwork_fields(path)?;
+    origin(env)
+}
+
+/// Advertises art URLs and cached cover colours using a single JSON pass.
+pub(super) async fn decorate(
+    env: &Env,
+    origin: &str,
+    path: &str,
+    response: &mut handlers::Response,
+) {
+    let Some(fields) = artwork_fields(path) else {
         return;
-    }
+    };
     let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
         return;
     };
+    advertise(origin, path, &mut body, fields);
     let releases = color_releases(path, &mut body);
-    if releases.is_empty() {
-        return;
+    if !releases.is_empty() {
+        let colors = stored_colors(env, &releases).await;
+        apply_colors(path, &mut body, &colors);
     }
-    let colors = stored_colors(env, &releases).await;
-    apply_colors(path, &mut body, &colors);
     response.body = body.to_string();
 }
 
@@ -534,6 +547,54 @@ mod color_tests {
             (A.to_owned(), "#2080c0".to_owned()),
             (B.to_owned(), "none".to_owned()),
         ])
+    }
+
+    #[test]
+    fn art_advertising_covers_paged_tracks_and_the_track_read() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
+        for (path, mut body) in [
+            ("/v1/tracks", serde_json::json!([row.clone()])),
+            (
+                "/v1/tracks",
+                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
+            ),
+            (
+                "/v1/tracks/11111111-2222-3333-4444-555555555555",
+                row.clone(),
+            ),
+        ] {
+            advertise(
+                "https://art.nntune.com",
+                path,
+                &mut body,
+                artwork_fields(path).unwrap(),
+            );
+            let url = body
+                .get("items")
+                .map(|items| &items[0])
+                .or_else(|| body.get(0))
+                .unwrap_or(&body)["art_url"]
+                .clone();
+            assert_eq!(url, want.as_str(), "{path}");
+        }
+    }
+
+    #[test]
+    fn art_advertising_rewrites_the_paged_tracks_envelope() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let mut body = serde_json::json!({"items": [row], "next_cursor": null});
+        let path = "/v1/tracks";
+        advertise(
+            "https://art.example",
+            path,
+            &mut body,
+            artwork_fields(path).unwrap(),
+        );
+        let want = format!("https://art.example/v1/art/release/{release}/500");
+        assert_eq!(body["items"][0]["art_url"], want.as_str());
     }
 
     #[test]

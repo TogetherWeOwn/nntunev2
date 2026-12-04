@@ -72,15 +72,21 @@ fn env_string(env: &Env, name: &str) -> Option<String> {
 }
 
 /// Presence-preserving env lookup: `Some("")` for a present-but-empty
-/// var, `None` only when neither secret nor var exists. Used for
+/// text binding, `None` when the binding is absent. Used for
 /// provisioning decisions where a blanked var (what a
 /// dashboard "clear this var" action leaves behind) must fail closed
 /// rather than read as absent.
 fn env_string_raw(env: &Env, name: &str) -> Option<String> {
-    env.secret(name)
-        .ok()
-        .map(|s| s.to_string())
-        .or_else(|| env.var(name).ok().map(|s| s.to_string()))
+    // workers-rs Secret and Var are aliases for the same StringBinding.
+    // Read text directly and avoid constructing errors for unset options.
+    let value =
+        worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from_str(name)).ok()?;
+    if value.is_undefined() {
+        return None;
+    }
+    value
+        .as_string()
+        .or_else(|| env.var(name).ok().map(|binding| binding.to_string()))
 }
 
 fn trial_database_armed(env: &Env) -> Option<bool> {
@@ -1752,14 +1758,17 @@ impl PgStore {
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
-    ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
-        let mut entries = crate::private_library::page(db, user_id, policy, max_title_bytes)
+    ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
+        let Some(mut entries) = crate::private_library::page(db, user_id, policy, max_title_bytes)
             .await
-            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?;
+            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+        else {
+            return Ok(None);
+        };
         if self.art_origin().is_some() {
             catalogue_art::enrich_private_entries(self, &mut entries).await;
         }
-        Ok(entries)
+        Ok(Some(entries))
     }
 
     /// Prepare an exact-target fold and commit it through the owned transaction.
@@ -6841,7 +6850,7 @@ impl Store for PgStore {
         &self,
         user_id: &str,
         policy: &crate::private_listening::PrivateListening,
-    ) -> Result<Vec<crate::catalogue::LibraryEntry>, StoreError> {
+    ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
         Self::bounded(
             async {
                 self.private_library_with_title_limit(
@@ -9814,6 +9823,7 @@ pub async fn subsonic_mount(
                                 Some(SUBSONIC_ROW_TEXT_BYTES),
                             )
                             .await
+                            .map(Option::unwrap_or_default)
                     },
                     TOTAL_TIMEOUT_MS,
                 )
@@ -10210,6 +10220,12 @@ pub fn dispatch_headers_test(req: worker::web_sys::Request) -> worker::js_sys::O
     result
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn text_binding_test(env: Env, name: &str) -> Option<String> {
+    env_string_raw(&env, name)
+}
+
 #[path = "catalogue_art.rs"]
 mod catalogue_art;
 
@@ -10442,10 +10458,11 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
                         .push(("x-nntune-smoke-version".into(), version));
                 }
             }
-            if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
-                catalogue_art::advertise(&origin, &path, &mut response);
-                // Boxed so the colour read adds no state to the dispatch future.
-                Box::pin(catalogue_art::cover_colors(&env, &path, &mut response)).await;
+            if served_method == "GET" && response.status == 200 {
+                if let Some(origin) = catalogue_art::response_origin(&env, &path) {
+                    // Boxed so the colour read adds no state to the dispatch future.
+                    Box::pin(catalogue_art::decorate(&env, &origin, &path, &mut response)).await;
+                }
             }
             response
         },
@@ -11364,41 +11381,6 @@ mod tests {
     }
 
     #[test]
-    fn art_advertising_covers_paged_tracks_and_the_track_read() {
-        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
-        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
-        for (path, body) in [
-            ("/v1/tracks", serde_json::json!([row.clone()])),
-            (
-                "/v1/tracks",
-                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
-            ),
-            (
-                "/v1/tracks/11111111-2222-3333-4444-555555555555",
-                row.clone(),
-            ),
-        ] {
-            let mut response = handlers::Response {
-                status: 200,
-                body: body.to_string(),
-                set_cookie: None,
-                retry_after: None,
-                extra_headers: Vec::new(),
-            };
-            catalogue_art::advertise("https://art.nntune.com", path, &mut response);
-            let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-            let url = body
-                .get("items")
-                .map(|items| &items[0])
-                .or_else(|| body.get(0))
-                .unwrap_or(&body)["art_url"]
-                .clone();
-            assert_eq!(url, want.as_str(), "{path}");
-        }
-    }
-
-    #[test]
     fn route_path_keeps_the_query_only_for_paged_lists() {
         for (method, url, want) in [
             (Method::Get, "/v1/tracks?limit=2", "/v1/tracks?limit=2"),
@@ -11410,21 +11392,6 @@ mod tests {
             let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
             assert_eq!(route_path(method, path.into(), parse), want, "{url}");
         }
-    }
-
-    #[test]
-    fn art_advertising_rewrites_the_paged_tracks_envelope() {
-        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
-        let mut response = handlers::not_found();
-        (response.status, response.body) = (
-            200,
-            serde_json::json!({"items": [row], "next_cursor": null}).to_string(),
-        );
-        catalogue_art::advertise("https://art.example", "/v1/tracks", &mut response);
-        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        let want = format!("https://art.example/v1/art/release/{release}/500");
-        assert_eq!(body["items"][0]["art_url"], want.as_str());
     }
 
     #[test]
@@ -12338,10 +12305,6 @@ mod tests {
         assert!(
             !raw_body.contains(".filter("),
             "env_string_raw must not filter: the only empty filter lives in env_string"
-        );
-        assert!(
-            raw_body.contains("env.secret(name)") && raw_body.contains("env.var(name)"),
-            "env_string_raw must stay the secret-then-var fallthrough, not delegate to the filtering lookup"
         );
         // `env_string` stays the single place that maps present-but-empty
         // to absent.
