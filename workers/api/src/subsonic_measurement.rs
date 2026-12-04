@@ -1,11 +1,10 @@
 //! Default-off staging fixture mount. There is no catalogue DB connector here.
 
 use nntune_subsonic::staging_rejection::{RejectionFormat, StagingRejection, StagingRejection::*};
-use subtle::ConstantTimeEq;
 use worker::js_sys::JsString;
-use worker::{web_sys, web_sys::Request, Env, Response, Result as WorkerResult};
-use zeroize::Zeroizing;
+use worker::{web_sys, Env, Response, Result as WorkerResult};
 
+use crate::staging_runner_auth::authorized_runner;
 use crate::subsonic_experiment_gate::{Deployment, Lease};
 use crate::subsonic_request_metadata::{is_ascii_literal, property, request_url};
 use crate::subsonic_staging::{request_header, respond_fixed_rejection};
@@ -70,45 +69,6 @@ fn admitted<'a>(
     Some((lease, Schedule::parse(cases)?))
 }
 
-// Store the bearer and its UTC window atomically, independently of QA auth.
-const MAX_RUNNER_AGE_SECONDS: u64 = 30 * 24 * 60 * 60;
-const RUNNER_BEARER_LEN: usize = 43; // Unpadded base64url of 32 random bytes.
-
-pub(crate) fn authorized_runner(request: &Request, env: &Env, now: u64, key: &str) -> Option<()> {
-    (var(env, "QA_CODE_SEAM").as_deref() == Some("1")).then_some(())?;
-    let binding = Zeroizing::new(env.secret(key).ok()?.to_string());
-    // v1:<issued>:<expires>:<bearer>, with at most two 20-digit u64s.
-    let mut fields = (binding.len() <= 45 + RUNNER_BEARER_LEN)
-        .then_some(binding.strip_prefix("v1:")?)?
-        .splitn(3, ':');
-    let timestamp = |raw: &str| {
-        (raw.len() <= 20 && raw.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| raw.parse::<u64>().ok())
-            .flatten()
-    };
-    let issued = timestamp(fields.next()?)?;
-    let expires = timestamp(fields.next()?)?;
-    let token = fields.next()?;
-    if !(issued..expires).contains(&now)
-        || expires - issued > MAX_RUNNER_AGE_SECONDS
-        || token.len() != RUNNER_BEARER_LEN
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return None;
-    }
-    // Cap the normalized JS header before copying into Rust. Compare only
-    // the fixed-length bearer bytes in constant time.
-    let value = request_header(request, "authorization")?;
-    if value.length() as usize != "Bearer ".len() + RUNNER_BEARER_LEN {
-        return None;
-    }
-    let value = Zeroizing::new(String::from(value));
-    let candidate = value.strip_prefix("Bearer ")?;
-    bool::from(candidate.as_bytes().ct_eq(token.as_bytes())).then_some(())
-}
-
 fn runner_case(
     request: &web_sys::Request,
     env: &Env,
@@ -136,12 +96,18 @@ fn reject(reason: StagingRejection) -> WorkerResult<Response> {
 /// Whether a measurement lease is configured: the first check [`mount`]
 /// makes. The fetch entry gates on it synchronously so requests without a
 /// lease never instantiate (or compile) the mount future.
-#[cfg(not(feature = "staging-body-wasm-test"))]
+#[cfg(all(
+    feature = "subsonic-staging-measurement",
+    not(feature = "staging-body-wasm-test")
+))]
 pub(super) fn leased(env: &Env) -> bool {
     var(env, "SUBSONIC_MEASUREMENT_LEASE").is_some()
 }
 
-#[cfg(not(feature = "staging-body-wasm-test"))]
+#[cfg(all(
+    feature = "subsonic-staging-measurement",
+    not(feature = "staging-body-wasm-test")
+))]
 pub(super) async fn mount(request: &web_sys::Request, env: &Env) -> Option<WorkerResult<Response>> {
     let raw = var(env, "SUBSONIC_MEASUREMENT_LEASE")?;
     let now_ms = worker::Date::now().as_millis();

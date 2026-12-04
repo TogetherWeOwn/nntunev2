@@ -235,7 +235,25 @@ mod ledger_wasm_test {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(
+    target_arch = "wasm32",
+    any(
+        feature = "encrypted-upload-caller",
+        feature = "staging-body-wasm-test",
+        feature = "billing-owned-wasm-test",
+        feature = "subsonic-staging-measurement"
+    )
+))]
+mod staging_runner_auth;
+
+#[cfg(all(
+    target_arch = "wasm32",
+    any(
+        feature = "staging-body-wasm-test",
+        feature = "billing-owned-wasm-test",
+        feature = "subsonic-staging-measurement"
+    )
+))]
 mod subsonic_measurement;
 
 mod request_reference;
@@ -259,7 +277,6 @@ pub async fn main(
     env: worker::Env,
     _ctx: worker::Context,
 ) -> worker::Result<worker::Response> {
-    // Admit measurement on the raw request before the SDK copies its URL.
     #[cfg(target_arch = "wasm32")]
     {
         // Box each branch behind `dyn Future` so its state machine compiles
@@ -271,6 +288,8 @@ pub async fn main(
             Box::pin(future)
         }
         let start_ms = worker_entry::now_millis();
+        // Experiment builds admit measurement before the SDK copies the URL.
+        #[cfg(feature = "subsonic-staging-measurement")]
         if subsonic_measurement::leased(&env) {
             if let Some(response) = boxed(subsonic_measurement::mount(&req, &env)).await {
                 let ray = req.headers().get("cf-ray").ok().flatten();

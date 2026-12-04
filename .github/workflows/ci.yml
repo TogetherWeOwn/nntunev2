@@ -2635,11 +2635,11 @@ jobs:
             -c 'SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()')
           test "$tls_ready" = t
           NODE_EXTRA_CA_CERTS="$cert" node --test workers/api/tests/fixtures/private_trial_cleanup_runner.cjs
-      - name: Exclude Subsonic deadline test markers from release WASM
+      - name: Exclude the Subsonic measurement mount and deadline test from release Wasm
         if: matrix.leg == 'bundles'
         run: |
-          if grep -aEq 'subsonic-connect-deadline-(proof|ok)' workers/api/build/index_bg.wasm; then
-            printf '%s\n' 'Subsonic deadline test marker found in release WASM' >&2
+          if grep -aEq 'SUBSONIC_MEASUREMENT_LEASE|subsonic-connect-deadline-(proof|ok)' workers/api/build/index_bg.wasm; then
+            printf '%s\n' 'Subsonic measurement or deadline test marker found in release Wasm' >&2
             exit 1
           else
             # Only a clean no-match passes; a missing or unreadable bundle fails.
@@ -2651,12 +2651,17 @@ jobs:
       - name: Exercise Worker routing with disposable PostgreSQL
         if: matrix.leg == 'bundles'
         run: |
+          set -euo pipefail
+          experiment="$RUNNER_TEMP/subsonic-measurement-build"
+          (cd workers/api && worker-build --release --out-dir "$experiment" -- --locked --features encrypted-upload-caller,subsonic-staging-measurement) 2>&1 | tee "$RUNNER_TEMP/worker-measurement.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-measurement.log"
           python3 -I workers/api/tests/test_worker_routing_postgres_smoke.py
           python3 -I workers/api/tests/test_pg_protocol_frames.py
           python3 -I workers/api/tests/test_pg_commit_barrier.py
           python3 -I workers/api/tests/test_pg_close_observer.py
           python3 -I workers/api/tests/test_commit_relay_fragmentation.py
-          python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture
+          python3 -I workers/api/tests/worker_routing_postgres_smoke.py --postgres-service --mirror-fixture \
+            --measurement-bundle "$experiment/worker/shim.mjs"
         env:
           NNTUNE_SMOKE_PG_PASSWORD: ci-throwaway
       - name: Exercise owned transport in a separate test Worker

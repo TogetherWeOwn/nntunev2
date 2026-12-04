@@ -35,6 +35,15 @@ class Helpers(unittest.TestCase):
         self.assertEqual(cfg["vars"]["INVITES_REQUIRED"], "1")
         self.assertNotIn("build", cfg)
 
+    def test_measurement_config_uses_its_own_bundle(self):
+        conn = smoke.conn_string(smoke.pg_settings(ENV), "nntune_smoke_ab")
+        bundle = Path('/tmp/measurement "fixture"/worker/shim.mjs')
+        cfg = tomllib.loads(smoke.wrangler_toml(
+            conn, SHA, binding="SUBSONIC_MEASUREMENT_DB", bundle=bundle))
+        self.assertEqual(cfg["main"], str(bundle))
+        self.assertEqual(cfg["hyperdrive"][0]["binding"], "SUBSONIC_MEASUREMENT_DB")
+        self.assertEqual(tomllib.loads(smoke.wrangler_toml(conn, SHA))["main"], str(smoke.BUNDLE))
+
     def test_fail_closed_settings(self):
         for env in ({}, {**ENV, "NNTUNE_SMOKE_PG_HOST": "example.com"},
                     {**ENV, "NNTUNE_SMOKE_PG_ADMIN_DB": "x;drop"}):

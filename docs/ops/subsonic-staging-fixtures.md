@@ -1,7 +1,9 @@
 # Inert Subsonic staging fixtures
 
-These recipes contain only authored synthetic data. The measurement mount
-remains off by default. In a separately authorized window, the trusted
+These recipes contain only authored synthetic data. Ordinary staging and
+production API builds omit the measurement mount. A separately authorized
+experiment build must enable the `subsonic-staging-measurement` Cargo feature
+and satisfy the runtime admission checks below. In that window, the trusted
 `SUBSONIC_MEASUREMENT_LEASE` appends `;` and a nonempty comma-separated
 allowlist of case IDs to the existing v1 lease fields. The entire value is
 bounded to 640 bytes. Unknown, duplicate or empty entries invalidate the whole
