@@ -2473,6 +2473,44 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(jobSection(deployWorkflow, 'staging-web')).toContain('command: deploy --env staging');
   });
 
+  test('disarmed staging identity retries transient reads and fails closed on refusals', () => {
+    const api = jobSection(deployWorkflow, 'staging-api');
+    const step = api.split('      - name: Verify disarmed private trial database identities\n')[1]!.split('\n      - ')[0]!;
+    const body = step.split('        run: |\n')[1]!.replace(/^          /gm, '');
+    const shim = `
+      RUNNER_TEMP=$(dirname "$GITHUB_OUTPUT")
+      sleep() { :; }
+      curl() {
+        cat >/dev/null
+        echo request >> "$GITHUB_OUTPUT"
+        count=$(wc -l < "$GITHUB_OUTPUT")
+        result=$(printf '%s' "$PROBE_RESULTS" | tr ' ' '\\n' | sed -n "\${count}p")
+        case "$result" in
+          curl-*) return "\${result#curl-}" ;;
+          *) printf '%s' "$result" ;;
+        esac
+      }
+      python3() { echo validate >> "$GITHUB_OUTPUT"; echo matched; }
+    `;
+    for (const [responses, status, requests, validations] of [
+      ['curl-28 404 502 200', 0, 4, 1],
+      ['curl-28 curl-28 curl-28 curl-28 curl-28 200', 1, 5, 0],
+      ['429 429 429 429 429 200', 1, 5, 0],
+      ['curl-63 200', 1, 1, 0],
+      ['403 200', 1, 1, 0],
+      ['503 200', 1, 1, 1],
+    ] as const) {
+      const result = runShell(shim + body, {
+        ...dummyPair, API_IDENTITY: 'pinned', PRIVATE_TRIAL_IDENTITY_MODE: 'app',
+        PRIVATE_TRIAL_IDENTITY_TOKEN: 'synthetic', PROBE_RESULTS: responses,
+      });
+      expect(result.status, responses).toBe(status);
+      expect(result.output.match(/^request$/gm) ?? [], responses).toHaveLength(requests);
+      expect(result.output.match(/^validate$/gm) ?? [], responses).toHaveLength(validations);
+      expect(result.output.includes('matched'), responses).toBe(status === 0);
+    }
+  });
+
   test('no workers/ path or production-environment deploy step outside the evidenced backend lanes', () => {
     assertNoBackendPath(jobsBody);
   });
