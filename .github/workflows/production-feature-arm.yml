@@ -94,9 +94,15 @@ jobs:
       KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
     steps:
       - name: Recheck protected authorization under the mutation lock
+        env:
+          HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}
+          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}
         run: |
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          # Presence only: migration custody exists for app-migrate and for no other phase.
+          want=false; [[ "$PHASE" != app-migrate ]] || want=true
+          [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" ]]
           # Job deadline, so activation can prove its recovery window still remains.
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -114,7 +120,7 @@ jobs:
           KOFRA_S3_RO_ACCESS_KEY_ID: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
-      # The admission pins the provider backup taken for this window, the exact SHA, manifest and ledger head.
+      # The admission pins the provider backup taken for this window, the exact SHA and manifest.
       - name: Apply pending app migrations inside the reviewed backup window
         if: inputs.phase == 'app-migrate'
         env:

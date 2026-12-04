@@ -1610,25 +1610,45 @@ Record the recovery entry point, operator, triggers and 30-minute watch before p
 
 Once the apex is routed, `production-first-launch` refuses `migrate` and `api`.
 Release one green main SHA, with a passed staging push deploy, in order. Each
-dispatch is on main at that SHA, after one release approval (§2 step 8), with
+dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
 temporary production Environment authority that is withdrawn afterwards.
 
-1. **App migrations**, before every API release. Read the production ledger
-   (read-only) and compare it with the candidate manifest's `target = "app"`
-   entries. Take a fresh PlanetScale backup and read it back, then dispatch
-   `production-feature-arm` phase `app-migrate`. With no pending entries, the
-   phase is a no-op that proves the ledger is complete; dispatch the API only
-   after it succeeds. `PRODUCTION_DATABASE_ADMISSION` holds `sha`,
-   `manifest_sha256`, `baseline: "backup"`, `branch_id`, `direct_host`,
-   `migrator_login`, `database_oid`, `ledger_head` (the last applied app
-   migration), a `window` of at most one hour, and the provider readback of
-   the backup: `id`, `created_at` (at most 15 minutes before the window
-   starts), `state: "success"`, the same `branch_id`, and `expires_at` at least
-   a day after the window. The ledger must hold every app migration through
-   `ledger_head` with its manifest checksum. Each pending app file applies in
-   its own transaction and starts only while four minutes of the window
-   remain. A retry after a partial apply pins the new ledger head. Mirror
-   migrations stay with the mirror lane and its single writer.
+1. **App migrations**, before every API release. Take a fresh PlanetScale
+   backup and read it back, then dispatch `production-feature-arm` phase
+   `app-migrate` with `PRODUCTION_MIGRATOR_URL` and
+   `PRODUCTION_DATABASE_ADMISSION` set in the production Environment. These
+   two secrets must exist only for this dispatch: every other phase refuses
+   while either is present. Delete both and revoke the migrator password
+   after the run, whether it succeeded, failed or was cancelled.
+   `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN` and
+   `PRODUCTION_DATABASE_OID` must already hold the serving database identity;
+   the admission must match them. The admission is one JSON object, with
+   every time in integer Unix seconds:
+
+   ```json
+   {"sha": "<40-hex release SHA>", "manifest_sha256": "<sha256 of migrations/manifest.toml>",
+    "baseline": "backup", "branch_id": "<runtime login suffix>",
+    "direct_host": "<PRODUCTION_DB_HOST>", "migrator_login": "<role>.<branch_id>",
+    "database_oid": "<PRODUCTION_DATABASE_OID>",
+    "window": {"start": 1800000000, "end": 1800001800},
+    "backup": {"id": "<backup id>", "state": "success", "branch_id": "<branch_id>",
+               "created_at": 1799999880, "expires_at": 1800088200}}
+   ```
+
+   Copy `backup` from the provider readback: convert its timestamps to Unix
+   seconds and its `database_branch.id` to `branch_id`. The backup must finish
+   within the 15 minutes before `window.start`, and must not expire until a day
+   after `window.end`. The window lasts at most one hour.
+
+   The lane first checks that the ledger is an owner-written base table next
+   to the launch tables. It then runs the shared runner over every app entry
+   in manifest order. Recorded entries, including `renamed_from` names, are
+   verified and skipped; pending files apply one transaction each. One minute
+   before `window.end` the runner's whole process group is killed, so nothing
+   commits later and a retry resumes from the ledger. The run succeeds only if
+   the ledger then records every app entry exactly once. With nothing pending
+   it is a no-op that proves this. Mirror migrations stay with the mirror lane
+   and its single writer.
 
 ### Production promotion publishes a CalVer release
 
