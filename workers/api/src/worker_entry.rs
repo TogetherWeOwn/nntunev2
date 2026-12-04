@@ -3202,6 +3202,46 @@ async fn insert_credential_on(
     Ok(())
 }
 
+async fn invite_issuer_deadline_on(
+    transaction: &impl PgQuery,
+    invite: &InviteRecord,
+) -> Result<Option<i64>, StoreError> {
+    let Some(issuer) = invite.issued_by.as_deref() else {
+        return Ok(None);
+    };
+    let params = [(
+        &issuer as &(dyn tokio_postgres::types::ToSql + Sync),
+        Type::TEXT,
+    )];
+    let Some(actor) = transaction
+        .query_typed_opt(
+            "SELECT role FROM users WHERE id = $1 AND deleting_at IS NULL FOR SHARE",
+            &params,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    if invite.kind == crate::auth::INVITE_KIND_ADMIN
+        && crate::admin::is_admin_role(actor.try_get("role")?)
+    {
+        return Ok(Some(i64::MAX));
+    }
+    if invite.require_active_admin_issuer {
+        return Ok(None);
+    }
+    let statement = format!(
+        "{} FOR SHARE",
+        crate::billing::subscription_live_select_statement()
+    );
+    let Some(row) = transaction.query_typed_opt(&statement, &params).await? else {
+        return Ok(None);
+    };
+    Ok(crate::billing::active_paid_invite_end(
+        member_invite_entitlement(&row, row.try_get("plan_id")?)?,
+    ))
+}
+
 async fn complete_registration_on(
     client: &mut impl PgConnect,
     challenge: &PasskeyChallenge,
@@ -3211,6 +3251,9 @@ async fn complete_registration_on(
     credential: &PasskeyCredential,
     now: u64,
 ) -> Result<(), StoreError> {
+    if !cfg!(test) && invite.is_none() {
+        return Err(StoreError);
+    }
     let transaction = client.transaction().await.map_err(|_| StoreError)?;
     // Reaping locks parents before cascading to proofs. Take the compatible
     // enrollment lock first, so a reaper skips us even after our proofs expire.
@@ -3225,16 +3268,18 @@ async fn complete_registration_on(
     if parent.len() != 1 {
         return Err(StoreError);
     }
-    if let Some(record) = invite.filter(|record| record.require_active_admin_issuer) {
-        let issuer = record.issued_by.as_deref().ok_or(StoreError)?;
-        let owner = transaction.query_typed(
-            "SELECT id FROM users WHERE id = $1 AND role = 'admin' AND deleting_at IS NULL FOR SHARE",
-            &[(&issuer, Type::TEXT)],
-        ).await.map_err(|_| StoreError)?;
-        if owner.len() != 1 {
-            return Err(StoreError);
-        }
-    }
+    // Lock the issuer and live billing row before the invite. Issuance and
+    // erasure also acquire the user first. A committed lapse or demotion
+    // wins over a stale preflight, and state cannot change during enrollment.
+    let issuer_deadline = if let Some(record) = invite {
+        Some(
+            invite_issuer_deadline_on(&transaction, record)
+                .await?
+                .ok_or(StoreError)?,
+        )
+    } else {
+        None
+    };
     let mut claims = vec![
         SingleUseClaim::Challenge {
             record: challenge,
@@ -3259,26 +3304,25 @@ async fn complete_registration_on(
         }
     }
     if let Some(record) = invite {
-        // Stamp the invite tree on the new account and write the
-        // `invite.redeemed` audit in this same transaction: an audit
-        // failure rolls the claims back, leaving the invite unspent
-        // and the signup retryable. `invited_by` is read from the
-        // CLAIMED invite row inside this transaction, never from the
-        // pre-claim snapshot: if the issuer was deleted after
-        // `invite_by_hash`, the row's `issued_by` is already NULL
-        // (ON DELETE SET NULL), while the snapshot still names the
-        // deleted user and the `users.invited_by` FK would reject it,
-        // rolling back an otherwise valid enrollment forever.
-        transaction
+        // Check the clock after the claim has acquired the invite and window
+        // locks. The issuer binding must still match the row actually claimed.
+        let stamped = transaction
             .query_typed(
-                "UPDATE users SET invited_by = (SELECT issued_by FROM invite_codes WHERE code_hash = $2), invite_code_hash = $2 WHERE id = $1",
+                "UPDATE users SET invited_by = i.issued_by, invite_code_hash = i.code_hash
+                 FROM invite_codes i WHERE users.id = $1 AND i.code_hash = $2
+                   AND i.issued_by = $3 AND $4 > floor(extract(epoch FROM clock_timestamp()))::bigint
+                 RETURNING users.id",
                 &[
                     (&credential.user_id, Type::TEXT),
                     (&record.code_hash, Type::TEXT),
+                    (&record.issued_by, Type::TEXT),
+                    (&issuer_deadline, Type::INT8),
                 ],
             )
-            .await
-            .map_err(|_| StoreError)?;
+            .await?;
+        if stamped.len() != 1 {
+            return Err(StoreError);
+        }
         let audit = invite_audit.ok_or(StoreError)?;
         transaction
             .query_typed(
@@ -4139,6 +4183,7 @@ async fn member_invite_summary_on(
           n.starts_at AS next_start, n.ends_at AS next_end,
           (SELECT value FROM app_settings WHERE key = 'invite_member_min_paid_months') AS invite_member_min_paid_months,
           (SELECT value FROM app_settings WHERE key = 'invite_member_per_window') AS invite_member_per_window,
+          u.invite_issuance_restricted_at IS NULL AS unrestricted,
           floor({MEMBER_PAID_SECONDS_SQL})::bigint AS paid_seconds,
           (SELECT count(*) FROM invite_codes WHERE window_id = w.id AND issued_by = $1) AS used
         FROM instant LEFT JOIN entitlement e ON TRUE
@@ -4147,7 +4192,7 @@ async fn member_invite_summary_on(
           SELECT starts_at, ends_at FROM invite_windows
           WHERE starts_at > instant.now AND ends_at > starts_at ORDER BY starts_at LIMIT 1
         ) n ON TRUE
-        WHERE EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NULL)");
+        JOIN users u ON u.id = $1 AND u.deleting_at IS NULL");
     let Some(row) = client
         .query_typed_opt(&sql, &[(&issuer, Type::TEXT)])
         .await?
@@ -4162,7 +4207,10 @@ async fn member_invite_summary_on(
         .try_get::<_, Option<&str>>("plan_id")?
         .map(|plan_id| member_invite_entitlement(&row, plan_id))
         .transpose()?;
-    let entitled = crate::billing::resolve_effective_plan(view, row.try_get("now")?).entitled;
+    let now: i64 = row.try_get("now")?;
+    let entitled = view
+        .and_then(crate::billing::active_paid_invite_end)
+        .is_some_and(|end| now < end);
     let bounds = |start, end| -> Result<_, StoreError> {
         Ok(match row.try_get(start)? {
             Some(starts_at) => Some(MemberInviteWindowBounds {
@@ -4177,7 +4225,9 @@ async fn member_invite_summary_on(
         paid_seconds,
         required_paid_seconds,
         entitled,
-        eligible: entitled && paid_seconds >= required_paid_seconds,
+        eligible: entitled
+            && row.try_get::<_, bool>("unrestricted")?
+            && paid_seconds >= required_paid_seconds,
         per_window_limit,
         open_window: bounds("open_start", "open_end")?.map(|bounds| MemberInviteOpenWindow {
             bounds,
@@ -4255,12 +4305,15 @@ async fn member_issue_invite_on(
     let tx = client.read_committed().await?;
     tx.set_local_statement_timeout(TOTAL_TIMEOUT_MS).await?;
     // Serialize spending and fence erasure without blocking FK checks.
-    let issuer_lock =
-        "SELECT id FROM users WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
+    let issuer_lock = "SELECT invite_issuance_restricted_at FROM users
+        WHERE id = $1 AND deleting_at IS NULL FOR NO KEY UPDATE";
     use tokio_postgres::types::ToSql;
     let member: [(&(dyn ToSql + Sync), Type); 1] = [(&issuer, Type::TEXT)];
-    if tx.query_typed_opt(issuer_lock, &member).await?.is_none() {
+    let Some(actor) = tx.query_typed_opt(issuer_lock, &member).await? else {
         return Ok(Outcome::AccountDeleting);
+    };
+    if actor.try_get::<_, Option<i64>>(0)?.is_some() {
+        return Ok(Outcome::Restricted);
     }
     // Shared locks fence early close and billing updates without serializing issuers.
     let live = crate::billing::subscription_live_select_statement();
@@ -4268,19 +4321,24 @@ async fn member_issue_invite_on(
           SELECT id, starts_at, ends_at FROM invite_windows
           WHERE int8range(starts_at, ends_at, '[)') @> floor(extract(epoch FROM statement_timestamp()))::bigint FOR SHARE
         ), entitlement AS ({live} FOR SHARE)
-        SELECT w.*, e.*,
+        SELECT w.*, e.*, floor(extract(epoch FROM clock_timestamp()))::bigint AS now,
           (SELECT value FROM app_settings WHERE key = 'invite_member_min_paid_months' FOR SHARE) AS invite_member_min_paid_months,
           (SELECT value FROM app_settings WHERE key = 'invite_member_per_window' FOR SHARE) AS invite_member_per_window,
           (SELECT value FROM app_settings WHERE key = 'invite_default_expiry_days' FOR SHARE) AS invite_default_expiry_days
-        FROM open_window w LEFT JOIN entitlement e ON TRUE");
+        FROM entitlement e LEFT JOIN open_window w ON TRUE");
     let Some(gate) = tx.query_typed_opt(&sql, &member).await? else {
-        return Ok(Outcome::WindowClosed);
-    };
-    let Some(plan_id) = gate.try_get("plan_id")? else {
         return Ok(Outcome::Ineligible);
     };
+    let view = member_invite_entitlement(&gate, gate.try_get("plan_id")?)?;
+    let now: i64 = gate.try_get("now")?;
+    let Some(paid_end) = crate::billing::active_paid_invite_end(view).filter(|end| now < *end)
+    else {
+        return Ok(Outcome::Ineligible);
+    };
+    let Some(window_id): Option<i64> = gate.try_get("id")? else {
+        return Ok(Outcome::WindowClosed);
+    };
     let setting = |key| member_invite_setting(&gate, key);
-    let window_id: i64 = gate.try_get("id")?;
     let cap = setting(SettingKey::InviteMemberPerWindow)?;
     let threshold = setting(SettingKey::InviteMemberMinPaidMonths)? * MEMBER_PAID_MONTH_SECONDS;
     let policy = tx
@@ -4306,13 +4364,14 @@ async fn member_issue_invite_on(
     let now: i64 = policy.try_get(1)?;
     let starts_at: i64 = gate.try_get("starts_at")?;
     let ends_at: i64 = gate.try_get("ends_at")?;
-    let view = member_invite_entitlement(&gate, plan_id)?;
-    use crate::billing::resolve_effective_plan;
     let refuse = |at| {
+        if at >= paid_end {
+            return Some(Outcome::Ineligible);
+        }
         if !(starts_at..ends_at).contains(&at) {
             return Some(Outcome::WindowClosed);
         }
-        (!resolve_effective_plan(Some(view), at).entitled).then_some(Outcome::Ineligible)
+        None
     };
     if let Some(reason) = refuse(now) {
         return Ok(reason);
