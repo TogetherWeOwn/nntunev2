@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio_postgres::Client;
 
+use crate::private_catalogue_read::{lookup_scoped, resolve, PublicationPins};
 use crate::private_playback::{
     browser::{BrowserScope, ServiceOpen},
     PrivatePlayback,
@@ -100,9 +101,22 @@ pub(super) async fn exercise(
             .await
             .unwrap()
     };
-    // Catalogue resolution reads the receipt's own extra slot.
-    let lease = crate::worker_entry::query_play_lease_row(&*writer, bot, &second.relay().lease.play_id);
-    assert_eq!(lease.await.unwrap().as_ref(), Some(&second.relay().lease));
+    // The production resolver authorizes against the receipt's own extra
+    // slot while slot 0 holds the Subsonic play.
+    let (music, row) = lookup_scoped(&*writer, track, scope.publication, None, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let pins = PublicationPins {
+        environment: scope.publication.environment,
+        library: scope.publication.library,
+        accepted_seq: row.get("accepted_seq"),
+        provider_configuration: scope.publication.provider_configuration,
+        bucket: scope.publication.bucket,
+        version: music.locator.binding().storage_pin().unwrap(),
+    };
+    let resolved = resolve(writer, second.relay(), &pins, service.grant_secret, SystemTime::now);
+    assert!(resolved.await.unwrap().is_some(), "an extra-slot grant resolves");
     let grant = first.relay().grant.token.clone();
     assert!(load(writer, &grant, false).await.is_none(), "headless off");
     let loaded = load(writer, &grant, true).await.unwrap();
