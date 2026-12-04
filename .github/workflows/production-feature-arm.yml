@@ -1,9 +1,10 @@
 name: production-feature-arm
 
-# Post-launch production arm for programmatic ingest and Kofra playback. Each phase is one
-# protected dispatch from main, admitted by the production Environment's
-# PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch
-# workflow refuses once the apex is routed, so this lane owns later API arms.
+# Post-launch production lane for the API: releases, programmatic ingest and Kofra playback.
+# Each phase is one protected dispatch from main, admitted by the production Environment's
+# PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch workflow
+# refuses once the apex is routed, so this lane owns later API releases, arms and app
+# migrations: app-migrate applies pending app migrations after a provider backup.
 # Playback phase order and custody rotation: docs/ops/production-playback-arm.md.
 on:
   workflow_dispatch:
@@ -12,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [ingest-database, ingest-hyperdrive, api-arm, api-disarm, stream-arm, stream-disarm]
+        options: [app-migrate, ingest-database, ingest-hyperdrive, api-arm, api-disarm, stream-arm, stream-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -43,10 +44,12 @@ jobs:
           DEPLOY_SHA: ${{ inputs.sha }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' }}
+          # Presence only, outside the production Environment: migration custody must never be inherited.
+          UNPROTECTED_MIGRATION: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$UNPROTECTED_MIGRATION" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
@@ -111,6 +114,19 @@ jobs:
           KOFRA_S3_RO_ACCESS_KEY_ID: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
+      # The admission pins the provider backup taken for this window, the exact SHA, manifest and ledger head.
+      - name: Apply pending app migrations inside the reviewed backup window
+        if: inputs.phase == 'app-migrate'
+        env:
+          PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
+        run: |
+          set -euo pipefail
+          if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+          python3 -EsB .github/scripts/production_migrate.py successor >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
         env:
