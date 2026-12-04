@@ -7,7 +7,8 @@ created in (and dropped from) the service, migrated from migrations/manifest.tom
 Proves Worker -> PostgreSQL via POST /v1/auth/passkey/login/start (reads the
 inserted auth_challenges row back), marker-based magic admission and signup
 reaping, plus non-/rest and /rest routing controls.
-/rest is checked inert and armed with synthetic credentials, not live staging.
+/rest is checked inert and armed with synthetic credentials. The separate
+measurement exercise runs the prebuilt --measurement-bundle entry point.
 By default a synthetic API-key Subsonic fixture (synthetic_subsonic_fixture.py) is seeded
 into the same disposable database and /rest must stay inert against it (--no-fixture skips;
 --mirror-fixture also applies the mirror-target migrations and seeds mb_* rows).
@@ -15,7 +16,7 @@ into the same disposable database and /rest must stay inert against it (--no-fix
 Env: NNTUNE_SMOKE_PG_PASSWORD (required), _HOST (loopback, 127.0.0.1), _PORT (5432),
 _USER (postgres), _ADMIN_DB (nntune_ci). Needs node and a host psql client.
 
-    python3 -I workers/api/tests/worker_routing_postgres_smoke.py [--wrangler PATH]
+    python3 -I workers/api/tests/worker_routing_postgres_smoke.py --measurement-bundle PATH
 """
 import argparse, base64, hashlib, hmac, importlib.util, json, os, re, runpy, secrets, shutil, socket, string, subprocess
 import sys, tempfile, time, tomllib, urllib.error, urllib.parse, urllib.request
@@ -77,11 +78,11 @@ def conn_string(s, db):
     return f"postgresql://{s['user']}:{pw}@{s['host']}:{s['port']}/{db}?sslmode=disable"
 
 
-def wrangler_toml(conn, sha, mirror=False, *, vars_block="", binding="HYPERDRIVE"):
+def wrangler_toml(conn, sha, mirror=False, *, vars_block="", binding="HYPERDRIVE", bundle=BUNDLE):
     check(re.fullmatch(r"[0-9a-f]{40}", sha), "build sha must be 40 lowercase hex")
-    check('"' not in conn and "\\" not in conn and '"' not in str(BUNDLE), "unsupported characters")
+    check('"' not in conn and "\\" not in conn, "unsupported characters")
     return f'''name = "nntune-api-routing-smoke"
-main = "{BUNDLE}"
+main = {json.dumps(str(bundle), ensure_ascii=False)}
 compatibility_date = "2026-10-01"
 
 [vars]
@@ -344,18 +345,19 @@ def smoke(base, s, db, fx=None, mirror=False):
         fixture_inert(base, q, fx, mirror)
 
 
-def measurement_fetch(tmp, wrangler, env, s, db, sha, fx, redact, runner, shared):
+def measurement_fetch(tmp, bundle, wrangler, env, s, db, sha, fx, redact, runner, shared):
     now = int(time.time())
     (tmp / ".dev.vars").write_text(dev_vars(fx) + f"QA_AUTH_TOKEN={shared}\n"
                                    f"SUBSONIC_MEASUREMENT_RUNNER=v1:{now}:{now + 600}:{runner}\n")
-    for enabled in (1, 0):
+    for variant, enabled, entry in (("1", 1, bundle), ("0", 0, bundle), ("release", 1, BUNDLE)):
         extra = f'''QA_CODE_SEAM = "1"
 SUBSONIC_MEASUREMENT_STAGE = "staging"
 SUBSONIC_MEASUREMENT_ENABLE = "{enabled}"
 SUBSONIC_MEASUREMENT_LEASE = "v1:{sha}:{now}:{now + 600}:ci-fixture-active;small,empty,charge-below,charge-exact,charge-over"
 '''
-        (tmp / f"measurement-{enabled}.toml").write_text(wrangler_toml(
-            conn_string(s, db), sha, vars_block=extra, binding="SUBSONIC_MEASUREMENT_DB"))
+        (tmp / f"measurement-{variant}.toml").write_text(wrangler_toml(
+            conn_string(s, db), sha, vars_block=extra, binding="SUBSONIC_MEASUREMENT_DB",
+            bundle=entry))
     script = Path(__file__).with_name("subsonic_measurement_fetch.cjs")
     proc = subprocess.Popen([shutil.which("node"), "--unhandled-rejections=strict", str(script), str(wrangler), ORIGIN],
                             cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -418,11 +420,17 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--wrangler")
     ap.add_argument("--no-fixture", action="store_true", help="skip the synthetic Subsonic fixture")
+    ap.add_argument("--measurement-bundle", type=Path, help="opt-in measurement Worker shim.mjs")
     ap.add_argument("--mirror-fixture", action="store_true", help="also seed mirror-target tables")
     ap.add_argument("--postgres-service", action="store_true", help="accepted; service mode is the only mode")
     try:
         args = ap.parse_args(argv)
         check(not (args.no_fixture and args.mirror_fixture), "--mirror-fixture needs the fixture")
+        if not args.no_fixture:
+            check(args.measurement_bundle is not None, "the fixture needs --measurement-bundle")
+            args.measurement_bundle = args.measurement_bundle.resolve()
+            check(args.measurement_bundle.is_file() and args.measurement_bundle != BUNDLE.resolve(),
+                  "the fixture needs a separate opt-in measurement Worker bundle")
         s, wrangler, sha = prerequisites(args)
     except Failure as err:
         print(f"FAIL: {err}", file=sys.stderr)
@@ -494,7 +502,8 @@ def main(argv=None):
             secrets_out.extend((runner, shared))
             measurement = tmp / "measurement"
             measurement.mkdir()
-            measurement_fetch(measurement, wrangler, env, s, db, sha, fx, redact, runner, shared)
+            measurement_fetch(measurement, args.measurement_bundle, wrangler, env, s, db,
+                              sha, fx, redact, runner, shared)
     except (Failure, subprocess.TimeoutExpired) as err:
         print(f"FAIL: {redact(str(err))}", file=sys.stderr)
         failed = True

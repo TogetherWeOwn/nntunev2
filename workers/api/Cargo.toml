@@ -71,6 +71,8 @@ worker = "0.9"
 [features]
 encrypted-upload-caller = ["dep:nntune-ingest"]
 staging-fixture-cleanup = ["encrypted-upload-caller"]
+# For separately authorized synthetic measurement builds only.
+subsonic-staging-measurement = []
 postgres-tests = []
 # Exposes the fulfilment worker's in-memory store and ingest fake to tests.
 request-fulfilment-test-support = []

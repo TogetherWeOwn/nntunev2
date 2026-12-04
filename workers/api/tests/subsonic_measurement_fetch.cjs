@@ -131,12 +131,24 @@ async function main() {
   peer.listen(0, '127.0.0.1');
   await listening;
   try {
-    const config = readFileSync('measurement-1.toml', 'utf8').replace(
+    const withSilentPeer = (config) => config.replace(
       /^localConnectionString = .*$/m,
       // The local Hyperdrive binding requires a password field even though
       // the silent peer never requests authentication.
       `localConnectionString = "postgresql://fixture:unused@127.0.0.1:${peer.address().port}/fixture?sslmode=disable"`,
     );
+    writeFileSync('measurement-release.toml', withSilentPeer(readFileSync('measurement-release.toml', 'utf8')));
+    const releaseWorker = await start('release');
+    try {
+      const response = await fetchWith(releaseWorker)('getAlbum', albumParams, headers);
+      assert.equal(response.status, 200);
+      assert.equal((await response.json())['subsonic-response'].error.code, 44);
+    } finally {
+      await releaseWorker.dispose();
+    }
+    assert.equal(connections, 0, 'ordinary release must ignore active measurement settings');
+
+    const config = withSilentPeer(readFileSync('measurement-1.toml', 'utf8'));
     // Shift the active window into the past without changing its duration.
     // The release Worker still uses its own UTC clock.
     const expired = config.replace(

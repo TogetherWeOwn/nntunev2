@@ -430,7 +430,7 @@ pub(crate) async fn probe_identity(
         Some("app") => &[APP_BINDING],
         _ => return handlers::not_found(),
     };
-    let authorized = crate::subsonic_measurement::authorized_runner(
+    let authorized = crate::staging_runner_auth::authorized_runner(
         req.inner(),
         env,
         now_millis() / 1000,
