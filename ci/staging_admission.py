@@ -982,6 +982,18 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         require(other.get("status") == "completed" and other.get("conclusion") in TERMINAL_CONCLUSIONS and
                 timestamp(other.get("updated_at")) <= opening,
                 "private staging comparison intervened; fresh journey required")
+        # A completed run can leave Stream armed if cancellation interrupted rollback.
+        other_id = decimal(other.get("id"))
+        jobs = actions.attempt_jobs(other_id, "1")
+        admitted = [job for job in jobs if job.get("name") == "Capture staging baseline"]
+        rolled_back = [job for job in jobs if job.get("name") == "Restore staging baseline"]
+        require(not jobs or len(admitted) == 1 and
+                (admitted[0].get("conclusion") in ("failure", "skipped", "cancelled", "timed_out") or
+                 len(rolled_back) == 1 and rolled_back[0].get("conclusion") == "success") and
+                all(decimal(job.get("run_id")) == other_id and decimal(job.get("run_attempt")) == "1"
+                    and job.get("head_sha") == other.get("head_sha") and job.get("status") == "completed"
+                    for job in (*admitted, *rolled_back)),
+                "private staging comparison restoration unverified")
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
     run_identity(latest)

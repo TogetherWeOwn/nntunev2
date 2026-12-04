@@ -2385,7 +2385,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'private_trial_comparison_phase: upload\n', 'private_trial_comparison_phase: all\n',
       'private_trial_comparison_phase: app\n', 'private_trial_comparison_phase: serial\n',
     ]);
-    expect(jobSection(comparison, 'restore')).toContain("if: always() && needs.admit.result == 'success'");
+    expect(jobSection(comparison, 'restore')).toContain("if: always() && github.run_attempt == 1 && needs.admit.result == 'success'");
     const step = jobSection(deployWorkflow, 'gate')
       .split('      - name: Admit phase of the locked private staging comparison\n')[1]!.split('\n      - ')[0]!;
     const body = step.split('        run: |\n')[1]!.replace(/^          /gm, '');
@@ -2396,13 +2396,13 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       GITHUB_EVENT_NAME: 'workflow_dispatch',
       GITHUB_WORKFLOW_REF: 'TogetherWeOwn/nntunev2/.github/workflows/private-staging-comparison.yml@refs/heads/main',
       TRIAL_UPLOAD_ARM: '', PLAYBACK_ARM: '', JOURNEY_ARM: '', STREAM_ARM: '', OBSERVATION: '',
-      KOFRA_BUCKET: 'nntune-staging', PHASE: 'app',
+      KOFRA_BUCKET: 'nntune-staging', PHASE: 'app', IDENTITY_MODE: 'app',
     };
-    expect(runShell(body, base)).toEqual({ status: 0, output: 'identity=app\nphase=app\n' });
+    expect(runShell(body, base)).toEqual({ status: 0, output: 'phase=app\n' });
     for (const override of [
       { GITHUB_EVENT_NAME: 'push' }, { GITHUB_WORKFLOW_REF: 'another-workflow' }, { GITHUB_RUN_ATTEMPT: '2' },
       { GITHUB_WORKFLOW_SHA: 'b'.repeat(40) }, { KOFRA_BUCKET: 'wrong-bucket' },
-      { PLAYBACK_ARM: 'true' }, { PHASE: 'invalid' },
+      { PLAYBACK_ARM: 'true' }, { PHASE: 'invalid' }, { IDENTITY_MODE: 'all' },
     ]) {
       expect(runShell(body, { ...base, ...override })).toEqual({ status: 1, output: '' });
     }

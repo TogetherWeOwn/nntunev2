@@ -1239,12 +1239,17 @@ class CompetingJobsPaginationTests(Base):
 class VerifyTests(Base):
     def test_comparison_writer_invalidates_earlier_journey(self):
         world = World()
-        comparison = {"id": 800, "workflow_id": COMPARISON_ID, "head_branch": "main",
+        comparison = {"id": 800, "workflow_id": COMPARISON_ID, "head_branch": "main", "head_sha": SHA,
                       "event": "workflow_dispatch", "created_at": iso(-240), "updated_at": iso(-1),
                       "status": "completed", "conclusion": "success"}
         world.comparisons.append(comparison)
         self.refused("private staging comparison intervened", world.verify)
         comparison["updated_at"] = iso(-180)
+        capture = dict(world.job("Capture staging baseline", -210), run_id=800)
+        restore = dict(world.job("Restore staging baseline", -180), run_id=800, conclusion="cancelled")
+        world.others[800] = [capture, restore]
+        self.refused("private staging comparison restoration unverified", world.verify)
+        restore["conclusion"] = "success"
         world.verify()
         comparison.update(status="queued", conclusion=None)
         self.refused("private staging comparison intervened", world.verify)
