@@ -886,6 +886,25 @@ pub(crate) async fn query_playback_lease_slots(
         .collect()
 }
 
+/// The lease row holding `play_id`: slot 0 when it holds the play (one
+/// query, as before), else the extra slot that does, else slot 0's row so
+/// the caller's exact-holder check refuses as before.
+pub(crate) async fn query_play_lease_row(
+    client: &impl PgQuery,
+    user_id: &str,
+    play_id: &str,
+) -> Result<Option<crate::playback::LeaseRow>, StoreError> {
+    let zero = query_playback_lease_row(client, user_id).await?;
+    if zero.as_ref().is_some_and(|row| row.play_id == play_id) {
+        return Ok(zero);
+    }
+    let extra = query_playback_lease_slots(client, user_id)
+        .await?
+        .into_iter()
+        .find(|(slot, row)| *slot > 0 && row.play_id == play_id);
+    Ok(extra.map(|(_, row)| row).or(zero))
+}
+
 /// Acquire one extra slot (1..=63) on the caller's connection. The caller
 /// chose the slot under the account lock, so zero rows (the deletion
 /// fence) reads as retry-now.
