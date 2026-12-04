@@ -100,6 +100,10 @@ class Refused(Exception):
     pass
 
 
+class RunSearchCeiling(Refused):
+    pass
+
+
 class PrivateJobRefused(Refused):
     def __init__(self, job_name, run_id, attempt, pending):
         super().__init__("required job did not pass in selected attempt")
@@ -589,6 +593,8 @@ class Actions:
         for number in range(1, 11):
             data = parse_json(self.read(f"{route}&per_page=100&page={number}", MAX_RUN_PAGE), MAX_RUN_PAGE)
             count, batch = data.get("total_count"), data.get("workflow_runs")
+            if number == 1 and type(count) is int and count >= 1000 and isinstance(batch, list) and len(batch) == 100:
+                raise RunSearchCeiling("incomplete or exhausted workflow_runs listing")
             require(type(count) is int and 0 <= count < 1000 and isinstance(batch, list)
                     and (total is None or total == count)
                     and len(batch) == min(100, count - len(rows)),
@@ -603,6 +609,25 @@ class Actions:
             if len(rows) == total:
                 return rows
         raise Refused("incomplete or exhausted workflow_runs listing")
+
+    def runs_created(self, base, first, last=None):
+        created = f"{first}..{last}" if last else f"%3E%3D{first}"
+        try:
+            runs = self.runs(f"{base}&created={created}")
+        except RunSearchCeiling:
+            # Keep the last range open and split only at UTC date boundaries.
+            end = last or datetime.now(timezone.utc).date()
+            if first >= end:
+                raise
+            midpoint = first + timedelta(days=(end - first).days // 2)
+            yield from self.runs_created(base, first, midpoint)
+            yield from self.runs_created(base, midpoint + timedelta(days=1), last)
+            return
+        for run in runs:
+            day = timestamp(run.get("created_at")).astimezone(timezone.utc).date()
+            require(day >= first and (last is None or day <= last),
+                    "staging run outside requested creation dates")
+            yield run
 
     def conflicts(self, workflow_id, opening):
         # A creation-only recent window would miss old reruns/queued deploys.
@@ -623,17 +648,14 @@ class Actions:
             found[rid] = run
 
         # GitHub date ranges include both UTC dates. Use two closed 22-day
-        # slices and one open tail per event. Both writer types share one deadline.
+        # slices and one open tail per event, subdivided at GitHub's search ceiling.
+        # Both writer types share one deadline.
         for event in ("push", "workflow_dispatch"):
             base = f"workflows/{workflow_id}/runs?branch=main&event={event}"
             for offset in (0, 22, 44):
                 first = cutoff + timedelta(days=offset)
                 last = first + timedelta(days=21) if offset < 44 else None
-                created = f"{first}..{last}" if last else f"%3E%3D{first}"
-                for run in self.runs(f"{base}&created={created}"):
-                    day = timestamp(run.get("created_at")).astimezone(timezone.utc).date()
-                    require(day >= first and (last is None or day <= last),
-                            "staging run outside requested creation dates")
+                for run in self.runs_created(base, first, last):
                     record(run, event)
             for status in PENDING_RUN_STATES:
                 for run in self.runs(f"{base}&status={status}"):

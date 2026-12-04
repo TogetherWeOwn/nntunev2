@@ -1526,6 +1526,41 @@ class VerifyTests(Base):
                 self.refused("incomplete or exhausted workflow_runs", w.verify_with_actions, actions)
                 self.assertFalse(any("jobs?filter=all" in call for call in actions.calls))
 
+    def test_conflict_search_subdivides_saturated_date_windows(self):
+        world = World()
+        world.add_other("success")
+        route = f"workflows/{WORKFLOW_ID}/runs?branch=main&event=push"
+        opening = sa.timestamp(world.receipt["identities"]["build-identity"]["observed_at"]).date()
+        first = opening - timedelta(days=22)
+        today = NOW.date()
+        middle = first + timedelta(days=(today - first).days // 2)
+        next_day = middle + timedelta(days=1)
+        query = lambda value: f"{route}&created={value}&per_page=100&page=1"
+        saturated = page("workflow_runs", [dict(world.run, id=rid) for rid in range(200, 300)], total=1469)
+        with patch.object(sa, "datetime", wraps=sa.datetime) as clock:
+            clock.now.return_value = NOW
+            world.others[101][0]["completed_at"] = iso(-30)
+            routes = world.routes()
+            routes.update({
+                query(f"%3E%3D{first}"): saturated,
+                query(f"{first}..{middle}"): page("workflow_runs", []),
+                query(f"%3E%3D{next_day}"): page("workflow_runs", world.runs),
+            })
+            self.assertEqual(world.verify(routes=routes)["result"], "satisfied")
+
+            routes["runs/101/jobs?filter=all&per_page=100&page=1"]["jobs"][0]["completed_at"] = iso(4)
+            self.assertWorldRefused(world, "intervening staging deployment", routes=routes)
+
+            routes[query(f"{first}..{middle}")] = saturated
+            half = first + timedelta(days=(middle - first).days // 2)
+            later = half + timedelta(days=1)
+            routes[query(f"{first}..{half}")] = page("workflow_runs", [])
+            routes[query(f"{later}..{middle}")] = page("workflow_runs", [])
+            self.assertWorldRefused(world, "intervening staging deployment", routes=routes)
+
+            actions = FakeActions({query(f"%3E%3D{today}"): saturated})
+            self.refused("incomplete or exhausted workflow_runs", list, actions.runs_created(route, today))
+
     def test_conflict_search_covers_utc_boundaries_and_all_age_pending(self):
         # The local calendar date is Nov 19, but the opening UTC date is Nov 18.
         opening = sa.timestamp("2026-11-19T00:30:00+02:00")
