@@ -1,7 +1,7 @@
 # MusicBrainz mirror disk reduction
 
-FLOOR-MBDISK targets the included PlanetScale storage allowance for the
-shared MusicBrainz catalogue. PlanetScale bills the primary's provisioned
+The disk reduction targets the included PlanetScale storage allowance for
+the shared MusicBrainz catalogue. PlanetScale bills the primary's provisioned
 disk over time. PostgreSQL table and index sizes explain what occupies that
 disk and help plan a shrink.
 
@@ -144,10 +144,11 @@ license admission and writer coordination from the existing
 
 1. Record §2 step 8 production admission in the task thread, including
    exact checked and reviewed code, staging evidence, an approved release
-   plan and the protected workflow. Coordinate with row 164 for handback
-   after its watch. Record the enabled timer, stop it during the approved
-   write window, wait for the service to exit and reconcile local and
-   remote checkpoint digests. Keep the refresh applier inactive.
+   plan and the protected workflow. Coordinate handback with the operator
+   of the hourly replay after their release watch. Record the enabled
+   timer, stop it during the approved write window, wait for the service
+   to exit and reconcile local and remote checkpoint digests. Keep the
+   refresh applier inactive.
 2. Back up the branch and pair the verified, restored copy with the
    matching replay state. Rehearse the protected cutover and undo with
    real reader permissions on the restored copy. Protect the previous
