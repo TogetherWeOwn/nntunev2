@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import unittest
@@ -2406,6 +2407,67 @@ class SourceBindingTests(Base):
                 self.refused("current staging identity drift", self.run_main, mode="promote",
                              live_error=sa.CurrentStagingBuildDrift(surface), **release)
         self.refused("invalid production admission mode", self.run_main, mode="bootstrap-maintenance", **release)
+
+    def test_mail_telemetry_admits_only_the_exact_staged_sha_after_promotion(self):
+        workflow = (HERE.parent / ".github/workflows/deploy-production-mail.yml").read_text()
+        staging = workflow.split("  staging:\n", 1)[1].split("\n  production:", 1)[0]
+        self.assertIn("ref: ${{ inputs.phase == 'publish' && inputs.sha || github.sha }}", staging)
+        evidence = staging.split("      - name: Verify exact CI and staging admission\n")[1].split("\n      - ", 1)[0]
+        self.assertIn("PHASE: ${{ inputs.phase }}", evidence)
+        script = evidence.split("        run: |\n")[1]
+        stubs = r"""
+git() {
+    case "$1" in
+        merge-base|diff) ;;
+        switch) printf 'git %s\n' "$*" ;;
+        *) return 1 ;;
+    esac
+}
+gh() {
+    case "$2" in
+        */workflows/ci.yml/runs?*) printf '100\n' ;;
+        */runs/100/jobs?*) printf '%s\n' "$DEPLOY_SHA" ;;
+        *) return 1 ;;
+    esac
+}
+python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
+"""
+
+        def verify_step(phase):
+            return subprocess.run(
+                ["bash", "-c", stubs + textwrap.dedent(script)],
+                env=dict(os.environ, PHASE=phase, GITHUB_REPOSITORY=REPO,
+                         GITHUB_SHA=OTHER_SHA, DEPLOY_SHA=SHA, DEPLOY_MODE=""),
+                capture_output=True, text=True, check=True,
+            ).stdout.splitlines()
+
+        self.assertEqual(verify_step("publish"), [SHA, "", "-EsB ci/production_smoke_admission.py prepare"])
+        prior_promotion = {
+            "workflows/deploy-production.yml/runs?branch=main&per_page=100&page=1":
+                page("workflow_runs", [{"id": 99, "run_attempt": 1, "conclusion": "success"}]),
+            "runs/99/attempts/1/jobs?per_page=100&page=1":
+                page("jobs", [{"id": 990, "name": "deploy-production", "conclusion": "success"}]),
+        }
+        with self.assertRaisesRegex(SmokeAdmissionRefused, "already has a promoted application"):
+            smoke_admission.first_launch_only(FakeActions(prior_promotion))
+
+        def after_promotion(route, routes):
+            routes.update(prior_promotion)
+
+        def wrong_staging_sha(route, routes):
+            after_promotion(route, routes)
+            if route == f"runs/{RUN_ID}":
+                routes[route] = dict(routes[route], head_sha=OTHER_SHA)
+
+        for phase in ("observability-on", "observability-off"):
+            with self.subTest(phase=phase):
+                self.assertEqual(verify_step(phase), [
+                    SHA, "promote", "-I ci/staging_admission.py verify-release", f"git switch --detach {SHA}",
+                ])
+                release = dict(command="verify-release", mode="promote", world_factory=ReleaseWorld)
+                self.run_main(actions_hook=after_promotion, **release)
+                self.refused("wrong, superseded or unsuccessful staging attempt", self.run_main,
+                             actions_hook=wrong_staging_sha, **release)
 
     def test_main_source_binding_is_independent_of_initial_branch(self):
         for initial_branch in ("main", "master"):
