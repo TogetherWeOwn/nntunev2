@@ -2435,11 +2435,21 @@ jobs:
         run: |
           set -euo pipefail
           for worker in api mb ingest; do
+            features=()
+            if [[ "$worker" == api ]]; then
+              features=(--features encrypted-upload-caller)
+            fi
             (cd "workers/$worker" && cargo metadata --locked --format-version 1 > /dev/null)
-            (cd "workers/$worker" && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
+            (cd "workers/$worker" && worker-build --release -- --locked "${features[@]}") 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
             python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$worker.log"
             (cd "workers/$worker" && git diff --exit-code -- Cargo.lock)
           done
+          wasm=workers/api/build/index_bg.wasm
+          raw=$(wc -c < "$wasm")
+          compressed=$(gzip -9nc "$wasm" | wc -c)
+          sha=$(sha256sum "$wasm")
+          printf 'API release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
+            "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
       - id: pnpm-setup
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true
