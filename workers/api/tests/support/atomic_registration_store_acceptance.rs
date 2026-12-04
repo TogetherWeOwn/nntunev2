@@ -3674,10 +3674,11 @@ fn postgres_registration_invite_claim_refuses_deleted_issuer() {
         let (issuer, _subject) = seed_admin_test_users(&client).await;
         let mut fixture = Fixture::seed(&client).await;
         fixture.invite.issued_by = Some(issuer.clone());
+        fixture.invite.email = Some(fixture.magic.email.clone());
         client
             .execute(
-                "UPDATE invite_codes SET issued_by = $1 WHERE code_hash = $2",
-                &[&issuer, &fixture.invite.code_hash],
+                "UPDATE invite_codes SET issued_by = $1, email = $3 WHERE code_hash = $2",
+                &[&issuer, &fixture.invite.code_hash, &fixture.magic.email],
             )
             .await
             .expect("attribute the seeded invite to its issuer");
@@ -3687,6 +3688,8 @@ fn postgres_registration_invite_claim_refuses_deleted_issuer() {
             .execute("DELETE FROM users WHERE id = $1", &[&issuer])
             .await
             .expect("delete the issuer between lookup and claim");
+        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+        fixture.invite.issued_by = None;
         assert!(finish_with_invite(&mut client, &fixture).await.is_err());
         fixture
             .assert_state(&client, (false, false, false, 0))
