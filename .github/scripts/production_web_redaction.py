@@ -32,23 +32,23 @@ class OutcomeUnknown(Unavailable):
 
 def provider_patch(path, token, body):
     # Fixed TLS origin, one JSON PATCH, no redirects, proxy, retries or response logs.
-    conn, sent = http.client.HTTPSConnection(HOST, timeout=10), False
+    conn, stage = http.client.HTTPSConnection(HOST, timeout=10), "connect"
     try:
-        conn.connect()  # A refused connection or failed handshake sent nothing: never reconcile it.
-        sent = True
+        conn.connect()
+        stage = "send"
         conn.request("PATCH", path, body=json.dumps(body).encode(), headers={
             "Authorization": f"Bearer {token}", "Content-Type": "application/json",
             "Cache-Control": "no-cache, no-store",
         })
+        stage = "read"
         with conn.sock.makefile("rb") as stream:
             raw = read_response(stream, "settings")
     except (http.client.HTTPException, OSError, ValueError, Unavailable) as error:
         if isinstance(error, Unavailable) and str(error) != "provider-transport":
             raise  # Denied or a non-200 status: the write was refused.
-        if not sent:
+        if stage == "connect":  # A refused connection or failed handshake sent nothing.
             raise Unavailable("provider-transport") from None
-        # Only a timeout or reset may hide a committed write; a malformed reply is never reconciled.
-        lost = isinstance(error, (http.client.HTTPException, OSError))
+        lost = stage == "read" and isinstance(error, (http.client.HTTPException, OSError))  # Reply timeout/reset.
         raise OutcomeUnknown("provider-transport" if lost else "settings-unverified") from None
     finally:
         conn.close()

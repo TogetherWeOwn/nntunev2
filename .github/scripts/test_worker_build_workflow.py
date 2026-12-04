@@ -198,7 +198,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
             class Fake:
                 def __init__(self, host, timeout):
                     sent.append({"host": host})
-                    self.sock = Mock(makefile=lambda mode: io.BytesIO(reply))
+                    self.sock = Mock(makefile=Mock(side_effect=reply if reply is TimeoutError else lambda m: io.BytesIO(reply)))
 
                 def connect(self):
                     if reply is None:
@@ -206,8 +206,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
 
                 def request(self, method, target, body=None, headers=None):
                     sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
-                    if reply is TimeoutError:
-                        raise TimeoutError
+                    if reply is BrokenPipeError:  # The first write failed: possibly nothing was sent.
+                        raise BrokenPipeError
 
                 def close(self):
                     pass
@@ -232,9 +232,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 with self.assertRaises(unavailable, msg=(status, payload)) as raised:
                     module["provider_patch"]("/p", "synthetic", {})
                 self.assertNotIsInstance(raised.exception, module["OutcomeUnknown"])
-        malformed = b"HTTP/1.1 200 X\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}"
-        for reply, expected in ((malformed, ("OutcomeUnknown", "settings-unverified")), (b"", ("OutcomeUnknown",
-                                "settings-unverified")), (TimeoutError, ("OutcomeUnknown", "provider-transport")),
+        unverified, lost = ("OutcomeUnknown", "settings-unverified"), ("OutcomeUnknown", "provider-transport")
+        for reply, expected in ((b"HTTP/1.1 200 X\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}", unverified),
+                                (b"HTTP/1.1 200 X\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n", unverified),
+                                (b"", unverified), (BrokenPipeError, unverified), (TimeoutError, lost),
                                 (None, ("Unavailable", "provider-transport"))):  # None: connection refused.
             with patch("http.client.HTTPSConnection", connection(reply)), self.assertRaises(unavailable) as raised:
                 module["provider_patch"]("/p", "synthetic", {})

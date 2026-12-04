@@ -1534,8 +1534,7 @@ complete evidence. See the [first private release handoff](#first-private-releas
 The production lane allows the Worker name and the reviewed observability
 settings in `[env.production]`. The gate step runs
 `node ci/check-production-secrets-shape.mjs` before uploading a version.
-The web Worker declares no production bindings; the protected upload adds one
-secret, `CF_WEB_ANALYTICS_TOKEN`. The redaction checks
+The web Worker has no bindings; the upload adds `CF_WEB_ANALYTICS_TOKEN`. The redaction checks
 require boolean `true` for `observability.redact_query_string` in both the
 dry-run deploy metadata and the effective Worker settings. The secret-shape
 check runs on the validated promotion SHA in the `deploy-production` job. It is an offline
