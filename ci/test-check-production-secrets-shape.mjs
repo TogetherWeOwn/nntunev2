@@ -45,11 +45,20 @@ const CLEAN_TOML = '[env.production]\nname = "nntune-web"\n';
 const BAD_TOML = '[env.production.vars]\nFOO = "x"\n';
 
 describe("assertProductionSecretsShape", () => {
-  it("accepts the committed config with reviewed observability settings", () => {
+  it("accepts the committed config with reviewed observability and session service", () => {
     const config = readFileSync(new URL("../apps/web/wrangler.toml", import.meta.url), "utf8");
     assertProductionSecretsShape(config);
     assertProductionSecretsShape('[env.production]\nname = "nntune-web"\n');
     assertProductionSecretsShape('[env.staging.vars]\nFOO = "x"\n');
+  });
+
+  it("refuses any other production service shape", () => {
+    const service = '[[env.production.services]]\nbinding = "SESSION_API"\nservice = "nntune-api"\n';
+    for (const config of [service.replace('nntune-api', 'nntune-api-staging'),
+      service + service, service + 'environment = "staging"\n',
+      '[env.production]\nservices = [{ binding = "SESSION_API", service = "nntune-api" }]\n']) {
+      assert.throws(() => assertProductionSecretsShape(config), /review production secret requirements/);
+    }
   });
 
   it("refuses unreviewed production observability options", () => {

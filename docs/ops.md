@@ -946,6 +946,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | Stream meter (AE dataset) | `nntune_meter` | `nntune_meter` |
 | Ingest meter (AE dataset) | `nntune_ingest_meter` | `nntune_ingest_meter` |
 | Stream service (ingest `NNTP_POOL` cross-script target) | `nntune-stream-staging` | `nntune-stream` |
+| API service (Web `SESSION_API` target) | `nntune-api-staging` | `nntune-api` |
 | Repair service (ingest `REPAIR_CONTAINER` target) | `nntune-repair-staging` | `nntune-repair` |
 | Transcode service (ingest `TRANSCODE_CONTAINER` target) | `nntune-transcode-staging` | `nntune-transcode` |
 | MB service (ingest `MB_API` target; per-env `name` committed in `workers/mb/wrangler.toml:24,:61,:80`) | `nntune-mb-staging` | `nntune-mb-production` |

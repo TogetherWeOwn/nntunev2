@@ -16,11 +16,13 @@ const PAGE = '<html><head><title>x</title></head><body></body></html>';
 type HandleInput = Parameters<typeof handle>[0];
 type ResolveOptions = Parameters<HandleInput['resolve']>[1];
 
-async function render(): Promise<string> {
+async function renderRequest(url = 'https://nntune.test/', route: string | null = '/'): Promise<Response> {
 	const event = {
-		request: new Request('https://nntune.test/'),
+		url: new URL(url),
+		request: new Request(url),
 		locals: {},
-		route: { id: '/' }
+		route: { id: route },
+		cookies: { get: () => undefined }
 	} as unknown as HandleInput['event'];
 	const resolve = (async (_event: unknown, options?: ResolveOptions) => {
 		const html = options?.transformPageChunk
@@ -28,8 +30,11 @@ async function render(): Promise<string> {
 			: PAGE;
 		return new Response(html ?? '', { headers: { 'content-type': 'text/html' } });
 	}) as HandleInput['resolve'];
-	const response = await handle({ event, resolve });
-	return response.text();
+	return handle({ event, resolve });
+}
+
+async function render(): Promise<string> {
+	return (await renderRequest()).text();
 }
 
 describe('handle RUM beacon', () => {
@@ -47,5 +52,14 @@ describe('handle RUM beacon', () => {
 		const html = await render();
 		expect(html.match(/data-site-token=/g)).toHaveLength(1);
 		expect(html).toContain(`data-site-token="${TOKEN}"`);
+	});
+
+	it('redirects before rendering client-only member pages and the admin entry', async () => {
+		for (const [path, route] of [['/%6cibrary', '/library'], ['/admin', null]] as const) {
+			const response = await renderRequest('https://nntune.com' + path, route);
+			expect(response.status).toBe(303);
+			expect(response.headers.get('location')).toBe('/login');
+			expect(response.headers.get('cache-control')).toBe('private, no-store');
+		}
 	});
 });

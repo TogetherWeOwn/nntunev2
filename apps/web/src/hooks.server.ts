@@ -2,6 +2,7 @@ import { SECURITY_HEADERS } from '#lib/security/headers.js';
 import { BUILD_SHA } from '#lib/build.js';
 import { rayReference, REQUEST_ID_HEADER } from '#lib/shell/toasts.js';
 import { webAnalyticsBeacon, withWebAnalytics } from '#lib/observability/web-analytics.js';
+import { memberPageDenial } from '#lib/server/member-session.js';
 import { CF_WEB_ANALYTICS_TOKEN } from '$app/env/private';
 
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
@@ -35,11 +36,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const requestId = traceId.slice(0, 16);
 	event.locals.traceId = traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
-	const response = event.url.pathname === '/admin'
-		? new Response(null, { status: 303, headers: { location: '/admin/invites' } })
-		: beacon
+	const denial = await memberPageDenial(event);
+	const response = denial ?? (beacon
 		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
-		: await resolve(event);
+		: await resolve(event));
 	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
 		response.headers.set(name, value);
 	}

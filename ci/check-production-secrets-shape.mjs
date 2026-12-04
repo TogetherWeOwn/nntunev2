@@ -1,8 +1,8 @@
 // Production Worker secret-shape check for the web frontend's wrangler config.
 //
-// Offline policy gate (no credentials, no network): the web Worker ships no
-// bindings and needs no secrets. Production allows its name and the two
-// reviewed observability settings. The upload gate validates redaction.
+// Offline policy gate (no credentials, no network). Production allows its
+// name, reviewed observability settings and the exact session service binding.
+// The upload gate validates redaction.
 // Anything beyond refuses with a pointer to this file, so a config that grows
 // a production vars/secrets table is reviewed here first. Names only; values
 // are never read or printed.
@@ -20,8 +20,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Offline production secret-shape check (no credentials, no network).
-// The web Worker ships no bindings and needs no secrets: its committed
-// config must carry no production vars/secret tables. Any future
+// The committed config must carry no production vars/secret tables. Any future
 // production var or secret requirement must be reviewed here first
 // (declare the required secret NAMES and verify them), so a config that
 // grows an env.production table beyond the reviewed settings refuses before any
@@ -333,14 +332,24 @@ function refuseProductionTable(label) {
 
 export function assertProductionSecretsShape(configText) {
   const root = {};
+  const statements = joinTomlStatements(configText);
+  let sessionService = false;
   let current = [];
-  for (const statement of joinTomlStatements(configText)) {
-    const trimmed = statement.trim();
+  for (let i = 0; i < statements.length; i += 1) {
+    const trimmed = statements[i].trim();
     if (!trimmed) continue;
     const header = /^\s*\[{1,2}\s*(.+?)\s*\]{1,2}\s*$/.exec(trimmed);
     if (header) {
       const segments = splitTomlKey(header[1]).filter((s) => s !== "");
       if (segments.length === 0) continue;
+      if (trimmed === "[[env.production.services]]" && !sessionService &&
+          statements[i + 1]?.trim() === 'binding = "SESSION_API"' &&
+          statements[i + 2]?.trim() === 'service = "nntune-api"') {
+        sessionService = true;
+        current = segments;
+        i += 2;
+        continue;
+      }
       if (
         segments.length > 2 &&
         segments[0] === "env" &&

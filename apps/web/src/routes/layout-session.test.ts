@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { load } from './+layout.server.js';
+import { memberPageDenial } from '#lib/server/member-session.js';
 
 function request(path: string, routeId: string, cookie?: string, status = 200) {
 	const fetch = vi.fn(async () => new Response('{}', { status }));
@@ -10,28 +10,30 @@ function request(path: string, routeId: string, cookie?: string, status = 200) {
 		cookies: { get: vi.fn(() => cookie) },
 		platform: { env: { SESSION_API: { fetch } } },
 		setHeaders
-	} as Parameters<typeof load>[0];
+	} as unknown as Parameters<typeof memberPageDenial>[0];
 	return { event, fetch, setHeaders };
 }
 
 describe('deployed member page sessions', () => {
-	it.each(['/library', '/now-playing', '/settings', '/admin/invites'])(
+	it.each(['/library', '/now-playing', '/settings', '/admin/invites', '/account/security', '/home', '/search'])(
 		'redirects an anonymous request for %s before calling the API',
 		async (path) => {
 			const { event, fetch } = request(path, path);
-			await expect(load(event)).rejects.toMatchObject({ status: 303, location: '/login' });
+			const response = await memberPageDenial(event);
+			expect(response?.status).toBe(303);
+			expect(response?.headers.get('location')).toBe('/login');
 			expect(fetch).not.toHaveBeenCalled();
 		}
 	);
 
 	it('checks the matched route even when the request path is encoded', async () => {
 		const { event } = request('/%6cibrary', '/library');
-		await expect(load(event)).rejects.toMatchObject({ status: 303, location: '/login' });
+		expect((await memberPageDenial(event))?.status).toBe(303);
 	});
 
 	it('accepts a verified cookie and disables caching', async () => {
 		const { event, fetch, setHeaders } = request('/settings', '/settings', 'verified');
-		await load(event);
+		expect(await memberPageDenial(event)).toBeUndefined();
 		expect(fetch).toHaveBeenCalledWith(
 			new URL('https://nntune.com/v1/me/likes/session'),
 			expect.objectContaining({
@@ -46,14 +48,30 @@ describe('deployed member page sessions', () => {
 		'handles API status %s without serving the member page',
 		async (status, decision) => {
 			const { event } = request('/library', '/library', 'unverified', status);
-			await expect(load(event)).rejects.toMatchObject({ status: decision });
+			expect((await memberPageDenial(event))?.status).toBe(decision);
 		}
 	);
 
-	it('serves public routes without checking a cookie', async () => {
-		const { event, fetch } = request('/signup', '/signup');
-		await load(event);
-		expect(event.cookies.get).not.toHaveBeenCalled();
+	it('fails closed if the deployed binding is missing or rejects the request', async () => {
+		const { event, fetch } = request('/settings', '/settings', 'unverified');
+		expect((await memberPageDenial({ ...event, platform: undefined }))?.status).toBe(503);
+		fetch.mockRejectedValueOnce(new Error('unavailable'));
+		expect((await memberPageDenial(event))?.status).toBe(503);
+	});
+
+	it('refuses private pages on an unexpected host', async () => {
+		const { event, fetch } = request('/library', '/library');
+		event.url = new URL('/library', 'https://nntune-web.example.workers.dev');
+		expect((await memberPageDenial(event))?.status).toBe(404);
 		expect(fetch).not.toHaveBeenCalled();
 	});
+
+	it.each(['/', '/login', '/signup', '/api/health', '/manifest.webmanifest'])('serves public route %s without checking a cookie',
+		async (path) => {
+			const { event, fetch } = request(path, path);
+			expect(await memberPageDenial(event)).toBeUndefined();
+			expect(event.cookies.get).not.toHaveBeenCalled();
+			expect(fetch).not.toHaveBeenCalled();
+		}
+	);
 });
