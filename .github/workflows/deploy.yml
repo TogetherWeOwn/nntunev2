@@ -1866,6 +1866,7 @@ jobs:
       SYNTHETIC_NNTP_USER: ${{ secrets.SYNTHETIC_NNTP_USER }}
       SYNTHETIC_NNTP_TLS: ${{ secrets.SYNTHETIC_NNTP_TLS }}
       SYNTHETIC_NNTP_PASS: ${{ secrets.SYNTHETIC_NNTP_PASS }}
+      PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
       # No NZB fixture secrets are passed: the staging real-NZB leg is
       # retired under the CC0-only fixture rule (see e2e-staging.yml).
 

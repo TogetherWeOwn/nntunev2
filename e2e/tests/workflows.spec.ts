@@ -1224,7 +1224,6 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
 
   test('caller passes exactly the secrets e2e-staging reads, explicitly', () => {
     expect(deployWorkflow).not.toContain('secrets: inherit');
-    const fixtureSecret = 'PLANETSCALE_MIGRATOR_URL_STAGING';
     const fixtureStep = stagingWorkflow.indexOf('- name: Issue signup journey fixtures');
     const setupNode = stagingWorkflow.indexOf('- uses: actions/setup-node');
     expect(fixtureStep).toBeGreaterThan(-1);
@@ -1236,7 +1235,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     expect(secretRefs[0]!.index).toBeLessThan(setupNode);
     const used = [...new Set(
       [...stagingWorkflow.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]!),
-    )].filter(name => name !== fixtureSecret).sort();
+    )].sort();
     const declaredBlock = stagingOnBlock
       .split('    secrets:\n')[1]!
       .split('\n  workflow_dispatch:')[0]!;

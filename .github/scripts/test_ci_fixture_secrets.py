@@ -214,6 +214,15 @@ class TestFixtureSecretWiring(unittest.TestCase):
         ):
             self.assertNotIn("secrets.NNTUNE_TEST_NZB_XZ_B64", text, label)
 
+    def test_post_deploy_journey_receives_the_signup_fixture_credential(self):
+        # A reusable workflow sees only declared secrets; an undeclared one is
+        # empty and the signup invite step fails every post-deploy journey.
+        name = "PLANETSCALE_MIGRATOR_URL_STAGING"
+        declared = _read(E2E_STAGING_PATH).split("\njobs:\n", 1)[0]
+        self.assertRegex(declared, rf"(?m)^      {name}:\n        required: false$")
+        call = _read(DEPLOY_PATH).split("\n  post-deploy-e2e:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertIn(f"      {name}: ${{{{ secrets.{name} }}}}", call)
+
     def test_guard_step_is_required_in_public_text(self):
         """This suite's own public-text step stays required."""
         self.assertEqual(
