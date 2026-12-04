@@ -54,7 +54,9 @@ pub(super) fn origin(env: &Env) -> Option<String> {
         env_string(env, "ART_ENABLED").as_deref() == Some("1")
             && matches!(
                 origin.as_str(),
-                "https://art.nntune.com" | "https://stream-staging.nntune.com"
+                "https://art.nntune.com"
+                    | "https://stream-staging.nntune.com"
+                    | "https://stream.nntune.com"
             )
     })
 }
