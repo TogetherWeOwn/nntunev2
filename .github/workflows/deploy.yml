@@ -276,11 +276,7 @@ jobs:
              "$GITHUB_WORKFLOW_REF" == TogetherWeOwn/nntunev2/.github/workflows/private-staging-comparison.yml@refs/heads/main &&
              "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ -z "$TRIAL_UPLOAD_ARM$PLAYBACK_ARM$JOURNEY_ARM$STREAM_ARM$OBSERVATION" && "$KOFRA_BUCKET" == nntune-staging ]]
-          case "$PHASE" in
-            upload|all|app) [[ "$IDENTITY_MODE" == "$PHASE" ]] ;;
-            serial) [[ "$IDENTITY_MODE" == off ]] ;;
-            *) exit 1 ;;
-          esac
+          [[ "$PHASE:$IDENTITY_MODE" =~ ^(upload:upload|all:all|app:app|serial:off)$ ]]
           printf 'phase=%s\n' "$PHASE" >> "$GITHUB_OUTPUT"
       # Every path that can render Stream config passes this gate first.
       - name: Validate the pipelined first-byte selector

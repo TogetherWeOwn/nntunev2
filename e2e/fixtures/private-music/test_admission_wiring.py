@@ -164,7 +164,7 @@ def protected_steps():
         assert "if: vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true'" in bind
         assert "printf 'pin=%s\\n' \"$pin\" >> \"$GITHUB_OUTPUT\"" in bind
         if lane == "web":
-            assert "PRIVATE_MUSIC_STAGING_JOURNEY: ${{ vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' && 'true' || 'false' }}" in steps
+            assert "PRIVATE_MUSIC_STAGING_JOURNEY: ${{ (vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' || needs.gate.outputs.private_trial_comparison == 'serial') && 'true' || 'false' }}" in steps
             assert 'private_staging_evidence.py web > "$RUNNER_TEMP/staging-web-pin.json"' in steps
             assert 'pin=$(cat "$RUNNER_TEMP/staging-web-pin.json")' in bind
         else:
