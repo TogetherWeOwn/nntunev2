@@ -1242,6 +1242,17 @@ class SerializedHTTP:
 
 
 class ReadCacheTests(unittest.TestCase):
+    def test_completed_run_does_not_cache_jobs_with_an_unfinished_conclusion(self):
+        run = recent_run(20)
+        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke(None)]})
+        with SerializedHTTP(backend).mocked():
+            cold = ir.API("token", {})
+            self.assertEqual(ir.recent(cold), [])
+            backend.jobs[(20, 1)] = [smoke("failure", step="failure")]
+            warm = ir.API("token", cold.next_cache)
+            self.assertEqual(ir.recent(warm, dry_run=True), [f"opened: {SMOKE}"])
+            self.assertEqual(warm.readback["job_cache_hits"], 0)
+
     def test_existing_receipt_in_small_thread_avoids_graphql_and_duplicate_write(self):
         run = recent_run(20)
         backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke("success")]},
@@ -1251,6 +1262,21 @@ class ReadCacheTests(unittest.TestCase):
             self.assertEqual(ir.recent(api), [f"recovered #7: {SMOKE}"])
             self.assertEqual(api.readback["graphql"], 0)
             self.assertEqual([write[:2] for write in backend.writes], [("PATCH", "/issues/7")] * 2)
+
+    def test_small_thread_rest_reconciles_a_lost_comment_response(self):
+        run = recent_run(20)
+        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke("success")]},
+                              issues=[issue(7)], faults=[("POST", r"/issues/7/comments", "after")])
+        marker = occurrence(20, kind="recovery")
+        with SerializedHTTP(backend).mocked():
+            with self.assertRaisesRegex(ir.ReportError, "transport failed"):
+                ir.recent(ir.API("token", {}))
+            self.assertFalse(delivery(backend)["delivered"])
+            retry = ir.API("token", {})
+            ir.recent(retry)
+            self.assertEqual(retry.readback["graphql"], 0)
+        self.assertEqual(comment_count(backend, 7, marker), 1)
+        self.assertEqual(backend.issues[0]["state"], "closed")
 
     def test_recent_batches_issue_reads_and_reuses_completed_attempts(self):
         runs = [recent_run(21), recent_run(20)]

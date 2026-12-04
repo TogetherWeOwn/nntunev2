@@ -153,7 +153,7 @@ class API:
                 steps = [{key: step.get(key) for key in ("name", "number", "conclusion")}
                          for step in job_steps(job)]
                 jobs.append({"name": job["name"], "conclusion": job.get("conclusion"), "steps": steps})
-        if self.cache_enabled:
+        if self.cache_enabled and all(job.get("conclusion") is not None for job in jobs):
             self.next_cache[key] = jobs
         return jobs
 
@@ -567,7 +567,9 @@ def recent(api, dry_run=False):
     # Pending deliveries outlive the moving run window. Drain them even when
     # no new source run is eligible, and allow unrelated gates to continue.
     issues = api.pages("/issues?state=all&labels=incident")
-    actions = reconcile_pending(api, issues, dry_run)
+    if dry_run:
+        issues = [dict(issue) for issue in issues]
+    actions = _reconcile_pending(api, issues, dry_run)
     for run in sorted(runs, key=lambda r: (r["id"], r["run_attempt"])):
         workflow = run["path"].rsplit("/", 1)[-1]
         current = api.request("GET", f"/actions/runs/{run['id']}")
@@ -609,7 +611,9 @@ def report(api, run_id, dry_run=False, newer_evidence=None):
     # Retain source ordering even after recovery, so a delayed older failure
     # cannot reopen the same episode. Reuse a closed keyed issue on recurrence.
     issues = api.pages("/issues?state=all&labels=incident")
-    actions = reconcile_pending(api, issues, dry_run)
+    if dry_run:
+        issues = [dict(issue) for issue in issues]
+    actions = _reconcile_pending(api, issues, dry_run)
     return actions + report_gates(api, run, jobs, issues, newer_evidence, dry_run)
 
 
@@ -618,9 +622,6 @@ def report_gates(api, run, jobs, issues, newer_evidence, dry_run):
     workflow = run["path"].rsplit("/", 1)[-1]
     newer_jobs = [rows for occurrence, rows in newer_evidence.items()
                   if occurrence > (run_id, attempt)]
-    # Dry-run projects issue state for this plan only.
-    if dry_run:
-        issues = [dict(i) for i in issues]
     actions = []
     for name, evidence in GATES[workflow].items():
         try:
