@@ -19,7 +19,7 @@ use worker::{
     wasm_bindgen::{closure::Closure, JsCast, JsValue},
     wasm_bindgen_futures::JsFuture,
     web_sys::{
-        AbortController, Headers, ReadableStreamDefaultReader, Request, RequestCache, RequestInit,
+        AbortController, Headers, ReadableStreamDefaultReader, Request, RequestInit,
         RequestRedirect, Response, WorkerGlobalScope,
     },
     Date,
@@ -210,7 +210,8 @@ impl S3Reader {
         init.set_method("GET");
         init.set_headers(headers.as_ref());
         init.set_redirect(RequestRedirect::Manual);
-        init.set_cache(RequestCache::NoStore);
+        // No `cache` mode: the runtime would add unsigned `cache-control`
+        // and `pragma` headers, and Kofra refuses unsigned object metadata.
         init.set_signal(Some(&abort.signal()));
         // Workers extension. Inspect the wire representation before taking its stream.
         if !Reflect::set(

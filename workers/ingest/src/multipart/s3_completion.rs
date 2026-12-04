@@ -21,7 +21,7 @@ use worker::{
     wasm_bindgen::{JsCast, JsValue},
     wasm_bindgen_futures::JsFuture,
     web_sys::{
-        AbortController, Headers, ReadableStreamDefaultReader, Request, RequestCache, RequestInit,
+        AbortController, Headers, ReadableStreamDefaultReader, Request, RequestInit,
         RequestRedirect, Response, WorkerGlobalScope,
     },
     Date, Delay, Url,
@@ -725,7 +725,8 @@ impl S3CompletionSender {
             init.set_body_opt_u8_array(Some(&Uint8Array::from(request.body)));
         }
         init.set_redirect(RequestRedirect::Manual);
-        init.set_cache(RequestCache::NoStore);
+        // No `cache` mode: the runtime would add unsigned `cache-control`
+        // and `pragma` headers, and Kofra refuses unsigned object metadata.
         init.set_signal(Some(&abort.0.signal()));
         if !Reflect::set(
             init.as_ref(),
