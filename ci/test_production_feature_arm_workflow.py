@@ -67,6 +67,25 @@ def deploy_script():
     return step["run"]
 
 
+class FeatureArmCredentialScopeTest(unittest.TestCase):
+    def test_cloudflare_env_is_scoped_to_provider_steps(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        account = "CLOUDFLARE_ACCOUNT_ID"
+        for job_name in ("production", "recover"):
+            job = workflow["jobs"][job_name]
+            with self.subTest(job=job_name):
+                self.assertFalse(any(key.upper().startswith(("CF_", "CLOUDFLARE_"))
+                                     for key in workflow.get("env", {}) | job.get("env", {})))
+            for step in job["steps"]:
+                env = step.get("env", {})
+                with self.subTest(job=job_name, step=step.get("name", step.get("uses"))):
+                    run = step.get("run", "")
+                    if "worker_rust_provenance.py" in run or "worker_tools.py" in run:
+                        self.assertFalse(any(key.upper().startswith(("CF_", "CLOUDFLARE_")) for key in env))
+                    elif "CLOUDFLARE_API_TOKEN" in env:
+                        self.assertEqual(env.get(account), "${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}")
+
+
 class FeatureArmReconciliationTest(unittest.TestCase):
     def run_step(self, scenario, remaining=5400):
         with tempfile.TemporaryDirectory() as tmp:
