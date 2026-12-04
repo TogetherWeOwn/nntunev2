@@ -13,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [app-migrate, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm]
+        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -101,12 +101,14 @@ jobs:
         env:
           HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}
           HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}
+          HAS_OWNER_INVITE: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}
         run: |
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          # Presence only: migration custody exists for app-migrate and for no other phase.
-          want=false; [[ "$PHASE" != app-migrate ]] || want=true
-          [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" ]]
+          owner=false
+          [[ "$PHASE" != owner-bootstrap && "$PHASE" != owner-bootstrap-restore ]] || owner=true
+          want="$owner"; [[ "$PHASE" != app-migrate ]] || want=true
+          [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" && "$HAS_OWNER_INVITE" == "$owner" ]]
           # Job deadline, so activation can prove its recovery window still remains.
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,13 +127,14 @@ jobs:
           KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       # The admission pins the provider backup taken for this window, the exact SHA and manifest.
-      - name: Apply pending app migrations inside the reviewed backup window
-        if: inputs.phase == 'app-migrate'
+      - name: Apply the authorized app database change inside the reviewed backup window
+        if: inputs.phase == 'app-migrate' || inputs.phase == 'owner-bootstrap' || inputs.phase == 'owner-bootstrap-restore'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
           PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
+          PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 }}
         run: |
           set -euo pipefail
           node ci/production-feature-arm.mjs verify:off  # the pinned API Hyperdrive's live origin is this host and login
@@ -139,7 +142,11 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
           fi
-          python3 -EsB .github/scripts/production_migrate.py successor >> "$GITHUB_STEP_SUMMARY"
+          case "$PHASE" in
+            app-migrate) operation=successor ;;
+            owner-bootstrap|owner-bootstrap-restore) operation="$PHASE" ;;
+          esac
+          python3 -EsB .github/scripts/production_migrate.py "$operation" >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
         env:

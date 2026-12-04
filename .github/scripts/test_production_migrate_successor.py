@@ -171,26 +171,38 @@ def run_script(block, env, tmp):
 
 
 class Workflow(unittest.TestCase):
-    def test_custody_is_present_only_for_app_migrate(self):
+    def test_database_custody_is_limited_to_the_admitted_phase(self):
         block = step("Recheck protected authorization under the mutation lock")
         self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}\n"
                       "          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
         base = {"ACCEPTED_SHA": SHA, "DEPLOY_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ENV": os.devnull}
-        for phase, migrator, admitted, ok in (("app-migrate", "true", "true", 1), ("app-migrate", "false", "true", 0),
-                                              ("api-disarm", "false", "false", 1), ("api-disarm", "true", "false", 0),
-                                              ("ingest-database", "false", "true", 0)):
-            env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator, "HAS_ADMISSION": admitted}
+        cases = (
+            ("app-migrate", "true", "true", "false", True),
+            ("app-migrate", "false", "true", "false", False),
+            ("app-migrate", "true", "true", "true", False),
+            ("owner-bootstrap", "true", "true", "true", True),
+            ("owner-bootstrap", "true", "true", "false", False),
+            ("owner-bootstrap-restore", "true", "true", "true", True),
+            ("api-disarm", "false", "false", "false", True),
+            ("api-disarm", "true", "false", "false", False),
+            ("ingest-database", "false", "true", "false", False),
+        )
+        for phase, migrator, admitted, invite, ok in cases:
+            env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator,
+                   "HAS_ADMISSION": admitted, "HAS_OWNER_INVITE": invite}
             with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(run_script(block, env, tmp).returncode == 0, bool(ok))
+                self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
 
-    def test_migration_step_runs_only_the_admitted_successor_mode(self):
-        block = step("Apply pending app migrations inside the reviewed backup window")
+    def test_database_change_runs_only_the_admitted_operation(self):
+        block = step("Apply the authorized app database change inside the reviewed backup window")
         self.assertIn("if: inputs.phase == 'app-migrate'", block)
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
-            self.assertEqual(run_script(block, {}, tmp).returncode, 0)
-            self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"
-                             "-EsB .github/scripts/production_migrate.py successor\n")
+        for phase, operation in (("app-migrate", "successor"), ("owner-bootstrap", "owner-bootstrap"),
+                                 ("owner-bootstrap-restore", "owner-bootstrap-restore")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
+                self.assertEqual(run_script(block, {"PHASE": phase}, tmp).returncode, 0)
+                self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"
+                                 f"-EsB .github/scripts/production_migrate.py {operation}\n")
 
 
 if __name__ == "__main__":

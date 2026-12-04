@@ -741,8 +741,8 @@ applies use the same `apply_migration.py` path once their gate opens.
 Migration 0028 adds `users.role` (`member` default). The admin API can
 change roles only for an existing admin, and an admin can never change
 their own role through it — so the **first** admin in each environment is
-promoted by this reviewed operator step, run by the migrator role, never
-self-serve:
+promoted by the operator after the owner has enrolled using the protected
+email-bound launch invitation.
 
 **Ordering (do not reorder):** the owner account must exist and be
 promoted **before** `INVITES_REQUIRED` is flipped on in that
@@ -751,7 +751,22 @@ issued by an admin, and with no admin promoted yet nobody — including the
 owner — can sign up. The flip is a separate operator env action taken
 last, on the invite-management work, after a first invite can be issued.
 
-Run in one transaction (replace the email; epoch seconds for `at`):
+For production, use the protected `production-feature-arm` workflow phase
+`owner-bootstrap` on the reviewed main SHA. Use the same backup, restore
+rehearsal, database admission window and migrator credential custody as
+`app-migrate`. Add `PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production
+Environment for this phase only. Use the digest of the invitation already
+issued by the first-launch workflow and confirm the owner has successfully
+redeemed it and enrolled a passkey. The transaction verifies the redeemed
+email-bound invitation, the enrolled passkey and the absence of another
+admin, then records only the role change and its audit. Withdraw the digest
+and migrator custody after the run. If it needs undo before the new admin
+issues any invites, use the same protected procedure with
+`owner-bootstrap-restore` and a fresh review and backup. Confirm the role
+and audit state using read-only queries after either run.
+
+For staging, run the reviewed operator step in one transaction (replace
+the email and use epoch seconds for `at`):
 
 ```sql
 BEGIN;

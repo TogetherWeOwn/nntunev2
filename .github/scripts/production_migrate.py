@@ -191,7 +191,7 @@ def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):  # 
         raise ValueError("Successor migration refused by the shared runner")
 
 
-def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
+def successor_target(env, now, query):
     root = Path(__file__).resolve().parents[2]
     receipt = json.loads(env["PRODUCTION_DATABASE_ADMISSION"], object_pairs_hook=unique_fields)
     backup, window = receipt["backup"], receipt["window"]
@@ -216,10 +216,65 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
     ):
         raise ValueError("Database admission, backup or window did not match the successor migration")
     url, connection = admitted_target(root, env, receipt, receipt["branch_id"], query)
+    return root, receipt, url, connection, deadline
+
+
+def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
+    root, receipt, url, connection, deadline = successor_target(env, now, query)
     ledger_prefix(root, connection, query, complete=False)
     apply(root, env, url, deadline, now=now)
     admitted_target(root, env, receipt, receipt["branch_id"], query)
     ledger_prefix(root, connection, query, complete=True)
+
+
+def set_bootstrap_owner_role(connection, invite_hash, deadline, *, restore=False, query=psql):
+    if not re.fullmatch(r"[a-f0-9]{64}", invite_hash) or type(deadline) is not int:
+        raise ValueError("Invalid owner bootstrap authorization")
+    old_role, new_role = ("admin", "member") if restore else ("member", "admin")
+    restored_guard = """
+          AND EXISTS (
+              SELECT 1 FROM public.audit_log a
+              WHERE a.subject_user_id = u.id AND a.action = 'user.role_changed' AND a.ok
+                AND a.details @> '{"old":"member","new":"admin","via":"protected-owner-bootstrap"}'
+          )
+          AND NOT EXISTS (SELECT 1 FROM public.invite_codes child WHERE child.issued_by = u.id)
+    """ if restore else """
+          AND EXISTS (
+              SELECT 1 FROM public.webauthn_credentials w WHERE w.user_id = u.id FOR KEY SHARE
+          )
+    """
+    changed = query(connection, f"""
+        SET LOCAL lock_timeout = '2s';
+        SET LOCAL statement_timeout = '10s';
+        LOCK TABLE public.users, public.invite_codes IN SHARE ROW EXCLUSIVE MODE;
+        WITH changed AS (
+            UPDATE public.users u SET role = '{new_role}'
+            FROM public.invite_codes i
+            WHERE i.code_hash = '{invite_hash}' AND i.kind = 'admin'
+              AND i.issued_by IS NULL AND i.window_id IS NULL
+              AND i.used AND i.revoked_at IS NULL AND i.redeemed_at < i.expires_at
+              AND i.redeemed_by = u.id AND i.email = u.email
+              AND u.role = '{old_role}' AND u.deleting_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM public.users other WHERE other.role = 'admin' AND other.id <> u.id)
+              AND extract(epoch FROM clock_timestamp()) < {deadline}
+              {restored_guard}
+            RETURNING u.id
+        )
+        INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
+        SELECT id, 'user.role_changed', true, 'ops-bootstrap',
+               floor(extract(epoch FROM statement_timestamp()))::bigint, id,
+               jsonb_build_object('old', '{old_role}', 'new', '{new_role}', 'via', 'protected-owner-bootstrap')
+        FROM changed RETURNING 'ok';
+    """, single_transaction=True)
+    if changed.strip() != "ok":
+        raise ValueError("Protected owner bootstrap preconditions refused")
+
+
+def bootstrap_owner(env, *, restore=False, now=time.time, query=psql):
+    root, _, _, connection, deadline = successor_target(env, now, query)
+    ledger_prefix(root, connection, query, complete=True)
+    set_bootstrap_owner_role(connection, env["PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256"],
+                             deadline, restore=restore, query=query)
 
 
 if __name__ == "__main__":
@@ -235,6 +290,9 @@ if __name__ == "__main__":
             # Child of bounded_apply only: the admitted URL, all pending app files, in manifest order.
             root = Path(__file__).resolve().parents[2]
             apply_app(root, os.environ, os.environ[SECRET_ENV], apply_files)
+        elif sys.argv[1:] in (["owner-bootstrap"], ["owner-bootstrap-restore"]):
+            bootstrap_owner(os.environ, restore=sys.argv[1] == "owner-bootstrap-restore")
+            print("Protected owner role change and audit recorded.")
         else:
             completed = migrate(os.environ)
             print(f"Production migration manifest applied or verified ({len(completed)} entries).")

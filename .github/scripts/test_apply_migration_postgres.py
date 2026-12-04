@@ -69,7 +69,8 @@ def assert_psql_fails(env, sql):
 
 def run_owner_invitation_case(env):
     root = pathlib.Path(__file__).resolve().parents[2] / "migrations"
-    for name in ("0002_auth_vault.sql", "0033_invite_codes.sql", "0060_invite_expiry_observation.sql"):
+    for name in ("0002_auth_vault.sql", "0006_account_deletion.sql", "0028_admin_foundation.sql",
+                 "0033_invite_codes.sql", "0060_invite_expiry_observation.sql"):
         run_psql(env, (root / name).read_text())
 
     email = "owner@example.test"
@@ -114,6 +115,48 @@ def run_owner_invitation_case(env):
     run_psql(env, "UPDATE public.invite_codes SET expiry_observed_at = 2;")
     expect_refused()
     print("apply-migration-postgres: passed first-owner-invitation")
+    run_psql(env, """
+        INSERT INTO public.users (id, email, created_at) VALUES ('owner', 'owner@example.test', 1);
+        UPDATE public.invite_codes SET used = true, redeemed_by = 'owner', redeemed_at = 2,
+            expires_at = 100, expiry_observed_at = NULL;
+    """)
+    invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+
+    def bootstrap(*, digest=invite_hash, deadline=253402300799, restore=False):
+        production_migrate.set_bootstrap_owner_role(env, digest, deadline, restore=restore)
+
+    def expect_bootstrap_refused(**kwargs):
+        before = scalar(env, "SELECT count(*) FROM public.audit_log;")
+        try:
+            bootstrap(**kwargs)
+        except ValueError:
+            assert scalar(env, "SELECT count(*) FROM public.audit_log;") == before
+        else:
+            raise AssertionError("an ineligible owner role change succeeded")
+
+    expect_bootstrap_refused()  # No passkey enrollment.
+    run_psql(env, """
+        INSERT INTO public.webauthn_credentials (cred_id, user_id, public_key, sign_count, registered_at)
+        VALUES ('test-credential', 'owner', decode('00', 'hex'), 0, 2);
+    """)
+    expect_bootstrap_refused(digest="0" * 64)
+    expect_bootstrap_refused(deadline=1)
+    run_psql(env, "INSERT INTO public.users (id, email, created_at, role) VALUES ('other', 'other@example.test', 1, 'admin');")
+    expect_bootstrap_refused()
+    run_psql(env, "DELETE FROM public.users WHERE id = 'other';")
+
+    bootstrap()
+    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
+    expect_bootstrap_refused()
+    bootstrap(restore=True)
+    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
+    expect_bootstrap_refused(restore=True)
+    assert scalar(env, """
+        SELECT count(*) = 2 AND bool_and(subject_user_id = 'owner' AND ok
+            AND action = 'user.role_changed' AND details->>'via' = 'protected-owner-bootstrap')
+        FROM public.audit_log;
+    """) == "t"
+    print("apply-migration-postgres: passed protected-owner-role-change")
 
 
 MIGRATIONS = {
