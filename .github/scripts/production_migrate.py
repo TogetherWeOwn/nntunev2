@@ -221,6 +221,8 @@ def successor_target(env, now, query):
 
 def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
     root, receipt, url, connection, deadline = successor_target(env, now, query)
+    if receipt.get("phase", "app-migrate") != "app-migrate":
+        raise ValueError("Database admission is not for app-migrate")
     ledger_prefix(root, connection, query, complete=False)
     apply(root, env, url, deadline, now=now)
     admitted_target(root, env, receipt, receipt["branch_id"], query)

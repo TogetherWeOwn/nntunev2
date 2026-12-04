@@ -762,7 +762,8 @@ admission must also carry `"phase": "owner-bootstrap"` (or
 `PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production Environment
 for this phase only. The workflow's `secret-scope` job runs in the empty
 `secret-scope-probe` Environment and refuses a repository or organization
-secret of that name, which the production job would otherwise resolve.
+secret with that name, or with the migrator URL or admission name, which
+the production job would otherwise resolve.
 Each invitation can promote once, and its audit row records the invitation. Use the digest of the invitation already
 issued by the first-launch workflow and confirm the owner has successfully
 redeemed it and enrolled a passkey. The transaction verifies the redeemed

@@ -184,15 +184,17 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         (step,) = [s for s in self.jobs["production"]["steps"] if s.get("name", "").startswith(prefix)]
         return step
 
-    def test_production_needs_the_owner_digest_scope_probe(self):
+    def test_production_needs_the_custody_scope_probe(self):
         probe = self.jobs["secret-scope"]
         self.assertEqual(probe["environment"], {"name": "secret-scope-probe", "deployment": False})
         self.assertIn("secret-scope", self.jobs["production"]["needs"])
         (step,) = probe["steps"]
-        self.assertEqual(step["env"], {"FALLBACK_OWNER_INVITE":
-                                       "${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}"})
+        self.assertEqual(step["env"], {"FALLBACK_CUSTODY":
+                                       "${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || "
+                                       "secrets.PRODUCTION_DATABASE_ADMISSION != '' || "
+                                       "secrets.PRODUCTION_MIGRATOR_URL != '' }}"})
         for present, ok in (("true", False), ("false", True)):
-            result = subprocess.run(["bash", "-c", step["run"]], env={"FALLBACK_OWNER_INVITE": present},
+            result = subprocess.run(["bash", "-c", step["run"]], env={"FALLBACK_CUSTODY": present},
                                     capture_output=True, timeout=30)
             self.assertEqual(result.returncode == 0, ok)
 

@@ -54,18 +54,18 @@ jobs:
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
-  # An empty Environment sees only repository and organization secrets, so a fallback owner
-  # digest that the production job would otherwise resolve is refused before it runs.
+  # An empty Environment sees only repository and organization secrets, so fallback database
+  # custody that the production job would otherwise resolve is refused before it runs.
   secret-scope:
-    name: Refuse an owner digest outside the production Environment
+    name: Refuse database custody outside the production Environment
     runs-on: ubuntu-latest
     timeout-minutes: 3
     environment: {name: secret-scope-probe, deployment: false}
     steps:
-      - name: Require no repository or organization owner digest
+      - name: Require no repository or organization database custody
         env:
-          FALLBACK_OWNER_INVITE: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}
-        run: '[[ "$FALLBACK_OWNER_INVITE" == false ]]'
+          FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' }}
+        run: '[[ "$FALLBACK_CUSTODY" == false ]]'
 
   production:
     name: Apply the protected production phase

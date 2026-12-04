@@ -73,6 +73,8 @@ class SuccessorMigration(unittest.TestCase):
             "backup expires too soon": admission(backup=backup(expires_at=NOW + 1800)),
             "window too long": admission(window={"start": NOW - 60, "end": NOW + 3600}),
             "float stamp": admission(window={"start": NOW - 60.0, "end": NOW + 1800}),
+            "owner promotion receipt": admission(phase="owner-bootstrap"),
+            "owner restore receipt": admission(phase="owner-bootstrap-restore"),
         }
         for label, receipt in cases.items():
             with self.subTest(label), self.assertRaises(ValueError):
@@ -134,6 +136,10 @@ class SuccessorMigration(unittest.TestCase):
         run("owner-bootstrap-restore", restore=True)
         expected = (NOW + 1800 - production_migrate.KILL_RESERVE, NOW - 120)
         self.assertEqual(roles, [(expected, False), (expected, True)])
+
+    def test_accepts_an_app_migrate_receipt_with_or_without_its_phase(self):
+        self.run_successor(environment(admission(phase="app-migrate")))
+        self.run_successor(environment(admission()))
 
     def test_refuses_duplicate_admission_fields(self):
         with self.assertRaises(ValueError):
