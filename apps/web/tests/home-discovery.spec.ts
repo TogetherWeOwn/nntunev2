@@ -34,11 +34,11 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 		await expect(card).toContainText(row.artist);
 		await expect(card.getByRole('link')).toHaveAttribute('href', `/library?track=${row.id}&t=0`);
 	}
-	await expect(shelf.getByRole('link', { name: 'Open Your Library' })).toHaveAttribute(
+	await expect(shelf.getByRole('link', { name: 'Browse library' })).toHaveAttribute(
 		'href',
 		'/library'
 	);
-	await expect(page.getByRole('region', { name: 'Liked (1)' }).getByRole('link', { name: 'Open Liked' })).toHaveAttribute(
+	await expect(page.getByRole('region', { name: 'Liked tracks' }).getByRole('link', { name: 'All favorites' })).toHaveAttribute(
 		'href',
 		'/library/liked'
 	);
@@ -46,7 +46,7 @@ test('Home previews up to five catalogue rows in order and links to Search', asy
 		page.getByRole('region', { name: 'Recent searches' }).getByRole('link', { name: 'Charlie' })
 	).toHaveAttribute('href', '/search?q=Charlie');
 	expect(catalogueRequests).toBe(1);
-	await shelf.getByRole('link', { name: 'Search your library' }).click();
+	await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Search', exact: true }).click();
 	await expect(page).toHaveURL(/\/search$/);
 
 	const main = page.getByRole('main');

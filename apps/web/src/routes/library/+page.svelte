@@ -2,6 +2,7 @@
 	import { libraryArt } from '#lib/library/art.js';
 	import { onMount, tick } from 'svelte';
 	import { afterNavigate } from '$app/navigation';
+	import { page } from '$app/state';
 	import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { createQueueShare } from '#lib/player/queueShare.js';
 	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
@@ -11,6 +12,9 @@
 	import { selectedRowRecoveryIds } from './selectedRowRecovery.js';
 	import TrackRows from './TrackRows.svelte';
 	import CollectionBrowser from '#lib/library/CollectionBrowser.svelte';
+	import { memberAlbums } from '#lib/library/member-albums.js';
+	import AlbumWorkbench from './AlbumWorkbench.svelte';
+	import Icon from '#lib/design/Icon.svelte';
 	import type { CollectionFilter } from '#lib/library/collections.js';
 	import {
 		browserStorage,
@@ -66,6 +70,7 @@
 	} from '#lib/library/selection.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
 	import PlayerQueue from '#lib/player/PlayerQueue.svelte';
+	import Artwork from '#lib/player/Artwork.svelte';
 	import LibraryQueueHost from './LibraryQueueHost.svelte';
 	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
@@ -94,8 +99,10 @@
 	const libraryTypes = [
 		['tracks', 'Tracks'], ['all', 'All collections'], ['albums', 'Albums'], ['artists', 'Artists']
 	] as const;
-	let collectionFilter = $state<CollectionFilter | 'tracks'>('tracks');
-	const showingTracks = $derived(collectionFilter === 'tracks');
+	let collectionFilter = $state<CollectionFilter | 'tracks' | 'saved-albums'>('tracks');
+	let albumQuery = $state('');
+	let queueHost = $state<ReturnType<typeof LibraryQueueHost>>();
+	const showingTracks = $derived.by(() => collectionFilter === 'tracks' || (collectionFilter === 'saved-albums' && !memberAlbumView));
 	let libraryTypeGroup: HTMLDivElement | undefined = $state();
 	let collectionReceipt = $state<LibraryRefreshUpdate['runIfCurrent']>();
 	let collectionAccount = $state.raw<LibraryRefreshUpdate['accountSession']>();
@@ -127,6 +134,7 @@
 	}
 
 	let items: LibraryItem[] = $state([]);
+	const albums = $derived(memberAlbums(items));
 	let order: LibraryOrder = $state('original');
 	const orderedItems = $derived(orderLibraryItems(items, order));
 	/**
@@ -161,6 +169,7 @@
 	let libraryUnavailable = $state(false);
 	let retainedQueueWithoutListing = $state(false);
 	let requiresSignIn = $state(false);
+	const memberAlbumView = $derived(collectionFilter === 'saved-albums' && !!collectionReceipt && !requiresSignIn && !libraryUnavailable && albums.length > 0);
 	const listingUnavailable = $derived(loading || libraryUnavailable || loadError !== null);
 	const player = getAppPlayer();
 	const commitQueue = player.commitQueue;
@@ -661,9 +670,9 @@
 	 * as such — never retried. Any queue replacement after this activation
 	 * (another action, an auth teardown) fences the late outcome.
 	 */
-	async function playDisplayedFromTop(): Promise<void> {
-		if (playDisplayedDisabled) return;
-		const displayed = renderedItems.filter((item) => queueController.hasLibraryTrack(item.id));
+	async function playLibraryItems(candidates: readonly LibraryItem[]): Promise<void> {
+		if (libraryUnavailable) return;
+		const displayed = candidates.filter((item) => queueController.hasLibraryTrack(item.id));
 		const missing = missingDisplayedTracks(displayed, new Set(queueController.snapshot.tracks.map((track) => track.id)));
 		const skipped = missingDisplayedTracks(displayed, new Set()).length - missing.length;
 		// Appended IDs are new and unique, so one lookup finds the first
@@ -812,6 +821,10 @@
 	if (typeof window !== 'undefined') {
 		afterNavigate(() => {
 			shareEntryUrl = new URL(window.location.href);
+			const params = page.url.searchParams;
+			albumQuery = params.get('album') ?? '';
+			collectionFilter = (params.has('album') || params.get('view') === 'albums' || (page.state.libraryAlbums && !params.has('track')))
+				? 'saved-albums' : 'tracks';
 			// The router restores the entry's snapshot after this callback.
 			void tick().then(() => applyShareLink());
 		});
@@ -1694,8 +1707,18 @@
 	<meta name="description" content="Your NNTune library, available even when the API is down." />
 </svelte:head>
 
-<main class="nt-wrap library-page" data-density={density}>
-	<h1>Library</h1>
+<main class={memberAlbumView ? 'library-page nt-workbench-page' : 'nt-wrap library-page'} data-density={density} id="main-content">
+	{#if memberAlbumView}
+		<header class="album-page-heading">
+			<div>
+				<h1 class="nt-workbench-title">Your Library</h1>
+				<p>{albums.length} {albums.length === 1 ? 'album' : 'albums'} · {trackCountLabel(items.length)}</p>
+			</div>
+			<button class="nt-button nt-button--ghost queue-toggle" type="button" onclick={() => void queueHost?.togglePanel()}>
+				<Icon name="list-music" size={18} /> Queue
+			</button>
+		</header>
+	{:else}<h1>Library</h1>{/if}
 	{#if player.privateListening}
 		<button class="nt-button nt-button--ghost" type="button" aria-pressed={player.privateListening.enabled}
 			aria-disabled={player.privateListening.pending}
@@ -1704,7 +1727,7 @@
 	{/if}
 	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
 
-	<div class="nt-library-toolbar">
+	{#if !memberAlbumView}<div class="nt-library-toolbar">
 		<div class="nt-library-density">
 			<label for="library-density">Density</label>
 			<select id="library-density" value={density} onchange={onDensityChange}>
@@ -1715,11 +1738,15 @@
 
 		<div class="nt-library-types" role="group" aria-label="Library type" bind:this={libraryTypeGroup}>
 			{#each libraryTypes as [type, label] (type)}
-				<button class="nt-button nt-button--ghost" type="button" aria-pressed={collectionFilter === type}
+				<button class="nt-button nt-button--ghost" type="button" aria-pressed={type === 'tracks' ? showingTracks : collectionFilter === type}
 					onclick={() => { collectionFilter = type; }}>{label}</button>
 			{/each}
+			{#if albums.length && collectionReceipt}
+				<button class="nt-button nt-button--ghost" type="button" aria-pressed={false}
+					onclick={() => { collectionFilter = 'saved-albums'; }}>Library albums</button>
+			{/if}
 		</div>
-	</div>
+	</div>{/if}
 	{#if collectionFilter === 'albums' && collectionReceipt && !requiresSignIn && !listingUnavailable && favoriteTracks.length}
 		<section class="nt-album-favorites" aria-labelledby="album-favorites-heading">
 			<header>
@@ -1738,7 +1765,12 @@
 			</ul>
 		</section>
 	{/if}
-	{#if collectionFilter !== 'tracks' && (collectionReceipt || requiresSignIn)}
+	{#if memberAlbumView}
+		<AlbumWorkbench {albums} favorites={favoriteTracks} {density} bind:query={albumQuery}
+			onchangeDensity={onDensityChange} showTracks={() => { collectionFilter = 'tracks'; }}
+			play={(tracks) => void playLibraryItems(tracks)} add={appendInteractionIds} like={(ids) => favoriteInteractionIds(ids, false, false)} />
+		<p class="nt-visually-hidden" aria-live="polite">{favoritesAnnouncement}</p>
+	{:else if collectionFilter !== 'tracks' && collectionFilter !== 'saved-albums' && (collectionReceipt || requiresSignIn)}
 		<CollectionBrowser filter={collectionFilter} {requiresSignIn}
 			runIfCurrent={collectionReceipt} accountSession={collectionAccount} reverify={refreshFromButton} />
 	{:else if !showingTracks && (loading ? items.length > 0 : libraryUnavailable || staleAt)}
@@ -1967,7 +1999,7 @@
 				type="button"
 				disabled={playDisplayedDisabled}
 				aria-describedby={playDisplayedDisabled ? 'play-displayed-hint' : undefined}
-				onclick={() => void playDisplayedFromTop()}
+				onclick={() => { if (!playDisplayedDisabled) void playLibraryItems(renderedItems); }}
 			>
 				Play displayed from the top
 			</button>
@@ -2174,7 +2206,20 @@
 		{/if}
 		</div>
 	{/if}
-	<LibraryQueueHost available={showQueue} {density} dismissMenu={() => playerQueue?.dismissTrackMenu()}>
+	{#snippet queueOverview()}
+		{@const start = Math.max(0, queue.currentIndex)}
+		<h2 class="nt-workbench-heading">Queue</h2>
+		{#each queue.tracks.slice(start, start + 5) as track, offset (track.id)}
+			{@const current = offset === 0 && queue.currentIndex >= 0}
+			{#if offset === 0 || offset === 1}<p class="nt-workbench-eyebrow">{current ? 'Now playing' : 'Up next'}</p>{/if}
+			<button class="queue-preview" class:current aria-current={current ? 'true' : undefined}
+				type="button" onclick={() => void playQueuedTrack(track.id)}>
+				<Artwork src={track.artworkUrl ?? libraryArt(items.find(({ id }) => id === track.id) ?? {}, 250)} />
+				<span class="nt-cover-card-text"><strong>{displayTitle(track)}</strong><small>{track.artist}</small></span>
+			</button>
+		{:else}<p>Queue is empty</p>{/each}
+	{/snippet}
+	<LibraryQueueHost bind:this={queueHost} overview={memberAlbumView ? queueOverview : undefined} available={showQueue} {density} dismissMenu={() => playerQueue?.dismissTrackMenu()}>
 		{#if showQueue}
 			<!--
 				The queue panel stays mounted across background refreshes (its
@@ -2283,8 +2328,24 @@
 {/snippet}
 
 <style>
+	.queue-preview { display: flex; align-items: center; gap: .52rem; inline-size: 100%; padding: .42rem; border: 1px solid transparent; border-radius: .51rem; background: transparent; color: var(--nt-fg); text-align: start; cursor: pointer; }
+	.queue-preview.current { background: var(--nt-accent-tint); border-color: color-mix(in srgb, var(--nt-accent) 25%, var(--nt-border)); }
+	.queue-preview:hover { background: var(--nt-surface-hover); }
+	.queue-preview :global(img) { inline-size: 2rem; aspect-ratio: 1; border-radius: .35rem; }
+	.queue-preview .nt-cover-card-text { min-inline-size: 0; padding: 0; }
 	.library-page { inline-size: 100%; }
-	.library-page h1 { font-size: clamp(1.8rem, 1.4rem + 2vi, 2.9rem); margin-block: var(--nt-space-4); }
+	.library-page h1:not(.nt-workbench-title) { font-size: clamp(1.8rem, 1.4rem + 2vi, 2.9rem); margin-block: var(--nt-space-4); }
+	.album-page-heading { display: flex; justify-content: space-between; align-items: end; gap: .75rem; margin-block-end: 1.25rem; }
+	.album-page-heading p { margin: .42rem 0 0; color: var(--nt-fg-muted); font-size: .88rem; }
+	.queue-toggle {
+		display: inline-flex; align-items: center; gap: .48rem; min-block-size: 2.36rem;
+		padding: 0 .8rem; border-radius: .55rem; background: var(--nt-bg-raised); font: 700 .81rem var(--nt-font); cursor: pointer;
+	}
+	@media (width <= 40rem) {
+		.album-page-heading { align-items: center; margin-block-end: .85rem; }
+		.album-page-heading p { font-size: .76rem; }
+		.queue-toggle { min-block-size: 2.44rem; padding-inline: .53rem; font-size: .75rem; }
+	}
 	.nt-library-toolbar {
 		display: flex;
 		flex-wrap: wrap;

@@ -348,7 +348,7 @@ test('keyboard Play and Pause keep the range-capable native decoder and position
 	await expect(status).toHaveText('Paused');
 	const pausedAt = await time();
 	await openHome(page);
-	await page.getByRole('link', { name: 'Open Your Library', exact: true }).click();
+	await page.getByRole('link', { name: 'Browse library', exact: true }).click();
 	await expect(page).toHaveURL(/\/library$/);
 	await expect(page.getByTestId('library-item')).toBeVisible();
 	await expect(status).toHaveText('Paused');
@@ -415,7 +415,7 @@ for (const mode of ['playing', 'demo', 'encoded demo', 'paused', '404 clear', '4
 		await openHome(page);
 		const atHome = await inspect(before.position);
 		if (status) await page.route('**/api/library', (route) => route.fulfill({ status }), { times: 1 });
-		await (timestamp ? page.goBack() : page.getByRole('link', { name: 'Open Your Library', exact: true }).click());
+		await (timestamp ? page.goBack() : page.getByRole('link', { name: 'Browse library', exact: true }).click());
 		await expect(status ? page.getByText(status === 404 ? 'Library listing is not available yet.' : 'Library is not reachable right now.') : page.getByTestId('library-item')).toBeVisible();
 		await expect(page.getByTestId('now-playing')).toContainText(playbackFixture.title);
 		await expect(page.getByTestId('player-next')).toBeVisible();
@@ -574,7 +574,7 @@ for (const { path, signIn } of [
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
 			if (path === '/home') {
 				await expect(main.getByRole('heading', { name: 'Juniper Track', exact: true })).toBeVisible();
-				for (const name of ['Discover your library', 'Liked (1)']) {
+				for (const name of ['Discover your library', 'Liked tracks']) {
 					const shelf = main.getByRole('region', { name, exact: true });
 					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
 				}

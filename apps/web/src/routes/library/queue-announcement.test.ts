@@ -16,6 +16,7 @@ import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
 import { displayArtist, displayTitle, orderLibraryItems, shortTitle } from '#lib/library/order.js';
 import { libraryArt } from '#lib/library/art.js';
+import { memberAlbums } from '#lib/library/member-albums.js';
 import { filterLibraryItems } from '#lib/library/filter.js';
 import { libraryTabTitle } from '#lib/library/tab-title.js';
 import { endTrackDrag } from '#lib/interactions/track-drag.js';
@@ -113,6 +114,7 @@ function pageScript(onEndTrackDrag = endTrackDrag) {
 		displayArtist,
 		displayTitle,
 		libraryArt,
+		memberAlbums,
 		orderLibraryItems,
 		filterLibraryItems,
 		libraryTabTitle,
@@ -137,7 +139,7 @@ function pageScript(onEndTrackDrag = endTrackDrag) {
 		shortTitle,
 		tick: () => Promise.resolve(),
 		$state: Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value }),
-		$derived: <T>(value: T) => value
+		$derived: Object.assign(<T>(value: T) => value, { by: <T>(read: () => T) => read() })
 	};
 	return new Function(...Object.keys(bindings), `${compiled}
 		return {
