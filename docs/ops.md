@@ -827,6 +827,7 @@ edge. The read never consults the invite ledger or writes audit events.
 | `nntunev2-prod` | `d38a229748f6452bb417c6d33d277a8d` / `HYPERDRIVE_ID_PROD` | `postgres` on app `main` | reserved prod app; clean launch DB deferred |
 | `nntunev2-mb` (retired) | `1c6460d5112448888031973c87f671bc` **deleted, never reuse** | retired origin | unavailable |
 | `nntunev2-mb-staging` | `f446a99b2ae147549049d6d02298eb48` / `HYPERDRIVE_ID_MB` **unset by default** | Phase A staging mirror | staging catalogue read role only |
+| `nntune-mb-production` | `PRODUCTION_MB_HYPERDRIVE_ID` after protected provisioning | same mirror origin | dedicated production catalogue read role |
 
 The three-config GET inventory from 2026-10-13 is historical. The 2026-11-06
 cleanup supersedes its MB entry: deletion was followed by GET 404, and the
@@ -854,12 +855,10 @@ made earlier with the default cap by changing only its cap in place
 the ID serving and rollback versions bind. Then re-dispatch
 `ingest-hyperdrive` so the workflow reads it back.
 
-A future shared MB read config would couple staging/prod load, cache behavior
-and outages. Import must use a separately verified least-privilege importer,
-not the read binding, and still competes for the same connection/compute budget.
-The recreated cluster has no activated read binding. Do not restore the deleted
-ID: a new verified config, tracked binding/manifest alignment and separate
-activation acceptance are required before setting `HYPERDRIVE_ID_MB` again.
+The [protected mirror reader plan](ops/personal-production.md#protected-musicbrainz-reader)
+uses separate uncached pools and read logins on the same origin. Both readers
+share compute and availability with replay. Production binding needs its own
+protected admission and new config ID.
 
 The two app pools share one PS-5 single-node cluster, alongside direct
 migrator/admin connections; they do **not** have independent branch allowances.

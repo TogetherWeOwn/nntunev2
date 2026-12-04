@@ -25,6 +25,33 @@ Keep the reserved app database and the retired MusicBrainz Hyperdrive ID out
 of deploy inputs. See the [database bootstrap procedure](../production-database-bootstrap.md)
 and [binding inventory](../ops.md#hyperdrive-bindings).
 
+### Protected MusicBrainz reader
+
+Run the [reader provisioning workflow](../../.github/workflows/production-mb-reader.yml)
+after the grant rollback rehearsal, exact-commit release review and writer handoff.
+In the production Environment, pin `PRODUCTION_MB_READER_SHA`, the verified branch
+ID and database OID, and `PRODUCTION_MB_READER_WINDOW_END` before the next replay
+tick (Unix time). Load the mirror admin credentials, staging login, origin host
+and Hyperdrive token with access to edit both pools.
+
+Each uncached pool caps at five and the production role at six. Of the 22
+required slots, ten remain for replay and direct operations after one extra
+connection per pool. The workflow verifies the staging config before capping
+it. It creates `nntune_mb_production_reader` with catalogue grants and read-only
+transaction defaults, then verifies grants over `verify-full` TLS before creating
+the production pool.
+
+Use the summary's ID to verify the origin and `nntune_mb_production_reader.<branch-id>`
+login in protected custody. Pin the ID, host, `postgres` database, login, branch ID
+and cap for deployment. Recheck both staging readers and withdraw temporary custody.
+
+After a failure, reconcile the role, configs and staging cap before dispatching
+again. To roll back, remove the production binding through its protected deploy
+and verify removal. Delete the new Hyperdrive and confirm its sessions drained.
+Using the SQL issuer, revoke the ten table grants, schema usage and database
+connection, then drop the role in the same transaction and verify its absence.
+Restore the recorded staging cap if needed. Verify both readers and the timer.
+
 ## Protected first-launch phases
 
 Use the [manual workflow](../../.github/workflows/production-first-launch.yml)
