@@ -25,6 +25,36 @@ Keep the reserved app database and the retired MusicBrainz Hyperdrive ID out
 of deploy inputs. See the [database bootstrap procedure](../production-database-bootstrap.md)
 and [binding inventory](../ops.md#hyperdrive-bindings).
 
+### Protected MusicBrainz reader
+
+Run the [reader provisioning workflow](../../.github/workflows/production-mb-reader.yml)
+under the production writer handoff after the grants rollback rehearsal and
+exact-commit release review. Schedule a short window between successful replay
+ticks. Set `PRODUCTION_MB_READER_SHA` and `PRODUCTION_MB_READER_WINDOW_END` in
+the production Environment. The end is a Unix timestamp before the next tick.
+Pin the verified branch ID and database OID there and load the scoped
+PlanetScale role-creation and Cloudflare Hyperdrive credentials, direct mirror
+administrator login, existing staging login, and origin host as workflow inputs.
+
+The two cache-disabled Hyperdrives each cap at five origin connections. The
+new reader role caps at six. Admission requires at least 22 general database
+slots, leaving ten for replay and direct operations after allowing one
+additional connection per pool. Provisioning checks the exact staging config
+before lowering its cap. It verifies the new login over `verify-full` TLS
+and confirms its effective grants before creating the production Hyperdrive.
+
+Read back the summary's Hyperdrive ID and the named PlanetScale reader login.
+Pin the ID, origin host, `postgres` database, login, and pool cap in the
+protected production reader deployment. Recheck both staging readers after
+the pool change. Remove temporary provisioning custody after confirmation.
+
+If provisioning stops, reconcile the named role and config, and read back
+the staging cap before another dispatch. A previously created resource
+requires operator reconciliation. For rollback, withdraw any production
+binding through its protected deployment and verify it is absent. Then remove
+the new Hyperdrive and reader role and restore the recorded staging cap if
+needed. Verify both readers and the replay timer after recovery.
+
 ## Protected first-launch phases
 
 Use the [manual workflow](../../.github/workflows/production-first-launch.yml)
