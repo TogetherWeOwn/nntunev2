@@ -69,6 +69,8 @@ MIRROR_FILES = [
      "f07de3dfb8d3bd842dc936d7d72a31e48c23c24ff4c813bbab01a4a174a5e597"),
     ("0070_mb_recording_credits.sql",
      "ccf83f183f5e427d001f1d418586ceb79a2d585c77f2dd7e86093da5a25442b5"),
+    ("0071_mb_url_link_indexes.sql",
+     "4e13f235920bd171c433bcba234b7c28cba1ed567f730a49853967f0a095b0cf"),
 ]
 
 ADVISORY_KEY = 7271901
