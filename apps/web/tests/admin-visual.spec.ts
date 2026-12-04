@@ -1,0 +1,73 @@
+import { expect, test } from '@playwright/test';
+import { expectVisual, mockVisualApi, visualBinding, visualRelease, visualViewports } from './fixtures/signed-in-visual.js';
+
+test.use({ locale: 'en-US', timezoneId: 'UTC', reducedMotion: 'reduce' });
+
+for (const { name, width, height, colorScheme } of visualViewports) {
+	test(`admin screens at ${name}`, async ({ page }) => {
+		await page.setViewportSize({ width, height });
+		await page.emulateMedia({ colorScheme });
+		await page.clock.setFixedTime(new Date('2029-12-15T12:00:00Z'));
+		await mockVisualApi(page);
+
+		await page.route('**/v1/admin/invites', (route) => route.fulfill({ json: {
+			invites: [{ id: 17, issued_by: 'Abcdefghijkl01234-__gA', status: 'active', expires_at: 1_893_456_000 }]
+		} }));
+		await page.route('**/v1/admin/users/fixture-owner/invite-tree', (route) => route.fulfill({ json: {
+			user_id: 'fixture-owner', inviter_id: null, invitee_ids: ['fixture-member'], next_cursor: null
+		} }));
+		await page.route('**/v1/admin/invite-windows', (route) => route.fulfill({ json: { windows: [] } }));
+		await page.route('**/v1/admin/settings', (route) => route.fulfill({ json: {
+			settings: { invite_member_min_paid_months: 3, invite_member_per_window: 2, invite_default_expiry_days: 7 }
+		} }));
+		await page.route('**/v1/admin/track-requests', (route) => route.fulfill({ json: {
+			session_binding: visualBinding,
+			requests: [{
+				id: 'AbCdEfGhIjKlMnOpQrStUv', mbid: visualRelease.mbid, title: visualRelease.title,
+				artist_name: visualRelease.artist_name, kind: 'release', status: 'open',
+				created_at: 1_891_000_000, resolved_at: null, supporters: 2, revision: 1
+			}]
+		} }));
+		await page.route('**/v1/admin/plan-features', (route) => route.fulfill({ json: {
+			session_binding: visualBinding,
+			plans: [{ plan_id: 'plus', features: { track_requests: {
+				enabled: true, monthly_quota: 5, updated_at: 1_891_000_000, revision: 1
+			} } }]
+		} }));
+
+		const main = page.getByRole('main');
+		await page.goto('/admin/invites');
+		await expect(main.getByRole('list', { name: 'Invite results' })).toBeVisible();
+		await expectVisual(page, main, `invite-ledger-${name}`);
+
+		await page.goto('/admin/invites/issue');
+		await expect(main.getByRole('button', { name: 'Create invite' })).toBeVisible();
+		await expectVisual(page, main, `issue-invite-${name}`);
+
+		await page.goto('/admin/invite-windows');
+		await expect(main.getByText('No invite windows yet.')).toBeVisible();
+		await expectVisual(page, main, `invite-windows-${name}`);
+
+		await page.goto('/admin/invite-policy');
+		await expect(main.getByRole('form')).toHaveCount(3);
+		await expectVisual(page, main, `invite-policy-${name}`);
+
+		await page.goto('/admin/invites/tree');
+		await main.getByLabel('Exact user ID').fill('fixture-owner');
+		await main.getByRole('button', { name: 'Look up user' }).click();
+		await expect(main.getByRole('button', { name: 'fixture-member' })).toBeVisible();
+		await expectVisual(page, main, `invite-tree-${name}`);
+
+		await page.goto('/admin/track-requests');
+		await expect(main.getByRole('region', { name: 'Plan features' })).toBeVisible();
+		const table = main.getByRole('region', { name: 'Track request queue' });
+		await expect(table.getByRole('rowheader', { name: visualRelease.title })).toBeVisible();
+		await expectVisual(page, main, `request-queue-${name}`);
+
+		if (width === 375) {
+			await table.press('ArrowRight');
+			await expect(table.getByRole('button', { name: /Harbor Echoes/ }).first()).toBeEnabled();
+			await expect.poll(() => table.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+		}
+	});
+}
