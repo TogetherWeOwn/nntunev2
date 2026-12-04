@@ -9,7 +9,7 @@ import { rootCertificates } from 'node:tls';
 import { test } from 'node:test';
 import {
   checkFeatureApi, checkFeatureStream, checkMusicBrainzHyperdrive, checkStreamDomain, featureArm, routeCoversPlay, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
-  smokeApex,
+  setArtworkRoute, smokeApex,
 } from './production-feature-arm.mjs';
 
 const account = 'a'.repeat(32);
@@ -137,6 +137,96 @@ let domains = [streamDomain];
 const streamZone = '9'.repeat(32);
 const apexRoutes = [{ pattern: 'nntune.com/*', script: 'nntune-web' }, { pattern: 'nntune.com/v1/*', script: 'nntune-api' }];
 let routes = apexRoutes;
+
+const artworkMirror = 'f'.repeat(32);
+const mbWorkerBindings = [plain('BUILD_SHA', sha), plain('ENVIRONMENT', 'production'), plain('ART_ENABLED', '1'),
+  { name: 'MB_DB', id: artworkMirror, type: 'hyperdrive' },
+  { name: 'MB_CACHE', namespace_id: '9664ceed71464521bb6baae2d9374006', type: 'kv_namespace' },
+  { name: 'ART_CACHE', bucket_name: 'nntunev2-art-prod', type: 'r2_bucket' }];
+
+function artworkProvider({ workerBindings = mbWorkerBindings, zoneRoutes = [...apexRoutes], domains = [],
+  apiBindings = base, mbAbsent = false } = {}) {
+  const mb = `/accounts/${account}/workers/scripts/nntune-mb-production`;
+  const zone = `/zones/${streamZone}/workers/routes`;
+  const routeId = '7'.repeat(32);
+  const calls = [];
+  const api = async (path, method, body, allowAbsent) => {
+    if (path === '/zones/' + streamZone) return { result: { id: streamZone, account: { id: account },
+      name: 'nntune.com', status: 'active' } };
+    if (path === `/accounts/${account}/workers/domains?hostname=art.nntune.com`) return { result: domains };
+    if (path === `/accounts/${account}/workers/domains?per_page=50&page=1`) return { result: domains };
+    if (path === zone + '?per_page=50&page=1' || path === zone && !method) return { result: zoneRoutes };
+    if (path === zone && method === 'POST') {
+      calls.push({ method, body });
+      const route = { ...body, id: routeId };
+      zoneRoutes.push(route);
+      return { result: route };
+    }
+    if (path === zone + '/' + routeId && method === 'DELETE') {
+      calls.push({ method });
+      zoneRoutes.splice(zoneRoutes.findIndex(route => route.id === routeId), 1);
+      return { result: { id: routeId } };
+    }
+    if (path === mb + '/deployments') {
+      if (mbAbsent && allowAbsent) return null;
+      return { result: { deployments: [{ id: version, strategy: 'percentage',
+        versions: [{ version_id: version, percentage: 100 }] }] } };
+    }
+    if (path === mb + '/subdomain') return { result: { enabled: false, previews_enabled: false } };
+    if (path === mb + '/versions/' + version) return { result: { id: version,
+      resources: { bindings: workerBindings } } };
+    return provider(apiBindings)(path, method, body);
+  };
+  return { api, calls };
+}
+
+test('artwork reconciles only its public path and removes a new route when smoke fails', async () => {
+  const artEnv = { ...env, PRODUCTION_ZONE_ID: streamZone, ART_PRODUCTION_ENABLED: 'true',
+    PRODUCTION_MB_HYPERDRIVE_ID: artworkMirror, PRODUCTION_MB_WORKER_SHA: sha };
+  const apiBindings = [...base, mbWorkerBindings[3], plain('ART_ENABLED', '1'),
+    plain('ART_PUBLIC_ORIGIN', 'https://art.nntune.com'),
+    { name: 'ART_MB', type: 'service', service: 'nntune-mb-production' }];
+  const fixture = artworkProvider({ apiBindings });
+  const smoke = async (url, options) => {
+    assert.equal(url, 'https://art.nntune.com/v1/art/placeholder');
+    assert.equal(options.method, 'HEAD');
+    return new Response(null, { headers: { 'content-type': 'image/png' } });
+  };
+  await setArtworkRoute(fixture.api, artEnv, true, smoke);
+  await setArtworkRoute(fixture.api, artEnv, true, smoke);
+  assert.deepEqual(fixture.calls, [{ method: 'POST', body: { pattern: 'art.nntune.com/v1/art/*', script: 'nntune-api' } }]);
+  await setArtworkRoute(fixture.api, artEnv, false);
+  assert.equal(fixture.calls.at(-1).method, 'DELETE');
+  const bad = artworkProvider({ apiBindings });
+  await assert.rejects(setArtworkRoute(bad.api, artEnv, true, async () => new Response(null, { status: 404 }),
+    async () => {}), /smoke failed/);
+  assert.deepEqual(bad.calls.map(call => call.method), ['POST', 'DELETE']);
+  const collision = artworkProvider({ apiBindings, zoneRoutes: [{ pattern: 'art.nntune.com/v1/*', script: 'nntune-web' }] });
+  await assert.rejects(setArtworkRoute(collision.api, artEnv, true, smoke), /conflicts/);
+  assert.equal(collision.calls.length, 0);
+  const mapped = artworkProvider({ apiBindings, domains: [{ hostname: 'art.nntune.com' }] });
+  await assert.rejects(setArtworkRoute(mapped.api, artEnv, true, smoke), /already maps to a Worker/);
+  assert.equal(mapped.calls.length, 0);
+  await assert.rejects(setArtworkRoute(fixture.api, { ...artEnv, PRODUCTION_ART_PUBLIC_ORIGIN: 'https://nntune.com' },
+    false), /Invalid production artwork origin/);
+});
+
+test('artwork Stream fallback validates the serving origin and preserves playback', async () => {
+  const origin = 'https://stream.nntune.com';
+  const artEnv = { ...env, PRODUCTION_ZONE_ID: streamZone, ART_PRODUCTION_ENABLED: 'true',
+    PRODUCTION_ART_PUBLIC_ORIGIN: origin, PRODUCTION_MB_HYPERDRIVE_ID: artworkMirror, PRODUCTION_MB_WORKER_SHA: sha };
+  const apiBindings = [...base, mbWorkerBindings[3], plain('ART_ENABLED', '1'), plain('ART_PUBLIC_ORIGIN', origin),
+    { name: 'ART_MB', type: 'service', service: 'nntune-mb-production' }];
+  const zoneRoutes = [...apexRoutes];
+  const fixture = artworkProvider({ apiBindings, zoneRoutes });
+  await setArtworkRoute(fixture.api, artEnv, true, async (url) => {
+    assert.equal(url, origin + '/v1/art/placeholder');
+    return new Response(null, { headers: { 'content-type': 'image/png' } });
+  });
+  assert.deepEqual(fixture.calls, [{ method: 'POST', body: { pattern: 'stream.nntune.com/v1/art/*', script: 'nntune-api' } }]);
+  await setArtworkRoute(fixture.api, artEnv, false);
+  assert.deepEqual(zoneRoutes, apexRoutes);
+});
 
 // `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.
 function provider(bindings, streamBindings = streamOff, pool = 5, existing = []) {

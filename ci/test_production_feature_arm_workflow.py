@@ -308,7 +308,14 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || "
                          "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || "
                          "vars.PRODUCTION_MB_DB_NAME != '' || "
-                         "vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}")
+                         "vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' || "
+                         "vars.ART_PRODUCTION_ENABLED != '' || vars.PRODUCTION_ART_PUBLIC_ORIGIN != '' || "
+                         "vars.PRODUCTION_MB_WORKER_SHA != '' }}")
+
+        for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state",
+                       "Reconcile the public artwork route"):
+            self.assertEqual(self.step(prefix)["env"]["PRODUCTION_ART_PUBLIC_ORIGIN"],
+                             "${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
         with tempfile.TemporaryDirectory() as tmp:

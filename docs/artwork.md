@@ -31,5 +31,24 @@ disarm. Disarm removes the Worker bindings and retains cached objects. It refuse
 an existing public route, an unapproved rollback database, or an inherited
 snapshot selector. Reconcile those conditions before dispatching either phase.
 
+The existing production API phases admit the verified `MB_DB` reader even
+while artwork is off. To enable artwork, keep the production API's current
+ingest and playback phase selected, set `ART_PRODUCTION_ENABLED=true` in the
+protected Environment and pin `PRODUCTION_MB_WORKER_SHA` to the verified
+private Worker build. The API deploy checks that build and the reader before
+adding `ART_MB`. Provision proxied DNS for `art.nntune.com` with no origin
+service and no Access policy. Use the separate protected `art-route` phase at
+the serving API SHA to publish `https://art.nntune.com/v1/art/*`. The phase
+verifies both Worker versions and the anonymous PNG placeholder with HEAD.
+If the dedicated DNS record is unavailable, set `PRODUCTION_ART_PUBLIC_ORIGIN`
+to `https://stream.nntune.com` before the API deploy and route phase. That
+phase also verifies the Stream custom domain and preserves the playback path.
+
+To roll back the public surface, run `art-unroute` with the same origin. Clear
+`ART_PRODUCTION_ENABLED` and redeploy the API in its current ingest and
+playback phase to withdraw `ART_MB`. Keep the admitted `MB_DB` pin if
+catalogue reads should continue. Route reconciliation preserves the apex and
+playback routes.
+
 For takedown, write a zero-byte R2 object with `blocked=1` at each
 `art/v1/{release|release-group|artist}/{lowercase-mbid}/{size}` key, including linked copies and originals.
