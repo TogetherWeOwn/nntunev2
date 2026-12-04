@@ -1432,35 +1432,6 @@ pub trait Store {
     fn owner_bootstrap_available(&self) -> impl Future<Output = Result<bool, StoreError>> {
         async { Ok(false) }
     }
-    fn invite_issuer_can_redeem(
-        &self,
-        invite: &InviteRecord,
-        now: u64,
-    ) -> impl Future<Output = Result<bool, StoreError>> {
-        async move {
-            let Some(issuer) = invite.issued_by.as_deref() else {
-                return Ok(false);
-            };
-            let role = self.user_role(issuer).await?;
-            if role.is_none() || self.account_deleting(issuer).await? {
-                return Ok(false);
-            }
-            if invite.kind == auth::INVITE_KIND_ADMIN
-                && crate::admin::is_admin_role(role.as_deref())
-            {
-                return Ok(true);
-            }
-            if invite.require_active_admin_issuer {
-                return Ok(false);
-            }
-            Ok(self
-                .live_subscription(issuer)
-                .await?
-                .as_ref()
-                .and_then(|row| crate::billing::active_paid_invite_end(row.as_view()))
-                .is_some_and(|end| i64::try_from(now).is_ok_and(|now| now < end)))
-        }
-    }
     fn insert_session(
         &self,
         record: &SessionRecord,
@@ -3889,7 +3860,6 @@ async fn signup_invite_allowed(
 fn invite_refusal(problem: auth::InviteProblem) -> Response {
     use auth::InviteProblem::*;
     invalid_invite(match problem {
-        Required => INVITE_REQUIRED,
         Unknown => INVITE_UNKNOWN,
         Redeemed => "This invite has already been used. Ask for a new invite.",
         Revoked => "This invite was revoked. Ask for a new invite.",
@@ -3898,6 +3868,32 @@ fn invite_refusal(problem: auth::InviteProblem) -> Response {
             "This invite is no longer valid. Ask the member to renew or request a new invite."
         }
     })
+}
+
+async fn invite_issuer_can_redeem(
+    store: &impl Store,
+    invite: &InviteRecord,
+    now: u64,
+) -> Result<bool, StoreError> {
+    let Some(issuer) = invite.issued_by.as_deref() else {
+        return Ok(false);
+    };
+    let role = store.user_role(issuer).await?;
+    if role.is_none() || store.account_deleting(issuer).await? {
+        return Ok(false);
+    }
+    if invite.kind == auth::INVITE_KIND_ADMIN && crate::admin::is_admin_role(role.as_deref()) {
+        return Ok(true);
+    }
+    if invite.require_active_admin_issuer {
+        return Ok(false);
+    }
+    Ok(store
+        .live_subscription(issuer)
+        .await?
+        .as_ref()
+        .and_then(|row| crate::billing::active_paid_invite_end(row.as_view()))
+        .is_some_and(|end| u64::try_from(end).is_ok_and(|end| now < end)))
 }
 
 async fn prepare_signup_invite(
@@ -3911,10 +3907,8 @@ async fn prepare_signup_invite(
     if prepared.owner_bootstrap {
         return Ok(prepared);
     }
-    match store
-        .invite_issuer_can_redeem(&prepared, redemption.now.max(prepared.signup_checked_at))
-        .await
-    {
+    let now = redemption.now.max(prepared.signup_checked_at);
+    match invite_issuer_can_redeem(store, &prepared, now).await {
         Ok(true) => Ok(prepared),
         Ok(false) => Err(invite_refusal(auth::InviteProblem::IssuerIneligible)),
         Err(_) => Err(internal()),
@@ -3935,7 +3929,7 @@ where
         return generic_auth();
     };
     if signup_requires_invite(ctx.cfg) && body.invite_code.as_deref().is_none_or(str::is_empty) {
-        return invite_refusal(auth::InviteProblem::Required);
+        return invalid_invite(INVITE_REQUIRED);
     }
     if let Err(retry_after) = ctx.admit_auth_start(req, &email).await {
         return throttled(retry_after);
@@ -4289,9 +4283,9 @@ where
     // code step). Single-use is enforced by the conditional store claim,
     // not this snapshot. All claims and enrollment commit together.
     if signup_requires_invite(ctx.cfg) && body.invite_code.as_deref().is_none_or(str::is_empty) {
-        return invite_refusal(auth::InviteProblem::Required);
+        return invalid_invite(INVITE_REQUIRED);
     }
-    let invite_redemption = if let Some(code) = body.invite_code.as_deref() {
+    if body.invite_code.is_some() {
         // Atomic redemption budgets BEFORE the lookup, claimed as one
         // all-or-none pair: the per-client key (10/300s, keyed by client
         // prefix and account, per `auth::invite_attempt_allowed`) and
@@ -4324,22 +4318,20 @@ where
         if !allowed {
             return generic_auth();
         }
-        let mut invite = match ctx
+    }
+    let lookup = async |code: &str| {
+        let mut invite = ctx
             .store
             .invite_by_hash(&auth::hash_invite_code(code))
             .await
+            .map_err(|_| internal())?
+            .ok_or_else(|| invite_refusal(auth::InviteProblem::Unknown))?;
+        if !signup_invite_allowed(ctx.cfg, ctx.store, &mut invite, &magic.email, ctx.now)
+            .await
+            .map_err(|_| internal())?
         {
-            Ok(Some(invite)) => invite,
-            Ok(None) => return invalid_invite(INVITE_UNKNOWN),
-            Err(_) => return internal(),
-        };
-        match signup_invite_allowed(ctx.cfg, ctx.store, &mut invite, &magic.email, ctx.now).await {
-            Ok(true) => {}
-            Ok(false) => return generic_auth(),
-            Err(_) => return internal(),
+            return Err(generic_auth());
         }
-        // Check the recipient and issuer before stamping the spend for
-        // the conditional claim.
         let issuer_email = invite.issuer_email.clone();
         let redemption = auth::InviteRedemption {
             user_id: &user_id,
@@ -4348,7 +4340,10 @@ where
             now: ctx.now,
         };
         invite.require_active_admin_issuer = ctx.cfg.private_listening.is_some();
-        let prepared = match prepare_signup_invite(ctx.store, invite, code, &redemption).await {
+        prepare_signup_invite(ctx.store, invite, code, &redemption).await
+    };
+    let invite_redemption = if let Some(code) = body.invite_code.as_deref() {
+        let prepared = match lookup(code).await {
             Ok(prepared) => prepared,
             Err(response) => return response,
         };
@@ -4413,7 +4408,14 @@ where
     {
         Ok(()) => {}
         // Duplicate credential id (replay under a fresh challenge) stays generic.
-        Err(_) => return generic_auth(),
+        Err(_) => match body.invite_code.as_deref() {
+            // Confirm any invite change after the unsuccessful transaction.
+            Some(code) => match lookup(code).await {
+                Err(response) if response.status == 401 => return response,
+                _ => return generic_auth(),
+            },
+            None => return generic_auth(),
+        },
     }
     ctx.audit(&user_id, "auth.register", true).await;
     match ctx.start_session(&user_id).await {
@@ -11328,7 +11330,7 @@ pub(crate) mod tests {
                 NOW,
                 NOW + 600,
             );
-            if !self.invite_issuer_can_redeem(&invite, NOW).await? {
+            if !invite_issuer_can_redeem(self, &invite, NOW).await? {
                 return Ok(MemberInviteIssueOutcome::Ineligible);
             }
             self.invites.borrow_mut().insert(hash.into(), invite);
@@ -28203,12 +28205,16 @@ pub(crate) mod tests {
     }
 
     fn seed_admin(h: &Harness, id: &str, email: &str) -> String {
+        seed_admin_user(h, id, email);
+        magic_login(h, email)
+    }
+
+    fn seed_admin_user(h: &Harness, id: &str, email: &str) {
         seed_user(h, id, email);
         h.store
             .user_roles
             .borrow_mut()
             .insert(id.to_string(), crate::admin::ROLE_ADMIN.to_string());
-        magic_login(h, email)
     }
 
     #[test]
@@ -30002,6 +30008,7 @@ pub(crate) mod tests {
         let calls = h.store.member_invite_calls.borrow();
         assert_eq!(calls[1], ("member".to_owned(), hash));
 
+        let refusal = invite_refusal(auth::InviteProblem::IssuerIneligible).body;
         for (status, paid_until) in [
             ("active", NOW),
             ("canceled", NOW + 600),
@@ -30015,10 +30022,7 @@ pub(crate) mod tests {
             let (denied, _) =
                 signup_with_invite(&h, "signup@example.test", b"signup", 81, Some(code));
             assert_eq!(denied.status, 401);
-            assert_eq!(
-                denied.body,
-                invite_refusal(auth::InviteProblem::IssuerIneligible).body
-            );
+            assert_eq!(denied.body, refusal);
         }
         seed_entitled(&h, "member", PLAN_PLUS, 10);
         let (enrolled, _) =
@@ -32332,11 +32336,7 @@ pub(crate) mod tests {
 
     fn registration_insert_failure_retry(invite_mode: Option<bool>) {
         let mut h = harness();
-        seed_user(&h, "issuer-admin", "issuer@example.test");
-        h.store
-            .user_roles
-            .borrow_mut()
-            .insert("issuer-admin".into(), "admin".into());
+        seed_admin_user(&h, "issuer-admin", "issuer@example.test");
         h.config.invites_required = invite_mode.unwrap_or(false);
         let invite_hash = auth::hash_invite_code("retry-invite");
         h.store.invites.borrow_mut().insert(
@@ -32383,6 +32383,13 @@ pub(crate) mod tests {
             "magic_token": emailed,
             "invite_code": invite_mode.map(|_| "retry-invite"),
         });
+        if invite_mode == Some(true) {
+            let mut fields = finish.as_object().unwrap().clone();
+            fields.remove("invite_code");
+            let refused = h.call("POST", "/v1/auth/passkey/register/finish", fields.into());
+            assert_eq!(refused.status, 401);
+            assert_eq!(refused.body, invalid_invite(INVITE_REQUIRED).body);
+        }
         let resp = h.call("POST", "/v1/auth/passkey/register/finish", finish.clone());
         assert_eq!(resp.status, 401, "{}", resp.body);
         assert!(resp.set_cookie.is_none());
@@ -32422,11 +32429,7 @@ pub(crate) mod tests {
         // the SAME challenge and token still enrolls — the signup page's
         // stay-on-the-code-step retry must not be a dead end.
         let h = harness();
-        seed_user(&h, "issuer-admin", "issuer@example.test");
-        h.store
-            .user_roles
-            .borrow_mut()
-            .insert("issuer-admin".into(), "admin".into());
+        seed_admin_user(&h, "issuer-admin", "issuer@example.test");
         let good_hash = auth::hash_invite_code("right-invite");
         h.store.invites.borrow_mut().insert(
             good_hash.clone(),
@@ -32477,14 +32480,15 @@ pub(crate) mod tests {
         assert_eq!(resp.body, invalid_invite(INVITE_UNKNOWN).body);
         assert!(resp.set_cookie.is_none());
         h.store.expire_invite_before_claim.set(true);
-        for expected in [generic_auth(), invite_refusal(auth::InviteProblem::Expired)] {
+        let expected = invite_refusal(auth::InviteProblem::Expired).body;
+        for _ in 0..2 {
             let expired = h.call(
                 "POST",
                 "/v1/auth/passkey/register/finish",
                 finish("racing-invite"),
             );
             assert_eq!(expired.status, 401);
-            assert_eq!(expired.body, expected.body);
+            assert_eq!(expired.body, expected);
             assert!(expired.set_cookie.is_none());
             assert!(!h.store.challenges.borrow()[&challenge].challenge.consumed);
             assert!(!h.store.magic.borrow()[&auth::hash_magic_token(&emailed)].used);
@@ -34126,11 +34130,7 @@ pub(crate) mod tests {
         // the 11th redemption attempt inside the window denies generically,
         // while another account from the same client still proceeds.
         let h = harness();
-        seed_user(&h, "issuer-admin", "issuer@example.test");
-        h.store
-            .user_roles
-            .borrow_mut()
-            .insert("issuer-admin".into(), "admin".into());
+        seed_admin_user(&h, "issuer-admin", "issuer@example.test");
         let finish_with_code = |user_id: &str, email: &str, cred_id: &[u8], code: &str| {
             // Fresh single-use challenge + inbox proof per attempt, without
             // touching the register/start budget.

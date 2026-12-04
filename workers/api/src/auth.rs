@@ -436,7 +436,6 @@ pub struct InviteRedemption<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InviteProblem {
-    Required,
     Unknown,
     Redeemed,
     Revoked,

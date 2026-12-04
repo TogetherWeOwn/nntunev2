@@ -791,13 +791,9 @@ code material is never stored, logged, or audited. A code is consumed
 atomically inside signup completion only, so an abandoned signup
 leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
-Signup start and finish require an invite regardless of billing rollout
-configuration. Expired, used and revoked codes return their own refusal
-messages. Codes bound to another address and self-invites return the
-unknown-code message. Member invitations require current confirmed payment
-coverage and an active plan at issuance and redemption. Past-due playback
-grace does not grant invite privileges. Existing admin-issued invites
-redeem without a paid plan while their issuer remains an admin.
+Signup start and finish require a valid invite. The API explains expired, used,
+revoked and inactive-issuer refusals. Members need current paid coverage to
+issue or sponsor an invite. Admins can do both without a plan.
 Signup refuses issuerless codes except for the protected owner
 invitation. Private first launch keeps `PRODUCTION_INVITES_REQUIRED=true`
 through owner enrollment. Verify that the live API requires invites
