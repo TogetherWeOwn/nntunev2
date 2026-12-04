@@ -190,8 +190,8 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || "
                          "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || "
                          "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || "
-                         "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_DATABASE != '' || "
-                         "vars.PRODUCTION_MB_POOL_CAP != '' }}")
+                         "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || "
+                         "vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,13 +227,19 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && "
                          "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE || '' }}")
 
-    def test_api_mirror_pins_reach_admission_and_only_the_id_reaches_deploy(self):
+    def test_api_mirror_pins_reach_checks_and_only_the_id_reaches_deploy(self):
         verify = self.step("Verify Hyperdrives and record")["env"]
         deploy = self.step("Deploy the API arm state")
-        for name in ("PRODUCTION_MB_DB_HOST", "PRODUCTION_MB_DB_LOGIN"):
+        readback = self.step("Verify the serving API MusicBrainz reader")
+        for name in ("PRODUCTION_MB_DB_HOST", "PRODUCTION_MB_DB_READER_LOGIN"):
             self.assertEqual(verify[name], "${{ secrets." + name + " }}")
+            self.assertEqual(readback["env"][name], verify[name])
             self.assertNotIn(name, deploy["env"])
         self.assertEqual(verify["PRODUCTION_MB_HYPERDRIVE_ID"], deploy["env"]["PRODUCTION_MB_HYPERDRIVE_ID"])
+        self.assertEqual(verify["PRODUCTION_MB_HYPERDRIVE_ID"], readback["env"]["PRODUCTION_MB_HYPERDRIVE_ID"])
+        self.assertIn("api-mb-readback", readback["run"])
+        self.assertIn("vars.PRODUCTION_MB_HYPERDRIVE_ID != ''", readback["if"])
+        self.assertIn("needs.production.result != 'success'", self.jobs["recover"]["if"])
         self.assertIn('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")', deploy["run"])
         self.assertLess(deploy["run"].index('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")'),
                         deploy["run"].index('if [[ "$STATE" == arm ]]'))

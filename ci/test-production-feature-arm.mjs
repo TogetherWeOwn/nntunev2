@@ -76,7 +76,7 @@ test('MusicBrainz rejects foreign origins, stale pool caps and retired bindings'
   const originHost = 'mirror.postgres.psdb.cloud';
   const login = 'nntune_mb_production_reader.bbbbbbbbbb';
   const pins = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_MB_DB_HOST: originHost,
-    PRODUCTION_MB_DB_LOGIN: login, PRODUCTION_MB_DATABASE: database, PRODUCTION_MB_POOL_CAP: '5' };
+    PRODUCTION_MB_DB_READER_LOGIN: login, PRODUCTION_MB_DB_NAME: database, PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: '5' };
   const config = { id: mirror, origin_connection_limit: 5, caching: { disabled: true },
     origin: { database, host: originHost, user: login, port: 5432, scheme: 'postgres' },
     mtls: { sslmode: 'verify-full', ca_certificate_id: ca } };
@@ -98,24 +98,31 @@ test('MusicBrainz rejects foreign origins, stale pool caps and retired bindings'
   for (const login of ['postgres.bbbbbbbbbb', env.PRODUCTION_DB_RUNTIME_LOGIN,
     env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN, env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_LOGIN,
     'nntune_mb_production_reader.aaaaaaaaaa']) {
-    await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider(config), { ...pins, PRODUCTION_MB_DB_LOGIN: login }),
+    await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider(config), { ...pins, PRODUCTION_MB_DB_READER_LOGIN: login }),
       /reader pins/);
   }
   await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider({ ...config, origin_connection_limit: 60 }),
-    { ...pins, PRODUCTION_MB_POOL_CAP: '60' }), /pool differs/);
+    { ...pins, PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: '60' }), /pool differs/);
   const mirrorPath = `/accounts/${account}/hyperdrive/configs/${mirror}`;
-  const fixture = provider(base);
+  const fixture = provider([...base, { name: 'MB_DB', type: 'hyperdrive', id: mirror }]);
+  let liveConfig = config;
   let verified = false;
   const api = async (path, method, body) => {
     if (path === '/zones/' + streamZone) return { result: { id: streamZone, account: { id: account },
       name: 'nntune.com', status: 'active' } };
     if (path !== mirrorPath) return fixture(path, method, body);
     verified = true;
-    return mirrorProvider(config)(path, method);
+    return mirrorProvider(liveConfig)(path, method);
   };
-  await featureArm('verify:off', { ...pins, PRODUCTION_ZONE_ID: streamZone, ACCEPTED_SHA: sha,
-    ACCEPTED_MODE: 'api-disarm', PHASE: 'api-disarm', GITHUB_RUN_ATTEMPT: '1' }, { api });
+  const phase = { ...pins, PRODUCTION_ZONE_ID: streamZone, ACCEPTED_SHA: sha,
+    ACCEPTED_MODE: 'api-disarm', PHASE: 'api-disarm', GITHUB_RUN_ATTEMPT: '1' };
+  await featureArm('verify:off', phase, { api });
   assert.equal(verified, true);
+  verified = false;
+  await featureArm('api-mb-readback', phase, { api });
+  assert.equal(verified, true);
+  liveConfig = { ...config, origin_connection_limit: 60 };
+  await assert.rejects(featureArm('api-mb-readback', phase, { api }), /pool differs/);
 });
 
 test('the API requires the admitted mirror even when other features are off', async () => {

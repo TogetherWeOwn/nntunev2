@@ -148,7 +148,7 @@ export function poolFitsRole(pool, roleLimit, headroom) {
 
 export async function checkMusicBrainzHyperdrive(api, env) {
   const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MB_HYPERDRIVE_ID: hyperdrive,
-    PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_DATABASE: database } = env;
+    PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_READER_LOGIN: user, PRODUCTION_MB_DB_NAME: database } = env;
   const readerBranch = /^nntune_mb_production_reader\.([a-z0-9]{10,12})$/.exec(user ?? '')?.[1];
   const appBranch = env.PRODUCTION_DB_RUNTIME_LOGIN?.split('.').at(-1);
   requireMatch(HEX.test(hyperdrive ?? '') &&
@@ -161,7 +161,7 @@ export async function checkMusicBrainzHyperdrive(api, env) {
   const config = await checkHyperdrive(api, { account, hyperdrive, host, user, database }, env);
   // The provisioning plan gives this role six connections, allowing one beyond the pool cap.
   const reviewedCap = 5;
-  requireMatch(env.PRODUCTION_MB_POOL_CAP === String(reviewedCap) && config.origin_connection_limit === reviewedCap,
+  requireMatch(env.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT === String(reviewedCap) && config.origin_connection_limit === reviewedCap,
     'Production MusicBrainz pool differs');
 }
 
@@ -212,6 +212,12 @@ export async function provisionIngestHyperdrives(api, { account, host }, env) {
   return ids;
 }
 
+function checkApiMusicBrainzBinding(byName, mirror) {
+  const binding = byName.get('MB_DB');
+  requireMatch(mirror ? HEX.test(mirror) && binding?.type === 'hyperdrive' && binding.id === mirror
+    : binding === undefined, 'Production API MusicBrainz binding differs');
+}
+
 // Read back the serving API version for the exact build and arm state.
 // Playback rides on the API arm only while the protected Environment enables it; disarm turns it off.
 export async function checkFeatureApi(api, env, armed) {
@@ -223,10 +229,7 @@ export async function checkFeatureApi(api, env, armed) {
     byName.get('HYPERDRIVE')?.type === 'hyperdrive' && byName.get('HYPERDRIVE').id === app &&
     byName.get('HYPERDRIVE_CACHING_DISABLED')?.text === '1' && NEVER.every(name => !byName.has(name)),
   'API candidate or base bindings differ');
-  const mirror = env.PRODUCTION_MB_HYPERDRIVE_ID;
-  const binding = byName.get('MB_DB');
-  requireMatch(mirror ? HEX.test(mirror) && binding?.type === 'hyperdrive' && binding.id === mirror
-    : binding === undefined, 'Production API MusicBrainz binding differs');
+  checkApiMusicBrainzBinding(byName, env.PRODUCTION_MB_HYPERDRIVE_ID);
   if (armed) {
     for (const binding of Object.keys(INGEST)) {
       const { id } = ingestTarget(env, binding);
@@ -328,6 +331,14 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
   // The serving version before a deploy is the same-job rollback target.
   if (mode === 'prior') return serving(api, account, API);
+  if (mode === 'api-mb-readback') {
+    requireMatch(['api-arm', 'api-disarm'].includes(env.PHASE), 'Production API MusicBrainz phase differs');
+    const { byName } = await versionBindings(api, account, API);
+    requireMatch(text(byName, { BUILD_SHA: sha }), 'Production API MusicBrainz build differs');
+    checkApiMusicBrainzBinding(byName, env.PRODUCTION_MB_HYPERDRIVE_ID);
+    await checkMusicBrainzHyperdrive(api, env);
+    return null;
+  }
   // A first launch admitted on a staging receipt never seeded Stream: no rollback target exists, and
   // nothing routes to it until an API playback arm reads it back armed.
   if (mode === 'prior-stream') {
