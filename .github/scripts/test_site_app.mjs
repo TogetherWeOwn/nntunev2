@@ -8,7 +8,7 @@ export default {
             const fixtures = await Promise.all(['tone-a.flac', 'tone-b.flac'].map(async name => [name, (await env.TEST_AUDIO.head(name))?.size]));
             return Response.json(Object.fromEntries(fixtures));
         }
-        const backend = path === '/healthz' || path === '/api/test-codes' || /^\/(v1|rest)\//.test(path);
+        const backend = ['/healthz', '/api/library', '/api/test-codes', '/api/test-accounts', '/api/ingest'].includes(path) || /^\/(v1|rest)\//.test(path);
         return (backend ? api : web).fetch(request, env, ctx);
     },
 };

@@ -94,7 +94,7 @@ def connect():
         raise ValueError("test-site maintenance connection does not match the pinned cluster")
 
     def query(statement):
-        return psql(env, statement)
+        return psql(env, "SET search_path TO pg_catalog;\n" + statement)
 
     if query("SELECT current_user ~ '^nntune_test_site_admin([.][a-z0-9]+)?$' "
              "AND NOT rolsuper FROM pg_roles WHERE rolname = current_user;").strip() != "t":
