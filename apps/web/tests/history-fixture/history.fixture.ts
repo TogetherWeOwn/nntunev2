@@ -17,7 +17,10 @@ async function open(page: Page) {
 		const request = route.request();
 		const url = new URL(request.url());
 		origin ||= url.origin;
-		if (url.origin !== origin || request.method() !== 'GET' || ['fetch', 'xhr'].includes(request.resourceType())) {
+		// The root server load adds a SvelteKit data request when navigating to /.
+		const frameworkNavigation = request.resourceType() === 'fetch' && url.pathname === '/__data.json';
+		const applicationFetch = ['fetch', 'xhr'].includes(request.resourceType()) && !frameworkNavigation;
+		if (url.origin !== origin || request.method() !== 'GET' || applicationFetch) {
 			rejected.push(`${request.method()} ${url.origin}${url.pathname}`);
 			await route.abort();
 		} else if (url.pathname !== '/api/demo/audio') await route.fallback();
