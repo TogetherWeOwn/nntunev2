@@ -229,7 +229,9 @@ test('a malformed plan refuses ingest checks with fixed text and leaves disarm a
   const tmp = mkdtempSync(join(tmpdir(), 'feature-arm-plan-'));
   try {
     for (const file of ['ci/production-feature-arm.mjs', 'ci/production-first-launch-provider.mjs',
-      'ci/production-maintenance/seed.mjs', 'bin/smoke.mjs']) cpSync(join(root, file), join(tmp, file));
+      'ci/production-mb-reader.mjs', 'ci/production-maintenance/seed.mjs', 'bin/smoke.mjs']) {
+      cpSync(join(root, file), join(tmp, file));
+    }
     writeFileSync(join(tmp, 'ci/production-ingest-connection-plan.json'), '{ not json');
     const copy = await import(pathToFileURL(join(tmp, 'ci/production-feature-arm.mjs')).href);
     const zone = '9'.repeat(32);
