@@ -180,6 +180,34 @@ describe('design tokens: protected nine', () => {
 });
 
 describe('design tokens: new layer presence', () => {
+	it('matches the approved workbench typography, gutters, shadow and seek track', () => {
+		const shared = {
+			'--nt-font': "'Figtree', system-ui, sans-serif",
+			'--nt-page-title-size': 'clamp(2rem, 1.4rem + 2vw, 3.15rem)',
+			'--nt-page-title-tracking': '-0.052em',
+			'--nt-page-title-leading': '1.04',
+			'--nt-section-title-size': '1.38rem',
+			'--nt-section-title-tracking': '-0.034em',
+			'--nt-section-title-leading': '1.2',
+			'--nt-eyebrow-size': '0.68rem',
+			'--nt-eyebrow-tracking': '0.16em',
+			'--nt-workbench-max': '87rem',
+			'--nt-workbench-gutter': 'clamp(1.25rem, 3cqw, 2.65rem)',
+			'--nt-shadow': '0 14px 42px #0003'
+		};
+		for (const [label, theme] of [...darkCascades, ...lightCascades]) {
+			for (const [name, value] of Object.entries(shared)) {
+				expect(theme.get(name), `${label} ${name}`).toBe(value);
+			}
+		}
+		for (const [label, theme] of darkCascades) {
+			expect(theme.get('--nt-slider-track'), label).toBe('#58637d');
+		}
+		for (const [label, theme] of lightCascades) {
+			expect(theme.get('--nt-slider-track'), label).toBe('#868ea3');
+		}
+	});
+
 	const surface = [
 		'--nt-surface-pane',
 		'--nt-surface-raised',

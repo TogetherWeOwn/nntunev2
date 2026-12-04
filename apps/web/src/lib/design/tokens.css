@@ -15,7 +15,6 @@
 	--nt-good-text: #57d98d;
 	--nt-bad-text: #ff7a7a;
 
-	--nt-font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 	--nt-font-size-base: 1rem;
 	--nt-line: 1.6;
 
@@ -121,7 +120,7 @@
 
 /* Theme-independent tokens: type, space aliases, radii, sizes, motion. */
 :root {
-	--nt-font: 'Figtree', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	--nt-font: 'Figtree', system-ui, sans-serif;
 
 	--nt-text-2xs: 0.6875rem;
 	--nt-text-xs: 0.75rem;
@@ -143,6 +142,15 @@
 	--nt-weight-body: 400;
 	--nt-weight-strong: 700;
 	--nt-weight-display: 800;
+
+	--nt-page-title-size: clamp(2rem, 1.4rem + 2vw, 3.15rem);
+	--nt-page-title-tracking: -0.052em;
+	--nt-page-title-leading: 1.04;
+	--nt-section-title-size: 1.38rem;
+	--nt-section-title-tracking: -0.034em;
+	--nt-section-title-leading: 1.2;
+	--nt-eyebrow-size: 0.68rem;
+	--nt-eyebrow-tracking: 0.16em;
 
 	/* Focus ring: the accent color, with fixed geometry so every control
 	 * shares one ring shape. Never reach for --nt-border here — it fails
@@ -191,6 +199,8 @@
 	--nt-panel-w-max: 26.25rem;
 	--nt-shell-gap: 0.5rem;
 	--nt-content-max: 1955px;
+	--nt-workbench-max: 87rem;
+	--nt-workbench-gutter: clamp(1.25rem, 3cqw, 2.65rem);
 	--nt-target-coarse: 2.5rem;
 	--nt-tabbar-h: 0px;
 
@@ -202,6 +212,8 @@
 	--nt-z-popover: 1060;
 	--nt-z-toast: 1070;
 	--nt-z-skip-link: 9999;
+
+	--nt-shadow: 0 14px 42px #0003;
 
 	--nt-dur-micro: 50ms;
 	--nt-dur-fast: 100ms;
@@ -225,7 +237,7 @@
 	--nt-surface-tint-hover: rgb(242 244 248 / 0.12);
 	--nt-surface-tint-press: rgb(242 244 248 / 0.16);
 	--nt-fg-subtle: #8f9ab1;
-	--nt-slider-track: #5e6982;
+	--nt-slider-track: #58637d;
 	--nt-accent-tint: #1b2644;
 	--nt-scrim: rgb(0 0 0 / 0.6);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
@@ -275,7 +287,7 @@
 	--nt-surface-tint-hover: rgb(242 244 248 / 0.12);
 	--nt-surface-tint-press: rgb(242 244 248 / 0.16);
 	--nt-fg-subtle: #8f9ab1;
-	--nt-slider-track: #5e6982;
+	--nt-slider-track: #58637d;
 	--nt-accent-tint: #1b2644;
 	--nt-scrim: rgb(0 0 0 / 0.6);
 	--nt-shadow-overlay: 0 4px 12px rgb(0 0 0 / 0.3);
