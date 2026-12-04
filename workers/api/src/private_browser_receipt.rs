@@ -563,6 +563,16 @@ impl PrivatePlayback<'_> {
             )
             .min(policy.expires_at)
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
+            // A revoked, expired or descoped key's plays stop resolving at
+            // once; free their streams too, so a replacement key is not held.
+            for table in ["playback_leases", "playback_lease_slots"] {
+                tx.execute_typed(
+                    &format!("UPDATE public.{table} l SET expires_at = 0 WHERE l.user_id = $1 AND l.expires_at > 0 AND l.browser_receipt->>'play' = l.play_id AND (l.browser_receipt->>'epoch')::bigint = l.epoch AND l.browser_receipt->>'service_credential' IS NOT NULL AND NOT EXISTS (SELECT FROM public.native_rest_credentials c WHERE c.id = l.browser_receipt->>'service_credential' AND c.user_id = $1 AND c.revoked_at IS NULL AND c.expires_at >= extract(epoch FROM statement_timestamp()) AND $2 = ANY (c.scopes))"),
+                    &[(&user, Type::TEXT), (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+            }
             let (acquired, slot) = acquire_slotted_playback_lease_with_expiry(
                 &tx,
                 user,

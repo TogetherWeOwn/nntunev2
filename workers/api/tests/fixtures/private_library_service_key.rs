@@ -11,6 +11,7 @@ use crate::private_playback::{
 
 const BOT_KEY: &str = "ntc-service-fixture";
 const OTHER_KEY: &str = "ntc-other-fixture";
+const NEXT_KEY: &str = "ntc-next-fixture";
 
 pub(super) async fn exercise(
     writer: &mut Client,
@@ -20,7 +21,7 @@ pub(super) async fn exercise(
     (track, unadmitted): (&str, &str),
 ) {
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
-    for (id, user) in [(BOT_KEY, bot), (OTHER_KEY, other)] {
+    for (id, user) in [(BOT_KEY, bot), (OTHER_KEY, other), (NEXT_KEY, bot)] {
         writer
             .execute(
                 "INSERT INTO public.native_rest_credentials (id, user_id, key_prefix, key_hmac,
@@ -99,6 +100,9 @@ pub(super) async fn exercise(
             .await
             .unwrap()
     };
+    // Catalogue resolution reads the receipt's own extra slot.
+    let lease = crate::worker_entry::query_play_lease_row(&*writer, bot, &second.relay().lease.play_id);
+    assert_eq!(lease.await.unwrap().as_ref(), Some(&second.relay().lease));
     let grant = first.relay().grant.token.clone();
     assert!(load(writer, &grant, false).await.is_none(), "headless off");
     let loaded = load(writer, &grant, true).await.unwrap();
@@ -118,4 +122,8 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert!(load(writer, &grant, true).await.is_none());
+    // The revoked key's streams are freed for its replacement at once.
+    for session in ["guild-3", "guild-4"] {
+        opened(open(writer, bot, NEXT_KEY, track, session, false).await);
+    }
 }
