@@ -10,23 +10,24 @@ use nntune_ingest::{
     track_writers::TrackRow,
 };
 use sha2::{Digest, Sha256};
-use tokio_postgres::Client;
+use tokio_postgres::{types::Type, Client};
 use worker::Env;
 use zeroize::Zeroizing;
 
 use crate::{
-    ingest_session_caller::{fresh_uuid, Authorization, UploadError},
+    ingest_session_caller::{fresh_uuid, Authorization, UploadError, AUTHORITY_TIMEOUT_MS},
     ingest_session_complete::CompleteRequest,
     ingest_session_complete_worker::{complete_and_publish, CompleteStorage, CompletionError},
+    ingest_session_http::PRODUCTION_TARGET,
     ingest_session_http::Receipt,
     ingest_session_key::{create, CreateResult},
     ingest_session_lifecycle::abort,
     ingest_session_part::{register, PartCommitment, PartScope},
     ingest_session_request::Request,
-    ingest_session_stage_policy::worker::{secret, StageRuntime},
+    ingest_session_stage_policy::worker::{database_target, secret, StageRuntime},
     ingest_session_upload::load_upload,
     storage_digest_read::uuid_text,
-    worker_entry::now_millis,
+    worker_entry::{now_millis, with_deadline},
 };
 
 use super::{
@@ -84,17 +85,38 @@ const INGEST_UNAVAILABLE: HandoffError = HandoffError {
 impl<'a> ProgrammaticSink<'a> {
     pub(super) async fn connect(env: &'a Env, owner: &str) -> Result<Self, &'static str> {
         let config_error = "fulfilment_ingest_unconfigured";
-        let runtime = StageRuntime::from_env(env).ok_or(config_error)?;
+        let target = database_target(env).ok_or(config_error)?;
+        let runtime = StageRuntime::for_fulfilment(env, target).ok_or(config_error)?;
         let bearer = secret(env, "REQUEST_FULFILMENT_INGEST_BEARER").ok_or(config_error)?;
         let credential = runtime.credential(&bearer).ok_or(config_error)?.to_owned();
         let root = StageRuntime::root(env).ok_or(config_error)?;
-        let (_, bucket) = runtime
-            .sender(env)
-            .filter(|(_, bucket)| bucket == "nntune-staging")
-            .ok_or(config_error)?;
-        let writer = StageRuntime::connect_fulfilment_writer(env)
+        let (_, bucket) = runtime.sender(env).ok_or(config_error)?;
+        let writer = StageRuntime::connect_fulfilment_writer(env, target, &bucket)
             .await
             .map_err(|_| config_error)?;
+        if target == &PRODUCTION_TARGET {
+            let scope = runtime.scope();
+            with_deadline(
+                async {
+                    writer
+                        .query_typed_opt(
+                            "SELECT 1 FROM public.storage_library_namespaces
+                             WHERE (environment_id, id) = ($1::text::uuid, $2::text::uuid)
+                               AND owner_id IS NULL",
+                            &[
+                                (&uuid_text(scope.environment), Type::TEXT),
+                                (&uuid_text(scope.library), Type::TEXT),
+                            ],
+                        )
+                        .await
+                        .map_err(|_| config_error)?
+                        .ok_or(config_error)
+                },
+                AUTHORITY_TIMEOUT_MS,
+                config_error,
+            )
+            .await?;
+        }
         let reader = StageRuntime::connect_reader(env)
             .await
             .map_err(|_| config_error)?;

@@ -103,7 +103,7 @@ pub mod worker {
         handlers::{private_trial::registration::connect_role_in_database, StoreError},
         ingest_session_auth::{Action, Grant},
         ingest_session_caller::{CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
-        ingest_session_http::DatabaseTarget,
+        ingest_session_http::{uuid, DatabaseTarget, PRODUCTION_TARGET},
         ingest_session_key::CreateScope,
         native_rest::Pepper,
         storage_digest_read::uuid_text,
@@ -121,7 +121,11 @@ pub mod worker {
 
     impl StageRuntime {
         pub fn from_env(env: &Env) -> Option<Self> {
-            let policy = StagePolicy::parse(&secret(env, "PROGRAMMATIC_INGEST_POLICY")?)?;
+            Self::with_policy(env, "PROGRAMMATIC_INGEST_POLICY")
+        }
+
+        fn with_policy(env: &Env, policy_name: &str) -> Option<Self> {
+            let policy = StagePolicy::parse(&secret(env, policy_name)?)?;
             let pepper = Zeroizing::new(
                 crate::b64::decode(&secret(env, "NATIVE_REST_PEPPER_BASE64")?).ok()?,
             );
@@ -137,6 +141,35 @@ pub mod worker {
                 pepper,
                 pepper_version,
             })
+        }
+
+        /// Production uses a dedicated credential and the playback catalogue's
+        /// pins. The public programmatic upload policy keeps its own scope.
+        pub(crate) fn for_fulfilment(env: &Env, target: &DatabaseTarget) -> Option<Self> {
+            if target != &PRODUCTION_TARGET {
+                return Self::from_env(env);
+            }
+            let runtime = Self::with_policy(env, "REQUEST_FULFILMENT_INGEST_POLICY")?;
+            let pins = [
+                ("PRIVATE_PLAYBACK_ENVIRONMENT", runtime.policy.environment),
+                ("PRIVATE_PLAYBACK_LIBRARY", runtime.policy.library),
+                ("PRIVATE_PLAYBACK_S3_CONFIGURATION", runtime.policy.configuration),
+                ("PRIVATE_PLAYBACK_ROOT_VERSION", runtime.policy.root_version),
+            ];
+            let playback_root = Zeroizing::new(hex::<32>(&secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?)?);
+            if var(env, "PRIVATE_PLAYBACK_ENABLED").as_deref() != Some("true")
+                || var(env, "REQUEST_FULFILMENT_SOURCE_AUDIO").as_deref() != Some("1")
+                || pins
+                    .into_iter()
+                    .any(|(name, pin)| var(env, name).as_deref().and_then(uuid) != Some(pin))
+                || !bool::from(subtle::ConstantTimeEq::ct_eq(
+                    Self::root(env)?.as_slice(),
+                    playback_root.as_slice(),
+                ))
+            {
+                return None;
+            }
+            Some(runtime)
         }
 
         pub fn credential(&self, bearer: &str) -> Option<&str> {
@@ -169,18 +202,13 @@ pub mod worker {
             connect_role(env, "PROGRAMMATIC_INGEST_WRITER_DB", target.writer, target).await
         }
 
-        pub(crate) async fn connect_fulfilment_writer(env: &Env) -> Result<Client, StoreError> {
-            use crate::ingest_session_http::STAGING_TARGET;
-            if database_target(env) != Some(&STAGING_TARGET) {
-                return Err(StoreError);
-            }
-            connect_role(
-                env,
-                "REQUEST_FULFILMENT_INGEST_DB",
-                "nntune_fulfilment_ingest",
-                &STAGING_TARGET,
-            )
-            .await
+        pub(crate) async fn connect_fulfilment_writer(
+            env: &Env,
+            target: &DatabaseTarget,
+            bucket: &str,
+        ) -> Result<Client, StoreError> {
+            let role = target.fulfilment_writer(bucket).ok_or(StoreError)?;
+            connect_role(env, "REQUEST_FULFILMENT_INGEST_DB", role, target).await
         }
 
         pub async fn read_authority(

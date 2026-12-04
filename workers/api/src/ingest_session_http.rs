@@ -112,6 +112,19 @@ pub const PRODUCTION_TARGET: DatabaseTarget = DatabaseTarget {
     writer: "nntune_ingest_session_writer_production",
 };
 
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+impl DatabaseTarget {
+    /// Fulfilment publishes to the catalogue, so its writer is separate
+    /// from the public programmatic upload writer in either environment.
+    pub(crate) fn fulfilment_writer(&self, bucket: &str) -> Option<&'static str> {
+        match (self.database, bucket) {
+            ("nntunev2_staging", "nntune-staging") => Some("nntune_fulfilment_ingest"),
+            ("nntunev2_production", "nntune-prod") => Some("nntune_fulfilment_ingest_production"),
+            _ => None,
+        }
+    }
+}
+
 /// Exactly one armed environment selects a target. A Worker carrying both
 /// arm flags is refused, so a mixed configuration opens neither database.
 pub fn database_target(
@@ -299,6 +312,23 @@ fn read_checksum<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 32], D::Error> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fulfilment_writer_is_pinned_to_the_ingest_environment() {
+        use super::{PRODUCTION_TARGET, STAGING_TARGET};
+
+        assert_eq!(
+            STAGING_TARGET.fulfilment_writer("nntune-staging"),
+            Some("nntune_fulfilment_ingest")
+        );
+        assert_eq!(
+            PRODUCTION_TARGET.fulfilment_writer("nntune-prod"),
+            Some("nntune_fulfilment_ingest_production")
+        );
+        assert_eq!(STAGING_TARGET.fulfilment_writer("nntune-prod"), None);
+        assert_eq!(PRODUCTION_TARGET.fulfilment_writer("nntune-staging"), None);
+        assert_eq!(STAGING_TARGET.fulfilment_writer("arbitrary-bucket"), None);
+    }
+
     use super::*;
 
     const ID: &str = "12345678-1234-4123-8123-123456789abc";
