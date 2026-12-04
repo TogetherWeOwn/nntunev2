@@ -70,7 +70,7 @@ class ProgrammaticConfigTest(unittest.TestCase):
         workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
         step = workflow.read_text().split("        id: programmatic\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        stub = 'gh() { printf "%s\\n" "$CURRENT_MAIN"; }\n'
+        stub = 'timeout() { printf "%s\\n" "$CURRENT_MAIN"; }\nexport -f timeout\n'
         sha = "a" * 40
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
@@ -89,7 +89,7 @@ class ProgrammaticConfigTest(unittest.TestCase):
                 with self.subTest(override=override):
                     output.write_text("")
                     result = subprocess.run(["bash", "-c", stub + script], timeout=5,
-                                            env=env | override, capture_output=True)
+                                            cwd=ROOT, env=env | override, capture_output=True)
                     expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
                     self.assertEqual(result.returncode, 0 if expected else 1, result.stderr.decode())
                     self.assertEqual(output.read_text(), expected)
