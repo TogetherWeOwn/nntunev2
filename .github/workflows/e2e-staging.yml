@@ -431,4 +431,6 @@ jobs:
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
           QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
+          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
         run: npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"

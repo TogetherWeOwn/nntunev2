@@ -594,6 +594,8 @@ never counts as proof of the public UI signup.
 ## Staging cold-load Web Vitals
 
 Each post-deploy run prints a route table to the job log and Actions summary.
+The probe runs after journey admission and checks the live build identity
+before and after collection.
 It covers the landing page, sign-in, signup, pricing and the public player
 demo, plus Home, Library and Now Playing with a fresh QA account. Now Playing
 measures the signed-in empty player on a cold entry. The magic-link handoff

@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib';
 import type { CLSMetric, INPMetric, LCPMetric } from 'web-vitals';
 
 type Vitals = Partial<Record<'LCP' | 'INP' | 'CLS', number>>;
-type Stage = 'account' | 'navigation' | 'load' | 'interaction' | 'weight' | 'complete';
+type Stage = 'account' | 'navigation' | 'load' | 'interaction' | 'weight' | 'vitals' | 'complete';
 
 declare global {
   interface Window {
@@ -105,7 +105,7 @@ export async function measureColdPage(
 
     sample.stage = 'load';
     await ready();
-    await page.waitForLoadState('networkidle', { timeout: 8_000 });
+    const idle = await page.waitForLoadState('networkidle', { timeout: 8_000 }).then(() => true, () => false);
     stop();
     sample.stage = 'interaction';
     await interact();
@@ -121,11 +121,13 @@ export async function measureColdPage(
     // Do the body reads and compression after observing timings. An unfinished
     // or failed request leaves weight unavailable, never a partial sum.
     sample.stage = 'weight';
-    if (!overflow && requests.size === finished.size) {
+    if (idle && !overflow && requests.size === finished.size) {
       const weight = await gzipWeight([...finished], url);
-      if (weight) Object.assign(sample, weight);
+      if (weight) {
+        Object.assign(sample, weight);
+        sample.stage = [sample.LCP, sample.INP, sample.CLS].includes(null) ? 'vitals' : 'complete';
+      }
     }
-    sample.stage = 'complete';
   } catch {
     // Playwright errors can include URLs or page contents. The report carries
     // only the fixed stage and numeric values already captured.

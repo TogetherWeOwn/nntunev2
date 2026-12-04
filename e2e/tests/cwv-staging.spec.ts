@@ -2,6 +2,7 @@ import { test, type Browser, type Page } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
 import { stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage, requireApiAccount, tryMintTestAccount, waitForHydration } from '../helpers/accounts.js';
+import { assertServingBuildMatchesPromotion } from '../helpers/build-identity-live.js';
 import { cwvTargets, emptyCwvSample, measureColdPage } from '../helpers/cwv.js';
 
 const publicRoutes = [
@@ -50,6 +51,12 @@ test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request 
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
   };
   publish('\n## Staging cold-load CWV (report only)\n');
+  const servingBuild = () => assertServingBuildMatchesPromotion(request, baseURL, 'cwv', () => {}).catch(() => null);
+  const opening = await servingBuild();
+  if (!opening) {
+    publish('Sample unavailable. The opening build identity check did not pass.');
+    return;
+  }
   publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
   publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
 
@@ -84,5 +91,7 @@ test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request 
     }
   }
 
-  publish('');
+  publish(await servingBuild() === opening
+    ? `\nServing build verified before and after collection: \`${opening}\`.`
+    : '\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');
 });
