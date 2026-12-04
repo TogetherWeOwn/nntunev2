@@ -89,7 +89,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
         pinned = guard + " || 'ubuntu-24.04'"
         expected = {
             "ci": dict.fromkeys((
-                "early", "nzb-guard", "rust-wasm", "cargo-deny", "public-text",
+                "nzb-guard", "rust-wasm", "cargo-deny", "public-text",
                 "migrations-gate", "test-nntp", "mb-import-etl", "rust-mb", "parity-checks",
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
                 "web-build", "history-fixture", "web-a11y", "tail-projection",

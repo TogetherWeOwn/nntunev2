@@ -124,7 +124,7 @@ class TestFixtureSecretWiring(unittest.TestCase):
         for job_id in ("rust-ingest", "web-e2e"):
             job = self.jobs[job_id]
             self.assertIn(
-                "    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), '" + job_id + "') }}",
+                "    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), '" + job_id + "') }}",
                 job,
             )
             guard = re.search(r"^      FIXTURE_SECRETS_ALLOWED: \$\{\{ (.+) \}\}$", job, re.M)
