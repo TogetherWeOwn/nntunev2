@@ -36,11 +36,19 @@ class ReviewTierTest(unittest.TestCase):
             "workers/api/src/subsonic_http.rs", "workers/ingest/src/newznab.rs",
             "workers/ingest/src/caller_auth.rs", "apps/web/src/lib/OAuth2Client.ts",
             "apps/web/src/lib/api/client.ts", "apps/web/src/lib/library/cache.ts",
+            "workers/api/src/subsonic_config.rs", "workers/api/src/b64.rs",
+            "workers/api/src/magic_redemption/postgres_tests.rs",
             # Credentials, member data and private playback.
             "workers/api/src/account_deletion.rs", "scripts/account_export.py",
             "workers/api/src/listen_history_controls.rs", "workers/api/src/rotation.rs",
             "workers/api/src/library.rs", "workers/api/src/preference_rows.rs",
             "workers/api/src/taste_signal.rs", "workers/api/src/realtime_presence.rs",
+            "workers/api/src/meter_sink.rs", "workers/stream/src/meter_sink.rs",
+            "workers/api/src/original_source.rs", "crates/nntune-core/src/original_source.rs",
+            "workers/stream/src/pool.rs", "workers/ingest/src/indexer_fetch.rs",
+            "workers/api/src/request_fulfilment/postgres.rs",
+            "workers/api/src/request_fulfilment/review.rs",
+            "workers/api/src/request_fulfilment/pull.rs", "workers/api/src/request_fulfilment/handoff.rs",
             "crates/nntune-core/src/s3_signing.rs", "crates/nntune-core/src/digest_enrollment.rs",
             "workers/api/src/private_browser_receipt.rs", "workers/stream/src/enrolled_playback/route/worker.rs",
             # Access, privacy and request trust boundaries.
@@ -49,13 +57,21 @@ class ReviewTierTest(unittest.TestCase):
             "apps/web/src/hooks.server.ts", "apps/web/src/routes/+layout.server.ts",
             "apps/web/src/routes/api/ready/+server.ts", "apps/web/src/routes/home/+page.server.js",
             "apps/web/src/routes/home/+layout.server.mjs", "workers/mb/src/art/upstream.rs",
-            "workers/mb/src/lib.rs", "workers/stream/src/lib.rs", "containers/mb-import/live_projection.py",
+            "workers/mb/src/lib.rs", "workers/stream/src/lib.rs", "workers/ingest/src/rate_limit.rs",
+            # Protected runners, operative runbooks and filtered MusicBrainz import.
+            "workers/api/check_hyperdrive_cache.sh", "workers/api/tests/api_acceptance.py",
+            "workers/observability/runtime.mjs", "containers/mb-import/live_projection.py",
+            "containers/mb-import/etl.py", "containers/mb-import/live_job.py", "containers/mb-import/refresh.py",
+            "docs/adr/0015-standard-s3-storage-boundary.md", "docs/design/passkey-management.md",
+            "docs/design/verified-email-change.md", "docs/deletion-grace-period-copy-deck.md",
+            "docs/production-database-bootstrap.md", "docs/database-restore-runbook.md",
+            "docs/ops/production-playback-arm.md", "docs/ops/first-release-recovery-example.md",
         ))
 
     def test_ordinary_paths(self):
         self.assert_floor("T1", (
             "README.md", "apps/web/README.md", "docs/authors.md",
-            "docs/adr/0015-standard-s3-storage-boundary.md", "docs/design/player.md",
+            "docs/design/player.md",
             "apps/web/src/lib/design/tokens.css", "apps/web/src/lib/design/tokens.test.ts",
             "apps/web/src/lib/player/VolumeControls.svelte", "apps/web/static/placeholder-artwork.svg",
             "apps/web/tests/accessibility-axe.spec.ts", "e2e/README.md",
@@ -78,4 +94,4 @@ class ReviewTierTest(unittest.TestCase):
         self.assertEqual(classify(paths, POLICY), "T0")
         self.assertEqual(classify(paths[::-1], POLICY), "T0")
         self.assertEqual(classify([], POLICY), "T0")
-        self.assert_floor("T0", ("unexpected/new-root.rs", "workers/../foo.rs"))
+        self.assert_floor("T0", ("unexpected/new-root.rs", "workers/new-worker/src/lib.rs", "workers/../foo.rs"))

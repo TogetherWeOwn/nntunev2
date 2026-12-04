@@ -10,7 +10,7 @@ sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts, .server.js, .server.m
 sensitive_stems: [webauthn, passkey, sigv4]
 sensitive_names: [auth, authn, authz, authentication, authorization, authenticate,
   authenticated, authorize, authorized, oauth, reauth, reauthenticate,
-  session, sessions, login, logout, signin, signup, invite, invites, registration,
+  session, sessions, login, logout, signin, signup, passkey, passkeys, invite, invites, registration,
   billing, payment, payments, stripe, checkout, subscription, subscriptions, webhook,
   entitlement, entitlements, membership, credential, credentials, secret, secrets,
   vault, crypto, encrypt, decrypt, encryption, keyring, keystore, signing, signer,
@@ -74,8 +74,14 @@ tiers:
     - "ci/locked-wrangler/"
     - "ops/"
     - "bin/"
+    - "docs/adr/"
     - "docs/ops.md"
-    - "docs/ops/personal-production.md"
+    - "docs/ops/"
+    - "docs/first-private-music-launch.md"
+    - "docs/production-database-bootstrap.md"
+    - "docs/database-restore-runbook.md"
+    - "docs/design/verified-email-change.md"
+    - "docs/deletion-grace-period-copy-deck.md"
 
     # Build inputs that can affect artifacts or execute in privileged jobs.
     - "**/Cargo.toml"
@@ -120,6 +126,7 @@ tiers:
     - "workers/**/keys.*"
     - "workers/**/tokens.*"
     - "**/tests/support/"
+    - "workers/api/tests/api_acceptance.py"
     - "workers/api/tests/fixtures/"
     - "workers/api/tests/*storage_digest*"
     - "workers/api/tests/*staging*"
