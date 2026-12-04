@@ -50,6 +50,12 @@ export function withDocumentShells(cloudflare, buildSha) {
 				: { ...config, plugins: { ...plugins, pre: [...(plugins?.pre ?? []), preview] } };
 		},
 		async adapt(builder) {
+			const { directives, reportOnly } = builder.config.csp;
+			const frameAncestors = directives?.['frame-ancestors'];
+			if (frameAncestors?.length !== 1 || frameAncestors[0] !== 'none' ||
+				directives?.['report-uri'] || directives?.sandbox || Object.values(reportOnly ?? {}).some(Boolean)) {
+				throw new Error('The prerendered document adapter must preserve the configured HTTP-only CSP directives');
+			}
 			const output = builder.getBuildDirectory(directory);
 			mkdirSync(output, { recursive: true });
 			const pages = builder.getBuildDirectory('output/prerendered/pages');

@@ -20,7 +20,7 @@ test('public pages send the expected security headers without CSP violations', a
 	for (const route of routes) {
 		const response = await page.goto(route);
 		expect(response, `${route} should return a document`).not.toBeNull();
-	await expect(page.locator('html[data-hydrated]')).toBeAttached();
+		await expect(page.locator('html[data-hydrated]')).toBeAttached();
 		const headers = response!.headers();
 
 		for (const [name, value] of Object.entries(requiredHeaders)) {
