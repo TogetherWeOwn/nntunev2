@@ -73,6 +73,8 @@ class SuccessorMigration(unittest.TestCase):
             "backup expires too soon": admission(backup=backup(expires_at=NOW + 1800)),
             "window too long": admission(window={"start": NOW - 60, "end": NOW + 3600}),
             "float stamp": admission(window={"start": NOW - 60.0, "end": NOW + 1800}),
+            "owner promotion receipt": admission(phase="owner-bootstrap"),
+            "owner restore receipt": admission(phase="owner-bootstrap-restore"),
         }
         for label, receipt in cases.items():
             with self.subTest(label), self.assertRaises(ValueError):
@@ -109,6 +111,35 @@ class SuccessorMigration(unittest.TestCase):
         for label, after in {"missing": LEDGER[:-1], "extra": LEDGER + extra}.items():
             with self.subTest(after=label), self.assertRaises(ValueError):
                 self.run_successor(environment(admission()), rows=(LEDGER, after))
+
+    def test_owner_bootstrap_requires_its_phase_and_the_complete_ledger(self):
+        roles, original = [], production_migrate.set_bootstrap_owner_role
+        production_migrate.set_bootstrap_owner_role = lambda *args, **kwargs: roles.append((args[2:], kwargs["restore"]))
+        self.addCleanup(setattr, production_migrate, "set_bootstrap_owner_role", original)
+
+        def run(phase, *, restore=False, ledger=LEDGER):
+            env = environment(admission(phase=phase), PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256="f" * 64)
+            query = lambda connection, sql: (json.dumps(ledger) if sql == production_migrate.LEDGER_ROWS else
+                                             "t" if sql in (production_migrate.LEDGER_GUARD,
+                                                            production_migrate.LAUNCH_ANCHORS)
+                                             else "16384:nntunev2_production")
+            production_migrate.bootstrap_owner(env, restore=restore, now=lambda: NOW, query=query)
+
+        for label, phase, restore, ledger in (("restore receipt", "owner-bootstrap-restore", False, LEDGER),
+                                              ("promotion receipt", "owner-bootstrap", True, LEDGER),
+                                              ("migration receipt", None, False, LEDGER),
+                                              ("pending migration", "owner-bootstrap", False, LEDGER[:-1])):
+            with self.subTest(label), self.assertRaises(ValueError):
+                run(phase, restore=restore, ledger=ledger)
+        self.assertEqual(roles, [])
+        run("owner-bootstrap")
+        run("owner-bootstrap-restore", restore=True)
+        expected = (NOW + 1800 - production_migrate.KILL_RESERVE, NOW - 120)
+        self.assertEqual(roles, [(expected, False), (expected, True)])
+
+    def test_accepts_an_app_migrate_receipt_with_or_without_its_phase(self):
+        self.run_successor(environment(admission(phase="app-migrate")))
+        self.run_successor(environment(admission()))
 
     def test_refuses_duplicate_admission_fields(self):
         with self.assertRaises(ValueError):
@@ -171,26 +202,39 @@ def run_script(block, env, tmp):
 
 
 class Workflow(unittest.TestCase):
-    def test_custody_is_present_only_for_app_migrate(self):
+    def test_database_custody_is_limited_to_the_admitted_phase(self):
         block = step("Recheck protected authorization under the mutation lock")
         self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}\n"
                       "          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
         base = {"ACCEPTED_SHA": SHA, "DEPLOY_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ENV": os.devnull}
-        for phase, migrator, admitted, ok in (("app-migrate", "true", "true", 1), ("app-migrate", "false", "true", 0),
-                                              ("api-disarm", "false", "false", 1), ("api-disarm", "true", "false", 0),
-                                              ("ingest-database", "false", "true", 0)):
-            env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator, "HAS_ADMISSION": admitted}
+        cases = (
+            ("app-migrate", "true", "true", "false", True),
+            ("app-migrate", "false", "true", "false", False),
+            ("app-migrate", "true", "true", "true", False),
+            ("owner-bootstrap", "true", "true", "true", True),
+            ("owner-bootstrap", "true", "true", "false", False),
+            ("owner-bootstrap-restore", "true", "true", "true", True),
+            ("api-disarm", "false", "false", "false", True),
+            ("api-disarm", "true", "false", "false", False),
+            ("ingest-database", "false", "true", "false", False),
+        )
+        for phase, migrator, admitted, invite, ok in cases:
+            env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator,
+                   "HAS_ADMISSION": admitted, "HAS_OWNER_INVITE": invite}
             with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(run_script(block, env, tmp).returncode == 0, bool(ok))
+                self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
 
-    def test_migration_step_runs_only_the_admitted_successor_mode(self):
-        block = step("Apply pending app migrations inside the reviewed backup window")
-        self.assertIn("if: inputs.phase == 'app-migrate'", block)
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
-            self.assertEqual(run_script(block, {}, tmp).returncode, 0)
-            self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"
-                             "-EsB .github/scripts/production_migrate.py successor\n")
+    def test_database_change_runs_only_the_admitted_operation(self):
+        block = step("Apply the authorized app database change inside the reviewed backup window")
+        self.assertIn("if: inputs.phase == 'app-migrate' || inputs.phase == 'owner-bootstrap' || "
+                      "inputs.phase == 'owner-bootstrap-restore'\n", block)
+        for phase, operation in (("app-migrate", "successor"), ("owner-bootstrap", "owner-bootstrap"),
+                                 ("owner-bootstrap-restore", "owner-bootstrap-restore")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
+                self.assertEqual(run_script(block, {"PHASE": phase}, tmp).returncode, 0)
+                self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"
+                                 f"-EsB .github/scripts/production_migrate.py {operation}\n")
 
 
 if __name__ == "__main__":

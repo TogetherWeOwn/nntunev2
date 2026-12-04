@@ -34,6 +34,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 
 import apply_migration
 import production_migrate
@@ -69,7 +70,8 @@ def assert_psql_fails(env, sql):
 
 def run_owner_invitation_case(env):
     root = pathlib.Path(__file__).resolve().parents[2] / "migrations"
-    for name in ("0002_auth_vault.sql", "0033_invite_codes.sql", "0060_invite_expiry_observation.sql"):
+    for name in ("0002_auth_vault.sql", "0006_account_deletion.sql", "0028_admin_foundation.sql",
+                 "0033_invite_codes.sql", "0060_invite_expiry_observation.sql"):
         run_psql(env, (root / name).read_text())
 
     email = "owner@example.test"
@@ -114,6 +116,71 @@ def run_owner_invitation_case(env):
     run_psql(env, "UPDATE public.invite_codes SET expiry_observed_at = 2;")
     expect_refused()
     print("apply-migration-postgres: passed first-owner-invitation")
+    run_psql(env, """
+        INSERT INTO public.users (id, email, created_at) VALUES ('owner', 'owner@example.test', 1);
+        UPDATE public.invite_codes SET used = true, redeemed_by = 'owner', redeemed_at = 2,
+            expires_at = 100, expiry_observed_at = NULL;
+    """)
+    invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+
+    def bootstrap(*, digest=invite_hash, deadline=253402300799, backup_at=None, restore=False):
+        backup_at = int(time.time()) + 400 if backup_at is None else backup_at
+        production_migrate.set_bootstrap_owner_role(env, digest, deadline, backup_at, restore=restore)
+
+    def expect_bootstrap_refused(**kwargs):
+        before = scalar(env, "SELECT count(*) FROM public.audit_log;")
+        try:
+            bootstrap(**kwargs)
+        except ValueError:
+            assert scalar(env, "SELECT count(*) FROM public.audit_log;") == before
+        else:
+            raise AssertionError("an ineligible owner role change succeeded")
+
+    expect_bootstrap_refused()  # No passkey enrollment.
+    run_psql(env, """
+        INSERT INTO public.webauthn_credentials (cred_id, user_id, public_key, sign_count, registered_at)
+        VALUES ('test-credential', 'owner', decode('00', 'hex'), 0, 2);
+    """)
+    expect_bootstrap_refused(digest="0" * 64)
+    expect_bootstrap_refused(deadline=1)
+    run_psql(env, "INSERT INTO public.users (id, email, created_at, role) VALUES ('other', 'other@example.test', 1, 'admin');")
+    expect_bootstrap_refused()
+    run_psql(env, "DELETE FROM public.users WHERE id = 'other';")
+
+    bootstrap()
+    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
+    expect_bootstrap_refused()
+    expect_bootstrap_refused(restore=True, backup_at=1)  # The restore backup predates the promotion.
+    expect_bootstrap_refused(restore=True, backup_at=int(time.time()) + 30)  # Inside the commit margin.
+    run_psql(env, """
+        INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
+        VALUES ('owner', 'user.role_changed', true, 'test', 9999999999, 'owner', '{"old":"admin","new":"admin"}');
+    """)
+    expect_bootstrap_refused(restore=True, backup_at=10000000400)  # A later role change supersedes it.
+    run_psql(env, """
+        UPDATE public.audit_log SET details = details || '{"via":"protected-owner-bootstrap","invite_id":0,
+            "old":"member","new":"admin"}' WHERE at = 9999999999;
+    """)
+    expect_bootstrap_refused(restore=True, backup_at=10000000400)  # Another invitation's promotion.
+    run_psql(env, "DELETE FROM public.audit_log WHERE at = 9999999999;")
+    run_psql(env, """
+        INSERT INTO public.invite_codes (code_hash, used, created_at, expires_at, issued_by)
+        VALUES (repeat('c', 64), false, 3, 100, 'owner');
+    """)
+    expect_bootstrap_refused(restore=True)  # The new admin has already issued an invitation.
+    run_psql(env, "DELETE FROM public.invite_codes WHERE issued_by = 'owner';")
+    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
+    bootstrap(restore=True, backup_at=int(time.time()) + 400)
+    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
+    expect_bootstrap_refused(restore=True)
+    expect_bootstrap_refused()  # One promotion per invite, even after a restore.
+    assert scalar(env, """
+        SELECT count(*) = 2 AND bool_and(subject_user_id = 'owner' AND ok
+            AND action = 'user.role_changed' AND details->>'via' = 'protected-owner-bootstrap'
+            AND details->'invite_id' = (SELECT to_jsonb(id) FROM public.invite_codes))
+        FROM public.audit_log;
+    """) == "t"
+    print("apply-migration-postgres: passed protected-owner-role-change")
 
 
 MIGRATIONS = {

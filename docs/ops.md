@@ -741,17 +741,43 @@ applies use the same `apply_migration.py` path once their gate opens.
 Migration 0028 adds `users.role` (`member` default). The admin API can
 change roles only for an existing admin, and an admin can never change
 their own role through it — so the **first** admin in each environment is
-promoted by this reviewed operator step, run by the migrator role, never
-self-serve:
+promoted by the operator after the owner has enrolled (in production,
+using the protected email-bound launch invitation).
 
-**Ordering (do not reorder):** the owner account must exist and be
-promoted **before** `INVITES_REQUIRED` is flipped on in that
-environment. Once invites are required, signup needs a code, codes are
+**Staging ordering (do not reorder):** the owner account must exist and be
+promoted **before** `INVITES_REQUIRED` is flipped on in staging. Once invites are required, signup needs a code, codes are
 issued by an admin, and with no admin promoted yet nobody — including the
 owner — can sign up. The flip is a separate operator env action taken
 last, on the invite-management work, after a first invite can be issued.
 
-Run in one transaction (replace the email; epoch seconds for `at`):
+For production, first launch already sets `INVITES_REQUIRED` and issues
+the owner's email-bound launch invitation, so the order is: owner redeems
+that invitation and enrolls a passkey, apply any pending app migrations
+with `app-migrate`, then run the protected `production-feature-arm` phase
+`owner-bootstrap` on the reviewed main SHA. The phase refuses a ledger with
+pending migrations. Use the same backup, restore rehearsal, database
+admission window and migrator credential custody as `app-migrate`; the
+admission must also carry `"phase": "owner-bootstrap"` (or
+`"owner-bootstrap-restore"`), so one window cannot authorize the other. Add
+`PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production Environment
+for this phase only. The workflow's `secret-scope` job runs in the empty
+`secret-scope-probe` Environment and refuses a repository or organization
+secret with that name, or with the migrator URL or admission name, which
+the production job would otherwise resolve.
+Each invitation can promote once, and its audit row records the invitation. Use the digest of the invitation already
+issued by the first-launch workflow and confirm the owner has successfully
+redeemed it and enrolled a passkey. The transaction verifies the redeemed
+email-bound invitation, the enrolled passkey and the absence of another
+admin, then records only the role change and its audit. Withdraw the digest
+and migrator custody after the run. If it needs undo before the new admin
+issues any invites, use the same protected procedure with
+`owner-bootstrap-restore` and a fresh review and a backup taken at least
+five minutes after the promotion, whose rehearsal restore shows the
+promotion's audit row. Restore only undoes the account's latest role change. Confirm the role
+and audit state using read-only queries after either run.
+
+For staging, run the reviewed operator step in one transaction (replace
+the email and use epoch seconds for `at`):
 
 ```sql
 BEGIN;
@@ -799,8 +825,8 @@ leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
 Every invalid code — unknown, expired, revoked, spent, email-mismatch
 or the issuer's own email — gets the same generic signup error.
-Flipping `INVITES_REQUIRED` on stays the last operator step, after
-the bootstrap above and after a first invite has been issued and
+In staging, flipping `INVITES_REQUIRED` on stays the last operator step, after
+the bootstrap above (production follows the owner-bootstrap order above) and after a first invite has been issued and
 redeemed end-to-end in that environment.
 
 `POST /v1/admin/invites/batch` accepts a JSON object with `count` (1–50)
@@ -1623,7 +1649,7 @@ temporary production Environment authority that is withdrawn afterwards.
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
    `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
-   phases refuse them); afterwards, whatever the outcome, delete both and revoke the migrator
+   phases refuse them, except the [owner phases](#admin-bootstrap-owner-promotion)); afterwards, whatever the outcome, delete both and revoke the migrator
    password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
    `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
    with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before
