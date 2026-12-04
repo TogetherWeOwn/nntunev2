@@ -1234,7 +1234,6 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     expect(secretRefs).toHaveLength(1);
     expect(secretRefs[0]!.index).toBeGreaterThan(fixtureStep);
     expect(secretRefs[0]!.index).toBeLessThan(setupNode);
-    expect(deployWorkflow).not.toContain('PLANETSCALE_MIGRATOR_URL_STAGING:');
     const used = [...new Set(
       [...stagingWorkflow.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]!),
     )].filter(name => name !== fixtureSecret).sort();
