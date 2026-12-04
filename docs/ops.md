@@ -1613,16 +1613,22 @@ Release one green main SHA, with a passed staging push deploy, in order. Each
 dispatch is on main at that SHA, after one release approval (§2 step 8), with
 temporary production Environment authority that is withdrawn afterwards.
 
-1. **App migrations**, only when the SHA adds `target = "app"` entries. Take a
-   fresh PlanetScale backup, then dispatch `production-feature-arm` phase
-   `app-migrate`. `PRODUCTION_DATABASE_ADMISSION` holds `sha`, `manifest_sha256`,
-   `baseline: "backup"`, `backup.id` and `backup.created_at` (at most 15 minutes
-   before the window starts), a `window` of at most one hour, `branch_id`,
-   `direct_host`, `migrator_login`, `database_oid` and `ledger_head`, the last
-   applied app migration. The ledger must hold every app migration through
-   `ledger_head` with its manifest checksum. Each pending app file applies in its
-   own transaction and starts only while four minutes of the window remain.
-   Mirror migrations stay with the mirror lane and its single writer.
+1. **App migrations**, before every API release. Read the production ledger
+   (read-only) and compare it with the candidate manifest's `target = "app"`
+   entries. Take a fresh PlanetScale backup and read it back, then dispatch
+   `production-feature-arm` phase `app-migrate`. With no pending entries, the
+   phase is a no-op that proves the ledger is complete; dispatch the API only
+   after it succeeds. `PRODUCTION_DATABASE_ADMISSION` holds `sha`,
+   `manifest_sha256`, `baseline: "backup"`, `branch_id`, `direct_host`,
+   `migrator_login`, `database_oid`, `ledger_head` (the last applied app
+   migration), a `window` of at most one hour, and the provider readback of
+   the backup: `id`, `created_at` (at most 15 minutes before the window
+   starts), `state: "success"`, the same `branch_id`, and `expires_at` at least
+   a day after the window. The ledger must hold every app migration through
+   `ledger_head` with its manifest checksum. Each pending app file applies in
+   its own transaction and starts only while four minutes of the window
+   remain. A retry after a partial apply pins the new ledger head. Mirror
+   migrations stay with the mirror lane and its single writer.
 
 ### Production promotion publishes a CalVer release
 

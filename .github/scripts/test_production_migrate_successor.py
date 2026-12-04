@@ -15,12 +15,17 @@ APP = [e["file"] for e in production_migrate.load_entries(ROOT) if e["target"] =
 HEAD, PENDING = APP[-3], APP[-2:]
 
 
+def backup(**changes):
+    return {"id": "bk_0123456789", "created_at": NOW - 120, "state": "success", "branch_id": BRANCH,
+            "expires_at": NOW + 1800 + 86400, **changes}
+
+
 def admission(**changes):
     receipt = {
         "sha": SHA,
         "manifest_sha256": production_migrate.manifest_digest(ROOT),
         "baseline": "backup",
-        "backup": {"id": "bk_0123456789", "created_at": NOW - 120},
+        "backup": backup(),
         "window": {"start": NOW - 60, "end": NOW + 1800},
         "branch_id": BRANCH,
         "direct_host": HOST,
@@ -75,12 +80,15 @@ class SuccessorMigration(unittest.TestCase):
             "other sha": admission(sha="b" * 40),
             "other manifest": admission(manifest_sha256="0" * 64),
             "first-launch baseline": admission(baseline="empty"),
-            "bad backup id": admission(backup={"id": "x", "created_at": NOW - 120}),
-            "backup after window": admission(backup={"id": "bk_0123456789", "created_at": NOW}),
+            "bad backup id": admission(backup=backup(id="x")),
+            "backup after window": admission(backup=backup(created_at=NOW)),
             "window not open": admission(window={"start": NOW + 10, "end": NOW + 1000},
-                                         backup={"id": "bk_0123456789", "created_at": NOW}),
+                                         backup=backup(created_at=NOW)),
             "window closes too soon": admission(window={"start": NOW - 60, "end": NOW + 100}),
-            "stale backup": admission(backup={"id": "bk_0123456789", "created_at": NOW - 60 - 901}),
+            "stale backup": admission(backup=backup(created_at=NOW - 60 - 901)),
+            "unfinished backup": admission(backup=backup(state="pending")),
+            "other branch backup": admission(backup=backup(branch_id="zzzzzzzzzz")),
+            "backup expires too soon": admission(backup=backup(expires_at=NOW + 1800)),
             "unknown ledger head": admission(ledger_head="0070_mb_recording_credits.sql"),
             "window closed": admission(window={"start": NOW - 100, "end": NOW - 10}),
             "window too long": admission(window={"start": NOW - 60, "end": NOW + 3600}),
@@ -106,6 +114,18 @@ class SuccessorMigration(unittest.TestCase):
         late = NOW + 1800 - production_migrate.FILE_RESERVE + 1
         with self.assertRaisesRegex(ValueError, "applied 1"):
             self.run_successor(environment(admission()), clock=[NOW, NOW, late])
+
+    def test_same_sha_retry_after_a_partial_apply_resumes_from_the_recorded_ledger(self):
+        # The first attempt committed one file; the retry admission pins that file as the ledger head.
+        receipt = admission(ledger_head=PENDING[0])
+        completed, calls = self.run_successor(environment(receipt), ledger=str(APP.index(PENDING[0]) + 1))
+        self.assertEqual(completed, PENDING[1:])
+        self.assertIn(f"('{PENDING[0]}', ", calls["queries"][1])
+
+    def test_a_complete_ledger_applies_nothing(self):
+        receipt = admission(ledger_head=APP[-1])
+        completed, calls = self.run_successor(environment(receipt), ledger=str(len(APP)))
+        self.assertEqual((completed, calls["applied"]), ([], []))
 
     def test_refuses_duplicate_admission_fields(self):
         env = environment(admission())

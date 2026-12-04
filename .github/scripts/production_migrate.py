@@ -179,6 +179,9 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=apply_files):
         or not re.fullmatch(r"[a-z0-9]{10,12}", str(receipt["branch_id"]))
         or not all(type(stamp) is int for stamp in stamps)
         or not window["start"] - BACKUP_FRESHNESS <= backup["created_at"] <= window["start"]
+        # Provider readback recorded by the operator: a completed backup of this branch kept past the window.
+        or backup["state"] != "success" or backup["branch_id"] != receipt["branch_id"]
+        or type(backup["expires_at"]) is not int or backup["expires_at"] < window["end"] + 86400
         or not window["start"] <= now() <= window["end"] - FILE_RESERVE
         or not window["end"] <= window["start"] + 3600
     ):
