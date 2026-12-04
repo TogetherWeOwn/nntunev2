@@ -13,7 +13,6 @@ async function probe(url, request, init = {}) {
   } catch {
     throw new Error(`${url}: request failed`);
   }
-  await response.body?.cancel().catch(() => {});
   return response;
 }
 
@@ -31,6 +30,7 @@ export async function verifyPublicHomes(request = fetch) {
   for (const origin of [APEX, WWW]) {
     const url = origin + '/';
     const response = await probe(url, request, { method: 'HEAD' });
+    await response.body?.cancel().catch(() => {});
     if (isAccessLocation(response.headers.get('location'), url)) {
       throw new Error(`${url}: Cloudflare Access redirect`);
     }
@@ -42,6 +42,7 @@ export async function verifyMemberBoundary({ request = fetch, headers = {} } = {
   const checkLogin = async (path, expected, extraHeaders) => {
     const url = APEX + path;
     const response = await probe(url, request, { headers: { ...headers, ...extraHeaders } });
+    await response.body?.cancel().catch(() => {});
     const location = response.headers.get('location');
     if (response.status !== 303 || (location !== expected && location !== APEX + expected)) {
       throw new Error(`${path}: expected an app sign-in redirect, got ${response.status}`);
@@ -53,8 +54,25 @@ export async function verifyMemberBoundary({ request = fetch, headers = {} } = {
   await checkLogin('/library', '/login', { cookie: '__Host-nntune-session=access-off-invalid' });
   for (const path of ['/api/library', '/v1/library', '/v1/credentials', '/v1/me/likes/session']) {
     const response = await probe(APEX + path, request, { headers });
-    if (response.status !== 401) throw new Error(`${path}: expected app HTTP 401, got ${response.status}`);
+    await response.body?.cancel().catch(() => {});
+    if (response.status !== 401 || !response.headers.get('content-type')?.startsWith('application/json')) {
+      throw new Error(`${path}: expected app HTTP 401, got ${response.status}`);
+    }
   }
+}
+
+export async function verifyInviteRequired({ request = fetch, headers = {} } = {}) {
+  const response = await probe(APEX + '/v1/auth/passkey/register/start', request, {
+    method: 'POST',
+    headers: { ...headers, origin: APEX, 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'nntune-access-off-smoke@example.invalid' }),
+  });
+  if (response.status !== 401) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Production signup did not reject registration without an invite');
+  }
+  const denial = await response.json().catch(() => null);
+  if (denial?.code !== 'invalid_invite') throw new Error('Production signup did not return invalid_invite');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

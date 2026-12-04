@@ -179,12 +179,11 @@ export async function assertSmokeWindow(api, env, account) {
   await verifyProductionAccessDenial('https://' + DOMAIN, '/v1/');
 }
 
-export async function verifyLiveApi(env, request = fetch) {
+export async function verifyLiveApi(env, request = fetch, headers = {}) {
   const { DEPLOY_SHA: sha, MIGRATED_SHA: migrated } = env;
   requireMatch(SHA.test(sha) && sha === migrated, 'Production migration pin differs');
-  const { id, secret } = productionSmokeAccess(env);
   const reply = await request('https://' + DOMAIN + '/healthz', { cache: 'no-store', redirect: 'manual',
-    signal: AbortSignal.timeout(5000), headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret } });
+    signal: AbortSignal.timeout(5000), headers });
   const health = reply.ok ? await reply.json() : null;
   requireMatch(health?.ok === true && health.build_sha === sha, 'Production API is serving a different build');
 }
@@ -199,7 +198,7 @@ async function smokeEdge(env) {
       await Promise.all(['/api/build', '/healthz', '/api/library', '/v1/'].map(path =>
         verifyProductionAccessDenial(base, path)));
       const [web] = await Promise.all([
-        fetch(base + '/api/build', { ...options, signal: AbortSignal.timeout(5000) }), verifyLiveApi(env),
+        fetch(base + '/api/build', { ...options, signal: AbortSignal.timeout(5000) }), verifyLiveApi(env, fetch, options.headers),
       ]);
       requireMatch(web.status === 503 && web.headers.get('cache-control') === 'no-store' &&
         web.headers.get('x-robots-tag') === 'noindex', 'Private maintenance health failed');

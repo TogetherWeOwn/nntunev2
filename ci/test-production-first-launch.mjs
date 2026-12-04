@@ -211,15 +211,19 @@ test('failed authenticated smoke withdraws DNS before routes and retains Access'
 
 test('Web upload follows the live API and migration gate', () => {
   const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
-  const gate = workflow.indexOf('await verifyLiveApi(process.env);');
+  const gate = workflow.indexOf('await verifyLiveApi(process.env, fetch, headers);');
   const upload = workflow.indexOf('name: Upload reviewed production version');
   assert.ok(gate >= 0 && upload > gate);
   assert.match(workflow.slice(0, gate), /MIGRATED_SHA: \$\{\{ vars\.PRODUCTION_MIGRATED_SHA \}\}/);
 });
 
-test('Web promotion requires the candidate migration and authenticated API build', async () => {
+test('Web promotion requires the candidate migration and serving API build', async () => {
   const health = build_sha => async () => Response.json({ ok: true, build_sha });
   await verifyLiveApi(env, health(sha));
   await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
   await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
+  await verifyLiveApi({ DEPLOY_SHA: sha, MIGRATED_SHA: sha }, async (_url, init) => {
+    assert.deepEqual(init.headers, {});
+    return Response.json({ ok: true, build_sha: sha });
+  });
 });

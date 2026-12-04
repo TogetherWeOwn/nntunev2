@@ -460,15 +460,15 @@ test('every mode needs the accepted SHA, phase, first attempt and production zon
   await assert.rejects(featureArm('deploy:arm', accepted, { api }), /Unsupported feature mode/);
 });
 
-test('armed apex smoke needs anonymous denial, the exact build, 401 without a bearer and 403 outside the policy',
-  async (t) => {
+test('armed apex smoke checks the public API build, 401 without a bearer and 403 outside the policy',
+  async () => {
     const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
       DEPLOY_SHA: sha, PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: 'ntk_' + 'K'.repeat(43) };
-    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 302,
-      headers: { location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/nntune.com' } }));
     const now = async () => {};
     const json = (status, body) => new Response(JSON.stringify(body), { status });
     const apex = (scoped, lookup = json(404, { error: 'not_found' })) => async (url, init) => {
+      assert.equal(init.headers['CF-Access-Client-Id'], undefined);
+      assert.equal(init.headers['CF-Access-Client-Secret'], undefined);
       if (url.endsWith('/healthz')) return json(200, { ok: true, build_sha: sha });
       if (!init.headers.authorization) return json(401, { error: 'unauthenticated' });
       return init.method === 'GET' ? lookup : scoped;

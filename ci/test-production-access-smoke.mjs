@@ -69,3 +69,21 @@ test('missing credentials, malformed credentials and other origins fail before a
   await assert.rejects(smoke('https://staging.nntune.com', { productionAccess: access }), /require the production apex/);
   assert.equal(requests, 0);
 });
+
+test('public RUM and build smoke uses no Access credential', async (t) => {
+  let includeLoader = true;
+  installFetch(t, (url, init) => {
+    assert.deepEqual(init.headers, {});
+    const json = {
+      '/api/build': { sha },
+      '/api/health': { ok: true, version: '1' },
+      '/api/ready': { ok: true },
+    }[url.pathname];
+    return json ? Response.json(json) : new Response('NNTune sign up pricing sign in server' +
+      (includeLoader ? '<script src="/rum-init.js"></script>' : ''));
+  });
+  const options = { expectedSha: sha, expectRum: true, log() {} };
+  assert.equal(await smoke(apex, options), 0);
+  includeLoader = false;
+  assert.equal(await smoke(apex, options), 4);
+});
