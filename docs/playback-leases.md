@@ -157,7 +157,8 @@ never match.
   it to `GET /play/{track_id}` like any grant. Stream reads the track from
   private storage, and every read re-checks the key, the admission and the
   lease.
-- The grant covers one fixed window: the track's duration plus slack.
+- The grant covers one fixed window: the track's duration plus slack,
+  capped at 900 seconds and at the private-listening expiry.
   `heartbeat_interval_secs` is `null`. Heartbeat, end and renewal (a
   `play_id` in the body, which answers `409`) are not available for these
   plays.

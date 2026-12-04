@@ -126,4 +126,15 @@ pub(super) async fn exercise(
     for session in ["guild-3", "guild-4"] {
         opened(open(writer, bot, NEXT_KEY, track, session, false).await);
     }
+    // With slot 0 free, the receipt is written to `playback_leases`.
+    writer
+        .execute(
+            "UPDATE public.playback_leases SET expires_at = 0 WHERE user_id = $1",
+            &[&bot],
+        )
+        .await
+        .unwrap();
+    let zero = opened(open(writer, bot, NEXT_KEY, track, "guild-5", false).await);
+    let grant = zero.relay().grant.token.clone();
+    assert_eq!(load(writer, &grant, true).await.unwrap().relay().lease, zero.relay().lease);
 }
