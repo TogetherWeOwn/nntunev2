@@ -190,6 +190,52 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"):
             launch.api_config(armed | {"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "1"}, verified_hyperdrive_ids=ids)
 
+    def test_music_fixture_requires_protected_plan_and_disarms_for_headless(self):
+        auth, writer, fulfilment = "d" * 32, "e" * 32, "f" * 32
+        ids = (APP_DB, auth, writer)
+        env = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | INGEST | {
+            "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
+            "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true",
+            "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth,
+            "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
+            "PRODUCTION_REQUEST_FULFILMENT_DB_ID": fulfilment,
+            "PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER": "ntk_" + "Z" * 43,
+            "PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fulfilment_fixture",
+            "PRODUCTION_PRIVATE_LISTENING_COHORT": json.dumps(json.loads(COHORT) | {"library_scope": {
+                "environment_id": PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT"],
+                "library_id": PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"],
+            }}),
+            "KOFRA_S3_RW_ACCESS_KEY_ID": "FIXTUREWRITE",
+            "KOFRA_S3_RW_SECRET_ACCESS_KEY": "synthetic-writer",
+        }
+        flag = "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED"
+        plan = "PRODUCTION_MUSIC_P1_FIXTURE_PLAN"
+        valid = launch.json.dumps({"owner": "owner-1", "expires_at": int(launch.time.time()) + 600,
+                                   "tracks": [{}, {}]})
+        off = launch.api_config(env | {plan: valid}, verified_hyperdrive_ids=ids)
+        self.assertNotIn("MUSIC_P1_FIXTURE_ENABLED", off["vars"])
+        self.assertNotIn("MUSIC_P1_FIXTURE_PLAN", launch.kofra_secrets(env | {plan: valid}, "api", off))
+        armed = env | {flag: "true", plan: valid}
+        api = launch.api_config(armed, verified_hyperdrive_ids=(*ids, fulfilment))
+        self.assertEqual(api["vars"]["MUSIC_P1_FIXTURE_ENABLED"], "1")
+        self.assertEqual(api["vars"]["REQUEST_FULFILMENT_SOURCE_AUDIO"], "1")
+        self.assertNotIn("REQUEST_FULFILMENT_ENABLED", api["vars"])
+        self.assertEqual(api["triggers"]["crons"], [])
+        self.assertIn({"binding": "REQUEST_FULFILMENT_INGEST_DB", "id": fulfilment}, api["hyperdrive"])
+        secrets = launch.kofra_secrets(armed, "api", api)
+        self.assertEqual(secrets["MUSIC_P1_FIXTURE_PLAN"], valid)
+        self.assertEqual(json.loads(secrets["REQUEST_FULFILMENT_INGEST_POLICY"])["library"],
+                         PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"])
+        self.assertNotIn("MUSIC_SOURCE_API_KEY", secrets)
+        for override in ({"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "true"},
+                         {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "false"}):
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, "headless playback off|requires the production ingest and playback arms"):
+                launch.api_config(armed | override, verified_hyperdrive_ids=(*ids, fulfilment))
+        for invalid in ("", valid.replace("owner-1", "different-owner"),
+                        valid.replace(str(launch.json.loads(valid)["expires_at"]), "1")):
+            with self.subTest(plan=invalid), self.assertRaisesRegex(ValueError, "fixture plan"):
+                launch.kofra_secrets(armed | {plan: invalid}, "api", api)
+
     def test_hyperdrive_requires_separate_verified_bindings(self):
         for requested, verified in ((MB_DB, (APP_DB,)), (APP_DB, (APP_DB,)), (MB_DB, (MB_DB,))):
             with self.subTest(requested=requested, verified=verified):

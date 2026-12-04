@@ -160,8 +160,13 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
       settings, true), /(?:arm|MusicBrainz binding) differs/);
   }
   const fixture = { ...settings, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'false', MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: 'true' };
-  const fixtureBindings = bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'].includes(row.name));
+  const fixtureBindings = [
+    ...bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'].includes(row.name)),
+    plain('MUSIC_P1_FIXTURE_ENABLED', '1'), secret('MUSIC_P1_FIXTURE_PLAN'),
+  ];
   await checkFeatureApi(cf(fixtureBindings), fixture, true);
+  await assert.rejects(checkFeatureApi(cf(fixtureBindings.filter(row => row.name !== 'MUSIC_P1_FIXTURE_PLAN')),
+    fixture, true), /fixture state differs/);
   await assert.rejects(checkFeatureApi(cf(fixtureBindings, '*/5 * * * *'), fixture, true), /cron differs/);
 });
 
@@ -528,6 +533,30 @@ test('playback phases refuse the wrong order', async () => {
   await assert.rejects(featureArm('stream-domain:off', headlessArm, { api: withZone(provider(base)) }), /not enabled/);
   assert.equal((await featureArm('stream-readback:arm', phase('stream-arm'),
     { api: withZone(provider(base, streamArmed)) })).version, streamVersion);
+});
+
+test('API cleanup drops the inherited MUSIC-P1 fixture only when unarmed', async () => {
+  const zone = '9'.repeat(32);
+  const phaseEnv = { ...env, ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm', ACCEPTED_SHA: sha,
+    PRODUCTION_ZONE_ID: zone, GITHUB_RUN_ATTEMPT: '1', DEPLOY_API_TOKEN: 'deploy-token' };
+  const withZone = inner => async path => path === '/zones/' + zone
+    ? { result: { id: zone, name: 'nntune.com', account: { id: account }, status: 'active' } } : inner(path);
+  const leftover = [...base, secret('MUSIC_P1_FIXTURE_PLAN')];
+  const api = withZone(provider(leftover));
+  const deletes = [];
+  const request = async (url, init) => {
+    deletes.push([new URL(url).pathname, init.method]);
+    return new Response(JSON.stringify({ success: true, errors: [], result: null }));
+  };
+  await assert.rejects(checkFeatureApi(provider(leftover), env, false), /fixture state differs/);
+  await featureArm('drop-music-fixture:off', phaseEnv, { api, request });
+  assert.equal(deletes.length, 1);
+  assert.match(deletes[0][0], /\/secrets\/MUSIC_P1_FIXTURE_PLAN$/);
+  assert.equal(deletes[0][1], 'DELETE');
+  await assert.rejects(featureArm('drop-music-fixture:off', phaseEnv,
+    { api: withZone(provider([...leftover, plain('MUSIC_P1_FIXTURE_ENABLED', '1')])), request }),
+  /still armed/);
+  assert.equal(deletes.length, 1);
 });
 
 test('API playback custody is checked before deploy, and a deploy without playback drops the cohort', async () => {

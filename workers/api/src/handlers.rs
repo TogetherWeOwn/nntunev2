@@ -2452,6 +2452,43 @@ fn private_listening_required() -> Response {
     json_response(error.status, serde_json::json!(error))
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn publish_music_fixture<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: Request,
+    env: &::worker::Env,
+    plan: &crate::request_fulfilment::music_fixture::Plan,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let actor = match ctx.authenticate_admin(&req, true).await {
+        Ok(actor) if actor.user_id == plan.owner => actor,
+        Ok(_) => return not_found(),
+        Err(response) => return response,
+    };
+    if ctx
+        .cfg
+        .private_listening
+        .as_ref()
+        .is_none_or(|cohort| {
+            cohort.owner_user_id != actor.user_id
+                || ctx.now >= cohort.expires_at
+                || cohort.library_scope.is_none()
+                || cohort.invite_ids.is_empty()
+        })
+    {
+        return not_found();
+    }
+    match plan.publish(env, req.body).await {
+        Ok(()) => json_response(200, serde_json::json!({"published": true})),
+        Err(response) => response,
+    }
+}
+
 fn generic_auth() -> Response {
     json_response(
         401,
