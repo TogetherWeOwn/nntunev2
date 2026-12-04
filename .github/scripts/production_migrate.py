@@ -164,7 +164,6 @@ def ledger_guard(connection, query):
 
 
 def ledger_complete(root, connection, query):
-    """Every app entry recorded exactly once (current or renamed_from), and nothing else."""
     if not compare(load_expected(root / "migrations/manifest.toml"), parse_rows(query(connection, ROWS_SQL))):
         raise ValueError("Production ledger does not match the manifest after the successor migration")
 
@@ -202,7 +201,6 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
         or not re.fullmatch(r"[a-z0-9]{10,12}", str(receipt["branch_id"]))
         or not all(type(stamp) is int for stamp in stamps)
         or not window["start"] - BACKUP_FRESHNESS <= backup["created_at"] <= window["start"]
-        # Provider readback recorded by the operator: a completed backup of this branch kept past the window.
         or backup["state"] != "success" or backup["branch_id"] != receipt["branch_id"]
         or backup["expires_at"] < window["end"] + 86400
         or not window["start"] <= now() < deadline
@@ -228,8 +226,7 @@ if __name__ == "__main__":
         elif sys.argv[1:] == ["successor-apply"]:
             # Child of bounded_apply only: the admitted URL, all pending app files, in manifest order.
             root = Path(__file__).resolve().parents[2]
-            completed = apply_app(root, os.environ, os.environ[SECRET_ENV], apply_files)
-            print(f"Applied or verified {len(completed)} entries.")
+            apply_app(root, os.environ, os.environ[SECRET_ENV], apply_files)
         else:
             completed = migrate(os.environ)
             print(f"Production migration manifest applied or verified ({len(completed)} entries).")

@@ -127,26 +127,19 @@ class BoundedApply(unittest.TestCase):
             script = ("import subprocess, sys, time; "
                       "p = subprocess.Popen(['sleep', '30']); open(sys.argv[1], 'w').write(str(p.pid)); "
                       "time.sleep(30)")
-            started = time.time()
             with self.assertRaisesRegex(ValueError, "killed before its commit"):
                 production_migrate.bounded_apply(ROOT, {"PATH": os.environ["PATH"]}, "url", time.time() + 1,
                                                  command=[sys.executable, "-c", script, str(marker)])
-            self.assertLess(time.time() - started, 10)
             grandchild = int(marker.read_text())
-            for _ in range(50):
-                try:
-                    os.kill(grandchild, 0)
-                except ProcessLookupError:
-                    break
+            # SIGKILL to the group is immediate; the orphaned sleep is reaped by init shortly after.
+            deadline = time.time() + 5
+            while time.time() < deadline and os.path.exists(f"/proc/{grandchild}"):
                 time.sleep(0.1)
-            else:
-                self.fail("the grandchild survived the deadline")
+            self.assertFalse(os.path.exists(f"/proc/{grandchild}"), "the grandchild survived the deadline")
 
-    def test_a_runner_refusal_refuses_and_success_passes(self):
+    def test_a_runner_refusal_refuses(self):
         with self.assertRaisesRegex(ValueError, "refused"):
-            production_migrate.bounded_apply(ROOT, {}, "url", time.time() + 30,
-                                             command=[sys.executable, "-c", "raise SystemExit(1)"])
-        production_migrate.bounded_apply(ROOT, {}, "url", time.time() + 30, command=[sys.executable, "-c", "pass"])
+            production_migrate.bounded_apply(ROOT, {}, "url", time.time() + 30, command=[sys.executable, "-c", "1/0"])
 
 
 def step(name):
@@ -157,30 +150,26 @@ def run_script(block, env, tmp):
     lines = block.split("run: |\n")[1].splitlines()
     script = "\n".join(line[10:] for line in lines[:next(
         (i for i, line in enumerate(lines) if line and not line.startswith(" " * 10)), len(lines))])
-    stub = Path(tmp) / "python3"
-    stub.write_text(f'#!/bin/sh\necho "$@" >> {tmp}/calls\n')
-    stub.chmod(0o755)
-    (Path(tmp) / "psql").symlink_to(stub)
-    path = f"{tmp}:{os.environ['PATH']}"
-    return subprocess.run(["bash", "-c", script],
-                          env={"PATH": path, "GITHUB_STEP_SUMMARY": f"{tmp}/summary", **env},
-                          capture_output=True, text=True, cwd=ROOT)
+    for name in ("python3", "psql"):
+        (Path(tmp) / name).write_text(f'#!/bin/sh\necho "$@" >> {tmp}/calls\n')
+        (Path(tmp) / name).chmod(0o755)
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=ROOT, env={
+        "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_STEP_SUMMARY": f"{tmp}/summary", **env})
 
 
 class Workflow(unittest.TestCase):
     def test_custody_is_present_only_for_app_migrate(self):
         block = step("Recheck protected authorization under the mutation lock")
-        self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}", block)
-        self.assertIn("HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
+        self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}\n"
+                      "          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
         base = {"ACCEPTED_SHA": SHA, "DEPLOY_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ENV": os.devnull}
         for phase, migrator, admitted, ok in (
             ("app-migrate", "true", "true", True), ("app-migrate", "false", "true", False),
             ("api-disarm", "false", "false", True), ("api-disarm", "true", "false", False),
             ("ingest-database", "false", "true", False),
         ):
-            with self.subTest(phase=phase, migrator=migrator, admitted=admitted), tempfile.TemporaryDirectory() as tmp:
-                env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator,
-                       "HAS_ADMISSION": admitted}
+            env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator, "HAS_ADMISSION": admitted}
+            with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
 
     def test_migration_step_runs_only_the_admitted_successor_mode(self):

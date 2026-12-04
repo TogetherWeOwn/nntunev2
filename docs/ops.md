@@ -1613,42 +1613,29 @@ Release one green main SHA, with a passed staging push deploy, in order. Each
 dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
 temporary production Environment authority that is withdrawn afterwards.
 
-1. **App migrations**, before every API release. Take a fresh PlanetScale
-   backup and read it back, then dispatch `production-feature-arm` phase
-   `app-migrate` with `PRODUCTION_MIGRATOR_URL` and
-   `PRODUCTION_DATABASE_ADMISSION` set in the production Environment. These
-   two secrets must exist only for this dispatch: every other phase refuses
-   while either is present. Delete both and revoke the migrator password
-   after the run, whether it succeeded, failed or was cancelled.
-   `PRODUCTION_DB_HOST`, `PRODUCTION_DB_RUNTIME_LOGIN` and
-   `PRODUCTION_DATABASE_OID` must already hold the serving database identity;
-   the admission must match them. The admission is one JSON object, with
-   every time in integer Unix seconds:
+1. **App migrations**, before every API release. Take a fresh PlanetScale backup, read it back,
+   and dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
+   `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch
+   (other phases refuse while either is present); afterwards, on success, failure or
+   cancellation, delete both and revoke the migrator password. The admission must match
+   `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the `PRODUCTION_DB_RUNTIME_LOGIN` branch.
+   Times are integer Unix seconds; copy `backup` from the provider readback, with its
+   `database_branch.id` as `branch_id`. The backup finishes within the 15 minutes before
+   `window.start` and expires at least a day after `window.end`, and the window lasts at most an
+   hour:
 
    ```json
-   {"sha": "<40-hex release SHA>", "manifest_sha256": "<sha256 of migrations/manifest.toml>",
-    "baseline": "backup", "branch_id": "<runtime login suffix>",
-    "direct_host": "<PRODUCTION_DB_HOST>", "migrator_login": "<role>.<branch_id>",
-    "database_oid": "<PRODUCTION_DATABASE_OID>",
-    "window": {"start": 1800000000, "end": 1800001800},
-    "backup": {"id": "<backup id>", "state": "success", "branch_id": "<branch_id>",
-               "created_at": 1799999880, "expires_at": 1800088200}}
+   {"sha": "<release SHA>", "manifest_sha256": "<sha256 of migrations/manifest.toml>", "baseline": "backup",
+    "branch_id": "<branch>", "direct_host": "<host>", "migrator_login": "<role>.<branch>", "database_oid": "<oid>",
+    "window": {"start": 1800000000, "end": 1800001800}, "backup": {"id": "<id>", "state": "success",
+    "branch_id": "<branch>", "created_at": 1799999880, "expires_at": 1800088200}}
    ```
 
-   Copy `backup` from the provider readback: convert its timestamps to Unix
-   seconds and its `database_branch.id` to `branch_id`. The backup must finish
-   within the 15 minutes before `window.start`, and must not expire until a day
-   after `window.end`. The window lasts at most one hour.
-
-   The lane first checks that the ledger is an owner-written base table next
-   to the launch tables. It then runs the shared runner over every app entry
-   in manifest order. Recorded entries, including `renamed_from` names, are
-   verified and skipped; pending files apply one transaction each. One minute
-   before `window.end` the runner's whole process group is killed, so nothing
-   commits later and a retry resumes from the ledger. The run succeeds only if
-   the ledger then records every app entry exactly once. With nothing pending
-   it is a no-op that proves this. Mirror migrations stay with the mirror lane
-   and its single writer.
+   The ledger must be an owner-written base table beside the launch tables. The shared runner
+   then verifies recorded entries (including `renamed_from`) and applies pending ones, one
+   transaction each. Its process group is killed a minute before `window.end`, so nothing
+   commits later and a retry resumes from the ledger. The run passes only if the ledger then
+   records every app entry exactly once; with nothing pending it is a no-op proving that.
 
 ### Production promotion publishes a CalVer release
 
