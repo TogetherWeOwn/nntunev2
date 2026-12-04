@@ -180,6 +180,7 @@ pub mod worker {
                 "PRIVATE_PLAYBACK_ROOT_VERSION",
             ]
             .map(|name| var(env, name));
+            let ingest_root = Self::root(env)?;
             let playback_root =
                 Zeroizing::new(hex::<32>(&secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?)?);
             runtime
@@ -188,7 +189,7 @@ pub mod worker {
                     var(env, "PRIVATE_PLAYBACK_ENABLED").as_deref(),
                     var(env, "REQUEST_FULFILMENT_SOURCE_AUDIO").as_deref(),
                     pins.each_ref().map(Option::as_deref),
-                    &Self::root(env)?,
+                    &ingest_root,
                     &playback_root,
                 )
                 .then_some(runtime)
