@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -99,6 +100,40 @@ class StagingTest(unittest.TestCase):
         for shown, off in cases:
             with patch.object(deploy, "command", return_value=shown.encode()):
                 self.assertEqual(deploy.unit_off(deploy.SERVICE), off, shown)
+
+    def test_compact_activation_can_retry_without_starting_the_timer(self):
+        revision = "a" * 40
+        checkpoint = deploy.BASELINE
+        migrator = {"PGHOST": "mirror", "PGUSER": "migrator"}
+        runtime = {"PGUSER": "replay"}
+        receipt = deploy.compact_receipt(revision, False, checkpoint, checkpoint, migrator)
+        read = lambda path: Path(deploy.__file__).read_bytes() if path == deploy.SELF else b"fixture"
+        with (
+            patch.object(deploy, "applier_locks", side_effect=nullcontext),
+            patch.object(deploy, "quiet"), patch.object(deploy, "check_credentials"),
+            patch.object(deploy, "compact_status", return_value=(False, checkpoint, checkpoint)) as status,
+            patch.object(deploy, "source_state", return_value=checkpoint),
+            patch.object(deploy, "compact_artifact", return_value=True),
+            patch.object(deploy, "sql", side_effect=lambda _, query: "migrator" if "current_user" in query else "100"),
+            patch.object(deploy, "runtime_role", return_value="replay"),
+            patch.object(deploy, "install", side_effect=[OSError, None, None]) as install,
+            patch.object(deploy, "activate_compact") as activate,
+            patch.object(deploy, "command") as command, patch("builtins.print"),
+        ):
+            with self.assertRaises(OSError):
+                deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+            activate.assert_not_called()
+            command.assert_not_called()
+            activate.side_effect = lambda *_: setattr(status, "return_value", (True, checkpoint, checkpoint))
+            deploy.compact("compact-activate", revision, receipt, read, migrator, runtime)
+            activate.assert_called_once_with(migrator, "replay")
+            command.assert_not_called()
+            with self.assertRaisesRegex(deploy.Refused, "stale_compact_plan"):
+                deploy.compact("compact-resume", revision, receipt, read, migrator, runtime)
+            active_receipt = deploy.compact_receipt(revision, True, checkpoint, checkpoint, migrator)
+            deploy.compact("compact-resume", revision, active_receipt, read, migrator, runtime)
+            install.assert_called_with(read, runtime, compact=True, start=False)
+            command.assert_called_once_with("systemctl", "enable", "--now", deploy.TIMER)
 
     def test_mirror_plan_maps_schema_and_receipts(self):
         entries = [("0001_a.sql", "1" * 64), ("0064_mb_cc0_refresh_state.sql", "2" * 64),

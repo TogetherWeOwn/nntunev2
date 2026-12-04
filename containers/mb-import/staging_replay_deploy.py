@@ -30,7 +30,7 @@ CHECKPOINT = "public.mb_cc0_refresh_state"
 BASELINE = "190836|31|5451e4cafee47272e75801f386a8ffd36c7b08e8ee96ab357cf3689862aedc29"
 BASELINE_FILE_SHA = "9fe759d0baab8db4ca1d3a50770d043720f258ee765f624dbfa3fc9aa85ac546"
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-MODULES = ("check_feed_access.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
+MODULES = ("check_feed_access.py", "compact_replay.py", "etl.py", "live_alert.py", "live_feed.py", "live_job.py",
            "live_projection.py", "live_replay.py", "live_source.py", "refresh.py", "stream_extract.py")
 TABLES = ("artist", "release_group", "release", "recording", "track", "url", "artist_url",
           "recording_url", "recording_music_video", "recording_isrc")
@@ -50,6 +50,19 @@ RUNNER = (".github/scripts/apply_migration.py", ".github/scripts/migration_histo
 APPROVALS = "containers/mb-import/mirror-approvals.json"
 SELF = "containers/mb-import/staging_replay_deploy.py"
 MIRROR_MODES = ("mirror-plan", "mirror-record", "mirror-apply")
+COMPACT_WRITES = ("compact-activate", "compact-resume", "compact-retire", "compact-undo")
+COMPACT_MODES = ("compact-pause", "compact-build", "compact-status", *COMPACT_WRITES)
+COMPACT_STATE = "mb_pruned.mb_cc0_refresh_state"
+COMPACT_MARKER = "mb_pruned.mb_cutover_active"
+COMPACT_ARTIFACT = "mb_pruned.mb_build_artifact"
+COMPACT_SQL = ("prune-mirror.sql", "compact-delta.sql")
+# Serialize catalogue layout changes with ci/production-mb-reader.mjs.
+COMPACT_GRANT_LOCK = "SELECT pg_advisory_xact_lock(392204, 164);"
+# 70% of the included 10 GiB tier, less a 1 GiB WAL reserve and observed non-database use.
+COMPACT_RELATION_CAP = 5_589_530_303
+RETIRED_RELATIONS = (
+    "recording_artist", "recording_redirect", "artist_redirect", *TABLES, "cc0_refresh_state",
+)
 MB = "c.relnamespace='public'::regnamespace AND left(c.relname,3)='mb_'"
 SCHEMA = f"""pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to((
     SELECT string_agg(line, E'\n' ORDER BY line COLLATE "C") FROM (
@@ -88,10 +101,12 @@ def command(*args, env=ENV, data=None, timeout=30, cwd=None):
 
 def parse(request):
     parts = request.split()
-    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES), "invalid_request")
+    require(len(parts) in (2, 3) and parts[0] in ("plan", "apply", "rollback", *MIRROR_MODES, *COMPACT_MODES),
+            "invalid_request")
     mode, ref, *proof = parts
     require(re.fullmatch(r"[a-f0-9]{40}", ref), "invalid_ref")
-    require((mode in ("apply", "mirror-record", "mirror-apply")) == bool(proof), "incorrect_plan_argument")
+    require((mode in ("apply", "mirror-record", "mirror-apply", *COMPACT_WRITES)) == bool(proof),
+            "incorrect_plan_argument")
     if proof:
         require(re.fullmatch(r"[a-f0-9]{64}", proof[0]), "invalid_plan_digest")
     return mode, ref, proof[0] if proof else None
@@ -227,7 +242,7 @@ def check_credentials():
         require(Path(path).is_file(), "missing_host_credential")
 
 
-def install(read, runtime):
+def install(read, runtime, *, compact=False, start=True):
     CODE.mkdir(mode=0o755, parents=True, exist_ok=True)
     for name in MODULES:
         publish(CODE / name, read(f"containers/mb-import/{name}"), 0o755 if name == "live_alert.py" else 0o644)
@@ -237,8 +252,12 @@ def install(read, runtime):
     def quoted(value):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     env_file = "".join(f"{key}={quoted(value)}\n" for key, value in runtime.items() if key.startswith("PG"))
+    if compact:
+        env_file += "MB_MIRROR_LAYOUT=compact\n"
     publish(Path("/etc/nntunev2/mb-replay.env"), env_file.encode(), 0o600)
     command("systemctl", "daemon-reload")
+    if not start:
+        return
     try:
         command("systemctl", "start", SERVICE, timeout=1900)
     except subprocess.TimeoutExpired:
@@ -393,6 +412,184 @@ def locked_mirror(mode, ref, read, migrator, issued, receipt):
     print(json.dumps({"applied": [file for file, _ in step], **after}))
 
 
+def compact_status(migrator):
+    identity = sql(migrator, f"BEGIN READ ONLY; SELECT current_database(), {CURSORS}; ROLLBACK;")
+    require(identity == f"postgres|{CURSOR_SHA}", "unexpected_mirror_database")
+    active, original, candidate = sql(migrator, f"""BEGIN READ ONLY;
+        SELECT to_regclass('{COMPACT_MARKER}') IS NOT NULL,
+               to_regclass('{CHECKPOINT}') IS NOT NULL, to_regclass('{COMPACT_STATE}') IS NOT NULL;
+        ROLLBACK;""").split("|")
+
+    def checkpoint(present, relation):
+        if present == "f":
+            return None
+        seq = sql(migrator, f"""BEGIN READ ONLY; SET LOCAL statement_timeout='5s';
+            SELECT sequence,schema_sequence,snapshot_sha256 FROM {relation} WHERE singleton;
+            ROLLBACK;""")
+        require(re.fullmatch(r"[1-9][0-9]*\|31\|[a-f0-9]{64}", seq), "invalid_compact_checkpoint")
+        return seq
+
+    return active == "t", checkpoint(original, CHECKPOINT), checkpoint(candidate, COMPACT_STATE)
+
+
+def compact_receipt(ref, active, original, candidate, migrator):
+    return hashlib.sha256(json.dumps(
+        [ref, active, original, candidate, migrator["PGHOST"], migrator["PGUSER"]]).encode()).hexdigest()
+
+
+def compact_sql(migrator, source, checkpoint, artifact):
+    command("psql", "-XAtqw", "-v", "ON_ERROR_STOP=1",
+            "-v", f"compact_expected_checkpoint={checkpoint}", "-v", f"compact_build_sha={artifact}",
+            env=migrator, data=source, timeout=4500)
+
+
+def activate_compact(migrator, role):
+    catalogue = ",".join(f"'mb_{name}'" for name in TABLES)
+    delta = ",".join(f"mb_pruned.delta_{name}" for name in TABLES)
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL search_path=pg_catalog;
+        {COMPACT_GRANT_LOCK}
+        SELECT set_config('nntune.compact_replay_role', :'runtime', true);
+        REVOKE ALL ON ALL TABLES IN SCHEMA mb_pruned FROM PUBLIC;
+        DO $grants$
+        DECLARE reader name; granted boolean := false;
+        BEGIN
+            FOR reader IN
+                SELECT r.rolname
+                FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
+                JOIN pg_roles r ON r.oid=acl.grantee
+                WHERE c.relnamespace='public'::regnamespace AND c.relname IN ({catalogue})
+                  AND r.rolname NOT IN (current_user, current_setting('nntune.compact_replay_role'))
+                GROUP BY r.rolname
+                HAVING count(DISTINCT c.relname) FILTER (WHERE acl.privilege_type='SELECT')={len(TABLES)}
+                   AND bool_and(acl.privilege_type='SELECT' AND NOT acl.is_grantable)
+            LOOP
+                EXECUTE format('GRANT USAGE ON SCHEMA mb_pruned TO %I', reader);
+                EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO %I', reader);
+                EXECUTE format('REVOKE ALL ON {COMPACT_ARTIFACT}, {COMPACT_STATE} FROM %I', reader);
+                granted := true;
+            END LOOP;
+            IF NOT granted THEN RAISE EXCEPTION 'compact catalogue reader missing'; END IF;
+        END
+        $grants$;
+        GRANT USAGE ON SCHEMA mb_pruned TO :"runtime";
+        GRANT SELECT ON ALL TABLES IN SCHEMA mb_pruned TO :"runtime";
+        REVOKE ALL ON {COMPACT_ARTIFACT} FROM :"runtime";
+        GRANT INSERT, UPDATE, DELETE ON {delta} TO :"runtime";
+        GRANT UPDATE ON {COMPACT_STATE} TO :"runtime";
+        CREATE TABLE {COMPACT_MARKER} (singleton boolean PRIMARY KEY CHECK (singleton));
+        COMMIT;""", variables=("-v", f"runtime={role}"))
+
+
+def compact_artifact(migrator, digest):
+    require(sql(migrator, f"SELECT sha FROM {COMPACT_ARTIFACT};") == digest, "compact_build_artifact_mismatch")
+    return sql(migrator, "SELECT to_regclass('mb_pruned.delta_recording') IS NOT NULL;") == "t"
+
+
+def retire_row_layout(migrator):
+    names = ", ".join(f"public.mb_{name}" for name in RETIRED_RELATIONS)
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; {COMPACT_GRANT_LOCK}
+        DROP TABLE {names}; COMMIT;""")
+
+
+def undo_compact(migrator):
+    sql(migrator, f"""BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL search_path=pg_catalog;
+        {COMPACT_GRANT_LOCK}
+        DROP TABLE {COMPACT_MARKER};
+        DO $grants$
+        DECLARE reader name;
+        BEGIN
+            FOR reader IN SELECT r.rolname FROM pg_namespace n
+                CROSS JOIN LATERAL aclexplode(n.nspacl) acl JOIN pg_roles r ON r.oid=acl.grantee
+                WHERE n.nspname='mb_pruned' AND r.oid <> n.nspowner AND acl.privilege_type='USAGE'
+            LOOP
+                EXECUTE format('REVOKE USAGE ON SCHEMA mb_pruned FROM %I', reader);
+            END LOOP;
+        END
+        $grants$;
+        COMMIT;""")
+
+
+def compact(mode, ref, proof, read, migrator, runtime):
+    require(Path(__file__).read_bytes() == read(SELF), "installed_command_differs_from_main")
+    if mode == "compact-pause":
+        command("systemctl", "disable", "--now", TIMER)
+        quiet(migrator, None)
+        print("replay timer disabled and appliers idle")
+        return
+
+    scripts = [read(f"containers/mb-import/{name}") for name in COMPACT_SQL]
+    digest = hashlib.sha256(b"\0".join(scripts)).hexdigest()
+
+    def status():
+        active, original, candidate = compact_status(migrator)
+        receipt = compact_receipt(ref, active, original, candidate, migrator)
+        size = sql(migrator, """SELECT coalesce(sum(pg_total_relation_size(c.oid)),0)
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='mb_pruned' AND c.relkind='r';""")
+        print(json.dumps({"active": active, "row_sequence": original.split("|")[0] if original else None,
+                          "compact_sequence": candidate.split("|")[0] if candidate else None,
+                          "compact_bytes": int(size), "plan": receipt, "ref": ref}))
+        return active, original, candidate, receipt, int(size)
+
+    if mode == "compact-status":
+        status()
+        return
+    with applier_locks():
+        quiet(migrator, None)
+        active, original, candidate, receipt, size = status()
+        if mode == "compact-build":
+            require(not active and original and source_state(original) == original, "compact_source_moved")
+            require(candidate in (None, original), "compact_snapshot_checkpoint_moved")
+            sql(migrator, "CREATE EXTENSION IF NOT EXISTS roaringbitmap WITH SCHEMA public;")
+            if candidate is None:
+                compact_sql(migrator, scripts[0], original, digest)
+            if not compact_artifact(migrator, digest):
+                compact_sql(migrator, scripts[1], original, digest)
+            require(compact_status(migrator) == (False, original, original), "compact_build_readback_mismatch")
+            status()
+            return
+        require(proof == receipt, "stale_compact_plan")
+        if mode == "compact-activate":
+            require(original and candidate == original and source_state(original) == original,
+                    "compact_cutover_checkpoint_moved")
+            require(size < COMPACT_RELATION_CAP and compact_artifact(migrator, digest), "compact_candidate_not_ready")
+            check_credentials()
+            role = runtime_role(runtime, sql(migrator, "SELECT current_user;"))
+            # A failed install must leave readers on the old layout and both appliers paused.
+            install(read, runtime, compact=True, start=False)
+            if not active:
+                activate_compact(migrator, role)
+            require(compact_status(migrator) == (True, original, candidate), "compact_activation_readback_mismatch")
+        elif mode == "compact-retire":
+            require(active and candidate and source_state(candidate) == candidate,
+                    "compact_retire_checkpoint_moved")
+            require(size < COMPACT_RELATION_CAP, "compact_candidate_exceeds_disk_budget")
+            if original:
+                require(int(candidate.split("|")[0]) > int(original.split("|")[0]), "compact_replay_has_not_advanced")
+                retire_row_layout(migrator)
+            require(compact_status(migrator) == (True, None, candidate), "compact_retire_readback_mismatch")
+        elif mode == "compact-undo":
+            require(original and source_state(original) == original,
+                    "compact_undo_needs_restored_source")
+            install(read, runtime, start=False)
+            if active:
+                undo_compact(migrator)
+            require(compact_status(migrator) == (False, original, candidate), "compact_undo_readback_mismatch")
+        else:
+            checkpoint = candidate if active else original
+            require(mode == "compact-resume" and checkpoint,
+                    "compact_resume_checkpoint_moved")
+            source_state(checkpoint)  # A pending outbox is validated and retried by replay itself.
+            check_credentials()
+            install(read, runtime, compact=active, start=False)
+    # A persistent timer may start replay immediately, so release its lock first.
+    if mode == "compact-resume":
+        command("systemctl", "enable", "--now", TIMER)
+        print("replay timer enabled")
+        return
+    status()
+
+
 def run(request):
     mode, ref, proof = parse(request)
     with (DEPLOY / "deploy.lock").open("a") as lock:
@@ -409,6 +606,9 @@ def run(request):
         require(migrator["PGUSER"] != runtime["PGUSER"], "shared_database_identity")
         if mode in MIRROR_MODES:
             mirror(mode, ref, proof, read, migrator)
+            return
+        if mode in COMPACT_MODES:
+            compact(mode, ref, proof, read, migrator, runtime)
             return
         for unit in (SERVICE, TIMER, "nntunev2-mb-refresh.service", "nntunev2-mb-refresh.timer"):
             require(unit_off(unit), "competing_service_active")
