@@ -1932,7 +1932,7 @@ jobs:
     needs: [staging-web, staging-api, staging-stream]
     if: ${{ github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 26
     env:
       WEB_PIN: ${{ needs.staging-web.outputs.private_pin }}
       API_PIN: ${{ needs.staging-api.outputs.private_pin }}
@@ -1973,16 +1973,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           SUBSONIC_STAGING_WORKERS_READ_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
         run: timeout -k 2s 30s python3 -I .github/scripts/private_staging_evidence.py observe > "$RUNNER_TEMP/build-identity.json"
-      # The ordinary post-deploy journey includes this spec automatically.
-      - name: Report staging cold-load CWV
-        working-directory: e2e
-        timeout-minutes: 10
-        env:
-          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
-        run: npm run e2e:staging -- tests/cwv-staging.spec.ts
       - name: Qualify private listening
         id: qualify-private-listening
         working-directory: e2e
@@ -2042,3 +2032,14 @@ jobs:
           path: staging-admission.json
           if-no-files-found: error
           retention-days: 7
+      # Leave qualification and its receipt ahead of the best-effort report.
+      - name: Report staging cold-load CWV
+        if: ${{ !cancelled() && (steps.qualify-private-listening.outcome == 'success' || steps.qualify-private-listening.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+        run: npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"

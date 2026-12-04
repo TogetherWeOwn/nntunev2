@@ -107,7 +107,7 @@ jobs:
   e2e:
     name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }} # Exact name used by staging admission.
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.post_deploy && 40 || 10 }}
+    timeout-minutes: ${{ inputs.post_deploy && 46 || 10 }}
     environment: {name: staging, deployment: false}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -240,7 +240,7 @@ jobs:
           # Preserve flaky/retry failure markers for product admission. Legacy
           # green and expected failures are not automatically product PASS.
           PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: 'true'
-        run: npm run e2e:staging
+        run: npm run e2e:staging -- --grep-invert @cwv
 
       - name: Enforce journey evidence gate (all-skipped must fail)
         id: journey-gate
@@ -421,3 +421,14 @@ jobs:
           path: |
             e2e/test-results/
           retention-days: 7
+
+      - name: Report staging cold-load CWV
+        if: ${{ !cancelled() && (steps.journey.outcome == 'success' || steps.journey.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+        run: npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"

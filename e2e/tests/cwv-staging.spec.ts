@@ -37,7 +37,7 @@ async function exerciseControl(page: Page, member: boolean) {
   }
 }
 
-test('report staging cold-load CWV', async ({ browser, request }) => {
+test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request }) => {
   const baseURL = stagingBaseUrl('skip', 'cwv');
   if (!baseURL) {
     test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy)');
@@ -45,8 +45,15 @@ test('report staging cold-load CWV', async ({ browser, request }) => {
   }
   test.setTimeout(10 * 60_000);
 
+  const publish = (line: string) => {
+    console.log(line);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+  };
+  publish('\n## Staging cold-load CWV (report only)\n');
+  publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
+  publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
+
   const account = await tryMintTestAccount(request, baseURL).catch(() => null);
-  const rows = [];
   for (const [member, routes] of [[false, publicRoutes], [true, memberRoutes]] as const) {
     for (const [path, heading] of routes) {
       const sample = await test.step(`measure ${path}`, async () => {
@@ -73,18 +80,9 @@ test('report staging cold-load CWV', async ({ browser, request }) => {
       const over = Object.entries(cwvTargets).some(([name, limit]) => (sample[name as keyof typeof cwvTargets] ?? -1) > limit);
       const result = metrics.some((value) => value === null)
         ? `incomplete (${sample.stage})` : over ? 'over target' : 'within targets';
-      rows.push(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${result} |`);
+      publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${result} |`);
     }
   }
 
-  const report = [
-    '## Staging cold-load CWV (report only)',
-    '',
-    '| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | --- |',
-    ...rows,
-    '',
-  ].join('\n');
-  console.log(report);
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n${report}\n`);
+  publish('');
 });
