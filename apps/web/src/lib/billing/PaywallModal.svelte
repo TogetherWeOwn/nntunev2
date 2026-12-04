@@ -21,6 +21,9 @@
 	let { model, onclose, track }: Props = $props();
 
 	let dialog: HTMLDialogElement | undefined = $state();
+	let fallback: HTMLElement | undefined = $state();
+	const view = import('./PaywallDialog.svelte');
+
 	// Local ticking copy of the server-provided wait, counted from a
 	// per-model deadline in wall-clock time; the model stays frozen. The
 	// effect below resynchronizes both when another limit response updates
@@ -58,6 +61,12 @@
 		const seconds = current.retryAfterSeconds;
 		remaining = seconds;
 		deadline = seconds === null ? null : Date.now() + seconds * 1000;
+	});
+
+	$effect(() => {
+		if (!dialog && !fallback) return;
+		const current = model;
+		const seconds = current.retryAfterSeconds;
 		if (!shownModels.has(current)) {
 			shownModels.add(current);
 			untrack(() => trackPaywallShown(track ?? defaultTrack, current));
@@ -69,7 +78,7 @@
 	});
 
 	$effect(() => {
-		if (model.kind === 'retryable' && remaining === 0 && !readyModels.has(model)) {
+		if (dialog && model.kind === 'retryable' && remaining === 0 && !readyModels.has(model)) {
 			readyModels.add(model);
 			void announce(formatCountdown(0));
 		}
@@ -158,96 +167,30 @@
 			first.focus();
 		}
 	}
+
+	function closed() {
+		closing = true;
+		announcementVersion += 1;
+		onclose(retryAction, navigating);
+	}
 </script>
 
-<dialog
-	bind:this={dialog}
-	class="paywall"
-	data-testid="plan-limit-notice"
-	aria-labelledby="paywall-headline"
-	aria-describedby="paywall-detail"
-	onclose={() => { closing = true; announcementVersion += 1; onclose(retryAction, navigating); }}
-	oncancel={(event) => { event.preventDefault(); close(); }}
-	onclick={backdrop}
-	onkeydown={wrapTab}
->
-	<h2 id="paywall-headline">{model.headline}</h2>
-	<p id="paywall-detail">{model.detail}</p>
-
-	{#if model.kind === 'retryable' && countdownText}
-		<!-- role="timer" (not aria-live): a per-second announcement would spam SR users. -->
-		<p class="paywall-countdown" role="timer" data-testid="paywall-countdown">{countdownText}</p>
-	{/if}
-
-	<p class="paywall-announcement" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
-
-	<div class="paywall-actions">
+{#await view then { default: PaywallDialog }}
+	<PaywallDialog bind:dialog {model} {countdownText} {remaining} {announcement}
+		onclose={closed} oncancel={(event) => { event.preventDefault(); close(); }}
+		onclick={backdrop} onkeydown={wrapTab} {upgrade} {retry} {close} />
+{:catch}
+	<section class="nt-wrap" bind:this={fallback}>
+		<p role="alert">{model.headline}. {model.detail}</p>
 		{#if model.ctaHref}
-			<a class="nt-button" href={model.ctaHref} onclick={upgrade}>{model.ctaLabel ?? 'Upgrade your plan'}</a>
+			<a class="nt-button" href={model.ctaHref} onclick={(event) => { upgrade(event); closed(); }}>
+				{model.ctaLabel ?? 'Upgrade your plan'}
+			</a>
 		{/if}
 		{#if model.kind === 'retryable'}
-			<button type="button" class="nt-button nt-button--ghost" onclick={retry}
-				disabled={remaining !== null && remaining > 0}>Retry</button>
+			<button class="nt-button nt-button--ghost" type="button" disabled={remaining !== null && remaining > 0}
+				onclick={() => { retry(); closed(); }}>Retry</button>
 		{/if}
-		<button type="button" class="nt-button nt-button--ghost" onclick={close}>Not now</button>
-	</div>
-</dialog>
-
-<style>
-	.paywall {
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		background: var(--nt-bg-raised);
-		color: var(--nt-fg);
-		max-width: min(28rem, calc(100vw - 2 * var(--nt-space-3)));
-		padding: var(--nt-space-4);
-	}
-
-	.paywall::backdrop {
-		background: rgb(0 0 0 / 0.55);
-		overflow: hidden;
-		overscroll-behavior: contain;
-	}
-
-	.paywall:modal {
-		overscroll-behavior: contain;
-	}
-
-	.paywall h2 {
-		margin: 0 0 var(--nt-space-2);
-		font-size: 1.25rem;
-		line-height: 1.3;
-	}
-
-	.paywall p {
-		margin: 0 0 var(--nt-space-3);
-		color: var(--nt-fg-muted);
-	}
-
-	.paywall-countdown {
-		font-weight: 600;
-		color: var(--nt-fg);
-		font-variant-numeric: tabular-nums;
-	}
-
-	.paywall-announcement {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		padding: 0;
-		overflow: hidden;
-		clip-path: inset(50%);
-		white-space: nowrap;
-	}
-
-	.paywall-actions button:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-
-	.paywall-actions {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--nt-space-2);
-	}
-</style>
+		<button class="nt-button nt-button--ghost" type="button" onclick={closed}>Not now</button>
+	</section>
+{/await}

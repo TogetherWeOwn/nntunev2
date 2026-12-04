@@ -36,8 +36,11 @@ at the page level needs no bundler configuration: the risk is not page
 chunks, it is heavy code pulled into shared chunks or into the root
 layout (`apps/web/src/routes/+layout.svelte`), which every route loads.
 The billing page loads its billing client with dynamic imports, the root
-layout loads the app player from its universal load (`src/routes/+layout.ts`,
-app routes only), and `apps/web/vite.config.ts` sets no `manualChunks`.
+layout loads the app player from its universal load (`src/routes/+layout.ts`)
+for Library and Now Playing. A mounted player stays mounted across member
+routes so playback and the queue survive navigation. The plan-limit dialog
+loads when a limit response mounts its wrapper. SvelteKit and Vite still
+own vendor and shared chunk placement.
 
 ## Rules for new or growing code
 
@@ -77,14 +80,16 @@ routes only. Gzip bytes of each route's startup chunks, their static-import
 closure and `appearance-init.js`, main (4f3d7f5) to this change: `/` 97,530 to
 59,547; `/pricing` 100,784 to 63,509; `/login` 100,191 to 69,461; `/home`
 102,199 to 103,062; `/library` 135,624 to 136,489.
-Remaining gap and next steps:
+Follow-up after the shell, public-page, and member-screen redesigns land:
 
-- App routes (100,000 to 136,000 B gzip): the shared player and its
-  controller are about 31,000 B of each. Defer the player chrome and media
-  controller until a track is restored or played (rule 2, step 3).
-- `/library` (38,500 B gzip beyond the shared app shell and player): step 1.
-- `/pricing` and `/login`, `/signup`, `/auth/magic`: load the paywall modal
-  on demand (with a load-failure fallback) and the API client on submission.
+- Extract context access from the player wrapper. Defer its presentation on
+  `/library` and `/now-playing` until a track is selected, while preserving
+  the native audio attachment on the first Play gesture and across navigation.
+- Move closed Library panels out of the eager route chunk. Split the shell
+  further where the same code is being loaded on both member and public
+  routes.
+- Defer the API client on `/pricing`, `/login`, `/signup`, and `/auth/magic`
+  until the route needs to make a request. Preserve passkey user activation.
 - CLS on `/home` (about 0.21) and `/library` (0.09 to 0.12), `ssr = false`
   pages: reserve content space before data arrives.
 

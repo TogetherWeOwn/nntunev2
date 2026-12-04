@@ -16,6 +16,7 @@
 	import { createCurrentTrackFavorite } from './currentTrackFavorite.svelte.js';
 	import { appShortcutActions, handleAppShortcut } from './appShortcuts.js';
 	import { createPlayerController } from './controller.svelte.js';
+	import { registerAppPlayerMount } from './mountedAppPlayer.js';
 	import { createQueue, currentTrack as queueCurrentTrack } from './queue.js';
 	export const [getAppPlayer, setAppPlayer] = createContext<ReturnType<typeof createPlayerController> &
 		{ claimShareEntry?: (restoredQueue?: boolean) => boolean; currentFavorite: ReturnType<typeof createCurrentTrackFavorite> }>();
@@ -72,10 +73,11 @@
 	});
 	// Library's pre-effect disposes route state before player teardown.
 	onMount(() => {
+		const unregister = registerAppPlayerMount();
 		const storage = browserStorage('local');
 		media.restoreRepeat(storage);
 		media.speed.restore(storage);
-		return () => { clearMiniPlayerHint(); player.destroy(); };
+		return () => { unregister(); clearMiniPlayerHint(); player.destroy(); };
 	});
 </script>
 <svelte:window onkeydown={onShortcutKeydown} />
