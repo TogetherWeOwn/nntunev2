@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { rootCertificates } from 'node:tls';
 import { test } from 'node:test';
 import {
-  checkFeatureApi, checkFeatureStream, checkStreamDomain, featureArm, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
+  checkFeatureApi, checkFeatureStream, checkStreamDomain, featureArm, routeCoversPlay, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
   smokeApex,
 } from './production-feature-arm.mjs';
 
@@ -72,6 +72,9 @@ const armed = [
 
 const streamDomain = { hostname: 'stream.nntune.com', service: 'nntune-stream', environment: 'production' };
 let domains = [streamDomain];
+const streamZone = '9'.repeat(32);
+const apexRoutes = [{ pattern: 'nntune.com/*', script: 'nntune-web' }, { pattern: 'nntune.com/v1/*', script: 'nntune-api' }];
+let routes = apexRoutes;
 
 // `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.
 function provider(bindings, streamBindings = streamOff, pool = 5, existing = []) {
@@ -82,6 +85,7 @@ function provider(bindings, streamBindings = streamOff, pool = 5, existing = [])
   const writes = [];
   const api = async (path, method, body) => {
     if (path === `/accounts/${account}/workers/domains?hostname=stream.nntune.com`) return { result: domains };
+    if (path === `/zones/${streamZone}/workers/routes`) return { result: routes };
     if (path === certPath) return { result: { id: ca, ca: true, certificates: planetscaleCa } };
     if (path === certPath + '/associations') return { result: [{ service: 'hyperdrive', status: 'active' }] };
     if (path === configs + '?per_page=50&page=1') return { result: existing };
@@ -356,7 +360,8 @@ test('API playback readback follows the Environment arm and disarm turns it off'
 });
 
 test('headless playback reads back only on a playback arm with the production stream origin', async () => {
-  const headlessEnv = { ...env, ...playbackEnv, HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' };
+  const headlessEnv = { ...env, ...playbackEnv, HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true',
+    PRODUCTION_ZONE_ID: streamZone };
   const flags = [plain('HEADLESS_PLAYBACK', '1'), plain('STREAM_PUBLIC_ORIGIN', 'https://stream.nntune.com')];
   await checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true);
   // Requested but not deployed, a foreign origin, or headless without playback is refused.
@@ -377,11 +382,30 @@ test('headless playback reads back only on a playback arm with the production st
     try {
       await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true),
         /stream domain differs/);
-      await assert.rejects(checkStreamDomain(provider(base), account), /stream domain differs/);
+      await assert.rejects(checkStreamDomain(provider(base), account, streamZone), /stream domain differs/);
     } finally {
       domains = [streamDomain];
     }
   }
+  // A Workers Route outranks the custom domain, so any route that could cover the host is refused.
+  await checkStreamDomain(provider(base), account, streamZone);
+  for (const pattern of ['stream.nntune.com/*', 'stream.nntune.com/play/*', 'https://stream.nntune.com/*',
+    '*.nntune.com/*', '*nntune.com/*', 'STREAM.nntune.com/*', '*/*', 'st*am.nntune.com/*', '',
+    'stream.nntune.com/p*', 'stream.nntune.com/play/x', 'stream.nntune.com/*/play']) {
+    routes = [...apexRoutes, { pattern, script: 'nntune-web' }];
+    try {
+      await assert.rejects(checkStreamDomain(provider(base), account, streamZone), /stream domain differs/, pattern);
+      await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true),
+        /stream domain differs/);
+    } finally {
+      routes = apexRoutes;
+    }
+  }
+  for (const pattern of ['stream-staging.nntune.com/*', 'drop.nntune.com/*', '*.example.com/*',
+    'stream.nntune.com/v1/art/*', 'stream.nntune.com/healthz']) {
+    assert.equal(routeCoversPlay(pattern, 'stream.nntune.com'), false, pattern);
+  }
+  await assert.rejects(checkStreamDomain(provider(base), account, ''), /stream domain differs/);
 });
 
 test('armed headless smoke requires the stream origin to refuse a request without a grant', async (t) => {
