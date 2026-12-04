@@ -53,6 +53,12 @@ treating playback as live.
 Both arm phases first run `ci/production-kofra-probe.sh` with the writer and
 reader that dispatch will deploy, so `api-arm` re-proves the writer it ships.
 
+After the [Kofra staging A/B](private-staging-rearm.md) qualifies and release review
+approves, set `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE=true` in the production
+Environment for both arm phases. Both verify the serving Stream selector. False,
+unset or disarmed states require its absence. To return to serial, clear the
+variable and run `api-disarm`, `stream-arm`, then `api-arm`.
+
 If an API or Stream phase ends unfinished after recording its prior version,
 whether it failed, was cancelled or timed out, a separate `recover` job runs
 `ci/production-restore-prior.sh` after the phase job exits. GitHub's

@@ -79,7 +79,9 @@ function playback(env) {
     .map(name => [name, env[`PRIVATE_PLAYBACK_PRODUCTION_${name}`]]));
   requireMatch(Object.values(pins).every(value => UUID.test(value ?? '')) &&
     KOFRA.regions.includes(env.KOFRA_S3_REGION), 'Production playback pins differ');
-  return { ...pins, region: env.KOFRA_S3_REGION };
+  const pipelined = env.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE ?? '';
+  requireMatch(['', 'false', 'true'].includes(pipelined), 'Invalid production pipelined first-byte selector');
+  return { ...pins, region: env.KOFRA_S3_REGION, pipelined: pipelined === 'true' };
 }
 
 async function versionBindings(api, account, name) {
@@ -116,6 +118,9 @@ export async function checkFeatureStream(api, env, armed) {
   } else {
     requireMatch(text(byName, { PRIVATE_PLAYBACK_ENABLED: 'false' }), 'Production Stream playback is not disarmed');
   }
+  const selector = byName.get('PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE');
+  requireMatch(pins?.pipelined ? selector?.type === 'plain_text' && selector.text === 'true' : !selector,
+    'Production Stream first-byte selector differs');
   return { ...live, fingerprint: pins ? fingerprint(byName, env) : null };
 }
 

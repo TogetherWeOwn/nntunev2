@@ -978,10 +978,14 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
                 unchanged_by_job(job, opening, other.get("head_sha"), producer_source_ok, deploy_steps[job["name"]])
     comparison = actions.api("workflows/private-staging-comparison.yml")
     require(comparison.get("path") == COMPARISON_WORKFLOW, "wrong private staging comparison workflow")
-    for other in actions.conflicts(decimal(comparison.get("id")), opening, ("workflow_dispatch",)):
+    comparison_runs = actions.conflicts(decimal(comparison.get("id")), opening, ("workflow_dispatch",))
+    clean_baseline = None
+    for other in sorted(comparison_runs, key=lambda run: timestamp(run.get("updated_at")), reverse=True):
+        updated = timestamp(other.get("updated_at"))
         require(other.get("status") == "completed" and other.get("conclusion") in TERMINAL_CONCLUSIONS and
-                timestamp(other.get("updated_at")) <= opening,
-                "private staging comparison intervened; fresh journey required")
+                updated <= opening, "private staging comparison intervened; fresh journey required")
+        if clean_baseline is not None and updated <= clean_baseline:
+            continue
         # A completed run can leave Stream armed if cancellation interrupted rollback.
         other_id = decimal(other.get("id"))
         jobs = actions.attempt_jobs(other_id, "1")
@@ -994,6 +998,10 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
                     and job.get("head_sha") == other.get("head_sha") and job.get("status") == "completed"
                     for job in (*admitted, *rolled_back)),
                 "private staging comparison restoration unverified")
+        if admitted and admitted[0].get("conclusion") == "success":
+            captured = timestamp(admitted[0].get("completed_at"))
+            require(captured <= updated, "private staging comparison baseline timing differs")
+            clean_baseline = captured if clean_baseline is None else max(clean_baseline, captured)
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
     run_identity(latest)

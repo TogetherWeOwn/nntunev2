@@ -336,6 +336,23 @@ test('Stream arm readback pins the build, Kofra read-only storage, configuration
     /base bindings/);
 });
 
+test('Stream readback requires the exact first-byte selector state', async () => {
+  const flag = 'PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE';
+  const pipelined = { ...env, ...playbackEnv, [flag]: 'true' };
+  const enabled = plain('PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE', 'true');
+  const pipelinedStream = [...streamArmed, enabled];
+  await checkFeatureStream(provider(base, pipelinedStream), pipelined, true);
+  await checkFeatureStream(provider(base, streamOff), pipelined, false);
+  for (const [bindings, config, armed] of [
+    [streamArmed, pipelined, true],
+    [pipelinedStream, { ...pipelined, [flag]: 'false' }, true],
+    [[...streamArmed, { ...enabled, type: 'secret_text' }], pipelined, true],
+    [[...streamOff, enabled], pipelined, false],
+  ]) {
+    await assert.rejects(checkFeatureStream(provider(base, bindings), config, armed), /first-byte selector differs/);
+  }
+});
+
 test('API playback readback follows the Environment arm and disarm turns it off', async () => {
   const armedEnv = { ...env, ...playbackEnv };
   await checkFeatureApi(provider(apiPlayback(armed), streamArmed), armedEnv, true);

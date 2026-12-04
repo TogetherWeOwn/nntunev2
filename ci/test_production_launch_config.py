@@ -167,6 +167,18 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(launch.stream_config(env)["vars"],
                          {"ENVIRONMENT": "production", "BUILD_SHA": "c" * 40, "PRIVATE_PLAYBACK_ENABLED": "false"})
 
+    def test_first_byte_selector_renders_only_for_armed_stream(self):
+        flag = "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE"
+        binding = "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"
+        armed = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
+        self.assertNotIn(binding, launch.stream_config(armed)["vars"])
+        self.assertNotIn(binding, launch.stream_config(armed | {flag: "false"})["vars"])
+        self.assertEqual(launch.stream_config(armed | {flag: "true"})["vars"][binding], "true")
+        self.assertNotIn(binding, launch.stream_config(BASE | {flag: "true"})["vars"])
+        self.assertNotIn(binding, launch.api_config(BASE | {flag: "true"}, verified_hyperdrive_ids=(APP_DB,))["vars"])
+        with self.assertRaisesRegex(ValueError, flag):
+            launch.stream_config(armed | {flag: "TRUE"})
+
     def test_armed_workers_pin_kofra_roles_and_omit_credentials_from_config(self):
         auth, writer = "d" * 32, "e" * 32
         env = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | INGEST | {

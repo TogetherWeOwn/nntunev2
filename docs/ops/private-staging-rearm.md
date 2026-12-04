@@ -106,6 +106,11 @@ Arm variables: keep them absent for the A/B runs below.
 
 ## 4. Sequence
 
+Dispatch `private-staging-comparison.yml` with its protected `main` SHA and successful Kofra preflight ID.
+Set staging secrets `PRIVATE_STAGING_COMPARISON_API` (section 2) and `PRIVATE_STAGING_COMPARISON_FIXTURE` (`track`, `email`).
+Set `PRIVATE_STAGING_COMPARISON_WORKERS_READ` and `PRIVATE_STAGING_COMPARISON_LOGS` with scoped read tokens.
+After restoration, withdraw all four secrets. If rollback fails, disarm via section 6.
+
 1. Complete sections 1–3 and the identity probes
    (`private_trial_identity_mode=upload`, then `all`, then `app`) on the
    current protected `main`.

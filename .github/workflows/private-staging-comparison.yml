@@ -1,8 +1,8 @@
 name: Private staging playback comparison
 
-# The measurement runner enables manual dispatch in the follow-up change.
+# Pin the protected main SHA selected at dispatch.
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       ref:
         required: true
