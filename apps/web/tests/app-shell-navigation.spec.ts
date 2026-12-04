@@ -1473,7 +1473,7 @@ invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell pr
 });
 
 // [gate: app shell]
-test('[NAV-16 v2] PWA head and login stay intact; public routes use the public header', async ({
+test('[NAV-16 v2] landing has two actions and login uses the public header', async ({
 	page
 }) => {
 	await mockLibrary(page, 200, []);
@@ -1490,7 +1490,8 @@ test('[NAV-16 v2] PWA head and login stay intact; public routes use the public h
 		'expected no Primary (app-shell) landmark on the public landing. ' +
 			'Builder: public routes render the public header, not the app shell.'
 	).toHaveCount(0);
-	await expectShellChrome(page, '/');
+	await expect(page.getByTestId('shell-topbar')).toHaveCount(0);
+	await expect(page.getByRole('link')).toHaveText(['Log in', 'Register']);
 
 	await page.goto('/library');
 	await expectShellPresent(page, '/library');
@@ -1498,6 +1499,7 @@ test('[NAV-16 v2] PWA head and login stay intact; public routes use the public h
 	await expectCurrentDestination(page, '/library', 'Library');
 
 	await page.goto('/login');
+	await expectShellChrome(page, '/login');
 	await expect(page).toHaveURL(/\/login$/);
 	await expect(page.getByLabel('Email', { exact: true })).toBeVisible();
 	await expect(page.getByRole('button', { name: 'Sign in with passkey' })).toBeVisible();

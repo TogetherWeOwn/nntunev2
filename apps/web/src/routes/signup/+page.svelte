@@ -23,6 +23,7 @@
 	let magicCode = $state('');
 	let inviteCode = $state('');
 	let inviteFromLink = $state(false);
+	let inviteError = $state('');
 	let privateListening = $state(false);
 	let pending: RegisterStartResponse | null = $state(null);
 	let status = $state<
@@ -65,6 +66,18 @@
 
 	afterNavigate(() => { void captureInvite(); });
 
+	function updateInvite() {
+		inviteFromLink = false;
+		if (inviteError) {
+			inviteError = '';
+			status = pending ? 'code-sent' : 'idle';
+		}
+	}
+
+	function inviteRejection(error: unknown): string {
+		return error instanceof ApiError && error.code === 'invalid_invite' ? error.message : '';
+	}
+
 	async function startAccount(event: SubmitEvent) {
 		event.preventDefault();
 		if (
@@ -78,6 +91,7 @@
 			return;
 		}
 		status = 'working';
+		inviteError = '';
 		try {
 			// The API answers the same shape for every email (never an
 			// existence oracle) and mails an inbox-proof code when the
@@ -95,7 +109,7 @@
 				status = 'idle';
 				return;
 			}
-			// Generic: account creation never says which step failed.
+			inviteError = inviteRejection(error);
 			status = 'error';
 		}
 	}
@@ -121,6 +135,7 @@
 		magicCode = '';
 		inviteCode = '';
 		inviteFromLink = false;
+		inviteError = '';
 		status = 'idle';
 		await tick();
 		if (attempt.signal.aborted) return;
@@ -136,6 +151,7 @@
 			magicCode.trim().length === 0
 		) return;
 		status = 'finishing';
+		inviteError = '';
 		try {
 			// The server returns only {challenge, user_id, rp_id}; the full
 			// creation options are assembled client-side (see
@@ -198,10 +214,8 @@
 				status = 'dismissed';
 				return;
 			}
-			// Generic: account creation never says which step failed. Stay
-			// on the code step: a mistyped code is rejected before the
-			// challenge is spent, so the same emailed code can simply be
-			// re-entered without asking for another email.
+			// Keep non-invite errors generic and stay on the code step.
+			inviteError = inviteRejection(error);
 			status = 'code-error';
 		}
 	}
@@ -211,13 +225,13 @@
 
 <svelte:head>
 	<title>NNTune — get started</title>
-	<meta name="description" content="Create your NNTune account with a passkey. If you need a subscription, choose an account plan after signup." />
+	<meta name="description" content="Create your NNTune account with an invite code and a passkey. If you need a subscription, choose an account plan after signup." />
 </svelte:head>
 
 <main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack">
 	<h1>Get started</h1>
 	<p>
-		Create your account with a passkey. If you received an invite, enter its code before requesting an email code.
+		Create your account with an invite code and a passkey. Enter your invite code before requesting an email code.
 	</p>
 	{#if status === 'code-sent' || status === 'finishing' || status === 'code-error' || status === 'dismissed' || status === 'created'}
 		<form class="nt-public-form" method="post" onsubmit={finishAccount}>
@@ -235,8 +249,7 @@
 			{/if}
 			{#if status === 'code-error'}
 				<p id="signup-code-error" role="alert">
-					That didn't work — re-enter the code (and invite code, if you have one) from the
-					email and try again. If it keeps failing, start over to get a fresh code.
+					{inviteError || "That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code."}
 				</p>
 			{/if}
 			{#if status === 'code-sent' || status === 'dismissed' || status === 'code-error'}
@@ -252,20 +265,23 @@
 					required
 					autocomplete="one-time-code"
 					bind:this={codeInput}
-					aria-invalid={status === 'code-error'}
-					aria-describedby={`signup-code-guidance${status === 'code-error' ? ' signup-code-error' : status === 'dismissed' ? ' signup-dismissal' : ''}`}
+					aria-invalid={status === 'code-error' && !inviteError}
+					aria-describedby={`signup-code-guidance${status === 'code-error' && !inviteError ? ' signup-code-error' : status === 'dismissed' ? ' signup-dismissal' : ''}`}
 					bind:value={magicCode}
 					disabled={finishLocked}
 				/>
 			</label>
 			<label>
-				Invite code (only if you were given one)
+				Invite code
 				<input
 					type="text"
 					name="invite_code"
 					autocomplete="off"
-					aria-describedby={status === 'code-error' ? 'signup-code-error' : undefined}
+					aria-required="true"
+					aria-invalid={Boolean(inviteError)}
+					aria-describedby={inviteError ? 'signup-code-error' : undefined}
 					bind:value={inviteCode}
+					oninput={updateInvite}
 					disabled={finishLocked}
 				/>
 			</label>
@@ -286,16 +302,17 @@
 					required
 					autocomplete="username"
 					bind:this={emailInput}
-					aria-invalid={status === 'error'}
-					aria-describedby={status === 'error' ? 'signup-email-error' : undefined}
+					aria-invalid={status === 'error' && !inviteError}
+					aria-describedby={status === 'error' && !inviteError ? 'signup-email-error' : undefined}
 					bind:value={email}
 					disabled={status === 'working'}
 				/>
 			</label>
 			<label for="signup-invite">
-				Invite code (if you have one)
-				<input id="signup-invite" type="text" autocomplete="off" bind:value={inviteCode}
-					oninput={() => { inviteFromLink = false; }}
+				Invite code
+				<input id="signup-invite" type="text" name="invite_code" autocomplete="off" aria-required="true" bind:value={inviteCode}
+					aria-invalid={Boolean(inviteError)} aria-describedby={inviteError ? 'signup-email-error' : undefined}
+					oninput={updateInvite}
 					disabled={status === 'working'} />
 			</label>
 			<button
@@ -318,7 +335,7 @@
 			instead.
 		</p>
 	{:else if status === 'error'}
-		<p id="signup-email-error" data-testid="signup-error" role="alert">Something went wrong. Try again.</p>
+		<p id="signup-email-error" data-testid="signup-error" role="alert">{inviteError || 'Something went wrong. Try again.'}</p>
 	{:else if status === 'created'}
 		<p role="status">{privateListening ? 'Account created. Opening Library…' : 'Account created — taking you to choose your plan…'}</p>
 	{/if}

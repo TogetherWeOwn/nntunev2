@@ -1,11 +1,14 @@
 import { expect, test } from '@playwright/test';
 
 const pages = [
+	{ name: 'landing', path: '/', heading: 'NNTune' },
 	{ name: 'login', path: '/login', heading: 'Sign in' },
 	{ name: 'signup', path: '/signup', heading: 'Get started' },
+	{ name: 'pricing', path: '/pricing', heading: 'Plans and pricing' },
 	{ name: 'magic-link', path: '/auth/magic?token=visual-fixture', heading: 'Sign in' },
 	{ name: 'magic-link-error', path: '/auth/magic', heading: 'Sign in' },
-	{ name: 'not-found', path: '/auth/public-visual-not-found', heading: '404 — Page not found' }
+	{ name: 'not-found', path: '/auth/public-visual-not-found', heading: '404 — Page not found' },
+	{ name: 'demo', path: '/demo/player', heading: 'Player resilience demo' }
 ] as const;
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -18,21 +21,32 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 			for (const { name, path, heading } of pages) {
 				test(`public visual snapshot — ${name}`, async ({ page }) => {
-					if (name === 'not-found') {
+					if (name === 'pricing') {
+						await page.route('**/v1/plans', (route) =>
+							route.fulfill({ status: 401, json: { code: 'unauthorized' } })
+						);
+					} else if (name === 'not-found') {
 						await page.setExtraHTTPHeaders({ 'cf-ray': '0123456789abcdef-SJC' });
 					}
 
 					const response = await page.goto(path);
 					expect(response?.status()).toBe(name === 'not-found' ? 404 : 200);
 					await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
-					await expect(page.getByRole('navigation', { name: 'Public' })).toBeVisible();
+					const nav = page.getByRole('navigation', { name: 'Public' });
+					if (name === 'landing') await expect(nav).toHaveCount(0);
+					else await expect(nav).toBeVisible();
 
-					if (name === 'magic-link') {
+					if (name === 'pricing') {
+						await expect(page.getByRole('button', { name: 'Choose Plus', exact: true })).toBeEnabled();
+					} else if (name === 'magic-link') {
 						await expect(page.getByRole('button', { name: 'Sign in with this link' })).toBeVisible();
 						await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
 					} else if (name === 'magic-link-error') {
 						await expect(page.getByRole('alert')).toContainText("This sign-in link didn't work");
 						await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+					} else if (name === 'demo') {
+						await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
+						await expect(page.getByTestId('fallback-failure-artwork').getByTestId('track-artwork-fallback')).toBeVisible();
 					}
 
 					expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);

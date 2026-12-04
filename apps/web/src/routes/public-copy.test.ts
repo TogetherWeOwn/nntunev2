@@ -4,22 +4,18 @@ import Home from './+page.svelte';
 import Signup from './signup/+page.svelte';
 import { GET } from './manifest.webmanifest/+server';
 
-function expectAccountPlanCopy(copy: string) {
-	expect(copy).toMatch(/sign up/i);
-	expect(copy).toMatch(/account plan/i);
+function expectInviteOnlyCopy(copy: string) {
+	expect(copy).toMatch(/invite-only/i);
+	expect(copy).toMatch(/invite code/i);
 	expect(copy).not.toMatch(/provider|Usenet|BYOP/i);
-	expect(copy).toMatch(
-		/search, streaming, library management and offline caching are\s+not wired yet/i
-	);
 }
 
 describe('public account-plan copy', () => {
-	it('keeps the home metadata and paragraph honest without promising provider setup', () => {
+	it('explains invite-only registration and offers only Log in and Register on the homepage', () => {
 		const { head, body } = render(Home);
-		expectAccountPlanCopy(head);
-		expectAccountPlanCopy(body);
-		expect(body).toContain('href="/signup"');
-		expect(body).toContain('href="/pricing"');
+		expectInviteOnlyCopy(head);
+		expectInviteOnlyCopy(body);
+		expect([...body.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((match) => match[1])).toEqual(['/login', '/signup']);
 	});
 
 	it('describes account creation and plan selection in signup metadata without promising playback', () => {
@@ -30,8 +26,8 @@ describe('public account-plan copy', () => {
 		expect(description).not.toMatch(/listen|stream|provider|Usenet|BYOP/i);
 	});
 
-	it('keeps the install manifest aligned with the account-plan flow', async () => {
+	it('keeps the install manifest aligned with invite-only registration', async () => {
 		const response = await GET({} as never);
-		expectAccountPlanCopy((await response.json()).description);
+		expectInviteOnlyCopy((await response.json()).description);
 	});
 });

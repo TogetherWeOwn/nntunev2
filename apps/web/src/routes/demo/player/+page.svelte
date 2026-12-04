@@ -1555,7 +1555,7 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
-<main class="nt-wrap">
+<main class="nt-public-container nt-public-page nt-public-demo">
 	<h1>Player resilience demo</h1>
 	<p data-testid="player-status" role="status" aria-live="polite" aria-atomic="true">Status: {visibleStatus === 'selected' && seekReady ? 'ready' : visibleStatus}</p>
 
@@ -1773,7 +1773,7 @@
 		{/if}
 	</div>
 
-	<section data-testid="queue-panel" aria-label="Playback queue">
+	<section class="nt-public-card" data-testid="queue-panel" aria-label="Playback queue">
 		<h2>Queue</h2>
 		<p data-testid="queue-announcement" role="status">{queueAnnouncement}</p>
 		<div class="queue-export">
@@ -1927,7 +1927,7 @@
 		</ul>
 	</section>
 
-	<section data-testid="recently-played" aria-label="Recently played">
+	<section class="nt-public-card" data-testid="recently-played" aria-label="Recently played">
 		<h2>Recently played</h2>
 		<p>
 			Demo session history — synthetic demo tracks only. Clearing the queue never wipes this
@@ -1961,7 +1961,7 @@
 		</button>
 	</section>
 
-	<section data-testid="comforts-panel" aria-label="Player comforts">
+	<section class="nt-public-card" data-testid="comforts-panel" aria-label="Player comforts">
 		<h2>Comforts</h2>
 		<div class="sleep-row">
 			<label for="sleep-minutes">Sleep timer (minutes)</label>
@@ -2056,6 +2056,37 @@
 </main>
 
 <style>
+	.nt-public-demo {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+		gap: var(--nt-space-3);
+		max-inline-size: 60rem;
+	}
+
+	.nt-public-demo > :not([data-testid$='-artwork']) {
+		grid-column: 1 / -1;
+	}
+
+	.nt-public-demo > [data-testid$='-artwork'] {
+		display: grid;
+		place-items: center;
+		min-inline-size: 0;
+		aspect-ratio: 1;
+		overflow: hidden;
+		border-radius: var(--nt-radius);
+		background: var(--nt-surface-pane);
+	}
+
+	.nt-public-demo > [data-testid$='-artwork'] :global(img),
+	audio {
+		max-inline-size: 100%;
+	}
+
+	.nt-public-demo > p {
+		margin: 0;
+		color: var(--nt-fg-muted);
+	}
+
 	.queue-export {
 		margin-block: var(--nt-space-3);
 	}

@@ -7,7 +7,7 @@ import { expect, test } from '@playwright/test';
 //   192px + 512px icons.
 // - App head links the manifest and sets a matching theme-color meta.
 // - Manifest description, home meta description, and the landing paragraph
-//   disclose all four unwired capabilities and point to signup and account plans.
+//   describe invite-only registration and avoid promising unwired capabilities.
 // Theme color #0b0d12 matches --nt-bg (dark default) in
 // src/lib/design/tokens.css. Name "NNTune" matches the landing heading.
 
@@ -35,7 +35,6 @@ function expectHonestPublicCopy(copy: unknown, surface: string): void {
 	// disclaimer elsewhere must not hide an old affirmative product claim.
 	for (const [capability, pattern] of UNWIRED_CAPABILITIES) {
 		const mentions = sentences.filter((sentence) => pattern.test(sentence));
-		expect(mentions.length, `${surface} should disclose ${capability}`).toBeGreaterThan(0);
 		for (const sentence of mentions) {
 			expect(sentence, `${surface}: ${capability} must be explicitly not wired yet`).toMatch(
 				/\bnot (?:yet wired(?: up)?|wired(?: up)? yet)\b/i
@@ -43,8 +42,8 @@ function expectHonestPublicCopy(copy: unknown, surface: string): void {
 		}
 	}
 
-	expect(text, `${surface} should point to signup`).toMatch(/\bsign[ -]?up\b/i);
-	expect(text, `${surface} should point to account plans`).toMatch(/\bplans?\b/i);
+	expect(text, `${surface} should describe invite-only registration`).toMatch(/invite-only/i);
+	expect(text, `${surface} should mention the invite code`).toMatch(/invite code/i);
 	expect(text, `${surface} must not promise retired provider setup`).not.toMatch(
 		/\b(?:providers?|Usenet|BYOP)\b/i
 	);
@@ -56,7 +55,7 @@ test('rejects the old streams headline prepended to otherwise honest copy', asyn
 	// streaming pattern must catch every stream verb form (streams,
 	// streaming, streamed) while honest copy still passes.
 	const honest =
-		'NNTune: search, streaming, library management and offline caching are not wired yet. Sign up to choose an account plan.';
+		'NNTune: search, streaming, library management and offline caching are not wired yet. NNTune is invite-only. Register with an invite code.';
 	const mutant = `NNTune streams your music on Cloudflare. ${honest}`;
 
 	expect(() => expectHonestPublicCopy(honest, 'regression control')).not.toThrow();
@@ -81,7 +80,7 @@ for (const [capability, wording, claim] of [
 ] as const) {
 	test(`rejects affirmative ${wording} beside otherwise honest copy`, async () => {
 		const honest =
-			'NNTune: search, streaming, library management and offline caching are not wired yet. Sign up to choose an account plan.';
+			'NNTune: search, streaming, library management and offline caching are not wired yet. NNTune is invite-only. Register with an invite code.';
 
 		expect(() => expectHonestPublicCopy(honest, 'sibling control')).not.toThrow();
 		expect(() => expectHonestPublicCopy(`${claim} ${honest}`, 'sibling mutant')).toThrow(
@@ -173,7 +172,7 @@ test('/manifest.webmanifest serves a valid PWA manifest with reachable icons', a
 	}
 });
 
-test('manifest description discloses unwired capabilities and points to setup', async ({ request }) => {
+test('manifest description describes invite-only registration', async ({ request }) => {
 	const response = await request.get('/manifest.webmanifest');
 	expect(response.ok()).toBe(true);
 	const manifest = (await response.json()) as Record<string, unknown>;
@@ -181,7 +180,7 @@ test('manifest description discloses unwired capabilities and points to setup', 
 	expectHonestPublicCopy(manifest.description, 'manifest description');
 });
 
-test('home meta description discloses unwired capabilities and points to setup', async ({ page }) => {
+test('home meta description describes invite-only registration', async ({ page }) => {
 	await page.goto('/');
 	const description = page.locator('meta[name="description"]');
 	await expect(description).toHaveCount(1);
@@ -189,7 +188,7 @@ test('home meta description discloses unwired capabilities and points to setup',
 	expectHonestPublicCopy(await description.getAttribute('content'), 'home meta description');
 });
 
-test('home landing paragraph discloses unwired capabilities and points to setup', async ({ page }) => {
+test('home landing paragraph describes invite-only registration', async ({ page }) => {
 	await page.goto('/');
 	const paragraph = page.getByRole('main').locator('p').first();
 	await expect(paragraph).toBeVisible();

@@ -17,7 +17,7 @@ import { fixtureCookie, hasFixtureSession, test as privateMusicTest } from './he
  */
 
 const SIGNUP_GENERIC =
-	"That didn't work — re-enter the code (and invite code, if you have one) from the email and try again. If it keeps failing, start over to get a fresh code.";
+	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
 const LOGIN_GENERIC = 'Sign-in failed. Try again or use an email link.';
 const DISMISSAL = 'You dismissed the passkey prompt';
 

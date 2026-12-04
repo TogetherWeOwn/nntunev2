@@ -26,7 +26,7 @@ import { expect, test, type Page } from '@playwright/test';
  */
 
 const SIGNUP_GENERIC =
-	"That didn't work — re-enter the code (and invite code, if you have one) from the email and try again. If it keeps failing, start over to get a fresh code.";
+	"That didn't work — re-enter the email code and invite code and try again. If it keeps failing, start over to get a fresh code.";
 const DISMISSAL = 'You dismissed the passkey prompt';
 // Valid base64 (the client decodes the challenge into creation options):
 // 'first' then 'second'.
@@ -271,6 +271,37 @@ test('signup: Start over is hidden while finishing and returns with the settled 
 	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
 	await expect(startOver(page)).toBeVisible();
 	expect(traffic.finishPosts).toBe(1);
+});
+
+test('signup: correcting a refused invite keeps the email code step', async ({ page }) => {
+	const message = 'Enter a valid invite code.';
+	await installCreateDouble(page);
+	const traffic = await routeSignup(page);
+	await page.route('**/v1/auth/passkey/register/finish', (route) => route.fulfill({
+		status: 401,
+		json: { code: 'invalid_invite', retryable: false, message }
+	}));
+	await reachSignupCodeStep(page);
+	const invite = page.getByLabel('Invite code', { exact: true });
+	const emailCode = page.getByLabel('Email code');
+	const alert = page.getByRole('alert');
+	const finish = page.getByRole('button', { name: /finish creating account/i });
+	await invite.fill('stale-invite');
+	await emailCode.fill('fixture-code');
+	await finish.click();
+
+	await expect(alert).toHaveText(message);
+	await expect(invite).toHaveAttribute('aria-invalid', 'true');
+	await expect(invite).toHaveAttribute('aria-describedby', 'signup-code-error');
+	await expect(emailCode).not.toHaveAttribute('aria-invalid', 'true');
+	await expect(emailCode).not.toHaveAttribute('aria-describedby', /signup-code-error/);
+
+	await invite.fill('replacement-invite');
+	await expect(alert).toHaveCount(0);
+	await expect(invite).not.toHaveAttribute('aria-invalid', 'true');
+	await expect(emailCode).toHaveValue('fixture-code');
+	await expect(finish).toBeEnabled();
+	expect(traffic.startPosts).toBe(1);
 });
 
 test('signup: creation handles stay fresh across lost-finish retries and new starts', async ({ page }) => {

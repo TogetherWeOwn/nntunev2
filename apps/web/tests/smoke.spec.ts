@@ -9,24 +9,19 @@ async function ensurePasskeysSupported(page: Page): Promise<void> {
 	});
 }
 
-test('landing explains account plans and links to signup and pricing', async ({ page, request }) => {
+test('landing explains invite-only registration and links to login and signup', async ({ page, request }) => {
 	await page.goto('/');
 
 	await expect(page.getByRole('heading', { level: 1 })).toContainText('NNTune');
-	// \s+ because SSR may wrap the copy across lines.
-	await expect(page.getByRole('main')).toContainText(/choose an\s+account plan/i);
+	await expect(page.getByRole('main')).toContainText(/invite-only/i);
 	await expect(page.getByRole('main')).not.toContainText(/bring your\s+own|\bBYOP\b/i);
-	await expect(page.getByRole('link', { name: /get started/i })).toHaveAttribute('href', '/signup');
-	await expect(page.getByRole('link', { name: /plans/i }).first()).toHaveAttribute(
-		'href',
-		'/pricing'
-	);
 	// e2e contract hook: the app-shell smoke accepts this hook
 	// when present and otherwise falls back to the NNTune heading.
 	await expect(page.getByTestId('app-root')).toBeVisible();
 
 	// Every landing CTA must resolve to a real route (no 404 placeholders).
-	for (const href of ['/signup', '/pricing']) {
+	for (const [name, href] of [['Log in', '/login'], ['Register', '/signup']]) {
+		await expect(page.getByRole('link', { name, exact: true })).toHaveAttribute('href', href);
 		const response = await request.get(href);
 		expect(response.status(), `${href} should not 404`).not.toBe(404);
 		expect(response.ok()).toBe(true);
