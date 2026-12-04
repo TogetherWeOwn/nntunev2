@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { activeLyricIndex, normalizeLyrics } from './lyrics.js';
 
 const trackId = 'c0ddcdda-1f93-4a55-9f08-77cf932eb00e';
-const plain = { trackId, source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'First\nSecond' };
+const plain = { track_id: trackId, source: 'LRCLIB', fetched_at: '2026-12-04T23:30:00Z', synced: null, instrumental: false, plain: 'First\nSecond' };
 
 describe('lyrics API results', () => {
 	it('accepts plain text and honors instrumental results', () => {
@@ -13,13 +13,13 @@ describe('lyrics API results', () => {
 	});
 
 	it('rejects a result for another track and malformed timing', () => {
-		expect(normalizeLyrics(trackId, { ...plain, trackId: 'stale' })).toBeNull();
-		expect(normalizeLyrics(trackId, { ...plain, synced: true, lines: [{ tMs: -1, text: 'Wrong' }] })).toBeNull();
+		expect(normalizeLyrics(trackId, { ...plain, track_id: 'stale' })).toBeNull();
+		expect(normalizeLyrics(trackId, { ...plain, synced: [{ t_ms: -1, text: 'Wrong' }] })).toBeNull();
 	});
 
 	it('changes the highlight at cue time and clears it during an instrumental break', () => {
-		const lyrics = normalizeLyrics(trackId, { ...plain, synced: true, lines: [
-			{ tMs: 2000, text: 'First' }, { tMs: 2750, text: '' }, { tMs: 4000, text: 'Second' }
+		const lyrics = normalizeLyrics(trackId, { ...plain, synced: [
+			{ t_ms: 2000, text: 'First' }, { t_ms: 2750, text: '' }, { t_ms: 4000, text: 'Second' }
 		] });
 		expect(lyrics).not.toBeNull();
 		const lines = lyrics!.lines;
