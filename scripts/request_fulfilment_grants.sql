@@ -1,5 +1,3 @@
--- Supplement the programmatic writer with catalogue publication and reference
--- attachment. The protected runner substitutes the fixed environment role.
 GRANT SELECT (owner_id) ON public.storage_library_namespaces TO __FULFILMENT_ROLE__;
 GRANT SELECT (id, role, deleting_at) ON public.users TO __FULFILMENT_ROLE__;
 GRANT SELECT (id, user_id, status, accepted_seq), INSERT (id, user_id, idempotency_key, status)

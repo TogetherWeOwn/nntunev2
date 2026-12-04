@@ -89,7 +89,6 @@ class ProductionLaunchConfig(unittest.TestCase):
 
     def test_request_fulfilment_policy_uses_private_catalogue_and_its_own_credential(self):
         env = PLAYBACK | {
-            "PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example",
             "PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER": "ntk_" + "Z" * 43,
             "PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fulfilment_fixture",
         }
@@ -107,7 +106,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         self.assertEqual(policy["library"], "00000000-0000-4000-8000-000000000099")
         with self.assertRaisesRegex(ValueError, "separate ingest credential"):
             launch.fulfilment_writer_secrets(env | {"PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fixture_credential"}, secrets)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_MUSIC_SOURCE_BASE_URL"):
             launch.music_source_secrets(env | {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example/path"})
 
     def test_first_launch_api_secrets_preserve_legacy_key_bytes(self):

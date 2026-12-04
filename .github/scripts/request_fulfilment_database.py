@@ -1,5 +1,3 @@
-"""Install the request queue and publication ACLs in a protected database phase."""
-
 import os
 from pathlib import Path
 import re
