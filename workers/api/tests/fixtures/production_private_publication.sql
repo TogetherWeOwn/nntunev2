@@ -19,6 +19,7 @@ BEGIN
        OR has_any_column_privilege('nntune_launch_runtime', 'public.service_accounts', 'INSERT, REFERENCES')
        OR has_table_privilege('nntune_launch_runtime', 'public.service_accounts', 'DELETE, TRUNCATE, TRIGGER')
        OR has_any_column_privilege('publication_fixture_bystander', 'public.service_accounts', 'SELECT, INSERT, UPDATE, REFERENCES')
+       OR has_any_column_privilege('publication_fixture_column_only', 'public.service_accounts', 'SELECT, INSERT, UPDATE, REFERENCES')
        OR has_table_privilege('publication_fixture_bystander', 'public.service_accounts', 'DELETE, TRUNCATE, TRIGGER') THEN
         RAISE EXCEPTION 'Runtime can change a service account plan';
     END IF;
