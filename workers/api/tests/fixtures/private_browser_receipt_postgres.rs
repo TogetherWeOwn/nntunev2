@@ -6,7 +6,7 @@ use crate::{
         PrivatePlayback, PrivateReceipt,
     },
     session::SessionClaims,
-    worker_entry::playback_privacy_mark,
+    worker_entry::{playback_privacy_mark, query_playback_lease_row},
 };
 
 pub(super) async fn receipt_retries(
