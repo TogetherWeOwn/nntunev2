@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
 	import { subscribeAuthFenceInvalidation } from '#lib/auth-fence.js';
 	import AccountLikes from '#lib/library/AccountLikes.svelte';
@@ -182,8 +183,8 @@
 	<title>Liked — NNTune</title>
 </svelte:head>
 
-<main class="nt-wrap" id="main-content">
-	<h1>Liked</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
+	<h1 class="nt-workbench-title">Liked</h1>
 	<p><a href="/library">Back to Your Library</a></p>
 
 	{#if loading}
@@ -200,10 +201,10 @@
 	{:else if libraryUnavailable}
 		<p>Your library is not available yet.</p>
 	{:else if liked.length === 0}
-		<p>No liked tracks yet. Star tracks in Your Library to find them here.</p>
+		<p class="nt-signed-empty">No liked tracks yet. Star tracks in Your Library to find them here.</p>
 	{:else}
-		<h2>Device favorites</h2>
-		<ul>
+		<h2 class="nt-workbench-heading">Device favorites</h2>
+		<ul class="nt-signed-list" role="list">
 			{#each liked as item (libraryItemKey(item))}
 				<li>
 					{displayTitle(item)}{displayArtist(item) ? ` — ${displayArtist(item)}` : ''}

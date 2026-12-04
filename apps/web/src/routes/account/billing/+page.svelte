@@ -151,7 +151,7 @@
 </svelte:head>
 
 <main>
-	<h1>Billing</h1>
+	<h1 class="nt-workbench-title">Billing</h1>
 
 	{#if accountEnded}
 		<p role="status">Your session changed. Retry to see your current billing details.</p>
@@ -174,7 +174,7 @@
 	{/if}
 
 	<section aria-labelledby="plan">
-		<h2 id="plan">Current plan: {headingPlan.name}</h2>
+		<h2 class="nt-workbench-heading" id="plan">Current plan: {headingPlan.name}</h2>
 		{#if data.subscription?.status}
 			{@const periodEnd = data.subscription.currentPeriodEnd}
 			<p>
@@ -199,7 +199,7 @@
 
 	{#if data.usage && status}
 		<section aria-labelledby="usage" aria-live="polite">
-			<h2 id="usage">Usage for {data.usage.period}</h2>
+			<h2 class="nt-workbench-heading" id="usage">Usage for {data.usage.period}</h2>
 			<ul>
 				<li>
 					Streaming: {(data.usage.streamSecondsMonth / 3600).toFixed(1)} / {plan.streamHoursMonth} hrs
@@ -238,7 +238,7 @@
 	{#if data.owner && !data.signedOut}
 		<div>
 			{#if status?.upgradeTo && data.canUpgrade}
-				<button disabled={busy !== null} onclick={() => billingAction('checkout')}>
+				<button class="nt-button" disabled={busy !== null} onclick={() => billingAction('checkout')}>
 					{busy === 'checkout' ? 'Starting…' : `Upgrade to ${status.upgradeTo}`}
 				</button>
 			{/if}
@@ -246,7 +246,7 @@
 				<!-- Never-subscribed: the purchase route is the primary action.
 				     A portal button would be a dead end — there is no billing
 				     record to manage yet. -->
-				<a href="/pricing">See plans</a>
+				<a class="nt-button" href="/pricing">See plans</a>
 			{:else}
 				<button disabled={busy !== null} onclick={() => billingAction('portal')}>
 					{busy === 'portal'
@@ -264,17 +264,13 @@
 </main>
 
 <style>
-	main {
-		max-width: 44rem;
-		margin: 2rem auto;
-		padding: 0 1rem;
-		font-family: system-ui, sans-serif;
-	}
 	progress {
 		width: 100%;
+		accent-color: var(--nt-accent);
 	}
 	div:has(button) {
 		display: flex;
+		flex-wrap: wrap;
 		gap: 0.75rem;
 		margin-top: 1rem;
 	}

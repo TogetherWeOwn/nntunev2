@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
 	import { observeAccountSession, type AccountSession } from '#lib/auth-fence.js';
 	import { subscribeLocalAuthTransition } from '#lib/auth-transition.js';
@@ -98,21 +99,21 @@
 	<title>Recent — NNTune</title>
 </svelte:head>
 
-<main class="nt-wrap" id="main-content">
-	<h1 tabindex="-1" bind:this={heading}>Recent</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Recent</h1>
 	<p><a href="/library">Back to Your Library</a></p>
 
 	<RecentPlays />
 
 	<section aria-labelledby="recent-searches-heading">
-		<h2 id="recent-searches-heading">Recent searches</h2>
+		<h2 class="nt-workbench-heading" id="recent-searches-heading">Recent searches</h2>
 		{#if verificationFailed}
 			<p role="status">Could not verify your recent searches.</p>
 			<button type="button" onclick={retry}>Retry recent searches</button>
 		{:else if queries.length === 0}
-			<p>No recent searches yet. Searches you run in Your Library appear here.</p>
+			<p class="nt-signed-empty">No recent searches yet. Searches you run in Your Library appear here.</p>
 		{:else}
-			<ul>
+			<ul class="nt-signed-list" role="list">
 				{#each queries as query (query)}
 					<li><a href={`/search?q=${encodeURIComponent(query)}`}>{query}</a></li>
 				{/each}

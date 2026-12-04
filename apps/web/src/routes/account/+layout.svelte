@@ -1,12 +1,13 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 </script>
 
-<div class="nt-wrap account-shell">
-	<nav aria-label="Account">
+<div class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<nav class="nt-signed-tabs" aria-label="Account">
 		<a
 			href="/account/billing"
 			aria-current={page.url.pathname === '/account/billing' ? 'page' : undefined}
@@ -25,11 +26,6 @@
 </div>
 
 <style>
-	.account-shell {
-		max-width: 46rem;
-		margin-block: var(--nt-space-5);
-	}
-
 	nav {
 		display: flex;
 		gap: var(--nt-space-3);

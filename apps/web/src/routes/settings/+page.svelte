@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import {
 		attributionInventory,
 		validateAttributionInventory,
@@ -48,13 +49,13 @@
 	<meta name="nntune:attributions:schema" content="1" />
 </svelte:head>
 
-<main class="nt-wrap" id="main-content">
-	<h1>Settings</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
+	<h1 class="nt-workbench-title">Settings</h1>
 
 	<section aria-labelledby="settings-library-heading">
-		<h2 id="settings-library-heading">Your Library</h2>
+		<h2 class="nt-workbench-heading" id="settings-library-heading">Your Library</h2>
 		<p>Your library, favorites and recent searches stay on this device and are never uploaded.</p>
-		<ul>
+		<ul class="nt-signed-list" role="list">
 			<li><a href="/library">Open Your Library</a></li>
 			<li><a href="/library/liked">Open Liked</a></li>
 			<li><a href="/library/recent">Open Recent searches</a></li>
@@ -62,15 +63,15 @@
 	</section>
 
 	<section aria-labelledby="settings-account-heading">
-		<h2 id="settings-account-heading">Account</h2>
+		<h2 class="nt-workbench-heading" id="settings-account-heading">Account</h2>
 		<p>Plan, provider and sign-in settings live in your account.</p>
-		<ul>
+		<ul class="nt-signed-list" role="list">
 			<li><a href="/account/billing">Open Account</a></li>
 		</ul>
 	</section>
 
 	<section aria-labelledby="settings-about-heading" id="about-nntune">
-		<h2 id="settings-about-heading">About NNTune</h2>
+		<h2 class="nt-workbench-heading" id="settings-about-heading">About NNTune</h2>
 		<p>Version {APP_VERSION}{isBuildShaKnown(BUILD_SHA) ? ` · build ${BUILD_SHA.slice(0, 7)}` : ''}</p>
 
 		{#if validationErrors.length > 0}
@@ -79,7 +80,7 @@
 			<h3 id="settings-about-licences-heading">Licences</h3>
 			<p>NNTune is open source under the <a href="https://github.com/TogetherWeOwn/nntunev2/blob/main/LICENSE">MIT License</a>.</p>
 			<p>Typeface: Figtree, SIL <a href="/fonts/OFL.txt">Open Font License</a> 1.1.</p>
-			<ul>
+			<ul class="nt-signed-list" role="list">
 				{#each licenceEntries as entry (entry.id)}
 					{@render attributionEntry(entry)}
 				{/each}
@@ -87,7 +88,7 @@
 
 			{#if dataEntries.length > 0}
 				<h3 id="settings-about-sources-heading">Data sources</h3>
-				<ul>
+				<ul class="nt-signed-list" role="list">
 					{#each dataEntries as entry (entry.id)}
 						{@render attributionEntry(entry)}
 					{/each}
