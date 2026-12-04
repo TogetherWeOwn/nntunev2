@@ -106,7 +106,7 @@ concurrency:
 jobs:
   e2e:
     name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }} # Exact name used by staging admission.
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.post_deploy && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.post_deploy && 46 || 10 }}
     environment: {name: staging, deployment: false}
     steps:

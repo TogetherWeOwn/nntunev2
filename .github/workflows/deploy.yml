@@ -261,7 +261,7 @@ jobs:
     environment:
       name: staging
       deployment: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
@@ -439,7 +439,7 @@ jobs:
     name: Build staging Web
     needs: [gate]
     if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.outputs.enabled == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:
       artifact_id: ${{ steps.bundle.outputs.artifact-id }}
@@ -478,7 +478,7 @@ jobs:
     name: staging-web
     needs: [gate, staging-web-build, staging-api, staging-stream]
     if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.result == 'success' && needs.gate.outputs.enabled == 'true' && needs.staging-web-build.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     # Protected staging environment; deployment uses repository credentials.
     environment:

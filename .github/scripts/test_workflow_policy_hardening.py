@@ -184,6 +184,18 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         for entry in ("cloudflare-tmp/server.js", "output/server/index.js"):
             self.assertIn(f"test -s .svelte-kit/{entry}", web[unpack:deploy_step])
 
+    def test_staging_separates_portable_jobs_from_x64_worker_builds(self):
+        deploy = (WORKFLOWS / "deploy.yml").read_text()
+        for job_id in ("gate", "staging-web-build", "staging-web"):
+            with self.subTest(job=job_id):
+                self.assertEqual(job_level_field(job(deploy, job_id), "runs-on"), "ubuntu-24.04-arm")
+        for job_id in ("staging-api", "staging-mb", "staging-ingest", "staging-stream"):
+            with self.subTest(job=job_id):
+                self.assertEqual(job_level_field(job(deploy, job_id), "runs-on"), "ubuntu-latest")
+        journey = job((WORKFLOWS / "e2e-staging.yml").read_text(), "e2e")
+        self.assertEqual(job_level_field(journey, "runs-on"),
+                         "${{ inputs.post_deploy && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}")
+
     def test_protected_staging_tip_read_retries_without_repinning(self):
         helper = WORKFLOWS.parent / "scripts/check_staging_main.sh"
         shim = r"""
