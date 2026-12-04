@@ -71,7 +71,8 @@ class ReviewTierTest(unittest.TestCase):
             "containers/mb-import/etl.py", "containers/mb-import/live_job.py", "containers/mb-import/refresh.py",
             "docs/adr/0015-standard-s3-storage-boundary.md", "docs/design/passkey-management.md",
             "docs/design/verified-email-change.md", "docs/deletion-grace-period-copy-deck.md",
-            "docs/design/provider-authority-store/transaction-contract.json", "docs/runbook-observability.md",
+            "docs/design/catalogue/list-layout.md", "docs/guides/catalogue/import.json",
+            "docs/runbook-observability.md",
             "progress/nntunev2-rank-158/window-3.md",
             "docs/production-launch.md", "docs/key-rotation.md",
             "docs/production-database-bootstrap.md", "docs/database-restore-runbook.md",
@@ -83,7 +84,7 @@ class ReviewTierTest(unittest.TestCase):
 
     def test_ordinary_paths(self):
         self.assert_floor("T1", (
-            "README.md", "apps/web/README.md", "docs/authors.md",
+            "README.md", "apps/web/README.md", "docs/authors.md", "docs/guides/catalogue/import.md",
             "apps/web/src/lib/design/tokens.css", "apps/web/src/lib/design/tokens.test.ts",
             "apps/web/static/icons/icon-192.png", "apps/web/static/fonts/figtree-latin-400-normal.woff2",
             "e2e/README.md", ".github/scripts/test_docs_link_lint.py",
