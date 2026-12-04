@@ -15,8 +15,7 @@ from migration_history import HistoryError, UnappliedRename, api_coverage, read_
 from migration_snapshot import event_metadata, resumed_budget, snapshot_coverage
 
 
-# Trusted event-base code owns these ordered pins. The custody observations
-# confirmed both retired purge filenames and their digest were unapplied.
+# Trusted event-base code owns these ordered pins for unapplied migrations.
 # Key: GitHub repository ID/name, PR number, base ref and head ref. Both
 # sides must be from this repository. No PR or ledger input can add pins.
 REVIEWED_UNAPPLIED = {
@@ -36,6 +35,17 @@ REVIEWED_UNAPPLIED = {
             old_path="migrations/0052_purge_legacy_provider_credentials.sql",
             new_path="migrations/0053_purge_legacy_provider_credentials.sql",
             sha256="ccd14876ce8ed7379c0a03ad1fb4404f12b32f0d31cb470b6b9f1817c8b0e0ca",
+            target="app",
+        ),
+    ),
+    (1417703572, "TogetherWeOwn/nntunev2", 2667, "main", "feat/headless-kofra-playback"): (
+        UnappliedRename(
+            reviewed_head="b24f723a6d2222ab02d862b0e81f79daf6ef0f88",
+            accepted_base="2ffec9d47f55d6c9e98033b5ed7b2fd11604530c",
+            reviewed_merge="2fd3a7c2023da96a8f79cdacd6b8039a9b0e79a2",
+            old_path="migrations/0071_service_accounts.sql",
+            new_path="migrations/0072_service_accounts.sql",
+            sha256="e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6",
             target="app",
         ),
     ),
