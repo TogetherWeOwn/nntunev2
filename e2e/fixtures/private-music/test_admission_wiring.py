@@ -203,7 +203,7 @@ def protected_steps():
         ("phases.log", "playwright-trace.json", "screenshot.png", "network-summary.json")
     ]
     review = qualify.split("\n      - name: Summarize private music contract enrollment review evidence\n", 1)[1]
-    review, _ = review.split("\n      - name: Observe closing private staging deployments\n", 1)
+    review = review.split("\n      - ", 1)[0]
     assert qualify.index("      - name: Qualify private listening\n") < qualify.index(
         "      - name: Summarize private music contract enrollment review evidence\n")
     assert review == ("        continue-on-error: true\n"
