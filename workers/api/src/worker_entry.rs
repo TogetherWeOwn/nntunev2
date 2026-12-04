@@ -9929,6 +9929,24 @@ pub(crate) fn route_path(
     }
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient), StoreError> {
+    let store = PgStore {
+        app_client: Default::default(),
+        env: Some(env.clone()),
+        trace_id: crate::logging::resolve_trace_id(None),
+        mirror_binding: MirrorBinding::from_env(env),
+        #[cfg(feature = "billing-owned-wasm-test")]
+        work_deadline_observer: None,
+        #[cfg(feature = "billing-owned-wasm-test")]
+        cancel_token_observer: None,
+    };
+    if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
+        return Err(StoreError);
+    }
+    Ok((store.connect_owned().await?, store.connect_mirror().await?))
+}
+
 #[cfg(all(
     target_arch = "wasm32",
     not(any(

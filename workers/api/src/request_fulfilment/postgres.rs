@@ -20,7 +20,10 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         }
     }
 
-    #[cfg(all(test, feature = "postgres-tests"))]
+    #[cfg(any(
+        all(test, feature = "postgres-tests"),
+        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+    ))]
     pub(super) fn for_owner(client: C, owner: String) -> Self {
         Self {
             client: Mutex::new(client),
@@ -67,7 +70,9 @@ const OWNER_REQUEST: &str = "origin = 'human' AND EXISTS ( \
     JOIN users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL \
     WHERE s.user_id = $2 AND r.id = fulfilment_jobs.request_id \
       AND r.target_kind = fulfilment_jobs.target_kind \
-      AND r.target_mbid = lower(fulfilment_jobs.target_mbid))";
+      AND r.target_mbid = lower(fulfilment_jobs.target_mbid) \
+      AND NOT EXISTS (SELECT FROM track_request_supporters other \
+                     WHERE other.request_id = r.id AND other.user_id <> $2))";
 
 /// Inserts `job`, or (on `update`) replaces it on the same target.
 async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {
@@ -146,16 +151,21 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         }
         // Re-read under the row lock, so a job a save just finished reads done.
         let newest = format!(
-            "SELECT request_id, state IN ('playable', 'failed') FROM fulfilment_jobs \
-             WHERE {TARGET} AND ($2::text IS NULL OR ({OWNER_REQUEST})) \
-             ORDER BY 2, created_at LIMIT 1 FOR UPDATE"
+            "SELECT request_id, state IN ('playable', 'failed'), \
+                    ($2::text IS NULL OR ({OWNER_REQUEST})) \
+             FROM fulfilment_jobs WHERE {TARGET} ORDER BY 2, created_at LIMIT 1 FOR UPDATE"
         );
         let live = match db(tx
             .query_typed_opt(&newest, &[(&doc, Type::TEXT), (&self.owner, Type::TEXT)])
             .await)?
         {
             Some(_) if job.origin == Origin::AutoPopular => return Ok(false),
-            Some(row) if !db(row.try_get::<_, bool>(1))? => Some(db(row.try_get::<_, String>(0))?),
+            Some(row) if !db(row.try_get::<_, bool>(1))? => {
+                if !db(row.try_get::<_, bool>(2))? {
+                    return Ok(false);
+                }
+                Some(db(row.try_get::<_, String>(0))?)
+            }
             _ => None,
         };
         let admitted = match live {

@@ -583,15 +583,31 @@ jobs:
           set -euo pipefail
           ./check_hyperdrive_cache.sh --config-id "$PROGRAMMATIC_INGEST_AUTH_DB_ID"
           ./check_hyperdrive_cache.sh --config-id "$PROGRAMMATIC_INGEST_WRITER_DB_ID"
-      # One arming decision for request fulfilment (161q). Only the exact
-      # value `true` arms it; every later step reads this output, never the
-      # variable, so a case-insensitive expression cannot disagree.
+      # Fulfilment can run only during a protected Kofra ingest staging window.
       - name: Decide request-fulfilment arming
         id: fulfilment-arm
         env:
           REQUEST_FULFILMENT_STAGING_ENABLED: ${{ vars.REQUEST_FULFILMENT_STAGING_ENABLED }}
+          REQUEST_FULFILMENT_INGEST_DB_ID: ${{ vars.REQUEST_FULFILMENT_INGEST_DB_ID }}
+          PROGRAMMATIC_MODE: ${{ needs.gate.outputs.programmatic_ingest }}
+          KOFRA_ENABLED: ${{ vars.PROGRAMMATIC_INGEST_KOFRA_ENABLED }}
+          HYPERDRIVE_ID_MB: ${{ vars.HYPERDRIVE_ID_MB }}
+          HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
+          PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_AUTH_DB_ID }}
+          PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PROGRAMMATIC_INGEST_WRITER_DB_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [[ "${REQUEST_FULFILMENT_STAGING_ENABLED:-}" == true ]]; then
+          set -euo pipefail
+          if [[ "${REQUEST_FULFILMENT_STAGING_ENABLED:-}" == true && "${PROGRAMMATIC_MODE:-}" == arm ]]; then
+            db="$REQUEST_FULFILMENT_INGEST_DB_ID"
+            if [[ "$KOFRA_ENABLED" != true || -z "$HYPERDRIVE_ID_MB" || ! "$db" =~ ^[a-f0-9]{32}$ ||
+                  "$db" == "$HYPERDRIVE_ID_MB" || "$db" == "$HYPERDRIVE_ID_STAGING" ||
+                  "$db" == "$PROGRAMMATIC_INGEST_AUTH_DB_ID" || "$db" == "$PROGRAMMATIC_INGEST_WRITER_DB_ID" ]]; then
+              echo "::error::Fulfilment needs the staging mirror, Kofra ingest and dedicated ingest Hyperdrive"
+              exit 1
+            fi
+            workers/api/check_hyperdrive_cache.sh --config-id "$db"
             echo armed=true >> "$GITHUB_OUTPUT"
           else
             echo armed=false >> "$GITHUB_OUTPUT"
@@ -636,6 +652,8 @@ jobs:
           API_RP_ID_STAGING: ${{ vars.API_RP_ID_STAGING }}
           API_RP_ORIGIN_STAGING: ${{ vars.API_RP_ORIGIN_STAGING }}
           REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}
+          REQUEST_FULFILMENT_INGEST_DB_ID: ${{ vars.REQUEST_FULFILMENT_INGEST_DB_ID }}
+          REQUEST_FULFILMENT_FULL_ALBUM: ${{ vars.REQUEST_FULFILMENT_FULL_ALBUM }}
         run: |
           set -euo pipefail
           # The Worker refuses to start unless RP_ORIGIN is the canonical
@@ -718,8 +736,13 @@ jobs:
           # Request fulfilment (161q), off unless armed above. The source
           # URL and key are Worker secrets from their own step below.
           request_fulfilment=""
+          request_crons='["0 * * * *"]'
           if [[ "${REQUEST_FULFILMENT_ARMED:-}" == true ]]; then
             request_fulfilment='REQUEST_FULFILMENT_ENABLED = "1"'
+            request_crons='["0 * * * *", "*/5 * * * *"]'
+            if [[ "${REQUEST_FULFILMENT_FULL_ALBUM:-}" == true ]]; then
+              request_fulfilment+=$'\nREQUEST_FULFILMENT_FULL_ALBUM = "1"'
+            fi
           fi
           # Generated, never committed: bindings + public vars only, no
           # secrets. HYPERDRIVE_CACHING_DISABLED=1 is set here only because
@@ -797,6 +820,9 @@ jobs:
           ${programmatic_ingest}
           ${request_fulfilment}
 
+          [env.staging.triggers]
+          crons = ${request_crons}
+
           [env.staging.observability]
           enabled = true
           head_sampling_rate = 1.0
@@ -818,6 +844,13 @@ jobs:
           fi
           python3 -I ../../.github/scripts/staging_stream_config.py --trial-db-bindings >> wrangler.toml
           python3 -I ../../.github/scripts/staging_programmatic_ingest.py bindings >> wrangler.toml
+          if [[ "${REQUEST_FULFILMENT_ARMED:-}" == true ]]; then
+            cat >> wrangler.toml <<EOF
+          [[env.staging.hyperdrive]]
+          binding = "REQUEST_FULFILMENT_INGEST_DB"
+          id = "$REQUEST_FULFILMENT_INGEST_DB_ID"
+          EOF
+          fi
           if [ -n "${HYPERDRIVE_ID_MB:-}" ]; then
             # Staging MusicBrainz read mirror for the catalogue slice-1 probes.
             cat >> wrangler.toml <<EOF
@@ -960,6 +993,8 @@ jobs:
         env:
           MUSIC_SOURCE_BASE_URL: ${{ secrets.MUSIC_SOURCE_BASE_URL }}
           MUSIC_SOURCE_API_KEY: ${{ secrets.MUSIC_SOURCE_API_KEY }}
+          REQUEST_FULFILMENT_OWNER_ID: ${{ secrets.REQUEST_FULFILMENT_OWNER_ID }}
+          REQUEST_FULFILMENT_INGEST_BEARER: ${{ secrets.REQUEST_FULFILMENT_INGEST_BEARER }}
           PRIVATE_S3_OUTCOME: ${{ steps.private-s3.outcome }}
           TRIAL_IDENTITY_OUTCOME: ${{ steps.trial-identity-secret.outcome }}
         run: python3 -I .github/scripts/staging_music_source_secret.py

@@ -264,3 +264,59 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         Ok(judge(track, &evidence, [isrc_cut, text_cut]))
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+impl<C: PgQuery> PgMirror<C> {
+    pub(super) async fn fulfilment_tags(
+        &self,
+        file: super::SinkFile<'_>,
+    ) -> Result<super::runtime_ingest::Tags, super::HandoffError> {
+        use super::pull::{refuse, retry};
+
+        let recording = &file.file.recording_mbid;
+        let release = file.release_mbid;
+        let disc = file.file.disc_number.and_then(|n| i32::try_from(n).ok());
+        let track = file.file.track_number.and_then(|n| i32::try_from(n).ok());
+        let isrc = &file.file.isrc;
+        // A confirmed recording uses its home release when the match did not
+        // confirm one. An album sibling needs both an exact position and ISRC.
+        let rows = self
+            .client
+            .query_typed(
+                "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
+                    rec.title, a.name, rel.title
+             FROM public.mb_track t
+             JOIN public.mb_recording rec ON rec.mbid = t.recording_mbid
+             JOIN public.mb_release rel ON rel.mbid = t.release_mbid
+             JOIN public.mb_artist a ON a.mbid = rel.artist_mbid
+             WHERE t.release_mbid = COALESCE($2::text::uuid, rec.release_mbid)
+               AND t.medium_no > 0 AND t.track_no > 0
+               AND (rec.mbid = $1::text::uuid OR ($1 IS NULL AND $2 IS NOT NULL AND $5 IS NOT NULL))
+               AND ($2 IS NULL OR (t.medium_no = $3 AND t.track_no = $4))
+               AND ($5::text IS NULL OR EXISTS (SELECT FROM public.mb_recording_isrc i
+                    WHERE i.recording_mbid = rec.mbid AND i.isrc = $5))
+             LIMIT 2",
+                &[
+                    (recording, Type::TEXT),
+                    (&release, Type::TEXT),
+                    (&disc, Type::INT4),
+                    (&track, Type::INT4),
+                    (isrc, Type::TEXT),
+                ],
+            )
+            .await
+            .map_err(|_| retry("fulfilment_mirror_unavailable"))?;
+        let [row] = rows.as_slice() else {
+            return Err(refuse("fulfilment_occurrence_unconfirmed"));
+        };
+        Ok(super::runtime_ingest::Tags {
+            release: row.get(0),
+            recording: row.get(1),
+            disc: row.get(2),
+            track: row.get(3),
+            title: row.get(4),
+            artist: row.get(5),
+            album: row.get(6),
+        })
+    }
+}
