@@ -384,7 +384,16 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     };
     // Missing-track requests stay dormant (every route the plain 404)
     // unless the var is exactly "1".
-    config.track_requests = track_requests_enabled(|name| env_string(env, name));
+    if track_requests_enabled(|name| env_string(env, name))
+        || env_string(env, crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
+    {
+        config.track_requests_owner = env
+            .secret("REQUEST_FULFILMENT_OWNER_ID")
+            .ok()
+            .map(|value| value.to_string())
+            .filter(|value| !value.trim().is_empty());
+    }
+    config.track_requests = config.track_requests_owner.is_some();
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
@@ -7786,6 +7795,38 @@ impl Store for PgStore {
             async {
                 let client = self.connect().await?;
                 crate::track_requests::member_requests_on(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn owner_request_progress(
+        &self,
+        owner: &str,
+    ) -> Result<crate::request_fulfilment::OwnerProgress, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::request_fulfilment::owner_progress(&client, owner).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn retry_owner_request(
+        &self,
+        owner: &str,
+        id: &str,
+        version: u64,
+        now: u64,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
+                    .await
             },
             TOTAL_TIMEOUT_MS,
         )

@@ -3,7 +3,7 @@
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
 		ApiClient, ApiError, isTrackRequestQuery, TRACK_REQUEST_QUERY_BOUNDS,
-		type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
+		type RequestFulfilment, type TrackRequest, type TrackRequestKind, type TrackRequestRelease, type TrackRequestReleaseHit,
 		type TrackRequestState, type TrackRequestSummary
 	} from '#lib/api/client.js';
 	import { observeAccountSession, type AccountSession as Fence } from '#lib/auth-fence.js';
@@ -21,6 +21,11 @@
 	const [queryMin, queryMax] = TRACK_REQUEST_QUERY_BOUNDS;
 	const queryRule = `Enter ${queryMin} to ${queryMax} characters, including at least ${queryMin} letters or digits in a row.`;
 	const refreshFailed = 'Requested. Couldn’t refresh the release; try again shortly.';
+	const fulfilmentLabels: Record<RequestFulfilment['state'], string> = {
+		queued: 'Queued', matching: 'Matching with MusicBrainz', needs_review: 'Match needs review',
+		fetching: 'Fetching', pulling: 'Downloading', ingesting: 'Adding to library',
+		failed: 'Failed', playable: 'Available'
+	};
 	const sessionChanged = 'Your session changed. Reload this page to continue.';
 	let owner: Fence | undefined;
 	/** The session every track-request call is bound to, read before the first summary. */
@@ -268,7 +273,8 @@
 					limitHit = true;
 					return void (actionError = spentText);
 				}
-				if (cause.status === 409 && cause.code === 'conflict') return void (actionError = `“${title}” is already available to play.`);
+				if (cause.status === 409 && cause.code === 'conflict') return void (actionError = cause.message === 'an earlier shared request is still open'
+					? 'An earlier shared request is still open.' : `“${title}” is already available to play.`);
 				if (cause.status === 404) return void (actionError = 'That item is no longer in the catalogue.');
 			}
 			inlineFailure(cause, 'The request wasn’t confirmed. Check “Your requests” before trying again.');
@@ -279,6 +285,20 @@
 		await load(fence, check ? undefined : () => { if (confirmed) actionError = refreshFailed; });
 		if (owner === fence && summary?.eligible && release?.release.mbid === shown.mbid)
 			await openRelease(shown, false, confirmed ? refreshFailed : '');
+	}
+
+	async function retryRequest(row: TrackRequest) {
+		const version = row.fulfilment?.retry_version;
+		if (request || !owner || version == null) return;
+		const fence = owner;
+		actionError = notice = '';
+		await run(fence, (client, signal) => client.retryTrackRequest(row.id, version, signal), () => {
+			notice = `Queued “${row.title}” again.`;
+		}, (cause) => inlineFailure(cause, 'Couldn’t retry this request.'));
+		await recheck(fence);
+		if (owner === fence && document.activeElement === document.body) {
+			document.getElementById('mine-heading')?.focus();
+		}
 	}
 
 </script>
@@ -313,7 +333,7 @@
 	{:else if !summary.eligible}
 		<p role="status">Requesting missing tracks needs a paid plan. <a href="/pricing">See plans</a></p>
 	{:else if summary.quota}
-		<p>Ask for a release or recording that isn’t playable yet. Admins add requested music to the shared catalogue.</p>
+		<p>Request a missing track or release to add it to your library.</p>
 		<p>{quotaSummary(summary.quota)}</p>
 		{#if spent}<p id="quota-spent" role="status">{spentText}</p>{/if}
 
@@ -380,7 +400,7 @@
 
 	{#if summary && !error}
 		<section aria-labelledby="mine-heading">
-			<h2 id="mine-heading">Your requests</h2>
+			<h2 id="mine-heading" tabindex="-1">Your requests</h2>
 			{#if summary.requests.length}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
 				<div class="table" tabindex="0" role="region" aria-labelledby="mine-caption">
@@ -395,7 +415,16 @@
 									<th scope="row">{row.title}</th>
 									<td>{row.artist_name ?? '—'}</td>
 									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
-									<td>{TRACK_REQUEST_STATUS_LABELS[row.status]}</td>
+									<td>
+										{row.fulfilment ? fulfilmentLabels[row.fulfilment.state] : TRACK_REQUEST_STATUS_LABELS[row.status]}
+										{#if row.fulfilment?.reason}
+											<div>{row.fulfilment.reason.replaceAll('_', ' ')}</div>
+										{/if}
+										{#if row.status === 'open' && row.fulfilment?.retry_version != null}
+											<button type="button" class="nt-button" aria-label={`Retry ${row.title}`}
+												aria-disabled={!!request} onclick={() => retryRequest(row)}>Retry</button>
+										{/if}
+									</td>
 									<td>{dateFormat.format(row.created_at * 1000)}</td>
 								</tr>
 							{/each}

@@ -28,7 +28,7 @@ pub async fn enqueue_request<D: FulfilmentDeps>(
     now: i64,
 ) -> Result<EnqueueOutcome, StoreError> {
     let s = deps.settings();
-    if !s.enabled || (requester == Requester::Member && !s.paid_member_requests) {
+    if !s.enabled || requester == Requester::Member {
         return Ok(EnqueueOutcome::Disabled);
     }
     let origin = match requester {

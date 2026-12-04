@@ -383,6 +383,10 @@ export function isTrackRequestQuery(query: string): boolean {
 	return length >= TRACK_REQUEST_QUERY_BOUNDS[0] && length <= TRACK_REQUEST_QUERY_BOUNDS[1] &&
 		!/\p{Cc}/u.test(text) && /[\p{Alphabetic}\p{N}]{3}/u.test(text);
 }
+const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
+type FulfilmentState = (typeof FULFILMENT_STATES)[number];
+export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
+
 export type TrackRequest = {
 	id: string;
 	kind: TrackRequestKind;
@@ -393,6 +397,7 @@ export type TrackRequest = {
 	created_at: number;
 	resolved_at: number | null;
 	supporters: number;
+	fulfilment?: RequestFulfilment;
 };
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
@@ -453,8 +458,15 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters } = row;
-	return { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment } = row;
+	const request = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+	if (fulfilment === undefined) return request;
+	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
+		(fulfilment.reason !== null && (typeof fulfilment.reason !== 'string' || !/^[a-z_]{1,64}$/.test(fulfilment.reason))) ||
+		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return null;
+	return { ...request, fulfilment: {
+		state: fulfilment.state, reason: fulfilment.reason, retry_version: fulfilment.retry_version
+	} };
 }
 
 function toAdminTrackRequest(value: unknown): AdminTrackRequest | null {
@@ -535,7 +547,7 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
 		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
-		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`].includes(route)) ||
+		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
 
@@ -870,6 +882,15 @@ export class ApiClient {
 			throw invalidTrackRequests(status);
 		return { id: data.id, outcome: outcome as TrackRequestOutcome, kind, mbid: data.mbid, title: data.title,
 			artist_name: data.artist_name };
+	}
+
+	async retryTrackRequest(id: string, expected_version: number, signal: AbortSignal): Promise<void> {
+		if (!isTrackRequestId(id) || !isCount(expected_version)) throw new TypeError('Invalid request retry');
+		const { data, status } = await this.requestWithStatus<{ state?: unknown } | null>(
+			`${TRACK_REQUESTS}/retry`, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, expected_version }) }
+		);
+		if (status !== 200 || data?.state !== 'queued') throw invalidTrackRequests(status);
 	}
 
 	/** The admin queue (open first, most supported first) and the session binding its writes must echo. */

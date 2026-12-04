@@ -833,3 +833,24 @@ fn a_fenced_member_who_lost_eligibility_gets_account_deleting_and_claims_no_slot
     refused("not fenced", 403, "forbidden");
     assert_eq!(track_slots(&h), 0);
 }
+
+#[test]
+fn configured_owner_gate_cannot_be_opened_by_a_paid_plan() {
+    let mut h = enabled();
+    h.config.track_requests_owner = Some("owner".into());
+    seed_user(&h, "plus", "paid@example.test");
+    paid(&h, "plus", "plus");
+    let member = magic_login(&h, "paid@example.test");
+    let other = seed_admin(&h, "other", "other@example.test");
+    for cookie in [&member, &other] {
+        for (method, path, payload) in routes() {
+            assert_eq!(send(&h, method, &path, payload_of(payload), cookie).status, 404, "{path}");
+        }
+        let retry = json!({"id": "request", "expected_version": 1});
+        assert_eq!(send(&h, "POST", "/v1/track-requests/retry", Some(retry), cookie).status, 404);
+    }
+    assert!(h.store.track_supporters.borrow().is_empty());
+    let owner = seed_admin(&h, "owner", "owner@example.test");
+    assert_eq!(ask(&h, &owner, "release", RELEASE).status, 201);
+    assert_eq!(ask(&h, &owner, "recording", SONG_A).status, 201);
+}

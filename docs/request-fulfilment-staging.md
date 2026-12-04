@@ -5,6 +5,10 @@ It uses the shared feed lease, one concurrent source job and the full-album rule
 when `REQUEST_FULFILMENT_FULL_ALBUM=true`. Requests must have the configured active
 admin as their sole supporter. Production and paid-member fulfilment stay off.
 
+Submit and follow requests on **Track requests** as the configured admin.
+For a real Sonari staging run with authorized audio, set the repository
+variable `REQUEST_FULFILMENT_SOURCE_AUDIO=true`.
+
 1. Set up [programmatic ingest](programmatic-ingest-contract.md) for staging
    Kofra. Provision a cache-disabled `REQUEST_FULFILMENT_INGEST_DB_ID` for the
    dedicated `nntune_fulfilment_ingest` login. Its staging grants cover the

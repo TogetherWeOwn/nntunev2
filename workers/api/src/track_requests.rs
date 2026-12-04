@@ -122,6 +122,8 @@ pub struct PlanFeatureRow {
 pub enum Allowance {
     /// Admins: no quota.
     Unlimited,
+    /// Owner queue: unlimited, with no joins to earlier shared requests.
+    OwnerOnly,
     /// Paid tiers: the plan's monthly quota (0 means exhausted), for
     /// display. The spend transaction re-resolves the live plan and
     /// re-reads its feature row, so a downgrade, lapse or admin edit that
@@ -256,9 +258,13 @@ pub enum CreateOutcome {
     AlreadySupporting(String),
     /// The caller can already play the target (own or shared ledger row).
     AlreadyAvailable,
+    SharedRequest,
     /// The monthly allowance is spent; carries the count used and the
     /// cap that governed the refusal.
-    QuotaExhausted { used: u32, limit: u32 },
+    QuotaExhausted {
+        used: u32,
+        limit: u32,
+    },
     /// The plan's feature row was switched off (or removed) before the
     /// spend transaction read it.
     NotEligible,
@@ -555,7 +561,7 @@ pub async fn create_on(
 ) -> Result<CreateOutcome, StoreError> {
     let kind = target.kind.as_str();
     let tx = client.transaction().await.map_err(|_| StoreError)?;
-    if allowance != Allowance::Unlimited {
+    if matches!(allowance, Allowance::Monthly { .. }) {
         tx.query_typed(
             "SELECT pg_advisory_xact_lock_shared(hashtext($1))",
             &[(&user_id, Type::TEXT)],
@@ -578,7 +584,8 @@ pub async fn create_on(
     // Role writes lock this row FOR UPDATE: a demotion that committed
     // after the handler's read revokes the unlimited allowance here.
     let role: String = get(&user, "role")?;
-    if allowance == Allowance::Unlimited && !crate::admin::is_admin_role(Some(&role)) {
+    if !matches!(allowance, Allowance::Monthly { .. }) && !crate::admin::is_admin_role(Some(&role))
+    {
         return Ok(CreateOutcome::NotEligible);
     }
     tx.query_typed(
@@ -627,7 +634,7 @@ pub async fn create_on(
                 for row in &supporters {
                     supporting |= get::<String>(row, "user_id")? == user_id;
                 }
-                Some((id, supporting))
+                Some((id, supporting, supporters.len()))
             }
         }
     };
@@ -645,7 +652,14 @@ pub async fn create_on(
     if get::<bool>(&available, "available")? {
         return Ok(CreateOutcome::AlreadyAvailable);
     }
-    if let Some((id, true)) = &open {
+    if allowance == Allowance::OwnerOnly
+        && open
+            .as_ref()
+            .is_some_and(|(_, mine, count)| !mine || *count != 1)
+    {
+        return Ok(CreateOutcome::SharedRequest);
+    }
+    if let Some((id, true, _)) = &open {
         return Ok(CreateOutcome::AlreadySupporting(id.clone()));
     }
     if let Allowance::Monthly { .. } = allowance {
@@ -708,7 +722,7 @@ pub async fn create_on(
     }
     let at = i64_of(now)?;
     let (id, outcome) = match open {
-        Some((id, _)) => (id.clone(), CreateOutcome::Joined(id)),
+        Some((id, _, _)) => (id.clone(), CreateOutcome::Joined(id)),
         None => {
             tx.execute_typed(
                 "INSERT INTO track_requests (id, target_kind, target_mbid, title, artist_name, \
