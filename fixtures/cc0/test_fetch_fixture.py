@@ -15,6 +15,7 @@ import threading
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -95,6 +96,7 @@ class FetchFixtureTest(unittest.TestCase):
     def tearDown(self):
         fetch_fixture.repo_root = self._real_root
         self.server.shutdown()
+        self.server.server_close()
         self.tmp.cleanup()
 
     def env(self, **overrides):
@@ -114,6 +116,32 @@ class FetchFixtureTest(unittest.TestCase):
         cached = self.cache / f"fixtures/cc0/test-album/{FILE}"
         self.assertEqual(BODY, cached.read_bytes())
         self.assertEqual(1, Handler.hits)
+
+    def test_connection_reset_restarts_download_without_caching_partial_bytes(self):
+        env = self.env(NNTUNE_FIXTURE_BASE_URL=self.base_url)
+        interrupted, completed = MagicMock(), MagicMock()
+        interrupted.__enter__.return_value.read.side_effect = [
+            b"partial transfer",
+            ConnectionResetError(104, "reset"),
+        ]
+        completed.__enter__.return_value.read.side_effect = [BODY, b""]
+        with patch.object(fetch_fixture.urllib.request, "build_opener") as make_opener:
+            download = make_opener.return_value.open
+            download.side_effect = [interrupted, completed]
+            self.assertEqual(EXIT_OK, main(self.args("--position", "1"), env=env))
+            self.assertEqual(2, download.call_count)
+        cached = self.cache / f"fixtures/cc0/test-album/{FILE}"
+        self.assertEqual(BODY, cached.read_bytes())
+        self.assertEqual([cached], list(cached.parent.iterdir()))
+
+    def test_persistent_connection_reset_fails_after_two_attempts(self):
+        env = self.env(NNTUNE_FIXTURE_BASE_URL=self.base_url)
+        with patch.object(fetch_fixture.urllib.request, "build_opener") as make_opener:
+            download = make_opener.return_value.open
+            download.side_effect = fetch_fixture.urllib.error.URLError(ConnectionResetError(104, "reset"))
+            self.assertEqual(EXIT_FAIL, main(self.args("--position", "1"), env=env))
+            self.assertEqual(2, download.call_count)
+        self.assertEqual([], list(self.cache.rglob("*.flac*")))
 
     def test_cache_hit_does_not_redownload(self):
         env = self.env(NNTUNE_FIXTURE_BASE_URL=self.base_url)
@@ -188,8 +216,10 @@ class FetchFixtureTest(unittest.TestCase):
         req = fetch_fixture.urllib.request.Request(
             f"{self.base_url}/s3-error", method="GET"
         )
+        track = {"file": FILE, "bytes": len(BODY), "sha256": hashlib.sha256(BODY).hexdigest()}
         with self.assertRaises(fetch_fixture.FetchError) as ctx:
-            fetch_fixture.download(req, self.cache / "nope.flac")
+            fetch_fixture.download(req, self.cache / "nope.flac", track)
+        self.assertEqual(1, Handler.hits)
         self.assertIn("NoSuchKey", str(ctx.exception))
         # Only the code is surfaced; the remote <Message> text is not.
         self.assertNotIn("does not exist", str(ctx.exception))
