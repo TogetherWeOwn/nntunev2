@@ -69,7 +69,6 @@ jobs:
       PHASE: ${{ inputs.phase }}
       ACCEPTED_SHA: ${{ vars.PRODUCTION_FEATURE_ARM_SHA }}
       ACCEPTED_MODE: ${{ vars.PRODUCTION_FEATURE_ARM_MODE }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
       PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
       PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
       HYPERDRIVE_ID_STAGING: ${{ vars.HYPERDRIVE_ID_STAGING }}
@@ -122,6 +121,7 @@ jobs:
       - name: Apply pending app migrations inside the reviewed backup window
         if: inputs.phase == 'app-migrate'
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
           PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
@@ -153,6 +153,7 @@ jobs:
       - name: Provision the two cache-disabled ingest Hyperdrives within the login connection limits
         if: inputs.phase == 'ingest-hyperdrive'
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_HYPERDRIVE_API_TOKEN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD }}
@@ -168,6 +169,7 @@ jobs:
         id: prior
         if: inputs.phase == 'api-arm' || inputs.phase == 'api-disarm'
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           STATE: ${{ inputs.phase == 'api-arm' && 'arm' || 'off' }}
           # The ingest arm installs the shared native REST keyring, which also enables the
@@ -220,6 +222,7 @@ jobs:
         if: inputs.phase == 'api-arm' || inputs.phase == 'api-disarm'
         env:
           # The edge token reads zone, Workers and Hyperdrive state; only Wrangler gets the deploy token.
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
           STATE: ${{ inputs.phase == 'api-arm' && 'arm' || 'off' }}
@@ -339,6 +342,7 @@ jobs:
         id: stream-prior
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           STATE: ${{ inputs.phase == 'stream-arm' && 'arm' || 'off' }}
         run: |
@@ -369,6 +373,7 @@ jobs:
       - name: Deploy the Stream playback state and read it back
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           # The account-scoped Workers deploy token the API phase already uses.
           API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
@@ -421,7 +426,6 @@ jobs:
       PHASE: ${{ inputs.phase }}
       ACCEPTED_SHA: ${{ vars.PRODUCTION_FEATURE_ARM_SHA }}
       ACCEPTED_MODE: ${{ vars.PRODUCTION_FEATURE_ARM_MODE }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
       PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
       PRODUCTION_API_HYPERDRIVE_ID: ${{ vars.PRODUCTION_API_HYPERDRIVE_ID }}
     steps:
@@ -440,6 +444,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Restore and confirm the recorded prior version
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           DEPLOY_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
           API_PRIOR: ${{ needs.production.outputs.api_prior }}
