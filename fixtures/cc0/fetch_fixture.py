@@ -48,10 +48,12 @@ Standard library only, so any test environment with python3 can run it.
 import argparse
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -319,24 +321,27 @@ def _http_error_detail(exc: urllib.error.HTTPError) -> str:
     return ""
 
 
-def download(request: urllib.request.Request, dest: Path) -> None:
+def download(request: urllib.request.Request, dest: Path, track: dict) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f"{dest.name}.part-{os.getpid()}")
     opener = urllib.request.build_opener(_NoCrossHostAuthRedirectHandler())
-    try:
-        with opener.open(request, timeout=300) as response:
-            with tmp.open("wb") as handle:
-                for chunk in iter(lambda: response.read(1024 * 1024), b""):
-                    handle.write(chunk)
-        os.replace(tmp, dest)
-    except urllib.error.HTTPError as exc:
-        tmp.unlink(missing_ok=True)
-        raise FetchError(
-            f"download failed: {exc}{_http_error_detail(exc)}"
-        ) from exc
-    except (urllib.error.URLError, OSError) as exc:
-        tmp.unlink(missing_ok=True)
-        raise FetchError(f"download failed: {exc}") from exc
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".fixture-") as scratch:
+        tmp = Path(scratch) / dest.name
+        for attempt in range(2):
+            try:
+                with opener.open(request, timeout=300) as response, tmp.open("wb") as handle:
+                    for chunk in iter(lambda: response.read(1024 * 1024), b""):
+                        handle.write(chunk)
+                if not verify(tmp, track):
+                    raise FetchError(f"downloaded {track['file']} does not match the manifest (bytes/sha256)")
+                os.replace(tmp, dest)
+                return
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    raise FetchError(f"download failed: {exc}{_http_error_detail(exc)}") from exc
+            except (OSError, http.client.IncompleteRead) as exc:
+                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                if attempt or not isinstance(reason, (ConnectionResetError, http.client.IncompleteRead)):
+                    raise FetchError(f"download failed: {exc}") from exc
 
 
 def fetch(
@@ -368,13 +373,7 @@ def fetch(
     if verify(dest, track):
         return dest
     request = build_request(key, env)
-    download(request, dest)
-    if not verify(dest, track):
-        dest.unlink(missing_ok=True)
-        raise FetchError(
-            f"downloaded {key} does not match the manifest "
-            f"(bytes/sha256); deleted the cached copy"
-        )
+    download(request, dest, track)
     return dest
 
 

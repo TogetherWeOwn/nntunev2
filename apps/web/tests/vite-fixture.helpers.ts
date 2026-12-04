@@ -9,7 +9,15 @@ export async function withIsolatedViteFixture(config: InlineConfig, use: (origin
 	try {
 		const server = await createServer({ ...config, cacheDir });
 		try {
-			await server.listen();
+			try {
+				await server.listen();
+			} catch (error) {
+				// Vite 8 probes an ephemeral port before binding it. Another
+				// process can acquire it between those two operations.
+				if (server.config.server.port !== 0 || !(error instanceof Error) ||
+					!/^Port \d+ is already in use$/.test(error.message)) throw error;
+				await server.listen();
+			}
 			const address = server.httpServer?.address();
 			if (!address || typeof address === 'string') throw new Error('no fixture TCP address');
 			await use(`http://127.0.0.1:${address.port}`);
