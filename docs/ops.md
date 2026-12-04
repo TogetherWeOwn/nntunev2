@@ -1702,10 +1702,9 @@ requires independent release approval. A push to `main` deploys to the
 - [ ] Secret-shape gate: the promotion run's `Require production Worker
   secret shape before upload` step passed on the promotion SHA
   (`ci/check-production-secrets-shape.mjs` allows the Worker name and the
-  reviewed observability settings). Same-checker CI coverage
-  (`.github/workflows/ci.yml:824-842`) is not promotion evidence on its
-  own; require the deploy-production job's pass on the exact head being
-  promoted.
+  reviewed observability settings). The `release-checks` CI job also runs
+  the checker. Require the deploy-production job's pass on the exact head
+  being promoted. [CI workflow](../.github/workflows/ci.yml)
 - [ ] Staging deploy evidence: record the successful push-triggered
   `deploy.yml` run for the promotion SHA, and require its `staging-web` job
   conclusion to be `success` (not `skipped`); verify staging health. This

@@ -647,10 +647,9 @@ cargo test -p nntune-subsonic --locked
 python3 scripts/check-subsonic-fixtures.py
 ```
 
-(Mirrors CI job `api` (`.github/workflows/ci.yml:718-793`) and the
-fixture step of `nzb-guard` (`.github/workflows/ci.yml:199-208`); `fmt` takes no
-`--locked` (it resolves no dependencies), so the asymmetry is
-intentional. `cargo test -p nntune-subsonic` also runs under
-`rust-test --workspace`.)
+These commands mirror the `api` job and the “Validate golden fixtures and
+exercise synthetic DNS” step of `nzb-guard`. `fmt` resolves no dependencies.
+`cargo test -p nntune-subsonic` also runs under `rust-test --workspace`.
+[CI workflow](../../.github/workflows/ci.yml)
 
 Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
