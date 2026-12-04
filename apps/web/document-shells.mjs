@@ -1,0 +1,95 @@
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { getRequest, setResponse } from '@sveltejs/kit/node';
+import { loadEnv } from 'vite';
+import { parseBuildSha } from './src/lib/build.js';
+import { serveDocumentShell } from './src/lib/observability/document-shell.js';
+import { isPublicPath } from './src/lib/shell/public-routes.js';
+
+// Only public pages can bypass the SvelteKit session hook. The crawler stays
+// off so a link to a member page cannot put it in the static assets.
+/** @type {`/${string}`[]} */
+export const documentPaths = [
+	'/', '/auth/magic', '/demo/player', '/login', '/pricing', '/signup'
+];
+
+for (const path of documentPaths) {
+	if (!isPublicPath(path)) throw new Error(`Cannot prerender a member document: ${path}`);
+}
+
+const directory = 'document-worker';
+const cspMeta = /<meta http-equiv="content-security-policy" content="([^"]*)">/;
+
+/** @param {import('@sveltejs/kit').Adapter} cloudflare @param {string} buildSha */
+export function withDocumentShells(cloudflare, buildSha) {
+	/** @type {import('vite').Plugin} */
+	const preview = {
+		name: 'nntune-document-shell-preview',
+		configurePreviewServer(server) {
+			const file = `${server.config.root}/.svelte-kit/${directory}/shells.json`;
+			const { shells, sha } = JSON.parse(readFileSync(file, 'utf8'));
+			const { CF_WEB_ANALYTICS_TOKEN } = loadEnv(server.config.mode, server.config.envDir, '');
+			server.middlewares.use((req, res, next) => {
+				const { method, headers } = /** @type {{method?: string, headers: {host?: string}}} */ (req);
+				if (method !== 'GET' && method !== 'HEAD') return next();
+				const request = getRequest({ base: `http://${headers.host}`, request: req, response: res });
+				const response = serveDocumentShell(request, shells, sha, CF_WEB_ANALYTICS_TOKEN);
+				if (response) return setResponse(res, response);
+				next();
+			});
+		}
+	};
+
+	/** @type {import('@sveltejs/kit').Adapter} */
+	const adapter = {
+		...cloudflare,
+		vite(context) {
+			const config = typeof cloudflare.vite === 'function' ? cloudflare.vite(context) : cloudflare.vite;
+			const plugins = config?.plugins;
+			return Array.isArray(plugins)
+				? { ...config, plugins: [...plugins, preview] }
+				: { ...config, plugins: { ...plugins, pre: [...(plugins?.pre ?? []), preview] } };
+		},
+		async adapt(builder) {
+			const output = builder.getBuildDirectory(directory);
+			mkdirSync(output, { recursive: true });
+			const pages = builder.getBuildDirectory('output/prerendered/pages');
+			const shells = Object.fromEntries(documentPaths.map((path) => {
+				const page = builder.prerendered.pages.get(path);
+				if (!page) throw new Error(`Missing prerendered document for ${path}`);
+				const file = `${pages}/${page.file}`;
+				const html = readFileSync(file, 'utf8');
+				const match = cspMeta.exec(html);
+				if (!match) throw new Error(`Missing prerendered CSP for ${path}`);
+				// SvelteKit omits frame-ancestors from its meta policy. Restore it in
+				// the HTTP header alongside the framework-generated inline hashes.
+				const csp = match[1].replaceAll('&amp;', '&') + "; frame-ancestors 'none'";
+				// Serve these through the Worker so they receive the runtime beacon
+				// and per-request observability headers. Leave assets with the adapter.
+				unlinkSync(file);
+				return [path, { html: html.replace(match[0], ''), csp }];
+			}));
+			writeFileSync(`${output}/shells.json`, JSON.stringify({ sha: parseBuildSha(buildSha), shells }));
+			await cloudflare.adapt({
+				...builder,
+				prerendered: {
+					...builder.prerendered,
+					paths: builder.prerendered.paths.filter((path) => !Object.hasOwn(shells, path))
+				}
+			});
+			const worker = builder.getBuildDirectory('cloudflare/_worker.js');
+			renameSync(worker, `${output}/kit-worker.js`);
+			writeFileSync(worker, `
+import manifest from '../${directory}/shells.json';
+import { serveDocumentShell } from '../../src/lib/observability/document-shell.ts';
+
+export default {
+	fetch(request, env) {
+		return serveDocumentShell(request, manifest.shells, manifest.sha, env.CF_WEB_ANALYTICS_TOKEN)
+			?? import('../${directory}/kit-worker.js').then(({ default: kit }) => kit.fetch(request, env));
+	}
+};
+`);
+		}
+	};
+	return adapter;
+}

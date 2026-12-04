@@ -20,6 +20,7 @@ test('public pages send the expected security headers without CSP violations', a
 	for (const route of routes) {
 		const response = await page.goto(route);
 		expect(response, `${route} should return a document`).not.toBeNull();
+	await expect(page.locator('html[data-hydrated]')).toBeAttached();
 		const headers = response!.headers();
 
 		for (const [name, value] of Object.entries(requiredHeaders)) {
@@ -49,7 +50,8 @@ test('public pages send the expected security headers without CSP violations', a
 		expect(directives.get('script-src')).toBeDefined();
 		expect(directives.get('script-src')).toEqual(expect.arrayContaining([
 			'https://static.cloudflareinsights.com/beacon.min.js',
-			'https://static.cloudflareinsights.com/beacon.min.js/'
+			'https://static.cloudflareinsights.com/beacon.min.js/',
+			expect.stringMatching(/^'sha256-[A-Za-z0-9+/]+=*'$/)
 		]));
 		expect(directives.get('script-src')).not.toContain('https://static.cloudflareinsights.com');
 		expect(directives.get('connect-src')).toContain("'self'");
