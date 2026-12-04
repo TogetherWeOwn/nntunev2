@@ -1932,7 +1932,7 @@ jobs:
     needs: [staging-web, staging-api, staging-stream]
     if: ${{ github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 26
     env:
       WEB_PIN: ${{ needs.staging-web.outputs.private_pin }}
       API_PIN: ${{ needs.staging-api.outputs.private_pin }}
@@ -2032,3 +2032,18 @@ jobs:
           path: staging-admission.json
           if-no-files-found: error
           retention-days: 7
+      # Leave qualification and its receipt ahead of the best-effort report.
+      - name: Report staging cold-load CWV
+        if: ${{ !cancelled() && (steps.qualify-private-listening.outcome == 'success' || steps.qualify-private-listening.outcome == 'failure') }}
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+          API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
+        run: |
+          if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
+            echo '::warning::Staging CWV collection failed or timed out.'
+          fi
