@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from apply_migration import ApplyError, ddl_sql, insert_sql, psql, transaction_body
+from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
 from nntune_test_site_sweep import FIXTURE_NAMES, MARKER, NNTuneCloudflare, connect, sweep
 from staging_apply import load_entries
 
@@ -67,7 +67,6 @@ def seed_database(site, password, fixtures):
         GRANT CONNECT ON DATABASE "{db}" TO "{runtime}";
         ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
     ''')
-    from apply_migration import connection_env
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
     owner = {**admin, 'PGDATABASE': db}
     psql(owner, f'''{ddl_sql(db)}

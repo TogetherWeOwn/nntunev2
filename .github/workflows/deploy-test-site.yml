@@ -14,10 +14,15 @@ on:
       sha: {description: Exact reviewed PR head SHA, required: true, type: string}
       lane_reset: {description: Sweep the named site before rebuilding, default: false, type: boolean}
 
-permissions: {contents: read, pull-requests: read}
+permissions: {contents: read, pull-requests: read} # Check out builds and verify the source PR.
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-ts-{0}', inputs.lane) || format('deploy-ts-ci-{0}', github.ref) }}
+  cancel-in-progress: false
 
 jobs:
   tests:
+    name: Test the deployment and smoke
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -28,6 +33,7 @@ jobs:
       - run: node --check .github/scripts/test_site_gateway.mjs
 
   build:
+    name: Build the reviewed revision
     needs: tests
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
@@ -88,19 +94,15 @@ jobs:
           retention-days: 1
 
   deploy:
+    name: Deploy and smoke the test site
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    concurrency:
-      group: deploy-ts-${{ inputs.lane }}
-      cancel-in-progress: false
     environment: {name: staging, deployment: false}
     steps:
       - *checkout
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: test-site-build
-          path: ${{ runner.temp }}/site-artifact
+        with: {name: test-site-build, path: '${{ runner.temp }}/site-artifact'}
       - *pnpm
       - *node
       - run: pnpm --dir apps/web install --frozen-lockfile --ignore-scripts
