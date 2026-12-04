@@ -12,6 +12,25 @@ GRANT, TRACK = "grant-fake", "track-1"
 AUDIO = bytes(range(256)) * 12
 
 
+class CatalogueCursorTest(unittest.TestCase):
+    def test_small_catalogue_fails_when_the_cursor_omits_the_second_track(self):
+        client = mock.Mock()
+        first = {"release_mbid": "release", "medium_no": 1, "track_no": 1, "mbid": "first"}
+        second = {**first, "track_no": 2, "mbid": "second"}
+        client.api.side_effect = [
+            (200, {}, {"items": [first, second], "next_cursor": None}),
+            (422, {}, None),
+            (200, {}, {"items": [first], "next_cursor": "next"}),
+            (200, {}, {"items": [], "next_cursor": None}),
+            (422, {}, None),
+        ]
+        with mock.patch.object(acc, "Client", return_value=client), mock.patch.object(acc, "track_read"), \
+                mock.patch.object(acc, "plays_suite"):
+            with self.assertRaisesRegex(acc.Failure, "track cursor did not return the next row"):
+                acc.run("https://staging.nntune.com", "ntk_fake", "first", 1)
+        client.api.assert_any_call("GET", "/v1/tracks?limit=1&cursor=next")
+
+
 class FakeStream(BaseHTTPRequestHandler):
     seen, content_range = [], None
 
