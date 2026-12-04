@@ -228,11 +228,10 @@ git diff --shortstat --find-renames --no-ext-diff --no-textconv origin/main...HE
 
 Use the actual base ref for a stacked PR. Add the insertions and deletions.
 If the raw diff exceeds 400 lines or 20 files, apply the
-[size exclusions](CONTRIBUTING.md#pull-request-size). Use the existing
-`pr-size-gate / gate` result for that head if the counted size is unclear.
-Split a diff that exceeds the counted limits before requesting independent
-review, or follow the documented size exception process. Repeat the size check
-when the head changes.
+[size exclusions](CONTRIBUTING.md#pull-request-size). If the counted size is
+unclear, open a draft PR and check `pr-size-gate / gate` on that head. Split
+diffs that exceed the counted limits before requesting independent review.
+Repeat the size check when the head changes.
 
 ## Security
 
