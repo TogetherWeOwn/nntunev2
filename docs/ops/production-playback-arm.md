@@ -102,5 +102,6 @@ play-grant secret, the route answers 500 to any `/play/` request and serves
 no bytes.
 
 To switch headless playback off, clear the variable and run `api-arm` again,
-or run `api-disarm`. Revoking a key in `/v1/credentials` stops that key at
-once without a deploy.
+or run `api-disarm`. Revoking a key in `/v1/credentials` stops that key's API
+calls at once without a deploy, including grant renewals. A play grant already
+issued stays valid until its own `expires_at`.
