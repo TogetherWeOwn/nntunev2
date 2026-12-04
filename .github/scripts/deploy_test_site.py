@@ -54,8 +54,7 @@ def fixture_objects():
 def seed_database(site, password):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
-    maintenance = connect()
-    maintenance.query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
+    connect().query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
         CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
         COMMENT ON DATABASE "{db}" IS '{MARKER}{dt.datetime.now(dt.timezone.utc).isoformat()}';
         REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
@@ -120,10 +119,9 @@ def deploy(key, sha, subdomain, artifact):
     if not re.fullmatch(r'[a-f0-9]{32}', id_) or not api(cloud, 'GET', f'hyperdrive/configs/{id_}')['caching']['disabled']:
         raise RuntimeError('Hyperdrive cache-disabled readback failed')
     config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
-    audio = f'r2/buckets/{site}-audio'
     api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
     for name, data in fixtures:
-        api(cloud, 'PUT', f'{audio}/objects/{name}', data, 'audio/flac')
+        api(cloud, 'PUT', f'r2/buckets/{site}-audio/objects/{name}', data, 'audio/flac')
     api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
     api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
 
