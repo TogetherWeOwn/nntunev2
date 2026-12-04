@@ -91,9 +91,9 @@ jobs:
           gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls" -f state=all -f "head=$GITHUB_REPOSITORY_OWNER:$branch" |
             jq -e --argjson pr "$PR" 'flatten | map(.number) == [$pr]' >/dev/null
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" | jq -e --arg sha "$SHA" '
-            flatten | map(select(.state != "COMMENTED" and (.author_association == "OWNER" or .author_association == "MEMBER"))) |
-            group_by(.user.login) | map(max_by(.id) | select(.commit_id == $sha)) |
-            any(.[]; .state == "APPROVED") and all(.[]; .state != "CHANGES_REQUESTED")' >/dev/null
+            flatten | map(select((.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED") and
+              (.author_association == "OWNER" or .author_association == "MEMBER"))) | group_by(.user.login) | map(max_by(.id)) |
+            any(.[]; .state == "APPROVED" and .commit_id == $sha) and all(.[]; .state != "CHANGES_REQUESTED")' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$SHA" --argjson pr "$PR" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY" '
             .head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and
             .event == "pull_request" and .conclusion == "success" and .path == ".github/workflows/deploy-test-site.yml" and
