@@ -16,6 +16,11 @@ on:
   schedule:
     - cron: '37 3 * * *'
   workflow_dispatch:
+    inputs:
+      mirror-test-site:
+        description: Save the normal API and MB bundles for an isolated mirror test site
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -2771,6 +2776,23 @@ jobs:
         with:
           name: ${{ steps.api-candidate.outputs.name }}
           path: ${{ steps.api-candidate.outputs.path }}
+          retention-days: 2
+          compression-level: 1
+          if-no-files-found: error
+      - name: Upload mirror test site bundles
+        if: matrix.leg == 'bundles' && github.event_name == 'workflow_dispatch' && inputs.mirror-test-site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mirror-test-site-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            workers/api/build/index.js
+            workers/api/build/index_bg.wasm
+            workers/api/build/package.json
+            workers/api/build/worker/shim.mjs
+            workers/mb/build/index.js
+            workers/mb/build/index_bg.wasm
+            workers/mb/build/package.json
+            workers/mb/build/worker/shim.mjs
           retention-days: 2
           compression-level: 1
           if-no-files-found: error
