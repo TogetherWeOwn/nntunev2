@@ -211,6 +211,12 @@ config = "apps/web/wrangler.toml"
 binding = "ASSETS"
 type = "assets"
 
+[[worker.binding]]
+binding = "SESSION_API"
+type = "service"
+staging = "nntune-api-staging"
+prod = "nntune-api"
+
 [[worker]]
 name = "youtube"
 config = "workers/youtube/wrangler.toml.example"

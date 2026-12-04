@@ -405,13 +405,16 @@ test('a regression during the release watch restores the verified previous Worke
   assert.equal(transport.calls.filter((method) => method === 'POST').length, 1);
 });
 
-test('a previous app version may carry only the Web Analytics token next to its assets', async (t) => {
+test('a previous app version accepts the exact session service and Web Analytics bindings', async (t) => {
+  const session = { name: 'SESSION_API', type: 'service', service: 'nntune-api', environment: 'production' };
   for (const add of ['push', 'unshift']) { // Either binding order is the same set.
     const accept = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
-    accept.seed.bindings[add]({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' });
+    accept.seed.bindings[add]({ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' }, session);
     await accept.run('record', {}, now, async () => 0);
   }
-  for (const extra of [{ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'plain_text' }, { name: 'OTHER', type: 'secret_text' }]) {
+  for (const extra of [{ name: 'CF_WEB_ANALYTICS_TOKEN', type: 'plain_text' },
+    { name: 'OTHER', type: 'secret_text' }, { ...session, service: 'nntune-api-staging' },
+    { ...session, environment: 'staging' }]) {
     const reject = finalSmokeFixture(t, rollbackFixture, 'ack', 'previous');
     reject.seed.bindings.push(extra);
     await assert.rejects(reject.run('record', {}, now, async () => 0), /Previous version drifted/);

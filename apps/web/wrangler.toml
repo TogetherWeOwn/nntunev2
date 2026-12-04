@@ -2,7 +2,7 @@
 # `pnpm --dir apps/web build`, then `wrangler deploy --env <staging|production>`
 # (see .github/workflows/deploy.yml). `main`/`assets` paths are the
 # adapter-cloudflare output layout (svelte.dev/docs/kit/adapter-cloudflare).
-# No secrets here: the web frontend needs no bindings yet.
+# The session service binding lets the Web Worker validate app cookies.
 name = "nntune-web"
 main = ".svelte-kit/cloudflare/_worker.js"
 compatibility_date = "2026-10-01"
@@ -35,8 +35,16 @@ name = "nntune-web-staging"
 pattern = "staging.nntune.com/*"
 zone_name = "nntune.com"
 
+[[env.staging.services]]
+binding = "SESSION_API"
+service = "nntune-api-staging"
+
 [env.production]
 name = "nntune-web"
+
+[[env.production.services]]
+binding = "SESSION_API"
+service = "nntune-api"
 
 [env.production.observability]
 enabled = true

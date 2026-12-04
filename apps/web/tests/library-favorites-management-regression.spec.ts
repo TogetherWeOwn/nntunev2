@@ -7,6 +7,7 @@ const ITEMS = [
 	{ id: 'focus-charlie', title: 'Charlie Song' }
 ];
 const KEY = 'nntune.library.favorites.v1.focus-account';
+const libraryStartupRequests = ['GET /library/__data.json', 'GET /api/library'];
 const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
 const shelfUnstar = (page: Page, id: string) => page.locator(`[data-testid="favorite-item"][data-id="${id}"]`).getByRole('button', { name: /^Unstar / });
 const view = (page: Page) => page.getByRole('combobox', { name: 'Show', exact: true });
@@ -102,7 +103,7 @@ test('[FM-R05] keyboard zero-match reset focuses the persistent selector and pre
 	await expect(view(page)).toBeFocused();
 	expect(await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '[]'), KEY)).toEqual(['hidden-library-id']);
 	expect(await queueState(page)).toEqual(before);
-	expect(h.requests).toEqual(['GET /api/library']);
+	expect(h.requests).toEqual(libraryStartupRequests);
 	expect(h.errors).toEqual([]);
 });
 
@@ -138,7 +139,7 @@ test('[FM-R02] held background refresh exposes loading, suspends all four queue 
 	await expect(page.locator('button:has-text("Shuffle upcoming") + p')).toHaveAttribute('aria-live', 'polite');
 	await expect(view(page)).toBeFocused();
 	expect(await queueState(page)).toEqual(before);
-	expect(h.requests).toEqual(['GET /api/library', 'GET /api/library']);
+	expect(h.requests).toEqual([...libraryStartupRequests, 'GET /api/library']);
 	expect(h.errors).toEqual([]);
 });
 
@@ -159,7 +160,7 @@ test('[FM-R03] access refusal clears pending confirmation, old feedback and favo
 	await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeHidden();
 	await expect(page.getByTestId('favorites-section').getByRole('status')).toHaveCount(0);
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	expect(h.requests).toEqual(['GET /api/library', 'GET /api/library', 'GET /api/library']);
+	expect(h.requests).toEqual([...libraryStartupRequests, 'GET /api/library', 'GET /api/library']);
 	expect(h.errors).toEqual([]);
 });
 
@@ -174,6 +175,6 @@ test('[FM-R04] shelf removal focuses the next item at its position, then the pre
 	await page.keyboard.press('Enter');
 	await expect(page.getByTestId('favorites-section').getByRole('heading')).toBeFocused();
 	expect(await queueState(page)).toEqual(before);
-	expect(h.requests).toEqual(['GET /api/library']);
+	expect(h.requests).toEqual(libraryStartupRequests);
 	expect(h.errors).toEqual([]);
 });

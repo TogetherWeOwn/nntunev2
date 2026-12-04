@@ -267,7 +267,10 @@ async function expectNoPlayback(page: Page, harness: Harness): Promise<void> {
 	await settle(page);
 	expect(await probeState(page)).toEqual({ media: [], positions: [], sources: [] });
 	await expect(page.locator('audio')).toHaveCount(0);
-	expect(harness.requests).toEqual(['GET /api/library']);
+	expect(harness.requests).toEqual([
+		expect.stringMatching(/^GET \/library\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/),
+		'GET /api/library'
+	]);
 	expect(harness.errors).toEqual([]);
 }
 

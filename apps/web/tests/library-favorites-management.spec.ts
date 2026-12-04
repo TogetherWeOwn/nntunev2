@@ -142,6 +142,8 @@ async function open(page: Page) {
 	await expectRows(page, ALL);
 }
 
+const libraryPageDataRequest = /^GET \/library\/__data\.json(?:\?x-sveltekit-invalidated=10)?$/;
+
 async function queueState(page: Page) {
 	return page.evaluate(() => {
 		const rows = [...document.querySelectorAll('[data-testid="queue-item"]')];
@@ -270,7 +272,7 @@ test('[FM-B00] control: scoped favorites and distinct shelf queue-add still dedu
 	await favorite(page, 'manage-bravo').locator('button, [role="button"], [role="option"]').first().click();
 	expect((await queueState(page)).ids).toEqual(['manage-mike', 'manage-alpha', 'manage-zulu', 'manage-bravo']);
 	expect((await queueState(page)).currentId).toBe('manage-alpha');
-	expect(h.requests).toEqual(['GET /api/library']);
+	expect(h.requests).toEqual([expect.stringMatching(libraryPageDataRequest), 'GET /api/library']);
 });
 
 test('[FM-B01] favorites-only preserves each chosen ordering and updates main-row star counts without touching queue/cache', async ({ page }) => {
@@ -494,7 +496,12 @@ test('[FM-B09] refresh retains filter/focus/queue and does not announce manageme
 	await localAction(page, h, () => unstar(page, 'manage-mike').click());
 	await expectRows(page, []);
 	await count(page, 0);
-	expect(h.requests).toEqual(['GET /api/library', 'GET /api/library', 'GET /api/library']);
+	expect(h.requests).toEqual([
+		expect.stringMatching(libraryPageDataRequest),
+		'GET /api/library',
+		'GET /api/library',
+		'GET /api/library'
+	]);
 });
 
 test('[FM-B10] loading/error/retry and a genuinely empty library keep their existing semantics', async ({ page }) => {
