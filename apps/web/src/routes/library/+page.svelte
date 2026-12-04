@@ -102,6 +102,7 @@
 	let collectionFilter = $state<CollectionFilter | 'tracks' | 'saved-albums'>('tracks');
 	let albumQuery = $state('');
 	let queueHost = $state<ReturnType<typeof LibraryQueueHost>>();
+	let overviewToggle = $state<HTMLButtonElement>();
 	const showingTracks = $derived.by(() => collectionFilter === 'tracks' || (collectionFilter === 'saved-albums' && !memberAlbumView));
 	let libraryTypeGroup: HTMLDivElement | undefined = $state();
 	let collectionReceipt = $state<LibraryRefreshUpdate['runIfCurrent']>();
@@ -1714,7 +1715,7 @@
 				<h1 class="nt-workbench-title">Your Library</h1>
 				<p>{albums.length} {albums.length === 1 ? 'album' : 'albums'} · {trackCountLabel(items.length)}</p>
 			</div>
-			<button class="nt-button nt-button--ghost queue-toggle" type="button" onclick={() => void queueHost?.togglePanel()}>
+			<button class="nt-button nt-button--ghost queue-toggle" type="button" bind:this={overviewToggle} onclick={() => void queueHost?.togglePanel()}>
 				<Icon name="list-music" size={18} /> Queue
 			</button>
 		</header>
@@ -2211,7 +2212,7 @@
 		<h2 class="nt-workbench-heading">Queue</h2>
 		{#each queue.tracks.slice(start, start + 5) as track, offset (track.id)}
 			{@const current = offset === 0 && queue.currentIndex >= 0}
-			{#if offset === 0 || offset === 1}<p class="nt-workbench-eyebrow">{current ? 'Now playing' : 'Up next'}</p>{/if}
+			{#if current || offset === Number(queue.currentIndex >= 0)}<p class="nt-workbench-eyebrow">{current ? 'Now playing' : 'Up next'}</p>{/if}
 			<button class="queue-preview" class:current aria-current={current ? 'true' : undefined}
 				type="button" onclick={() => void playQueuedTrack(track.id)}>
 				<Artwork src={track.artworkUrl ?? libraryArt(items.find(({ id }) => id === track.id) ?? {}, 250)} />
@@ -2219,7 +2220,7 @@
 			</button>
 		{:else}<p>Queue is empty</p>{/each}
 	{/snippet}
-	<LibraryQueueHost bind:this={queueHost} overview={memberAlbumView ? queueOverview : undefined} available={showQueue} {density} dismissMenu={() => playerQueue?.dismissTrackMenu()}>
+	<LibraryQueueHost bind:this={queueHost} overview={memberAlbumView ? queueOverview : undefined} {overviewToggle} available={showQueue} {density} dismissMenu={() => playerQueue?.dismissTrackMenu()}>
 		{#if showQueue}
 			<!--
 				The queue panel stays mounted across background refreshes (its

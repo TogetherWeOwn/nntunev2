@@ -10,6 +10,52 @@ function discovery(page: Page) {
 	return page.getByRole('region', { name: 'Discover your library' });
 }
 
+test('Home and Library open saved albums and preserve queue actions', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.addInitScript(() => sessionStorage.setItem('nntune.library.auth-context.v1', 'saved-albums-test'));
+	await page.route('**/api/library', (route) => route.fulfill({ json: [
+		{ id: 'first', title: 'First Song', release: 'Glass Harbor' },
+		{ id: 'second', title: 'Second Song', release: 'Low Tide' }
+	] }));
+	const primary = page.getByRole('navigation', { name: 'Primary', exact: true });
+	const library = primary.getByRole('link', { name: 'Your Library', exact: true });
+	const home = primary.getByRole('link', { name: 'Home', exact: true });
+	const main = page.getByRole('main');
+	const albums = main.getByRole('heading', { name: 'All albums' });
+	const panel = page.getByTestId('right-panel');
+	const close = panel.getByRole('button', { name: 'Close queue panel' });
+	const queue = main.getByRole('button', { name: 'Queue', exact: true });
+
+	await page.goto('/library');
+	await expect(page.getByTestId('library-item')).toHaveCount(2);
+	await home.click();
+	await discovery(page).getByRole('link', { name: 'Browse library' }).click();
+	await expect(page.getByTestId('library-item')).toHaveCount(2);
+	await home.click();
+	await library.click();
+	await expect(albums).toBeVisible();
+	await expect(close).toBeVisible();
+	await close.press('Escape');
+	await expect(queue).toBeFocused();
+	await queue.click();
+	await main.getByRole('button', { name: 'Tracks', exact: true }).click();
+	await expect(page.getByTestId('library-item')).toHaveCount(2);
+	await library.click();
+	await expect(albums).toBeVisible();
+	await main.getByRole('button', { name: 'Play Glass Harbor' }).click();
+	await expect(panel.getByRole('button', { name: 'First Song' })).toHaveAttribute('aria-current', 'true');
+	await main.getByRole('button', { name: 'Select', exact: true }).click();
+	await main.getByRole('checkbox', { name: 'Select Low Tide' }).check();
+	await main.getByRole('button', { name: 'Add to queue', exact: true }).click();
+	await expect(panel.getByRole('button', { name: 'Second Song' })).toBeVisible();
+	await main.getByRole('button', { name: 'Like', exact: true }).click();
+	await expect(main.getByRole('region', { name: 'Favorites', exact: true }).getByRole('button', { name: 'Second Song' })).toBeVisible();
+	await home.click();
+	await main.getByRole('link', { name: 'View album' }).click();
+	await expect(main.getByRole('searchbox', { name: 'Filter library' })).toHaveValue('Glass Harbor');
+	await expect(main.getByRole('button', { name: 'Play Low Tide' })).toHaveCount(0);
+});
+
 test('Home previews up to five catalogue rows in order and links to Search', async ({ page }) => {
 	await page.addInitScript(() => {
 		const context = 'home-discovery-test';

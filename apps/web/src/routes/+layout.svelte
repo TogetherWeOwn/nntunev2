@@ -310,7 +310,7 @@
 	}
 
 	function openLibraryAlbums(event: MouseEvent): void {
-		if (!ordinaryLinkClick(event) || page.route.id === '/library') return;
+		if (!ordinaryLinkClick(event)) return;
 		event.preventDefault();
 		void goto('/library', { state: { libraryAlbums: true } });
 	}

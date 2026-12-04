@@ -3,8 +3,9 @@
 	import { readRightPanel, setRightPanel } from '#lib/shell/right-panel.js';
 	import Icon from '#lib/design/Icon.svelte';
 
-	let { children, available, density, dismissMenu, overview }: {
-		children: Snippet; available: boolean; density: string; dismissMenu: () => HTMLElement | undefined; overview?: Snippet;
+	let { children, available, density, dismissMenu, overview, overviewToggle }: {
+		children: Snippet; available: boolean; density: string; dismissMenu: () => HTMLElement | undefined;
+		overview?: Snippet; overviewToggle?: HTMLButtonElement;
 	} = $props();
 
 	let wide = $state(false);
@@ -16,7 +17,6 @@
 	let projection: HTMLDivElement;
 	let fit: HTMLSpanElement;
 	let autoOpened = false;
-	let opener: HTMLElement | null = null;
 
 	// Move the route-owned subtree as a unit: re-rendering the snippet in a
 	// second host would reset queue selection, confirmation and copy feedback.
@@ -44,7 +44,7 @@
 		if (projection.parentElement !== inline) inline.append(projection);
 		expanded = false;
 		releaseSlot();
-		if (restoreToggle) (opener?.isConnected ? opener : toggle).focus();
+		if (restoreToggle) (overviewToggle ?? toggle).focus();
 		else if (focusInPanel || active === toggle) {
 			if (target instanceof HTMLElement && projection.contains(target)) target.focus();
 			if (!projection.contains(document.activeElement)) projection.focus();
@@ -66,7 +66,6 @@
 		if (expanded) return close(true);
 		if (!available || readRightPanel()) return;
 		if (!wide) return projection.focus();
-		opener = moveFocus && document.activeElement instanceof HTMLElement ? document.activeElement : null;
 		expanded = true;
 		setRightPanel(queuePanel);
 		await tick();
