@@ -53,7 +53,8 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
     };
     let first = now(source.start_fetch(&start(FetchKind::Track, "t1"))).unwrap();
     let (f1, f2) = (FileId::parse("f1").unwrap(), FileId::parse("f2").unwrap());
-    let unfinished = now(source.signed_link(&first.job_id, &f1, 1_000));
+    let clock = || 1_000;
+    let unfinished = now(source.signed_link(&first.job_id, &f1, &clock));
     assert_eq!(unfinished, Err(MusicSourceError::NotFound));
     let wire = r#"{"id":"sj-r1","type":"track","catalog_id":"t1","status":"done",
         "tracks":[{"status":"done","file":"f1","bytes":1}]}"#;
@@ -66,9 +67,9 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
         let refused = MusicSourceError::BadResponse("job does not match the request");
         assert_eq!(conflict, Err(refused));
     }
-    let unlisted = now(source.signed_link(&first.job_id, &f2, 1_000));
+    let unlisted = now(source.signed_link(&first.job_id, &f2, &clock));
     assert_eq!(unlisted, Err(MusicSourceError::NotFound));
-    let link = now(source.signed_link(&first.job_id, &f1, 1_000)).unwrap();
+    let link = now(source.signed_link(&first.job_id, &f1, &clock)).unwrap();
     assert!(link.is_usable(1_000));
 
     let ingest = FakeIngest::default();
@@ -79,6 +80,7 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
     .unwrap();
     let pulled = PulledFile {
         request_id: "r1".into(),
+        source_job_id: "sj-r1".into(),
         link,
         file,
         release_mbid: None,

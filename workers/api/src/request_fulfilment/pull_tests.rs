@@ -70,10 +70,10 @@ pub(super) fn body(chunks: &[&str]) -> impl Stream<Item = Result<Vec<u8>, ()>> {
 fn verify_stream_measures_length_and_digest_and_stops_at_an_overrun() {
     let ok = block_on(verify_stream(body(&["a", "bc"]), 3, None)).unwrap();
     assert_eq!((ok.bytes, ok.sha256.as_str()), (3, ABC));
-    for chunks in [&["ab", "cd"][..], &["ab"]] {
-        let r = block_on(verify_stream(body(chunks), 3, None));
-        assert_eq!(code(r), ("file_size_mismatch", false));
-    }
+    let r = block_on(verify_stream(body(&["ab", "cd"]), 3, None));
+    assert_eq!(code(r), ("file_size_mismatch", false));
+    let r = block_on(verify_stream(body(&["ab"]), 3, None));
+    assert_eq!(code(r), ("download_short", true));
     let overrun = body(&["abcd"]).chain(stream::iter([Err(())]));
     let r = block_on(verify_stream(overrun, 3, None));
     assert_eq!(

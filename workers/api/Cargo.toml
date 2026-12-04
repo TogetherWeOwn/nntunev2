@@ -121,6 +121,8 @@ serde_json = "1"
 # Test-only RNG for the KEK rotation acceptance fixtures (native tests only;
 # the crate itself uses getrandom, so this never ships to wasm32).
 rand = "0.10"
+# In-process music-source stub (wire contract v2) for the fulfilment tests.
+nntune-test-music-source = { version = "0.1.0", path = "../../crates/nntune-test-music-source" }
 
 # Native disposable-Postgres acceptance tests only (registration/enrollment
 # transaction tests and the session refresh-retry suite). Never enable Tokio's

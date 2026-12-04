@@ -12,6 +12,8 @@ pub(crate) mod fixtures;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod live_stub_tests;
 mod matching;
 #[cfg(test)]
 mod matching_tests;
@@ -35,12 +37,14 @@ mod pull_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+mod regrant;
 mod review;
 #[cfg(test)]
 mod review_tests;
 mod seams;
 mod transitions;
 mod worker;
+mod worker_download;
 #[cfg(test)]
 mod worker_edge_tests;
 #[cfg(test)]
@@ -58,9 +62,11 @@ pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
 pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
+pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
 pub use transitions::POLL_SECS;
 pub use worker::{run_tick, TickReport};
+pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
 
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};

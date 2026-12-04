@@ -44,7 +44,12 @@ struct FakeRegrant {
 }
 
 impl Regrant for FakeRegrant {
-    async fn regrant(&self, file: &PulledFile, now: u64) -> Result<SignedLink, HandoffError> {
+    async fn regrant(
+        &self,
+        file: &PulledFile,
+        now_unix: &dyn Fn() -> u64,
+    ) -> Result<SignedLink, HandoffError> {
+        let now = now_unix();
         self.asked.borrow_mut().push(file.request_id.clone());
         let mut fresh = link("https://src.example/f/2");
         fresh.expires_at_unix = if self.stale.get() { now } else { now + 60 };
@@ -106,6 +111,7 @@ fn pulled(request: &str, file: &str, bytes: Option<u64>, sha256: Option<&str>) -
     first.expires_at_unix = clock() + 60;
     PulledFile {
         request_id: request.into(),
+        source_job_id: "sj-1".into(),
         link: first,
         file: FileProgress {
             file_id,

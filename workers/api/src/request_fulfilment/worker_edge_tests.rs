@@ -331,7 +331,7 @@ fn links_are_judged_by_the_trusted_clock_not_the_tick() {
     let now = POLL_SECS as u64 + 7;
     d.clock = vec![now].into();
     block_on(run_tick(&d, POLL_SECS)).unwrap();
-    assert_eq!(*d.source.links.borrow(), [("f1".into(), now + 30)]);
+    assert_eq!(*d.source.links.borrow(), [("f1".into(), now)]);
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
 }
 

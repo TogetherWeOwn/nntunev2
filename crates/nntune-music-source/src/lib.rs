@@ -112,15 +112,13 @@ pub trait MusicSource {
     async fn start_fetch(&self, request: &FetchRequest) -> Result<FetchJob, MusicSourceError>;
     /// Authoritative job state. Callers poll it.
     async fn job_status(&self, job: &JobId) -> Result<FetchJob, MusicSourceError>;
-    /// A short-lived signed link for one finished file, read from the job's
-    /// file listing. `now_unix` is the caller's trusted clock: a link that is
-    /// already expired or declares a lifetime over
-    /// [`link::MAX_LINK_LIFETIME_S`] is rejected on receipt. Check
+    /// Fetch a file's signed link. Read the trusted clock `now_unix` on receipt
+    /// to reject expired or overlong grants. Check
     /// [`SignedLink::is_usable`] again before each download.
     async fn signed_link(
         &self,
         job: &JobId,
         file: &FileId,
-        now_unix: u64,
+        now_unix: &dyn Fn() -> u64,
     ) -> Result<SignedLink, MusicSourceError>;
 }

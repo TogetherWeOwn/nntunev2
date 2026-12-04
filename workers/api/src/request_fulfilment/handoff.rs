@@ -30,10 +30,14 @@ pub trait Download {
 }
 
 /// A fresh grant for `file` (the source's `signed_link` for its job and
-/// file). Links live at most 300 s, so pass two never reuses pass one's.
+/// file). Read the trusted clock when the grant arrives.
 #[allow(async_fn_in_trait)] // Isolate-local I/O.
 pub trait Regrant {
-    async fn regrant(&self, file: &PulledFile, now_unix: u64) -> Result<SignedLink, HandoffError>;
+    async fn regrant(
+        &self,
+        file: &PulledFile,
+        now_unix: &dyn Fn() -> u64,
+    ) -> Result<SignedLink, HandoffError>;
 }
 
 /// NNTune's own ingest of one verified file (programmatic ingest session,
@@ -98,7 +102,7 @@ where
             file: &file.file,
             release_mbid: file.release_mbid.as_deref(),
         };
-        let fresh = self.regrant.regrant(file, (self.now_unix)()).await?;
+        let fresh = self.regrant.regrant(file, &self.now_unix).await?;
         let body = held_to(open(&fresh).await?, &verified);
         self.sink.ingest(&ticket, meta, &verified, body).await?;
         Ok(ticket)

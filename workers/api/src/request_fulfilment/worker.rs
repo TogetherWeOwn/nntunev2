@@ -226,9 +226,8 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                 let Ok(file_id) = FileId::parse(&files[i].file_id) else {
                     return Ok(fail(keep(files), "invalid_source_id", now));
                 };
-                // Slack for the client's pre-reply clock; a fresh read then judges.
                 let clock = || deps.now_unix().unwrap_or(u64::try_from(now).unwrap_or(0));
-                let sent = deps.source().signed_link(&job_id, &file_id, clock() + 30);
+                let sent = deps.source().signed_link(&job_id, &file_id, &clock);
                 let link = match sent.await {
                     Ok(link) if link.is_usable(clock()) => link,
                     // The client reports a link it rejects as a bad response.
@@ -239,6 +238,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                 };
                 let pulled = PulledFile {
                     request_id: job.request_id.clone(),
+                    source_job_id: source_job_id.clone(),
                     link,
                     file: files[i].clone(),
                     release_mbid: chosen.release_mbid.clone(),

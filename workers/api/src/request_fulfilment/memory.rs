@@ -307,8 +307,9 @@ impl MusicSource for MemorySource {
         &self,
         job: &JobId,
         file: &FileId,
-        now_unix: u64,
+        now_unix: &dyn Fn() -> u64,
     ) -> Result<SignedLink, MusicSourceError> {
+        let now_unix = now_unix();
         self.links.borrow_mut().push((file.to_string(), now_unix));
         if let Some(e) = self.link_errors.borrow_mut().remove(file.as_str()) {
             return Err(e);
