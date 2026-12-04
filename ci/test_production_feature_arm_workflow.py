@@ -184,6 +184,18 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         (step,) = [s for s in self.jobs["production"]["steps"] if s.get("name", "").startswith(prefix)]
         return step
 
+    def test_production_needs_the_owner_digest_scope_probe(self):
+        probe = self.jobs["secret-scope"]
+        self.assertEqual(probe["environment"], {"name": "secret-scope-probe", "deployment": False})
+        self.assertIn("secret-scope", self.jobs["production"]["needs"])
+        (step,) = probe["steps"]
+        self.assertEqual(step["env"], {"FALLBACK_OWNER_INVITE":
+                                       "${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}"})
+        for present, ok in (("true", False), ("false", True)):
+            result = subprocess.run(["bash", "-c", step["run"]], env={"FALLBACK_OWNER_INVITE": present},
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode == 0, ok)
+
     def test_preflight_refuses_the_flag_outside_the_environment(self):
         (guard,) = [s for s in self.jobs["preflight"]["steps"] if "UNPROTECTED_APPROVAL" in s.get("env", {})]
         # Each approval-scoped variable is an independent veto: an `&&` would let one through alone.

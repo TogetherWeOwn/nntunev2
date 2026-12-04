@@ -741,8 +741,8 @@ applies use the same `apply_migration.py` path once their gate opens.
 Migration 0028 adds `users.role` (`member` default). The admin API can
 change roles only for an existing admin, and an admin can never change
 their own role through it — so the **first** admin in each environment is
-promoted by the operator after the owner has enrolled using the protected
-email-bound launch invitation.
+promoted by the operator after the owner has enrolled (in production,
+using the protected email-bound launch invitation).
 
 **Staging ordering (do not reorder):** the owner account must exist and be
 promoted **before** `INVITES_REQUIRED` is flipped on in staging. Once invites are required, signup needs a code, codes are

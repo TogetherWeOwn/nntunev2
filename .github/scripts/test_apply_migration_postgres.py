@@ -163,6 +163,12 @@ def run_owner_invitation_case(env):
     """)
     expect_bootstrap_refused(restore=True, backup_at=10000000400)  # Another invitation's promotion.
     run_psql(env, "DELETE FROM public.audit_log WHERE at = 9999999999;")
+    run_psql(env, """
+        INSERT INTO public.invite_codes (code_hash, used, created_at, expires_at, issued_by)
+        VALUES (repeat('c', 64), false, 3, 100, 'owner');
+    """)
+    expect_bootstrap_refused(restore=True)  # The new admin has already issued an invitation.
+    run_psql(env, "DELETE FROM public.invite_codes WHERE issued_by = 'owner';")
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
     bootstrap(restore=True, backup_at=int(time.time()) + 400)
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
