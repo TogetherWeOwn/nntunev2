@@ -1,0 +1,88 @@
+name: API Wasm measurement
+
+on:
+  push:
+    branches: [perf/api-wasm-measurement]
+    paths: [.github/workflows/api-wasm-measurement.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        variant: [baseline, release-s, release-z, abort-strip, features, base64, binaryen-oz, cold-deps]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Worker Rust
+        run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
+      - name: Prepare canonical Worker tools
+        run: python3 -I .github/scripts/worker_tools.py install
+      - name: Build and measure API release
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          api=workers/api/Cargo.toml
+          ingest=workers/ingest/Cargo.toml
+          case "$VARIANT" in
+            baseline) ;;
+            release-s) export CARGO_PROFILE_RELEASE_OPT_LEVEL=s ;;
+            release-z) export CARGO_PROFILE_RELEASE_OPT_LEVEL=z ;;
+            abort-strip)
+              export CARGO_PROFILE_RELEASE_PANIC=abort
+              export CARGO_PROFILE_RELEASE_STRIP=symbols
+              ;;
+            features)
+              sed -i '/^futures-util = "0.3"$/d' "$api"
+              sed -i 's/^futures-util = "0.3"$/futures-util = { version = "0.3", default-features = false, features = ["std"] }/' "$ingest"
+              sed -i 's/^base64 = "0.23"$/base64 = { version = "0.23", default-features = false, features = ["std"] }/' "$api"
+              sed -i 's/^base64 = "=0.23.1"$/base64 = { version = "=0.23.1", default-features = false, features = ["std"] }/' "$ingest"
+              ;;
+            base64)
+              cargo fetch --locked --manifest-path "$api"
+              sed -i 's/^base64 = "0.23"$/base64 = "=0.22.1"/' "$api"
+              sed -i 's/^base64 = "=0.23.1"$/base64 = "=0.22.1"/' "$ingest"
+              cargo update --offline --workspace --manifest-path "$api"
+              git diff -- workers/api/Cargo.lock
+              ;;
+            binaryen-oz) sed -i 's/^wasm-opt = \["-O"\]$/wasm-opt = ["-Oz"]/' "$api" ;;
+            cold-deps)
+              for package in icu_normalizer icu_properties quick-xml xml; do
+                printf '\n[profile.release.package.%s]\nopt-level = "z"\n' "$package" >> "$api"
+              done
+              ;;
+            *) exit 2 ;;
+          esac
+          if [[ "$VARIANT" != baseline && "$VARIANT" != release-s && "$VARIANT" != release-z && "$VARIANT" != abort-strip ]]; then
+            if git diff --quiet -- "$api" "$ingest"; then
+              echo '::error::The selected variant did not change either manifest.'
+              exit 1
+            fi
+          fi
+          (cd workers/api && worker-build --release -- --locked --features encrypted-upload-caller) 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
+          wasm=workers/api/build/index_bg.wasm
+          raw=$(wc -c < "$wasm")
+          gzip=$(gzip -9nc "$wasm" | wc -c)
+          digest=$(sha256sum "$wasm")
+          printf 'API Wasm %s: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
+            "$VARIANT" "$raw" "$gzip" "${digest%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-wasm-${{ matrix.variant }}
+          path: workers/api/build/
+          if-no-files-found: error
+          retention-days: 2
