@@ -248,6 +248,7 @@ SESSION_TTL_SECS = "86400"
 #                                 side keeps windows pending (nothing
 #                                 meters, nothing is lost permanently).
 #   EMAIL_API_KEY                 transactional email provider key (magic-link delivery)
+#   OWNER_BOOTSTRAP_EMAIL          protected owner mailbox for first-admin enrollment
 #   QA_AUTH_TOKEN                 bearer for POST /api/test-codes (staging QA
 #                                 seam only). High-entropy; same value as the
 #                                 e2e-staging QA_AUTH_TOKEN secret. Staged only

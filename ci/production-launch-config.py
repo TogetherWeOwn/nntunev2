@@ -87,7 +87,19 @@ def first_launch_api_secrets(env):
         "SESSION_SECRET_BASE64": canonical_api_key(env, "SESSION_SECRET_BASE64"),
         "VAULT_KEK_BASE64": canonical_api_key(env, "VAULT_KEK_BASE64", exact_length=True),
         **mail,
+        **owner_bootstrap_secrets(env),
     }
+
+
+def owner_bootstrap_secrets(env):
+    owner = env.get("PRODUCTION_ACCESS_OWNER_EMAIL", "").strip().lower()
+    if not owner:
+        return {}
+    if (len(owner.encode()) > 254 or not re.fullmatch(r"[^\s@]+@[^\s@]+", owner)
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in owner)
+            or "." not in owner.split("@")[1]):
+        raise ValueError("Production owner email is invalid")
+    return {"OWNER_BOOTSTRAP_EMAIL": owner}
 
 
 def api_config(env, *, verified_hyperdrive_ids):
@@ -400,6 +412,7 @@ def main():
     parser.add_argument("--verified-hyperdrive-id", action="append", default=[])
     parser.add_argument("--kofra-secrets-file", type=Path)
     parser.add_argument("--api-secrets-file", type=Path)
+    parser.add_argument("--owner-bootstrap-secrets-file", type=Path)
     args = parser.parse_args()
     targets = {"stream": stream_config, "kofra-storage": kofra_storage, "edge": edge_plan}
     try:
@@ -418,9 +431,19 @@ def main():
             if args.target not in ("api", "stream"):
                 raise ValueError("Kofra secrets require a Worker target")
             secrets = kofra_secrets(os.environ, args.target, result)
+            if args.target == "api":
+                secrets.update(owner_bootstrap_secrets(os.environ))
             os.umask(0o077)
             with args.kofra_secrets_file.open("x", encoding="ascii") as output:
                 json.dump(secrets, output)
+        if args.owner_bootstrap_secrets_file:
+            if args.target != "api":
+                raise ValueError("Owner bootstrap secrets require the API target")
+            secrets = owner_bootstrap_secrets(os.environ)
+            if secrets:
+                os.umask(0o077)
+                with args.owner_bootstrap_secrets_file.open("x", encoding="ascii") as output:
+                    json.dump(secrets, output)
     except ValueError as error:
         sys.exit(str(error))
     print(json.dumps(result, indent=2))

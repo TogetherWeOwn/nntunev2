@@ -1,6 +1,9 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 
@@ -120,6 +123,26 @@ class ProductionLaunchConfig(unittest.TestCase):
             "VAULT_KEK_BASE64": _b64.urlsafe_b64encode(vault).decode().rstrip("="),
         })
         self.assertEqual(launch.first_launch_api_secrets(rendered), rendered)
+        armed = launch.first_launch_api_secrets(env | {
+            "PRODUCTION_ACCESS_OWNER_EMAIL": " Owner@Example.Test ",
+        })
+        self.assertEqual(armed, rendered | {"OWNER_BOOTSTRAP_EMAIL": "owner@example.test"})
+        with self.assertRaisesRegex(ValueError, "Production owner email is invalid"):
+            launch.first_launch_api_secrets(env | {"PRODUCTION_ACCESS_OWNER_EMAIL": "bad"})
+
+    def test_routed_api_keeps_the_owner_email_in_the_secret_bundle(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work, "api-secrets.json")
+            email = "owner@example.test"
+            result = subprocess.run(
+                [sys.executable, "-I", str(Path(launch.__file__)), "api",
+                 "--verified-hyperdrive-id", APP_DB, "--owner-bootstrap-secrets-file", str(path)],
+                env=BASE | {"PRODUCTION_ACCESS_OWNER_EMAIL": email},
+                check=True, capture_output=True, text=True,
+            )
+            self.assertNotIn(email, result.stdout)
+            self.assertEqual(json.loads(path.read_text()), {"OWNER_BOOTSTRAP_EMAIL": email})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
     def test_first_launch_api_secrets_refuse_invalid_key_material(self):
         valid = _b64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
