@@ -1111,7 +1111,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     // Older pushes already admitted or queued use this workflow-level key.
     const olderWriterGroup = 'deploy-staging-main';
     const mainRef = 'refs/heads/main';
-    const lanes = ['staging-web', 'staging-api', 'staging-mb', 'staging-ingest', 'staging-stream', 'post-deploy-e2e', 'post-deploy-private-music'];
+    const lanes = ['staging-web-build', 'staging-web', 'staging-api', 'staging-mb', 'staging-ingest', 'staging-stream', 'post-deploy-e2e', 'post-deploy-private-music'];
     const dispatchFormat = "format('{0}-gate-{1}', github.workflow, github.ref)";
     const identityModes = ['upload', 'all', 'app'];
     const identityWriter = `contains(fromJSON('${JSON.stringify(identityModes)}'), inputs.private_trial_identity_mode)`;
@@ -2038,6 +2038,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       'staging-restoration-evidence',
       'staging-stream',
       'staging-web',
+      'staging-web-build',
     ]);
     for (const name of names) {
       expect(name, `job ${name} must not look like a backend deploy lane`).not.toMatch(
