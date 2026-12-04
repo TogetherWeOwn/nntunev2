@@ -34,6 +34,7 @@ impl Download for StubDownload {
 #[derive(Default)]
 struct KeepSink {
     kept: RefCell<Vec<(String, Vec<u8>)>>,
+    wait_for_second: std::cell::Cell<bool>,
 }
 
 impl IngestSink for KeepSink {
@@ -54,8 +55,14 @@ impl IngestSink for KeepSink {
         Ok(())
     }
     async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
-        let kept = self.kept.borrow().iter().any(|(t, _)| t == ticket);
-        Ok(kept.then_some(IngestStatus::Playable))
+        let kept = self.kept.borrow().iter().position(|(t, _)| t == ticket);
+        Ok(kept.map(|index| {
+            if index == 1 && self.wait_for_second.get() {
+                IngestStatus::Pending
+            } else {
+                IngestStatus::Playable
+            }
+        }))
     }
 }
 
@@ -267,6 +274,11 @@ fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
         }
     ));
     d.wire.now.set(T0 + POLL_SECS as u64);
+    d.ingest.sink.wait_for_second.set(true);
+    tick(&d, &lease, "partial");
+    assert_eq!(d.store.job("r1").unwrap().state.as_str(), "ingesting");
+    d.ingest.sink.wait_for_second.set(false);
+    d.wire.now.set(T0 + 2 * POLL_SECS as u64);
     tick(&d, &lease, "finish");
     assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
     let kept = d.ingest.sink.kept.borrow();

@@ -1,7 +1,7 @@
 //! The mirror lookup against real mirror tables, on the fulfilment CI
 //! step's template copy of the migrated `nntune_ci`.
 
-use nntune_music_source::{Isrc, MatchBasis, MatchOutcome, ReviewReason};
+use nntune_music_source::{Isrc, JobFile, MatchBasis, MatchOutcome, ReviewReason};
 
 use super::fixtures::track;
 use super::{Mirror, PgMirror, Target, TargetHints, TargetKind};
@@ -94,9 +94,16 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         Some(MatchOutcome::Match { release_mbid, recording_mbid, .. })
             if release_mbid == RELEASE && recording_mbid == REC
     ));
-    let mut first = super::worker_tests::file("f1", 1);
+    use super::worker_tests::file;
+    let matches = async |files: &[JobFile]| mirror.album_files_match(RELEASE, files).await.unwrap();
+    let (mut first, mut second) = (file("f1", 1), file("f2", 2));
     first.isrc = Some(Isrc::parse(ISRC).unwrap());
-    assert!(!mirror.album_files_match(RELEASE, &[first]).await.unwrap());
+    assert!(!matches(&[first.clone()]).await);
+    assert!(!matches(&[first.clone(), second.clone()]).await);
+    second.isrc = Some(Isrc::parse("USAAA8700002").unwrap());
+    assert!(matches(&[first.clone(), second.clone()]).await);
+    second.track_number = first.track_number;
+    assert!(!matches(&[first, second]).await);
 }
 
 const TWIN: [&str; 5] = [

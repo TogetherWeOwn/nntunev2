@@ -26,9 +26,8 @@ pub trait Mirror {
     ) -> Result<Option<MatchOutcome>, StoreError> {
         Ok(None)
     }
-    async fn album_files_match(&self, _: &str, files: &[JobFile]) -> Result<bool, StoreError> {
-        Ok(!files.is_empty())
-    }
+    async fn album_files_match(&self, release: &str, files: &[JobFile])
+        -> Result<bool, StoreError>;
 }
 
 /// One finished source file handed to the existing ingest.

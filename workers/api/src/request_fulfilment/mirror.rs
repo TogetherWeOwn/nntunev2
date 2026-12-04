@@ -277,11 +277,8 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         ) else {
             return Ok(None);
         };
-        let (Ok(disc_no), Ok(track_no)) = (i16::try_from(disc), i16::try_from(slot)) else {
-            return Ok(None);
-        };
-        let duration = track.duration_ms.and_then(|ms| i32::try_from(ms).ok());
-        let target_is_release = target.kind == TargetKind::Release;
+        let duration = track.duration_ms.map(i64::from);
+        let tolerance = i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS);
         let rows = self
             .rows(
                 "SELECT r.mbid::text AS release, rec.mbid::text AS recording
@@ -293,21 +290,18 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
                  OR (NOT $1 AND rec.mbid = $2::text::uuid AND rec.release_mbid = r.mbid))
                AND t.medium_no = $3 AND t.track_no = $4
                AND lower(btrim(r.title)) = lower(btrim($6))
-               AND ($7::int4 IS NULL OR rec.duration_ms IS NULL OR
+               AND ($7::int8 IS NULL OR rec.duration_ms IS NULL OR
                     abs(rec.duration_ms::bigint - $7) <= $8)
              LIMIT 2",
                 &[
-                    (&target_is_release, Type::BOOL),
+                    (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
-                    (&disc_no, Type::INT2),
-                    (&track_no, Type::INT2),
+                    (&i64::from(disc), Type::INT8),
+                    (&i64::from(slot), Type::INT8),
                     (&isrc.as_str(), Type::TEXT),
                     (&album, Type::TEXT),
-                    (&duration, Type::INT4),
-                    (
-                        &i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS),
-                        Type::INT8,
-                    ),
+                    (&duration, Type::INT8),
+                    (&tolerance, Type::INT8),
                 ],
             )
             .await?;

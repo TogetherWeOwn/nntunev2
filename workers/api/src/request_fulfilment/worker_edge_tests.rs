@@ -143,9 +143,13 @@ fn the_simultaneous_cap_holds_the_second_fetch() {
 
 #[test]
 fn an_album_fetch_claims_only_the_matched_slot() {
-    // Only the target's own file decides, whichever ticket stays pending.
-    for (pending, state) in [("f1", "ingesting"), ("f2", "playable")] {
+    for (pending, state, mismatch) in [
+        ("f1", "ingesting", false),
+        ("f2", "playable", false),
+        ("f2", "playable", true),
+    ] {
         let mut d = album_deps();
+        d.mirror.reject_albums = mismatch;
         d.ingest.pending = vec![pending.into()];
         enqueue(&d, "r1", recording());
         block_on(run_tick(&d, 0)).unwrap();
@@ -155,7 +159,8 @@ fn an_album_fetch_claims_only_the_matched_slot() {
         assert_eq!(d.store.notices().len(), usize::from(pending == "f2"));
         let sent = d.ingest.submitted.borrow();
         let mbids = sent.iter().map(|p| p.file.recording_mbid.as_deref());
-        assert!(mbids.eq([Some(REC), None]));
+        let expected = [Some(REC), None];
+        assert!(mbids.eq(expected[..if mismatch { 1 } else { 2 }].iter().copied()));
         assert!(sent.iter().all(|p| p.release_mbid.as_deref() == Some(REL)));
     }
 }
