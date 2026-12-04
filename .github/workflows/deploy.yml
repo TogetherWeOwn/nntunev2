@@ -2021,6 +2021,16 @@ jobs:
             e2e/private-staging-diagnostics/screenshot.png
             e2e/private-staging-diagnostics/network-summary.json
           retention-days: 7
+      - name: Enforce staging cold-load CWV
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+          API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
+        run: timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"
       - name: Record candidate admission receipt
         env:
           API_DEPLOYED: ${{ needs.staging-api.outputs.deployed }}
@@ -2040,18 +2050,3 @@ jobs:
           path: staging-admission.json
           if-no-files-found: error
           retention-days: 7
-      # Leave qualification and its receipt ahead of the best-effort report.
-      - name: Report staging cold-load CWV
-        if: ${{ !cancelled() && (steps.qualify-private-listening.outcome == 'success' || steps.qualify-private-listening.outcome == 'failure') }}
-        timeout-minutes: 5
-        env:
-          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
-          EXPECTED_BUILD_SHA: ${{ github.sha }}
-          API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
-        run: |
-          if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
-            echo '::warning::Staging CWV collection failed or timed out.'
-          fi

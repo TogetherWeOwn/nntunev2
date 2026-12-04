@@ -595,8 +595,8 @@ never counts as proof of the public UI signup.
 ## Staging cold-load Web Vitals
 
 Each post-deploy run prints a route table to the job log and Actions summary.
-The probe runs after journey admission and checks the live build identity
-before and after collection.
+The probe runs after the journey passes and before candidate admission.
+It verifies the live build identity before and after collection.
 It covers the landing page, sign-in, signup, pricing and the public player
 demo, plus Home, Library and Now Playing with a fresh QA account. Now Playing
 measures the signed-in empty player on a cold entry. The magic-link handoff
@@ -612,7 +612,8 @@ fetched after the checkpoint. LCP, INP and CLS are lab samples from
 `web-vitals`, with a real appearance or account-menu input and a one-second
 post-input observation window. The proxy and runner affect timing.
 
-The report compares each route with 100,000 page gzip bytes, 1,000 ms LCP,
-100 ms INP and 0.02 CLS. Missing evidence is printed as `unavailable`.
-Metrics and missing samples are report-only while collecting the baseline.
-The report contains route names and numbers, with raw Playwright traces off.
+Each route must stay at or below 100,000 page gzip bytes, 1,000 ms LCP,
+100 ms INP and 0.02 CLS. An over-budget metric, missing measurement,
+timeout or build identity failure fails the gate before receipt upload.
+Missing measurements appear as `unavailable`. The report contains route
+names and numbers, with raw Playwright traces off.

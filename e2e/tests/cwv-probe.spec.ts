@@ -1,6 +1,21 @@
 import { expect, test } from '@playwright/test';
 import { gzipSync } from 'node:zlib';
-import { measureColdPage } from '../helpers/cwv.js';
+import { cwvSampleResult, measureColdPage } from '../helpers/cwv.js';
+
+test('CWV budgets reject missing, invalid and over-budget measurements', () => {
+  const boundary = { stage: 'complete', pageGzip: 100_000, jsGzip: 60_000, LCP: 1_000, INP: 100, CLS: 0.02 } as const;
+  expect(cwvSampleResult(boundary)).toBe('within targets');
+  for (const sample of [
+    { pageGzip: 100_001 }, { LCP: 1_001 }, { INP: 101 }, { CLS: 0.021 },
+  ]) {
+    expect(cwvSampleResult({ ...boundary, ...sample })).toBe('over target');
+  }
+  expect(cwvSampleResult({ ...boundary, pageGzip: 0 })).toBe('incomplete');
+  expect(cwvSampleResult({ ...boundary, jsGzip: 100_001 })).toBe('incomplete');
+  expect(cwvSampleResult({ ...boundary, INP: null })).toBe('incomplete');
+  expect(cwvSampleResult({ ...boundary, CLS: Number.NaN })).toBe('incomplete');
+  expect(cwvSampleResult({ ...boundary, stage: 'vitals' })).toBe('incomplete');
+});
 
 test('cold-load probe records gzip and real browser vitals', async ({ page }) => {
   const origin = 'http://cwv.test';
