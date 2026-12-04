@@ -422,13 +422,14 @@ test('armed headless smoke requires the stream origin to refuse a request withou
   const seen = [];
   const apex = streamStatus => async (url, init) => {
     seen.push(url);
-    if (url.startsWith('https://stream.nntune.com/')) return json(streamStatus, {});
+    if (new URL(url).host === 'stream.nntune.com') return json(streamStatus, {});
     if (url.endsWith('/healthz')) return json(200, { ok: true, build_sha: sha });
     if (!init.headers?.authorization) return json(401, { error: 'unauthenticated' });
     return init.method === 'GET' ? json(404, { error: 'not_found' }) : json(403, { error: 'forbidden' });
   };
   await smokeApex(access, true, apex(401), async () => {});
-  assert.ok(seen.includes('https://stream.nntune.com/play/feature-arm-smoke'));
+  assert.equal(seen.filter(url => new URL(url).host === 'stream.nntune.com').join(),
+    'https://stream.nntune.com/play/feature-arm-smoke');
   for (const status of [500, 404, 200]) {
     await assert.rejects(smokeApex(access, true, apex(status), async () => {}), /apex smoke failed/);
   }
