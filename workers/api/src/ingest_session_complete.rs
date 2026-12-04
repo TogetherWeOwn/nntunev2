@@ -31,13 +31,21 @@ pub struct CompleteRequest<'a> {
 impl<'a> CompleteRequest<'a> {
     pub fn new(body: &'a Complete) -> Result<Self, UploadError> {
         let request = body.source.request().map_err(|_| Refused)?;
-        let fingerprint = *request.fingerprint().map_err(|_| Refused)?.bytes();
         let geometry = DigestGeometry::new(request.file_bytes).ok_or(Refused)?;
         let count = geometry.sealed_len().div_ceil(CIPHERTEXT_PART_BYTES) as u32;
         let receipts: Vec<_> = body.receipts(count).map_err(|_| Refused)?.collect();
+        Self::from_parts(body.source.library_id, &request, receipts)
+    }
+
+    pub(crate) fn from_parts(
+        library: [u8; 16],
+        request: &crate::ingest_session_request::Request<'_>,
+        receipts: Vec<&'a Receipt>,
+    ) -> Result<Self, UploadError> {
+        let fingerprint = *request.fingerprint().map_err(|_| Refused)?.bytes();
         let mut hash = Sha256::new();
         hash.update(b"programmatic-ingest-complete-v1\0");
-        hash.update(body.source.library_id);
+        hash.update(library);
         hash.update(fingerprint);
         for part in &receipts {
             hash.update(part.part_number.to_be_bytes());
@@ -46,7 +54,7 @@ impl<'a> CompleteRequest<'a> {
             hash.update(part.etag.as_bytes());
         }
         Ok(Self {
-            library: body.source.library_id,
+            library,
             fingerprint,
             hash: hash.finalize().into(),
             receipts,

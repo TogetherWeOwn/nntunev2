@@ -33,6 +33,12 @@ mod model_tests;
 mod postgres;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod postgres_tests;
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "encrypted-upload-caller",
+    feature = "staging-body-wasm-test"
+))]
+pub(crate) mod publication;
 mod pull;
 #[cfg(test)]
 mod pull_tests;

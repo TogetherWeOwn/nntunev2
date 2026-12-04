@@ -85,7 +85,7 @@ pub async fn stage(
 /// stores it and an existing row must have the same measured value. A legacy
 /// row with no duration requires separate reconciliation of the shared track.
 /// Refuse a measured duration that does not fit the catalogue column.
-pub(crate) async fn stage_with_duration(
+pub async fn stage_with_duration(
     tx: &mut Transaction<'_>,
     matched: &VerifiedOccurrence<'_>,
     result: &PublishedObject<'_>,

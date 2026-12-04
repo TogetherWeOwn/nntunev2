@@ -16,7 +16,7 @@ const mediaVersion = 'fixture-media-version';
 const pageVersion = 'fixture-page-version';
 const sha = (bytes) => createHash('sha256').update(bytes).digest();
 const modes = ['unopened', 'provider-integrity', 'authentication', 'envelope-authentication',
-  'invalid-media', 'wire-header', 'reserved', 'late-revoke', 'busy'];
+  'invalid-media', 'wire-header', 'reserved', 'late-revoke', 'busy', 'fulfilment'];
 
 function id(fill) {
   const raw = Buffer.alloc(16, fill);
@@ -36,7 +36,7 @@ function seed() {
   const namespaces = modes.map((_, index) => `
     INSERT INTO public.storage_environments VALUES ('${id(31 + index)}');
     INSERT INTO public.storage_library_namespaces VALUES
-      ('${id(41 + index)}', '${id(31 + index)}', 'programmatic-composition-fixture');
+      ('${id(41 + index)}', '${id(31 + index)}', ${modes[index] === 'fulfilment' ? "NULL" : "'programmatic-composition-fixture'"});
   `).join('\n');
   execFileSync('psql', ['-Xwq', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
     '-U', 'postgres', '-d', database], {
@@ -52,8 +52,22 @@ function seed() {
       GRANT INSERT, UPDATE (object_id, generation, expires_at) ON public.storage_digest_reservations TO ${writer};
       GRANT INSERT ON public.storage_digest_map_intents, public.storage_digest_map_page_intents TO ${writer};
       GRANT EXECUTE ON FUNCTION public.store_storage_digest_candidate(uuid, uuid, uuid, uuid, bigint, bytea[]) TO ${writer};
-      INSERT INTO public.users (id, email, created_at)
-        VALUES ('programmatic-composition-fixture', 'programmatic-composition@example.invalid', 1);
+      ${readFileSync(join(__dirname, 'storage_s3_locator_schema.sql'), 'utf8')}
+      ${readFileSync(join(__dirname, '../../../ingest/tests/fixtures/catalogue_source_schema.sql'), 'utf8')}
+      GRANT SELECT, INSERT ON public.storage_s3_locator_intents, public.catalogue_s3_sources,
+        public.storage_validated_digest_references TO ${writer};
+      GRANT SELECT ON public.storage_validated_digest_winners, public.storage_digest_map_intents,
+        public.storage_digest_inventory_intents, public.storage_library_namespaces,
+        public.users, public.ingest_jobs, public.tracks TO ${writer};
+      GRANT UPDATE (source_job_id, accepted_seq, object_id) ON public.catalogue_s3_sources TO ${writer};
+      GRANT UPDATE (object_id) ON public.storage_validated_digest_winners TO ${writer};
+      GRANT INSERT (release_id, medium_no, track_no, mbid, title, duration_ms) ON public.tracks TO ${writer};
+      GRANT EXECUTE ON FUNCTION public.lock_storage_digest_winner(uuid, uuid, bytea, bigint, uuid, uuid, uuid),
+        public.attach_storage_digest_reference(uuid, uuid, bytea, bigint, uuid, uuid, uuid, uuid, timestamptz) TO ${writer};
+      GRANT UPDATE (id) ON public.users, public.ingest_jobs, public.tracks TO ${writer};
+      GRANT INSERT (id, user_id, idempotency_key, status) ON public.ingest_jobs TO ${writer};
+      INSERT INTO public.users (id, email, created_at, role)
+        VALUES ('programmatic-composition-fixture', 'programmatic-composition@example.invalid', 1, 'admin');
       ${namespaces}
       COMMIT;`,
   });
@@ -131,7 +145,7 @@ module.exports = (complete) => {
           }
           assert.match(object, /^media-digests\/[a-f0-9]{32}\/[a-f0-9]{32}\/[a-f0-9]{32}\/00000000$/);
           if (request.method === 'PUT') {
-            assert.ok(['busy', 'late-revoke'].includes(mode));
+            assert.ok(['busy', 'late-revoke', 'fulfilment'].includes(mode));
             sidecar = Buffer.from(await request.arrayBuffer());
             return new Response(null, { headers: { 'x-amz-version-id': pageVersion } });
           }

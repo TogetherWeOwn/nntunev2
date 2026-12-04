@@ -9,12 +9,22 @@ use crate::postgres::{PgConnect, PgQuery};
 
 pub struct PgFulfilmentStore<C> {
     client: Mutex<C>,
+    owner: Option<String>,
 }
 
 impl<C: PgConnect> PgFulfilmentStore<C> {
     pub fn new(client: C) -> Self {
         Self {
             client: Mutex::new(client),
+            owner: None,
+        }
+    }
+
+    #[cfg(all(test, feature = "postgres-tests"))]
+    pub(super) fn for_owner(client: C, owner: String) -> Self {
+        Self {
+            client: Mutex::new(client),
+            owner: Some(owner),
         }
     }
 
@@ -50,6 +60,14 @@ async fn jobs(pg: &impl PgQuery, sql: &str, p: &[Param<'_>]) -> Res<Vec<Fulfilme
 /// `$1` is the target as JSON.
 const TARGET: &str =
     "target_kind = $1::jsonb->>'kind' AND lower(target_mbid) = lower($1::jsonb->>'mbid')";
+
+const OWNER_REQUEST: &str = "origin = 'human' AND EXISTS ( \
+    SELECT FROM track_request_supporters s \
+    JOIN track_requests r ON r.id = s.request_id AND r.status = 'open' \
+    JOIN users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL \
+    WHERE s.user_id = $2 AND r.id = fulfilment_jobs.request_id \
+      AND r.target_kind = fulfilment_jobs.target_kind \
+      AND r.target_mbid = lower(fulfilment_jobs.target_mbid))";
 
 /// Inserts `job`, or (on `update`) replaces it on the same target.
 async fn write(pg: &impl PgQuery, job: &FulfilmentJob, update: bool) -> Result<u64, StoreError> {
@@ -98,6 +116,9 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
      FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
      WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
        AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
+       AND ($3::text IS NULL OR (EXISTS (SELECT FROM track_request_supporters s \
+           WHERE s.request_id = r.id AND s.user_id = $3) AND NOT EXISTS (SELECT \
+           FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
      RETURNING r.id";
 
 /// One notice per supporter of each request just marked, skipping members
@@ -105,6 +126,7 @@ const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', reso
 const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
      SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
      JOIN users u ON u.id = s.user_id AND u.deleting_at IS NULL WHERE s.request_id = ANY($1) \
+       AND ($3::text IS NULL OR s.user_id = $3) \
      FOR KEY SHARE OF s ON CONFLICT (request_id, user_id) DO NOTHING";
 
 impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
@@ -125,9 +147,13 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         // Re-read under the row lock, so a job a save just finished reads done.
         let newest = format!(
             "SELECT request_id, state IN ('playable', 'failed') FROM fulfilment_jobs \
-             WHERE {TARGET} ORDER BY 2, created_at LIMIT 1 FOR UPDATE"
+             WHERE {TARGET} AND ($2::text IS NULL OR ({OWNER_REQUEST})) \
+             ORDER BY 2, created_at LIMIT 1 FOR UPDATE"
         );
-        let live = match db(tx.query_typed_opt(&newest, &target).await)? {
+        let live = match db(tx
+            .query_typed_opt(&newest, &[(&doc, Type::TEXT), (&self.owner, Type::TEXT)])
+            .await)?
+        {
             Some(_) if job.origin == Origin::AutoPopular => return Ok(false),
             Some(row) if !db(row.try_get::<_, bool>(1))? => Some(db(row.try_get::<_, String>(0))?),
             _ => None,
@@ -154,13 +180,25 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     }
 
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
-        let sql = "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
+        let sql = format!(
+            "SELECT job::text FROM fulfilment_jobs WHERE due_at <= $1 \
                    AND state NOT IN ('needs_review', 'playable', 'failed') \
+                   AND ($2::text IS NULL OR ({OWNER_REQUEST})) \
                    ORDER BY (holds_slot OR state = 'ingesting') DESC, priority DESC, due_at, \
-                     created_at, request_id LIMIT $2";
+                     created_at, request_id LIMIT $3"
+        );
         let limit = db(i64::try_from(limit))?;
         let client = self.client.lock().await;
-        jobs(&*client, sql, &[(&now, Type::INT8), (&limit, Type::INT8)]).await
+        jobs(
+            &*client,
+            &sql,
+            &[
+                (&now, Type::INT8),
+                (&self.owner, Type::TEXT),
+                (&limit, Type::INT8),
+            ],
+        )
+        .await
     }
 
     async fn has_job_for_target(&self, target: &Target) -> Result<bool, StoreError> {
@@ -211,15 +249,21 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
             return Err(StoreError);
         }
         if job.state == State::Playable && current.state != State::Playable {
-            let params: [Param<'_>; 2] =
-                [(&job.request_id, Type::TEXT), (&job.updated_at, Type::INT8)];
+            let params: [Param<'_>; 3] = [
+                (&job.request_id, Type::TEXT),
+                (&job.updated_at, Type::INT8),
+                (&self.owner, Type::TEXT),
+            ];
             let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
             let marked: Vec<String> = rows
                 .iter()
                 .map(|r| db(r.try_get(0)))
                 .collect::<Result<_, _>>()?;
-            let params: [Param<'_>; 2] =
-                [(&marked, Type::TEXT_ARRAY), (&job.updated_at, Type::INT8)];
+            let params: [Param<'_>; 3] = [
+                (&marked, Type::TEXT_ARRAY),
+                (&job.updated_at, Type::INT8),
+                (&self.owner, Type::TEXT),
+            ];
             db(tx.execute_typed(NOTICE_SQL, &params).await)?;
         }
         db(tx.commit().await)?;
