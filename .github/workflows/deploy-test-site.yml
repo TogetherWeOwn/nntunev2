@@ -11,18 +11,18 @@ on:
       sha: {description: Exact reviewed PR head SHA, required: true, type: string}
       build_run: {description: Successful test-site build run ID for the exact SHA, required: true, type: string}
       lane_reset: {description: Sweep the named site before rebuilding, default: false, type: boolean}
-
 permissions: {contents: read} # Build PR code with read-only permissions.
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-ts-{0}', inputs.lane) || format('deploy-ts-ci-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   tests:
+    name: Test the deployment and smoke
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs: {head_sha: '${{ steps.commits.outputs.head_sha }}'}
     steps:
-      - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {fetch-depth: 0, persist-credentials: false}
       - id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
@@ -37,7 +37,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ needs.tests.outputs.head_sha }}', persist-credentials: false}
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -77,7 +77,7 @@ jobs:
     timeout-minutes: 20
     environment: {name: staging, deployment: false}
     steps:
-      - uses: *checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
       - name: Admit the reviewed head and its isolated PR build
         env: {GH_TOKEN: '${{ github.token }}', PR: '${{ inputs.pr }}', SHA: '${{ inputs.sha }}',
