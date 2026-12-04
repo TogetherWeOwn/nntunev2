@@ -134,7 +134,8 @@
 	background: var(--nt-bg-raised);
 }
 
-.nt-public-page .nt-button {
+.nt-public-page .nt-button,
+.nt-public-demo button {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -159,17 +160,20 @@
 	background: color-mix(in srgb, var(--nt-accent) 86%, var(--nt-accent-fg));
 }
 
-.nt-public-page .nt-button--ghost {
+.nt-public-page .nt-button--ghost,
+.nt-public-demo button {
 	border-color: var(--nt-border);
 	background: var(--nt-bg-raised);
 	color: var(--nt-fg);
 }
 
-.nt-public-page .nt-button--ghost:hover:not(:disabled) {
+.nt-public-page .nt-button--ghost:hover:not(:disabled),
+.nt-public-demo button:hover:not(:disabled) {
 	background: var(--nt-surface-hover);
 }
 
-.nt-public-page .nt-button:disabled {
+.nt-public-page .nt-button:disabled,
+.nt-public-demo button:disabled {
 	opacity: .55;
 	cursor: default;
 }
@@ -190,7 +194,8 @@
 	justify-self: stretch;
 }
 
-.nt-public-form input {
+.nt-public-form input,
+.nt-public-demo :is(input[type='text'], input[type='number'], select, textarea) {
 	inline-size: 100%;
 	min-inline-size: 0;
 	min-block-size: var(--nt-control);
@@ -202,6 +207,11 @@
 	font: inherit;
 	font-size: max(1rem, 1em);
 	font-weight: var(--nt-weight-body);
+}
+
+.nt-public-demo select {
+	inline-size: auto;
+	max-inline-size: 100%;
 }
 
 .nt-public-form input[aria-invalid='true'] {

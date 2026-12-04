@@ -86,17 +86,19 @@
 	/>
 </svelte:head>
 
-<main>
-	<h1>Plans and pricing</h1>
-	<p>
-		NNTune is an invite-only, curated listening service. Every plan includes the full
-		catalogue and lossless audio — plans differ only in how many hours a month you can
-		listen. Browsing, search and your library are always available; a plan is what turns
-		on playback.
-	</p>
+<main class="nt-public-container nt-public-page pricing-page">
+	<header class="nt-public-stack pricing-intro">
+		<h1>Plans and pricing</h1>
+		<p>
+			NNTune is an invite-only, curated listening service. Every plan includes the full
+			catalogue and lossless audio — plans differ only in how many hours a month you can
+			listen. Browsing, search and your library are always available; a plan is what turns
+			on playback.
+		</p>
+	</header>
 
 	{#if checkoutError}
-		<p role="alert">{checkoutError}</p>
+		<div class="nt-public-stack"><p role="alert">{checkoutError}</p></div>
 	{/if}
 
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the comparison.) -->
@@ -109,7 +111,7 @@
 					<th scope="col">Price</th>
 					<th scope="col">Stream hrs/mo</th>
 					<th scope="col">Concurrent</th>
-					<th scope="col"><span class="visually-hidden">Action</span></th>
+					<th scope="col"><span class="nt-visually-hidden">Action</span></th>
 				</tr>
 			</thead>
 			<tbody>
@@ -120,12 +122,13 @@
 							strips inter-element whitespace, so without it text extraction
 							jams cells and word-boundary matching on the values fails).
 							Rendered output is unchanged: HTML collapses the spaces. -->
-						<td>{formatPricePerMonth(plan)}{' '}</td>
+						<td class="plan-price">{formatPricePerMonth(plan)}{' '}</td>
 						<td>{plan.streamHoursMonth}{' '}</td>
 						<td>{plan.maxConcurrentStreams}{' '}</td>
 						<td>
 							{#if plan.selectable}
 								<button
+									class="nt-button"
 									aria-label={planButtonName(plan, pendingPlan)}
 									disabled={!mounted || pendingPlan !== null}
 									onclick={() => choose(plan.id)}
@@ -142,7 +145,7 @@
 		</table>
 	</div>
 
-	<section aria-labelledby="cap">
+	<section class="nt-public-card nt-public-stack" aria-labelledby="cap">
 		<h2 id="cap">What happens at the cap</h2>
 		<p>
 			No overage bills, ever. When you reach your monthly hours, new playback pauses
@@ -155,35 +158,59 @@
 </main>
 
 <style>
-	main {
-		max-width: 60rem;
-		margin: 2rem auto;
-		padding: 0 1rem;
-		font-family: system-ui, sans-serif;
+	.pricing-page {
+		display: grid;
+		gap: clamp(1.25rem, 3vw, 2rem);
+	}
+	.pricing-intro p,
+	section p {
+		max-inline-size: 68ch;
 	}
 	.plan-table-scroll {
-		/* Keep the visually hidden Action header inside the scroll container. */
+		container-type: inline-size;
 		position: relative;
-		margin-block: 1.5rem;
 		overflow-x: auto;
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+		background: var(--nt-bg-raised);
 	}
 	table {
-		width: 100%;
+		inline-size: 100%;
+		min-inline-size: 33rem;
 		border-collapse: collapse;
+		overflow-wrap: normal;
+	}
+	caption {
+		inline-size: min(100%, 100cqi);
+		padding: var(--nt-space-3);
+		color: var(--nt-fg-muted);
+		text-align: start;
+	}
+	thead {
+		background: var(--nt-surface-pane);
+		color: var(--nt-fg-muted);
+		font-size: var(--nt-text-sm);
+		white-space: nowrap;
 	}
 	th,
 	td {
-		border: 1px solid #ccc;
-		padding: 0.5rem 0.6rem;
-		text-align: left;
-		vertical-align: top;
+		border-block-start: 1px solid var(--nt-border);
+		padding: .75rem 1rem;
+		text-align: start;
+	}
+	th[scope='row'] {
+		min-inline-size: 10rem;
+	}
+	td :global(.nt-button) {
+		white-space: nowrap;
+	}
+	.plan-price {
+		font-size: var(--nt-text-lg);
+		font-weight: var(--nt-weight-display);
+		white-space: nowrap;
 	}
 	small {
-		font-weight: normal;
+		font-weight: var(--nt-weight-body);
 		color: var(--nt-fg-muted);
-	}
-	.visually-hidden {
-		position: absolute;
-		clip: rect(0 0 0 0);
 	}
 </style>

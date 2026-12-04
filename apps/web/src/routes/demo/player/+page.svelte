@@ -1555,30 +1555,32 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
-<main class="nt-wrap">
+<main class="nt-public-container nt-public-page nt-public-demo">
 	<h1>Player resilience demo</h1>
 	<p data-testid="player-status" role="status" aria-live="polite" aria-atomic="true">Status: {visibleStatus === 'selected' && seekReady ? 'ready' : visibleStatus}</p>
 
-	<!-- Artwork reuse: the shared Artwork component's placeholder fallback
-	     renders for the current track when its art is missing (track 1). -->
-	<div data-testid="current-artwork">
-		<Artwork src={current?.artworkUrl ?? null} alt={current ? `${current.title} artwork` : 'Track artwork'} />
-	</div>
-	<!-- Missing R2 art (null) must render the placeholder with alt text. -->
-	<div data-testid="null-artwork">
-		<Artwork src={null} alt="Demo track artwork" />
-	</div>
-	<!-- A URL that 404s must swap to the placeholder after the image error. -->
-	<div data-testid="broken-artwork">
-		<Artwork src="/api/demo/missing-artwork.jpg" alt="Broken demo artwork" />
-	</div>
+	<div class="demo-artwork">
+		<!-- Artwork reuse: the shared Artwork component's placeholder fallback
+		     renders for the current track when its art is missing (track 1). -->
+		<div data-testid="current-artwork">
+			<Artwork src={current?.artworkUrl ?? null} alt={current ? `${current.title} artwork` : 'Track artwork'} />
+		</div>
+		<!-- Missing R2 art (null) must render the placeholder with alt text. -->
+		<div data-testid="null-artwork">
+			<Artwork src={null} alt="Demo track artwork" />
+		</div>
+		<!-- A URL that 404s must swap to the placeholder after the image error. -->
+		<div data-testid="broken-artwork">
+			<Artwork src="/api/demo/missing-artwork.jpg" alt="Broken demo artwork" />
+		</div>
 
-	<div data-testid="fallback-failure-artwork">
-		<Artwork
-			src="/api/demo/missing-artwork.jpg"
-			fallbackSrc="/api/demo/fallback-artwork.jpg"
-			alt="Fallback failure artwork"
-		/>
+		<div data-testid="fallback-failure-artwork">
+			<Artwork
+				src="/api/demo/missing-artwork.jpg"
+				fallbackSrc="/api/demo/fallback-artwork.jpg"
+				alt="Fallback failure artwork"
+			/>
+		</div>
 	</div>
 
 	<p data-testid="now-playing">
@@ -1773,7 +1775,7 @@
 		{/if}
 	</div>
 
-	<section data-testid="queue-panel" aria-label="Playback queue">
+	<section class="nt-public-card" data-testid="queue-panel" aria-label="Playback queue">
 		<h2>Queue</h2>
 		<p data-testid="queue-announcement" role="status">{queueAnnouncement}</p>
 		<div class="queue-export">
@@ -1927,7 +1929,7 @@
 		</ul>
 	</section>
 
-	<section data-testid="recently-played" aria-label="Recently played">
+	<section class="nt-public-card" data-testid="recently-played" aria-label="Recently played">
 		<h2>Recently played</h2>
 		<p>
 			Demo session history — synthetic demo tracks only. Clearing the queue never wipes this
@@ -1961,7 +1963,7 @@
 		</button>
 	</section>
 
-	<section data-testid="comforts-panel" aria-label="Player comforts">
+	<section class="nt-public-card" data-testid="comforts-panel" aria-label="Player comforts">
 		<h2>Comforts</h2>
 		<div class="sleep-row">
 			<label for="sleep-minutes">Sleep timer (minutes)</label>
@@ -2056,6 +2058,44 @@
 </main>
 
 <style>
+	.nt-public-demo {
+		display: grid;
+		gap: var(--nt-space-3);
+		max-inline-size: 60rem;
+	}
+
+	.nt-public-demo > p {
+		margin: 0;
+		color: var(--nt-fg-muted);
+	}
+
+	.demo-artwork {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
+		gap: var(--nt-space-2);
+	}
+
+	.demo-artwork > div {
+		display: grid;
+		place-items: center;
+		min-inline-size: 0;
+		aspect-ratio: 1;
+		overflow: hidden;
+		border: 1px solid var(--nt-border);
+		border-radius: var(--nt-radius);
+		background: var(--nt-surface-pane);
+	}
+
+	.demo-artwork :global(img) {
+		inline-size: 100%;
+		block-size: 100%;
+		object-fit: cover;
+	}
+
+	audio {
+		inline-size: min(100%, 32rem);
+	}
+
 	.queue-export {
 		margin-block: var(--nt-space-3);
 	}
