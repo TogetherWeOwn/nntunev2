@@ -385,7 +385,10 @@ impl VerifiedSession {
         &self.claims.session_id
     }
 
-    pub(crate) fn check_record(self, record: &SessionRecord) -> Result<SessionClaims, SessionError> {
+    pub(crate) fn check_record(
+        self,
+        record: &SessionRecord,
+    ) -> Result<SessionClaims, SessionError> {
         let Self { claims, now } = self;
         if record.revoked
             || claims.session_id != record.id

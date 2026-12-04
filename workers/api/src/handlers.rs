@@ -3489,7 +3489,9 @@ where
             .await
             .map_err(|_| internal())?
             .ok_or_else(generic_auth)?;
-        verified.check_record(&record).map_err(session_error_response)
+        verified
+            .check_record(&record)
+            .map_err(session_error_response)
     }
 
     /// Authenticate a privilege-changing request and require a fresh session.

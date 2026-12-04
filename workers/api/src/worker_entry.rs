@@ -5099,7 +5099,9 @@ impl Store for PgStore {
                         ],
                     )
                     .await
-                    .map_err(|_| self.statement_failed("api.db.statement_failed.browser_play_access"))?;
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.browser_play_access")
+                    })?;
                 let deleting: bool = row.try_get("deleting").map_err(|_| StoreError)?;
                 let allowed: bool = row.try_get("allowed").map_err(|_| StoreError)?;
                 Ok(match (deleting, allowed) {
