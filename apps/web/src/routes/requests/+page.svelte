@@ -473,7 +473,6 @@
 		align-items: center;
 		gap: var(--nt-space-2);
 		padding-block: var(--nt-space-2);
-		border-bottom: 1px solid var(--nt-border);
 	}
 	.title { flex: 1 1 12rem; }
 	.num { min-width: 2.5rem; font-variant-numeric: tabular-nums; }

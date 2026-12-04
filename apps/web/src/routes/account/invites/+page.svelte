@@ -380,7 +380,6 @@
 		padding-inline-start: 0;
 	}
 	.history-list li {
-		border-block-end: 1px solid var(--nt-border);
 		padding-block: var(--nt-space-2);
 	}
 	.actions {
