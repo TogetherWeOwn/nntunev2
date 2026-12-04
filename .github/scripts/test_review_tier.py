@@ -80,12 +80,21 @@ class ReviewTierTest(unittest.TestCase):
             ".github/scripts/test_ci_coverage.py", ".github/scripts/test_workflow_pr_shas.py",
             "docs/example/pyproject.toml", "docs/example/requirements.txt",
             "workers/api/tests/apiKey.rs", "workers/api/tests/signIn.rs", "workers/api/tests/permission.rs",
+            "workers/api/tests/test_sign_url.py", "workers/api/tests/test_signed_url.py",
+            "workers/stream/tests/test_signedUrl.rs",
+            "workers/api/tests/authtoken.py", "workers/stream/tests/accesstoken.rs",
+            "workers/api/tests/appauth.py", "workers/api/tests/appsecret.py",
+            "workers/api/tests/appcredential.py",
+            "apps/web/src/lib/authGuard.test.ts", "apps/web/src/lib/sessionStore.test.ts",
+            "apps/web/src/lib/tokenRefresh.test.ts", "apps/web/src/lib/credentialRotation.test.ts",
+            "apps/web/src/lib/design/tokens.css", "apps/web/src/lib/design/tokens.test.ts",
         ))
 
     def test_ordinary_paths(self):
         self.assert_floor("T1", (
             "README.md", "apps/web/README.md", "docs/authors.md", "docs/guides/catalogue/import.md",
-            "apps/web/src/lib/design/tokens.css", "apps/web/src/lib/design/tokens.test.ts",
+            "apps/web/src/lib/design/icons.test.ts", "apps/web/src/lib/design/strings.test.ts",
+            "apps/web/src/lib/design/keyboard.test.ts",
             "apps/web/static/icons/icon-192.png", "apps/web/static/fonts/figtree-latin-400-normal.woff2",
             "e2e/README.md", ".github/scripts/test_docs_link_lint.py",
             "workers/stream/tests/choose-slice-acceptance.md",

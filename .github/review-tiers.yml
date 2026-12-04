@@ -8,13 +8,13 @@ version: 2
 default_tier: sensitive
 
 sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts, .server.js, .server.mjs, .pem, .p12, .key]
-sensitive_stems: [webauthn, passkey, sigv4, signin, login, apikey, privatekey]
+sensitive_stems: [auth, token, secret, credential, webauthn, passkey, sigv4, signin, login, apikey, privatekey]
 sensitive_names: [auth, authn, authz, authentication, authorization, authenticate,
   authenticated, authorize, authorized, oauth, reauth, reauthenticate,
   session, sessions, login, logout, signin, signup, passkey, passkeys, invite, invites, registration,
   billing, payment, payments, stripe, checkout, subscription, subscriptions, webhook,
   entitlement, entitlements, membership, credential, credentials, secret, secrets,
-  vault, crypto, encrypt, decrypt, encryption, keyring, keystore, signing, signer,
+  vault, crypto, encrypt, decrypt, encryption, keyring, keystore, sign, signed, signing, signer,
   signature, grant, grants, jwt, hmac, hkdf, nonce, oidc, mfa, totp, token, apikey, apikeys, cookie,
   cookies, csrf, password, passwords, privilege, permission, permissions, role, roles, acl, rbac,
   access, cors, csp, security, privacy, admin, erasure, gdpr, retention,
