@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Provision and smoke a disposable NNTune Web and API deployment."""
 
 import datetime as dt
@@ -10,9 +9,9 @@ import re
 import secrets
 import subprocess
 import sys
-import urllib.error
-import urllib.request
+import tempfile
 from pathlib import Path
+from urllib import error, request
 
 from apply_migration import ApplyError, connection_env, ddl_sql, insert_sql, psql, transaction_body
 from nntune_test_site_sweep import FIXTURE_NAMES, MARKER, NNTuneCloudflare, connect, sweep
@@ -22,7 +21,7 @@ FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
 
 
-def site_settings(key, sha, subdomain, hyperdrive):
+def site_settings(key, sha, subdomain):
     if not re.fullmatch(r'[a-z0-9]{1,32}', key) or not re.fullmatch(r'[a-f0-9]{40}', sha):
         raise ValueError('invalid site key or source SHA')
     if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', subdomain):
@@ -30,13 +29,11 @@ def site_settings(key, sha, subdomain, hyperdrive):
     name = f'ts-nntunev2-{key}'
     host = f'{name}-web.{subdomain}.workers.dev'
     return {
-        'name': f'{name}-web', 'main': 'gateway.mjs', 'compatibility_date': '2026-10-01',
-        'compatibility_flags': ['nodejs_als'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-        'observability': {'enabled': False},
-        'assets': {'binding': 'ASSETS', 'directory': 'web', 'run_worker_first': True},
+        'name': f'{name}-app', 'compatibility_date': '2026-10-01',
+        'compatibility_flags': ['nodejs_als'], 'workers_dev': False, 'preview_urls': False, 'routes': [],
+        'assets': {'binding': 'ASSETS', 'run_worker_first': True},
         'vars': {'BUILD_SHA': sha, 'RP_ID': host, 'RP_ORIGIN': f'https://{host}',
                  'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1'},
-        'hyperdrive': [{'binding': 'HYPERDRIVE', 'id': hyperdrive}],
         'r2_buckets': [{'binding': 'TEST_AUDIO', 'bucket_name': f'{name}-audio'}],
     }
 
@@ -51,19 +48,19 @@ def fixture_objects():
             data = asset.read(TONES[name] + 1)
         if len(data) != TONES[name] or hashlib.sha256(data).hexdigest() != entry['sha256']:
             raise ValueError('fixture bytes do not match the manifest')
-        yield name, data, entry['sha256']
+        yield name, data
 
 
-def seed_database(site, password, fixtures):
+def seed_database(site, password):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
     maintenance = connect()
-    stamp = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
     maintenance.query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
         CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
-        COMMENT ON DATABASE "{db}" IS '{stamp}';
+        COMMENT ON DATABASE "{db}" IS '{MARKER}{dt.datetime.now(dt.timezone.utc).isoformat()}';
         REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
-        CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 3;
+        CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 6;
+        GRANT "{runtime}" TO CURRENT_USER WITH INHERIT TRUE, SET FALSE;
         GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
         ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
     ''')
@@ -90,10 +87,7 @@ def seed_database(site, password, fixtures):
             raise ValueError('migration checksum mismatch')
         psql(application, transaction_body(data.decode()), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
-    psql(owner, f'''REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";
-        CREATE TABLE public.test_site_audio (name text PRIMARY KEY, sha256 text NOT NULL);''', single_transaction=True)
-    for name, _, digest in fixtures:
-        psql(owner, f"INSERT INTO public.test_site_audio VALUES ('{name}', '{digest}');", single_transaction=True)
+    psql(owner, f'REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";', single_transaction=True)
     return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
             'scheme': 'postgres', 'user': username, 'password': password}
 
@@ -107,55 +101,64 @@ def api(cloud, method, path, body=None, content_type='application/json'):
 
 
 def deploy(key, sha, subdomain, artifact):
-    config = site_settings(key, sha, subdomain, '')
-    site = config['name'].removesuffix('-web')
+    config = site_settings(key, sha, subdomain)
+    site = config['name'].removesuffix('-app')
     host = config['vars']['RP_ID']
+    work = Path(artifact).resolve()
+    app = work / 'bundle/app.js'
+    if not app.is_file() or not (work / 'assets').is_dir() or any(p.is_symlink() for p in work.rglob('*')):
+        raise ValueError('incomplete or unsafe test-site artifact')
+    config['main'] = str(app)
+    config['assets']['directory'] = str(work / 'assets')
     seed = os.environ['TEST_SITE_KEY_SEED']
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
         raise ValueError('test-site key seed is missing or malformed')
     key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
     fixtures = list(fixture_objects())
-    origin = seed_database(site, secrets.token_urlsafe(32), fixtures)
+    origin = seed_database(site, secrets.token_urlsafe(32))
     id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',
               'origin': origin, 'caching': {'disabled': True}, 'origin_connection_limit': 5})['id']
     if not re.fullmatch(r'[a-f0-9]{32}', id_) or not api(cloud, 'GET', f'hyperdrive/configs/{id_}')['caching']['disabled']:
         raise RuntimeError('Hyperdrive cache-disabled readback failed')
-    config['hyperdrive'][0]['id'] = id_
+    config['hyperdrive'] = [{'binding': 'HYPERDRIVE', 'id': id_}]
     audio = f'r2/buckets/{site}-audio'
     api(cloud, 'POST', 'r2/buckets', {'name': f'{site}-audio'})
-    api(cloud, 'PUT', f'{audio}/lifecycle', {'rules': [{'id': 'fixture-expiry', 'enabled': True,
-        'conditions': {'prefix': ''}, 'deleteObjectsTransition': {'condition': {'type': 'Age', 'maxAge': 604800}}}]})
-    for name, data, _ in fixtures:
+    for name, data in fixtures:
         api(cloud, 'PUT', f'{audio}/objects/{name}', data, 'audio/flac')
     api(cloud, 'POST', 'queues', {'queue_name': f'{site}-jobs'})
     api(cloud, 'POST', 'storage/kv/namespaces', {'title': f'{site}-state'})
 
-    work = Path(artifact).resolve()
-    (work / 'gateway.mjs').write_bytes(Path('.github/scripts/test_site_gateway.mjs').read_bytes())
-    (work / 'wrangler.json').write_text(json.dumps(config))
-    path = work / 'secrets.json'
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
-        json.dump({'TEST_SITE_KEY': key, 'SESSION_SECRET_BASE64': secrets.token_urlsafe(32),
-                   'VAULT_KEK_BASE64': secrets.token_urlsafe(32)}, stream)
-    try:
-        subprocess.run(['ci/locked-wrangler/npx', 'wrangler', 'deploy', '--config', str(work / 'wrangler.json'),
-                        '--secrets-file', str(path)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    finally:
-        path.unlink()
+    publish(config, {name: secrets.token_urlsafe(32) for name in ('SESSION_SECRET_BASE64', 'VAULT_KEK_BASE64')})
+    publish({'name': f'{site}-web', 'main': str(Path('.github/scripts/test_site_gateway.mjs').resolve()),
+             'compatibility_date': config['compatibility_date'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
+             'services': [{'binding': 'APP', 'service': config['name']}]}, {'TEST_SITE_KEY': key})
     smoke(f'https://{host}', key, sha)
 
 
+def publish(config, secrets_):
+    env = {name: os.environ[name] for name in ('PATH', 'GITHUB_WORKSPACE', 'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID')}
+    env['WRANGLER_SEND_METRICS'] = 'false'
+    with tempfile.TemporaryDirectory(prefix='nntune-test-site-') as tmp:
+        config_path, secrets_path = Path(tmp) / 'wrangler.json', Path(tmp) / 'secrets.json'
+        config_path.write_text(json.dumps(config))
+        with os.fdopen(os.open(secrets_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            json.dump(secrets_, stream)
+        subprocess.run(['ci/locked-wrangler/npx', 'wrangler', 'deploy', '--no-bundle', '--config', str(config_path),
+                        '--secrets-file', str(secrets_path)], check=True, env=env,
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def smoke(url, key, sha):
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
+    class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
 
-    opener = urllib.request.build_opener(NoRedirect())
+    opener = request.build_opener(NoRedirect())
     for path in ('/healthz', '/', '/__testsite/fixtures'):
-        request = urllib.request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
-        with opener.open(request, timeout=20) as response:
-            if response.url != request.full_url or response.status != 200:
+        probe = request.Request(url + path, headers={'X-NNTune-Test-Site-Key': key})
+        with opener.open(probe, timeout=20) as response:
+            if response.url != probe.full_url or response.status != 200:
                 raise ValueError('unexpected smoke response')
             data = response.read(256 * 1024 + 1)
         if path == '/healthz' and json.loads(data) != {'ok': True, 'build_sha': sha}:
@@ -166,8 +169,8 @@ def smoke(url, key, sha):
             raise ValueError('fixture readback differs')
     try:
         opener.open(url + '/healthz', timeout=20).close()
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
+    except error.HTTPError as exc:
+        if exc.code == 404:
             print(f'SMOKE PASS {url} {sha}')
             return
     raise ValueError('test-site key gate is missing')

@@ -78,7 +78,7 @@ class Databases:
     def remove(self, item):
         oid, name = item["id"], item["name"]
         try:
-            self.guarded(oid, name, f'DROP DATABASE "{name}"')
+            self.guarded(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
             if not self.query(f"SELECT 1 FROM pg_database WHERE datname = '{name}';").strip():
                 runtime = name.removesuffix('-db') + '-runtime'
                 self.query(f'DROP ROLE IF EXISTS "{runtime}";')

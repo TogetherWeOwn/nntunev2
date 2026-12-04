@@ -33,7 +33,7 @@ class PlanetScaleSweep(unittest.TestCase):
         query = Mock(side_effect=["", "", ""])
         self.assertTrue(site.Databases(query).remove({"id": 12, "name": NAME})[0])
         ddl = query.call_args_list[0].args[0]
-        self.assertIn(f'DROP DATABASE "{NAME}"', ddl)
+        self.assertIn(f'DROP DATABASE "{NAME}" WITH (FORCE)', ddl)
         self.assertIn("oid = 12", ddl)
         self.assertIn("pg_get_userbyid(datdba) = current_user", ddl)
         self.assertIn("pg_advisory_lock", ddl)
