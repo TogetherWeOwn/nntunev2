@@ -1,5 +1,6 @@
 """Apply the manifest to the production database: first launch, or a post-launch successor window."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -81,7 +82,7 @@ def verify_runtime(env):
         raise ValueError("Runtime privileges or logical target did not match")
 
 
-def admitted_target(root, env, receipt, branch, query, *, populated):
+def admitted_target(root, env, receipt, branch, query):
     """Check the approved migrator URL and its live PostgreSQL identity; return (url, connection)."""
     url = normalize_url(env["PRODUCTION_MIGRATOR_URL"], DATABASE)
     origin = urlsplit(url)
@@ -96,17 +97,15 @@ def admitted_target(root, env, receipt, branch, query, *, populated):
         or not re.fullmatch(r"[1-9][0-9]{0,9}", str(receipt["database_oid"]))
     ):
         raise ValueError("Migrator does not match the approved production database identity")
-    # A successor applies only on top of a recorded ledger; the first launch also accepts an empty schema.
-    baseline = "to_regclass('public.schema_migrations') IS NOT NULL" + ("" if populated else """ OR NOT EXISTS (
-            SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg_%'
-        )""")
     # Check the PostgreSQL identity again through the credential that will apply.
-    observed = query(connection, f"""SELECT d.oid::text || ':' || current_database()
+    observed = query(connection, """SELECT d.oid::text || ':' || current_database()
         FROM pg_catalog.pg_database d WHERE d.datname = current_database()
         AND pg_catalog.has_database_privilege(current_user, d.oid, 'CREATE')
         AND NOT pg_catalog.has_database_privilege(current_user, 'nntunev2_staging', 'CONNECT')
-        AND ({baseline});""")
+        AND (to_regclass('public.schema_migrations') IS NOT NULL OR NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.relkind IN ('r', 'p', 'f') AND n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg_%'
+        ));""")
     if observed.strip() != f"{receipt['database_oid']}:{DATABASE}":
         raise ValueError("Connected PostgreSQL target, ownership or staging isolation did not match")
     return url, connection
@@ -134,7 +133,7 @@ def migrate(env, *, now=time.time, query=psql, apply=apply_files):
         or not snapshot["review"]["protected_write_at"] <= now() <= snapshot["review"]["window_end_at"]
     ):
         raise ValueError("Database admission or snapshot did not match the migration window")
-    url, connection = admitted_target(root, env, receipt, snapshot["baseline_branch_id"], query, populated=False)
+    url, connection = admitted_target(root, env, receipt, snapshot["baseline_branch_id"], query)
     email = env["PRODUCTION_ACCESS_OWNER_EMAIL"].strip().lower()
     code = env["PRODUCTION_OWNER_INVITE_CODE"]
     if not re.fullmatch(r"[^\s@]{1,128}@[^\s@]{1,126}", email) or not re.fullmatch(r"[A-Za-z0-9_-]{22}", code):
@@ -146,9 +145,11 @@ def migrate(env, *, now=time.time, query=psql, apply=apply_files):
     return completed
 
 
-# The shared runner commits each file in one psql transaction, sent only after its last statement.
-# Killing the runner's whole process group this long before the window ends means nothing commits later.
+# Killing the runner's process group this long before the window ends stops new work and unsent COMMITs;
+# a COMMIT already sent may still land, so a killed run leaves its last file unresolved (see docs/ops.md).
 KILL_RESERVE = 60
+# The launch migration (run 47135569418 at 4cc2d300) recorded every app entry through this file.
+LAUNCH_HEAD = "0067_playback_lease_slots.sql"
 BACKUP_FRESHNESS = 900
 # The staging API gate's ledger guard: a public base table, (file, sha256) text, written only by its owner.
 LEDGER_GUARD = GUARD_SQL.replace("'nntunev2_staging'", f"'{DATABASE}'", 1)
@@ -158,14 +159,15 @@ LAUNCH_ANCHORS = """SELECT count(*) = 2 AND bool_and(c.relkind = 'r' AND c.relow
       AND c.oid IN (to_regclass('public.users'), to_regclass('public.invite_codes'));"""
 
 
-def ledger_guard(connection, query):
+def ledger_prefix(root, connection, query, *, complete):
+    """An owner-written ledger beside the launch tables, recording exactly the first k app entries."""
     if query(connection, LEDGER_GUARD).strip() != "t" or query(connection, LAUNCH_ANCHORS).strip() != "t":
         raise ValueError("Production ledger or launch schema is missing or writable by another role")
-
-
-def ledger_complete(root, connection, query):
-    if not compare(load_expected(root / "migrations/manifest.toml"), parse_rows(query(connection, ROWS_SQL))):
-        raise ValueError("Production ledger does not match the manifest after the successor migration")
+    expected = load_expected(root / "migrations/manifest.toml")
+    rows = parse_rows(query(connection, ROWS_SQL))
+    least = len(expected) if complete else [e[0] for e in expected].index(LAUNCH_HEAD) + 1
+    if not least <= len(rows) <= len(expected) or not compare(expected[:len(rows)], rows):
+        raise ValueError("Production ledger is not a checksum-valid manifest prefix from the launch")
 
 
 def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):
@@ -175,9 +177,14 @@ def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):
     try:
         code = child.wait(timeout=max(0, deadline - now()))
     except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGKILL)
+        code = None
+    finally:
+        # Every exit path (deadline, runner failure, SIGINT/SIGTERM) also kills a surviving psql.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(child.pid, signal.SIGKILL)
         child.wait()
-        raise ValueError("Approved window closed; the open migration was killed before its commit") from None
+    if code is None:
+        raise ValueError("Approved window closed; the runner was killed and its last file is unresolved")
     if code != 0:
         raise ValueError("Successor migration refused by the shared runner")
 
@@ -187,7 +194,7 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
     root = Path(__file__).resolve().parents[2]
     receipt = json.loads(env["PRODUCTION_DATABASE_ADMISSION"], object_pairs_hook=unique_fields)
     backup, window = receipt["backup"], receipt["window"]
-    stamps = (backup["created_at"], backup["expires_at"], window["start"], window["end"])
+    stamps = (backup["created_at"], backup["completed_at"], backup["expires_at"], window["start"], window["end"])
     deadline = window["end"] - KILL_RESERVE
     if (
         receipt["sha"] != env["DEPLOY_SHA"]
@@ -200,19 +207,18 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
         or not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", str(backup["id"]))
         or not re.fullmatch(r"[a-z0-9]{10,12}", str(receipt["branch_id"]))
         or not all(type(stamp) is int for stamp in stamps)
-        or not window["start"] - BACKUP_FRESHNESS <= backup["created_at"] <= window["start"]
+        or not window["start"] - BACKUP_FRESHNESS <= backup["created_at"] <= backup["completed_at"] <= window["start"]
         or backup["state"] != "success" or backup["branch_id"] != receipt["branch_id"]
         or backup["expires_at"] < window["end"] + 86400
         or not window["start"] <= now() < deadline
         or not window["end"] <= window["start"] + 3600
     ):
         raise ValueError("Database admission, backup or window did not match the successor migration")
-    url, connection = admitted_target(root, env, receipt, receipt["branch_id"], query, populated=True)
-    ledger_guard(connection, query)
+    url, connection = admitted_target(root, env, receipt, receipt["branch_id"], query)
+    ledger_prefix(root, connection, query, complete=False)
     apply(root, env, url, deadline, now=now)
-    admitted_target(root, env, receipt, receipt["branch_id"], query, populated=True)
-    ledger_guard(connection, query)
-    ledger_complete(root, connection, query)
+    admitted_target(root, env, receipt, receipt["branch_id"], query)
+    ledger_prefix(root, connection, query, complete=True)
 
 
 if __name__ == "__main__":
@@ -221,6 +227,7 @@ if __name__ == "__main__":
             verify_runtime(os.environ)
             print("Production runtime database and scoped grants verified")
         elif sys.argv[1:] == ["successor"]:
+            signal.signal(signal.SIGTERM, signal.default_int_handler)  # cancellation still reaps the runner
             migrate_successor(os.environ)
             print("Production successor migrations applied or verified; ledger matches the manifest.")
         elif sys.argv[1:] == ["successor-apply"]:
@@ -231,5 +238,5 @@ if __name__ == "__main__":
             completed = migrate(os.environ)
             print(f"Production migration manifest applied or verified ({len(completed)} entries).")
     except (ApplyError, StagingApplyError, GateError, CategorizedFailure, OSError, TypeError, ValueError, KeyError,
-            IndexError):
+            IndexError, subprocess.TimeoutExpired, KeyboardInterrupt):
         sys.exit("Production migration refused. Reconcile target, snapshots and migration ledger before retrying.")

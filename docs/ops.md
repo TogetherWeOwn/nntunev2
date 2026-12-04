@@ -1613,29 +1613,30 @@ Release one green main SHA, with a passed staging push deploy, in order. Each
 dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
 temporary production Environment authority that is withdrawn afterwards.
 
-1. **App migrations**, before every API release. Take a fresh PlanetScale backup, read it back,
+1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back
    and dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
    `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch
-   (other phases refuse while either is present); afterwards, on success, failure or
-   cancellation, delete both and revoke the migrator password. The admission must match
-   `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the `PRODUCTION_DB_RUNTIME_LOGIN` branch.
-   Times are integer Unix seconds; copy `backup` from the provider readback, with its
-   `database_branch.id` as `branch_id`. The backup finishes within the 15 minutes before
-   `window.start` and expires at least a day after `window.end`, and the window lasts at most an
+   (other phases refuse them); afterwards, whatever the outcome, delete both and revoke the
+   migrator password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and
+   the `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider
+   readback with `database_branch.id` as `branch_id`, started and completed within the 15
+   minutes before `window.start` and kept a day past `window.end`; the window lasts at most an
    hour:
 
    ```json
    {"sha": "<release SHA>", "manifest_sha256": "<sha256 of migrations/manifest.toml>", "baseline": "backup",
     "branch_id": "<branch>", "direct_host": "<host>", "migrator_login": "<role>.<branch>", "database_oid": "<oid>",
     "window": {"start": 1800000000, "end": 1800001800}, "backup": {"id": "<id>", "state": "success",
-    "branch_id": "<branch>", "created_at": 1799999880, "expires_at": 1800088200}}
+    "branch_id": "<branch>", "created_at": 1799999880, "completed_at": 1799999910, "expires_at": 1800088200}}
    ```
 
-   The ledger must be an owner-written base table beside the launch tables. The shared runner
-   then verifies recorded entries (including `renamed_from`) and applies pending ones, one
-   transaction each. Its process group is killed a minute before `window.end`, so nothing
-   commits later and a retry resumes from the ledger. The run passes only if the ledger then
-   records every app entry exactly once; with nothing pending it is a no-op proving that.
+   The ledger must be an owner-written base table beside the launch tables, recording exactly a
+   checksum-valid manifest prefix through at least `LAUNCH_HEAD` (renamed entries count). The
+   shared runner then applies pending files, each with its ledger row. Its process group is
+   killed a minute before `window.end`, stopping new work and unsent COMMITs; a COMMIT already
+   sent may land, so a killed run leaves its last file unresolved: rerun with a fresh backup and
+   window to reconcile from the ledger. Release the API only after a run passes, which needs
+   every app entry recorded exactly once.
 
 ### Production promotion publishes a CalVer release
 

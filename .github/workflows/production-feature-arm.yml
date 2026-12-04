@@ -1,10 +1,10 @@
 name: production-feature-arm
 
-# Post-launch production lane for the API: releases, programmatic ingest and Kofra playback.
-# Each phase is one protected dispatch from main, admitted by the production Environment's
-# PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch workflow
-# refuses once the apex is routed, so this lane owns later API releases, arms and app
-# migrations: app-migrate applies pending app migrations after a provider backup.
+# Post-launch production arm for programmatic ingest and Kofra playback. Each phase is one
+# protected dispatch from main, admitted by the production Environment's
+# PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch
+# workflow refuses once the apex is routed, so this lane owns later API arms.
+# app-migrate applies pending app migrations inside a reviewed window after a provider backup.
 # Playback phase order and custody rotation: docs/ops/production-playback-arm.md.
 on:
   workflow_dispatch:

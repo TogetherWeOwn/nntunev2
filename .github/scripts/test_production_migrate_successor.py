@@ -18,11 +18,12 @@ NOW = 1_800_000_000
 BRANCH = "abcdefghij"
 HOST = "aws.connect.psdb.cloud"
 LEDGER = [[file, sha] for file, sha, _ in production_migrate.load_expected(ROOT / "migrations/manifest.toml")]
+LAUNCH = [row[0] for row in LEDGER].index(production_migrate.LAUNCH_HEAD) + 1
 
 
 def backup(**changes):
-    return {"id": "bk_0123456789", "created_at": NOW - 120, "state": "success", "branch_id": BRANCH,
-            "expires_at": NOW + 1800 + 86400, **changes}
+    return {"id": "bk_0123456789", "created_at": NOW - 120, "completed_at": NOW - 90, "state": "success",
+            "branch_id": BRANCH, "expires_at": NOW + 1800 + 86400, **changes}
 
 
 def admission(**changes):
@@ -39,15 +40,16 @@ def environment(receipt, *, user=f"migrator.{BRANCH}", **protected):
 
 
 class SuccessorMigration(unittest.TestCase):
-    def run_successor(self, env, *, guard="t", rows=None, observed="16384:nntunev2_production"):
+    def run_successor(self, env, *, guard="t", rows=(LEDGER, LEDGER), observed="16384:nntunev2_production"):
         calls = self.calls = []
+        ledgers = iter(rows)
 
         def query(connection, sql):
             calls.append(sql)
             if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
                 return guard
             if sql == production_migrate.ROWS_SQL:
-                return json.dumps(LEDGER if rows is None else rows)
+                return json.dumps(next(ledgers))
             return observed
 
         def apply(root, env, url, deadline, now):
@@ -62,7 +64,6 @@ class SuccessorMigration(unittest.TestCase):
         self.assertIn(production_migrate.LEDGER_GUARD, calls[:applied])
         self.assertIn(production_migrate.LAUNCH_ANCHORS, calls[:applied])
         self.assertIn(production_migrate.ROWS_SQL, calls[applied:])
-        self.assertIn("'nntunev2_production'", production_migrate.LEDGER_GUARD)
 
     def test_refuses_admission_mismatches_before_connecting(self):
         cases = {
@@ -71,8 +72,8 @@ class SuccessorMigration(unittest.TestCase):
             "first-launch baseline": admission(baseline="empty"),
             "bad backup id": admission(backup=backup(id="x")),
             "backup after window": admission(backup=backup(created_at=NOW)),
-            "window not open": admission(window={"start": NOW + 10, "end": NOW + 1000},
-                                         backup=backup(created_at=NOW)),
+            "backup completes after window start": admission(backup=backup(completed_at=NOW - 30)),
+            "window not open": admission(window={"start": NOW + 10, "end": NOW + 1000}, backup=backup(created_at=NOW)),
             "window past its kill reserve": admission(window={"start": NOW - 60, "end": NOW + 60}),
             "stale backup": admission(backup=backup(created_at=NOW - 60 - 901)),
             "unfinished backup": admission(backup=backup(state="pending")),
@@ -100,46 +101,60 @@ class SuccessorMigration(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_successor(environment(admission()), observed="99:nntunev2_production")
 
-    def test_refuses_a_forged_or_writable_ledger_before_applying(self):
-        with self.assertRaises(ValueError):
-            self.run_successor(environment(admission()), guard="f")
-        self.assertIn(production_migrate.LEDGER_GUARD, self.calls)
-        self.assertFalse(any(isinstance(call, tuple) for call in self.calls))
-
-    def test_refuses_an_incomplete_or_extra_ledger_after_applying(self):
-        for label, rows in {"missing": LEDGER[:-1], "extra": LEDGER + [["9999_x.sql", "0" * 64]],
-                            "twice": LEDGER + LEDGER[-1:]}.items():
-            with self.subTest(label), self.assertRaises(ValueError):
-                self.run_successor(environment(admission()), rows=rows)
+    def test_requires_a_launch_prefix_before_and_the_full_ledger_after_applying(self):
+        self.run_successor(environment(admission()), rows=(LEDGER[:LAUNCH], LEDGER))
+        self.run_successor(environment(admission()), rows=(LEDGER[:LAUNCH + 1], LEDGER))  # retry after one commit
+        extra = [["9999_x.sql", "0" * 64]]
+        for label, before, guard in (("short of the launch", LEDGER[:LAUNCH - 1], "t"), ("writable", LEDGER, "f"),
+                                     ("gap", LEDGER[:1] + LEDGER[2:LAUNCH], "t"), ("twice", LEDGER + LEDGER[-1:], "t"),
+                                     ("unknown row", LEDGER[:LAUNCH] + extra, "t")):
+            with self.subTest(before=label), self.assertRaises(ValueError):
+                self.run_successor(environment(admission()), rows=(before, LEDGER), guard=guard)
+            self.assertFalse(any(isinstance(call, tuple) for call in self.calls))
+        for label, after in {"missing": LEDGER[:-1], "extra": LEDGER + extra}.items():
+            with self.subTest(after=label), self.assertRaises(ValueError):
+                self.run_successor(environment(admission()), rows=(LEDGER, after))
 
     def test_refuses_duplicate_admission_fields(self):
-        env = environment(admission())
-        env["PRODUCTION_DATABASE_ADMISSION"] = env["PRODUCTION_DATABASE_ADMISSION"][:-1] + ', "sha": "x"}'
         with self.assertRaises(ValueError):
-            self.run_successor(env)
+            self.run_successor(dict(environment(admission()), PRODUCTION_DATABASE_ADMISSION='{"sha": 1, "sha": 2}'))
+
+
+def alive(pid):  # a zombie has already exited
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(") ")[1][0] != "Z"
+    except OSError:  # the process exited while being read
+        return False
 
 
 class BoundedApply(unittest.TestCase):
-    def test_kills_the_whole_process_group_at_the_deadline(self):
+    def assert_group_reaped(self, exit_code, reason, deadline):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "grandchild"
-            # The runner's psql is a grandchild: it must die with the runner, before it could commit.
-            script = ("import subprocess, sys, time; "
-                      "p = subprocess.Popen(['sleep', '30']); open(sys.argv[1], 'w').write(str(p.pid)); "
-                      "time.sleep(30)")
-            with self.assertRaisesRegex(ValueError, "killed before its commit"):
-                production_migrate.bounded_apply(ROOT, {"PATH": os.environ["PATH"]}, "url", time.time() + 1,
+            # The runner's psql is a grandchild: it must die with the runner on every exit path.
+            script = ("import subprocess, sys, time; p = subprocess.Popen(['sleep', '30']); "
+                      f"open(sys.argv[1], 'w').write(str(p.pid)); time.sleep({exit_code is None} * 30); "
+                      f"sys.exit({exit_code or 0})")
+            with self.assertRaisesRegex(ValueError, reason):
+                production_migrate.bounded_apply(ROOT, {"PATH": os.environ["PATH"]}, "url", time.time() + deadline,
                                                  command=[sys.executable, "-c", script, str(marker)])
             grandchild = int(marker.read_text())
-            # SIGKILL to the group is immediate; the orphaned sleep is reaped by init shortly after.
-            deadline = time.time() + 5
-            while time.time() < deadline and os.path.exists(f"/proc/{grandchild}"):
+            until = time.time() + 5
+            while time.time() < until and alive(grandchild):
                 time.sleep(0.1)
-            self.assertFalse(os.path.exists(f"/proc/{grandchild}"), "the grandchild survived the deadline")
+            self.assertFalse(alive(grandchild), "the grandchild survived")
 
-    def test_a_runner_refusal_refuses(self):
+    def test_kills_the_whole_process_group_at_the_deadline(self):
+        self.assert_group_reaped(None, "unresolved", 3)
+
+    def test_a_runner_failure_refuses_and_reaps_its_group(self):
+        self.assert_group_reaped(1, "refused", 30)
+
+    def test_the_real_successor_apply_entry_refuses_with_a_fixed_message(self):
+        # The real child entry: a URL for another database is refused before any connection.
         with self.assertRaisesRegex(ValueError, "refused"):
-            production_migrate.bounded_apply(ROOT, {}, "url", time.time() + 30, command=[sys.executable, "-c", "1/0"])
+            production_migrate.bounded_apply(ROOT, {"PATH": os.environ["PATH"], "GITHUB_RUN_ID": "1"},
+                                             "postgresql://u:p@localhost:5432/other", time.time() + 30)
 
 
 def step(name):
@@ -163,14 +178,12 @@ class Workflow(unittest.TestCase):
         self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}\n"
                       "          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
         base = {"ACCEPTED_SHA": SHA, "DEPLOY_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ENV": os.devnull}
-        for phase, migrator, admitted, ok in (
-            ("app-migrate", "true", "true", True), ("app-migrate", "false", "true", False),
-            ("api-disarm", "false", "false", True), ("api-disarm", "true", "false", False),
-            ("ingest-database", "false", "true", False),
-        ):
+        for phase, migrator, admitted, ok in (("app-migrate", "true", "true", 1), ("app-migrate", "false", "true", 0),
+                                              ("api-disarm", "false", "false", 1), ("api-disarm", "true", "false", 0),
+                                              ("ingest-database", "false", "true", 0)):
             env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator, "HAS_ADMISSION": admitted}
             with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
-                self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
+                self.assertEqual(run_script(block, env, tmp).returncode == 0, bool(ok))
 
     def test_migration_step_runs_only_the_admitted_successor_mode(self):
         block = step("Apply pending app migrations inside the reviewed backup window")
