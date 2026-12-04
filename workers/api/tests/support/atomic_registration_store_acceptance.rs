@@ -199,6 +199,7 @@ impl Fixture {
         // enrollment transaction: spend stamps already written, the
         // conditional claim binds them.
         let issuer = format!("{prefix}-issuer");
+        let issuer_email = format!("{issuer}@example.test");
         let mut invite = InviteRecord::new_issued(
             format!("{prefix}-invite-hash"),
             Some(issuer.clone()),
@@ -230,13 +231,7 @@ impl Fixture {
             .execute(
                 "INSERT INTO users (id, email, created_at, role) VALUES
                     ($1, $2, $3, 'member'), ($4, $5, $3, 'admin')",
-                &[
-                    &user_id,
-                    &email,
-                    &(NOW as i64),
-                    &issuer,
-                    &format!("{issuer}@example.test"),
-                ],
+                &[&user_id, &email, &(NOW as i64), &issuer, &issuer_email],
             )
             .await
             .expect("seed disposable user");
@@ -3325,11 +3320,8 @@ fn postgres_member_invite_requires_its_own_open_window_and_unexpired_code() {
                  WHERE user_id = $1",
                 &[&issuer, &status, &seconds_remaining],
             ).await.unwrap();
-            assert_eq!(
-                finish_with_invite(&mut client, &open).await.is_ok(),
-                allowed,
-                "{status}"
-            );
+            let enrolled = finish_with_invite(&mut client, &open).await.is_ok();
+            assert_eq!(enrolled, allowed, "{status}");
             assert_member_enrollment(&client, &open, allowed).await;
         }
         assert!(finish_with_invite(&mut client, &open).await.is_err());
