@@ -371,7 +371,10 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         )
         generator = step_text(job_text(wf_text, "staging-stream"), "Generate staging wrangler.toml")
         check_variable_mappings(generator, (key for key in summary_env if key.startswith("PRIVATE_")),
-                                playback_mappings | KOFRA_MAPPINGS)
+                                playback_mappings | KOFRA_MAPPINGS | {
+                                    "PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE":
+                                        "needs.gate.outputs.private_trial_comparison != '' && 'false' || ",
+                                })
     if worker == "stream" and not mirror:
         # Disarmed Stream ignores a valid selector and never emits the flag.
         summary_env["PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE"] = "true"
@@ -454,7 +457,10 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
             check(bad.returncode != 0, f"armed web accepted wrong {key}")
         prepare_arms = (*PLAYBACK_ARMS, "PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED", "STREAM_STAGING_DEPLOY_ENABLED")
         check_variable_mappings(preflight, trial | upload_settings,
-                                dict.fromkeys(prepare_arms, "steps.prepare.outputs.mode == 'bootstrap' && 'true' || "))
+                                dict.fromkeys(prepare_arms, "steps.prepare.outputs.mode == 'bootstrap' && 'true' || ") | {
+                                    "PRIVATE_PLAYBACK_STAGING_PIPELINED_FIRST_BYTE":
+                                        "steps.comparison.outputs.phase && 'false' || ",
+                                })
         stream_dir = tree / "workers/stream"
         stream_dir.mkdir()
         shutil.copy(ROOT / "workers/stream/wrangler.toml", stream_dir / "wrangler.toml")
