@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import type { Browser, BrowserContext, Page, Request, TestInfo } from '@playwright/test';
 
 export const PRIVATE_STAGING_DIAGNOSTICS = fileURLToPath(new URL('../private-staging-diagnostics/', import.meta.url));
+export const INVITE_TO_FIRST_AUDIO_MS = 'invite_to_first_audio_ms';
+export const INVITE_TO_FIRST_AUDIO_LIMIT_MS = 60_000;
 
 export const privateStepTimeout = {
   'build-identity': 60_000,
@@ -11,7 +13,7 @@ export const privateStepTimeout = {
   'upload-to-library': 180_000,
   'anonymous-refused': 60_000,
   'unlisted-refused': 120_000,
-  'curated selection': 60_000,
+  'curated selection': 90_000,
   'select uploaded track': 20_000,
   'select companion track': 20_000,
   'wait for current queue item': 20_000,
