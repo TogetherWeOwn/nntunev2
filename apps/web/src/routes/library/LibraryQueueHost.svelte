@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onMount, tick, type Snippet } from 'svelte';
 	import { readRightPanel, setRightPanel } from '#lib/shell/right-panel.js';
+	import Icon from '#lib/design/Icon.svelte';
 
-	let { children, available, density, dismissMenu }: {
+	let { children, available, density, dismissMenu, overview, overviewToggle }: {
 		children: Snippet; available: boolean; density: string; dismissMenu: () => HTMLElement | undefined;
+		overview?: Snippet; overviewToggle?: HTMLButtonElement;
 	} = $props();
 
 	let wide = $state(false);
@@ -14,6 +16,7 @@
 	let inline: HTMLDivElement;
 	let projection: HTMLDivElement;
 	let fit: HTMLSpanElement;
+	let autoOpened = false;
 
 	// Move the route-owned subtree as a unit: re-rendering the snippet in a
 	// second host would reset queue selection, confirmation and copy feedback.
@@ -41,7 +44,7 @@
 		if (projection.parentElement !== inline) inline.append(projection);
 		expanded = false;
 		releaseSlot();
-		if (restoreToggle) toggle.focus();
+		if (restoreToggle) (overviewToggle ?? toggle).focus();
 		else if (focusInPanel || active === toggle) {
 			if (target instanceof HTMLElement && projection.contains(target)) target.focus();
 			if (!projection.contains(document.activeElement)) projection.focus();
@@ -49,20 +52,25 @@
 	}
 
 	$effect(() => {
+		if (overview && wide && available && !autoOpened && !readRightPanel()) {
+			autoOpened = true;
+			void togglePanel(false);
+		}
 		if (!available && expanded) {
 			expanded = false;
 			releaseSlot();
 		}
 	});
 
-	async function togglePanel(): Promise<void> {
+	export async function togglePanel(moveFocus = true): Promise<void> {
 		if (expanded) return close(true);
-		if (!available || !wide || readRightPanel()) return;
+		if (!available || readRightPanel()) return;
+		if (!wide) return projection.focus();
 		expanded = true;
 		setRightPanel(queuePanel);
 		await tick();
 		if (!expanded || readRightPanel() !== queuePanel) return;
-		if (closeButton?.isConnected) closeButton.focus();
+		if (closeButton?.isConnected) { if (moveFocus) closeButton.focus(); }
 		else close(false);
 	}
 
@@ -92,11 +100,11 @@
 <button
 	type="button"
 	class="nt-button"
-	hidden={!wide || !available}
+	hidden={!!overview || !wide || !available}
 	bind:this={toggle}
 	aria-expanded={expanded}
 	aria-controls={expanded ? 'library-queue-panel' : undefined}
-	onclick={togglePanel}
+	onclick={() => void togglePanel()}
 >
 	Queue in side panel
 </button>
@@ -107,11 +115,14 @@
 </div>
 
 {#snippet queuePanel()}
-	<div id="library-queue-panel" bind:this={panel}>
-		<button type="button" class="nt-button" bind:this={closeButton} onclick={() => close(true)}>
-			Close queue panel
+	<div id="library-queue-panel" class:overview bind:this={panel}>
+		<button type="button" class="nt-button" bind:this={closeButton} aria-label="Close queue panel" onclick={() => close(true)}>
+			{#if overview}<Icon name="x" size={17} />{:else}Close queue panel{/if}
 		</button>
-		<div use:receive></div>
+		{#if overview}
+			{@render overview()}
+			<details><summary>Manage queue</summary><div use:receive></div></details>
+		{:else}<div use:receive></div>{/if}
 	</div>
 {/snippet}
 
@@ -123,6 +134,9 @@
 	}
 	.nt-button[hidden] { display: none; }
 	#library-queue-panel { overflow-wrap: anywhere; }
+	.overview > button { float: inline-end; padding: .3rem; background: transparent; color: var(--nt-fg-muted); border: 0; }
+	.overview > details { margin-block-start: .7rem; font-size: .79rem; }
+	:global(.nt-right-panel:has(#library-queue-panel.overview)) { inline-size: 17rem; }
 	#library-queue-panel :global(.queue-selection label),
 	#library-queue-panel :global(.queue-selection select) { max-inline-size: 100%; }
 </style>

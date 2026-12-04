@@ -348,7 +348,7 @@ test('keyboard Play and Pause keep the range-capable native decoder and position
 	await expect(status).toHaveText('Paused');
 	const pausedAt = await time();
 	await openHome(page);
-	await page.getByRole('link', { name: 'Open Your Library', exact: true }).click();
+	await page.getByRole('link', { name: 'Browse library', exact: true }).click();
 	await expect(page).toHaveURL(/\/library$/);
 	await expect(page.getByTestId('library-item')).toBeVisible();
 	await expect(status).toHaveText('Paused');
@@ -415,7 +415,7 @@ for (const mode of ['playing', 'demo', 'encoded demo', 'paused', '404 clear', '4
 		await openHome(page);
 		const atHome = await inspect(before.position);
 		if (status) await page.route('**/api/library', (route) => route.fulfill({ status }), { times: 1 });
-		await (timestamp ? page.goBack() : page.getByRole('link', { name: 'Open Your Library', exact: true }).click());
+		await (timestamp ? page.goBack() : page.getByRole('link', { name: 'Browse library', exact: true }).click());
 		await expect(status ? page.getByText(status === 404 ? 'Library listing is not available yet.' : 'Library is not reachable right now.') : page.getByTestId('library-item')).toBeVisible();
 		await expect(page.getByTestId('now-playing')).toContainText(playbackFixture.title);
 		await expect(page.getByTestId('player-next')).toBeVisible();
@@ -574,7 +574,7 @@ for (const { path, signIn } of [
 			const recent = main.getByRole('link', { name: 'Fixture search', exact: true });
 			if (path === '/home') {
 				await expect(main.getByRole('heading', { name: 'Juniper Track', exact: true })).toBeVisible();
-				for (const name of ['Discover your library', 'Liked (1)']) {
+				for (const name of ['Discover your library', 'Liked tracks']) {
 					const shelf = main.getByRole('region', { name, exact: true });
 					await expect(shelf.getByRole('link', { name: 'Juniper Track', exact: true })).toBeVisible();
 				}
@@ -793,6 +793,37 @@ test('a sign-in that lands before the delayed transition is intentionally expire
 	expect(await readEmail(page)).toBeNull();
 	expect(libraryPosts).toBe(1);
 	expect.soft(new URL(page.url()).pathname).toBe('/library');
+});
+
+test('cross-tab logout clears saved albums and their filter', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.addInitScript((key) => {
+		sessionStorage.setItem(key, 'album-session');
+		localStorage.setItem('nntune.library.favorites.v1.album-session', '["old-track"]');
+	}, AUTH_CONTEXT);
+	let track = { id: 'old-track', title: 'Old Song', release: 'Old Album' };
+	await page.route('**/api/library', (route) => route.fulfill({ json: [track] }));
+	await page.goto('/library');
+	const main = page.getByRole('main');
+	const albums = main.getByRole('heading', { name: 'All albums' });
+	const filter = main.getByRole('searchbox', { name: 'Filter library' });
+	const favorite = main.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Old Song' });
+	await page.getByRole('navigation', { name: 'Primary', exact: true })
+		.getByRole('link', { name: 'Your Library', exact: true }).click();
+	await expect(main.getByRole('button', { name: 'Play Old Album' })).toBeVisible();
+	await expect(favorite).toBeVisible();
+	await filter.fill('Old Album');
+
+	await actorLogout(page);
+	await expect(main.getByRole('link', { name: 'Sign in' })).toBeVisible();
+	await expect(albums).toHaveCount(0);
+	await expect(favorite).toHaveCount(0);
+	await expect(page).toHaveURL('/library');
+
+	track = { id: 'fresh-track', title: 'Fresh Song', release: 'Fresh Album' };
+	await main.getByRole('button', { name: 'Retry' }).click();
+	await expect(filter).toHaveValue('');
+	await expect(main.getByRole('button', { name: 'Play Fresh Album' })).toBeVisible();
 });
 
 test('after the transition, explicit revalidation resumes fresh work while old work stays fenced', async ({
