@@ -114,6 +114,7 @@ for (const width of [320, 360, 390]) {
 					await expect.poll(time).toBeCloseTo(0, 3);
 					position = 0;
 				}
+				await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
 				await tab(page, 'Your Library').click();
 				await expect(page).toHaveURL(/\/library$/);
 				await expect(page.getByTestId('now-playing')).toContainText(track.title);
@@ -184,7 +185,7 @@ test('direct entry is empty and offers standard Library access', async ({ page }
 
 async function prepareLogout(actor: Page) {
 	await actor.route('**/v1/session/logout', (route) => route.fulfill({ json: { ok: true } }));
-	await actor.goto('/now-playing');
+	await actor.goto('/home');
 	await expect(actor.locator('html')).toHaveAttribute('data-hydrated', '');
 	await actor.getByRole('button', { name: 'Account menu' }).click();
 	return actor.getByRole('menuitem', { name: 'Sign out' });
@@ -195,7 +196,7 @@ test('a logout in another tab drops identity and stops the decoder while expande
 	const decoder = await startPlayback(page);
 	await miniLink(page).click();
 	await expectExpanded(page);
-	await expect(enterFullscreen(page)).toBeHidden();
+	await expect(enterFullscreen(page)).toBeVisible();
 
 	const actor = await page.context().newPage();
 	try {
@@ -208,6 +209,7 @@ test('a logout in another tab drops identity and stops the decoder while expande
 
 	await expect(page).toHaveURL(/\/now-playing$/);
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
+	await expect(enterFullscreen(page)).toHaveCount(0);
 	await expect(page.getByText(track.title, { exact: false })).toHaveCount(0);
 	await expect(page.getByText(track.artist, { exact: false })).toHaveCount(0);
 	await expect(page.getByTestId('mini-player')).toHaveCount(0);
