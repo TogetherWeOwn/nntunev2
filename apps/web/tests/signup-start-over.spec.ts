@@ -108,7 +108,13 @@ interface SignupTraffic {
 }
 
 /** Start answers a fresh challenge per call (first, then second, ...). */
-async function routeSignup(page: Page, { finishStatus = 200 } = {}): Promise<SignupTraffic> {
+async function routeSignup(
+	page: Page,
+	{ finishStatus = 200, finishError = { error: 'check your email and try again' } }: {
+		finishStatus?: number;
+		finishError?: Record<string, unknown>;
+	} = {}
+): Promise<SignupTraffic> {
 	const traffic: SignupTraffic = { startPosts: 0, startBodies: [], finishPosts: 0, finishBodies: [] };
 	const challenges = [FIRST_CHALLENGE, SECOND_CHALLENGE];
 	await page.route('**/v1/auth/passkey/register/start', async (route) => {
@@ -127,9 +133,7 @@ async function routeSignup(page: Page, { finishStatus = 200 } = {}): Promise<Sig
 		await route.fulfill({
 			status: finishStatus,
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(
-				finishStatus === 200 ? { ok: true } : { error: 'check your email and try again' }
-			)
+			body: JSON.stringify(finishStatus === 200 ? { ok: true } : finishError)
 		});
 	});
 	return traffic;
@@ -270,6 +274,37 @@ test('signup: Start over is hidden while finishing and returns with the settled 
 	await page.evaluate(() => window.__releasePasskeyCreate?.());
 	await expect(page.getByRole('alert')).toHaveText(SIGNUP_GENERIC);
 	await expect(startOver(page)).toBeVisible();
+	expect(traffic.finishPosts).toBe(1);
+});
+
+test('signup: correcting a refused invite keeps the email code step', async ({ page }) => {
+	const message = 'Enter a valid invite code.';
+	await installCreateDouble(page);
+	const traffic = await routeSignup(page, {
+		finishStatus: 401,
+		finishError: { code: 'invalid_invite', retryable: false, message }
+	});
+	await reachSignupCodeStep(page);
+	const invite = page.getByLabel('Invite code', { exact: true });
+	const emailCode = page.getByLabel('Email code');
+	const alert = page.getByRole('alert');
+	const finish = page.getByRole('button', { name: /finish creating account/i });
+	await invite.fill('stale-invite');
+	await emailCode.fill('fixture-code');
+	await finish.click();
+
+	await expect(alert).toHaveText(message);
+	await expect(invite).toHaveAttribute('aria-invalid', 'true');
+	await expect(invite).toHaveAttribute('aria-describedby', 'signup-code-error');
+	await expect(emailCode).not.toHaveAttribute('aria-invalid', 'true');
+	await expect(emailCode).not.toHaveAttribute('aria-describedby', /signup-code-error/);
+
+	await invite.fill('replacement-invite');
+	await expect(alert).toHaveCount(0);
+	await expect(invite).not.toHaveAttribute('aria-invalid', 'true');
+	await expect(emailCode).toHaveValue('fixture-code');
+	await expect(finish).toBeEnabled();
+	expect(traffic.startPosts).toBe(1);
 	expect(traffic.finishPosts).toBe(1);
 });
 
