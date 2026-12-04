@@ -1,11 +1,6 @@
-name: worker-5xx-alert
+name: production-worker-5xx-alert
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/worker-5xx-alert.yml'
-      - '.github/scripts/worker_5xx_alerts.py'
-      - 'workers/observability/**'
   workflow_dispatch:
     inputs:
       phase:
@@ -38,7 +33,6 @@ jobs:
       - run: python3 .github/scripts/test_worker_5xx_alerts.py
 
   preflight:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -59,7 +53,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_id/jobs?per_page=100" --jq \
             '.jobs[] | select(.name == "ci-ok" and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"
           [[ "$PHASE" == arm ]] || exit 0
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/worker-5xx-alert.yml/runs?branch=main&event=workflow_dispatch&head_sha=$SHA&status=success" --jq '.workflow_runs[].id')"
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/production-worker-5xx-alert.yml/runs?branch=main&event=workflow_dispatch&head_sha=$SHA&status=success" --jq '.workflow_runs[].id')"
           for run in $runs; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq \
               '.jobs[] | select(.name == "Disposable 5xx delivery" and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"; then

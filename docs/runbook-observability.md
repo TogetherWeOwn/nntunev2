@@ -100,7 +100,7 @@ has a five-minute cooldown. Healthy requests create no Durable Object traffic.
 Tail CPU and failure-side Durable Object operations use the existing Cloudflare
 allowances. Confirm account headroom during the release and watch for drift.
 
-The [protected alert workflow](../.github/workflows/worker-5xx-alert.yml) only
+The [protected alert workflow](../.github/workflows/production-worker-5xx-alert.yml) only
 changes attachments on manual dispatch. Run `proof` at the green main SHA to
 send two 503s from an isolated workers.dev producer. The job must record Discord
 acceptance within two minutes and verify deletion of both disposable Workers.
