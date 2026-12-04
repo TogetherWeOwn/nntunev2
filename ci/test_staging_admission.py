@@ -1252,6 +1252,11 @@ class VerifyTests(Base):
         self.refused("private staging comparison restoration unverified", world.verify)
         restore["conclusion"] = "success"
         world.verify()
+        earlier = dict(comparison, id=799, updated_at=iso(-230), conclusion="failure")
+        world.comparisons.append(earlier)
+        world.others[799] = [dict(capture, run_id=799, completed_at=iso(-235))]
+        world.verify()
+        world.comparisons.remove(earlier)
         comparison.update(status="queued", conclusion=None)
         self.refused("private staging comparison intervened", world.verify)
 

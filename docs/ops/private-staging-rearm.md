@@ -106,6 +106,16 @@ Arm variables: keep them absent for the A/B runs below.
 
 ## 4. Sequence
 
+For the pinned A/B, dispatch `private-staging-comparison.yml` on protected `main`
+with the reviewed SHA and its successful Kofra preflight run ID. In the staging
+environment set `PRIVATE_STAGING_COMPARISON_API` to the section 2 custody inputs,
+`PRIVATE_STAGING_COMPARISON_FIXTURE` to the retained companion's `track` and
+synthetic listener `email`, and the Workers Scripts and Observability read tokens
+as `PRIVATE_STAGING_COMPARISON_WORKERS_READ` and `PRIVATE_STAGING_COMPARISON_LOGS`.
+Record both distributions, verify restoration, and withdraw the four inputs.
+If rollback fails, disarm staging with section 6 and repeat the comparison
+to record a clean baseline and verified restoration before qualifying a release.
+
 1. Complete sections 1–3 and the identity probes
    (`private_trial_identity_mode=upload`, then `all`, then `app`) on the
    current protected `main`.
