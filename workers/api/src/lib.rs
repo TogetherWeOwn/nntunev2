@@ -36,6 +36,7 @@ pub mod billing_store_classification;
 pub mod billing_sweep;
 pub mod billing_transaction_sql;
 pub mod catalogue;
+mod catalogue_compact;
 #[cfg(all(target_arch = "wasm32", feature = "catalogue-playback-wasm-test"))]
 #[path = "../tests/fixtures/catalogue_playback_wasm.rs"]
 mod catalogue_playback_wasm;
