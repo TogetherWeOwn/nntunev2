@@ -21,6 +21,7 @@ SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
+MB = "nntune-mb-production"
 STREAM_ORIGIN = "https://stream.nntune.com"
 FULFILMENT_CRON = "*/5 * * * *"
 
@@ -197,6 +198,44 @@ def stream_config(env):
             variables["PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"] = "true"
         config["limits"] = {"subrequests": 132000}
     config["vars"] = variables
+    return config
+
+
+def mb_config(env, *, verified_hyperdrive_ids):
+    with (Path(__file__).resolve().parents[1] / ".github/scripts/binding_manifest.toml").open("rb") as source:
+        inventory = tomllib.load(source)
+    worker = next(entry for entry in inventory["worker"] if entry["name"] == "mb")
+    bindings = {binding["binding"]: binding for binding in worker["binding"]}
+    variables = {"ENVIRONMENT": "production", "BUILD_SHA": checked(env, "DEPLOY_SHA", r"[0-9a-f]{40}")}
+    config = {
+        "name": MB,
+        "main": "build/worker/shim.mjs",
+        "compatibility_date": "2026-10-01",
+        "workers_dev": False,
+        "preview_urls": False,
+        "observability": {
+            "enabled": True,
+            "head_sampling_rate": 1.0,
+            "redact_query_string": True,
+            "logs": {"enabled": True, "invocation_logs": True},
+            "traces": {"enabled": True},
+        },
+        "vars": variables,
+    }
+    if env.get("PHASE") == "mb-disarm" and not verified_hyperdrive_ids:
+        variables["MB_STAGING_DISABLED"] = "1"
+        return config
+    mirror = checked(env, "PRODUCTION_MB_HYPERDRIVE_ID", HYPERDRIVE_ID)
+    old_mirror = bindings["MB_DB"]
+    if (env.get("PHASE") != "mb-deploy" or list(verified_hyperdrive_ids) != [mirror]
+            or mirror in (old_mirror["staging"], old_mirror["prod"], env.get("PRODUCTION_API_HYPERDRIVE_ID"))):
+        raise ValueError("Production MusicBrainz needs a distinct verified Hyperdrive")
+    variables["ART_ENABLED"] = "1"
+    config.update(
+        hyperdrive=[{"binding": "MB_DB", "id": mirror}],
+        kv_namespaces=[{"binding": "MB_CACHE", "id": bindings["MB_CACHE"]["prod"]}],
+        r2_buckets=[{"binding": "ART_CACHE", "bucket_name": bindings["ART_CACHE"]["prod"]}],
+    )
     return config
 
 
@@ -435,7 +474,7 @@ def edge_plan(env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("target", choices=("api", "stream", "kofra-storage", "edge"))
+    parser.add_argument("target", choices=("api", "stream", "mb", "kofra-storage", "edge"))
     parser.add_argument("--verified-hyperdrive-id", action="append", default=[])
     parser.add_argument("--kofra-secrets-file", type=Path)
     parser.add_argument("--api-secrets-file", type=Path)
@@ -445,6 +484,8 @@ def main():
     try:
         if args.target == "api":
             result = api_config(os.environ, verified_hyperdrive_ids=args.verified_hyperdrive_id)
+        elif args.target == "mb":
+            result = mb_config(os.environ, verified_hyperdrive_ids=args.verified_hyperdrive_id)
         else:
             result = targets[args.target](os.environ)
         if args.api_secrets_file:

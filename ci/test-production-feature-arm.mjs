@@ -50,6 +50,7 @@ const env = {
 // The pinned PlanetScale CA ships in Node's root store, so the real CA check runs against it.
 const planetscaleCa = rootCertificates.find(pem => new X509Certificate(pem).fingerprint256 ===
   '96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6');
+
 const base = [
   { name: 'BUILD_SHA', type: 'plain_text', text: sha },
   { name: 'RP_ID', type: 'plain_text', text: 'nntune.com' },
@@ -192,6 +193,78 @@ function provider(bindings, streamBindings = streamOff, pool = 5, existing = [])
   };
   return Object.assign(api, { writes });
 }
+
+test('MusicBrainz readback and recoverable prior require a private worker', async () => {
+  const name = 'nntune-mb-production';
+  const mirror = 'f'.repeat(32);
+  const baseMb = [plain('BUILD_SHA', sha), plain('ENVIRONMENT', 'production')];
+  const armedMb = [...baseMb, plain('ART_ENABLED', '1'), { name: 'MB_DB', id: mirror, type: 'hyperdrive' },
+    { name: 'MB_CACHE', namespace_id: '9664ceed71464521bb6baae2d9374006', type: 'kv_namespace' },
+    { name: 'ART_CACHE', bucket_name: 'nntunev2-art-prod', type: 'r2_bucket' }];
+  const offMb = [...baseMb, plain('MB_STAGING_DISABLED', '1')];
+  const mbEnv = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_ZONE_ID: streamZone,
+    ACCEPTED_SHA: sha, ACCEPTED_MODE: 'mb-disarm', PHASE: 'mb-disarm', GITHUB_RUN_ATTEMPT: '1' };
+  const fixture = ({ worker = armedMb, consumer = [], route = [], domain = [], subdomain = false, absent = false, ingest } = {}) => ({
+    api: async (path, method, _, allowAbsent) => {
+      if (path === '/zones/' + streamZone) return { result: { id: streamZone, account: { id: account },
+        name: 'nntune.com', status: 'active' } };
+      if (path.includes('/workers/routes?')) return { result: route };
+      if (path.includes('/workers/domains?')) return { result: domain };
+      if (path.includes('/nntune-ingest/')) {
+        return ingest ? provider(ingest)(path.replace('nntune-ingest', 'nntune-api'), method) : null;
+      }
+      if (allowAbsent && absent) return null;
+      if (path.endsWith(name + '/subdomain')) return { result: { enabled: subdomain, previews_enabled: false } };
+      return path.includes('/' + name + '/') ? provider(worker)(path.replace(name, 'nntune-api'), method)
+        : provider(consumer)(path, method);
+    } });
+  assert.equal((await featureArm('mb-verify:off', mbEnv, fixture({ absent: true }))).version, 'absent');
+  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ consumer: [plain('ART_MB', '1')] })), /consumers first/);
+  const ingest = [{ name: 'MB_API', type: 'service', service: name }];
+  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ ingest })), /consumers first/);
+  const retired = { ...armedMb[3], id: '1c6460d5112448888031973c87f671bc' };
+  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ worker: [...baseMb, retired] })), /unapproved Hyperdrive/);
+  assert.equal((await featureArm('mb-readback:off', mbEnv, fixture({ worker: offMb }))).version, version);
+  await assert.rejects(featureArm('mb-readback:off', mbEnv, fixture()), /bindings differ/);
+  const deployEnv = { ...mbEnv, ACCEPTED_MODE: 'mb-deploy', PHASE: 'mb-deploy' };
+  assert.equal((await featureArm('mb-readback:arm', deployEnv, fixture())).version, version);
+  for (const binding of [plain('BUILD_SHA', '0'.repeat(40)), plain('MB_STAGING_DISABLED', '1'),
+    { ...armedMb[4], namespace_id: 'wrong' }, { ...armedMb[5], bucket_name: 'wrong' }]) {
+    const worker = [...armedMb.filter(value => value.name !== binding.name), binding];
+    await assert.rejects(featureArm('mb-readback:arm', deployEnv, fixture({ worker })), /bindings differ/);
+  }
+  for (const exposure of [{ route: [{ script: name }] }, { domain: [{ service: name }] }, { subdomain: true }]) {
+    await assert.rejects(featureArm('mb-readback:arm', deployEnv, fixture(exposure)), /publicly routed|direct endpoint/);
+  }
+});
+
+test('MusicBrainz Worker admission requires the reader configuration and active Hyperdrive CA', async () => {
+  const mirror = 'f'.repeat(32);
+  const branch = 'bbbbbbbbbb';
+  const originHost = 'mirror.postgres.psdb.cloud';
+  const login = `nntune_mb_production_reader.${branch}`;
+  const phase = { ...env, ACCEPTED_SHA: sha, ACCEPTED_MODE: 'mb-deploy', PHASE: 'mb-deploy', GITHUB_RUN_ATTEMPT: '1',
+    PRODUCTION_ZONE_ID: streamZone, PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_MB_DB_HOST: originHost,
+    PRODUCTION_MB_DB_LOGIN: login, PRODUCTION_MB_DB_NAME: 'postgres', PRODUCTION_MB_BRANCH_ID: branch,
+    PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: '5' };
+  const config = { id: mirror, origin_connection_limit: 5, caching: { disabled: true },
+    origin: { database: 'postgres', host: originHost, user: login, port: 5432, scheme: 'postgres' },
+    mtls: { sslmode: 'verify-full', ca_certificate_id: ca } };
+  const fixture = ({ cap = 5, caActive = true } = {}) => ({ api: async (path, method, body, allowAbsent) => {
+    if (path === '/zones/' + streamZone) return { result: { id: streamZone, account: { id: account },
+      name: 'nntune.com', status: 'active' } };
+    if (path.includes('/workers/routes?') || path.includes('/workers/domains?')) return { result: [] };
+    if (path === `/accounts/${account}/mtls_certificates/${ca}/associations` && !caActive) return { result: [] };
+    if (path === `/accounts/${account}/hyperdrive/configs/${mirror}`) {
+      return { result: { ...config, origin_connection_limit: cap } };
+    }
+    if (allowAbsent && path.endsWith('/nntune-mb-production/deployments')) return null;
+    return provider(base)(path, method, body);
+  } });
+  assert.equal((await featureArm('mb-verify:arm', phase, fixture())).version, 'absent');
+  await assert.rejects(featureArm('mb-verify:arm', phase, fixture({ caActive: false })), /CA association/);
+  await assert.rejects(featureArm('mb-verify:arm', phase, fixture({ cap: 6 })), /pool differs/);
+});
 
 test('arm readback requires both production ingest bindings, the arm and every ingest secret', async () => {
   assert.equal((await checkFeatureApi(provider(armed), env, true)).version, version);
