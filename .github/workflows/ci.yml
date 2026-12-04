@@ -2163,14 +2163,14 @@ jobs:
           name: web-e2e-html-report-shard-${{ matrix.shard }}
           path: apps/web/playwright-report/
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
       - name: Upload failure artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-e2e-report-shard-${{ matrix.shard }}
           path: apps/web/test-results/
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
 
   # Axe accessibility gate: every existing route must report zero serious or
   # critical violations (apps/web/tests/accessibility-axe.spec.ts). Runs as
@@ -2222,7 +2222,7 @@ jobs:
           path: |
             apps/web/history-fixture-report/
             apps/web/test-results/
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           if-no-files-found: error
 
   web-a11y:
@@ -2263,7 +2263,7 @@ jobs:
         with:
           name: web-a11y-report
           path: apps/web/test-results/
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
 
   # Privacy-safe Tail helpers and integrated durable alert runtime. The Node
   # VM acceptance harness fakes Cloudflare, storage, time and all delivery:
@@ -2750,7 +2750,7 @@ jobs:
         with:
           name: worker-release-builds-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.leg }}
           path: ${{ runner.temp }}/worker-*.log
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           if-no-files-found: warn
       - name: Save Worker tool build cache from main
         if: matrix.leg == 'bundles' && github.ref == 'refs/heads/main' && steps.worker-tools-cache.outputs.cache-hit != 'true'
