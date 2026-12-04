@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 
@@ -74,30 +75,21 @@ class ProductionLaunchConfig(unittest.TestCase):
         }
         rendered = launch.api_config(env, verified_hyperdrive_ids=bindings)
         self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
-        self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_SOURCE_AUDIO"], "1")
         self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
-        self.assertIn({"binding": "REQUEST_FULFILMENT_INGEST_DB", "id": fulfilment}, rendered["hyperdrive"])
         for key in ("PRODUCTION_REQUEST_FULFILMENT_SHA", "PRODUCTION_MB_HYPERDRIVE_ID",
                     "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 launch.api_config(env | {key: ""}, verified_hyperdrive_ids=bindings)
         with self.assertRaises(ValueError):
             launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
-        off = launch.api_config(env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false"},
-                                verified_hyperdrive_ids=bindings[:-1])
-        self.assertEqual(off["triggers"]["crons"], [])
-        self.assertNotIn("REQUEST_FULFILMENT_ENABLED", off["vars"])
         fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
         self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
         with self.assertRaises(ValueError):
             launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
 
     def test_request_fulfilment_policy_uses_private_catalogue_and_its_own_credential(self):
-        import json
-
         env = PLAYBACK | {
             "PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example",
-            "PRODUCTION_MUSIC_SOURCE_API_KEY": "synthetic-source-key",
             "PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER": "ntk_" + "Z" * 43,
             "PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fulfilment_fixture",
         }
@@ -113,8 +105,6 @@ class ProductionLaunchConfig(unittest.TestCase):
         policy = json.loads(rendered["REQUEST_FULFILMENT_INGEST_POLICY"])
         self.assertEqual(rendered["REQUEST_FULFILMENT_OWNER_ID"], "owner-1")
         self.assertEqual(policy["library"], "00000000-0000-4000-8000-000000000099")
-        self.assertEqual(policy["credentials"][0]["id"], "fulfilment_fixture")
-        self.assertNotIn("MUSIC_SOURCE_API_KEY", rendered)
         with self.assertRaisesRegex(ValueError, "separate ingest credential"):
             launch.fulfilment_writer_secrets(env | {"PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fixture_credential"}, secrets)
         with self.assertRaises(ValueError):

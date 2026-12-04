@@ -150,14 +150,14 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
     ...['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'REQUEST_FULFILMENT_OWNER_ID',
       'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'].map(secret)];
   const settings = { ...env, ...playbackEnv, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'true',
-    PRODUCTION_REQUEST_FULFILMENT_DB_ID: fulfilmentDb };
+    PRODUCTION_REQUEST_FULFILMENT_DB_ID: fulfilmentDb, PRODUCTION_MB_HYPERDRIVE_ID: '8'.repeat(32) };
   const cf = (rows, cron) => (path, ...args) => path.endsWith('/schedules')
     ? { result: { schedules: cron ? [{ cron }] : [] } } : provider(rows, streamArmed)(path, ...args);
   await checkFeatureApi(cf(bindings, '*/5 * * * *'), settings, true);
   await assert.rejects(checkFeatureApi(cf(bindings, '*/10 * * * *'), settings, true), /cron differs/);
   for (const missing of ['MB_DB', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER']) {
     await assert.rejects(checkFeatureApi(cf(bindings.filter(row => row.name !== missing), '*/5 * * * *'),
-      settings, true), /arm differs/);
+      settings, true), /(?:arm|MusicBrainz binding) differs/);
   }
   const fixture = { ...settings, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'false', MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: 'true' };
   const fixtureBindings = bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'].includes(row.name));

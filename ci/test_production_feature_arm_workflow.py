@@ -190,25 +190,27 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         self.assertEqual(guard["env"]["UNPROTECTED_APPROVAL"],
                          "${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || "
                          "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || "
-                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || "
-                         "vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || "
-                         "vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}")
+                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "gh").write_text(f"#!/bin/bash\necho \"$*\" >> {tmp}/gh.calls\nexit 1\n")
             Path(tmp, "gh").chmod(0o755)
-            for veto, expect_gh in (("true", False), ("false", True)):
-                env = {"PATH": f"{tmp}:/usr/bin:/bin", "TRUSTED_MAIN": "true", "UNPROTECTED_APPROVAL": veto,
+            for approval, fulfilment in (("true", "false"), ("false", "true"), ("false", "false")):
+                env = {"PATH": f"{tmp}:/usr/bin:/bin", "TRUSTED_MAIN": "true", "UNPROTECTED_APPROVAL": approval,
+                       "UNPROTECTED_FULFILMENT": fulfilment,
                        "GITHUB_RUN_ATTEMPT": "1", "ENABLED": "true", "DEPLOY_SHA": "a" * 40,
                        "GITHUB_SHA": "a" * 40, "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}
                 calls = Path(tmp, "gh.calls")
                 if calls.exists():
                     calls.unlink()
                 result = subprocess.run(["bash", "-c", guard["run"]], env=env, capture_output=True, timeout=30)
-                with self.subTest(veto=veto):
+                with self.subTest(approval=approval, fulfilment=fulfilment):
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(calls.exists(), expect_gh)
+                    self.assertEqual(calls.exists(), approval == fulfilment == "false")
+        self.assertEqual(guard["env"]["UNPROTECTED_FULFILMENT"],
+                         "${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || "
+                         "vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}")
 
     def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
         for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):

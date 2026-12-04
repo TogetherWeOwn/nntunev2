@@ -336,15 +336,15 @@ def kofra_secrets(env, worker, config):
         secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
         if "PROGRAMMATIC_INGEST_POLICY" in secrets:
             shared_namespace(env, secrets)
-        if variables.get("REQUEST_FULFILMENT_SOURCE_AUDIO") == "1":
-            secrets.update(fulfilment_writer_secrets(env, secrets))
-        if variables.get("REQUEST_FULFILMENT_ENABLED") == "1":
-            secrets.update(music_source_secrets(env))
     if not secrets:
         raise ValueError("Kofra secrets require an armed production Worker")
     for role, prefix in pairs:
         secrets.update({f"{prefix}_{field}": checked(env, f"KOFRA_S3_{role}_{field}", pattern)
                         for field, pattern in fields.items()})
+    if variables.get("REQUEST_FULFILMENT_SOURCE_AUDIO") == "1":
+        secrets.update(fulfilment_writer_secrets(env, secrets))
+    if variables.get("REQUEST_FULFILMENT_ENABLED") == "1":
+        secrets.update(music_source_secrets(env))
     return secrets
 
 

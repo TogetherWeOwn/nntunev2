@@ -269,7 +269,8 @@ export async function checkFeatureApi(api, env, armed) {
       'Production catalogue writer is still armed');
   }
   requireMatch(queue ? text(byName, { REQUEST_FULFILMENT_ENABLED: '1' }) && secrets(byName, SOURCE_SECRETS) &&
-    byName.get('MB_DB')?.type === 'hyperdrive' : !byName.has('REQUEST_FULFILMENT_ENABLED'),
+    byName.get('MB_DB')?.type === 'hyperdrive' &&
+    byName.get('MB_DB')?.id === env.PRODUCTION_MB_HYPERDRIVE_ID : !byName.has('REQUEST_FULFILMENT_ENABLED'),
   'Production fulfilment arm differs');
   requireMatch(await fulfilmentCron(api, live.path + '/schedules') === queue, 'Production fulfilment cron differs');
   const { result: settings } = await api(live.path + '/settings');
@@ -338,9 +339,6 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   const { result } = await api('/zones/' + zone);
   requireMatch(result?.id === zone && result.name === DOMAIN && result.account?.id === account &&
     result.status === 'active', 'Production zone or account differs');
-  if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
-  // The serving version before a deploy is the same-job rollback target.
-  if (mode === 'prior') return serving(api, account, API);
   if (mode === 'restore-fulfilment-cron') {
     const { live, byName } = await versionBindings(api, account, API);
     requireMatch(live.version === env.PRIOR_VERSION, 'The rollback version is not serving');
@@ -352,6 +350,9 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     }
     return null;
   }
+  if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
+  // The serving version before a deploy is the same-job rollback target.
+  if (mode === 'prior') return serving(api, account, API);
   // A first launch admitted on a staging receipt never seeded Stream: no rollback target exists, and
   // nothing routes to it until an API playback arm reads it back armed.
   if (mode === 'prior-stream') {
