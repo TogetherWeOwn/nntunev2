@@ -43,10 +43,15 @@ class Databases:
         for line in self.query("""
             SELECT json_build_array(oid::bigint, datname, shobj_description(oid, 'pg_database'))
             FROM pg_database
-            WHERE pg_get_userbyid(datdba) = current_user AND datname LIKE 'ts-nntunev2-%-db';
+            WHERE pg_get_userbyid(datdba) = current_user AND datname LIKE 'ts-nntunev2-%-db'
+            UNION ALL
+            SELECT json_build_array(NULL, replace(rolname, '-runtime', '-db'), shobj_description(oid, 'pg_authid'))
+            FROM pg_roles WHERE rolname LIKE 'ts-nntunev2-%-runtime'
+            AND shobj_description(oid, 'pg_authid') LIKE 'nntune-test-site:%'
+            AND NOT EXISTS (SELECT FROM pg_database WHERE datname = replace(rolname, '-runtime', '-db'));
         """).splitlines():
             oid, name, comment = json.loads(line)
-            if not DATABASE.fullmatch(name) or not isinstance(oid, int) or oid <= 0:
+            if not DATABASE.fullmatch(name) or (oid is not None and (type(oid) is not int or oid <= 0)):
                 continue
             if comment is None:
                 # Recover databases created just before a deployment stopped.
@@ -77,15 +82,27 @@ class Databases:
 
     def remove(self, item):
         oid, name = item["id"], item["name"]
+        if not DATABASE.fullmatch(name):
+            raise ValueError("unsafe test-site database identity")
+        runtime = name.removesuffix('-db') + '-runtime'
         try:
-            self.guarded(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
-            if not self.query(f"SELECT 1 FROM pg_database WHERE datname = '{name}';").strip():
-                runtime = name.removesuffix('-db') + '-runtime'
-                self.query(f'DROP ROLE IF EXISTS "{runtime}";')
+            # Keep the absence check and role drop under the site's provisioning lock.
+            if oid is not None:
+                self.guarded(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
+            absent = self.query(f"""
+                SELECT pg_advisory_lock(hashtextextended('{name}', 0));
+                SELECT 'DROP ROLE "{runtime}"' FROM pg_roles
+                WHERE rolname = '{runtime}' AND shobj_description(oid, 'pg_authid') LIKE '{MARKER}%'
+                AND NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')
+                \\gexec
+                SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')
+                   AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{runtime}');
+            """)
+            if absent.strip() == "t":
                 return True, "absent", {}
         except ApplyError:
             pass
-        return False, "database retained", {}
+        return False, "database or runtime role retained", {}
 
 
 def connect():

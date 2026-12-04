@@ -54,12 +54,16 @@ def fixture_objects():
 def seed_database(site, password):
     db = f'{site}-db'
     runtime = f'{site}-runtime'
+    marker = MARKER + dt.datetime.now(dt.timezone.utc).isoformat()
     connect().query(f'''SELECT pg_advisory_lock(hashtextextended('{db}', 0));
         CREATE DATABASE "{db}" TEMPLATE template0 ALLOW_CONNECTIONS false;
-        COMMENT ON DATABASE "{db}" IS '{MARKER}{dt.datetime.now(dt.timezone.utc).isoformat()}';
+        COMMENT ON DATABASE "{db}" IS '{marker}';
         REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
+        BEGIN;
         CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 6;
+        COMMENT ON ROLE "{runtime}" IS '{marker}';
         GRANT "{runtime}" TO CURRENT_USER WITH INHERIT TRUE, SET FALSE;
+        COMMIT;
         GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
         ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
     ''')

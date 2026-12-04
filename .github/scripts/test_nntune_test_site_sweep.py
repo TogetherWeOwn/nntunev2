@@ -30,7 +30,7 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertIn("IS NULL", query.call_args.args[0])
 
     def test_drop_checks_owned_oid_and_reads_back_absence(self):
-        query = Mock(side_effect=["", "", ""])
+        query = Mock(side_effect=["", "t\n"])
         self.assertTrue(site.Databases(query).remove({"id": 12, "name": NAME})[0])
         ddl = query.call_args_list[0].args[0]
         self.assertIn(f'DROP DATABASE "{NAME}" WITH (FORCE)', ddl)
@@ -38,11 +38,21 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertIn("pg_get_userbyid(datdba) = current_user", ddl)
         self.assertIn("pg_advisory_lock", ddl)
         self.assertIn("\\gexec", ddl)
-        self.assertIn("SELECT 1 FROM pg_database", query.call_args_list[1].args[0])
-        self.assertIn('DROP ROLE IF EXISTS "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
+        self.assertIn("NOT EXISTS (SELECT FROM pg_database", query.call_args.args[0])
+        self.assertIn('DROP ROLE "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
+
+    def test_sweep_retries_role_after_its_database_is_gone(self):
+        query = Mock(side_effect=[json.dumps([None, NAME, site.MARKER + NOW.isoformat()]), "t\n"])
+        database = site.Databases(query)
+        item, = database.inventory(NOW)
+        self.assertIsNone(item["id"])
+        self.assertTrue(database.remove(item)[0])
+        self.assertIn("FROM pg_roles", query.call_args_list[0].args[0])
+        self.assertIn('DROP ROLE "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
+        self.assertNotIn("DROP DATABASE", query.call_args.args[0])
 
     def test_drop_refuses_non_site_or_remaining_database(self):
-        query = Mock(side_effect=["", "1\n"])
+        query = Mock(side_effect=["", "f\n"])
         db = site.Databases(query)
         with self.assertRaises(ValueError):
             db.remove({"id": 8, "name": "nntunev2_production"})
