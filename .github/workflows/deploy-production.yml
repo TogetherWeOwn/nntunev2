@@ -62,7 +62,7 @@ on:
         required: false
         type: string
       staging_restoration_run_id:
-        description: "Same-SHA protected staging restoration run after the private receipt, if restored"
+        description: "Same-SHA protected staging restoration run before the fresh release journey, if restored"
         required: false
         type: string
       production_smoke_run_id:

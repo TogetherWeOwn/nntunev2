@@ -1655,8 +1655,14 @@ temporary production Environment authority that is withdrawn afterwards.
    verify-release`) needs green exact-SHA CI and one attempt of the same-SHA push
    deploy run whose Web and API deploy steps, journey and evidence gate passed in
    order. No other staging writer may finish after those deploys start, and
-   staging must still serve the SHA, so promote before the next main push. The
-   upload refuses unless `/healthz` already serves the SHA. Custody uses
+   staging must still serve the SHA, so promote before the next main push.
+   The admission gate accepts `staging_restoration_run_id` when a comparison
+   failed to restore itself. Use the same-SHA protected `restore` dispatch
+   that completed after the comparison, then rerun all jobs on the staging
+   push before promotion. The restore witness must pass before the new deploy
+   starts.
+
+   The upload refuses unless `/healthz` already serves the SHA. Custody uses
    `maintenance` for the first application promotion and `previous` afterwards;
    `recover-worker` is the rollback.
 
