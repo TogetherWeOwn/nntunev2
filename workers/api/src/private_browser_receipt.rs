@@ -213,13 +213,22 @@ impl<R> ServiceOpen<R> {
     }
 }
 
-/// The service plan's stream cap, or `None` for an ordinary account.
-async fn service_streams(db: &impl PgQuery, user: &str) -> Result<Option<u32>, StoreError> {
+/// The service plan's stream cap, or `None` for an ordinary account. With
+/// `lock` (after the account fence, in the deletion lock order) the row stays
+/// share-locked until the admission commits, so a concurrent cap change
+/// waits rather than letting this start count against the old cap.
+async fn service_streams(
+    db: &impl PgQuery,
+    user: &str,
+    lock: bool,
+) -> Result<Option<u32>, StoreError> {
+    let statement = if lock {
+        "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1 FOR SHARE"
+    } else {
+        "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1"
+    };
     let Some(row) = db
-        .query_typed_opt(
-            "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1",
-            &[(&user, Type::TEXT)],
-        )
+        .query_typed_opt(statement, &[(&user, Type::TEXT)])
         .await
         .map_err(|_| StoreError)?
     else {
@@ -523,9 +532,9 @@ impl PrivatePlayback<'_> {
             tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS)
                 .await
                 .map_err(|_| StoreError)?;
-            let Some(max_streams) = service_streams(&tx, user).await? else {
+            if service_streams(&tx, user, false).await?.is_none() {
                 return Ok(ServiceOpen::NotService);
-            };
+            }
             if renewal {
                 return Ok(ServiceOpen::Renewal);
             }
@@ -538,6 +547,9 @@ impl PrivatePlayback<'_> {
             {
                 return Ok(ServiceOpen::Refused);
             }
+            let Some(max_streams) = service_streams(&tx, user, true).await? else {
+                return Ok(ServiceOpen::Refused);
+            };
             let Some((music, row)) =
                 lookup_scoped(&tx, track, scope.publication, None, None).await?
             else {
@@ -563,6 +575,16 @@ impl PrivatePlayback<'_> {
             )
             .min(policy.expires_at)
             .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
+            // A revoked, expired or descoped key's plays stop resolving at
+            // once; free their streams too, so a replacement key is not held.
+            for table in ["playback_leases", "playback_lease_slots"] {
+                tx.execute_typed(
+                    &format!("UPDATE public.{table} l SET expires_at = 0 WHERE l.user_id = $1 AND l.expires_at > 0 AND l.browser_receipt->>'play' = l.play_id AND (l.browser_receipt->>'epoch')::bigint = l.epoch AND l.browser_receipt->>'service_credential' IS NOT NULL AND NOT EXISTS (SELECT FROM public.native_rest_credentials c WHERE c.id = l.browser_receipt->>'service_credential' AND c.user_id = $1 AND c.revoked_at IS NULL AND c.expires_at >= extract(epoch FROM statement_timestamp()) AND $2 = ANY (c.scopes))"),
+                    &[(&user, Type::TEXT), (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT)],
+                )
+                .await
+                .map_err(|_| StoreError)?;
+            }
             let (acquired, slot) = acquire_slotted_playback_lease_with_expiry(
                 &tx,
                 user,

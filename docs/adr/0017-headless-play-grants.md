@@ -39,7 +39,11 @@ heartbeat, end, entitlement and lease rules apply with the exact-Origin
 pin.
 
 A key's play needs the track in its account's own library, as private
-listening already does. Every renewal that names a `play_id` is strict:
+listening already does. For a service account (an internal, non-billable
+`service_accounts` plan row), that library is the private-library tracks
+the owner admitted to the account. Its plays get a private-storage grant
+for one fixed track window, in up to the plan's concurrent streams (the
+[service account rules](../playback-leases.md#service-accounts-private-library)). Every renewal that names a `play_id` is strict:
 one whose play is no longer live gets 409 and never starts a new play.
 
 The native client contract is in [Playback leases](../playback-leases.md).
