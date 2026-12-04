@@ -213,15 +213,22 @@ impl<R> ServiceOpen<R> {
     }
 }
 
-/// The service plan's stream cap, or `None` for an ordinary account. The
-/// row stays share-locked until the admission commits, so a concurrent cap
-/// change waits rather than letting this start count against the old cap.
-async fn service_streams(db: &impl PgQuery, user: &str) -> Result<Option<u32>, StoreError> {
+/// The service plan's stream cap, or `None` for an ordinary account. With
+/// `lock` (after the account fence, in the deletion lock order) the row stays
+/// share-locked until the admission commits, so a concurrent cap change
+/// waits rather than letting this start count against the old cap.
+async fn service_streams(
+    db: &impl PgQuery,
+    user: &str,
+    lock: bool,
+) -> Result<Option<u32>, StoreError> {
+    let statement = if lock {
+        "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1 FOR SHARE"
+    } else {
+        "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1"
+    };
     let Some(row) = db
-        .query_typed_opt(
-            "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1 FOR SHARE",
-            &[(&user, Type::TEXT)],
-        )
+        .query_typed_opt(statement, &[(&user, Type::TEXT)])
         .await
         .map_err(|_| StoreError)?
     else {
@@ -525,9 +532,9 @@ impl PrivatePlayback<'_> {
             tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS)
                 .await
                 .map_err(|_| StoreError)?;
-            let Some(max_streams) = service_streams(&tx, user).await? else {
+            if service_streams(&tx, user, false).await?.is_none() {
                 return Ok(ServiceOpen::NotService);
-            };
+            }
             if renewal {
                 return Ok(ServiceOpen::Renewal);
             }
@@ -540,6 +547,9 @@ impl PrivatePlayback<'_> {
             {
                 return Ok(ServiceOpen::Refused);
             }
+            let Some(max_streams) = service_streams(&tx, user, true).await? else {
+                return Ok(ServiceOpen::Refused);
+            };
             let Some((music, row)) =
                 lookup_scoped(&tx, track, scope.publication, None, None).await?
             else {
