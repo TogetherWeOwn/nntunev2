@@ -71,6 +71,9 @@ fn trusted_url(source: Source, url: &Url) -> bool {
         (Source::CommonsImage, Some("upload.wikimedia.org")) => {
             path.starts_with("/wikipedia/commons/")
         }
+        (Source::CommonsImage, Some("thumb.wikimedia.org")) => {
+            path.starts_with("/wikipedia/commons/thumb/")
+        }
         _ => false,
     }
 }
@@ -339,6 +342,27 @@ mod tests {
         assert!(!allowed(
             "https://coverartarchive.org@localhost/release/123"
         ));
+    }
+
+    #[test]
+    fn commons_images_allow_only_commons_media_paths() {
+        let allowed = |url| trusted_url(Source::CommonsImage, &Url::parse(url).unwrap());
+        assert!(allowed(
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Photo.jpg/250px-Photo.jpg"
+        ));
+        assert!(allowed(concat!(
+            "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Photo.jpg/250px-Photo.jpg",
+            "?utm_source=commons.wikimedia.org"
+        )));
+        for url in [
+            "https://thumb.wikimedia.org/wikipedia/commons/a/ab/Photo.jpg",
+            "https://thumb.wikimedia.org/wikipedia/en/thumb/a/ab/Photo.jpg/250px-Photo.jpg",
+            "https://thumb.wikimedia.org.example.test/wikipedia/commons/thumb/a/ab/Photo.jpg",
+            "http://thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Photo.jpg",
+            "https://user@thumb.wikimedia.org/wikipedia/commons/thumb/a/ab/Photo.jpg",
+        ] {
+            assert!(!allowed(url), "unexpectedly allowed {url}");
+        }
     }
 
     #[test]
