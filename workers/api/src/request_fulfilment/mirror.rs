@@ -22,6 +22,9 @@ pub(super) const MAX_RECORDINGS: i64 = 50;
 /// MusicBrainz's special "Various Artists" credit: never text evidence.
 const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
+#[path = "mirror_compact.rs"]
+mod compact;
+
 /// Up to 20 ISRCs of `rec`, the source's own (`src`, may be NULL) first.
 fn isrcs(rec: &str, src: &str) -> String {
     format!(
@@ -166,7 +169,9 @@ impl<C: PgQuery> PgMirror<C> {
 
     async fn by_isrc(&self, isrc: &str) -> Res<Found> {
         let params: [Param; 2] = [(&isrc, Type::TEXT), (&MAX_RECORDINGS, Type::INT8)];
-        let rows = self.rows(&isrc_sql(), &params).await?;
+        let row_query = isrc_sql();
+        let sql = self.client.mirror_statement(&row_query, compact::ISRC);
+        let rows = self.rows(sql, &params).await?;
         let over = rows.len() as i64 > MAX_RECORDINGS;
         Ok((rows.iter().map(recording).collect::<Res<_>>()?, over))
     }
@@ -182,7 +187,12 @@ impl<C: PgQuery> PgMirror<C> {
             (&MAX_RECORDINGS, Type::INT8),
             (&isrc, Type::TEXT),
         ];
-        let rows = self.rows(&artist_title_sql(), &params).await?;
+        let sql = if self.client.compact_mirror() {
+            compact::artist_title()
+        } else {
+            artist_title_sql()
+        };
+        let rows = self.rows(&sql, &params).await?;
         let over = rows.first().map(|r| get(r, "over")).transpose()?;
         let hits = rows.iter().filter(|r| {
             r.try_get::<_, Option<String>>("mbid")
@@ -239,6 +249,12 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             return Ok(None);
         }
         let sql = match target.kind {
+            TargetKind::Recording if self.client.compact_mirror() => {
+                compact::RECORDING_HINTS.to_owned()
+            }
+            TargetKind::Release if self.client.compact_mirror() => {
+                compact::RELEASE_HINTS.to_owned()
+            }
             TargetKind::Recording => recording_hints_sql(),
             TargetKind::Release => RELEASE_HINTS_SQL.to_owned(),
         };
@@ -281,7 +297,8 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let tolerance = i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS);
         let rows = self
             .rows(
-                "SELECT r.mbid::text AS release, rec.mbid::text AS recording
+                self.client.mirror_statement(
+                    "SELECT r.mbid::text AS release, rec.mbid::text AS recording
              FROM mb_track t
              JOIN mb_release r ON r.mbid = t.release_mbid
              JOIN mb_recording rec ON rec.mbid = t.recording_mbid
@@ -293,6 +310,8 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
                AND ($7::int8 IS NULL OR rec.duration_ms IS NULL OR
                     abs(rec.duration_ms::bigint - $7) <= $8)
              LIMIT 2",
+                    compact::ALBUM_AT,
+                ),
                 &[
                     (&(target.kind == TargetKind::Release), Type::BOOL),
                     (&target.mbid, Type::TEXT),
@@ -323,7 +342,8 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
         let count = files.len() as i64;
         let rows = self
             .rows(
-                "WITH expected AS MATERIALIZED (
+                self.client.mirror_statement(
+                    "WITH expected AS MATERIALIZED (
                  SELECT medium_no, track_no, recording_mbid FROM mb_track
                  WHERE release_mbid = $1::text::uuid AND medium_no > 0 AND track_no > 0
              )
@@ -333,6 +353,8 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
              JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text)
                ON (e.medium_no, e.track_no) = (f.disc, f.track)
              JOIN mb_recording_isrc i ON i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc",
+                    compact::ALBUM_FILES_MATCH,
+                ),
                 &[
                     (&release, Type::TEXT),
                     (&manifest, Type::TEXT),
@@ -362,7 +384,7 @@ impl<C: PgQuery> PgMirror<C> {
         let rows = self
             .client
             .query_typed(
-                "SELECT t.release_mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
+                self.client.mirror_statement("SELECT t.release_mbid::text, rec.mbid::text, t.medium_no::int4, t.track_no::int4,
                     rec.title, a.name, rel.title
              FROM public.mb_track t
              JOIN public.mb_recording rec ON rec.mbid = t.recording_mbid
@@ -374,7 +396,7 @@ impl<C: PgQuery> PgMirror<C> {
                AND ($2 IS NULL OR (t.medium_no = $3 AND t.track_no = $4))
                AND ($5::text IS NULL OR EXISTS (SELECT FROM public.mb_recording_isrc i
                     WHERE i.recording_mbid = rec.mbid AND i.isrc = $5))
-             LIMIT 2",
+             LIMIT 2", compact::FULFILMENT_TAGS),
                 &[
                     (recording, Type::TEXT),
                     (&release, Type::TEXT),
