@@ -73,7 +73,7 @@ pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
-pub use scheduled::{run_tick_scheduled, ScheduledTick, CRON};
+pub use scheduled::{run_tick_scheduled, ScheduledTick};
 pub use transitions::POLL_SECS;
 pub use worker::{run_tick, TickReport};
 pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
