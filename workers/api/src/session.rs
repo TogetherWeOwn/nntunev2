@@ -362,6 +362,45 @@ pub struct SessionRecord {
     pub revoked: bool,
 }
 
+/// A checked token's claims and the request clock that checked them. Only
+/// expose the row lookup key until the current record also passes validation.
+pub(crate) struct VerifiedSession {
+    claims: SessionClaims,
+    now: u64,
+}
+
+impl VerifiedSession {
+    pub(crate) fn verify(
+        keys: &SessionKeys<'_>,
+        token: &str,
+        now: u64,
+    ) -> Result<Self, SessionError> {
+        Ok(Self {
+            claims: verify_session_dual(keys, token, now)?,
+            now,
+        })
+    }
+
+    pub(crate) fn session_id(&self) -> &str {
+        &self.claims.session_id
+    }
+
+    pub(crate) fn check_record(self, record: &SessionRecord) -> Result<SessionClaims, SessionError> {
+        let Self { claims, now } = self;
+        if record.revoked
+            || claims.session_id != record.id
+            || claims.user_id != record.user_id
+            || claims.created_at != record.created_at
+            || claims.expires_at != record.expires_at
+            || claims.rotation_counter != record.rotation_counter
+            || now >= record.expires_at
+        {
+            return Err(SessionError::Invalid);
+        }
+        Ok(claims)
+    }
+}
+
 /// Request authentication: reject revocation, stale rotations, mismatched
 /// ownership and row expiry in addition to the signed-token lifetime cap.
 pub fn verify_stored_session(
@@ -370,18 +409,7 @@ pub fn verify_stored_session(
     now: u64,
     record: &SessionRecord,
 ) -> Result<SessionClaims, SessionError> {
-    let claims = verify_session_dual(keys, token, now)?;
-    if record.revoked
-        || claims.session_id != record.id
-        || claims.user_id != record.user_id
-        || claims.created_at != record.created_at
-        || claims.expires_at != record.expires_at
-        || claims.rotation_counter != record.rotation_counter
-        || now >= record.expires_at
-    {
-        return Err(SessionError::Invalid);
-    }
-    Ok(claims)
+    VerifiedSession::verify(keys, token, now)?.check_record(record)
 }
 
 /// Prepare a refresh with `rotation_counter + 1`, without extending the

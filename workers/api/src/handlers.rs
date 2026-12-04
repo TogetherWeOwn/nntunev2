@@ -838,6 +838,13 @@ pub enum PairAdmission {
     DeniedSecond,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum BrowserPlayAccess {
+    Allowed,
+    Deleting,
+    Denied,
+}
+
 /// Persistence over migration-0002 tables. Implementations must use
 /// parameterized statements only, and conditional single-row updates for
 /// the rotation/sign-count advances. `Store` implementors also implement
@@ -846,6 +853,16 @@ pub enum PairAdmission {
 pub trait Store {
     fn browser_playback_enabled(&self) -> bool {
         false
+    }
+
+    /// Read the deletion and cohort prechecks together when supported.
+    /// If this read is unavailable, the caller runs the separate checks.
+    fn browser_play_access(
+        &self,
+        _user_id: &str,
+        _policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Option<BrowserPlayAccess>> {
+        async { None }
     }
 
     fn open_browser_playback(
@@ -2474,7 +2491,15 @@ fn account_deleting_response() -> Response {
     }
 }
 
-// The deletion probe is a precheck, not a substitute for a transactional fence.
+// The transactional deletion fence also runs when the operation writes.
+async fn require_active_account(store: &impl Store, user_id: &str) -> Result<(), Response> {
+    match store.account_deleting(user_id).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(account_deleting_response()),
+        Err(_) => Err(unavailable()),
+    }
+}
+
 async fn preference_authenticate<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -2490,11 +2515,8 @@ where
         return Err(not_found());
     }
     let pair = ctx.authenticate(req, mutation).await?;
-    match ctx.store.account_deleting(&pair.0.user_id).await {
-        Ok(false) => Ok(pair),
-        Ok(true) => Err(account_deleting_response()),
-        Err(_) => Err(unavailable()),
-    }
+    require_active_account(ctx.store, &pair.0.user_id).await?;
+    Ok(pair)
 }
 
 // Adapted from PR #982. Serialize with privacy-aware new-play acquisition.
@@ -3440,8 +3462,8 @@ where
         Err(private_listening_required())
     }
 
-    /// Full request authentication: signed token + current server row via
-    /// `verify_stored_session`, plus the CSRF origin pin for mutations.
+    /// Verify the signed token and current server row, with the CSRF origin
+    /// pin for mutations.
     async fn authenticate(
         &self,
         req: &Request,
@@ -3454,21 +3476,20 @@ where
             }
         }
         let token = session_cookie_value(req).ok_or_else(generic_auth)?;
-        // Dual path first: a pre-cutover token must locate its row. The row
-        // check below still enforces revocation, counter and expiry, and
-        // minting always uses the primary.
-        let keys = self.cfg.session_keys();
-        let claims = session::verify_session_dual(&keys, &token, self.now)
+        let claims = self.authenticate_session_token(&token).await?;
+        Ok((claims, token))
+    }
+
+    async fn authenticate_session_token(&self, token: &str) -> Result<SessionClaims, Response> {
+        let verified = session::VerifiedSession::verify(&self.cfg.session_keys(), token, self.now)
             .map_err(session_error_response)?;
         let record = self
             .store
-            .session_by_id(&claims.session_id)
+            .session_by_id(verified.session_id())
             .await
             .map_err(|_| internal())?
             .ok_or_else(generic_auth)?;
-        let claims = session::verify_stored_session(&keys, &token, self.now, &record)
-            .map_err(session_error_response)?;
-        Ok((claims, token))
+        verified.check_record(&record).map_err(session_error_response)
     }
 
     /// Authenticate a privilege-changing request and require a fresh session.
@@ -3516,17 +3537,7 @@ where
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|token| !token.is_empty())
             .ok_or_else(generic_auth)?;
-        let keys = self.cfg.session_keys();
-        let claims =
-            session::verify_session_dual(&keys, token, self.now).map_err(session_error_response)?;
-        let record = self
-            .store
-            .session_by_id(&claims.session_id)
-            .await
-            .map_err(|_| internal())?
-            .ok_or_else(generic_auth)?;
-        let claims = session::verify_stored_session(&keys, token, self.now, &record)
-            .map_err(session_error_response)?;
+        let claims = self.authenticate_session_token(token).await?;
         Ok((claims, token.to_string()))
     }
 
@@ -7411,6 +7422,40 @@ where
     })
 }
 
+async fn browser_play_binding<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    claims: &SessionClaims,
+    expected: Option<&str>,
+) -> Result<String, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let binding = require_session_binding(claims, expected);
+    if let Some(policy) = ctx
+        .cfg
+        .private_listening
+        .as_ref()
+        .filter(|policy| binding.is_ok() && ctx.now < policy.expires_at)
+    {
+        match ctx.store.browser_play_access(&claims.user_id, policy).await {
+            Some(BrowserPlayAccess::Allowed) => return binding,
+            Some(BrowserPlayAccess::Deleting) => return Err(account_deleting_response()),
+            Some(BrowserPlayAccess::Denied) => return Err(private_listening_required()),
+            None => {}
+        }
+    }
+
+    // Keep deletion before the binding and cohort refusals, including for
+    // stores that cannot check both flags together.
+    require_active_account(ctx.store, &claims.user_id).await?;
+    let binding = binding?;
+    ctx.private_listening_deadline(&claims.user_id).await?;
+    Ok(binding)
+}
+
 pub(crate) async fn browser_play_issue<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -7427,20 +7472,18 @@ where
     if !ctx.store.browser_playback_enabled()
         || ctx.cfg.private_listening.is_none()
         || req.body.len() > 1024
+        || req.authorization.is_some()
     {
         return not_found();
     }
-    let (claims, _) = match preference_authenticate(ctx, req, true).await {
+    let (claims, _) = match ctx.authenticate(req, true).await {
         Ok(pair) => pair,
         Err(response) => return response,
     };
-    let binding = match require_session_binding(&claims, expected) {
+    let binding = match browser_play_binding(ctx, &claims, expected).await {
         Ok(binding) => binding,
         Err(response) => return response,
     };
-    if let Err(response) = ctx.private_listening_deadline(&claims.user_id).await {
-        return response;
-    }
     if req.body.iter().copied().find(|b| !b.is_ascii_whitespace()) != Some(b'{') {
         return invalid_request();
     }
