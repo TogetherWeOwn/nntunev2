@@ -15,6 +15,14 @@
       "verdict": "approve",
       "model": "gpt-6.2-sol",
       "reference": "FLOOR-INFRA/Rank 78 release review of mirror-apply (0065), task thread mcp:2eaf85b3-9ef8-4d61-b945-fc072e777d15, round 2 after the rehearsed host re-pin rollback, verdict posted on this PR"
+    },
+    {
+      "mode": "mirror-apply",
+      "plan": "3bbf13b6c55f838ee3a1a8621844923ad725bb43df1f5834e77031e205307f2e",
+      "ref": "94af3615801b6418932a359c2d3641407f55bafd",
+      "verdict": "approve",
+      "model": "gpt-6.2-sol",
+      "reference": "FLOOR-INFRA 0070 release review of mirror-apply (0070), task thread mcp:0ca078e9-0c64-4c19-a4ff-13a5d8443bd5, round 2 with the provider restore and host re-pin as rollback of record, verdict posted on this PR"
     }
   ]
 }
