@@ -200,7 +200,7 @@
 	// native links only: the shell never fetches, uploads or processes
 	// anything by itself; the only request it can ever send is the sign-out
 	// POST behind the account menu's Sign out control.
-	const isPublicRoute = $derived(page.route.id === null || isPublicPath(page.route.id));
+	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
 
 	type PrimaryDestination = 'home' | 'search' | 'library';
 

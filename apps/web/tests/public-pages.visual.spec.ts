@@ -5,7 +5,7 @@ const pages = [
 	{ name: 'signup', path: '/signup', heading: 'Get started' },
 	{ name: 'magic-link', path: '/auth/magic?token=visual-fixture', heading: 'Sign in' },
 	{ name: 'magic-link-error', path: '/auth/magic', heading: 'Sign in' },
-	{ name: 'not-found', path: '/public-visual-not-found', heading: '404 — Page not found' }
+	{ name: 'not-found', path: '/auth/public-visual-not-found', heading: '404 — Page not found' }
 ] as const;
 
 for (const colorScheme of ['light', 'dark'] as const) {
