@@ -102,7 +102,6 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
                 "rust-wasm": ("clippy", "wasm32-unknown-unknown"),
                 "cargo-deny": (None, None),
                 "worker-wasm-budget": (None, "wasm32-unknown-unknown"),
-                "test-nntp": ("rustfmt,clippy", None),
                 "api": ("rustfmt,clippy", "wasm32-unknown-unknown"),
                 "api-migrations": (None, None),
                 "rust-mb": ("rustfmt,clippy", "wasm32-unknown-unknown"),
@@ -138,6 +137,20 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertIn("group: ${{ github.workflow }}-gate-${{ github.ref }}", gate)
         self.assertIn("cancel-in-progress: false", gate)
         self.assertIn("queue: max", gate)
+
+    def test_disposable_postgres_jobs_use_the_runner_client_and_verified_pooler(self):
+        ci = (WORKFLOWS / "ci.yml").read_text()
+        pool = job(ci, "billing-pool-fixture")
+        for job_id in ("api-migrations", "worker-release-builds"):
+            section = job(ci, job_id)
+            self.assertIn("psql --version", section)
+            self.assertNotIn("apt-get", section)
+        self.assertNotIn("sudo", pool)
+        self.assertLess(pool.index('valid_package "$digest" "$target"'),
+                        pool.index('dpkg-deb --extract "$package" "$prefix"'))
+        self.assertIn("pool/main/c/c-ares/libcares2_", pool)
+        self.assertIn("pool/main/libe/libevent/libevent-2.1-7t64_", pool)
+        self.assertIn('"$prefix/usr/sbin/pgbouncer" -d', pool)
 
     def test_staging_build_does_not_restore_or_save_package_caches(self):
         web = job((WORKFLOWS / "deploy.yml").read_text(), "staging-web")

@@ -94,7 +94,7 @@ class CoverageTests(unittest.TestCase):
                 (["workers/api/src/api_error.rs", "workers/api/tests/cross_worker.rs"],
                  {"api", "api-migrations", "rust-test", "rust-wasm", "rust-mb", "rust-ingest",
                   "worker-release-builds", "worker-wasm-budget"},
-                 WEB | {"billing-pool-fixture", "mb-import", "mb-import-etl", "test-nntp",
+                 WEB | {"billing-pool-fixture", "mb-import", "mb-import-etl",
                         "repair-container", "rust-repair", "transcode-container", "rust-transcode"}),
                 (["apps/web/tests/new.spec.ts", "apps/web/src/routes/(app)/[id]/+page.svelte"], WEB, BACKEND),
                 (["apps/web/package.json", "apps/web/pnpm-lock.yaml"], WEB | {"worker-release-builds"},

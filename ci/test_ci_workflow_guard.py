@@ -90,7 +90,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
         expected = {
             "ci": dict.fromkeys((
                 "nzb-guard", "rust-wasm", "cargo-deny", "public-text",
-                "migrations-gate", "test-nntp", "mb-import-etl", "rust-mb", "parity-checks",
+                "migrations-gate", "mb-import-etl", "rust-mb", "parity-checks",
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
                 "web-build", "history-fixture", "web-a11y", "tail-projection",
                 "changed-lines-mutation", "ci-ok",
