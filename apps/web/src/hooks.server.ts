@@ -42,10 +42,20 @@ export const handle: Handle = async ({ event, resolve }) => {
 	const request = startWebRequest(event.request);
 	event.locals.traceId = request.traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
-	const denial = await memberPageDenial(event);
-	let response = denial ?? (beacon
-		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
-		: await resolve(event));
+	let response: Response;
+	if (event.url.hostname === 'www.nntune.com' &&
+		event.url.pathname !== '/' && event.route.id !== '/manifest.webmanifest') {
+		// Passkeys and the host-only app cookie belong to the apex.
+		const location = new URL('https://nntune.com');
+		location.pathname = event.url.pathname;
+		location.search = event.url.search;
+		response = new Response(null, { status: 308, headers: { location: location.href } });
+	} else {
+		const denial = await memberPageDenial(event);
+		response = denial ?? (beacon
+			? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
+			: await resolve(event));
+	}
 	if (response.status >= 400 && event.request.method !== 'HEAD' && needsErrorReference(response)) {
 		response = await addWebErrorReference(response, request.traceId.slice(0, 16));
 	}
