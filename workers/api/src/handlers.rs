@@ -2312,6 +2312,23 @@ pub trait Store {
             ))
         }
     }
+    fn track_lyrics(
+        &self,
+        _user_id: &str,
+        _id: &str,
+        _policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> impl Future<Output = Result<Option<crate::lyrics::Lookup>, StoreError>> {
+        async { Ok(None) }
+    }
+
+    fn remove_lyrics(
+        &self,
+        _id: &str,
+        _actor: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     /// One release by MBID (`None` when unknown or non-member — the detail
     /// handler answers 404 for both, indistinguishably).
     fn catalogue_release(
@@ -5505,6 +5522,80 @@ where
     match ctx.store.catalogue_track(&user_id, mbid).await {
         Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
         Ok(None) => not_found(),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn track_lyrics<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Some((_, credential)) = bearer {
+        match ctx
+            .store
+            .reserve_rate_limit(
+                credential,
+                "native_rest.lyrics_credential_min",
+                BEARER_PLAYBACK_REQUESTS_PER_MIN,
+                ctx.now,
+                BEARER_PLAYBACK_WINDOW_SECS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
+            Err(_) => return unavailable(),
+        }
+    }
+    use crate::lyrics::Lookup;
+    let code = match ctx
+        .store
+        .track_lyrics(&user, id, ctx.cfg.private_listening.as_ref())
+        .await
+    {
+        Ok(Some(Lookup::Found(lyrics))) => return json_response(200, lyrics.response(id)),
+        Ok(Some(Lookup::Removed)) => ("lyrics_removed", "lyrics removed"),
+        Ok(Some(Lookup::Missing)) => ("lyrics_not_found", "lyrics not found"),
+        Ok(None) => return not_found(),
+        Err(_) => return unavailable(),
+    };
+    let error = crate::api_error::ApiError::by_code(code.0, code.1);
+    serialized_json_response(error.status, error.body_json())
+}
+
+async fn admin_remove_lyrics<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let admin = match ctx.authenticate_admin(req, true).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    if !req.body.is_empty() {
+        return validation_failed("expected an empty body");
+    }
+    match ctx.store.remove_lyrics(id, &admin.user_id).await {
+        Ok(true) => json_response(200, serde_json::json!({"trackId": id, "blocked": true})),
+        Ok(false) => not_found(),
         Err(_) => unavailable(),
     }
 }
@@ -9914,6 +10005,16 @@ where
         crate::native_rest::admin_invite_tree_user(bare_path),
     ) {
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
+    }
+    if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(&req.path)) {
+        let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+        return heap_route(|| track_lyrics(ctx, req, bearer, &id)).await;
+    }
+    if let ("PUT", Some(id)) = (
+        req.method.as_str(),
+        crate::lyrics::admin_track_id(&req.path),
+    ) {
+        return heap_route(|| admin_remove_lyrics(ctx, req, &id)).await;
     }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET" | "POST", ADMIN_INVITE_WINDOWS_PATH) => {
@@ -30735,6 +30836,19 @@ pub(crate) mod tests {
             Some(format!("Bearer {library_secret}")),
         );
         assert_eq!(ok.status, 404, "{}", ok.body);
+        let (_, track) = paged_ids(21);
+        let lyrics = format!("/v1/tracks/{track}/lyrics");
+        let takedown = format!("/v1/admin/tracks/{track}/lyrics/takedown");
+        let library = Some(format!("Bearer {library_secret}"));
+        let stream = Some(format!("Bearer {stream_secret}"));
+        assert_eq!(h.call_bearer("GET", &lyrics, library.clone()).status, 404);
+        assert_eq!(h.call_bearer("GET", &lyrics, stream).status, 403);
+        assert_eq!(
+            h.call_bearer("PUT", &takedown, library).body,
+            not_found().body
+        );
+        assert!(options_preflight_served(&lyrics, false));
+        assert!(!options_preflight_served(&takedown, false));
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert!(
             rows.iter().any(|r| r.last_used_at == Some(NOW)),

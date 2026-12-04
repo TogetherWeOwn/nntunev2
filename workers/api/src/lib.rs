@@ -69,6 +69,10 @@ pub mod ledger;
 pub mod legacy_playlist_fixtures;
 pub mod library;
 pub mod listen_history;
+#[doc(hidden)]
+pub mod lyrics;
+#[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
+mod lyrics_store;
 mod magic_redemption;
 pub mod meter_sink;
 pub mod music_source_runtime;

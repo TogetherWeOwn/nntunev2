@@ -71,6 +71,16 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "lyrics_not_found",
+        status: 404,
+        retryable: false,
+    },
+    CodeSpec {
+        code: "lyrics_removed",
+        status: 404,
+        retryable: false,
+    },
+    CodeSpec {
         code: "conflict",
         status: 409,
         retryable: false,

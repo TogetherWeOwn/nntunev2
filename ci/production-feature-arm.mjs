@@ -257,6 +257,10 @@ export async function checkFeatureApi(api, env, armed) {
   requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
     : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
   if (headless(env, armed)) await checkStreamDomain(api, account, env.PRODUCTION_ZONE_ID);
+  const mirrorId = armed && env.PRODUCTION_MB_HYPERDRIVE_ID;
+  const mirror = byName.get('MB_DB');
+  requireMatch(mirrorId ? mirror?.type === 'hyperdrive' && mirror.id === mirrorId : !mirror,
+    'Production catalogue reader differs');
   const queue = armed && env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true';
   const catalogueWriter = queue || (armed && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true');
   if (catalogueWriter) {
@@ -268,9 +272,7 @@ export async function checkFeatureApi(api, env, armed) {
     requireMatch(!byName.has('REQUEST_FULFILMENT_SOURCE_AUDIO') && !byName.has(FULFILMENT_DB),
       'Production catalogue writer is still armed');
   }
-  requireMatch(queue ? text(byName, { REQUEST_FULFILMENT_ENABLED: '1' }) && secrets(byName, SOURCE_SECRETS) &&
-    byName.get('MB_DB')?.type === 'hyperdrive' &&
-    byName.get('MB_DB')?.id === env.PRODUCTION_MB_HYPERDRIVE_ID : !byName.has('REQUEST_FULFILMENT_ENABLED'),
+  requireMatch(queue ? mirrorId && text(byName, { REQUEST_FULFILMENT_ENABLED: '1' }) && secrets(byName, SOURCE_SECRETS) : !byName.has('REQUEST_FULFILMENT_ENABLED'),
   'Production fulfilment arm differs');
   requireMatch(await fulfilmentCron(api, live.path + '/schedules') === queue, 'Production fulfilment cron differs');
   const { result: settings } = await api(live.path + '/settings');
@@ -405,6 +407,14 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
         const { id, user, kind } = ingestTarget(env, binding);
         requireMatch(HEX.test(id ?? ''), 'Production ingest Hyperdrive pin differs');
         await checkIngestHyperdrive(api, { account, host, user, hyperdrive: id }, env, kind);
+      }
+      const { PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_MB_BRANCH_ID: branch, PRODUCTION_MB_DB_HOST: mirrorHost } = env;
+      if (mirror) {
+        requireMatch(HEX.test(mirror) && /^[a-z0-9]{10,12}$/.test(branch ?? ''), 'Production mirror pin differs');
+        const config = await checkHyperdrive(api, { account, hyperdrive: mirror, host: mirrorHost,
+          database: 'postgres', user: `nntune_mb_production_reader.${branch}` }, env);
+        requireMatch(config.name === 'nntune-mb-production' && config.origin_connection_limit === 5,
+          'Production mirror pool differs');
       }
       if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true') {
         requireMatch(env.PRODUCTION_REQUEST_FULFILMENT_SHA === sha && playback(env),

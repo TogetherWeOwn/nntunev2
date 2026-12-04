@@ -1330,6 +1330,16 @@ plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
 
+### LRCLIB lyrics takedown
+
+Reauthenticate as an administrator, then send an empty `PUT` to
+`/v1/admin/tracks/{trackId}/lyrics/takedown` from the same-origin browser session.
+A `200` with `blocked: true` confirms the purge. Record the ID and request reference.
+Verify `404 lyrics_removed` as a member and repeat for each affected ID.
+
+Before `api-arm`, provision the [read-only MusicBrainz reader](ops/personal-production.md#protected-musicbrainz-reader).
+Verify lyrics with a browser session and the bot's scoped key on the release build.
+
 ### Gate incident reporting
 
 `gate-incidents.yml` scans completed main-branch `deploy`, `e2e-staging`

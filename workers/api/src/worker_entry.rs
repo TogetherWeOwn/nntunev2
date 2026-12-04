@@ -1759,9 +1759,10 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
-        let Some(mut entries) = crate::private_library::page(db, user_id, policy, max_title_bytes)
-            .await
-            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+        let Some(mut entries) =
+            crate::private_library::page(db, user_id, policy, max_title_bytes, None)
+                .await
+                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
         else {
             return Ok(None);
         };
@@ -7063,6 +7064,96 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(target_arch = "wasm32")]
+    async fn track_lyrics(
+        &self,
+        user_id: &str,
+        id: &str,
+        policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> Result<Option<crate::lyrics::Lookup>, StoreError> {
+        let track = async {
+            if let Some(policy) = policy.filter(|policy| policy.library_scope.is_some()) {
+                let private = Self::bounded(
+                    async {
+                        crate::private_library::page(
+                            &*self.connect().await?,
+                            user_id,
+                            policy,
+                            None,
+                            Some(id),
+                        )
+                        .await
+                    },
+                    TOTAL_TIMEOUT_MS,
+                )
+                .await?;
+                if let Some(entry) = private.and_then(|rows| rows.into_iter().next()) {
+                    let release = entry.release_mbid.unwrap_or_default();
+                    let recording = entry.recording_mbids.into_iter().next().unwrap_or_default();
+                    let empty = crate::catalogue::TrackDbRow {
+                        title: entry.title.unwrap_or_default(),
+                        duration_ms: entry.duration_ms,
+                        release_mbid: release.clone(),
+                        recording_mbid: recording.clone(),
+                        medium_no: entry.medium_no,
+                        track_no: entry.track_no,
+                        release_title: String::new(),
+                        artist_mbid: None,
+                        artist_name: None,
+                    };
+                    if self.mirror_binding != MirrorBinding::Configured || recording.is_empty() {
+                        return Ok(Some(empty));
+                    }
+                    let pairs = [(release, recording)];
+                    let page =
+                        Self::bounded(self.mirror_track_page(&pairs, None, 1), TOTAL_TIMEOUT_MS)
+                            .await?;
+                    return Ok(Some(match page.rows.into_iter().next() {
+                        Some(row) => crate::catalogue::TrackDbRow {
+                            duration_ms: empty.duration_ms,
+                            ..row
+                        },
+                        None => empty,
+                    }));
+                }
+            }
+            self.catalogue_track(user_id, id).await
+        }
+        .await?;
+        let Some(track) = track else { return Ok(None) };
+        use crate::{
+            lyrics::{Lookup, Signature},
+            lyrics_store::{self, Cached},
+        };
+        let signature = Signature::new(&track);
+        let key = signature.as_ref().map(Signature::key).unwrap_or_default();
+        let db = self.connect().await?;
+        let cached = Self::bounded(lyrics_store::read(&*db, id, &key), TOTAL_TIMEOUT_MS).await?;
+        let result = match (cached, signature) {
+            (Cached::Stale, Some(signature)) => {
+                match lyrics_store::fill(&*db, id, &key, &signature).await? {
+                    Cached::Stale => return Err(StoreError),
+                    result => result,
+                }
+            }
+            (result, _) => result,
+        };
+        Ok(Some(match result {
+            Cached::Removed => Lookup::Removed,
+            Cached::Fresh(Some(lyrics)) => Lookup::Found(lyrics),
+            Cached::Fresh(None) | Cached::Stale => Lookup::Missing,
+        }))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn remove_lyrics(&self, id: &str, actor: &str) -> Result<bool, StoreError> {
+        Self::bounded(
+            async { crate::lyrics_store::remove(&*self.connect().await?, id, actor).await },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -9372,6 +9463,8 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/tracks/{mbid}".to_string()
+    } else if crate::lyrics::read_track_id(bare).is_some() {
+        "/v1/tracks/{id}/lyrics".to_string()
     } else if crate::native_rest::like_track_target(bare).is_some() {
         "/v1/me/likes/track/{target_id}".to_string()
     } else {
