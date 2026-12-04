@@ -95,16 +95,6 @@ fn closed() -> EffectivePlan {
     }
 }
 
-/// Invite privileges require confirmed paid coverage on an active plan.
-/// Playback's settlement allowance and past-due grace are separate.
-pub(crate) fn active_paid_invite_end(sub: SubscriptionView<'_>) -> Option<i64> {
-    if sub.status == "active" && resolve_or_free(sub.plan_id) != PlanId::Free {
-        sub.paid_through_at_unix
-    } else {
-        None
-    }
-}
-
 /// Resolve `(plan_id, entitled)` from the live-slot subscription row.
 ///
 /// `None` (no live row: never subscribed, or only terminal rows) is closed.

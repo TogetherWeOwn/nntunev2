@@ -239,9 +239,7 @@ fn throttled_register_start(admission: PairAdmission, email: &str) -> handlers::
         origin: None,
         authorization: None,
         stripe_signature: None,
-        body: serde_json::json!({"email": email, "invite_code": "synthetic-invite"})
-            .to_string()
-            .into_bytes(),
+        body: serde_json::json!({"email": email}).to_string().into_bytes(),
     };
     let response = block_on(handlers::handle(&ctx, &request));
     assert_eq!(

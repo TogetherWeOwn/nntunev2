@@ -234,8 +234,6 @@ The first-launch workflow keeps `PRODUCTION_INVITES_REQUIRED=true` and issues
 the bound owner invitation during the protected schema phase. Promote that
 account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion)
 under its own release admission.
-Enroll behind Access on the bootstrap build. Verify the owner role and passkey
-before deploying the invite gate, which rejects issuerless codes.
 
 Pin Web and API build IDs, sign in as the owner and load Library. When
 `PRODUCTION_SUBSONIC_ENABLED=true`, configure the dedicated pepper and the
