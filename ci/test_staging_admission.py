@@ -1240,7 +1240,7 @@ class VerifyTests(Base):
     def test_comparison_writer_invalidates_earlier_journey(self):
         world = World()
         comparison = {"id": 800, "workflow_id": COMPARISON_ID, "head_branch": "main",
-                      "event": "workflow_dispatch", "created_at": iso(-30), "updated_at": iso(-1),
+                      "event": "workflow_dispatch", "created_at": iso(-240), "updated_at": iso(-1),
                       "status": "completed", "conclusion": "success"}
         world.comparisons.append(comparison)
         self.refused("private staging comparison intervened", world.verify)

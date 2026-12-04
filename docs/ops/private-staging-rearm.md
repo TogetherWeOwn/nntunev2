@@ -106,33 +106,6 @@ Arm variables: keep them absent for the A/B runs below.
 
 ## 4. Sequence
 
-Run the CEIL-PLAY comparison through `private-staging-comparison.yml` on
-protected `main`. Supply the full reviewed SHA and the successful Kofra
-preflight run ID for that SHA. The workflow holds `deploy-staging-main`
-through the disarmed identity probes, both measurements and restoration.
-Pushes can advance `main` and their staging deploys queue behind the trial.
-The second arm uses the first arm's Stream build with the pipelined selector
-enabled. Both arms use the same Chromium runner and companion.
-
-Before dispatch, prepare the isolated five-role target and the retained
-synthetic companion. In the protected `staging` Environment, set
-`PRIVATE_STAGING_COMPARISON_API` to the approved fixture's cohort, database,
-mirror and upload bindings listed in section 2. Set
-`PRIVATE_STAGING_COMPARISON_FIXTURE` to a JSON object with `track` and
-`email` for the retained companion and an isolated `example.test` listener.
-Supply a scoped Workers Observability read token in
-`PRIVATE_STAGING_COMPARISON_LOGS`. Withdraw these inputs after the trial.
-
-Require the comparison and restore jobs to pass. Use the comparison job's
-summary to record both Stream version and deployment IDs, sample counts,
-and browser and Stream p50 and p95. The restore job reactivates the three
-serving versions captured before the first probe and reads them back at
-100%. If restoration fails, recover the pinned disarmed versions before
-any further trial work. Production admission treats the comparison as
-a staging writer and requires fresh staging evidence after it runs.
-
-For standalone preparation or recovery, use the protected dispatches below.
-
 1. Complete sections 1–3 and the identity probes
    (`private_trial_identity_mode=upload`, then `all`, then `app`) on the
    current protected `main`.
