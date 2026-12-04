@@ -147,6 +147,11 @@ tokio-postgres = { version = "0.7", default-features = false, features = ["runti
 lto = "fat"
 codegen-units = 1
 
+# The API links Ingest for upload and fulfilment, outside the playback path.
+# Optimize that linked code for size. Ingest's own Worker has a separate profile.
+[profile.release.package.nntune-ingest]
+opt-level = "s"
+
 # Preserve worker-build's speed optimization. Its implicit release flags
 # also retain Wasm function names, which add bytes to every upload.
 [package.metadata.wasm-pack.profile.release]
