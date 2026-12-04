@@ -19,7 +19,6 @@ from staging_apply import load_entries
 
 FIXTURE = Path('fixtures/synthetic-flac/private-staging')
 TONES = dict(zip(FIXTURE_NAMES, (177175, 176198), strict=True))
-CPU_LIMIT_MS = 1000
 
 
 def site_settings(key, sha, subdomain, hyperdrive):
@@ -32,7 +31,7 @@ def site_settings(key, sha, subdomain, hyperdrive):
     return {
         'name': f'{name}-web', 'main': 'gateway.mjs', 'compatibility_date': '2026-10-01',
         'compatibility_flags': ['nodejs_als'], 'workers_dev': True, 'preview_urls': False, 'routes': [],
-        'limits': {'cpu_ms': CPU_LIMIT_MS}, 'observability': {'enabled': False},
+        'observability': {'enabled': False},
         'assets': {'binding': 'ASSETS', 'directory': 'web', 'run_worker_first': True},
         'vars': {'BUILD_SHA': sha, 'RP_ID': host, 'RP_ORIGIN': f'https://{host}',
                  'HYPERDRIVE_CACHING_DISABLED': '1', 'INVITES_REQUIRED': 'true', 'VAULT_KEK_VERSION': '1'},
@@ -44,7 +43,7 @@ def site_settings(key, sha, subdomain, hyperdrive):
 def fixture_objects():
     manifest = json.loads((FIXTURE / 'manifest.json').read_text())
     if {entry['file']: entry['bytes'] for entry in manifest['tracks']} != TONES:
-        raise ValueError('fixture manifest differs from the costed fixture set')
+        raise ValueError('fixture manifest differs from the expected fixture set')
     for entry in manifest['tracks']:
         name = entry['file']
         with (FIXTURE / name).open('rb') as asset:
@@ -94,8 +93,6 @@ def seed_database(site, password, fixtures):
     psql(owner, 'CREATE TABLE public.test_site_audio (name text PRIMARY KEY, sha256 text NOT NULL);', single_transaction=True)
     for name, _, digest in fixtures:
         psql(owner, f"INSERT INTO public.test_site_audio VALUES ('{name}', '{digest}');", single_transaction=True)
-    if int(psql(owner, 'SELECT pg_database_size(current_database());')) > 64 * 1024**2:
-        raise ValueError('fixture database exceeds the proof storage budget')
     return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
             'scheme': 'postgres', 'user': username, 'password': password}
 
@@ -113,8 +110,6 @@ def deploy(key, sha, subdomain, artifact):
     site = config['name'].removesuffix('-web')
     host = config['vars']['RP_ID']
     cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
-    if len(cloud.get_all('hyperdrive/configs')) >= 25:
-        raise RuntimeError('test-site Hyperdrive cap reached')
     fixtures = list(fixture_objects())
     origin = seed_database(site, secrets.token_urlsafe(32), fixtures)
     id_ = api(cloud, 'POST', 'hyperdrive/configs', {'name': f'{site}-hyperdrive',

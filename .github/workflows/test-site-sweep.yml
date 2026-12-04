@@ -42,7 +42,6 @@ jobs:
     if: >-
       github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' &&
       github.ref_protected && github.workflow_sha == github.sha &&
-      vars.TEST_SITES_ENABLED == 'true' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15

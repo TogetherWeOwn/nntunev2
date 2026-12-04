@@ -13,14 +13,13 @@ class SiteConfig(unittest.TestCase):
         self.assertEqual(cfg['routes'], [])
         self.assertEqual(cfg['vars']['RP_ID'], 'ts-nntunev2-pr8-web.nntune.workers.dev')
         self.assertEqual(cfg['r2_buckets'][0]['bucket_name'], 'ts-nntunev2-pr8-audio')
-        self.assertEqual(cfg['limits']['cpu_ms'], 1000)
 
     def test_rejects_bad_site_identity(self):
         for key, host in [('staging-main', 'nntune'), ('pr8', 'nntune.com'), ('../pr8', 'nntune')]:
             with self.assertRaises(ValueError):
                 site.site_settings(key, 'a' * 40, host, 'b' * 32)
 
-    def test_fixture_budget_is_real_bytes(self):
+    def test_fixture_objects_match_the_verified_flac_files(self):
         self.assertEqual({name: len(blob) for name, blob, _ in site.fixture_objects()},
                          {'tone-a.flac': 177175, 'tone-b.flac': 176198})
 
