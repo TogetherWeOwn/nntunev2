@@ -2,8 +2,35 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { browser_playback_ready_test: playbackReady, staging_input_test: collect } =
+const { browser_playback_ready_test: playbackReady, dispatch_headers_test: dispatchHeaders,
+  staging_input_test: collect } =
   require(process.env.STAGING_BODY_WASM_JS);
+
+test('native dispatch reads only consumed headers with the platform normalization', () => {
+  const request = new Request('https://example.test/v1/plays', {
+    headers: [
+      ['Authorization', 'Bearer synthetic'],
+      ['CF-Connecting-IP', '203.0.113.7'],
+      ['Content-Type', 'application/json'],
+      ['Cookie', 'session=synthetic'],
+      ['Origin', 'https://example.test'],
+      ['Range', 'bytes=0-9'],
+      ['Sec-Fetch-Site', 'same-origin'],
+      ['Stripe-Signature', 't=1,v1=synthetic'],
+      ['X-NNTune-Session-Binding', 'binding'],
+      ['X-NNTune-Browser-Playback', '1'],
+      ['X-NNTune-Smoke-Scope', 'fixture'],
+      ['x-irrelevant', 'ignored'],
+      ['authorization', 'Bearer duplicate'],
+      ['cookie', 'other=synthetic'],
+    ],
+  });
+  const expected = Object.fromEntries(request.headers);
+  delete expected['x-irrelevant'];
+  request.headers.entries = () => assert.fail('dispatch must not enumerate headers');
+  assert.deepEqual(dispatchHeaders(request), expected);
+  assert.deepEqual(dispatchHeaders(new Request('https://example.test/healthz')), {});
+});
 
 test('browser playback admits both service binding classes and requires a configured service', () => {
   class Fetcher { fetch() { assert.fail('readiness must not call Stream'); } }
