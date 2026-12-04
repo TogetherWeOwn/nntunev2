@@ -307,5 +307,14 @@ class ProductionObservationTests(unittest.TestCase):
             ))
 
 
+def load_tests(loader, tests, _pattern):
+    # Run the offline public-edge probe fixtures in the production observation job.
+    probe_loader = unittest.TestLoader()
+    probe_loader.testNamePatterns = loader.testNamePatterns
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    tests.addTests(probe_loader.discover(str(scripts), pattern="test_public_edge_ttfb.py"))
+    return tests
+
+
 if __name__ == "__main__":
     unittest.main()
