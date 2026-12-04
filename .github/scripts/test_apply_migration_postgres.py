@@ -157,7 +157,13 @@ def run_owner_invitation_case(env):
         VALUES ('owner', 'user.role_changed', true, 'test', 9999999999, 'owner', '{"old":"admin","new":"admin"}');
     """)
     expect_bootstrap_refused(restore=True, backup_at=10000000400)  # A later role change supersedes it.
+    run_psql(env, """
+        UPDATE public.audit_log SET details = details || '{"via":"protected-owner-bootstrap","invite_id":0,
+            "old":"member","new":"admin"}' WHERE at = 9999999999;
+    """)
+    expect_bootstrap_refused(restore=True, backup_at=10000000400)  # Another invitation's promotion.
     run_psql(env, "DELETE FROM public.audit_log WHERE at = 9999999999;")
+    assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
     bootstrap(restore=True, backup_at=int(time.time()) + 400)
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
     expect_bootstrap_refused(restore=True)

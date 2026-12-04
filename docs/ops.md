@@ -744,9 +744,8 @@ their own role through it — so the **first** admin in each environment is
 promoted by the operator after the owner has enrolled using the protected
 email-bound launch invitation.
 
-**Ordering (do not reorder):** the owner account must exist and be
-promoted **before** `INVITES_REQUIRED` is flipped on in that
-environment. Once invites are required, signup needs a code, codes are
+**Staging ordering (do not reorder):** the owner account must exist and be
+promoted **before** `INVITES_REQUIRED` is flipped on in staging. Once invites are required, signup needs a code, codes are
 issued by an admin, and with no admin promoted yet nobody — including the
 owner — can sign up. The flip is a separate operator env action taken
 last, on the invite-management work, after a first invite can be issued.
@@ -825,8 +824,8 @@ leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
 Every invalid code — unknown, expired, revoked, spent, email-mismatch
 or the issuer's own email — gets the same generic signup error.
-Flipping `INVITES_REQUIRED` on stays the last operator step, after
-the bootstrap above and after a first invite has been issued and
+In staging, flipping `INVITES_REQUIRED` on stays the last operator step, after
+the bootstrap above (production follows the owner-bootstrap order above) and after a first invite has been issued and
 redeemed end-to-end in that environment.
 
 `POST /v1/admin/invites/batch` accepts a JSON object with `count` (1–50)
@@ -1649,7 +1648,7 @@ temporary production Environment authority that is withdrawn afterwards.
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
    `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
-   phases refuse them, except the two owner phases below); afterwards, whatever the outcome, delete both and revoke the migrator
+   phases refuse them, except the [owner phases](#admin-bootstrap-owner-promotion)); afterwards, whatever the outcome, delete both and revoke the migrator
    password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
    `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
    with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before
