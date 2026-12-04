@@ -33,7 +33,7 @@ async function exerciseControl(page: Page, member: boolean) {
   } else {
     const appearance = page.getByRole('combobox', { name: 'Appearance' });
     await appearance.press('End', { timeout: 5_000 });
-    if (await appearance.inputValue() !== 'dark') throw new Error('Public input did not change appearance');
+    await page.locator('html[data-appearance="dark"]').waitFor({ state: 'attached', timeout: 5_000 });
   }
 }
 

@@ -43,16 +43,23 @@ export function emptyCwvSample() {
 
 type CwvSample = ReturnType<typeof emptyCwvSample>;
 
-async function gzipWeight(requests: readonly Request[]) {
+async function gzipWeight(requests: readonly Request[], pageUrl: string) {
+  const { pathname, origin } = new URL(pageUrl);
   let pageGzip = 0;
   let jsGzip = 0;
   let decodedBytes = 0;
   for (const request of requests) {
     const response = await request.response();
     if (!response) return null;
-    if (request.redirectedTo() || [204, 205].includes(response.status())) continue;
-    // Error/partial/cached responses cannot prove the normal cold-load weight.
-    if (response.status() !== 200 || (await request.sizes()).responseBodySize > maxBodyBytes) return null;
+    const status = response.status();
+    if (request.redirectedTo() || [204, 205].includes(status)) continue;
+    // Pricing renders a static mirror for signed-out visitors after this 401.
+    const anonymousPlans = pathname === '/pricing' && status === 401 &&
+      request.method() === 'GET' && request.url() === `${origin}/v1/plans`;
+    // A media Range is a normal startup payload. Other unexpected failures
+    // or cache validations cannot prove the normal cold-load weight.
+    if (![200, 206].includes(status) && !anonymousPlans) return null;
+    if ((await request.sizes()).responseBodySize > maxBodyBytes) return null;
     const body = await response.body();
     decodedBytes += body.byteLength;
     if (decodedBytes > maxBodyBytes) return null;
@@ -115,7 +122,7 @@ export async function measureColdPage(
     // or failed request leaves weight unavailable, never a partial sum.
     sample.stage = 'weight';
     if (!overflow && requests.size === finished.size) {
-      const weight = await gzipWeight([...finished]);
+      const weight = await gzipWeight([...finished], url);
       if (weight) Object.assign(sample, weight);
     }
     sample.stage = 'complete';
