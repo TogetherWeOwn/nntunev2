@@ -198,9 +198,11 @@ impl Fixture {
         // The record mirrors what `prepare_invite_redemption` hands the
         // enrollment transaction: spend stamps already written, the
         // conditional claim binds them.
+        let issuer = format!("{prefix}-issuer");
+        let issuer_email = format!("{issuer}@example.test");
         let mut invite = InviteRecord::new_issued(
             format!("{prefix}-invite-hash"),
-            None,
+            Some(issuer.clone()),
             crate::auth::INVITE_KIND_ADMIN,
             None,
             NOW - 10,
@@ -210,7 +212,7 @@ impl Fixture {
         invite.redeemed_by = Some(user_id.clone());
         invite.redeemed_at = Some(NOW);
         let invite_audit = audit_event_extended(
-            "system",
+            &issuer,
             crate::auth::INVITE_REDEEMED_AUDIT_ACTION,
             true,
             "127.0.0.1",
@@ -227,8 +229,9 @@ impl Fixture {
         };
         client
             .execute(
-                "INSERT INTO users (id, email, created_at) VALUES ($1, $2, $3)",
-                &[&user_id, &email, &(NOW as i64)],
+                "INSERT INTO users (id, email, created_at, role) VALUES
+                    ($1, $2, $3, 'member'), ($4, $5, $3, 'admin')",
+                &[&user_id, &email, &(NOW as i64), &issuer, &issuer_email],
             )
             .await
             .expect("seed disposable user");
@@ -248,11 +251,12 @@ impl Fixture {
             .expect("seed emailed proof");
         client
             .execute(
-                "INSERT INTO invite_codes (code_hash, used, created_at, expires_at) VALUES ($1, FALSE, $2, $3)",
+                "INSERT INTO invite_codes (code_hash, used, created_at, expires_at, issued_by) VALUES ($1, FALSE, $2, $3, $4)",
                 &[
                     &invite.code_hash,
                     &(invite.created_at as i64),
                     &(invite.expires_at as i64),
+                    &issuer,
                 ],
             )
             .await
@@ -2950,6 +2954,20 @@ async fn seed_member_window(client: &Client, duration: i64) -> (i64, i64) {
 
 async fn seed_member_claim(client: &Client, window: i64, expires: i64) -> Fixture {
     let mut fixture = Fixture::seed(client).await;
+    let issuer = fixture.invite.issued_by.as_ref().unwrap();
+    client
+        .execute("UPDATE users SET role = 'member' WHERE id = $1", &[&issuer])
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO subscriptions (user_id, stripe_subscription_id, stripe_customer_id,
+             stripe_subscription_item_id, stripe_price_id, plan_id, status, paid_through_at)
+         VALUES ($1, $1, $1, $1, 'price_fixture', 'plus', 'active', now() + interval '1 day')",
+            &[&issuer],
+        )
+        .await
+        .unwrap();
     let id: i64 = client
         .query_one(
             "UPDATE invite_codes SET kind = 'member', window_id = $1, expires_at = $2
@@ -3057,7 +3075,7 @@ fn assert_member_invite_issuance() {
         assert_eq!(initial.required_paid_seconds, 90 * DAY);
         assert_eq!(initial.per_window_limit, 2);
         assert!(!initial.entitled && !initial.eligible);
-        assert_eq!(issue(&mut db, &issuer, 1).await, WindowClosed);
+        assert_eq!(issue(&mut db, &issuer, 1).await, Ineligible);
         let (window, window_end) = seed_member_window(&db, 2 * DAY).await;
         let future_start = window_end + DAY;
         let future: i64 = db.query_one("INSERT INTO invite_windows (starts_at, ends_at) VALUES ($1::bigint, $1 + 600) RETURNING id", &[&future_start]).await.unwrap().get(0);
@@ -3290,8 +3308,22 @@ fn postgres_member_invite_requires_its_own_open_window_and_unexpired_code() {
             let lookup = invite_by_hash_on(&client, code).await.unwrap();
             assert!(lookup.resolve(&mut client).await.unwrap().is_some());
         }
-        finish_with_invite(&mut client, &open).await.unwrap();
-        assert_member_enrollment(&client, &open, true).await;
+        let issuer = open.invite.issued_by.as_ref().unwrap();
+        for (status, seconds_remaining, allowed) in [
+            ("active", -1_i64, false),
+            ("canceled", 600, false),
+            ("past_due", 600, false),
+            ("active", 600, true),
+        ] {
+            client.execute(
+                "UPDATE subscriptions SET status = $2, paid_through_at = now() + $3::bigint * interval '1 second'
+                 WHERE user_id = $1",
+                &[&issuer, &status, &seconds_remaining],
+            ).await.unwrap();
+            let enrolled = finish_with_invite(&mut client, &open).await.is_ok();
+            assert_eq!(enrolled, allowed, "{status}");
+            assert_member_enrollment(&client, &open, allowed).await;
+        }
         assert!(finish_with_invite(&mut client, &open).await.is_err());
         assert_expiry_audits(&client, open.invite.id, 0).await;
 
@@ -3712,25 +3744,20 @@ fn postgres_registration_invite_claim_stamps_spend_and_invited_by() {
     });
 }
 
-// Regression (review round 1): deleting the issuer between the
-// `invite_by_hash` snapshot and the enrollment commit must not break
-// an otherwise valid invite. The issued_by FK nulls the stored row
-// (ON DELETE SET NULL), so the stamp derives `invited_by` from the
-// claimed row in-transaction and lands NULL; stamping the stale
-// snapshot id instead violated the `users.invited_by` FK and rolled
-// the enrollment back forever.
+// A stale lookup cannot authorize signup after its issuer is deleted.
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
-fn postgres_registration_invite_claim_survives_issuer_deletion() {
+fn postgres_registration_invite_claim_refuses_deleted_issuer() {
     run_test(async {
         let mut client = connect().await;
         let (issuer, _subject) = seed_admin_test_users(&client).await;
         let mut fixture = Fixture::seed(&client).await;
         fixture.invite.issued_by = Some(issuer.clone());
+        fixture.invite.email = Some(fixture.magic.email.clone());
         client
             .execute(
-                "UPDATE invite_codes SET issued_by = $1 WHERE code_hash = $2",
-                &[&issuer, &fixture.invite.code_hash],
+                "UPDATE invite_codes SET issued_by = $1, email = $3 WHERE code_hash = $2",
+                &[&issuer, &fixture.invite.code_hash, &fixture.magic.email],
             )
             .await
             .expect("attribute the seeded invite to its issuer");
@@ -3740,43 +3767,12 @@ fn postgres_registration_invite_claim_survives_issuer_deletion() {
             .execute("DELETE FROM users WHERE id = $1", &[&issuer])
             .await
             .expect("delete the issuer between lookup and claim");
-        complete_registration_on(
-            &mut client,
-            &fixture.challenge,
-            &fixture.magic,
-            Some(&fixture.invite),
-            Some(&fixture.invite_audit),
-            &fixture.credential,
-            NOW,
-        )
-        .await
-        .expect("registration with an orphaned invite still commits");
-        fixture.assert_state(&client, (true, true, true, 1)).await;
-
-        let row = client
-            .query_one(
-                "SELECT i.redeemed_by, i.issued_by, u.invited_by \
-                 FROM invite_codes i, users u \
-                 WHERE i.code_hash = $1 AND u.id = $2",
-                &[&fixture.invite.code_hash, &fixture.credential.user_id],
-            )
-            .await
-            .expect("read spend stamps after issuer deletion");
-        assert_eq!(
-            row.get::<_, String>(0),
-            fixture.credential.user_id,
-            "the orphaned invite is still spent by the new account"
-        );
-        assert_eq!(
-            row.get::<_, Option<String>>(1),
-            None,
-            "the stored issuer was nulled by ON DELETE SET NULL"
-        );
-        assert_eq!(
-            row.get::<_, Option<String>>(2),
-            None,
-            "users.invited_by derives from the claimed row, not the stale snapshot"
-        );
+        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+        fixture.invite.issued_by = None;
+        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+        fixture
+            .assert_state(&client, (false, false, false, 0))
+            .await;
     });
 }
 
