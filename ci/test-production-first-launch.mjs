@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { assertSmokeWindow, firstLaunch, verifyLiveApi } from './production-first-launch.mjs';
 import { cloudflare, listing } from './production-first-launch-provider.mjs';
+import { openPublicEdge } from './production-public-edge.mjs';
 
 const id = kind => kind.repeat(32);
 const version = 'a1111111-1111-1111-1111-111111111111';
@@ -91,11 +92,11 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
     });
     if (path.endsWith('/workers/domains')) return reply([]);
     if (path.endsWith('/workers/workers')) return reply([{ name: 'nntune-api', references }]);
-    if (path.endsWith('/access/apps/' + version)) return reply(apps[0]);
+    if (method === 'GET' && path.endsWith('/access/apps/' + version)) return reply(apps[0]);
     if (path.endsWith('/dns_records') && method === 'GET') {
       const params = new URLSearchParams(url.split('?')[1]);
       dnsReads.push(params.get('name.exact'));
-      const page = Number(params.get('page'));
+      const page = Number(params.get('page') ?? 1);
       const filter = params.get('name.exact');
       const rows = page === 1 ? records.filter(record => !filter || record.name === filter) : [];
       return { result: rows, result_info: { page, count: rows.length, total_pages: dnsPages,
@@ -103,13 +104,15 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
     }
     const list = path.endsWith('/policies') ? policies : path.includes('/access/apps') ? apps :
       path.includes('/workers/routes') ? routes : records;
-    if (method === 'GET') return reply([...list]);
+    if (method === 'GET') return reply(list === policies ? policies.map(policy => ({ ...policy, reusable: false })) : [...list]);
     if (method === 'DELETE') {
       const row = list.findIndex(value => path.endsWith('/' + value.id));
       assert.ok(row >= 0);
+      if (list === apps) policies.length = 0;
       return reply(list.splice(row, 1)[0]);
     }
     const row = { ...body, id: list === apps ? version : (++count).toString(16).padStart(32, '0') };
+    if (list === apps && body.policies) policies.push(...body.policies);
     list.push(row);
     return reply(row);
   } };
@@ -211,7 +214,7 @@ test('failed authenticated smoke withdraws DNS before routes and retains Access'
 
 test('Web upload follows the live API and migration gate', () => {
   const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
-  const gate = workflow.indexOf('await verifyLiveApi(process.env, fetch, headers);');
+  const gate = workflow.indexOf('await verifyLiveApi(process.env);');
   const upload = workflow.indexOf('name: Upload reviewed production version');
   assert.ok(gate >= 0 && upload > gate);
   assert.match(workflow.slice(0, gate), /MIGRATED_SHA: \$\{\{ vars\.PRODUCTION_MIGRATED_SHA \}\}/);
@@ -226,4 +229,22 @@ test('Web promotion requires the candidate migration and serving API build', asy
     assert.deepEqual(init.headers, {});
     return Response.json({ ok: true, build_sha: sha });
   });
+});
+
+test('public cutover verifies before writing and rolls back a failed acceptance', async () => {
+  const state = provider();
+  await firstLaunch('cutover', env, { ...state, smoke: async () => {} });
+  const gate = async ({ headers } = {}) => assert.equal(Boolean(headers), state.apps.length === 1);
+  const options = { edge: state.api, worker: state.api, member: gate, invite: gate, wait: async () => {},
+    requireWall: async () => assert.equal(state.apps.length, 1), publicWeb: async () => 0 };
+  const before = state.writes.length;
+  await assert.rejects(openPublicEdge(env, { ...options, invite: async () => { throw new Error('invite gate'); } }), /invite gate/);
+  assert.equal(state.writes.length, before);
+  await assert.rejects(openPublicEdge(env, { ...options, homes: async () => { throw new Error('public failure'); } }),
+    /prior Access app and www state were restored/);
+  assert.equal(state.apps.length, 1);
+  assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));
+  await openPublicEdge(env, { ...options, homes: async () => assert.equal(state.apps.length, 0) });
+  assert.equal(state.apps.length, 0);
+  assert.ok(state.records.some(row => row.name === 'www.nntune.com'));
 });

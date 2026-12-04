@@ -5,24 +5,12 @@ const APEX = 'https://nntune.com';
 const WWW = 'https://www.nntune.com';
 
 async function probe(url, request, init = {}) {
-  let response;
   try {
-    response = await request(url, {
+    return await request(url, {
       ...init, redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(5_000),
     });
   } catch {
     throw new Error(`${url}: request failed`);
-  }
-  return response;
-}
-
-function isAccessLocation(location, origin) {
-  if (!location) return false;
-  try {
-    const host = new URL(location, origin).hostname.replace(/\.$/, '');
-    return host === 'cloudflareaccess.com' || host.endsWith('.cloudflareaccess.com');
-  } catch {
-    return false;
   }
 }
 
@@ -31,27 +19,25 @@ export async function verifyPublicHomes(request = fetch) {
     const url = origin + '/';
     const response = await probe(url, request, { method: 'HEAD' });
     await response.body?.cancel().catch(() => {});
-    if (isAccessLocation(response.headers.get('location'), url)) {
-      throw new Error(`${url}: Cloudflare Access redirect`);
-    }
+    // With redirects disabled, an Access login redirect fails like any non-2xx.
     if (!response.ok) throw new Error(`${url}: expected 2xx, got ${response.status}`);
   }
 }
 
 export async function verifyMemberBoundary({ request = fetch, headers = {} } = {}) {
-  const checkLogin = async (path, expected, extraHeaders) => {
+  const checkLogin = async (path, extraHeaders) => {
     const url = APEX + path;
     const response = await probe(url, request, { headers: { ...headers, ...extraHeaders } });
     await response.body?.cancel().catch(() => {});
     const location = response.headers.get('location');
-    if (response.status !== 303 || (location !== expected && location !== APEX + expected)) {
+    if (response.status !== 303 || !['/login', APEX + '/login'].includes(location)) {
       throw new Error(`${path}: expected an app sign-in redirect, got ${response.status}`);
     }
   };
   for (const path of ['/library', '/now-playing', '/settings', '/admin', '/admin/invites', '/account/security']) {
-    await checkLogin(path, '/login');
+    await checkLogin(path);
   }
-  await checkLogin('/library', '/login', { cookie: '__Host-nntune-session=access-off-invalid' });
+  await checkLogin('/library', { cookie: '__Host-nntune-session=access-off-invalid' });
   for (const path of ['/api/library', '/v1/library', '/v1/credentials', '/v1/me/likes/session']) {
     const response = await probe(APEX + path, request, { headers });
     await response.body?.cancel().catch(() => {});
