@@ -303,18 +303,21 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         panic!("expected exactly one owner job");
     };
     assert_eq!(only.request_id, "rf-private-request");
+    observer.execute(
+        "INSERT INTO track_request_supporters VALUES ('rf-private-request', 'rf-private-member', 2)",
+        &[],
+    ).await.unwrap();
     let mut complete = only.clone();
     complete.state = State::Playable;
     assert!(scoped.save(&complete, only.version).await.unwrap());
     let counts =
-        "SELECT count(*) FROM track_request_notices WHERE request_id = 'rf-private-request'
-                  AND user_id = 'rf-private-owner'";
+        "SELECT count(*) FROM track_request_notices WHERE request_id = 'rf-private-request'";
     let count: i64 = observer.query_one(counts, &[]).await.unwrap().get(0);
-    assert_eq!(count, 1);
+    assert_eq!(count, 0);
     assert_eq!(
         text(
             &observer,
-            "SELECT status FROM track_requests WHERE id = 'rf-member-request'"
+            "SELECT status FROM track_requests WHERE id = 'rf-private-request'"
         )
         .await,
         "open"
