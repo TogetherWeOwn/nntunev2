@@ -232,7 +232,18 @@ pub(crate) async fn page(
         return Ok(Vec::new());
     };
     let limit = i64::try_from(CATALOGUE_MAX_PAGE_SIZE).map_err(|_| StoreError)?;
-    db.query_typed(
+    // The owner reads their own verified publications. Invitees still need
+    // a separate admission for the exact publication they were granted.
+    let statement = if user == policy.owner_user_id {
+        concat!(
+            "WITH access(allowed) AS (",
+            include_str!("private_listening_access.sql"),
+            ") ",
+            include_str!("private_library_projection.sql"),
+            include_str!("private_library_owner_page.sql"),
+            " ORDER BY s.accepted_seq DESC, s.track_id LIMIT $8"
+        )
+    } else {
         concat!(
             "WITH access(allowed) AS (",
             include_str!("private_listening_access.sql"),
@@ -242,7 +253,10 @@ pub(crate) async fn page(
             include_str!("private_library_projection.sql"),
             include_str!("private_library_page.sql"),
             " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8"
-        ),
+        )
+    };
+    db.query_typed(
+        statement,
         &[
             (&user, Type::TEXT),
             (&policy.owner_user_id, Type::TEXT),
