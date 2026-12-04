@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        variant: [release-s, release-z, abort-strip, base64]
+        variant: [fetch-only-size-bound]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,39 +35,10 @@ jobs:
           VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          api=workers/api/Cargo.toml
-          ingest=workers/ingest/Cargo.toml
-          case "$VARIANT" in
-            release-s) sed -i '/^\[profile.release\]$/a opt-level = "s"' "$api" ;;
-            release-z) sed -i '/^\[profile.release\]$/a opt-level = "z"' "$api" ;;
-            abort-strip)
-              sed -i '/^\[profile.release\]$/a panic = "abort"\nstrip = "symbols"' "$api"
-              ;;
-            base64)
-              cargo fetch --locked --manifest-path "$api"
-              sed -i 's/^base64 = "0.23"$/base64 = "=0.22.1"/' "$api"
-              sed -i 's/^base64 = "=0.23.1"$/base64 = "=0.22.1"/' "$ingest"
-              cargo update --offline --workspace --manifest-path "$api"
-              git diff -- workers/api/Cargo.lock
-              python3 - <<'PYTHON'
-          from hashlib import sha256
-          import json
-          from pathlib import Path
-
-          lock = Path("workers/api/Cargo.lock")
-          pins_path = Path(".github/worker-toolchain.json")
-          pins = json.loads(pins_path.read_text())
-          pins["locks"][str(lock)] = sha256(lock.read_bytes()).hexdigest()
-          pins_path.write_text(json.dumps(pins, indent=2) + "\n")
-          PYTHON
-              ;;
-            *) exit 2 ;;
-          esac
-          if git diff --quiet -- "$api" "$ingest"; then
-            echo '::error::The selected variant did not change either manifest.'
-            exit 1
-          fi
-          (cd workers/api && worker-build --release -- --locked --features encrypted-upload-caller) 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
+          entry=workers/api/src/lib.rs
+          test "$(grep -c '^#\[worker::event(scheduled)\]$' "$entry")" -eq 1
+          sed -i '/^#\[worker::event(scheduled)\]$/i #[cfg(any())]' "$entry"
+          (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
           wasm=workers/api/build/index_bg.wasm
           raw=$(wc -c < "$wasm")
