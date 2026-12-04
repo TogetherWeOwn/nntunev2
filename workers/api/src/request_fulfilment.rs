@@ -16,6 +16,9 @@ mod matching_tests;
 pub mod memory;
 #[cfg(test)]
 mod memory_tests;
+mod mirror;
+#[cfg(test)]
+mod mirror_tests;
 #[cfg(test)]
 mod model_tests;
 mod postgres;
@@ -45,6 +48,7 @@ pub use deps::FulfilmentDeps;
 pub use deps::MemoryDeps;
 
 pub use matching::match_target;
+pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
 pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};

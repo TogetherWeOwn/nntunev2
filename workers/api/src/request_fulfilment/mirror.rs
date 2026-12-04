@@ -1,0 +1,266 @@
+//! The MusicBrainz lookup for fulfilment over the mirror cluster: what to
+//! ask the source for, and the evidence the pure matcher confirms a source
+//! track against. The mirror carries no barcodes, so a release is never
+//! confirmed by barcode and release targets wait for super-admin review.
+//! Evidence is never silently cut short: a lookup that hits a row bound
+//! sends the track to review instead of letting the matcher decide.
+
+use nntune_music_source::{
+    match_track, MatchBasis, MatchOutcome, MbEvidence, MbRecording, ReviewReason, SourceTrack,
+};
+use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::Row;
+
+use super::{Mirror, StoreError, Target, TargetHints, TargetKind};
+use crate::catalogue::is_catalogue_mbid;
+use crate::postgres::PgQuery;
+
+/// Rows per evidence list; one more row means the list was cut short.
+pub(super) const MAX_RECORDINGS: i64 = 50;
+
+/// MusicBrainz's special "Various Artists" credit: never text evidence.
+const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
+
+/// Up to 20 ISRCs of `rec`, the source's own (`src`, may be NULL) first.
+fn isrcs(rec: &str, src: &str) -> String {
+    format!(
+        "ARRAY(SELECT o.isrc FROM mb_recording_isrc o WHERE o.recording_mbid = {rec} \
+         ORDER BY coalesce(o.isrc = {src}, false) DESC, o.isrc LIMIT 20) AS isrcs"
+    )
+}
+
+pub(super) fn recording_hints_sql() -> String {
+    let isrcs = isrcs("rec.mbid", "NULL");
+    format!(
+        "SELECT rec.title, a.name AS artist_name, {isrcs} FROM mb_recording rec \
+         LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
+         LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid"
+    )
+}
+
+pub(super) const RELEASE_HINTS_SQL: &str =
+    "SELECT r.title, a.name AS artist_name, ARRAY[]::text[] AS isrcs FROM mb_release r \
+     LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE r.mbid = $1::text::uuid";
+
+/// The recordings carrying ISRC `$1`, at most `$2 + 1`.
+pub(super) fn isrc_sql() -> String {
+    let isrcs = isrcs("rec.mbid", "$1");
+    format!(
+        "SELECT rec.mbid::text AS mbid, rec.title, rec.duration_ms, a.name AS artist_name, \
+         {isrcs} FROM mb_recording_isrc i JOIN mb_recording rec ON rec.mbid = i.recording_mbid \
+         LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
+         LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
+         WHERE i.isrc = $1 ORDER BY rec.mbid LIMIT $2 + 1"
+    )
+}
+
+/// Title key both sides share: lowercase alphanumerics only, so every pair
+/// the matcher's fold calls equal is kept (the matcher refilters exactly).
+/// The fold's letter-class apostrophe (U+02BC) and the case mappings Rust
+/// and Postgres may disagree on are removed or pinned first.
+const TITLE_KEY: &str = "regexp_replace(lower(translate({}, \
+     '\u{212A}\u{0130}\u{02BC}\u{0307}', 'Ki')), '[^[:alnum:]]+', '', 'g')";
+
+/// Every character Rust's `char::is_whitespace` accepts, which the matcher's
+/// fold trims from a credit's edges.
+const WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\
+     \u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
+
+/// Artists whose edge-trimmed name matches escaped `ILIKE` pattern `$1`
+/// (trigram-indexed, never Various Artists), their releases, then recordings
+/// on them titled like `$2`, one row per (recording, release artist). `over`
+/// says a bound was hit, or that some hit's own release is missing or by
+/// another artist than the release it was found on, Various Artists
+/// included: a credit there is no proof of who performed it, so it can only
+/// add ambiguity. One row always comes back.
+pub(super) fn artist_title_sql() -> String {
+    let key = |col: &str| TITLE_KEY.replace("{}", col);
+    let (rec_key, src_key, isrcs) = (key("rec.title"), key("$2"), isrcs("h.mbid", "$4"));
+    format!(
+        "WITH artists AS (SELECT mbid FROM mb_artist WHERE name ILIKE '%' || $1 || '%' \
+           AND btrim(name, '{WHITESPACE}') ILIKE $1 \
+           AND mbid <> '{VARIOUS_ARTISTS}'::uuid ORDER BY mbid LIMIT 21), \
+         releases AS (SELECT r.mbid, r.artist_mbid FROM mb_release r \
+           WHERE r.artist_mbid IN (SELECT mbid FROM artists) ORDER BY r.mbid LIMIT 1001), \
+         hits AS (SELECT DISTINCT rec.mbid, rec.title, rec.duration_ms, a.name AS artist_name, \
+             hr.artist_mbid IS DISTINCT FROM rel.artist_mbid AS foreign_home \
+           FROM releases rel JOIN mb_artist a ON a.mbid = rel.artist_mbid \
+           JOIN mb_track t ON t.release_mbid = rel.mbid \
+           JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
+           LEFT JOIN mb_release hr ON hr.mbid = rec.release_mbid \
+           WHERE {rec_key} = {src_key} ORDER BY rec.mbid, artist_name LIMIT $3 + 1) \
+         SELECT (SELECT count(*) FROM artists) > 20 OR (SELECT count(*) FROM releases) > 1000 \
+           OR (SELECT count(*) FROM hits) > $3 \
+           OR coalesce((SELECT bool_or(foreign_home) FROM hits), false) AS over, \
+           h.mbid::text AS mbid, h.title, h.duration_ms, h.artist_name, {isrcs} \
+         FROM (SELECT 1) one LEFT JOIN hits h ON true"
+    )
+}
+
+/// Characters whose Rust lowercase is not what Postgres's one-character
+/// `lower` gives (U+0130 lowers to `i` plus U+0307): any run there matches.
+fn case_unstable(c: char) -> bool {
+    matches!(c, '\u{130}' | '\u{307}' | '\u{212a}')
+}
+
+/// The characters the matcher's fold maps to an ASCII quote or dash.
+fn folds_to_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '"' | '-' | '\u{2018}' | '\u{2019}' | '\u{02bc}' | '\u{201c}' | '\u{201d}'
+    ) || ('\u{2010}'..='\u{2015}').contains(&c)
+}
+
+/// An `ILIKE` pattern for `artist`: wildcards escaped, anything the matcher
+/// folds to a quote or dash, or other non-ASCII punctuation, a one-character
+/// wildcard; whitespace runs `%`. `None` unless some run of three letters or
+/// ASCII digits keeps the trigram index selective.
+pub(super) fn artist_pattern(artist: &str) -> Option<String> {
+    let (mut out, mut run, mut selective) = (String::new(), 0, false);
+    for word in artist.split_whitespace() {
+        if !out.is_empty() {
+            out.push('%');
+        }
+        for c in word.chars() {
+            let folded = folds_to_punctuation(c);
+            let letter = c.is_alphabetic() && !c.is_numeric();
+            let indexed = !folded && !case_unstable(c) && (letter || c.is_ascii_digit());
+            run = if indexed { run + 1 } else { 0 };
+            selective |= run >= 3;
+            match c {
+                '%' | '_' | '\\' => out.extend(['\\', c]),
+                c if case_unstable(c) => out.push('%'),
+                c if folded || !(c.is_ascii() || c.is_alphanumeric()) => out.push('_'),
+                c => out.push(c),
+            }
+        }
+        run = 0;
+    }
+    selective.then_some(out)
+}
+
+pub struct PgMirror<C> {
+    client: C,
+}
+
+type Res<T> = Result<T, StoreError>;
+type Param<'a> = (&'a (dyn ToSql + Sync), Type);
+
+/// Evidence rows, and whether a bound cut them short.
+type Found = (Vec<MbRecording>, bool);
+
+impl<C: PgQuery> PgMirror<C> {
+    /// `client` is a connection to the mirror cluster (`MB_DB`).
+    pub fn new(client: C) -> Self {
+        Self { client }
+    }
+
+    async fn rows(&self, sql: &str, params: &[Param<'_>]) -> Res<Vec<Row>> {
+        let rows = self.client.query_typed(sql, params).await;
+        rows.map_err(|_| StoreError)
+    }
+
+    async fn by_isrc(&self, isrc: &str) -> Res<Found> {
+        let params: [Param; 2] = [(&isrc, Type::TEXT), (&MAX_RECORDINGS, Type::INT8)];
+        let rows = self.rows(&isrc_sql(), &params).await?;
+        let over = rows.len() as i64 > MAX_RECORDINGS;
+        Ok((rows.iter().map(recording).collect::<Res<_>>()?, over))
+    }
+
+    async fn by_artist_title(&self, track: &SourceTrack) -> Res<Found> {
+        let Some(pattern) = artist_pattern(&track.artist) else {
+            return Ok((Vec::new(), false));
+        };
+        let isrc = track.isrc.as_ref().map(|i| i.as_str());
+        let params: [Param; 4] = [
+            (&pattern, Type::TEXT),
+            (&track.title, Type::TEXT),
+            (&MAX_RECORDINGS, Type::INT8),
+            (&isrc, Type::TEXT),
+        ];
+        let rows = self.rows(&artist_title_sql(), &params).await?;
+        let over = rows.first().map(|r| get(r, "over")).transpose()?;
+        let hits = rows.iter().filter(|r| {
+            r.try_get::<_, Option<String>>("mbid")
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        Ok((
+            hits.map(recording).collect::<Res<_>>()?,
+            over.unwrap_or(true),
+        ))
+    }
+}
+
+fn get<'a, T: tokio_postgres::types::FromSql<'a>>(row: &'a Row, column: &str) -> Res<T> {
+    row.try_get(column).map_err(|_| StoreError)
+}
+
+/// A recording row; a missing artist becomes empty text, which never folds
+/// equal to a source artist.
+fn recording(row: &Row) -> Res<MbRecording> {
+    let length: Option<i32> = get(row, "duration_ms")?;
+    let artist: Option<String> = get(row, "artist_name")?;
+    Ok(MbRecording {
+        recording_mbid: get(row, "mbid")?,
+        artist_name: artist.unwrap_or_default(),
+        title: get(row, "title")?,
+        length_ms: length.and_then(|ms| u32::try_from(ms).ok()),
+        isrcs: get(row, "isrcs")?,
+    })
+}
+
+/// The matcher's verdict, unless a cut-short list could have changed it.
+pub(super) fn judge(track: &SourceTrack, evidence: &MbEvidence, cut: [bool; 2]) -> MatchOutcome {
+    let outcome = match_track(track, evidence);
+    let reason = match (&outcome, cut) {
+        (_, [true, _]) => ReviewReason::IsrcAmbiguous,
+        (MatchOutcome::RecordingMatch { basis, .. }, [_, true])
+            if *basis == MatchBasis::ArtistTitleLength =>
+        {
+            ReviewReason::ArtistTitleAmbiguous
+        }
+        _ => return outcome,
+    };
+    MatchOutcome::NeedsReview {
+        reasons: vec![reason],
+    }
+}
+
+impl<C: PgQuery> Mirror for PgMirror<C> {
+    async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError> {
+        let mbid = target.mbid.to_ascii_lowercase();
+        if !is_catalogue_mbid(&mbid) {
+            return Ok(None);
+        }
+        let sql = match target.kind {
+            TargetKind::Recording => recording_hints_sql(),
+            TargetKind::Release => RELEASE_HINTS_SQL.to_owned(),
+        };
+        let rows = self.rows(&sql, &[(&mbid, Type::TEXT)]).await?;
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        Ok(Some(TargetHints {
+            isrcs: get(row, "isrcs")?,
+            barcodes: Vec::new(),
+            artist: get(row, "artist_name")?,
+            title: get(row, "title")?,
+        }))
+    }
+
+    async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError> {
+        let (by_isrc, isrc_cut) = match &track.isrc {
+            Some(isrc) => self.by_isrc(isrc.as_str()).await?,
+            None => (Vec::new(), false),
+        };
+        let (by_text, text_cut) = self.by_artist_title(track).await?;
+        let evidence = MbEvidence {
+            releases_for_barcode: Vec::new(),
+            recordings_for_isrc: by_isrc,
+            recordings_for_artist_title: by_text,
+        };
+        Ok(judge(track, &evidence, [isrc_cut, text_cut]))
+    }
+}
