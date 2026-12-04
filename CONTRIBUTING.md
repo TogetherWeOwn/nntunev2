@@ -204,6 +204,9 @@ installation), privacy or member export/deletion, new or changed public
 endpoints, untrusted input parsing, tenant isolation, and weakened or
 deleted tests, snapshots or gates. These changes, review policy changes,
 and uncertain classifications require T0. Declare the tier in the Attestation.
+Ordinary paths include general UI, styles, docs, tests, and implementation
+outside the listed boundaries. Check the actual diff for the T0 triggers
+above even when each path has a T1 floor.
 
 | Review tier | Independent read-only review before merge |
 | --- | --- |
@@ -217,7 +220,8 @@ the new head is equivalent to the reviewed patch or obtain a new independent
 review for material changes. Required checks must pass on the final head in
 either case. The task owner merges through branch protection with the expected
 head SHA once the review and CI gates pass. Reviewers report findings and
-coverage without changing the PR or merging it.
+coverage without changing the PR or merging it. Re-review only when the fix
+is non-trivial.
 
 - Squash-merge only (repo allows squash only; `protect-main` ruleset allows
   only `squash`, merge queue merges with `SQUASH`); the squash commit title

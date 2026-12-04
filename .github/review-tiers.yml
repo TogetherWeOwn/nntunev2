@@ -1,106 +1,180 @@
-# Review floors. Sensitive wins on overlap and by default.
+# Path floors. Sensitive wins on overlap and by default.
 # Globs are repo-relative and case-sensitive. * stays within a segment.
 # ** spans zero or more segments. A trailing slash covers descendants.
-# Security stems match compounds except in prose filenames.
 # See CONTRIBUTING.md for content-based escalation and review requirements.
 
 version: 2
 default_tier: sensitive
 
-sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts, .server.js, .server.mjs]
-sensitive_stems: [auth, session, secret, credential, crypto, sign, grant, token,
-  key, vault, passkey, webauthn, security, sigv4, hkdf, nonce, oidc, mfa, totp, cors, csp]
-sensitive_names: [auth, authn, authz, authentication, authorization, oauth, reauth,
-  session, sessions, login, signup, webauthn, passkey, passkeys, invite, invites,
-  billing, payment, payments, stripe, crypto, encrypt, decrypt, encryption,
-  credential, credentials, secret, secrets, vault, keys, privatekey, keyring,
-  grant, grants, signing, signer, token, security, admin, privacy, erasure,
-  migration, migrations, ruleset, rulesets, deploy, deployment, release,
-  infra, infrastructure, runbook, pem, p12, key, envelope, hyperdrive, wrangler, backup,
-  permission, permissions, role, roles, access, admit, custody, cookie, cookies,
-  authorize, authorized, authenticate, authenticated, csrf, password, passwords,
-  jwt, hmac, signature, membership, checkout, subscription, subscriptions, webhook,
-  gdpr, entitlement, entitlements, retention, deploys, releases, launch, production, logout, signin, cert, tls, acl, rbac]
+sensitive_suffixes: [.sql, .pem, .p12, .key]
+sensitive_stems: [webauthn, passkey, sigv4]
+sensitive_names: [auth, authn, authz, authentication, authorization, authenticate,
+  authenticated, authorize, authorized, oauth, reauth, reauthenticate,
+  session, sessions, login, logout, signin, signup, invite, invites, registration,
+  billing, payment, payments, stripe, checkout, subscription, subscriptions, webhook,
+  entitlement, entitlements, membership, credential, credentials, secret, secrets,
+  vault, crypto, encrypt, decrypt, encryption, keyring, keystore, signing, signer,
+  signature, grant, grants, jwt, hmac, hkdf, nonce, oidc, mfa, totp, token, cookie,
+  cookies, csrf, password, passwords, privilege, permissions, acl, rbac,
+  access, cors, csp, security, privacy, admin, erasure, gdpr, retention,
+  migration, migrations, ruleset, rulesets, custody, backup]
 
 tiers:
-  # Source trees with mixed boundaries require explicit ordinary paths.
+  # Other automation falls to T0 unless its purpose is separately classified.
   ordinary: [
-    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/",
-    "apps/web/static/icons/*.png", "apps/web/static/fonts/*.woff2",
-    "workers/api/tests/", "workers/api/README.md",
-    "workers/stream/tests/", "workers/stream/README.md",
-    "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
-    "fixtures/subsonic/getAlbum.json", "fixtures/synthetic-audio/player-seek/seek-fixture.wav",
-    "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
+    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/", "progress/",
+    "apps/web/README.md", "apps/web/playwright.config.ts", "apps/web/tsconfig.json",
+    "apps/web/src/", "apps/web/static/", "apps/web/tests/",
+    "crates/", "workers/", "containers/", "e2e/", "fixtures/", "scripts/",
+    ".github/scripts/test_*.py", ".github/scripts/docs_*_lint.py",
+    ".github/scripts/check_web_bundle_budget.py", ".github/scripts/check_web_initial_js.py",
+    ".github/scripts/report_worker_wasm_sizes.py", "ci/test_incident_report.py",
   ]
+
   sensitive:
-    # Review policy and CI (this file is always sensitive).
+    # Review policy, required checks and privileged automation.
     - ".github/review-tiers.yml"
-    - ".github/workflows/**"
-    - ".github/scripts/**"
     - ".github/pull_request_template.md"
-    - ".github/dependabot.yml"
+    - ".github/workflows/"
     - ".github/worker-toolchain.json"
     - "**/CODEOWNERS"
-    # Governance, agent and tool-permission files.
     - "AGENTS.md"
+    - "CLAUDE.md"
     - "CONTRIBUTING.md"
     - "REVIEW.md"
     - "SECURITY.md"
-    - ".claude/**"
-    - "**/skills/**"
-    - "**/settings*.json"
-    # Dependency manifests, lockfiles (incl. dev deps) and install/build scripts.
+    - ".claude/"
+    - ".gitleaks.toml"
+    - "scripts/post_pr_evidence.py"
+    - "ci/ci_workflow_guard.py"
+    - "ci/test_ci_workflow_guard.py"
+    - "ci/production*/"
+    - "ci/production*.*"
+    - "ci/staging*.*"
+    - "ci/release*.*"
+    - "ci/locked-wrangler/"
+    - "ops/"
+    - "bin/"
+    - "docs/ops.md"
+    - "docs/ops/personal-production.md"
+
+    # Build inputs that can affect artifacts or execute in privileged jobs.
     - "**/Cargo.toml"
+    - "**/Cargo.lock"
     - "**/package.json"
     - "**/package-lock.json"
-    - "**/*lock*.y*ml"
+    - "**/pnpm-lock.yaml"
     - "**/pnpm-workspace.yaml"
     - "**/deny.toml"
     - "release-please-config.json"
-    - ".gitleaks.toml"
     - "**/[Dd]ockerfile*"
     - "**/Containerfile*"
     - "**/Makefile"
     - "**/build.rs"
-    - "**/.cargo/**"
+    - "**/.cargo/"
     - "**/rust-toolchain*"
-    - "**/pyproject.toml"
     - "**/.npmrc"
-    - "**/requirements*.txt"
-    # DB schema, migrations, tenant isolation, personal data.
-    - "**/sql/**"
-    - "**/db/**"
-    - "**/migrations/**"
-    - "migrations/**"
-    - "config/**"
-    # Runtime/network/IAM config, infra and deploy/release paths.
-    - "**/wrangler.toml"
-    - "**/wrangler.toml.*"
-    - "**/wrangler.*.toml"
-    - "ci/**"
-    - "bin/**"
-    - "ops/**"
-    # Executed with protected credentials or mixed trust boundaries.
-    - "workers/ingest/**"
-    - "crates/nntune-core/src/**"
-    - "fixtures/cc0/**"
-    - "fixtures/**/*.py"
-    - "**/tests/support/**"
-    - "e2e/**"
-    - "scripts/post_pr_evidence.py"
-    - ".github/fixtures/**"
-    # Web build and browser tests share jobs with protected credentials.
-    - "apps/web/src/**"
-    - "apps/web/tests/**"
-    - "apps/web/*.config.*"
-    - "apps/web/src/routes/**/+server.*"
+    - "apps/web/vite.config.*"
+    - "apps/web/svelte.config.*"
+    - "**/wrangler*.toml*"
     - "**/.env*"
-    - "**/*listen_history_control*"
-    # Sensitive docs (auth/billing/ops/security decisions, runbooks).
-    - "docs/security/**"
-    - "docs/adr/**"
-    - "docs/ops/**"
-    - "docs/design/**"
-    - "docs/ops.md"
-    - "docs/deletion-grace-period-copy-deck.md"
+    - "config/"
+    - "e2e/helpers/accounts.ts"
+    - "e2e/private-staging/"
+    - "e2e/playwright.private-*.config.ts"
+    - "e2e/scripts/enforce-journey-evidence.mjs"
+    - "fixtures/cc0/"
+    - "containers/mb-import/*deploy*"
+    - "containers/mb-import/mirror-approvals.json"
+    - "containers/mb-import/pg-env.sh"
+    - "containers/mb-import/live_replay.py"
+    - "containers/mb-import/*.service"
+    - "containers/mb-import/*.timer"
+
+    # DB schema, authorisation and member-data boundaries.
+    - "**/sql/"
+    - "**/db/"
+    - "**/migrations/"
+    - "**/*api_key.*"
+    - "**/*service_key.*"
+    - "**/*private_key.*"
+    - "crates/nntune-ssrf-guard/src/"
+    - "crates/nntune-subsonic/src/app.rs"
+    - "crates/nntune-subsonic/src/routes.rs"
+    - "workers/api/src/handlers.rs"
+    - "workers/api/src/handlers/private_trial.rs"
+    - "workers/api/src/handlers/private_trial/"
+    - "workers/api/src/lib.rs"
+    - "workers/api/src/worker_entry.rs"
+    - "workers/api/src/native_rest.rs"
+    - "workers/api/src/magic_redemption*"
+    - "workers/api/src/random.rs"
+    - "workers/api/src/rotation.rs"
+    - "workers/api/src/field_envelope.rs"
+    - "workers/api/src/ledger.rs"
+    - "workers/api/src/plan_limits.rs"
+    - "workers/api/src/rate_limit.rs"
+    - "workers/api/src/postgres.rs"
+    - "workers/api/src/private_*.rs"
+    - "workers/api/src/listen_history*.rs"
+    - "workers/api/src/history_key.rs"
+    - "workers/api/src/music_source_runtime.rs"
+    - "workers/api/src/subsonic_lifecycle.rs"
+    - "workers/api/src/subsonic_pg.rs"
+    - "workers/api/src/track_requests*.rs"
+    - "workers/api/src/request_fulfilment.rs"
+    - "workers/api/src/request_fulfilment/regrant.rs"
+    - "workers/api/src/request_fulfilment/publication.rs"
+    - "workers/api/src/request_fulfilment/runtime_ingest.rs"
+    - "workers/api/src/request_fulfilment/worker_download.rs"
+
+    # Private media authorization and integrity.
+    - "crates/nntune-core/src/digest_*.rs"
+    - "crates/nntune-core/src/media_envelope*"
+    - "crates/nntune-core/src/origin_sealer.rs"
+    - "crates/nntune-core/src/provider_authority_store.rs"
+    - "crates/nntune-core/src/s3_*.rs"
+    - "crates/nntune-music-source/src/callback.rs"
+    - "crates/nntune-music-source/src/client*.rs"
+    - "crates/nntune-music-source/src/config.rs"
+    - "crates/nntune-music-source/src/link.rs"
+    - "crates/nntune-music-source/src/transport.rs"
+    - "crates/nntune-logging/src/lib.rs"
+    - "workers/api/src/browser_playback_relay.rs"
+    - "workers/api/src/playback.rs"
+    - "workers/api/src/storage_digest_read*"
+    - "workers/api/src/storage_digest_read/"
+    - "workers/stream/src/enrolled_playback*"
+    - "workers/stream/src/enrolled_playback/"
+    - "workers/stream/src/original_play*"
+    - "workers/stream/src/original_play/"
+    - "workers/stream/src/play.rs"
+    - "workers/stream/src/play_route.rs"
+    - "workers/stream/src/r2_play.rs"
+    - "workers/stream/src/routes.rs"
+    - "workers/stream/src/runtime.rs"
+    - "workers/ingest/src/lib.rs"
+    - "workers/ingest/src/dispatch.rs"
+    - "workers/ingest/src/multipart/s3_*.rs"
+    - "workers/mb/src/art/upstream.rs"
+    - "workers/mb/src/snapshot.rs"
+    - "scripts/programmatic_ingest_smoke.cjs"
+
+    # Browser session, edge privacy and protected entry points.
+    - "apps/web/src/env.ts"
+    - "apps/web/src/hooks.*"
+    - "apps/web/src/service-worker.*"
+    - "apps/web/src/routes/+layout.svelte"
+    - "apps/web/src/routes/**/+server.*"
+    - "apps/web/src/routes/**/+layout.server.*"
+    - "apps/web/src/routes/**/+page.server.*"
+    - "apps/web/src/routes/settings/+page.svelte"
+    - "apps/web/src/lib/api/client.ts"
+    - "apps/web/src/lib/library/cache.ts"
+    - "apps/web/src/lib/library/refresh.ts"
+    - "apps/web/src/lib/player/cacheHeaders.ts"
+    - "apps/web/src/lib/shell/public-routes.ts"
+    - "apps/web/src/lib/observability/web-analytics.ts"
+    - "apps/web/static/_headers"
+    - "apps/web/static/_redirects"
+    - "apps/web/static/rum-init.js"
