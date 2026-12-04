@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        variant: [baseline, release-s, release-z, abort-strip, features, base64, binaryen-oz, cold-deps]
+        variant: [release-s, release-z, abort-strip, base64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,18 +38,10 @@ jobs:
           api=workers/api/Cargo.toml
           ingest=workers/ingest/Cargo.toml
           case "$VARIANT" in
-            baseline) ;;
-            release-s) export CARGO_PROFILE_RELEASE_OPT_LEVEL=s ;;
-            release-z) export CARGO_PROFILE_RELEASE_OPT_LEVEL=z ;;
+            release-s) sed -i '/^\[profile.release\]$/a opt-level = "s"' "$api" ;;
+            release-z) sed -i '/^\[profile.release\]$/a opt-level = "z"' "$api" ;;
             abort-strip)
-              export CARGO_PROFILE_RELEASE_PANIC=abort
-              export CARGO_PROFILE_RELEASE_STRIP=symbols
-              ;;
-            features)
-              sed -i '/^futures-util = "0.3"$/d' "$api"
-              sed -i 's/^futures-util = "0.3"$/futures-util = { version = "0.3", default-features = false, features = ["std"] }/' "$ingest"
-              sed -i 's/^base64 = "0.23"$/base64 = { version = "0.23", default-features = false, features = ["std"] }/' "$api"
-              sed -i 's/^base64 = "=0.23.1"$/base64 = { version = "=0.23.1", default-features = false, features = ["std"] }/' "$ingest"
+              sed -i '/^\[profile.release\]$/a panic = "abort"\nstrip = "symbols"' "$api"
               ;;
             base64)
               cargo fetch --locked --manifest-path "$api"
@@ -57,20 +49,23 @@ jobs:
               sed -i 's/^base64 = "=0.23.1"$/base64 = "=0.22.1"/' "$ingest"
               cargo update --offline --workspace --manifest-path "$api"
               git diff -- workers/api/Cargo.lock
-              ;;
-            binaryen-oz) sed -i 's/^wasm-opt = \["-O"\]$/wasm-opt = ["-Oz"]/' "$api" ;;
-            cold-deps)
-              for package in icu_normalizer icu_properties quick-xml xml; do
-                printf '\n[profile.release.package.%s]\nopt-level = "z"\n' "$package" >> "$api"
-              done
+              python3 - <<'PYTHON'
+          from hashlib import sha256
+          import json
+          from pathlib import Path
+
+          lock = Path("workers/api/Cargo.lock")
+          pins_path = Path(".github/worker-toolchain.json")
+          pins = json.loads(pins_path.read_text())
+          pins["locks"][str(lock)] = sha256(lock.read_bytes()).hexdigest()
+          pins_path.write_text(json.dumps(pins, indent=2) + "\n")
+          PYTHON
               ;;
             *) exit 2 ;;
           esac
-          if [[ "$VARIANT" != baseline && "$VARIANT" != release-s && "$VARIANT" != release-z && "$VARIANT" != abort-strip ]]; then
-            if git diff --quiet -- "$api" "$ingest"; then
-              echo '::error::The selected variant did not change either manifest.'
-              exit 1
-            fi
+          if git diff --quiet -- "$api" "$ingest"; then
+            echo '::error::The selected variant did not change either manifest.'
+            exit 1
           fi
           (cd workers/api && worker-build --release -- --locked --features encrypted-upload-caller) 2>&1 | tee "$RUNNER_TEMP/worker-api.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api.log"
