@@ -17,7 +17,7 @@ from pathlib import Path
 from check_feed_access import TOKEN_FILE, read_token
 from live_replay import backfill_links, publish, stage_packet
 from live_source import BASELINE, BASELINE_DIGEST, connect, seed
-from refresh import RefreshError, require_verified_transport
+from refresh import MirrorSqlError, RefreshError, require_verified_transport
 from stream_extract import extract
 
 LAG_LIMIT = 6 * 60 * 60
@@ -83,6 +83,9 @@ def main(argv=None):
                 report.update(sequence=BASELINE)
             else:
                 cycle(args, report)
+    except MirrorSqlError as error:
+        report.update(event="mirror_replay_failed", sqlstate=error.sqlstate)
+        status = 1
     except RefreshError as error:
         reason = str(error)
         report["event"] = reason if re.fullmatch(r"[a-z][a-z0-9_]{0,47}", reason) else "mirror_replay_failed"

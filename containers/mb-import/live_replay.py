@@ -133,7 +133,11 @@ def backfill_links(db, work):
     db.execute("PRAGMA synchronous=FULL")
     rows = 0
     with tempfile.TemporaryFile(dir=work) as sql:
-        emit(sql, "BEGIN;", "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
+        # A first backfill can insert hundreds of thousands of links with
+        # foreign-key and index maintenance. Keep the usual short lock timeout
+        # and extend the statement budget only for this one transaction.
+        emit(sql, "BEGIN;", "SET LOCAL statement_timeout = '20min';",
+             "SET LOCAL search_path = pg_catalog, pg_temp;", "DO $$ BEGIN",
              f"IF NOT EXISTS (SELECT FROM {STATE} WHERE singleton AND sequence={sequence} "
              f"AND schema_sequence={SCHEMA_SEQUENCE} AND snapshot_sha256='{digest}' FOR UPDATE) THEN",
              "RAISE EXCEPTION 'mirror checkpoint changed'; END IF; END $$;",

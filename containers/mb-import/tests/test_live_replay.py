@@ -95,6 +95,7 @@ class ReplayTest(unittest.TestCase):
     def test_link_backfill_publishes_new_link_types_once_at_the_checkpoint(self):
         rows, (script,) = self.backfill()
         self.assertEqual(rows, 4)
+        self.assertTrue(script.startswith(b"BEGIN;\nSET LOCAL statement_timeout = '20min';\n"))
         (sequence, digest), _, _ = self.base
         self.assertIn(f"sequence={sequence} AND schema_sequence=31 AND snapshot_sha256='{digest}' FOR UPDATE".encode(),
                       script)
