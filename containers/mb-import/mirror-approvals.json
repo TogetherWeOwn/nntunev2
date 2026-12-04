@@ -22,7 +22,7 @@
       "ref": "94af3615801b6418932a359c2d3641407f55bafd",
       "verdict": "approve",
       "model": "gpt-6.2-sol",
-      "reference": "FLOOR-INFRA 0070 release review of mirror-apply (0070), task thread mcp:0ca078e9-0c64-4c19-a4ff-13a5d8443bd5, verdict posted on this PR"
+      "reference": "FLOOR-INFRA 0070 release review of mirror-apply (0070), task thread mcp:0ca078e9-0c64-4c19-a4ff-13a5d8443bd5, round 2 with the provider restore and host re-pin as rollback of record, verdict posted on this PR"
     }
   ]
 }
