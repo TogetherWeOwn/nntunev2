@@ -189,8 +189,10 @@ test('synthetic TLS origin checks signed headers and refuses ambiguous wire repl
       }));
       assert.equal(line, `${method} ${path}?${queryFor(pin)} HTTP/1.1`);
       assert.equal(headers.get('host'), host);
-      assert.equal(headers.get('cache-control'), null);
-      assert.equal(headers.get('pragma'), null);
+      // The standalone TLS adapter writes these itself; the Worker fetch
+      // path is checked for their absence above.
+      assert.equal(headers.get('cache-control'), 'no-cache, no-store');
+      assert.equal(headers.get('pragma'), 'no-cache');
       const signed = { host, 'x-amz-date': headers.get('x-amz-date'),
         'x-amz-content-sha256': sha256(Buffer.alloc(0)) };
       assert.equal(headers.get('x-amz-content-sha256'), signed['x-amz-content-sha256']);
