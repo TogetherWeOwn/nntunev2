@@ -142,6 +142,140 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertFalse(verify(env, read))
         self.assertEqual(read.call_count, 1)
 
+    def test_production_web_observability_applies_the_reviewed_block_to_the_pinned_worker(self):
+        import runpy
+
+        module = runpy.run_path(str(ROOT / ".github/scripts/production_web_redaction.py"))
+        apply, reviewed = module["apply"], module["reviewed_observability"]()
+        self.assertEqual(reviewed, tomllib.loads((ROOT / "apps/web/wrangler.toml").read_text())
+                         ["env"]["production"]["observability"])
+        self.assertIs(reviewed["redact_query_string"], True)
+        account, worker = "a" * 32, "b" * 32
+        env = {"CLOUDFLARE_ACCOUNT_ID": account, "WORKER_ID": worker, "CLOUDFLARE_API_TOKEN": "synthetic"}
+        prefix = f"/client/v4/accounts/{account}/workers"
+        identity = {"id": worker, "name": "nntune-web"}
+        echoed = {"observability": {**reviewed, "head_sampling_rate": 1, "logs": {**reviewed["logs"], "persist": True}}}
+        patch = Mock(return_value=echoed)
+        self.assertTrue(apply(env, Mock(return_value=identity), patch))
+        patch.assert_called_once_with(f"{prefix}/scripts/nntune-web/script-settings", "synthetic",
+                                      {"observability": reviewed})
+        for drift in ({"traces": {"enabled": False}}, {"redact_query_string": 1}, {"logs": None}):
+            result = {"observability": {**echoed["observability"], **drift}}
+            self.assertFalse(apply(env, Mock(return_value=identity), Mock(return_value=result)), drift)
+        unknown, unavailable = module["OutcomeUnknown"], module["Unavailable"]
+        lost = Mock(side_effect=unknown("provider-transport"))
+        for readback, expected in ((echoed, True), ({"observability": None}, False)):
+            read = Mock(side_effect=[identity, readback])
+            self.assertIs(apply(env, read, lost), expected)
+            self.assertEqual(read.call_args_list[-1].args[0], f"{prefix}/scripts/nntune-web/script-settings")
+        with self.assertRaises(unknown):  # Lost response and failed readback: unverified, never "not applied".
+            apply(env, Mock(side_effect=[identity, unavailable("provider-transport")]), lost)
+        for refused in (unavailable("settings-auth-denied"), unknown("settings-unverified")):
+            read = Mock(side_effect=[identity, echoed])
+            with self.assertRaises(unavailable):  # Never reconciled, even when settings already match.
+                apply(env, read, Mock(side_effect=refused))
+            self.assertEqual(read.call_count, 1)
+        for wrong in ({**identity, "name": "nntune-web-staging"}, {**identity, "id": "c" * 32}):
+            patch = Mock()
+            self.assertFalse(apply(env, Mock(return_value=wrong), patch))
+            patch.assert_not_called()
+        with tempfile.TemporaryDirectory() as temp:
+            unredacted = Path(temp, "wrangler.toml")
+            unredacted.write_text("[env.production.observability]\nenabled = true\n")
+            with self.assertRaises(ValueError):
+                module["reviewed_observability"](unredacted)
+
+    def test_production_web_observability_patch_transport_and_cli_fail_closed(self):
+        import io
+        import runpy
+
+        path = ROOT / ".github/scripts/production_web_redaction.py"
+        module = runpy.run_path(str(path))
+        unavailable = module["Unavailable"]
+        sent = []
+
+        def connection(reply):
+            class Fake:
+                def __init__(self, host, timeout):
+                    sent.append({"host": host})
+                    self.sock = Mock(makefile=Mock(side_effect=reply if reply is TimeoutError else lambda m: io.BytesIO(reply)))
+
+                def connect(self):
+                    if reply is None:
+                        raise ConnectionRefusedError
+
+                def request(self, method, target, body=None, headers=None):
+                    sent[-1].update(method=method, target=target, body=json.loads(body), headers=headers)
+                    if reply is BrokenPipeError:  # The first write failed: possibly nothing was sent.
+                        raise BrokenPipeError
+
+                def close(self):
+                    pass
+            return Fake
+
+        def reply(status, payload):
+            body = json.dumps(payload).encode()
+            return b"HTTP/1.1 %d X\r\nContent-Length: %d\r\n\r\n" % (status, len(body)) + body
+
+        ok = {"success": True, "errors": [], "result": {"observability": {"enabled": True}}}
+        with patch("http.client.HTTPSConnection", connection(reply(200, ok))):
+            self.assertEqual(module["provider_patch"]("/p", "synthetic", {"observability": {"enabled": True}}),
+                             ok["result"])
+        self.assertEqual(sent[-1]["host"], "api.cloudflare.com")
+        self.assertEqual((sent[-1]["method"], sent[-1]["target"], sent[-1]["body"]),
+                         ("PATCH", "/p", {"observability": {"enabled": True}}))
+        self.assertEqual([sent[-1]["headers"][key] for key in ("Authorization", "Content-Type")],
+                         ["Bearer synthetic", "application/json"])
+        for status, payload in ((403, ok), (500, ok), (200, {**ok, "success": False}),
+                                (200, {**ok, "errors": [{"code": 1}]}), (200, {**ok, "result": []})):
+            with patch("http.client.HTTPSConnection", connection(reply(status, payload))):
+                with self.assertRaises(unavailable, msg=(status, payload)) as raised:
+                    module["provider_patch"]("/p", "synthetic", {})
+                self.assertNotIsInstance(raised.exception, module["OutcomeUnknown"])
+        unverified, lost = ("OutcomeUnknown", "settings-unverified"), ("OutcomeUnknown", "provider-transport")
+        for reply, expected in ((b"HTTP/1.1 200 X\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}", unverified),
+                                (b"HTTP/1.1 200 X\r\nContent-Length: " + b"9" * 5000 + b"\r\n\r\n", unverified),
+                                (b"", unverified), (BrokenPipeError, unverified), (TimeoutError, lost),
+                                (None, ("Unavailable", "provider-transport"))):  # None: connection refused.
+            with patch("http.client.HTTPSConnection", connection(reply)), self.assertRaises(unavailable) as raised:
+                module["provider_patch"]("/p", "synthetic", {})
+            self.assertEqual((type(raised.exception).__name__, str(raised.exception)), expected)
+        for args in (["apply"], ["verify"], ["bogus"]):
+            result = subprocess.run([sys.executable, "-I", str(path), *args], env={"PATH": "/usr/bin:/bin"},
+                                    capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn("observability not applied" if args == ["apply"] else "", result.stdout)
+
+    def test_production_web_observability_runs_after_read_only_gates_and_blocks_upload(self):
+        import yaml
+
+        steps = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())[
+            "jobs"]["deploy-production"]["steps"]
+        names = [step.get("name") for step in steps]
+        at = {name: names.index(name) for name in (
+            "Require a valid production Web Analytics token before any production write",
+            "Require verified private rollback target before upload",
+            "Require one-time production seed deployment",
+            "Apply reviewed production observability before upload",
+            "Require effective production query redaction before upload",
+            "Upload reviewed production version without changing triggers",
+        )}
+        self.assertEqual(sorted(at.values()), list(at.values()))
+        apply = steps[at["Apply reviewed production observability before upload"]]
+        self.assertEqual(apply["run"],
+                         "exec timeout -k 2s 30s python3 -I .github/scripts/production_web_redaction.py apply")
+        self.assertEqual(apply["if"], "inputs.mode == 'promote'")
+        self.assertRegex(steps[at["Require effective production query redaction before upload"]]["run"], r"redaction\.py$")
+        self.assertEqual(sum("redaction.py apply" in str(step.get("run")) for step in steps), 1)
+        self.assertFalse([step["name"] for step in steps if "continue-on-error" in step])
+        early = steps[at["Require a valid production Web Analytics token before any production write"]]
+        site_tag = "ab" * 16
+        for value, code in (("", 0), (site_tag, 0), (site_tag.upper(), 1), (site_tag[:-1], 1), ("off", 1),
+                            ("$(id)" + site_tag, 1)):
+            result = subprocess.run(["bash", "-e", "-c", early["run"]], env={"PATH": "/usr/bin:/bin", "RUM_TOKEN": value},
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, code, value)
+
     def test_synthetic_invocation_record(self):
         probe_id = uuid4().hex
         clean_url = "https://staging.example.test/v1/plans"
@@ -719,6 +853,26 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("name: ${{ steps.api-candidate.outputs.name }}\n", upload)
         self.assertIn("path: ${{ steps.api-candidate.outputs.path }}\n", upload)
 
+
+    def test_production_web_upload_always_writes_the_rum_token(self):
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/deploy-production.yml").read_text())["jobs"]
+        [step] = [s for s in jobs["deploy-production"]["steps"]
+                  if s.get("name") == "Upload reviewed production version without changing triggers"]
+        self.assertEqual(step["env"]["RUM_TOKEN"], "${{ secrets.PRODUCTION_CF_WEB_ANALYTICS_TOKEN }}")
+        self.assertNotIn("--arg", step["run"])  # The token reaches jq through its environment, never argv.
+        with tempfile.TemporaryDirectory() as temp:
+            stub = Path(temp, "npx")
+            stub.write_text('#!/bin/bash\nwhile [ "$1" != --secrets-file ]; do shift; done\ncat "$2"\n')
+            stub.chmod(0o755)
+            for value, expected in (("", "off"), ("ab" * 16, "ab" * 16)):
+                env = {"PATH": f"{temp}:/usr/bin:/bin", "RUNNER_TEMP": temp, "DEPLOY_SHA": "e" * 40,
+                       "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUM_TOKEN": value}
+                result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {"CF_WEB_ANALYTICS_TOKEN": expected})
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), ["npx"])
 
 if __name__ == "__main__":
     unittest.main()

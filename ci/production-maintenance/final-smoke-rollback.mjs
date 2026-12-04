@@ -16,6 +16,12 @@ const allocation = (version_id, percentage = 100) => ({ version_id, percentage }
 const matches = (entry, expected) => Array.isArray(entry?.versions) && entry.versions.length === expected.length &&
   expected.every((v) => entry.versions.some((actual) =>
     actual?.version_id === v.version_id && actual.percentage === v.percentage));
+// App versions carry their assets and, since the RUM release, the Web Analytics token.
+const ASSETS = { name: 'ASSETS', type: 'assets' };
+const APP_BINDINGS = [[ASSETS], [ASSETS, { name: 'CF_WEB_ANALYTICS_TOKEN', type: 'secret_text' }]];
+// Wrangler may list the secret before the assets; compare the exact set.
+const byName = (bindings) => Array.isArray(bindings) ?
+  [...bindings].sort((a, b) => String(a?.name).localeCompare(String(b?.name))) : bindings;
 const seedDigest = createHash('sha256').update(readFileSync(new URL('./worker.mjs', import.meta.url))).digest('hex');
 
 export class MaintenanceModuleMismatchError extends Error {
@@ -119,7 +125,7 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     const bindingMatch = maintenance ?
       await bindingFreeVersion(version, async () =>
         (await api(`/scripts/${name}/versions/${target.version}`, 'Maintenance binding inventory')).result) :
-      isDeepStrictEqual(version.bindings, [{ name: 'ASSETS', type: 'assets' }]);
+      APP_BINDINGS.some((bindings) => isDeepStrictEqual(byName(version.bindings), bindings));
     const digest = readModule ? moduleDigest(version) : null;
     if (version.id !== target.version || version.annotations?.['workers/tag'] !== (maintenance?.sha ?? previous.tag) ||
         !bindingMatch || (readModule && !digest)) {
@@ -143,6 +149,14 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
   if (command === 'check-seed' || command === 'record') {
     requireFreshCustody();
     if (!isTarget((await live())[0])) throw new Error('Recorded rollback deployment is no longer active');
+    // check-seed probes before the observability write; record again before sealing.
+    if (previous) {
+      const options = { expectedSha: previous.sha, log: () => {} };
+      if (env.SMOKE_PRODUCTION_ACCESS === '1') options.productionAccess = productionSmokeAccess(env);
+      if (await probe(`https://${domain}`, options) !== 0) {
+        throw new Error('Previous build health or identity was not verified');
+      }
+    }
     if (command === 'check-seed') return;
     const inventory = await api(`${pinned}/versions${page}`, 'Candidate version inventory');
     const list = inventory.result;
@@ -151,13 +165,6 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     const candidate = candidates[0]?.id;
     if (list.length > 100 || candidates.length !== 1 || !uuid(candidate) || candidate === target.version) {
       throw new Error('Candidate tag did not resolve uniquely on the pinned Worker');
-    }
-    if (previous) {
-      const options = { expectedSha: previous.sha, log: () => {} };
-      if (env.SMOKE_PRODUCTION_ACCESS === '1') options.productionAccess = productionSmokeAccess(env);
-      if (await probe(`https://${domain}`, options) !== 0) {
-        throw new Error('Previous build health or identity was not verified');
-      }
     }
     requireFreshCustody();
     seal(intentPath, { ...context, maintenance, previous, tag, candidate, nonce: randomBytes(16).toString('hex') });

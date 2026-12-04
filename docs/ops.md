@@ -1134,10 +1134,9 @@ failure reason.
 The protected production workflow checks redaction in a Wrangler `deploy`
 dry run and reads the production web Worker's effective settings before
 promotion. Observability is a Worker-level setting. Wrangler `versions
-upload` omits it. During an authorized production window, the Operator can
-apply the reviewed observability settings with Cloudflare's [script settings
-API][worker-settings] and record the pinned Worker's settings readback in the
-release evidence. A future production API lane must verify its own effective
+upload` omits it, so the workflow first applies the reviewed block with the
+[script settings API][worker-settings]. A version rollback keeps it.
+A future production API lane must verify its own effective
 redaction before issuing production Subsonic credentials.
 
 [worker-settings]: https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/settings/methods/edit/
@@ -1535,7 +1534,7 @@ complete evidence. See the [first private release handoff](#first-private-releas
 The production lane allows the Worker name and the reviewed observability
 settings in `[env.production]`. The gate step runs
 `node ci/check-production-secrets-shape.mjs` before uploading a version.
-The web Worker needs no production bindings or secrets. The redaction checks
+The web Worker has no bindings; the upload adds `CF_WEB_ANALYTICS_TOKEN`. The redaction checks
 require boolean `true` for `observability.redact_query_string` in both the
 dry-run deploy metadata and the effective Worker settings. The secret-shape
 check runs on the validated promotion SHA in the `deploy-production` job. It is an offline
