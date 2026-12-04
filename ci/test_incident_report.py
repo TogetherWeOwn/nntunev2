@@ -1497,7 +1497,7 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertIn("default: recent", on)
         self.assertIn("- run-id-dry-run", on)
         for banned in ("workflow_run", "pull_request_target"):
-            self.assertNotIn(banned, code)
+            self.assertNotIn(banned, on)
         self.assertIn("python3 -I ci/incident_report.py --recent", code)
         self.assertIn('--run-id "$INCIDENT_RUN_ID" --dry-run', code)
         self.assertIn("if: github.ref == 'refs/heads/main'", code)

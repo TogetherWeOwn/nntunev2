@@ -2421,7 +2421,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(step).toContain("github.event_name == 'workflow_dispatch'");
     expect(step).toContain('GH_TOKEN: ${{ github.token }}');
     const body = step!.split('        run: |\n')[1]!.replace(/^          /gm, '');
-    const stub = `timeout() { printf '%s\\n' "$CURRENT_MAIN"; }\nexport -f timeout\n`;
+    const stub = `timeout() { printf '%s\\trefs/heads/main\\n' "$CURRENT_MAIN"; }\nexport -f timeout\n`;
     const script = stub + body;
     const sha = 'a'.repeat(40);
     const base = {
@@ -2429,6 +2429,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       GITHUB_REF_PROTECTED: 'true', GITHUB_WORKFLOW_SHA: sha, GITHUB_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
       GITHUB_WORKSPACE: fileURLToPath(new URL('../..', import.meta.url)),
       PREPARE_REF: sha, PREPARE_MODE: 'bootstrap', CURRENT_MAIN: sha, IDENTITY_MODE: 'off', CLEANUP_SCOPE: '',
+      GH_TOKEN: 'fixture',
       TRIAL_UPLOAD_ARM: '', PLAYBACK_ARM: '', JOURNEY_ARM: '', STREAM_ARM: '', OBSERVATION: '',
     };
     expect(runShell(script, base, base.GITHUB_WORKSPACE)).toEqual({ status: 0, output: 'mode=bootstrap\n' });
