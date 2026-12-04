@@ -180,9 +180,11 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
   const candidateOnly = [allocation(candidate)];
   const targetLabel = maintenance ? 'maintenance' : 'previous Worker';
   const message = `${maintenance ? 'First-release maintenance' : 'Previous Worker'} recovery ${nonce}`;
-  const rollout = (rows) => matches(rows[0], candidateOnly) &&
-    matches(rows[1], [allocation(candidate, 50), allocation(target.version, 50)]) &&
-    matches(rows[2], [allocation(candidate, 5), allocation(target.version, 95)]) && isTarget(rows[3]);
+  const atFivePercent = ([head, baseline]) =>
+    matches(head, [allocation(candidate, 5), allocation(target.version, 95)]) && isTarget(baseline);
+  const atFiftyPercent = (rows) =>
+    matches(rows[0], [allocation(candidate, 50), allocation(target.version, 50)]) && atFivePercent(rows.slice(1));
+  const rollout = (rows) => matches(rows[0], candidateOnly) && atFiftyPercent(rows.slice(1));
   if (command === 'pin-final') {
     const rows = await live();
     if (env.PROMOTED_VERSION !== candidate || env.PREV_VERSION !== target.version || !rollout(rows)) {
@@ -196,9 +198,12 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
   const reserved = recovery && !prepare && env.CLAIM_VERIFIED === 'true';
   const final = recovery && !reserved ? null : unseal(finalPath);
   if (final && final.nonce !== nonce) throw new Error('Final allocation belongs to another rollback intent');
-  const isFinal = (rows) => (!final || rows[0]?.id === final.deployment) && rollout(rows);
+  // A fresh recovery run can also prove where a stopped rollout left traffic.
+  // Same-job final-smoke rollback still needs the sealed 100% allocation.
+  const atRollbackSource = (rows) => (!final || rows[0]?.id === final.deployment) &&
+    (rollout(rows) || (recovery && (atFiftyPercent(rows) || atFivePercent(rows))));
   const restored = (rows) => matches(rows[0], targetOnly) && rows[0].annotations?.['workers/message'] === message &&
-    isFinal(rows.slice(1));
+    atRollbackSource(rows.slice(1));
   const alreadyVerified = `Recorded ${targetLabel} allocation already verified`;
   if (reserved) {
     const age = now() - final.checkedAt;
@@ -211,7 +216,7 @@ export async function finalSmokeRollback(command, env, request = fetch, now = Da
     }
     const before = await live('preflight');
     const complete = restored(before);
-    if (!complete && !isFinal(before)) throw new Error('Stale intent or newer or foreign active deployment');
+    if (!complete && !atRollbackSource(before)) throw new Error('Stale intent or newer or foreign active deployment');
     if (prepare) return seal(finalPath, { nonce, deployment: complete ? null : before[0].id, checkedAt: now() });
     if (complete) return alreadyVerified;
     if (recovery) throw new Error('Recovery is readback only; reconcile any previous submission');
