@@ -2,6 +2,7 @@
 	import type { ComponentProps, Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
 	import Artwork from './Artwork.svelte';
+	import FormatBadge, { sourceIsFlac } from './FormatBadge.svelte';
 	import { displayArtist, displayTitle } from '../library/order.js';
 	import NativeAudio from './NativeAudio.svelte';
 	import PlayerSeek from './PlayerSeek.svelte';
@@ -103,6 +104,7 @@
 						<span class="nt-player-identity" data-testid="library-now-playing">
 							<strong>{displayTitle(currentTrack)}</strong>{#if displayArtist(currentTrack)}<span class="nt-visually-hidden">{' — '}</span><small>{displayArtist(currentTrack)}</small>{/if}
 						</span>
+						{#if sourceIsFlac(streamUrl)}<span class="nt-format-micro"><FormatBadge micro /></span>{/if}
 						<span class="nt-visually-hidden">Now Playing</span>
 					</a>
 				</div>
@@ -120,6 +122,7 @@
 			</div>
 		{/if}
 		<div class="nt-player-actions">
+			{#if sticky && sourceIsFlac(streamUrl)}<span class="nt-format-desktop"><FormatBadge /></span>{/if}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions (Escape dismisses the sound disclosure) -->
 			<div role="group" aria-label="Sound" onkeydown={closeVolume}
 				onfocusin={(event) => { volumeFocused = event.target !== volumeTrigger; }}
@@ -272,8 +275,7 @@
 		block-size: var(--nt-player-h);
 		padding-inline: 1.45rem;
 		background: var(--nt-bg-raised);
-		border-block-start: 1px solid color-mix(in srgb, var(--nt-accent) 45%, var(--nt-border));
-		box-shadow: 0 -8px 25px rgb(0 0 0 / 0.06);
+		border-block-start: 1px solid var(--nt-border);
 	}
 	.nt-player-track {
 		display: flex;
@@ -300,6 +302,7 @@
 	}
 	.nt-player-identity strong { font-size: .875rem; }
 	.nt-player-identity small { font-size: .73rem; color: var(--nt-fg-muted); }
+	.nt-format-micro { display: none; }
 	.sticky .nt-player-actions { justify-self: end; gap: .24rem; }
 	.nt-volume-trigger { display: none; }
 
@@ -315,7 +318,7 @@
 		background: var(--nt-surface-pane);
 		color: var(--nt-fg);
 		border: 1px solid var(--nt-border);
-		box-shadow: var(--nt-shadow-overlay);
+		box-shadow: var(--nt-shadow);
 	}
 	.nt-queue-drawer::backdrop { background: var(--nt-scrim); }
 	.nt-queue-drawer header { display: flex; align-items: center; justify-content: space-between; }
@@ -327,15 +330,19 @@
 	@media (max-width: 799px) {
 		.nt-player-row.sticky {
 			grid-template-columns: minmax(0, 1fr) auto auto;
-			gap: 0 .16rem;
-			padding-inline: .48rem;
+			gap: .16rem;
+			padding: .15rem .48rem 0;
 		}
+		.nt-player-track { gap: .43rem; min-block-size: 2.55rem; }
 		.sticky .nt-player-primary { display: contents; }
 		.sticky :global(.nt-player-transport) { grid-area: 1 / 2; }
 		.sticky :global(.nt-player-seek) { grid-area: 2 / 1 / auto / -1; }
 		.sticky .nt-player-actions { grid-area: 1 / 3; gap: 0; }
 		.nt-player-art { inline-size: 2.36rem; }
 		.nt-player-identity strong { font-size: .76rem; }
+		.nt-player-identity small { font-size: .67rem; }
+		.nt-format-micro { display: block; align-self: end; margin: 0 0 .35rem -.2rem; }
+		.nt-format-desktop { display: none; }
 		.nt-player-expand { display: none; }
 		.sticky .nt-volume-trigger { display: inline-grid; }
 		.sticky .nt-volume {
