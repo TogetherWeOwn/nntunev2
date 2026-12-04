@@ -81,6 +81,10 @@ on:
         required: false
       SYNTHETIC_NNTP_PASS:
         required: false
+      # Issues the short-lived signup journey invites. Reusable workflows
+      # receive only declared secrets, so the caller must pass it.
+      PLANETSCALE_MIGRATOR_URL_STAGING:
+        required: false
       # No NZB fixture secrets: the secret-held real-NZB staging leg is
       # retired under the CC0-only fixture rule
       # (docs/fixture-audio-licences.md) — staging ingests no NZB.
