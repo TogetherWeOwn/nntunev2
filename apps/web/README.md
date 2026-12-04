@@ -31,17 +31,12 @@ and system-library requirements remain in `playwright.config.ts`.
 
 ## Bundle budget
 
-CI warns in `web-build` (advisory, not a failure; owner 2026-11-16: build
-first, optimise later) when total client JS exceeds **368,640 B (360 KiB)**,
-measured as raw bytes over every `*.js` file under
+CI warns in `web-build` when total client JS exceeds **614,400 B (600 KiB)**.
+The checker reports the file count and raw bytes of every `*.js` file under
 `.svelte-kit/output/client` after `pnpm build`. The budget is pinned in
 [`check_web_bundle_budget.py`](../../.github/scripts/check_web_bundle_budget.py)
-(`BUDGET_CLIENT_JS_BYTES`), which also documents the value and this update
-procedure — that script is the single source of truth. Baseline was 339,150 B
-(~331 KiB, 52 files) on 2026-11-03 for the W10 app shell (shell routes and
-furniture plus review-fix logic, PR #907), leaving ~8% headroom for the next
-first-party features while catching heavy additions (a charting or date
-library typically adds 50+ KiB).
+(`BUDGET_CLIENT_JS_BYTES`). Baseline was 578,797 B on main on 2026-12-04,
+leaving 35,603 B (~6.2%) of headroom during the web redesign. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47357876396/job/145131738962)
 
 Production builds run a build-only Terser compression pass in Vite's
 `renderChunk` hook, alongside the default Oxc minification. This happens before
