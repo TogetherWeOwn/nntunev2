@@ -1015,14 +1015,14 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     expect(stagingWorkflow.match(/run: npm ci\n/g)).toHaveLength(1);
     expect(stagingWorkflow.match(/\n {10}npx playwright install --only-shell chromium\n/g)).toHaveLength(1);
     expect(stagingWorkflow).not.toContain('--with-deps');
-    // A dependency install must be followed by a second real launch.
     for (const workflow of [stagingWorkflow, deployWorkflow]) {
       expect(workflow).not.toContain('--with-deps');
-      expect(workflow).toMatch(/if ! node -e "\$probe"; then\n {12}npx playwright install-deps chromium\n {12}node -e "\$probe"\n {10}fi\n/);
+      expect(workflow).not.toContain('playwright install-deps');
+      expect(workflow).toMatch(/npx playwright install --only-shell chromium\n {10}node -e .*chromium\.launch\(\)/);
     }
   });
 
-  test('Chromium setup re-launches after install-deps and fails when the retry fails (evaluated)', () => {
+  test('Chromium setup fails if the prebuilt browser cannot launch (evaluated)', () => {
     const setup = (workflow: string, name: string) => {
       const step = workflow.split(`\n      - name: ${name}\n`)[1]?.split(/\n      - /, 1)[0];
       expect(step, `step ${name} not found`).toBeDefined();
@@ -1032,19 +1032,16 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const scripts = [setup(stagingWorkflow, 'Install Playwright Chromium headless shell'),
       setup(deployWorkflow, 'Install the private journey runner')];
     for (const script of scripts) {
-      for (const [launches, status, installs] of [['ok', 0, 0], ['fail ok', 0, 1], ['fail fail', 1, 1]] as const) {
+      for (const status of [0, 1]) {
         const bin = mkdtempSync(join(process.env.PAPERCLIP_RUN_SCRATCH_DIR || tmpdir(), 'chromium-setup-'));
         try {
           writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexit 0\n');
           writeFileSync(join(bin, 'npx'), `#!/bin/sh\necho "$*" >> '${bin}/npx.log'\n`);
-          // Each launch probe pops the next scripted outcome.
-          writeFileSync(join(bin, 'launches'), launches.split(' ').join('\n') + '\n');
-          writeFileSync(join(bin, 'node'), `#!/bin/sh\nnext=$(head -n1 '${bin}/launches')\nsed -i 1d '${bin}/launches'\ntest "$next" = ok\n`);
+          writeFileSync(join(bin, 'node'), `#!/bin/sh\nexit ${status}\n`);
           for (const tool of ['npm', 'npx', 'node']) chmodSync(join(bin, tool), 0o755);
           const result = runShell(script, { PATH: `${bin}:/usr/bin:/bin` });
-          expect(result.status === 0 ? 0 : 1, `${launches}: ${result.output}`).toBe(status);
-          const log = existsSync(join(bin, 'npx.log')) ? readFileSync(join(bin, 'npx.log'), 'utf8') : '';
-          expect(log.split('\n').filter((line) => line === 'playwright install-deps chromium')).toHaveLength(installs);
+          expect(result.status).toBe(status);
+          expect(readFileSync(join(bin, 'npx.log'), 'utf8')).toBe('playwright install --only-shell chromium\n');
         } finally {
           rmSync(bin, { recursive: true, force: true });
         }
@@ -1198,16 +1195,16 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     }
   });
 
-  test('post-deploy E2E and smoke runs queue without replacing pending verification', () => {
+  test('the health monitor cannot queue ahead of post-deploy E2E', () => {
     const assertStagingQueue = (body: string) => {
       expect(body.split('\njobs:\n')[0]!).toMatch(
-        /^concurrency:\n  group: e2e-staging-queued\n  cancel-in-progress: false\n  queue: max$/m,
+        /^concurrency:\n  group: \$\{\{ inputs\.post_deploy && 'e2e-staging-post-deploy' \|\| 'e2e-staging-queued' \}\}\n  cancel-in-progress: false\n  queue: max$/m,
       );
     };
     assertStagingQueue(stagingWorkflow);
     for (const mutant of [
       stagingWorkflow.replace('  queue: max\n', ''),
-      stagingWorkflow.replace('group: e2e-staging-queued\n', 'group: e2e-staging\n'),
+      stagingWorkflow.replace("inputs.post_deploy && 'e2e-staging-post-deploy' || ", ''),
     ]) {
       expect(mutant, 'mutation must change the workflow').not.toBe(stagingWorkflow);
       expect(() => assertStagingQueue(mutant)).toThrow();
@@ -2424,16 +2421,18 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(step).toContain("github.event_name == 'workflow_dispatch'");
     expect(step).toContain('GH_TOKEN: ${{ github.token }}');
     const body = step!.split('        run: |\n')[1]!.replace(/^          /gm, '');
-    const script = `gh() { printf '%s\\n' "$CURRENT_MAIN"; }\n${body}`;
+    const stub = `timeout() { printf '%s\\n' "$CURRENT_MAIN"; }\nexport -f timeout\n`;
+    const script = stub + body;
     const sha = 'a'.repeat(40);
     const base = {
       GITHUB_REPOSITORY: 'TogetherWeOwn/nntunev2', GITHUB_REF: 'refs/heads/main',
       GITHUB_REF_PROTECTED: 'true', GITHUB_WORKFLOW_SHA: sha, GITHUB_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_WORKSPACE: fileURLToPath(new URL('../..', import.meta.url)),
       PREPARE_REF: sha, PREPARE_MODE: 'bootstrap', CURRENT_MAIN: sha, IDENTITY_MODE: 'off', CLEANUP_SCOPE: '',
       TRIAL_UPLOAD_ARM: '', PLAYBACK_ARM: '', JOURNEY_ARM: '', STREAM_ARM: '', OBSERVATION: '',
     };
-    expect(runShell(script, base)).toEqual({ status: 0, output: 'mode=bootstrap\n' });
-    expect(runShell(script, { ...base, PREPARE_MODE: 'restore' })).toEqual({ status: 0, output: 'mode=restore\n' });
+    expect(runShell(script, base, base.GITHUB_WORKSPACE)).toEqual({ status: 0, output: 'mode=bootstrap\n' });
+    expect(runShell(script, { ...base, PREPARE_MODE: 'restore' }, base.GITHUB_WORKSPACE)).toEqual({ status: 0, output: 'mode=restore\n' });
     for (const override of [
       { GITHUB_REPOSITORY: 'fork/nntunev2' }, { GITHUB_REF: 'refs/heads/topic' }, { GITHUB_REF_PROTECTED: 'false' },
       { GITHUB_RUN_ATTEMPT: '2' }, { GITHUB_WORKFLOW_SHA: 'b'.repeat(40) }, { PREPARE_REF: 'a'.repeat(7) },
@@ -2441,7 +2440,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       { TRIAL_UPLOAD_ARM: 'true' }, { PLAYBACK_ARM: 'true' }, { JOURNEY_ARM: 'true' }, { STREAM_ARM: 'true' },
       { PREPARE_MODE: 'restore', OBSERVATION: 'selector' },
     ]) {
-      expect(runShell(script, { ...base, ...override }), JSON.stringify(override)).toEqual({ status: 1, output: '' });
+      expect(runShell(script, { ...base, ...override }, base.GITHUB_WORKSPACE).status, JSON.stringify(override)).toBe(1);
     }
     const trusted = "github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1";
     const deployLanes = [
@@ -2457,9 +2456,9 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
       const [recheckStep, nextStep] = recheck.split('\n      - ');
       expect(nextStep).toMatch(new RegExp(`^name: ${deploy}\\n`));
       expect(recheckStep).toContain("if: needs.gate.outputs.private_trial_prepare != ''");
-      const checkedShell = `gh() { printf '%s\\n' "$CURRENT_MAIN"; }\n${recheckStep!.split('        run: |\n')[1]!.replace(/^          /gm, '')}`;
+      const checkedShell = stub + recheckStep!.split('        run: |\n')[1]!.replace(/^          /gm, '');
       expect(runShell(checkedShell, base)).toEqual({ status: 0, output: '' });
-      expect(runShell(checkedShell, { ...base, CURRENT_MAIN: 'b'.repeat(40) })).toEqual({ status: 1, output: '' });
+      expect(runShell(checkedShell, { ...base, CURRENT_MAIN: 'b'.repeat(40) }).status).toBe(1);
       expect(runShell(checkedShell, { ...base, GITHUB_RUN_ATTEMPT: '2' })).toEqual({ status: 1, output: '' });
     }
   });

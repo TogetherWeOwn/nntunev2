@@ -251,7 +251,8 @@ class SchemaGateTests(unittest.TestCase):
         self.assertIn('SCHEMA_OUTCOME: ${{ steps.schema.outcome }}', workflow)
         self.assertIn('[ "${SCHEMA_OUTCOME:-}" = success ]', workflow)
         client = workflow.split('- name: Ensure staging schema-check client', 1)[1].split('- name:', 1)[0]
-        self.assertIn('postgresql-client ca-certificates', client)
+        self.assertIn('psql --version', client)
+        self.assertNotIn('apt', client)
         self.assertIn('test -r /etc/ssl/certs/ca-certificates.crt', client)
 
 

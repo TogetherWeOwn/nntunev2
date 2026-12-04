@@ -55,10 +55,7 @@ jobs:
       - name: Ensure postgres client
         run: |
           set -euo pipefail
-          if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
-          fi
+          psql --version
           test -r /etc/ssl/certs/ca-certificates.crt
       - name: Run the isolated database lifecycle
         if: ${{ !endsWith(inputs.operation, '-ambient') }}
