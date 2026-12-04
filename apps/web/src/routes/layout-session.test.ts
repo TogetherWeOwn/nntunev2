@@ -60,8 +60,7 @@ describe('deployed member page sessions', () => {
 	});
 
 	it('refuses private pages on an unexpected host', async () => {
-		const { event, fetch } = request('/library', '/library');
-		event.url = new URL('/library', 'https://nntune-web.example.workers.dev');
+		const { event, fetch } = request('https://nntune-web.example.workers.dev/library', '/library');
 		expect((await memberPageDenial(event))?.status).toBe(404);
 		expect(fetch).not.toHaveBeenCalled();
 	});
