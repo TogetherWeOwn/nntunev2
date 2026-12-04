@@ -96,46 +96,6 @@ jobs:
       - name: Test CI coverage selection from Git
         run: python3 -m unittest discover -s .github/scripts -p test_ci_coverage.py
 
-  early:
-    name: early CI checks
-    needs: [ci-commits, public-text, nzb-guard]
-    # An unavailable comparison still launches full tests. ci-ok rejects it.
-    if: ${{ !cancelled() && needs.public-text.result == 'success' && needs.nzb-guard.result == 'success' && needs.ci-commits.outputs.mode != 'redundant' }}
-    outputs:
-      skip: ${{ needs.ci-commits.outputs.skip }}
-    runs-on: &trusted-pr-runner ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
-    timeout-minutes: 3
-    permissions:
-      actions: read # Read exact-head results from the existing early PR workflows.
-    steps:
-      - name: Record lint, secret scan and size checks for the PR head
-        if: github.event_name == 'pull_request' && needs.ci-commits.outputs.head_sha != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ needs.ci-commits.outputs.head_sha }}
-          HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          workflows=(gitleaks pr-size)
-          if [[ "$GITHUB_BASE_REF" == main ]]; then workflows+=(pr-lint); fi
-          # Required workflows own their verdicts. GitHub may omit PR links
-          # on a run, so a source-head match is informational only.
-          for workflow in "${workflows[@]}"; do
-            result=$(timeout 10s gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs" \
-              -f head_sha="$HEAD_SHA" -f per_page=50 |
-              jq -c --arg sha "$HEAD_SHA" --arg ref "$GITHUB_HEAD_REF" --arg repo "$HEAD_REPO_ID" \
-                --arg workflow "$workflow" --arg pr "$PR_NUMBER" --arg base "$GITHUB_BASE_REF" '
-                [.workflow_runs[] | select(.head_sha == $sha and .head_branch == $ref
-                  and (.head_repository.id | tostring) == $repo
-                  and ((.pull_requests | length) == 0 or any(.pull_requests[];
-                    (.number | tostring) == $pr and .base.ref == $base))
-                  and (.event == "pull_request" or ($workflow == "pr-size" and .event == "pull_request_review")))]
-                | max_by(.id) // {}') || result='{}'
-            conclusion=$(jq -r '.conclusion // .status // "not reported"' <<< "$result")
-            printf -- '- %s reported %s for `%s` %s\n' "$workflow" "$conclusion" "$HEAD_SHA" \
-              "$(jq -r '.html_url // ""' <<< "$result")" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
   # PR-only public security caller; never scan push/queue/dispatch events.
   # Keep this in the ci-ok dependency graph rather than waiting across workflows.
   public-pr-security:
@@ -151,8 +111,8 @@ jobs:
     uses: TogetherWeOwn/.github/.github/workflows/public-pr-security.yml@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
 
   rust-test:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'rust-test') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-test') }}
     name: rust test (native)
     runs-on: >-
       ${{ github.event_name != 'merge_group'
@@ -195,10 +155,10 @@ jobs:
 
   # Validate fixture shape separately; byte-exact handler comparison runs
   # in the nntune-subsonic tests in rust-test.
-  # Fixture shape and the NZB guard share one runner; early waits on it.
+  # Fixture shape and the NZB guard share a runner before the selected suites.
   nzb-guard:
     name: nzb-guard
-    runs-on: *trusted-pr-runner
+    runs-on: &trusted-pr-runner ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -230,8 +190,8 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   rust-wasm:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'rust-wasm') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-wasm') }}
     name: rust check (wasm32)
     runs-on: *trusted-pr-runner
     timeout-minutes: 20
@@ -335,8 +295,8 @@ jobs:
   # The budget step also publishes the raw/gzip size report from this build.
   # Keep this job id in ci-ok's needs.
   worker-wasm-budget:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'worker-wasm-budget') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-wasm-budget') }}
     name: worker wasm budget (enforcing)
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 30
@@ -566,8 +526,8 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   test-nntp:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'test-nntp') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'test-nntp') }}
     name: test-nntp
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
@@ -591,9 +551,8 @@ jobs:
 
   billing-pool-fixture:
     name: billing-pool-fixture
-    needs: ci-commits
-    # Deferred on draft pull requests and redundant nightlies (see ci-commits).
-    if: ${{ !cancelled() && needs.ci-commits.outputs.mode != 'draft' && needs.ci-commits.outputs.mode != 'redundant' }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'billing-pool-fixture') }}
     permissions: {}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -717,8 +676,8 @@ jobs:
           case "$first" in fixture:[0-9]*) ;; *) exit 1 ;; esac
 
   api:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'api') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'api') }}
     name: api
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -798,8 +757,8 @@ jobs:
         run: python3 .github/scripts/worker_span_runtime.py --self-test
 
   mb-import-etl:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'mb-import-etl') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'mb-import-etl') }}
     name: mb-import-etl
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
@@ -897,8 +856,8 @@ jobs:
   # workers/api/tests/sql/*.sql against it. The database is an ephemeral
   # service container; its password is a throwaway, not a secret.
   api-migrations:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'api-migrations') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'api-migrations') }}
     # Parallel legs share one job id (ci-ok's needs) and each gets its own
     # disposable PostgreSQL; every leg first applies the migrations.
     name: api-migrations (${{ matrix.leg }})
@@ -1334,8 +1293,8 @@ jobs:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
 
   rust-mb:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'rust-mb') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-mb') }}
     name: rust (workers/mb)
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
@@ -1396,8 +1355,8 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   rust-ingest:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'rust-ingest') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-ingest') }}
     name: rust (workers/ingest)
     environment:
       name: ci-fixtures
@@ -1451,8 +1410,8 @@ jobs:
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
   rust-repair:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'rust-repair') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-repair') }}
     name: rust (workers/repair)
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
@@ -1485,8 +1444,8 @@ jobs:
   # shipped image (pinned par2cmdline-turbo build + server) builds from a
   # clean checkout. Keep this job id in ci-ok's needs.
   repair-container:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'repair-container') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'repair-container') }}
     name: repair-container image
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1518,8 +1477,8 @@ jobs:
           python3 containers/repair/tests/test_image_repair.py repair-smoke
 
   rust-transcode:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'rust-transcode') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-transcode') }}
     name: rust (workers/transcode)
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
@@ -1549,8 +1508,8 @@ jobs:
   # carries libopus, and encodes deterministically. Keep this job id in
   # ci-ok's needs.
   transcode-container:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'transcode-container') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'transcode-container') }}
     name: transcode-container image
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -1592,8 +1551,8 @@ jobs:
   # refusal guards) against an ephemeral postgres service. Trust auth keeps
   # passwords out of the workflow file. Keep this job id in ci-ok's needs.
   mb-import:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'mb-import') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'mb-import') }}
     name: mb-import integration
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1954,8 +1913,8 @@ jobs:
           python3 .github/scripts/test_check_traceability_drift_strings.py
 
   web-checks:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-checks') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-checks') }}
     name: web-checks
     runs-on: *trusted-pr-runner
     timeout-minutes: 30
@@ -1996,8 +1955,8 @@ jobs:
         run: pnpm test
 
   web-build:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-build') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-build') }}
     name: web-build
     runs-on: *trusted-pr-runner
     timeout-minutes: 15
@@ -2069,8 +2028,8 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/test_check_web_initial_js.py"
 
   web-e2e:
-    needs: [early, web-build, web-checks]
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-e2e') }}
+    needs: [ci-commits, public-text, nzb-guard, web-build, web-checks]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-e2e') }}
     name: web-e2e (${{ matrix.shard }}/8)
     strategy:
       fail-fast: false
@@ -2229,8 +2188,8 @@ jobs:
   # also runs inside the full web-e2e suite. Keep this job id in ci-ok's
   # needs; re-pin the container with the web lock.
   history-fixture:
-    needs: [early, web-checks]
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'history-fixture') }}
+    needs: [ci-commits, public-text, nzb-guard, web-checks]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'history-fixture') }}
     name: history-fixture
     runs-on: *trusted-pr-runner
     container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
@@ -2277,8 +2236,8 @@ jobs:
           if-no-files-found: error
 
   web-a11y:
-    needs: [early, web-checks]
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'web-a11y') }}
+    needs: [ci-commits, public-text, nzb-guard, web-checks]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-a11y') }}
     name: web-a11y
     runs-on: *trusted-pr-runner
     container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
@@ -2367,8 +2326,8 @@ jobs:
   # cover every leg. The bundles leg keeps the bare name that
   # ci/staging_api_candidate.py reads.
   worker-release-builds:
-    needs: early
-    if: ${{ !contains(fromJSON(needs.early.outputs.skip || '[]'), 'worker-release-builds') }}
+    needs: [ci-commits, public-text, nzb-guard]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-release-builds') }}
     name: worker release builds${{ matrix.leg != 'bundles' && format(' ({0})', matrix.leg) || '' }}
     strategy:
       fail-fast: false
@@ -2797,7 +2756,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # Live draft state.
-    needs: [ci-commits, early, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
@@ -2821,8 +2780,8 @@ jobs:
           if [[ "${CI_MODE:-}" == redundant ]]; then
             if [[ "$CI_EVENT_NAME" == schedule && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
               .["ci-commits"].result == "success" and ($skip | length > 0) and
-              all(to_entries[]; .key as $job | .value.result == (if ($skip + ["early", "billing-pool-fixture",
-                "public-pr-security"] | index($job)) != null then "skipped" else "success" end))
+              all(to_entries[]; .key as $job | .value.result ==
+                (if ($skip + ["public-pr-security"] | index($job)) != null then "skipped" else "success" end))
             ' <<< "$NEEDS_JSON" > /dev/null; then
               echo "ci-ok: nightly skipped; this commit already passed ci-ok within the last day"
               exit 0
@@ -2836,7 +2795,7 @@ jobs:
             ($skip | type == "array" and length == (unique | length)) and
             ($event == "pull_request" or $skip == []) and
             all($skip[]; . as $job | $job != "public-pr-security" and ($jobs | has($job))) and
-            .["ci-commits"].result == "success" and .early.result == "success" and
+            .["ci-commits"].result == "success" and
             .["public-pr-security"].result == (if $event == "pull_request" then "success" else "skipped" end) and
             (del(.["public-pr-security"]) | to_entries | all(.[];
               .key as $job | .value.result ==

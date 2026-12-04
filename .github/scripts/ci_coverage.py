@@ -11,17 +11,23 @@ import sys
 WEB = {"web-checks", "web-build", "web-e2e", "web-a11y", "history-fixture"}
 RELEASE = {"worker-wasm-budget", "worker-release-builds"}
 WORKERS = {"api", "ingest", "mb", "repair", "stream", "transcode", "youtube"}
-# Worker suites share Cargo path dependencies, include_str!/include_bytes! source
-# and SQL fixtures across crates, and wire contracts. Keep every backend suite,
-# release build and the PostgreSQL migration lane together until those
-# dependencies can be isolated. Browser suites consume only the web tree and
-# the files it reaches (web_inputs), so backend paths no longer select them.
+# Worker suites share Cargo path dependencies, source and SQL fixtures, and
+# wire contracts. Keep the backend together for shared or unknown inputs.
 BACKEND = {
     "api", "api-migrations", "mb-import", "mb-import-etl", "repair-container",
     "rust-ingest", "rust-mb", "rust-repair", "rust-test", "rust-transcode",
     "rust-wasm", "test-nntp", "transcode-container",
 } | RELEASE
-SELECTABLE = WEB | BACKEND
+# API implementation and test files do not build into the isolated NNTP,
+# repair, transcode or mirror import suites. Keep the workspace, MB and ingest
+# lanes for cross-Worker contracts, and keep the PostgreSQL and release suites.
+API_LOCAL = BACKEND - {
+    "test-nntp", "rust-repair", "repair-container", "rust-transcode",
+    "transcode-container", "mb-import", "mb-import-etl",
+}
+# The pooler smoke test has no checkout and consumes only its workflow block
+# and pinned external inputs. Main still rehearses it on the actual runner.
+SELECTABLE = WEB | BACKEND | {"billing-pool-fixture"}
 # A selected suite also needs the suites it waits on, or Actions skips it.
 # Browser suites wait on web-checks (~1.5 min), so a failing fast suite or a
 # superseding push stops them before they start. Backend suites start at once:
@@ -41,7 +47,7 @@ FULL = {
     ".github/scripts/migrations_base.py",
 }
 # Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
-CONTROL = {"ci-commits", "early", "ci-ok"}
+CONTROL = {"ci-commits", "nzb-guard", "public-text", "ci-ok"}
 # Suites whose own tests read ci.yml. test_ci_coverage.py pins this set.
 CI_READERS = {"rust-test", "worker-release-builds"}
 # Support files read by web jobs in ci.yml. test_ci_coverage.py pins this list
@@ -74,10 +80,14 @@ def consumers(path):
     # SvelteKit route segments use +, [], () and @ in file and directory names.
     if re.fullmatch(r"apps/web/(src|tests|static)/(?:[^/]+/)*[^/]+", path):
         return "apps/web", WEB
+    if path in {"apps/web/package.json", "apps/web/pnpm-lock.yaml"}:
+        return "web dependencies and Worker upload tooling", WEB | {"worker-release-builds"}
     # The staging harness is linted by e2e-lint on every run. Web suites add
     # the helpers apps/web reaches through web_inputs.
     if re.fullmatch(rf"e2e/{PATH}", path):
         return "e2e", set()
+    if re.fullmatch(rf"workers/api/(src|tests)/{PATH}\.(rs|cjs|py)", path):
+        return "API implementation and tests", API_LOCAL
     worker = re.fullmatch(rf"workers/([a-z]+)/{PATH}", path)
     if worker and worker[1] in WORKERS:
         return f"workers/{worker[1]}", BACKEND
@@ -271,7 +281,7 @@ def workflow_jobs(base, tested, root):
         anchors.search(blocks.get(name, "")) for name in changed for blocks in texts
     ):
         return SELECTABLE
-    # Other job changes run on every pull request already.
+    # Jobs outside SELECTABLE run on every ready pull request already.
     return changed & SELECTABLE | CI_READERS
 
 
