@@ -115,7 +115,9 @@ pub(super) fn check_size(declared: u64) -> Result<(), HandoffError> {
 }
 
 /// Hash `body` while streaming: exactly `declared_bytes` (stopping at the
-/// first overrun), and a declared `sha256` must equal the digest.
+/// first overrun), and a declared `sha256` must equal the digest. A short
+/// body is retried: the Workers body stream reports a dropped connection as
+/// a clean end.
 pub async fn verify_stream<S, E>(
     body: S,
     declared_bytes: u64,
@@ -132,7 +134,7 @@ where
             return Err(refuse("file_size_mismatch"));
         }
     }
-    let sha256 = meter.finish().ok_or(refuse("file_size_mismatch"))?;
+    let sha256 = meter.finish().ok_or(retry("download_short"))?;
     if declared_sha256.is_some_and(|d| !d.eq_ignore_ascii_case(&sha256)) {
         return Err(refuse("file_digest_mismatch"));
     }

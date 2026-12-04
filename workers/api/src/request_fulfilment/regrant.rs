@@ -1,14 +1,16 @@
 //! [`Regrant`] over the source's v2 file listing: a fresh `signed_link` for
-//! the job's file, judged against the trusted clock on receipt. Errors carry
-//! fixed codes only, never the link or upstream text.
+//! the job's file. The client checks the grant on receipt; the download then
+//! judges it against a fresh trusted clock read (`download_request`). Errors
+//! carry fixed codes only, never the link or upstream text.
 
 use nntune_music_source::{FileId, JobId, MusicSource, MusicSourceError as E, SignedLink};
 
 use super::pull::{refuse, retry};
 use super::{HandoffError, PulledFile, Regrant};
 
-/// Slack for the client's pre-reply lifetime check; the caller's own clock
-/// then judges the link (as the tick does for pass one's link).
+/// Slack for the client's lifetime check, which runs on the pre-request
+/// clock, as the tick allows pass one's link. A grant with under 30 s left
+/// on arrival is refused as unusable for a download either way.
 const RECEIPT_SLACK_SECS: u64 = 30;
 
 /// Regrants through `source`, the same keyed source the tick polls.
@@ -39,14 +41,7 @@ impl<S: MusicSource> Regrant for SourceRegrant<S> {
         let job = JobId::parse(&file.source_job_id).map_err(|_| refuse("invalid_source_id"))?;
         let id = FileId::parse(&file.file.file_id).map_err(|_| refuse("invalid_source_id"))?;
         let received = now_unix.saturating_add(RECEIPT_SLACK_SECS);
-        let link = self
-            .source
-            .signed_link(&job, &id, received)
-            .await
-            .map_err(|e| regrant_error(&e))?;
-        if !link.is_usable(now_unix) {
-            return Err(retry("link_unusable"));
-        }
-        Ok(link)
+        let link = self.source.signed_link(&job, &id, received).await;
+        link.map_err(|e| regrant_error(&e))
     }
 }

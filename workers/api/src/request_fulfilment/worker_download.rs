@@ -14,12 +14,21 @@ use super::pull::{refuse, retry};
 use super::{Download, HandoffError};
 use crate::music_source_runtime::AbortOnDrop;
 
-/// Until the response head arrives.
-const OPEN_TIMEOUT_MS: u64 = 30_000;
-/// Longest wait for the next body chunk before the pull is abandoned.
-const CHUNK_TIMEOUT_MS: u64 = 60_000;
+pub struct WorkerDownload {
+    /// Until the response head arrives.
+    pub open_ms: u64,
+    /// Longest wait for the next body chunk before the pull is abandoned.
+    pub chunk_ms: u64,
+}
 
-pub struct WorkerDownload;
+impl Default for WorkerDownload {
+    fn default() -> Self {
+        Self {
+            open_ms: 30_000,
+            chunk_ms: 60_000,
+        }
+    }
+}
 
 /// Fixed codes by status; only `200` opens. A `403` may be a link that
 /// lapsed in flight (the source answers an expired grant with it), so it is
@@ -64,7 +73,7 @@ impl Download for WorkerDownload {
         let guard = AbortOnDrop(Some(controller));
         let fetch = worker::Fetch::Request(req);
         let sent = fetch.send_with_signal(&signal);
-        let mut response = within(OPEN_TIMEOUT_MS, sent)
+        let mut response = within(self.open_ms, sent)
             .await
             .ok_or_else(unavailable)?
             .map_err(|_| unavailable())?;
@@ -73,18 +82,53 @@ impl Download for WorkerDownload {
         }
         let body = response.stream().map_err(|_| unavailable())?;
         // The guard rides in the stream state: dropping the body aborts.
-        let start = (body, Some(guard));
-        Ok(
-            futures_util::stream::unfold(start, |(mut body, guard)| async move {
-                let guard = guard?;
-                match within(CHUNK_TIMEOUT_MS, body.next()).await {
-                    Some(Some(Ok(chunk))) => Some((Ok(chunk), (body, Some(guard)))),
-                    Some(None) => None,
-                    // A stall or a stream error ends the body with an error.
-                    _ => Some((Err(()), (body, None))),
-                }
-            })
-            .boxed_local(),
-        )
+        let (start, chunk_ms) = ((body, Some(guard)), self.chunk_ms);
+        let body = futures_util::stream::unfold(start, move |(mut body, guard)| async move {
+            let guard = guard?;
+            match within(chunk_ms, body.next()).await {
+                Some(Some(Ok(chunk))) => Some((Ok(chunk), (body, Some(guard)))),
+                Some(None) => None,
+                // A stall or a stream error ends the body with an error.
+                _ => Some((Err(()), (body, None))),
+            }
+        });
+        Ok(body.boxed_local())
+    }
+}
+
+/// Driven by `tests/fulfilment_download_wasm.cjs` over a mocked `fetch`.
+#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
+mod wasm_test {
+    use super::*;
+    use nntune_music_source::transport::Method;
+    use worker::wasm_bindgen::{self, prelude::*};
+
+    /// Opens `url` and reads at most `take` chunks: `error:<code>`, or
+    /// `body:<bytes>:<end|error|open>` (`open` when `take` stopped first and
+    /// the body was dropped).
+    #[wasm_bindgen]
+    pub async fn fulfilment_download_test(url: String, ms: u32, take: u32) -> String {
+        let (open_ms, chunk_ms) = (u64::from(ms), u64::from(ms));
+        let headers = vec![("authorization".into(), "Bearer synthetic-key".into())];
+        let request = HttpRequest {
+            method: Method::Get,
+            url,
+            headers,
+            body: None,
+        };
+        let download = WorkerDownload { open_ms, chunk_ms };
+        let mut body = match download.open(request).await {
+            Ok(body) => body,
+            Err(e) => return format!("error:{}", e.code),
+        };
+        let mut bytes = 0;
+        for _ in 0..take {
+            match body.next().await {
+                Some(Ok(chunk)) => bytes += chunk.len(),
+                Some(Err(())) => return format!("body:{bytes}:error"),
+                None => return format!("body:{bytes}:end"),
+            }
+        }
+        format!("body:{bytes}:open")
     }
 }
