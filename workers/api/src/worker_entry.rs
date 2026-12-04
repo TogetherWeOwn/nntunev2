@@ -5088,6 +5088,53 @@ impl Store for PgStore {
         .await
     }
 
+    async fn open_service_playback(
+        &self,
+        user_id: &str,
+        credential_id: &str,
+        track_id: &str,
+        session_id: &str,
+        renewal: bool,
+        cfg: &Config,
+    ) -> Result<
+        crate::private_playback::browser::ServiceOpen<
+            handlers::browser_playback_relay::BrowserReceipt,
+        >,
+        StoreError,
+    > {
+        use crate::private_playback::browser::ServiceOpen;
+        use private_browser_worker::{service, Settings};
+        // Headless playback is the only mount; the flag also gates resolution.
+        if !cfg.headless_playback {
+            return Ok(ServiceOpen::NotService);
+        }
+        Self::bounded(
+            async {
+                let (Some(settings), Some(service)) =
+                    (self.env.as_ref().and_then(Settings::load), service(cfg))
+                else {
+                    return Ok(ServiceOpen::NotService);
+                };
+                let mut db = self.connect().await?;
+                Ok(service
+                    .open_service_key(
+                        &mut db,
+                        user_id,
+                        credential_id,
+                        track_id,
+                        session_id,
+                        renewal,
+                        settings.scope(),
+                        private_browser_worker::now,
+                    )
+                    .await?
+                    .map(|receipt| receipt.relay().clone()))
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn browser_playback_receipt(
         &self,
         claims: &crate::session::SessionClaims,

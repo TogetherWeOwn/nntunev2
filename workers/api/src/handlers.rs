@@ -858,6 +858,25 @@ pub trait Store {
         async { Ok(None) }
     }
 
+    /// Start a service account's `stream:read` key play on the private
+    /// library its owner admitted to it (MUSIC-P1).
+    fn open_service_playback(
+        &self,
+        _user_id: &str,
+        _credential_id: &str,
+        _track_id: &str,
+        _session_id: &str,
+        _renewal: bool,
+        _config: &Config,
+    ) -> impl Future<
+        Output = Result<
+            crate::private_playback::browser::ServiceOpen<browser_playback_relay::BrowserReceipt>,
+            StoreError,
+        >,
+    > {
+        async { Ok(crate::private_playback::browser::ServiceOpen::NotService) }
+    }
+
     /// Find the committed catalogue receipt for this member and exact media path.
     fn browser_playback_receipt(
         &self,
