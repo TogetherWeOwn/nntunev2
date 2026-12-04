@@ -78,6 +78,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         body: Vec::new(),
     };
     let request = session(RECIPIENT).await;
+    let owner = session(ISSUER).await;
     let unrelated = session(OTHER_MEMBER).await;
     let outsider = session("catalogue-other").await;
     assert!(ids(handle(&ctx, &request).await).is_empty());
@@ -158,6 +159,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     tx.commit().await.unwrap();
     playlist_membership::assert_no_memberships(&writer).await;
     assert_eq!(ids(handle(&ctx, &request).await), [track.clone()]);
+    assert!(!ids(handle(&ctx, &owner).await).contains(&track));
     assert_ne!(track, MBID);
     assert!(ids(handle(&ctx, &unrelated).await).is_empty());
     assert_eq!(
@@ -226,6 +228,20 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .get::<_, bool>(0),
         "attach the committed publication before exercising playback"
     );
+    writer
+        .execute(
+            "DELETE FROM public.private_library_admissions WHERE track_id = $1::text::uuid",
+            &[&track],
+        )
+        .await
+        .unwrap();
+    assert!(ids(handle(&ctx, &owner).await).contains(&track));
+    for member in [&request, &unrelated] {
+        assert!(!ids(handle(&ctx, member).await).contains(&track));
+    }
+    let tx = writer.transaction().await.unwrap();
+    assert!(stage_admission(&tx, Some(policy), admission).await.unwrap());
+    tx.commit().await.unwrap();
     assert!(
         lookup_scoped(&writer, &track, scope.publication, None, None)
             .await

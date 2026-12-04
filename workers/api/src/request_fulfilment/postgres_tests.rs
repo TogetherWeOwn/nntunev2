@@ -73,6 +73,31 @@ async fn text(client: &Client, sql: &str) -> String {
 }
 
 #[tokio::test]
+async fn production_fulfilment_requires_ownerless_namespace() {
+    let mut observer = connect().await;
+    let tx = observer.transaction().await.unwrap();
+    let environment = "a0a00000-0000-4000-8000-000000000101";
+    let shared = "a0a00000-0000-4000-8000-000000000102";
+    let owned = "a0a00000-0000-4000-8000-000000000103";
+    tx.batch_execute(&format!(
+        "INSERT INTO users (id, email, created_at) VALUES ('rf-ns', 'rf-ns@example.test', 1);
+         INSERT INTO storage_environments VALUES ('{environment}');
+         INSERT INTO storage_library_namespaces VALUES
+             ('{shared}', '{environment}', NULL), ('{owned}', '{environment}', 'rf-ns');"
+    ))
+    .await
+    .unwrap();
+    for (library, accepted) in [(shared, true), (owned, false)] {
+        let row = tx
+            .query_opt(super::OWNERLESS_CATALOGUE_SQL, &[&environment, &library])
+            .await
+            .unwrap();
+        assert_eq!(row.is_some(), accepted);
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn store_admits_joins_and_fulfils_open_requests() {
     let observer = connect().await;
     let seed = format!(

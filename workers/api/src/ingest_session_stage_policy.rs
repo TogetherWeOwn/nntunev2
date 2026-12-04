@@ -84,6 +84,29 @@ impl StagePolicy {
         }
         admitted
     }
+
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+    fn admits_production_fulfilment(
+        &self,
+        playback: Option<&str>,
+        source_audio: Option<&str>,
+        pins: [Option<&str>; 4],
+        ingest_root: &[u8; 32],
+        playback_root: &[u8; 32],
+    ) -> bool {
+        playback == Some("true")
+            && source_audio == Some("1")
+            && pins
+                .into_iter()
+                .zip([
+                    self.environment,
+                    self.library,
+                    self.configuration,
+                    self.root_version,
+                ])
+                .all(|(value, pin)| value.and_then(uuid) == Some(pin))
+            && bool::from(ingest_root.ct_eq(playback_root))
+    }
 }
 
 #[cfg(test)]
@@ -103,7 +126,7 @@ pub mod worker {
         handlers::{private_trial::registration::connect_role_in_database, StoreError},
         ingest_session_auth::{Action, Grant},
         ingest_session_caller::{CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
-        ingest_session_http::DatabaseTarget,
+        ingest_session_http::{DatabaseTarget, PRODUCTION_TARGET},
         ingest_session_key::CreateScope,
         native_rest::Pepper,
         storage_digest_read::uuid_text,
@@ -121,7 +144,11 @@ pub mod worker {
 
     impl StageRuntime {
         pub fn from_env(env: &Env) -> Option<Self> {
-            let policy = StagePolicy::parse(&secret(env, "PROGRAMMATIC_INGEST_POLICY")?)?;
+            Self::with_policy(env, "PROGRAMMATIC_INGEST_POLICY")
+        }
+
+        fn with_policy(env: &Env, policy_name: &str) -> Option<Self> {
+            let policy = StagePolicy::parse(&secret(env, policy_name)?)?;
             let pepper = Zeroizing::new(
                 crate::b64::decode(&secret(env, "NATIVE_REST_PEPPER_BASE64")?).ok()?,
             );
@@ -137,6 +164,35 @@ pub mod worker {
                 pepper,
                 pepper_version,
             })
+        }
+
+        /// Production uses a dedicated credential and the playback catalogue's
+        /// pins. The public programmatic upload policy keeps its own scope.
+        pub(crate) fn for_fulfilment(env: &Env, target: &DatabaseTarget) -> Option<Self> {
+            if target != &PRODUCTION_TARGET {
+                return Self::from_env(env);
+            }
+            let runtime = Self::with_policy(env, "REQUEST_FULFILMENT_INGEST_POLICY")?;
+            let pins = [
+                "PRIVATE_PLAYBACK_ENVIRONMENT",
+                "PRIVATE_PLAYBACK_LIBRARY",
+                "PRIVATE_PLAYBACK_S3_CONFIGURATION",
+                "PRIVATE_PLAYBACK_ROOT_VERSION",
+            ]
+            .map(|name| var(env, name));
+            let ingest_root = Self::root(env)?;
+            let playback_root =
+                Zeroizing::new(hex::<32>(&secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?)?);
+            runtime
+                .policy
+                .admits_production_fulfilment(
+                    var(env, "PRIVATE_PLAYBACK_ENABLED").as_deref(),
+                    var(env, "REQUEST_FULFILMENT_SOURCE_AUDIO").as_deref(),
+                    pins.each_ref().map(Option::as_deref),
+                    &ingest_root,
+                    &playback_root,
+                )
+                .then_some(runtime)
         }
 
         pub fn credential(&self, bearer: &str) -> Option<&str> {
@@ -169,18 +225,13 @@ pub mod worker {
             connect_role(env, "PROGRAMMATIC_INGEST_WRITER_DB", target.writer, target).await
         }
 
-        pub(crate) async fn connect_fulfilment_writer(env: &Env) -> Result<Client, StoreError> {
-            use crate::ingest_session_http::STAGING_TARGET;
-            if database_target(env) != Some(&STAGING_TARGET) {
-                return Err(StoreError);
-            }
-            connect_role(
-                env,
-                "REQUEST_FULFILMENT_INGEST_DB",
-                "nntune_fulfilment_ingest",
-                &STAGING_TARGET,
-            )
-            .await
+        pub(crate) async fn connect_fulfilment_writer(
+            env: &Env,
+            target: &DatabaseTarget,
+            bucket: &str,
+        ) -> Result<Client, StoreError> {
+            let role = target.fulfilment_writer(bucket).ok_or(StoreError)?;
+            connect_role(env, "REQUEST_FULFILMENT_INGEST_DB", role, target).await
         }
 
         pub async fn read_authority(
