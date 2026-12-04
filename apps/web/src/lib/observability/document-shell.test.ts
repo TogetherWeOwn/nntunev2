@@ -12,7 +12,7 @@ afterEach(() => vi.restoreAllMocks());
 it('serves a query-independent document with runtime RUM, CSP and a trace reference', async () => {
 	const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 	const request = new Request('https://web.test/auth/magic?token=synthetic-secret', {
-		headers: { 'cf-ray': 'abcdef0123456789-LOCAL' }
+		headers: { 'cf-ray': 'abcdef0123456789-CDG' }
 	});
 	const response = serveDocumentShell(request, shells, sha, token)!;
 	const body = await response.text();
