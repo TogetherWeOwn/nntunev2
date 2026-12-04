@@ -15,6 +15,8 @@ from pathlib import Path
 
 URL_NAME = "MUSIC_SOURCE_BASE_URL"
 KEY_NAME = "MUSIC_SOURCE_API_KEY"
+OWNER_NAME = "REQUEST_FULFILMENT_OWNER_ID"
+BEARER_NAME = "REQUEST_FULFILMENT_INGEST_BEARER"
 OWN_FILE = "music-source.json"
 EARLIER_FILES = (
     ("PRIVATE_S3_OUTCOME", "private-staging-s3.json"),
@@ -54,7 +56,13 @@ def read_settings(environ):
         raise SystemExit(f"{URL_NAME} is absent or not https://<lowercase host>.")
     if not re.fullmatch(r"[\x21-\x7e]{1,512}", key):
         raise SystemExit(f"{KEY_NAME} is absent or not 1..512 printable ASCII bytes.")
-    return {URL_NAME: url, KEY_NAME: key}
+    owner = environ.get(OWNER_NAME, "")
+    bearer = environ.get(BEARER_NAME, "")
+    if not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", owner):
+        raise SystemExit(f"{OWNER_NAME} is absent or invalid.")
+    if not re.fullmatch(r"[\x21-\x7e]{1,512}", bearer):
+        raise SystemExit(f"{BEARER_NAME} is absent or invalid.")
+    return {URL_NAME: url, KEY_NAME: key, OWNER_NAME: owner, BEARER_NAME: bearer}
 
 
 def main(environ):

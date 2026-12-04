@@ -299,6 +299,12 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     assert!(all.insert(&feed).await.unwrap());
 
     let scoped = PgFulfilmentStore::for_owner(connect().await, owner.to_owned());
+    assert!(!admit(&scoped, "rf-private-request", recording, Origin::Human).await);
+    let mut previous = all.get(&feed).await.unwrap().unwrap();
+    previous.state = State::Playable;
+    assert!(all.save(&previous, 0).await.unwrap());
+    let unrelated = "a0a00000-0000-4000-8000-000000000003";
+    assert!(admit(&all, "unrelated-feed", unrelated, Origin::AutoPopular).await);
     assert!(admit(&scoped, "rf-private-request", recording, Origin::Human).await);
     let due = scoped.due(NOW, 16).await.unwrap();
     let [only] = due.as_slice() else {

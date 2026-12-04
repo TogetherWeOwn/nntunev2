@@ -316,6 +316,14 @@ pub async fn billing_schedule(
     env: worker::Env,
     _ctx: worker::ScheduleContext,
 ) {
+    #[cfg(feature = "encrypted-upload-caller")]
+    if event.cron() == request_fulfilment::CRON {
+        if let Err(code) = request_fulfilment::runtime::run(&env).await {
+            worker::console_error!("request fulfilment cron: {}", code);
+        }
+        return;
+    }
+
     // Popular feed (161p): until its seams (c-f) are wired to call
     // `popular_feed_run::run_scheduled` here, an armed cron only logs.
     let feed_flag = env.var("POPULAR_FEED_CRON").ok().map(|v| v.to_string());
