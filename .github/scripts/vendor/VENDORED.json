@@ -1,0 +1,9 @@
+{
+  "dependencies": [
+    {
+      "purl": "pkg:github/TogetherWeOwn/sonari#.github/scripts",
+      "version": "test-site-sweep-8650f0f4+nntunev2",
+      "upstream_commit": "8650f0f4d73f18927017737716a292611c50d8cb"
+    }
+  ]
+}
