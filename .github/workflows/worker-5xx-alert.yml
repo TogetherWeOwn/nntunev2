@@ -1,17 +1,22 @@
+# guards: paths
 name: worker-5xx-alert
 
 on:
   pull_request:
     paths:
       - '.github/workflows/worker-5xx-alert.yml'
-      - '.github/scripts/worker_5xx_alerts.py'
       - 'workers/observability/**'
 
 permissions:
   contents: read
 
+concurrency:
+  group: worker-5xx-alert-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   tests:
+    name: tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
