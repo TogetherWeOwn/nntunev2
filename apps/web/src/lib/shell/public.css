@@ -195,7 +195,7 @@
 }
 
 .nt-public-form input,
-.nt-public-demo :is(input[type='text'], input[type='number'], select, textarea) {
+.nt-public-demo select, .nt-public-demo :is(input[type='text'], input[type='number'], textarea) {
 	inline-size: 100%;
 	min-inline-size: 0;
 	min-block-size: var(--nt-control);
