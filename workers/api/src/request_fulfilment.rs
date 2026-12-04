@@ -2,7 +2,7 @@
 //! request walks queued → matching → (needs_review) → fetching → pulling →
 //! ingesting → playable | failed. Unsure matches wait for super-admin
 //! review. Dormant: [`FulfilmentSettings::default`] is disabled, and members
-//! enqueue only when the separate paid-member switch is on.
+//! cannot enqueue.
 
 #[cfg(test)]
 mod dedupe_tests;
@@ -69,6 +69,7 @@ pub use handoff::{ticket_for, Download, IngestSink, Regrant, SinkFile, SourceHan
 pub use matching::match_target;
 pub use mirror::PgMirror;
 pub use postgres::PgFulfilmentStore;
+pub(crate) use postgres::{owner_progress, retry_owner_request, OwnerProgress};
 pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_BYTES};
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use regrant::{regrant_error, SourceRegrant};
@@ -89,7 +90,7 @@ pub struct FulfilmentSettings {
     pub max_simultaneous: u32,
     /// Fetch the whole album when a single recording is requested.
     pub fetch_full_album: bool,
-    /// Paid members' requests enter the queue. Off: super admin only.
+    /// Reserved paid-member setting. Member enqueue is hard-disabled.
     pub paid_member_requests: bool,
     pub max_attempts: u32,
 }

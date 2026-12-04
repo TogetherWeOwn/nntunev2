@@ -23,7 +23,7 @@ fn enqueue_is_dormant_and_super_admin_only_by_default() {
 
     d.settings.paid_member_requests = true;
     let member = enqueue_request(&d, "r2", recording(), Requester::Member, 0);
-    assert_eq!(block_on(member), Ok(EnqueueOutcome::Queued));
+    assert_eq!(block_on(member), Ok(EnqueueOutcome::Disabled));
 }
 
 #[test]

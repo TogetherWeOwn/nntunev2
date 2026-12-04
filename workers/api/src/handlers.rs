@@ -266,10 +266,9 @@ pub struct Config {
     pub stripe_webhook_secret: Option<String>,
     pub(crate) paid_invite_billing: bool,
     pub(crate) stripe_portal_configuration: Option<String>,
-    /// Missing-track requests (`crate::track_requests`, migration 0066):
-    /// off unless the Worker var `TRACK_REQUESTS_ENABLED` is exactly
-    /// `"1"`. Off, every request route is the plain unknown-path 404.
+    /// Requests are off until a flag and the owner secret are both set.
     pub(crate) track_requests: bool,
+    pub(crate) track_requests_owner: Option<String>,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -392,6 +391,7 @@ impl Config {
             paid_invite_billing: false,
             stripe_portal_configuration: None,
             track_requests: false,
+            track_requests_owner: None,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -1637,6 +1637,21 @@ pub trait Store {
         &self,
         _user_id: &str,
     ) -> impl Future<Output = Result<Vec<crate::track_requests::TrackRequestRow>, StoreError>> {
+        async { Err(StoreError) }
+    }
+    fn owner_request_progress(
+        &self,
+        _owner: &str,
+    ) -> impl Future<Output = Result<crate::request_fulfilment::OwnerProgress, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+    fn retry_owner_request(
+        &self,
+        _owner: &str,
+        _id: &str,
+        _version: u64,
+        _now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
         async { Err(StoreError) }
     }
     /// Create or join a request under the caller's quota in one
@@ -10045,7 +10060,8 @@ where
             requests::ME_PATH
             | requests::CREATE_PATH
             | requests::SEARCH_PATH
-            | requests::RELEASE_PATH,
+            | requests::RELEASE_PATH
+            | requests::RETRY_PATH,
         ) if ctx.cfg.track_requests => preflight_response(),
         ("GET", requests::ME_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::me(ctx, req, expected_session_binding)).await
@@ -10058,6 +10074,9 @@ where
         }
         ("POST", requests::RELEASE_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::release(ctx, req, expected_session_binding)).await
+        }
+        ("POST", requests::RETRY_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::retry(ctx, req, expected_session_binding)).await
         }
         ("GET", requests::ADMIN_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::admin_list(ctx, req, expected_session_binding)).await
@@ -13041,12 +13060,16 @@ pub(crate) mod tests {
                 })
                 .map(|row| row.id.clone());
             if let Some(id) = &open {
-                if self
-                    .track_supporters
-                    .borrow()
+                let supporters = self.track_supporters.borrow();
+                let mine = supporters
                     .iter()
-                    .any(|(req, user, _)| req == id && user == user_id)
+                    .any(|(req, user, _)| req == id && user == user_id);
+                if allowance == Allowance::OwnerOnly
+                    && (!mine || supporters.iter().filter(|(req, _, _)| req == id).count() != 1)
                 {
+                    return Ok(CreateOutcome::SharedRequest);
+                }
+                if mine {
                     return Ok(CreateOutcome::AlreadySupporting(id.clone()));
                 }
             }

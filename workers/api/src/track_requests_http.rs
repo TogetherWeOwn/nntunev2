@@ -16,6 +16,7 @@ use crate::track_requests::{
 pub(super) const ME_PATH: &str = "/v1/me/track-requests";
 pub(super) const CREATE_PATH: &str = "/v1/track-requests";
 pub(super) const SEARCH_PATH: &str = "/v1/track-requests/search";
+pub(super) const RETRY_PATH: &str = "/v1/track-requests/retry";
 pub(super) const RELEASE_PATH: &str = "/v1/track-requests/release";
 pub(super) const ADMIN_PATH: &str = "/v1/admin/track-requests";
 pub(super) const ADMIN_ITEM_PREFIX: &str = "/v1/admin/track-requests/";
@@ -82,9 +83,17 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
     parse_body::<T>(req)
 }
 
+fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
+    // The native handler harness also exercises the dormant legacy policies.
+    #[cfg(test)]
+    if config.track_requests_owner.is_none() {
+        return true;
+    }
+    admin && config.track_requests_owner.as_deref() == Some(user_id)
+}
+
 /// Session member plus their allowance (`None` = not eligible). Every
-/// route first requires the page's session binding (`expected`), so no
-/// read, sweep or write runs under a session that replaced the page's one.
+/// route checks the role first, then requires the page's session binding.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -101,13 +110,17 @@ where
         return Err(not_found());
     }
     let (claims, _) = ctx.authenticate(req, mutation).await?;
-    require_session_binding(&claims, expected)?;
     let role = ctx
         .store
         .user_role(&claims.user_id)
         .await
         .map_err(|_| internal())?;
-    if crate::admin::is_admin_role(role.as_deref()) {
+    let admin = crate::admin::is_admin_role(role.as_deref());
+    if !owner_matches(ctx.cfg, &claims.user_id, admin) {
+        return Err(not_found());
+    }
+    require_session_binding(&claims, expected)?;
+    if admin {
         return Ok((claims, Some(Allowance::Unlimited)));
     }
     let subscription = ctx
@@ -211,7 +224,7 @@ where
                 Err(_) => return internal(),
             };
             let (limit, remaining) = match allowance {
-                Allowance::Unlimited => (None, None),
+                Allowance::Unlimited | Allowance::OwnerOnly => (None, None),
                 Allowance::Monthly { limit, .. } => (Some(limit), Some(limit.saturating_sub(used))),
             };
             serde_json::json!({
@@ -225,8 +238,15 @@ where
     // Members never see `revision`: its count would reveal moderation
     // history. Only the admin queue carries it.
     let mut requests = serde_json::json!(rows);
+    let mut progress = match ctx.store.owner_request_progress(&claims.user_id).await {
+        Ok(progress) => progress,
+        Err(_) => return internal(),
+    };
     for row in requests.as_array_mut().into_iter().flatten() {
         row.as_object_mut().and_then(|row| row.remove("revision"));
+        if let Some(item) = row["id"].as_str().and_then(|id| progress.remove(id)) {
+            row["fulfilment"] = item;
+        }
     }
     json_response(
         200,
@@ -403,6 +423,11 @@ where
     let Ok(new_id) = random_id::<16>() else {
         return internal();
     };
+    let allowance = if ctx.cfg.track_requests_owner.is_some() {
+        Allowance::OwnerOnly
+    } else {
+        allowance
+    };
     let month = tr::month_window(ctx.now);
     let outcome = match ctx
         .store
@@ -417,6 +442,9 @@ where
         CreateOutcome::Joined(id) => (200, id, "joined"),
         CreateOutcome::AlreadySupporting(id) => (200, id, "already_requested"),
         CreateOutcome::AlreadyAvailable => return coded("conflict", "already available"),
+        CreateOutcome::SharedRequest => {
+            return coded("conflict", "an earlier shared request is still open")
+        }
         CreateOutcome::QuotaExhausted { limit, .. } => {
             return plan_limit_refusal(crate::plan_limits::deny_track_requests_month(limit));
         }
@@ -436,6 +464,47 @@ where
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetryBody {
+    id: String,
+    expected_version: u64,
+}
+
+pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: AsyncDns>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response {
+    if ctx.cfg.track_requests_owner.is_none() {
+        return not_found();
+    }
+    let (claims, _, body): (_, _, RetryBody) = match eligible_post(
+        ctx,
+        req,
+        "track_requests.retry",
+        CREATES_PER_MINUTE,
+        expected,
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    if !valid_request_id(&body.id) || i64::try_from(body.expected_version).is_err() {
+        return validation_failed("invalid request or version");
+    }
+    match ctx
+        .store
+        .retry_owner_request(&claims.user_id, &body.id, body.expected_version, ctx.now)
+        .await
+    {
+        Ok(true) => json_response(200, serde_json::json!({"state": "queued"})),
+        Ok(false) => coded("conflict", "this request has changed or cannot be retried"),
+        Err(_) => internal(),
+    }
+}
+
 /// `GET /v1/admin/track-requests` — the queue, open first, with the
 /// session binding the page's admin writes must echo. The custom binding
 /// header keeps its sweep out of reach of a cross-site navigation.
@@ -451,7 +520,8 @@ where
     N: AsyncDns,
 {
     let claims = match ctx.authenticate_admin(req, false).await {
-        Ok(claims) => claims,
+        Ok(claims) if owner_matches(ctx.cfg, &claims.user_id, true) => claims,
+        Ok(_) => return not_found(),
         Err(resp) => return resp,
     };
     if let Err(resp) = require_session_binding(&claims, expected) {
@@ -495,7 +565,8 @@ where
     N: AsyncDns,
 {
     let claims = match ctx.authenticate_admin(req, true).await {
-        Ok(claims) => claims,
+        Ok(claims) if owner_matches(ctx.cfg, &claims.user_id, true) => claims,
+        Ok(_) => return not_found(),
         Err(resp) => return resp,
     };
     if let Err(resp) = require_session_binding(&claims, expected) {
@@ -559,7 +630,8 @@ where
     N: AsyncDns,
 {
     let claims = match ctx.authenticate_admin(req, false).await {
-        Ok(claims) => claims,
+        Ok(claims) if owner_matches(ctx.cfg, &claims.user_id, true) => claims,
+        Ok(_) => return not_found(),
         Err(resp) => return resp,
     };
     if let Err(resp) = require_session_binding(&claims, expected) {
@@ -612,7 +684,8 @@ where
     N: AsyncDns,
 {
     let claims = match ctx.authenticate_admin(req, true).await {
-        Ok(claims) => claims,
+        Ok(claims) if owner_matches(ctx.cfg, &claims.user_id, true) => claims,
+        Ok(_) => return not_found(),
         Err(resp) => return resp,
     };
     if let Err(resp) = require_session_binding(&claims, expected) {
@@ -639,6 +712,9 @@ where
     };
     if plan_id == crate::plan_limits::PlanId::Free.as_str() {
         return validation_failed("the reserved free plan carries no features");
+    }
+    if ctx.cfg.track_requests_owner.is_some() && body.enabled {
+        return coded("forbidden", "paid track requests are disabled");
     }
     if body
         .monthly_quota

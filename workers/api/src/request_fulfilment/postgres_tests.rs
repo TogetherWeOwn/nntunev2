@@ -311,13 +311,35 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         panic!("expected exactly one owner job");
     };
     assert_eq!(only.request_id, "rf-private-request");
+    let retry = |actor, version| {
+        super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
+    };
+    let mut stopped = only.clone();
+    for (version, reason, can_retry) in
+        [(0, "ingest_overdue", false), (1, "source_job_failed", true)]
+    {
+        stopped.state = State::Failed {
+            reason: reason.into(),
+        };
+        assert!(scoped.save(&stopped, version).await.unwrap());
+        let progress = super::owner_progress(&observer, owner).await.unwrap();
+        let revision = version + 1;
+        assert_eq!(
+            progress[&only.request_id]["retry_version"].as_u64(),
+            can_retry.then_some(revision)
+        );
+        assert!(!retry("rf-private-member", revision).await.unwrap());
+        assert!(!retry(owner, version).await.unwrap());
+        assert_eq!(retry(owner, revision).await.unwrap(), can_retry);
+        assert!(!retry(owner, revision).await.unwrap());
+    }
     observer.execute(
         "INSERT INTO track_request_supporters VALUES ('rf-private-request', 'rf-private-member', 2)",
         &[],
     ).await.unwrap();
-    let mut complete = only.clone();
+    let mut complete = scoped.get(&only.request_id).await.unwrap().unwrap();
     complete.state = State::Playable;
-    assert!(scoped.save(&complete, only.version).await.unwrap());
+    assert!(scoped.save(&complete, complete.version).await.unwrap());
     let counts =
         "SELECT count(*) FROM track_request_notices WHERE request_id = 'rf-private-request'";
     let count: i64 = observer.query_one(counts, &[]).await.unwrap().get(0);
