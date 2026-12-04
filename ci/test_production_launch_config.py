@@ -46,6 +46,7 @@ INGEST = {
 }
 PLAYBACK = {f"PRIVATE_PLAYBACK_PRODUCTION_{name}": f"00000000-0000-4000-8000-00000000000{index}"
             for index, name in enumerate(("ENVIRONMENT", "LIBRARY", "S3_CONFIGURATION", "ROOT_VERSION"), 1)}
+PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"] = "00000000-0000-4000-8000-000000000005"
 PLAYBACK_SECRETS = {"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
                     "PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET": "synthetic-custody-" + "k" * 20,
                     "PRODUCTION_PLAY_GRANT_SECRET": "synthetic-grant-" + "g" * 20,
@@ -288,10 +289,16 @@ class ProductionLaunchConfig(unittest.TestCase):
                        good.replace(PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"], "00000000-0000-4000-8000-000000000009")):
             with self.subTest(cohort=cohort), self.assertRaisesRegex(ValueError, "COHORT"):
                 launch.kofra_secrets(env | {"PRODUCTION_PRIVATE_LISTENING_COHORT": cohort}, "api", api)
-        # Ingested objects must open under playback's root and namespace.
+        same_library = env | {"PRIVATE_PLAYBACK_PRODUCTION_LIBRARY": launch.json.loads(POLICY)["library"]}
+        with self.assertRaisesRegex(ValueError, "distinct libraries"):
+            launch.kofra_secrets(same_library, "api", launch.api_config(
+                same_library, verified_hyperdrive_ids=(APP_DB, auth, writer)))
+        # A separate publication namespace still shares the provider and root.
         for change in ({"PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY": "5d" * 32},
+                       {"PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT": "00000000-0000-4000-8000-000000000009"},
+                       {"PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION": "00000000-0000-4000-8000-000000000009"},
                        {"PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION": "00000000-0000-4000-8000-000000000009"}):
-            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "share namespace"):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "share environment"):
                 launch.kofra_secrets(env | change, "api", launch.api_config(
                     env | change, verified_hyperdrive_ids=(APP_DB, auth, writer)))
         for name in ("PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY", "PRODUCTION_PLAY_GRANT_SECRET", "PRODUCTION_METER_SINK_SECRET"):

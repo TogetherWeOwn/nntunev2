@@ -366,3 +366,8 @@ sha256 = "4e13f235920bd171c433bcba234b7c28cba1ed567f730a49853967f0a095b0cf"
 file = "0072_service_accounts.sql"
 target = "app"
 sha256 = "e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6"
+
+[[migration]]
+file = "0073_production_private_publication.sql"
+target = "app"
+sha256 = "97eb8c7ad6e2695a4423e66dbf660c3bb2374ce8174f4b538b48661164af86dc"

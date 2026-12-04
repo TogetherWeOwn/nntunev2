@@ -13,11 +13,14 @@ Keep `PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY` (64 lowercase hex),
 its protected secrets. Also keep `PRODUCTION_PRIVATE_LISTENING_COHORT` there:
 the owner-only policy with a key-field `owner_user_id`, up to eight
 `invite_ids`, a future `expires_at` and an optional `library_scope` naming the
-playback pins. Playback stops at that deadline until a new arm. When ingest
-is armed too, its policy must use the same environment, library,
-configuration and root version, and its media root must equal the playback
-root key, so ingested objects play. Only the arm phases read these values.
-Both Workers carry `PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT`, an HMAC keyed by the
+playback pins. Playback stops at that deadline until a new arm. Only the arm
+phases read these values.
+Use an ownerless catalogue library for playback and a separate owner-bound
+library for programmatic uploads. Establish the playback namespace with a
+`NULL` owner under the protected database change for the same environment.
+The arms share environment, configuration,
+root version and media root key. Both Workers carry
+`PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT`, an HMAC keyed by the
 root key over the other three secrets, so readback can prove they match.
 
 1. `stream-arm` builds Stream at the exact SHA and deploys it with the
@@ -97,15 +100,14 @@ armed smoke also requires `GET https://stream.nntune.com/play/feature-arm-smoke`
 without a grant to answer 401. That proves only that the origin is attached and
 holds the grant secret, not that any track plays.
 
-Keep the variable unset until native grants can serve tracks in private music
-storage. Today a native grant streams only from the legacy R2 cache, and
-production music is in Kofra storage. `/v1/credentials` and `ntk_` keys need
-only the ingest arm, so keys can be issued while headless playback stays off.
-Before treating headless playback as live, run the headless acceptance client
-(`workers/api/tests/api_acceptance.py --require-stream`) against
-`https://nntune.com` with the intended client's own key and Access token, on a
-library track held only in Kofra storage. It must get a `206` range read whose
-bytes match the known object.
+Production uses the [service-account grant path](../playback-leases.md#service-accounts-private-library)
+for Kofra-only headless plays. Apply the production publication migration
+through `app-migrate`. Publish a known synthetic track to the ownerless
+library and admit it to a dedicated service account in the listening cohort.
+The ingest arm installs the keyring, so that account can issue a key through
+`/v1/credentials` while headless playback remains off. The activation proof
+uses the service account's key to start one fixed-window play and verifies a
+`206` range against the known audio bytes.
 
 The apex stays behind Access. A machine client needs both its `ntk_` key and a
 Cloudflare Access service token included by its own `non_identity` policy on
