@@ -182,6 +182,13 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                                  "Deploy the API arm state, read it back and smoke the apex"])
         self.assertNotIn(self.FLAG, str(self.jobs["production"].get("env", {})))
 
+    def test_deploy_rechecks_the_stream_host_right_before_activation(self):
+        run = self.step("Deploy the API arm state")["run"]
+        recheck = run.index("node ci/production-feature-arm.mjs stream-domain:arm")
+        self.assertIn('"$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true', run[:recheck])
+        self.assertLess(run.index("custody:arm"), recheck)
+        self.assertLess(recheck, run.index("ci/locked-wrangler/npx wrangler deploy"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,7 +60,8 @@ export async function checkStreamDomain(api, account, zone) {
     api(`/accounts/${account}/workers/domains?hostname=${host}`), api(`/zones/${zone}/workers/routes`),
   ]);
   requireMatch(Array.isArray(result) && result.length === 1 && result[0].hostname === host &&
-    result[0].service === STREAM && result[0].environment === 'production' && Array.isArray(routes) &&
+    result[0].service === STREAM && result[0].environment === 'production' && result[0].enabled === true &&
+    result[0].zone_id === zone && result[0].zone_name === DOMAIN && Array.isArray(routes) &&
     !routes.some(route => routeCoversPlay(route?.pattern, host)), 'Production stream domain differs');
 }
 
@@ -307,8 +308,13 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     return serving(api, account, STREAM);
   }
   const [check, state] = mode.split(':');
-  requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort']
-    .includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+  requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort',
+    'stream-domain'].includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+  // Immediately before an armed headless deploy: the stream host is still the production Stream's alone.
+  if (check === 'stream-domain') {
+    requireMatch(state === 'arm' && headless(env, true), 'Production headless playback is not enabled');
+    return checkStreamDomain(api, account, zone);
+  }
   // Before an API playback deploy: the rendered custody must already match the serving Stream.
   if (check === 'custody') {
     requireMatch(state === 'arm' && playback(env) && FINGERPRINT.test(env.EXPECTED_CUSTODY_FINGERPRINT ?? ''),

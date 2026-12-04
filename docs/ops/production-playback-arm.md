@@ -81,7 +81,12 @@ Preflight refuses the variable when it is set at repository or organization
 scope. Before the deploy and again in readback, Cloudflare's domain inventory
 must map `stream.nntune.com` only to the production `nntune-stream`, and no
 Workers Route in the zone may cover its `/play/` path, because a route takes
-precedence over a custom domain. The
+precedence over a custom domain. The mapping must be enabled and belong to the
+`nntune.com` zone that is scanned. The deploy step rechecks both right before
+activation. Make no Workers Route or custom domain change on `nntune.com`
+while a headless `api-arm` runs. A change made after the readback check is not
+detected until the next arm, and grants already issued stay valid until they
+expire. The
 armed smoke also requires `GET https://stream.nntune.com/play/feature-arm-smoke`
 without a grant to answer 401. That proves only that the origin is attached and
 holds the grant secret, not that any track plays.

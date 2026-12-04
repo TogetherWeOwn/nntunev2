@@ -70,7 +70,8 @@ const armed = [
     'KOFRA_S3_RW_SECRET_ACCESS_KEY'].map(name => ({ name, type: 'secret_text' })),
 ];
 
-const streamDomain = { hostname: 'stream.nntune.com', service: 'nntune-stream', environment: 'production' };
+const streamDomain = { hostname: 'stream.nntune.com', service: 'nntune-stream', environment: 'production',
+  enabled: true, zone_id: '9'.repeat(32), zone_name: 'nntune.com' };
 let domains = [streamDomain];
 const streamZone = '9'.repeat(32);
 const apexRoutes = [{ pattern: 'nntune.com/*', script: 'nntune-web' }, { pattern: 'nntune.com/v1/*', script: 'nntune-api' }];
@@ -377,7 +378,10 @@ test('headless playback reads back only on a playback arm with the production st
   await checkFeatureApi(provider(base), headlessEnv, false);
   // The hostname must map to the production Stream alone, even if another Worker would also answer 401.
   for (const wrong of [[], [{ ...streamDomain, service: 'nntune-stream-staging' }],
-    [{ ...streamDomain, environment: 'staging' }], [streamDomain, { ...streamDomain, service: 'nntune-web' }]]) {
+    [{ ...streamDomain, environment: 'staging' }], [streamDomain, { ...streamDomain, service: 'nntune-web' }],
+    // A mapping in another (delegated) zone escapes this zone's route scan; a disabled one serves nothing.
+    [{ ...streamDomain, zone_id: '8'.repeat(32) }], [{ ...streamDomain, zone_name: 'stream.nntune.com' }],
+    [{ ...streamDomain, enabled: false }], [{ ...streamDomain, enabled: undefined }]]) {
     domains = wrong;
     try {
       await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true),
@@ -462,6 +466,19 @@ test('playback phases refuse the wrong order', async () => {
   await assert.rejects(featureArm('stream-verify:arm', phase('stream-arm'),
     { api: withZone(provider(apiPlayback(armed), streamArmed)) }), /Disarm the API/);
   await featureArm('stream-verify:arm', phase('stream-arm'), { api: withZone(provider(base, streamOff)) });
+  // The late pre-activation recheck refuses a covering route added after verify, and refuses without the flag.
+  const headlessArm = { ...phase('api-arm'), HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' };
+  assert.equal(await featureArm('stream-domain:arm', headlessArm, { api: withZone(provider(base)) }), undefined);
+  routes = [...apexRoutes, { pattern: 'stream.nntune.com/*', script: 'nntune-web' }];
+  try {
+    await assert.rejects(featureArm('stream-domain:arm', headlessArm, { api: withZone(provider(base)) }),
+      /stream domain differs/);
+  } finally {
+    routes = apexRoutes;
+  }
+  await assert.rejects(featureArm('stream-domain:arm', phase('api-arm'), { api: withZone(provider(base)) }),
+    /not enabled/);
+  await assert.rejects(featureArm('stream-domain:off', headlessArm, { api: withZone(provider(base)) }), /not enabled/);
   assert.equal((await featureArm('stream-readback:arm', phase('stream-arm'),
     { api: withZone(provider(base, streamArmed)) })).version, streamVersion);
 });

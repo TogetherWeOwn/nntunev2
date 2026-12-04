@@ -258,6 +258,10 @@ jobs:
           if [[ "$STATE" == arm && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then playback=true; fi
           # Refuse before any traffic moves if the serving Stream holds different custody.
           if [[ "$playback" == true ]]; then timeout 120 node ci/production-feature-arm.mjs custody:arm; fi
+          # Recheck the stream host's mapping and route state as late as possible before activation.
+          if [[ "$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true ]]; then
+            timeout 120 node ci/production-feature-arm.mjs stream-domain:arm
+          fi
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           # Recovery reserve: deploy 600 + readback 180 + smoke 240 + reconciliation up to 1860, plus margin.
           # A slow build refuses here, before activation, instead of eating the rollback window.
