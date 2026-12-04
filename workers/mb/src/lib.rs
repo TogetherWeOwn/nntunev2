@@ -39,6 +39,7 @@ mod api_error;
 pub mod art;
 use api_error::ApiError;
 
+mod compact;
 pub mod replication;
 pub mod snapshot;
 
@@ -47,6 +48,7 @@ pub mod snapshot;
 /// ([`snapshot`]), which only the spike measurement Worker sets.
 pub const MB_BACKEND_VAR: &str = "MB_BACKEND";
 pub const MB_BACKEND_R2_SNAPSHOT: &str = "r2snapshot";
+const MB_BACKEND_COMPACT: &str = "compact";
 
 /// Whether `main` routes to the snapshot spike backend for this
 /// `MB_BACKEND` value (`None` when the var is unset).
@@ -2092,6 +2094,35 @@ mod http_layer {
         trace_id: String,
     }
 
+    struct ConnectedMirror {
+        client: tokio_postgres::Client,
+        compact: bool,
+    }
+
+    impl ConnectedMirror {
+        fn statement(&self, row_query: &'static str, compact_query: &'static str) -> &'static str {
+            if self.compact {
+                compact_query
+            } else {
+                row_query
+            }
+        }
+    }
+
+    impl std::ops::Deref for ConnectedMirror {
+        type Target = tokio_postgres::Client;
+
+        fn deref(&self) -> &Self::Target {
+            &self.client
+        }
+    }
+
+    impl std::ops::DerefMut for ConnectedMirror {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.client
+        }
+    }
+
     impl PgRepo {
         /// One finite budget per operation, drawn from the documented
         /// production default. Connect and each query get their own.
@@ -2110,7 +2141,7 @@ mod http_layer {
             );
         }
 
-        async fn connect(&self) -> Result<tokio_postgres::Client, RepoError> {
+        async fn connect(&self) -> Result<ConnectedMirror, RepoError> {
             let hyperdrive = self
                 .env
                 .hyperdrive(MB_DB_BINDING)
@@ -2157,7 +2188,21 @@ mod http_layer {
                     ))
                     .await
                     .map_err(|_| RepoError::new(RepoStage::Connect))?;
-                Ok(client)
+                let compact = if self
+                    .env
+                    .var(MB_BACKEND_VAR)
+                    .is_ok_and(|value| value.to_string() == MB_BACKEND_COMPACT)
+                {
+                    true
+                } else {
+                    client
+                        .query_one(compact::LAYOUT, &[])
+                        .await
+                        .map_err(|_| RepoError::new(RepoStage::Connect))?
+                        .try_get(0)
+                        .map_err(|_| RepoError::new(RepoStage::Connect))?
+                };
+                Ok(ConnectedMirror { client, compact })
             };
             // A timeout keeps its own stage; a refused connect stays Connect.
             with_db_deadline(Self::db_budget(), raw).await
@@ -2170,7 +2215,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let row = with_db_deadline(Self::db_budget(), async {
                     client
-                        .query_opt(lookup_sql(kind), &[&mbid])
+                        .query_opt(
+                            client.statement(lookup_sql(kind), compact::lookup_sql(kind)),
+                            &[&mbid],
+                        )
                         .await
                         .map_err(|_| RepoError::new(RepoStage::Query))
                 })
@@ -2218,7 +2266,11 @@ mod http_layer {
 
             let outcome: Result<Vec<SearchHit>, RepoError> = async {
                 let mut client = self.connect().await?;
-                let sql = search_sql(kind, limit, offset);
+                let sql = if client.compact {
+                    compact::search_sql(kind, limit, offset)
+                } else {
+                    search_sql(kind, limit, offset)
+                };
                 // All tiers share one budget; `SET LOCAL` ends with the
                 // transaction, so nothing outlives it on a pooled backend.
                 with_db_deadline(Self::db_budget(), async {
@@ -2258,7 +2310,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = with_db_deadline(Self::db_budget(), async {
                     client
-                        .query_opt(RELEASE_EXISTS_SQL, &[&release_mbid])
+                        .query_opt(
+                            client.statement(RELEASE_EXISTS_SQL, compact::RELEASE_EXISTS),
+                            &[&release_mbid],
+                        )
                         .await
                         .map_err(|_| RepoError::new(RepoStage::Query))
                 })
@@ -2268,7 +2323,10 @@ mod http_layer {
                 }
                 let rows = with_db_deadline(Self::db_budget(), async {
                     client
-                        .query(RELEASE_RECORDINGS_SQL, &[&release_mbid])
+                        .query(
+                            client.statement(RELEASE_RECORDINGS_SQL, compact::RELEASE_RECORDINGS),
+                            &[&release_mbid],
+                        )
                         .await
                         .map_err(|_| RepoError::new(RepoStage::Query))
                 })
@@ -2301,7 +2359,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let row = budgeted(async {
                     client
-                        .query_opt(GROUP_LOOKUP_SQL, &[&mbid])
+                        .query_opt(
+                            client.statement(GROUP_LOOKUP_SQL, compact::GROUP_LOOKUP),
+                            &[&mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2324,7 +2385,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(GROUP_EXISTS_SQL, &[&group_mbid])
+                        .query_opt(
+                            client.statement(GROUP_EXISTS_SQL, compact::GROUP_EXISTS),
+                            &[&group_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2334,7 +2398,10 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(GROUP_RELEASES_SQL, &[&group_mbid])
+                        .query(
+                            client.statement(GROUP_RELEASES_SQL, compact::GROUP_RELEASES),
+                            &[&group_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2364,7 +2431,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(ARTIST_EXISTS_SQL, &[&artist_mbid])
+                        .query_opt(
+                            client.statement(ARTIST_EXISTS_SQL, compact::ARTIST_EXISTS),
+                            &[&artist_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2374,7 +2444,10 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(ARTIST_URLS_SQL, &[&artist_mbid])
+                        .query(
+                            client.statement(ARTIST_URLS_SQL, compact::ARTIST_URLS),
+                            &[&artist_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2401,7 +2474,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(RECORDING_EXISTS_SQL, &[&recording_mbid])
+                        .query_opt(
+                            client.statement(RECORDING_EXISTS_SQL, compact::RECORDING_EXISTS),
+                            &[&recording_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2411,7 +2487,10 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(RECORDING_VIDEOS_SQL, &[&recording_mbid])
+                        .query(
+                            client.statement(RECORDING_VIDEOS_SQL, compact::RECORDING_VIDEOS),
+                            &[&recording_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2438,7 +2517,10 @@ mod http_layer {
                 let client = self.connect().await?;
                 let exists = budgeted(async {
                     client
-                        .query_opt(RECORDING_EXISTS_SQL, &[&recording_mbid])
+                        .query_opt(
+                            client.statement(RECORDING_EXISTS_SQL, compact::RECORDING_EXISTS),
+                            &[&recording_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
@@ -2448,7 +2530,10 @@ mod http_layer {
                 }
                 let rows = budgeted(async {
                     client
-                        .query(RECORDING_ISRCS_SQL, &[&recording_mbid])
+                        .query(
+                            client.statement(RECORDING_ISRCS_SQL, compact::RECORDING_ISRCS),
+                            &[&recording_mbid],
+                        )
                         .await
                         .map_err(query_failed)
                 })
