@@ -751,18 +751,27 @@ issued by an admin, and with no admin promoted yet nobody — including the
 owner — can sign up. The flip is a separate operator env action taken
 last, on the invite-management work, after a first invite can be issued.
 
-For production, use the protected `production-feature-arm` workflow phase
-`owner-bootstrap` on the reviewed main SHA. Use the same backup, restore
-rehearsal, database admission window and migrator credential custody as
-`app-migrate`. Add `PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production
-Environment for this phase only. Use the digest of the invitation already
+For production, first launch already sets `INVITES_REQUIRED` and issues
+the owner's email-bound launch invitation, so the order is: owner redeems
+that invitation and enrolls a passkey, apply any pending app migrations
+with `app-migrate`, then run the protected `production-feature-arm` phase
+`owner-bootstrap` on the reviewed main SHA. The phase refuses a ledger with
+pending migrations. Use the same backup, restore rehearsal, database
+admission window and migrator credential custody as `app-migrate`; the
+admission must also carry `"phase": "owner-bootstrap"` (or
+`"owner-bootstrap-restore"`), so one window cannot authorize the other. Add
+`PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production Environment
+for this phase only, and confirm before dispatch that no repository or
+organization secret has that name (GitHub would otherwise resolve it).
+Each invitation can promote once, and its audit row records the invitation. Use the digest of the invitation already
 issued by the first-launch workflow and confirm the owner has successfully
 redeemed it and enrolled a passkey. The transaction verifies the redeemed
 email-bound invitation, the enrolled passkey and the absence of another
 admin, then records only the role change and its audit. Withdraw the digest
 and migrator custody after the run. If it needs undo before the new admin
 issues any invites, use the same protected procedure with
-`owner-bootstrap-restore` and a fresh review and backup. Confirm the role
+`owner-bootstrap-restore` and a fresh review and a backup taken after the
+promotion. Restore only undoes the account's latest role change. Confirm the role
 and audit state using read-only queries after either run.
 
 For staging, run the reviewed operator step in one transaction (replace
@@ -1638,7 +1647,7 @@ temporary production Environment authority that is withdrawn afterwards.
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
    `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
-   phases refuse them); afterwards, whatever the outcome, delete both and revoke the migrator
+   phases refuse them, except the two owner phases below); afterwards, whatever the outcome, delete both and revoke the migrator
    password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
    `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
    with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before

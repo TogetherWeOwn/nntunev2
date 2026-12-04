@@ -110,6 +110,31 @@ class SuccessorMigration(unittest.TestCase):
             with self.subTest(after=label), self.assertRaises(ValueError):
                 self.run_successor(environment(admission()), rows=(LEDGER, after))
 
+    def test_owner_bootstrap_requires_its_phase_and_the_complete_ledger(self):
+        roles, original = [], production_migrate.set_bootstrap_owner_role
+        production_migrate.set_bootstrap_owner_role = lambda *args, **kwargs: roles.append((args[2:], kwargs["restore"]))
+        self.addCleanup(setattr, production_migrate, "set_bootstrap_owner_role", original)
+
+        def run(phase, *, restore=False, ledger=LEDGER):
+            env = environment(admission(phase=phase), PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256="f" * 64)
+            query = lambda connection, sql: (json.dumps(ledger) if sql == production_migrate.LEDGER_ROWS else
+                                             "t" if sql in (production_migrate.LEDGER_GUARD,
+                                                            production_migrate.LAUNCH_ANCHORS)
+                                             else "16384:nntunev2_production")
+            production_migrate.bootstrap_owner(env, restore=restore, now=lambda: NOW, query=query)
+
+        for label, phase, restore, ledger in (("restore receipt", "owner-bootstrap-restore", False, LEDGER),
+                                              ("promotion receipt", "owner-bootstrap", True, LEDGER),
+                                              ("migration receipt", None, False, LEDGER),
+                                              ("pending migration", "owner-bootstrap", False, LEDGER[:-1])):
+            with self.subTest(label), self.assertRaises(ValueError):
+                run(phase, restore=restore, ledger=ledger)
+        self.assertEqual(roles, [])
+        run("owner-bootstrap")
+        run("owner-bootstrap-restore", restore=True)
+        expected = (NOW + 1800 - production_migrate.KILL_RESERVE, NOW - 120)
+        self.assertEqual(roles, [(expected, False), (expected, True)])
+
     def test_refuses_duplicate_admission_fields(self):
         with self.assertRaises(ValueError):
             self.run_successor(dict(environment(admission()), PRODUCTION_DATABASE_ADMISSION='{"sha": 1, "sha": 2}'))
@@ -195,7 +220,8 @@ class Workflow(unittest.TestCase):
 
     def test_database_change_runs_only_the_admitted_operation(self):
         block = step("Apply the authorized app database change inside the reviewed backup window")
-        self.assertIn("if: inputs.phase == 'app-migrate'", block)
+        self.assertIn("if: inputs.phase == 'app-migrate' || inputs.phase == 'owner-bootstrap' || "
+                      "inputs.phase == 'owner-bootstrap-restore'\n", block)
         for phase, operation in (("app-migrate", "successor"), ("owner-bootstrap", "owner-bootstrap"),
                                  ("owner-bootstrap-restore", "owner-bootstrap-restore")):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:

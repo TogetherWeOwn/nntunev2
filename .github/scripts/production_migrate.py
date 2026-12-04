@@ -227,20 +227,27 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
     ledger_prefix(root, connection, query, complete=True)
 
 
-def set_bootstrap_owner_role(connection, invite_hash, deadline, *, restore=False, query=psql):
-    if not re.fullmatch(r"[a-f0-9]{64}", invite_hash) or type(deadline) is not int:
+def set_bootstrap_owner_role(connection, invite_hash, deadline, backup_at, *, restore=False, query=psql):
+    if (not re.fullmatch(r"[a-f0-9]{64}", invite_hash) or type(deadline) is not int
+            or type(backup_at) is not int):
         raise ValueError("Invalid owner bootstrap authorization")
     old_role, new_role = ("admin", "member") if restore else ("member", "admin")
-    restored_guard = """
-          AND EXISTS (
-              SELECT 1 FROM public.audit_log a
-              WHERE a.subject_user_id = u.id AND a.action = 'user.role_changed' AND a.ok
-                AND a.details @> '{"old":"member","new":"admin","via":"protected-owner-bootstrap"}'
-          )
+    # Restore must undo the effective promotion by this invite, taken before the restore's backup.
+    restored_guard = f"""
+          AND (SELECT a.details @> jsonb_build_object('old', 'member', 'new', 'admin',
+                         'via', 'protected-owner-bootstrap', 'invite_id', i.id) AND a.at < {backup_at}
+               FROM public.audit_log a
+               WHERE a.subject_user_id = u.id AND a.action = 'user.role_changed' AND a.ok
+               ORDER BY a.at DESC, a.id DESC LIMIT 1)
           AND NOT EXISTS (SELECT 1 FROM public.invite_codes child WHERE child.issued_by = u.id)
     """ if restore else """
           AND EXISTS (
               SELECT 1 FROM public.webauthn_credentials w WHERE w.user_id = u.id FOR KEY SHARE
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM public.audit_log a
+              WHERE a.action = 'user.role_changed' AND a.details @> jsonb_build_object(
+                  'via', 'protected-owner-bootstrap', 'invite_id', i.id)
           )
     """
     changed = query(connection, f"""
@@ -258,12 +265,13 @@ def set_bootstrap_owner_role(connection, invite_hash, deadline, *, restore=False
               AND NOT EXISTS (SELECT 1 FROM public.users other WHERE other.role = 'admin' AND other.id <> u.id)
               AND extract(epoch FROM clock_timestamp()) < {deadline}
               {restored_guard}
-            RETURNING u.id
+            RETURNING u.id, i.id AS invite_id
         )
         INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
         SELECT id, 'user.role_changed', true, 'ops-bootstrap',
                floor(extract(epoch FROM statement_timestamp()))::bigint, id,
-               jsonb_build_object('old', '{old_role}', 'new', '{new_role}', 'via', 'protected-owner-bootstrap')
+               jsonb_build_object('old', '{old_role}', 'new', '{new_role}', 'via', 'protected-owner-bootstrap',
+                                  'invite_id', invite_id)
         FROM changed RETURNING 'ok';
     """, single_transaction=True)
     if changed.strip() != "ok":
@@ -271,10 +279,13 @@ def set_bootstrap_owner_role(connection, invite_hash, deadline, *, restore=False
 
 
 def bootstrap_owner(env, *, restore=False, now=time.time, query=psql):
-    root, _, _, connection, deadline = successor_target(env, now, query)
+    root, receipt, _, connection, deadline = successor_target(env, now, query)
+    # The admission names its phase, so a promotion's backup window cannot authorize a restore.
+    if receipt.get("phase") != ("owner-bootstrap-restore" if restore else "owner-bootstrap"):
+        raise ValueError("Database admission is not for this owner phase")
     ledger_prefix(root, connection, query, complete=True)
     set_bootstrap_owner_role(connection, env["PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256"],
-                             deadline, restore=restore, query=query)
+                             deadline, receipt["backup"]["created_at"], restore=restore, query=query)
 
 
 if __name__ == "__main__":

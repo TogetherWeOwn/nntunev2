@@ -34,6 +34,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 
 import apply_migration
 import production_migrate
@@ -122,8 +123,9 @@ def run_owner_invitation_case(env):
     """)
     invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
 
-    def bootstrap(*, digest=invite_hash, deadline=253402300799, restore=False):
-        production_migrate.set_bootstrap_owner_role(env, digest, deadline, restore=restore)
+    def bootstrap(*, digest=invite_hash, deadline=253402300799, backup_at=None, restore=False):
+        backup_at = int(time.time()) + 60 if backup_at is None else backup_at
+        production_migrate.set_bootstrap_owner_role(env, digest, deadline, backup_at, restore=restore)
 
     def expect_bootstrap_refused(**kwargs):
         before = scalar(env, "SELECT count(*) FROM public.audit_log;")
@@ -148,12 +150,15 @@ def run_owner_invitation_case(env):
     bootstrap()
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
     expect_bootstrap_refused()
+    expect_bootstrap_refused(restore=True, backup_at=1)  # The restore backup predates the promotion.
     bootstrap(restore=True)
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
     expect_bootstrap_refused(restore=True)
+    expect_bootstrap_refused()  # One promotion per invite, even after a restore.
     assert scalar(env, """
         SELECT count(*) = 2 AND bool_and(subject_user_id = 'owner' AND ok
-            AND action = 'user.role_changed' AND details->>'via' = 'protected-owner-bootstrap')
+            AND action = 'user.role_changed' AND details->>'via' = 'protected-owner-bootstrap'
+            AND details->'invite_id' = (SELECT to_jsonb(id) FROM public.invite_codes))
         FROM public.audit_log;
     """) == "t"
     print("apply-migration-postgres: passed protected-owner-role-change")
