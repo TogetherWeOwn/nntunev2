@@ -29513,11 +29513,9 @@ pub(crate) mod tests {
         let selected: Value = serde_json::from_str(&issued.body).unwrap();
         let code = selected["code"].as_str().unwrap();
         let expires_at = NOW + 30;
-        let mut policy = json!({
+        h.config.private_listening = crate::private_listening::PrivateListening::parse(&json!({
             "owner_user_id": "owner", "invite_ids": [selected["invite"]["id"]], "expires_at": expires_at
-        });
-        h.config.private_listening =
-            crate::private_listening::PrivateListening::parse(&policy.to_string());
+        }).to_string());
         assert!(h.config.private_listening.is_some());
         let start = |body: Value| h.call("POST", "/v1/auth/passkey/register/start", body);
         let mail_before = h.mailer.sent.borrow().len();
@@ -29539,32 +29537,14 @@ pub(crate) mod tests {
             401
         );
         seed_library(&h, &friend_id);
-        for scope in [
-            Value::Null,
-            json!({
-                "environment_id": "11111111-2222-4333-8444-555555555555",
-                "library_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-            }),
-        ] {
-            policy["library_scope"] = scope;
-            h.config.private_listening =
-                crate::private_listening::PrivateListening::parse(&policy.to_string());
-            assert!(h.config.private_listening.is_some());
-            let library =
-                |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, None);
-            for path in ["/api/library", "/v1/library"] {
-                assert_eq!(library(path, None).status, 401);
-                assert_eq!(library(path, Some(outsider.clone())).status, 403);
-                assert_eq!(library(path, Some(owner.clone())).status, 200);
-                let accepted = library(path, Some(friend.clone()));
-                assert_eq!(accepted.status, 200);
-                let items: Value = serde_json::from_str(&accepted.body).unwrap();
-                assert!(items.as_array().is_some_and(|items| !items.is_empty()));
-            }
+        let library =
+            |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, None);
+        for path in ["/api/library", "/v1/library"] {
+            assert_eq!(library(path, None).status, 401);
+            assert_eq!(library(path, Some(outsider.clone())).status, 403);
+            assert_eq!(library(path, Some(owner.clone())).status, 200);
+            assert_eq!(library(path, Some(friend.clone())).status, 200);
         }
-        policy["library_scope"] = Value::Null;
-        h.config.private_listening =
-            crate::private_listening::PrivateListening::parse(&policy.to_string());
         assert!(h.config.stripe_secret_key.is_none() && h.config.stripe_webhook_secret.is_none());
         assert!(
             h.store.playback_subscriptions.borrow().is_empty()

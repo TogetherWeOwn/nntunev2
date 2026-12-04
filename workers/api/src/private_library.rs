@@ -242,9 +242,7 @@ pub(crate) async fn page(
             include_str!("private_library_projection.sql"),
             ", s.accepted_seq, s.track_id ",
             include_str!("private_library_owner_page.sql"),
-            " ORDER BY s.accepted_seq DESC, s.track_id LIMIT $8",
-            ") SELECT page.*, access.allowed FROM access LEFT JOIN page ON true ",
-            "ORDER BY page.accepted_seq DESC, page.track_id"
+            include_str!("private_library_page_end.sql")
         )
     } else {
         concat!(
@@ -256,9 +254,7 @@ pub(crate) async fn page(
             include_str!("private_library_projection.sql"),
             ", a.accepted_seq, a.track_id ",
             include_str!("private_library_page.sql"),
-            " ORDER BY a.accepted_seq DESC, a.track_id LIMIT $8",
-            ") SELECT page.*, access.allowed FROM access LEFT JOIN page ON true ",
-            "ORDER BY page.accepted_seq DESC, page.track_id"
+            include_str!("private_library_page_end.sql")
         )
     };
     let rows = db
