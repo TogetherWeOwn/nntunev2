@@ -18,12 +18,21 @@ import test_site_sweep as sweep
 PROJECT = "nntunev2"
 DATABASE = re.compile(r"ts-nntunev2-[a-z0-9]{1,32}-db", re.ASCII)
 MARKER = "nntune-test-site:"
+FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
 
 
 class NNTuneCloudflare(sweep.Cloudflare):
     def get_all(self, path, key=None):
         # NNTune has no D1 sites and its deployment token has no D1 permission.
         return [] if path == "d1/database" else super().get_all(path, key)
+
+    def delete(self, path):
+        if re.fullmatch(r"r2/buckets/ts-nntunev2-[a-z0-9]{1,32}-audio", path):
+            for name in FIXTURE_NAMES:
+                result = super().delete(f"{path}/objects/{name}")
+                if not result[0]:
+                    return result
+        return super().delete(path)
 
 
 class Databases:
@@ -34,7 +43,7 @@ class Databases:
         for line in self.query("""
             SELECT json_build_array(oid::bigint, datname, shobj_description(oid, 'pg_database'))
             FROM pg_database
-            WHERE datdba = current_user::regrole AND datname LIKE 'ts-nntunev2-%-db';
+            WHERE pg_get_userbyid(datdba) = current_user AND datname LIKE 'ts-nntunev2-%-db';
         """).splitlines():
             oid, name, comment = json.loads(line)
             if not DATABASE.fullmatch(name) or not isinstance(oid, int) or oid <= 0:
@@ -62,7 +71,7 @@ class Databases:
         self.query(f"""
             SELECT pg_advisory_lock(hashtextextended('{name}', 0));
             SELECT $test_site${ddl}$test_site$ FROM pg_database
-            WHERE oid = {oid} AND datname = '{name}' AND datdba = current_user::regrole {condition}
+            WHERE oid = {oid} AND datname = '{name}' AND pg_get_userbyid(datdba) = current_user {condition}
             \\gexec
         """)
 
@@ -71,6 +80,8 @@ class Databases:
         try:
             self.guarded(oid, name, f'DROP DATABASE "{name}"')
             if not self.query(f"SELECT 1 FROM pg_database WHERE datname = '{name}';").strip():
+                runtime = name.removesuffix('-db') + '-runtime'
+                self.query(f'DROP ROLE IF EXISTS "{runtime}";')
                 return True, "absent", {}
         except ApplyError:
             pass

@@ -1,0 +1,125 @@
+# guards: paths
+name: deploy-test-site
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/*deploy_test_site.py'
+      - '.github/scripts/test_site_gateway.mjs'
+      - '.github/workflows/deploy-test-site.yml'
+  workflow_dispatch:
+    inputs:
+      lane: {description: 'Site key (pr<number> or lowercase row slug)', required: true, type: string}
+      pr: {description: Open same-repository PR number, required: true, type: string}
+      sha: {description: Exact reviewed PR head SHA, required: true, type: string}
+      lane_reset: {description: Sweep the named site before rebuilding, default: false, type: boolean}
+
+permissions: {contents: read, pull-requests: read}
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_deploy_test_site.py'
+      - run: node --check .github/scripts/test_site_gateway.mjs
+
+  build:
+    needs: tests
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&
+      github.run_attempt == 1 && vars.TEST_SITES_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs: {source: '${{ steps.admit.outputs.source }}'}
+    steps:
+      - name: Admit the exact source
+        id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+          SITE_KEY: ${{ inputs.lane }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]{0,8}$ && "$SHA" =~ ^[a-f0-9]{40}$ && "$SITE_KEY" =~ ^[a-z0-9]{1,32}$ ]]
+          if [[ "$SITE_KEY" =~ ^pr[0-9]+$ ]]; then test "$SITE_KEY" = "pr$PR"; fi
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" \
+              '.state == "open" and .base.ref == "main" and .head.sha == $sha and .head.repo.full_name == $repo' >/dev/null
+          printf 'source=%s\n' "$SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: '${{ steps.admit.outputs.source }}', persist-credentials: false}
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.7
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Build and package Web and API without deployment credentials
+        env:
+          SOURCE: ${{ steps.admit.outputs.source }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          pnpm --dir apps/web install --frozen-lockfile
+          pnpm --dir apps/web build
+          python3 -I .github/scripts/worker_rust_provenance.py rust
+          python3 -I .github/scripts/worker_tools.py install
+          (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-api.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-api.log"
+          git diff --exit-code -- workers/api/Cargo.lock
+          mkdir "$RUNNER_TEMP/site-artifact"
+          cp -a apps/web/.svelte-kit/cloudflare "$RUNNER_TEMP/site-artifact/web"
+          cp -a workers/api/build/worker "$RUNNER_TEMP/site-artifact/api"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-site-build
+          path: ${{ runner.temp }}/site-artifact
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-ts-${{ inputs.lane }}
+      cancel-in-progress: false
+    environment: {name: staging, deployment: false}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: test-site-build
+          path: ${{ runner.temp }}/site-artifact
+      - *pnpm
+      - *node
+      - run: pnpm --dir apps/web install --frozen-lockfile --ignore-scripts
+      - name: Deploy and smoke the test site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
+          TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+          WORKERS_DEV_SUBDOMAIN: ${{ vars.WORKERS_DEV_SUBDOMAIN }}
+          SITE_KEY: ${{ inputs.lane }}
+          SOURCE: ${{ needs.build.outputs.source }}
+          RESET: ${{ inputs.lane_reset }}
+        run: |
+          set -euo pipefail
+          date -u +'%FT%TZ'
+          if [[ "$RESET" == true ]]; then
+            python3 .github/scripts/nntune_test_site_sweep.py --apply --only "ts-nntunev2-$SITE_KEY" --expire-now
+          fi
+          python3 .github/scripts/deploy_test_site.py "$SITE_KEY" "$SOURCE" "$WORKERS_DEV_SUBDOMAIN" \
+            "$RUNNER_TEMP/site-artifact" | tee -a "$GITHUB_STEP_SUMMARY"
+          date -u +'%FT%TZ'
