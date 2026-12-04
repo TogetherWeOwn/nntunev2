@@ -110,6 +110,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
+          TEST_SITE_KEY_SEED: ${{ secrets.TEST_SITE_KEY_SEED }}
           TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
           WORKERS_DEV_SUBDOMAIN: ${{ vars.WORKERS_DEV_SUBDOMAIN }}
           SITE_KEY: ${{ inputs.lane }}

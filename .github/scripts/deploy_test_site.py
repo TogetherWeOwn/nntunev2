@@ -3,6 +3,7 @@
 
 import datetime as dt
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -109,6 +110,10 @@ def deploy(key, sha, subdomain, artifact):
     config = site_settings(key, sha, subdomain, '')
     site = config['name'].removesuffix('-web')
     host = config['vars']['RP_ID']
+    seed = os.environ['TEST_SITE_KEY_SEED']
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', seed):
+        raise ValueError('test-site key seed is missing or malformed')
+    key = hmac.new(seed.encode(), f'{site}:{sha}'.encode(), 'sha256').hexdigest()[:43]
     cloud = NNTuneCloudflare(os.environ['CLOUDFLARE_API_TOKEN'], os.environ['CLOUDFLARE_ACCOUNT_ID'])
     fixtures = list(fixture_objects())
     origin = seed_database(site, secrets.token_urlsafe(32), fixtures)
@@ -129,7 +134,6 @@ def deploy(key, sha, subdomain, artifact):
     work = Path(artifact).resolve()
     (work / 'gateway.mjs').write_bytes(Path('.github/scripts/test_site_gateway.mjs').read_bytes())
     (work / 'wrangler.json').write_text(json.dumps(config))
-    key = secrets.token_urlsafe(32)
     path = work / 'secrets.json'
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
         json.dump({'TEST_SITE_KEY': key, 'SESSION_SECRET_BASE64': secrets.token_urlsafe(32),
