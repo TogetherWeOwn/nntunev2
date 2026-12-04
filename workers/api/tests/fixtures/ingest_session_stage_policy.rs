@@ -25,3 +25,35 @@ fn bounds_and_authenticates_a_staging_grant() {
     body["credentials"] = serde_json::json!([grant, grant]);
     assert!(StagePolicy::parse(&body.to_string()).is_none());
 }
+
+#[test]
+fn production_fulfilment_needs_each_playback_pin_and_switch() {
+    let pins = [
+        "12345678-1234-4123-8123-123456789ab1",
+        "12345678-1234-4123-8123-123456789ab2",
+        "12345678-1234-4123-8123-123456789ab3",
+        "12345678-1234-4123-8123-123456789ab4",
+    ];
+    let [environment, library, configuration, root_version] = pins.map(|pin| uuid(pin).unwrap());
+    let policy = StagePolicy {
+        environment,
+        library,
+        configuration,
+        root_version,
+        credentials: Vec::new(),
+    };
+    let root = [7; 32];
+    let supplied = pins.map(Some);
+    let admits = |playback, audio, pins, playback_root| {
+        policy.admits_production_fulfilment(playback, audio, pins, &root, playback_root)
+    };
+    assert!(admits(Some("true"), Some("1"), supplied, &root));
+    assert!(!admits(Some("false"), Some("1"), supplied, &root));
+    assert!(!admits(Some("true"), None, supplied, &root));
+    assert!(!admits(Some("true"), Some("1"), supplied, &[8; 32]));
+    for index in 0..supplied.len() {
+        let mut wrong = supplied;
+        wrong[index] = supplied[(index + 1) % supplied.len()];
+        assert!(!admits(Some("true"), Some("1"), wrong, &root));
+    }
+}

@@ -33,7 +33,7 @@ use crate::{
 use super::{
     publication,
     pull::{refuse, retry},
-    HandoffError, IngestStatus, VerifiedFile,
+    HandoffError, IngestStatus, VerifiedFile, OWNERLESS_CATALOGUE_SQL,
 };
 
 pub(super) struct ProgrammaticSink<'a> {
@@ -100,9 +100,7 @@ impl<'a> ProgrammaticSink<'a> {
                 async {
                     writer
                         .query_typed_opt(
-                            "SELECT 1 FROM public.storage_library_namespaces
-                             WHERE (environment_id, id) = ($1::text::uuid, $2::text::uuid)
-                               AND owner_id IS NULL",
+                            OWNERLESS_CATALOGUE_SQL,
                             &[
                                 (&uuid_text(scope.environment), Type::TEXT),
                                 (&uuid_text(scope.library), Type::TEXT),

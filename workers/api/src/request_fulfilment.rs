@@ -79,6 +79,13 @@ pub use transitions::POLL_SECS;
 pub use worker::{run_tick, TickReport};
 pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
 
+#[cfg(any(
+    all(test, feature = "postgres-tests"),
+    all(target_arch = "wasm32", feature = "encrypted-upload-caller")
+))]
+const OWNERLESS_CATALOGUE_SQL: &str = "SELECT 1 FROM public.storage_library_namespaces
+    WHERE (environment_id, id) = ($1::text::uuid, $2::text::uuid) AND owner_id IS NULL";
+
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};
 

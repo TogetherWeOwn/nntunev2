@@ -84,6 +84,24 @@ impl StagePolicy {
         }
         admitted
     }
+
+    #[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+    fn admits_production_fulfilment(
+        &self,
+        playback: Option<&str>,
+        source_audio: Option<&str>,
+        pins: [Option<&str>; 4],
+        ingest_root: &[u8; 32],
+        playback_root: &[u8; 32],
+    ) -> bool {
+        playback == Some("true")
+            && source_audio == Some("1")
+            && pins
+                .into_iter()
+                .zip([self.environment, self.library, self.configuration, self.root_version])
+                .all(|(value, pin)| value.and_then(uuid) == Some(pin))
+            && bool::from(ingest_root.ct_eq(playback_root))
+    }
 }
 
 #[cfg(test)]
@@ -103,7 +121,7 @@ pub mod worker {
         handlers::{private_trial::registration::connect_role_in_database, StoreError},
         ingest_session_auth::{Action, Grant},
         ingest_session_caller::{CurrentAuthorization, AUTHORITY_TIMEOUT_MS},
-        ingest_session_http::{uuid, DatabaseTarget, PRODUCTION_TARGET},
+        ingest_session_http::{DatabaseTarget, PRODUCTION_TARGET},
         ingest_session_key::CreateScope,
         native_rest::Pepper,
         storage_digest_read::uuid_text,
@@ -151,25 +169,23 @@ pub mod worker {
             }
             let runtime = Self::with_policy(env, "REQUEST_FULFILMENT_INGEST_POLICY")?;
             let pins = [
-                ("PRIVATE_PLAYBACK_ENVIRONMENT", runtime.policy.environment),
-                ("PRIVATE_PLAYBACK_LIBRARY", runtime.policy.library),
-                ("PRIVATE_PLAYBACK_S3_CONFIGURATION", runtime.policy.configuration),
-                ("PRIVATE_PLAYBACK_ROOT_VERSION", runtime.policy.root_version),
-            ];
+                "PRIVATE_PLAYBACK_ENVIRONMENT",
+                "PRIVATE_PLAYBACK_LIBRARY",
+                "PRIVATE_PLAYBACK_S3_CONFIGURATION",
+                "PRIVATE_PLAYBACK_ROOT_VERSION",
+            ]
+            .map(|name| var(env, name));
             let playback_root = Zeroizing::new(hex::<32>(&secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?)?);
-            if var(env, "PRIVATE_PLAYBACK_ENABLED").as_deref() != Some("true")
-                || var(env, "REQUEST_FULFILMENT_SOURCE_AUDIO").as_deref() != Some("1")
-                || pins
-                    .into_iter()
-                    .any(|(name, pin)| var(env, name).as_deref().and_then(uuid) != Some(pin))
-                || !bool::from(subtle::ConstantTimeEq::ct_eq(
-                    Self::root(env)?.as_slice(),
-                    playback_root.as_slice(),
-                ))
-            {
-                return None;
-            }
-            Some(runtime)
+            runtime
+                .policy
+                .admits_production_fulfilment(
+                    var(env, "PRIVATE_PLAYBACK_ENABLED").as_deref(),
+                    var(env, "REQUEST_FULFILMENT_SOURCE_AUDIO").as_deref(),
+                    pins.each_ref().map(Option::as_deref),
+                    &Self::root(env)?,
+                    &playback_root,
+                )
+                .then_some(runtime)
         }
 
         pub fn credential(&self, bearer: &str) -> Option<&str> {
