@@ -544,6 +544,35 @@ test('first-release switch-off recovers maintenance from a fresh runner and repe
   assert.equal(transport.calls.filter((method) => method === 'POST').length, 1);
 });
 
+test('protected recovery restores interrupted 5% and 50% rollouts only from the recorded prefix', async (t) => {
+  for (const [percent, completedLaterStages] of [[5, 2], [50, 1]]) {
+    await t.test(`${percent}%`, async (t) => {
+      const transport = finalSmokeFixture(t, rollbackFixture);
+      await transport.run('record');
+      transport.shift();
+      transport.rows.splice(0, completedLaterStages);
+      const { fresh, enter } = recoveryFixture(t, transport, 'timed_out');
+      const baseline = transport.rows.at(-1);
+      const baselineId = baseline.id;
+      baseline.id = transport.id(9);
+      await assert.rejects(enter(fresh('13')), /newer or foreign/);
+      baseline.id = baselineId;
+
+      if (percent === 50) {
+        const [canary] = transport.rows.splice(1, 1);
+        await assert.rejects(enter(fresh('14')), /newer or foreign/);
+        transport.rows.splice(1, 0, canary);
+      }
+      assert.equal(transport.calls.filter((method) => method === 'POST').length, 0);
+
+      assert.match(await enter(fresh('15')), /maintenance allocation verified/);
+      assert.deepEqual(transport.rows[0].versions, [{ version_id: version, percentage: 100 }]);
+      assert.match(await enter(fresh('16')), /already verified/);
+      assert.equal(transport.calls.filter((method) => method === 'POST').length, 1);
+    });
+  }
+});
+
 test('recovery refuses a readable rollback intent for another build', async (t) => {
   const pinned = finalSmokeFixture(t, rollbackFixture);
   const other = finalSmokeFixture(t, { ...rollbackFixture, sha: 'e'.repeat(40) });

@@ -127,8 +127,11 @@ at the rounded cutoff, then an open-ended range starting on the next UTC date.
 The ranges do not overlap and the open tail includes runs after the journey
 opened. Each event's five all-time unresolved searches have no date filter.
 
-Each query must return a complete, stable-count, duplicate-free listing below
-GitHub's 1,000-result search ceiling (up to ten pages, 4 MiB per page). A recent
+When the first page reaches GitHub's 1,000-result ceiling, split that creation
+range at a UTC date boundary and keep the last range open. A single saturated
+day or a saturated exact-SHA or all-time status query refuses admission.
+Each resulting query must return a complete, stable-count, duplicate-free
+listing below the ceiling (up to ten pages, 4 MiB per page). A recent
 unresolved run can appear in both searches, but both records must agree. Out-of-scope
 rows, missing pages, inconsistent counts, ceiling exhaustion, malformed evidence
 or expiry of the shared 120-second network deadline refuse admission. The

@@ -1564,10 +1564,16 @@ For later releases, replace `maintenance` with `previous` containing `version`,
 `deployment`, `sha`, and full `tag`. Sealing requires 100% allocation and build smoke.
 
 Failed final smoke invokes the same-job restore and leaves the release red.
-For regression during the 30-minute watch or interruption at 100%, dispatch
-`recover-worker` on `main` with the promoted `sha` and original `recovery_run_id`
-(attempt 1). Keep the original custody, key, accepted SHA and writer freeze.
-The approval and shared mutation lock apply even with new deployments disabled.
+For regression during the 30-minute watch or an interruption at 5%, 50%, or
+100%, dispatch `recover-worker` on `main` with the promoted `sha` and original
+`recovery_run_id` (attempt 1). Recovery verifies the exact rollout stages
+from the pinned baseline through the current allocation. Keep the original
+custody, key, accepted SHA and writer freeze. The approval and shared mutation
+lock apply even with new deployments disabled.
+
+If the gradual promotion action already restored the pinned version, verify
+the allocation and provider audit read-only. Protected recovery requires the
+interrupted rollout or its own recorded restore at the head of the history.
 
 Recovery verifies the intent and rollout before reservation. The plan expires
 after two minutes. Reconcile an expired or ambiguous reservation against audit.

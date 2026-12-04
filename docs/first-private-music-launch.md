@@ -245,11 +245,11 @@ Access writers as required by [protected recovery](ops.md#protected-production-w
    new deployments. Keep the private restriction in force. Unsetting
    `PRIVATE_LISTENING_COHORT` by itself returns playback to the paid gate.
 2. A failed final smoke uses the same-job restore when the allocation is pinned.
-   For a regression during the watch or an interruption at 100%, use a fresh
-   `deploy-production.yml` dispatch on `main` with `mode=recover-worker`, the
-   promoted `sha` and the original `recovery_run_id` (attempt 1). Retain the
-   accepted SHA, original hostname, rollback custody, sealed intent, key and
-   writer freeze through readback.
+   For a regression during the watch or an interruption at 5%, 50%, or 100%,
+   use a fresh `deploy-production.yml` dispatch on `main` with
+   `mode=recover-worker`, the promoted `sha` and the original `recovery_run_id`
+   (attempt 1). Retain the accepted SHA, original hostname, rollback custody,
+   sealed intent, key and writer freeze through readback.
    On an ambiguous result reconcile allocation, reservation and audit before
    any retry. [Protected recovery](https://github.com/TogetherWeOwn/nntunev2/pull/1783)
 3. Read back the pinned maintenance version at 100%, private Access denials
