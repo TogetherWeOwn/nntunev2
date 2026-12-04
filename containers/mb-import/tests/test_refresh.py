@@ -92,9 +92,9 @@ class RefreshTest(unittest.TestCase):
                 "BEGIN RAISE EXCEPTION 'fixture failure at commit'; END $$; "
                 "CREATE CONSTRAINT TRIGGER abort_refresh AFTER UPDATE ON mb_cc0_refresh_state "
                 "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION abort_refresh();")
-            with self.assertRaisesRegex(refresh.RefreshError, "mirror transaction") as failed:
+            with self.assertRaisesRegex(refresh.MirrorSqlError, "mirror transaction") as failed:
                 refresh.cycle(spool, work)
-            self.assertIn("fixture failure at commit", failed.exception.__cause__.stderr)
+            self.assertEqual(failed.exception.sqlstate, "P0001")
             self.assertEqual(sql("SELECT sequence FROM mb_cc0_refresh_state"), str(BASE))
             self.assertEqual(sql("SELECT count(*) FROM mb_track"), "4")
             self.assertEqual(sql("SELECT count(*) FROM mb_recording_isrc"), "2")

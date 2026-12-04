@@ -41,6 +41,12 @@ class RefreshError(Exception):
     pass
 
 
+class MirrorSqlError(RefreshError):
+    def __init__(self, sqlstate):
+        super().__init__("mirror transaction or connection failed")
+        self.sqlstate = sqlstate
+
+
 @dataclass(frozen=True)
 class Snapshot:
     directory: Path
@@ -199,13 +205,20 @@ def write_changes(sql, timestamp):
 
 def psql(*, statement=None, script=None):
     try:
-        command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
+        command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=sqlstate"]
         if statement is not None:
             command.extend(["-c", statement])
-        env = {**os.environ, "PGCONNECT_TIMEOUT": "15", "PGGSSENCMODE": "disable",
+        env = {**os.environ, "LC_ALL": "C", "PGCONNECT_TIMEOUT": "15", "PGGSSENCMODE": "disable",
                "PGOPTIONS": "-c lock_timeout=15000 -c statement_timeout=300000"}
         result = subprocess.run(command, stdin=script, capture_output=True, env=env,
                                 check=True, text=True, timeout=3600)
+    except subprocess.CalledProcessError as error:
+        # Report only the server's SQLSTATE. Even terse connection errors can
+        # include connection details, so never return raw stderr.
+        match = re.search(r"^ERROR: +([0-9A-Z]{5})$", error.stderr or "", re.MULTILINE)
+        if match:
+            raise MirrorSqlError(match[1]) from None
+        raise RefreshError("mirror transaction or connection failed") from None
     except subprocess.SubprocessError as error:
         raise RefreshError("mirror transaction or connection failed") from error
     return result.stdout.strip()

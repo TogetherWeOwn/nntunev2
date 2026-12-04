@@ -2,6 +2,7 @@ import bz2
 import hashlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import live_alert
 import live_job as job
 from check_feed_access import read_token
+import refresh
 from refresh import RefreshError
 
 
@@ -77,6 +79,31 @@ class JobTest(unittest.TestCase):
                 self.assertNotIn("private diagnostic", output.getvalue())
                 self.assertEqual(alert.call_args.kwargs["input"], output.getvalue())
                 self.assertEqual(alert.call_args.kwargs["env"], {})
+
+    def test_mirror_failure_report_uses_sqlstate_and_omits_raw_stderr(self):
+        argv = ["--work", str(self.work), "run", "--keyring", "fixture", "--signer", "A" * 40,
+                "--alert-command", "fixture-alert"]
+
+        def failed_cycle(_args, _report):
+            refresh.psql(statement="SELECT 1")
+
+        for stderr, sqlstate in (
+            ("ERROR:  57014\nDETAIL: synthetic connection detail\n", "57014"),
+            ("psql: error: synthetic connection detail\n", None),
+        ):
+            error = subprocess.CalledProcessError(3, ["psql"], stderr=stderr)
+            with (
+                self.subTest(sqlstate=sqlstate),
+                patch.object(job, "cycle", side_effect=failed_cycle),
+                patch.object(job.subprocess, "run", side_effect=[error, None]) as run,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                self.assertEqual(job.main(argv), 1)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["event"], "mirror_replay_failed")
+                self.assertEqual(report.get("sqlstate"), sqlstate)
+                self.assertNotIn("synthetic connection detail", output.getvalue())
+                self.assertEqual(run.call_args.kwargs["input"], output.getvalue())
 
     def test_cycle_recovers_checkpoint_and_follows_advancing_feed(self):
         args = SimpleNamespace(work=self.work, token_file=self.work / "token",
