@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import production_ingest_database as step  # noqa: E402
+import request_fulfilment_database as fulfilment  # noqa: E402
 
 SEED = {
     "environment": "00000000-0000-4000-8000-000000000001", "library": "00000000-0000-4000-8000-000000000002",
@@ -19,6 +20,21 @@ SEED = {
 
 
 class ProductionIngestDatabaseTest(unittest.TestCase):
+    def test_request_fulfilment_grants_keep_the_writer_and_app_roles_separate(self):
+        sql = fulfilment.grants("production", "24680", "nntune_runtime_production.fixture")
+        self.assertIn("datname = 'nntunev2_production' AND oid = 24680", sql)
+        self.assertIn("rolconnlimit = 6", sql)
+        self.assertIn('GRANT USAGE ON SCHEMA public TO "nntune_fulfilment_ingest_production"', sql)
+        self.assertIn("ON public.ingest_session_reservations TO nntune_fulfilment_ingest_production", sql)
+        self.assertIn("BEFORE UPDATE ON %s", sql)
+        self.assertIn('ON public.fulfilment_jobs TO "nntune_runtime_production"', sql)
+        self.assertNotIn("TO nntune_ingest_session_auth", sql)
+        self.assertNotIn("TO nntune_ingest_session_writer", sql)
+        for oid, role in (("bad", "nntune_runtime_production"), ("24680", "postgres"),
+                          ("24680", "runtime;DROP"), ("24680", "nntune_fulfilment_ingest_production")):
+            with self.subTest(oid=oid, role=role), self.assertRaises(ValueError):
+                fulfilment.grants("production", oid, role)
+
     def test_seed_is_exact_and_bounded(self):
         self.assertEqual(step.seed({"PRODUCTION_PROGRAMMATIC_INGEST_SEED": json.dumps(SEED)}), SEED)
         for change in ({"extra": "x"}, {"environment": "00000000-0000-1000-8000-000000000001"},

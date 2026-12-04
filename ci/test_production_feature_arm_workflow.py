@@ -43,6 +43,7 @@ case "$2" in
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
   custody:*) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
+  restore-fulfilment-cron) [[ "$PRIOR_VERSION" == "$(cat "$STUB/serving")" ]] ;;
   prior) n=$(( $(cat "$STUB/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/reads"
          [[ "$SCENARIO" == late-activation && "$n" == 2 ]] && echo {NEW} > "$STUB/serving"
          echo "API_VERSION=$(cat "$STUB/serving")" ;;
@@ -195,17 +196,21 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "gh").write_text(f"#!/bin/bash\necho \"$*\" >> {tmp}/gh.calls\nexit 1\n")
             Path(tmp, "gh").chmod(0o755)
-            for veto, expect_gh in (("true", False), ("false", True)):
-                env = {"PATH": f"{tmp}:/usr/bin:/bin", "TRUSTED_MAIN": "true", "UNPROTECTED_APPROVAL": veto,
+            for approval, fulfilment in (("true", "false"), ("false", "true"), ("false", "false")):
+                env = {"PATH": f"{tmp}:/usr/bin:/bin", "TRUSTED_MAIN": "true", "UNPROTECTED_APPROVAL": approval,
+                       "UNPROTECTED_FULFILMENT": fulfilment,
                        "GITHUB_RUN_ATTEMPT": "1", "ENABLED": "true", "DEPLOY_SHA": "a" * 40,
                        "GITHUB_SHA": "a" * 40, "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}
                 calls = Path(tmp, "gh.calls")
                 if calls.exists():
                     calls.unlink()
                 result = subprocess.run(["bash", "-c", guard["run"]], env=env, capture_output=True, timeout=30)
-                with self.subTest(veto=veto):
+                with self.subTest(approval=approval, fulfilment=fulfilment):
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(calls.exists(), expect_gh)
+                    self.assertEqual(calls.exists(), approval == fulfilment == "false")
+        self.assertEqual(guard["env"]["UNPROTECTED_FULFILMENT"],
+                         "${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || "
+                         "vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}")
 
     def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
         for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):

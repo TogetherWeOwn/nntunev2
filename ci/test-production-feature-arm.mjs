@@ -109,6 +109,7 @@ function provider(bindings, streamBindings = streamOff, pool = 5, existing = [])
     if (path === script + '/subdomain') return { result: { enabled: false, previews_enabled: false } };
     if (path === script + '/versions/' + version) return { result: { id: version, resources: { bindings } } };
     if (path === script + '/settings') return { result: { observability: { redact_query_string: true } } };
+    if (path === script + '/schedules') return { result: { schedules: [] } };
     const config = path.match(/\/hyperdrive\/configs\/([0-9a-f]{32})$/)?.[1];
     if (config) {
       const user = { [auth]: env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN, [app]: env.PRODUCTION_DB_RUNTIME_LOGIN }[config] ??
@@ -134,6 +135,34 @@ test('arm readback requires both production ingest bindings, the arm and every i
   await assert.rejects(checkFeatureApi(provider(armed), { ...env, DEPLOY_SHA: 'f'.repeat(40) }, true), /base bindings/);
   await assert.rejects(checkFeatureApi(provider(armed), {
     ...env, PRODUCTION_PROGRAMMATIC_INGEST_AUTH_LOGIN: 'nntune_ingest_session_auth.aaaaaaaaaa' }, true), /login differs/);
+});
+
+test('fulfilment readback requires the scheduled owner queue, credentials and dedicated writer', async () => {
+  const fulfilmentDb = 'f'.repeat(32);
+  const bindings = [...armed.filter(row => row.name !== 'PRIVATE_PLAYBACK_ENABLED'),
+    plain('PRIVATE_PLAYBACK_ENABLED', 'true'), plain('PRIVATE_PLAYBACK_S3_BUCKET', 'nntune-prod'),
+    ...Object.entries(pins).map(([name, value]) => plain('PRIVATE_PLAYBACK_' + name, value)),
+    plain('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT', 'f'.repeat(64)),
+    { name: 'STREAM', type: 'service', service: 'nntune-stream' }, ...custody, secret('PRIVATE_LISTENING_COHORT'),
+    plain('REQUEST_FULFILMENT_ENABLED', '1'), plain('REQUEST_FULFILMENT_SOURCE_AUDIO', '1'),
+    { name: 'MB_DB', type: 'hyperdrive', id: '8'.repeat(32) },
+    { name: 'REQUEST_FULFILMENT_INGEST_DB', type: 'hyperdrive', id: fulfilmentDb },
+    ...['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'REQUEST_FULFILMENT_OWNER_ID',
+      'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'].map(secret)];
+  const settings = { ...env, ...playbackEnv, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'true',
+    PRODUCTION_REQUEST_FULFILMENT_DB_ID: fulfilmentDb, PRODUCTION_MB_HYPERDRIVE_ID: '8'.repeat(32) };
+  const cf = (rows, cron) => (path, ...args) => path.endsWith('/schedules')
+    ? { result: { schedules: cron ? [{ cron }] : [] } } : provider(rows, streamArmed)(path, ...args);
+  await checkFeatureApi(cf(bindings, '*/5 * * * *'), settings, true);
+  await assert.rejects(checkFeatureApi(cf(bindings, '*/10 * * * *'), settings, true), /cron differs/);
+  for (const missing of ['MB_DB', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER']) {
+    await assert.rejects(checkFeatureApi(cf(bindings.filter(row => row.name !== missing), '*/5 * * * *'),
+      settings, true), /(?:arm|MusicBrainz binding) differs/);
+  }
+  const fixture = { ...settings, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'false', MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: 'true' };
+  const fixtureBindings = bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'].includes(row.name));
+  await checkFeatureApi(cf(fixtureBindings), fixture, true);
+  await assert.rejects(checkFeatureApi(cf(fixtureBindings, '*/5 * * * *'), fixture, true), /cron differs/);
 });
 
 test('each ingest Hyperdrive pool stays below its login connection limit with headroom', async () => {

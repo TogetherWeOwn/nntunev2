@@ -267,14 +267,15 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertIn("WORKFLOW_REF: ${{ github.ref }}", apply)
         self.assertIn('"$WORKFLOW_REF" != "refs/heads/main"', apply)
         self.assertIn("must be dispatched from refs/heads/main; refusing", apply)
-        # Both driver invocations run with -E -s (no PYTHON* environment and
+        # All driver invocations use -E and -s (no PYTHON* environment and
         # no user site directory) so dispatch-supplied environment cannot
         # reach the trusted driver; any bare python3 invocation fails here.
         self.assertEqual(
             apply.count("python3 -E -s trusted/.github/scripts/staging_apply.py"),
             2,
         )
-        self.assertEqual(apply.count("python3 "), 2)
+        self.assertIn("python3 -EsB trusted/.github/scripts/request_fulfilment_database.py staging", apply)
+        self.assertEqual(apply.count("python3 "), 3)
         # all-pending walks manifest order and refuses on the first failure.
         self.assertIn("all-pending", apply)
         # The evidence step runs only once apply has started: a refused

@@ -16,6 +16,11 @@ const INGEST = {
 const INGEST_SECRETS = ['PROGRAMMATIC_INGEST_POLICY', 'PROGRAMMATIC_INGEST_MEDIA_ROOT',
   'PROGRAMMATIC_INGEST_DATABASE_OID', 'NATIVE_REST_PEPPER_BASE64', 'NATIVE_REST_PEPPER_VERSION',
   'KOFRA_S3_RW_ACCESS_KEY_ID', 'KOFRA_S3_RW_SECRET_ACCESS_KEY'];
+const FULFILMENT_DB = 'REQUEST_FULFILMENT_INGEST_DB';
+const FULFILMENT_CRON = '*/5 * * * *';
+const SOURCE_SECRETS = ['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'];
+const FULFILMENT_SECRETS = ['REQUEST_FULFILMENT_OWNER_ID',
+  'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'];
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
 const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED'];
@@ -27,7 +32,7 @@ const PLAYBACK_SECRETS = ['PRIVATE_PLAYBACK_ROOT_KEY', 'PRIVATE_PLAYBACK_CUSTODY
 const STREAM_READ_SECRETS = ['PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID', 'PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY'];
 // Wrangler inherits secrets across deploys, so each readback refuses the other Worker's credentials.
 const STREAM_NEVER = ['PRIVATE_PLAYBACK_READ_OBSERVATION', 'PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT',
-  'PRIVATE_LISTENING_COHORT', ...INGEST_SECRETS];
+  'PRIVATE_LISTENING_COHORT', ...INGEST_SECRETS, ...FULFILMENT_SECRETS, ...SOURCE_SECRETS, FULFILMENT_DB];
 const API_NEVER_READ = [...STREAM_READ_SECRETS, 'PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID',
   'PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY'];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
@@ -96,6 +101,14 @@ async function versionBindings(api, account, name) {
 
 const text = (byName, values) => Object.entries(values).every(([name, value]) => byName.get(name)?.text === value);
 const secrets = (byName, names) => names.every(name => byName.get(name)?.type === 'secret_text');
+
+async function fulfilmentCron(api, path) {
+  const { result } = await api(path);
+  const schedules = result?.schedules;
+  requireMatch(Array.isArray(schedules) && schedules.length <= 1 &&
+    schedules.every(schedule => schedule?.cron === FULFILMENT_CRON), 'Production fulfilment cron differs');
+  return schedules.length === 1;
+}
 
 // Read back the serving Stream version for the exact build and playback state.
 export async function checkFeatureStream(api, env, armed) {
@@ -168,6 +181,14 @@ async function checkIngestHyperdrive(api, target, env, kind) {
     'Production ingest Hyperdrive pool exceeds the login connection limit');
 }
 
+async function checkFulfilmentHyperdrive(api, account, env) {
+  const { PRODUCTION_REQUEST_FULFILMENT_DB_ID: hyperdrive, PRODUCTION_REQUEST_FULFILMENT_LOGIN: user } = env;
+  requireMatch(HEX.test(hyperdrive ?? '') &&
+    /^nntune_fulfilment_ingest_production\.[a-z0-9]{10,12}$/.test(user ?? ''),
+  'Production fulfilment Hyperdrive pin differs');
+  await checkIngestHyperdrive(api, { account, host: env.PRODUCTION_DB_HOST, user, hyperdrive }, env, 'WRITER');
+}
+
 // Two separate cache-disabled verify-full configurations, one per dedicated login.
 export async function provisionIngestHyperdrives(api, { account, host }, env) {
   const mtls = hyperdriveTlsPolicy(env);
@@ -236,6 +257,22 @@ export async function checkFeatureApi(api, env, armed) {
   requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
     : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
   if (headless(env, armed)) await checkStreamDomain(api, account, env.PRODUCTION_ZONE_ID);
+  const queue = armed && env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true';
+  const catalogueWriter = queue || (armed && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true');
+  if (catalogueWriter) {
+    const binding = byName.get(FULFILMENT_DB);
+    requireMatch(Boolean(pins) && text(byName, { REQUEST_FULFILMENT_SOURCE_AUDIO: '1' }) &&
+      secrets(byName, FULFILMENT_SECRETS) && binding?.type === 'hyperdrive' &&
+      binding.id === env.PRODUCTION_REQUEST_FULFILMENT_DB_ID, 'Production catalogue writer arm differs');
+  } else {
+    requireMatch(!byName.has('REQUEST_FULFILMENT_SOURCE_AUDIO') && !byName.has(FULFILMENT_DB),
+      'Production catalogue writer is still armed');
+  }
+  requireMatch(queue ? text(byName, { REQUEST_FULFILMENT_ENABLED: '1' }) && secrets(byName, SOURCE_SECRETS) &&
+    byName.get('MB_DB')?.type === 'hyperdrive' &&
+    byName.get('MB_DB')?.id === env.PRODUCTION_MB_HYPERDRIVE_ID : !byName.has('REQUEST_FULFILMENT_ENABLED'),
+  'Production fulfilment arm differs');
+  requireMatch(await fulfilmentCron(api, live.path + '/schedules') === queue, 'Production fulfilment cron differs');
   const { result: settings } = await api(live.path + '/settings');
   requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
   return live;
@@ -302,6 +339,17 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   const { result } = await api('/zones/' + zone);
   requireMatch(result?.id === zone && result.name === DOMAIN && result.account?.id === account &&
     result.status === 'active', 'Production zone or account differs');
+  if (mode === 'restore-fulfilment-cron') {
+    const { live, byName } = await versionBindings(api, account, API);
+    requireMatch(live.version === env.PRIOR_VERSION, 'The rollback version is not serving');
+    const active = text(byName, { REQUEST_FULFILMENT_ENABLED: '1', REQUEST_FULFILMENT_SOURCE_AUDIO: '1' });
+    const path = live.path + '/schedules';
+    if (await fulfilmentCron(api, path) !== active) {
+      await cloudflare(env.DEPLOY_API_TOKEN, request)(path, 'PUT', active ? [{ cron: FULFILMENT_CRON }] : []);
+      requireMatch(await fulfilmentCron(api, path) === active, 'Production fulfilment cron restore was not confirmed');
+    }
+    return null;
+  }
   if (mode === 'hyperdrive') return provisionIngestHyperdrives(api, { account, host: env.PRODUCTION_DB_HOST }, env);
   // The serving version before a deploy is the same-job rollback target.
   if (mode === 'prior') return serving(api, account, API);
@@ -357,6 +405,13 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
         const { id, user, kind } = ingestTarget(env, binding);
         requireMatch(HEX.test(id ?? ''), 'Production ingest Hyperdrive pin differs');
         await checkIngestHyperdrive(api, { account, host, user, hyperdrive: id }, env, kind);
+      }
+      if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true') {
+        requireMatch(env.PRODUCTION_REQUEST_FULFILMENT_SHA === sha && playback(env),
+          'Production fulfilment approval differs');
+      }
+      if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true') {
+        await checkFulfilmentHyperdrive(api, account, env);
       }
     }
     return null;

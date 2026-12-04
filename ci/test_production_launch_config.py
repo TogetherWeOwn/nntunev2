@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 
@@ -59,6 +60,55 @@ CUSTODY = {"PRIVATE_PLAYBACK_ROOT_KEY": "3b" * 32,
 
 
 class ProductionLaunchConfig(unittest.TestCase):
+    def test_request_fulfilment_requires_separate_verified_bindings_and_exact_approval(self):
+        auth, writer, fulfilment = ("d" * 32, "e" * 32, "f" * 32)
+        bindings = (APP_DB, MB_DB, auth, writer, fulfilment)
+        env = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {
+            "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
+            "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true",
+            "REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true",
+            "PRODUCTION_REQUEST_FULFILMENT_SHA": BASE["DEPLOY_SHA"],
+            "PRODUCTION_MB_HYPERDRIVE_ID": MB_DB,
+            "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth,
+            "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
+            "PRODUCTION_REQUEST_FULFILMENT_DB_ID": fulfilment,
+        }
+        rendered = launch.api_config(env, verified_hyperdrive_ids=bindings)
+        self.assertEqual(rendered["vars"]["REQUEST_FULFILMENT_ENABLED"], "1")
+        self.assertEqual(rendered["triggers"]["crons"], ["*/5 * * * *"])
+        for key in ("PRODUCTION_REQUEST_FULFILMENT_SHA", "PRODUCTION_MB_HYPERDRIVE_ID",
+                    "PRIVATE_PLAYBACK_PRODUCTION_ENABLED", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                launch.api_config(env | {key: ""}, verified_hyperdrive_ids=bindings)
+        with self.assertRaises(ValueError):
+            launch.api_config(env, verified_hyperdrive_ids=bindings[:-1])
+        fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
+        self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
+        with self.assertRaises(ValueError):
+            launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
+
+    def test_request_fulfilment_policy_uses_private_catalogue_and_its_own_credential(self):
+        env = PLAYBACK | {
+            "PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER": "ntk_" + "Z" * 43,
+            "PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fulfilment_fixture",
+        }
+        secrets = {
+            "NATIVE_REST_PEPPER_BASE64": PEPPER,
+            "PROGRAMMATIC_INGEST_POLICY": POLICY,
+            "PRIVATE_LISTENING_COHORT": json.dumps({"owner_user_id": "owner-1", "library_scope": {
+                "environment_id": PLAYBACK["PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT"],
+                "library_id": "00000000-0000-4000-8000-000000000099",
+            }}),
+        }
+        rendered = launch.fulfilment_writer_secrets(env, secrets)
+        policy = json.loads(rendered["REQUEST_FULFILMENT_INGEST_POLICY"])
+        self.assertEqual(rendered["REQUEST_FULFILMENT_OWNER_ID"], "owner-1")
+        self.assertEqual(policy["library"], "00000000-0000-4000-8000-000000000099")
+        with self.assertRaisesRegex(ValueError, "separate ingest credential"):
+            launch.fulfilment_writer_secrets(env | {"PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fixture_credential"}, secrets)
+        with self.assertRaisesRegex(ValueError, "PRODUCTION_MUSIC_SOURCE_BASE_URL"):
+            launch.music_source_secrets(env | {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example/path"})
+
     def test_first_launch_api_secrets_preserve_legacy_key_bytes(self):
         session, vault = b"\xfb" * 32, b"\xff" * 32
         env = {"SESSION_SECRET_BASE64": _b64.b64encode(session).decode(),

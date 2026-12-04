@@ -27,7 +27,7 @@ on:
         type: string
         required: true
       file:
-        description: "Migration basename, private-trial or programmatic-ingest overlay, or last file in all-pending mode"
+        description: "Migration basename, private-trial or programmatic-ingest overlay, request-fulfilment grants, or last file in all-pending mode"
         type: string
         required: true
       applied_by:
@@ -88,7 +88,10 @@ jobs:
             printf '%s\n' "ref must be a full 40-hex commit SHA" >&2
             exit 1
           fi
-          if [[ ( "$MIGRATION_FILE" == private-trial || "$MIGRATION_FILE" == programmatic-ingest ) && "$APPLY_MODE" == single ]]; then
+          if [[ "$MIGRATION_FILE" == request-fulfilment && "$APPLY_MODE" == single ]]; then
+            [[ "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" &&
+               "$PINNED_REF" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          elif [[ ( "$MIGRATION_FILE" == private-trial || "$MIGRATION_FILE" == programmatic-ingest ) && "$APPLY_MODE" == single ]]; then
             : # The overlay is separate from the ordinary app ledger.
           elif [[ ! "$MIGRATION_FILE" =~ ^[0-9]{4}_[A-Za-z0-9_]+\.sql$ ]]; then
             printf '%s\n' "file must be a migration basename like 0054_example.sql" >&2
@@ -153,6 +156,7 @@ jobs:
 
       - name: Apply migration(s)
         id: apply
+        if: inputs.file != 'request-fulfilment'
         env:
           PLANETSCALE_MIGRATOR_URL_STAGING: ${{ inputs.file != 'programmatic-ingest' && secrets.PLANETSCALE_MIGRATOR_URL_STAGING || '' }}
           PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING: ${{ inputs.file == 'programmatic-ingest' && secrets.PLANETSCALE_PROGRAMMATIC_INGEST_MIGRATOR_URL_STAGING || '' }}
@@ -165,6 +169,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 -E -s trusted/.github/scripts/staging_apply.py apply --trusted-root trusted --data-root data --file "$MIGRATION_FILE" --applied-by "$APPLIED_BY" --mode "$APPLY_MODE" --expect-database "$EXPECT_DATABASE"
+
+      - name: Install the staged request fulfilment grants
+        if: inputs.file == 'request-fulfilment'
+        env:
+          REQUEST_FULFILMENT_MIGRATOR_URL: ${{ secrets.REQUEST_FULFILMENT_MIGRATOR_URL }}
+          REQUEST_FULFILMENT_DB_HOST: ${{ secrets.REQUEST_FULFILMENT_DB_HOST }}
+          REQUEST_FULFILMENT_DB_OID: ${{ vars.REQUEST_FULFILMENT_DB_OID }}
+          REQUEST_FULFILMENT_RUNTIME_LOGIN: ${{ secrets.REQUEST_FULFILMENT_RUNTIME_LOGIN }}
+        run: python3 -EsB trusted/.github/scripts/request_fulfilment_database.py staging >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record evidence in job summary
         if: always() && steps.apply.conclusion != 'skipped' && inputs.file != 'private-trial' && inputs.file != 'programmatic-ingest'
