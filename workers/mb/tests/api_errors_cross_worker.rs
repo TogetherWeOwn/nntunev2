@@ -259,8 +259,8 @@ fn docs_registry_matches_all_worker_registries() {
     // Guard against a silently-empty parse passing vacuously. Counts mirror
     // the registries today; bump them when a worker registers a code, even
     // if another worker already declares it in docs/api-errors.md.
-    assert_eq!(rows.len(), 21, "docs registry row count");
-    for (worker, expected) in [("api", 15), ("ingest", 10), ("mb", 5), ("stream", 13)] {
+    assert_eq!(rows.len(), 22, "docs registry row count");
+    for (worker, expected) in [("api", 16), ("ingest", 10), ("mb", 5), ("stream", 13)] {
         let count = decls.iter().filter(|d| d.worker == worker).count();
         assert_eq!(count, expected, "{worker} REGISTRY entry count");
     }
