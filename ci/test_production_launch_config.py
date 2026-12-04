@@ -87,6 +87,10 @@ class ProductionLaunchConfig(unittest.TestCase):
                                 verified_hyperdrive_ids=bindings[:-1])
         self.assertEqual(off["triggers"]["crons"], [])
         self.assertNotIn("REQUEST_FULFILMENT_ENABLED", off["vars"])
+        fixture = env | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "false", "MUSIC_P1_PRODUCTION_FIXTURE_ENABLED": "true"}
+        self.assertEqual(launch.api_config(fixture, verified_hyperdrive_ids=bindings)["triggers"]["crons"], [])
+        with self.assertRaises(ValueError):
+            launch.api_config(fixture | {"REQUEST_FULFILMENT_PRODUCTION_ENABLED": "true"}, verified_hyperdrive_ids=bindings)
 
     def test_request_fulfilment_policy_uses_private_catalogue_and_its_own_credential(self):
         import json
@@ -105,15 +109,16 @@ class ProductionLaunchConfig(unittest.TestCase):
                 "library_id": "00000000-0000-4000-8000-000000000099",
             }}),
         }
-        rendered = launch.fulfilment_secrets(env, secrets)
+        rendered = launch.fulfilment_writer_secrets(env, secrets)
         policy = json.loads(rendered["REQUEST_FULFILMENT_INGEST_POLICY"])
         self.assertEqual(rendered["REQUEST_FULFILMENT_OWNER_ID"], "owner-1")
         self.assertEqual(policy["library"], "00000000-0000-4000-8000-000000000099")
         self.assertEqual(policy["credentials"][0]["id"], "fulfilment_fixture")
+        self.assertNotIn("MUSIC_SOURCE_API_KEY", rendered)
         with self.assertRaisesRegex(ValueError, "separate ingest credential"):
-            launch.fulfilment_secrets(env | {"PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fixture_credential"}, secrets)
+            launch.fulfilment_writer_secrets(env | {"PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID": "fixture_credential"}, secrets)
         with self.assertRaises(ValueError):
-            launch.fulfilment_secrets(env | {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example/path"}, secrets)
+            launch.music_source_secrets(env | {"PRODUCTION_MUSIC_SOURCE_BASE_URL": "https://source.example/path"})
 
     def test_first_launch_api_secrets_preserve_legacy_key_bytes(self):
         session, vault = b"\xfb" * 32, b"\xff" * 32

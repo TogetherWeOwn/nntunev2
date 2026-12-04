@@ -55,6 +55,8 @@ GRANT CONNECT ON DATABASE "{database}" TO "{writer}";
 GRANT USAGE ON SCHEMA public TO "{writer}";
 {upload};
 {publication}
+GRANT SELECT (source_job_id) ON public.catalogue_s3_sources TO "{app}";
+GRANT SELECT (id, accepted_seq, user_id, status) ON public.ingest_jobs TO "{app}";
 GRANT SELECT, INSERT, DELETE, UPDATE (status, resolved_at, resolved_by, revision)
     ON public.track_requests TO "{app}";
 GRANT SELECT, INSERT, UPDATE (request_id) ON public.track_request_supporters TO "{app}";

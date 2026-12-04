@@ -18,8 +18,8 @@ const INGEST_SECRETS = ['PROGRAMMATIC_INGEST_POLICY', 'PROGRAMMATIC_INGEST_MEDIA
   'KOFRA_S3_RW_ACCESS_KEY_ID', 'KOFRA_S3_RW_SECRET_ACCESS_KEY'];
 const FULFILMENT_DB = 'REQUEST_FULFILMENT_INGEST_DB';
 const FULFILMENT_CRON = '*/5 * * * *';
-const FULFILMENT_VARS = { REQUEST_FULFILMENT_ENABLED: '1', REQUEST_FULFILMENT_SOURCE_AUDIO: '1' };
-const FULFILMENT_SECRETS = ['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'REQUEST_FULFILMENT_OWNER_ID',
+const SOURCE_SECRETS = ['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'];
+const FULFILMENT_SECRETS = ['REQUEST_FULFILMENT_OWNER_ID',
   'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'];
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
@@ -32,7 +32,7 @@ const PLAYBACK_SECRETS = ['PRIVATE_PLAYBACK_ROOT_KEY', 'PRIVATE_PLAYBACK_CUSTODY
 const STREAM_READ_SECRETS = ['PRIVATE_PLAYBACK_S3_ENV_ACCESS_KEY_ID', 'PRIVATE_PLAYBACK_S3_ENV_SECRET_ACCESS_KEY'];
 // Wrangler inherits secrets across deploys, so each readback refuses the other Worker's credentials.
 const STREAM_NEVER = ['PRIVATE_PLAYBACK_READ_OBSERVATION', 'PRIVATE_PRODUCTION_SMOKE_EXPIRES_AT',
-  'PRIVATE_LISTENING_COHORT', ...INGEST_SECRETS, ...FULFILMENT_SECRETS, FULFILMENT_DB];
+  'PRIVATE_LISTENING_COHORT', ...INGEST_SECRETS, ...FULFILMENT_SECRETS, ...SOURCE_SECRETS, FULFILMENT_DB];
 const API_NEVER_READ = [...STREAM_READ_SECRETS, 'PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID',
   'PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY'];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
@@ -257,16 +257,21 @@ export async function checkFeatureApi(api, env, armed) {
   requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
     : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
   if (headless(env, armed)) await checkStreamDomain(api, account, env.PRODUCTION_ZONE_ID);
-  if (armed && env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true') {
+  const queue = armed && env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true';
+  const catalogueWriter = queue || (armed && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true');
+  if (catalogueWriter) {
     const binding = byName.get(FULFILMENT_DB);
-    requireMatch(Boolean(pins) && text(byName, FULFILMENT_VARS) && secrets(byName, FULFILMENT_SECRETS) &&
-      binding?.type === 'hyperdrive' && binding.id === env.PRODUCTION_REQUEST_FULFILMENT_DB_ID &&
-      byName.get('MB_DB')?.type === 'hyperdrive', 'Production fulfilment arm differs');
-    requireMatch(await fulfilmentCron(api, live.path + '/schedules'), 'Production fulfilment cron differs');
+    requireMatch(Boolean(pins) && text(byName, { REQUEST_FULFILMENT_SOURCE_AUDIO: '1' }) &&
+      secrets(byName, FULFILMENT_SECRETS) && binding?.type === 'hyperdrive' &&
+      binding.id === env.PRODUCTION_REQUEST_FULFILMENT_DB_ID, 'Production catalogue writer arm differs');
   } else {
-    requireMatch(Object.keys(FULFILMENT_VARS).every(name => !byName.has(name)) &&
-      !byName.has(FULFILMENT_DB), 'Production fulfilment is not disarmed');
+    requireMatch(!byName.has('REQUEST_FULFILMENT_SOURCE_AUDIO') && !byName.has(FULFILMENT_DB),
+      'Production catalogue writer is still armed');
   }
+  requireMatch(queue ? text(byName, { REQUEST_FULFILMENT_ENABLED: '1' }) && secrets(byName, SOURCE_SECRETS) &&
+    byName.get('MB_DB')?.type === 'hyperdrive' : !byName.has('REQUEST_FULFILMENT_ENABLED'),
+  'Production fulfilment arm differs');
+  requireMatch(await fulfilmentCron(api, live.path + '/schedules') === queue, 'Production fulfilment cron differs');
   const { result: settings } = await api(live.path + '/settings');
   requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
   return live;
@@ -339,7 +344,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   if (mode === 'restore-fulfilment-cron') {
     const { live, byName } = await versionBindings(api, account, API);
     requireMatch(live.version === env.PRIOR_VERSION, 'The rollback version is not serving');
-    const active = text(byName, FULFILMENT_VARS);
+    const active = text(byName, { REQUEST_FULFILMENT_ENABLED: '1', REQUEST_FULFILMENT_SOURCE_AUDIO: '1' });
     const path = live.path + '/schedules';
     if (await fulfilmentCron(api, path) !== active) {
       await cloudflare(env.DEPLOY_API_TOKEN, request)(path, 'PUT', active ? [{ cron: FULFILMENT_CRON }] : []);
@@ -403,6 +408,8 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
       if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true') {
         requireMatch(env.PRODUCTION_REQUEST_FULFILMENT_SHA === sha && playback(env),
           'Production fulfilment approval differs');
+      }
+      if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true') {
         await checkFulfilmentHyperdrive(api, account, env);
       }
     }

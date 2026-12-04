@@ -43,7 +43,7 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -80,6 +80,7 @@ jobs:
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_SHA: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
+      MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ inputs.phase == 'api-arm' && vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
       PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
       PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
       PRODUCTION_REQUEST_FULFILMENT_LOGIN: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_REQUEST_FULFILMENT_LOGIN || '' }}
@@ -263,8 +264,8 @@ jobs:
           PRODUCTION_PRIVATE_LISTENING_COHORT: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_LISTENING_COHORT || '' }}
           PRODUCTION_MUSIC_SOURCE_BASE_URL: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_BASE_URL || '' }}
           PRODUCTION_MUSIC_SOURCE_API_KEY: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_API_KEY || '' }}
-          PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER || '' }}
-          PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID || '' }}
+          PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER: ${{ (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true') && secrets.PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER || '' }}
+          PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID: ${{ (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true') && secrets.PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID || '' }}
           # Headless `ntk_` playback (docs/playback-leases.md); api-disarm always deploys it off.
           HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
@@ -289,7 +290,7 @@ jobs:
             export PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true
             verified+=(--verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID"
                        --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID")
-            if [[ "${REQUEST_FULFILMENT_PRODUCTION_ENABLED:-}" == true ]]; then
+            if [[ "${REQUEST_FULFILMENT_PRODUCTION_ENABLED:-}" == true || "${MUSIC_P1_PRODUCTION_FIXTURE_ENABLED:-}" == true ]]; then
               verified+=(--verified-hyperdrive-id "$PRODUCTION_REQUEST_FULFILMENT_DB_ID")
             fi
             python3 -I ci/production-launch-config.py api "${verified[@]}" --kofra-secrets-file "$secrets" > "$config"
