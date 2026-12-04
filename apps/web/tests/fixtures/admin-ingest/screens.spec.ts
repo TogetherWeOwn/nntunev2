@@ -52,7 +52,16 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 	test(`admin upload at ${name}`, async ({ page, ingestOrigin }) => {
 		await page.setViewportSize({ width, height });
 		await page.emulateMedia({ colorScheme });
+		const job = { job_id: 'review-job', status: 'needs_review', revision: 1, reason: 'position_mismatch' };
+		await page.exposeFunction('queueFixture', () => queuePage([job]));
+		await page.exposeFunction('detailFixture', () => ({ status: 200, body: job }));
+		await page.exposeFunction('uploadFixture', () => 'accepted');
 		await openScreens(page, ingestOrigin, 'owner', true);
+		await page.getByLabel('FLAC files').setInputFiles(fileURLToPath(new URL('fixture-1.flac', clips)));
+		await page.getByRole('button', { name: 'Upload files' }).click();
+		await expect(page.getByRole('list', { name: 'Upload results' })).toContainText('Accepted for processing.');
+		await page.getByRole('list', { name: 'Review queue' }).getByRole('button', { name: 'Open job review-job' }).click();
+		await expect(page.getByRole('heading', { name: 'Job review-job' })).toBeVisible();
 		await expectVisual(page, page.getByRole('main'), `catalogue-ingest-${name}`);
 	});
 }

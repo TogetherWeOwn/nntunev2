@@ -284,7 +284,6 @@
 </main>
 
 <style>
-	section { border-top: 1px solid var(--nt-border); padding-block: var(--nt-space-3); margin-top: var(--nt-space-3); }
 	form { max-width: 32rem; padding-block: var(--nt-space-2); }
 	fieldset { border: 1px solid var(--nt-border); border-radius: var(--nt-radius); padding: var(--nt-space-3); }
 	legend { font-weight: 600; text-transform: capitalize; padding-inline: var(--nt-space-1); }
@@ -305,7 +304,6 @@
 	}
 	button { font-weight: 600; }
 	button[aria-disabled='true'] { opacity: 0.65; }
-	.table { overflow-x: auto; }
 	table { border-collapse: collapse; width: 100%; }
 	th, td { text-align: start; padding: var(--nt-space-2); border-bottom: 1px solid var(--nt-border); white-space: nowrap; }
 	tbody th { font-weight: 400; }

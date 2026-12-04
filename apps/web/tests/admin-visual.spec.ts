@@ -7,7 +7,8 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 	test(`admin screens at ${name}`, async ({ page }) => {
 		await page.setViewportSize({ width, height });
 		await page.emulateMedia({ colorScheme });
-		await page.clock.setFixedTime(new Date('2029-12-15T12:00:00Z'));
+		const now = new Date('2029-12-15T12:00:00Z');
+		await page.clock.setFixedTime(now);
 		await mockVisualApi(page);
 
 		await page.route('**/v1/admin/invites', (route) => route.fulfill({ json: {
@@ -16,7 +17,14 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await page.route('**/v1/admin/users/fixture-owner/invite-tree', (route) => route.fulfill({ json: {
 			user_id: 'fixture-owner', inviter_id: null, invitee_ids: ['fixture-member'], next_cursor: null
 		} }));
-		await page.route('**/v1/admin/invite-windows', (route) => route.fulfill({ json: { windows: [] } }));
+		const seconds = now.getTime() / 1000;
+		await page.route('**/v1/admin/invite-windows', (route) => route.fulfill({
+			headers: { date: now.toUTCString() },
+			json: { windows: [
+				{ id: 2, starts_at: seconds + 3600, ends_at: seconds + 7200, note: 'Upcoming window' },
+				{ id: 1, starts_at: seconds - 7200, ends_at: seconds - 3600, note: 'Previous window' }
+			] }
+		}));
 		await page.route('**/v1/admin/settings', (route) => route.fulfill({ json: {
 			settings: { invite_member_min_paid_months: 3, invite_member_per_window: 2, invite_default_expiry_days: 7 }
 		} }));
@@ -45,7 +53,8 @@ for (const { name, width, height, colorScheme } of visualViewports) {
 		await expectVisual(page, main, `issue-invite-${name}`);
 
 		await page.goto('/admin/invite-windows');
-		await expect(main.getByText('No invite windows yet.')).toBeVisible();
+		await expect(main.getByRole('button', { name: 'Cancel window #2' })).toBeVisible();
+		await expect(main.getByRole('listitem', { name: 'Window #1 · Ended' })).toBeVisible();
 		await expectVisual(page, main, `invite-windows-${name}`);
 
 		await page.goto('/admin/invite-policy');
