@@ -1811,7 +1811,7 @@ jobs:
           name: private-staging-stream-${{ github.run_id }}
           path: |
             workers/stream/wrangler.toml
-            workers/stream/build/worker/
+            workers/stream/build/
           if-no-files-found: error
           retention-days: 1
 
