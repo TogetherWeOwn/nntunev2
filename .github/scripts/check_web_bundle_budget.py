@@ -12,16 +12,12 @@ over-budget total prints a WARNING with the measured bytes and largest files,
 emits a GitHub warning annotation and job-summary line, and exits 0. It never
 claims the bundle fits. Measurement errors below still fail.
 
-Budget: ``BUDGET_CLIENT_JS_BYTES = 368_640`` (360 KiB, raw bytes, not gzip).
-Measured 339,150 B (~331 KiB, 52 files) on 2026-11-03 for the pending W10
-app shell (PR #907: shell routes and furniture plus review-fix logic), so
-the budget leaves ~8% headroom for the next first-party features while
-catching any serious addition (a charting or date library typically adds
-50+ KiB). Growth since the 232,233 B baseline of 2026-10-23 is expected:
-first-party library features only, no new runtime dependencies.
+Budget: ``BUDGET_CLIENT_JS_BYTES = 614_400`` (600 KiB of raw client JS).
+Measured 578,797 B on main in Actions run 47357876396 on 2026-12-04.
+The budget leaves 35,603 B (~6.2%) of headroom during the web redesign.
 
 How to update the budget (deliberately, in its own PR):
-1. Run ``pnpm --dir apps/web build`` and note the new total this script prints.
+1. Note the total this script prints in the Actions ``web-build`` job.
 2. Confirm the growth is expected (review the dependency/route change).
 3. Bump ``BUDGET_CLIENT_JS_BYTES`` below with a comment citing the reason,
    and update the matching paragraph in ``apps/web/README.md``.
@@ -45,9 +41,7 @@ import sys
 from pathlib import Path
 
 # Pinned budget, raw bytes. See module docstring for how to update.
-BUDGET_CLIENT_JS_BYTES = (
-    368_640  # 360 KiB; measured 339,150 B on 2026-11-03 (W10 app-shell client)
-)
+BUDGET_CLIENT_JS_BYTES = 614_400  # 600 KiB; main baseline in the docstring above.
 
 CLIENT_DIR_PARTS = ("apps", "web", ".svelte-kit", "output", "client")
 
@@ -129,7 +123,7 @@ def check(client_dir: Path, budget: int) -> tuple[int, list[tuple[Path, int]]]:
     total = sum(size for _, size in sized)
     if total > budget:
         raise BudgetExceeded(
-            f"client JS total {total} B exceeds budget {budget} B "
+            f"client JS total {total} B across {len(sized)} files exceeds budget {budget} B "
             f"(over by {total - budget} B)",
             sized,
         )

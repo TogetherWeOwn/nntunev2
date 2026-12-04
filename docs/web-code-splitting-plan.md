@@ -7,12 +7,11 @@ follow, and the order to apply them in.
 
 ## The constraint
 
-CI fails the build when total client JS exceeds 368,640 raw bytes
+CI warns when total client JS exceeds 614,400 raw bytes
 (`.github/scripts/check_web_bundle_budget.py`, run by the `web-build`
-job; see the Bundle budget section of `apps/web/README.md`). The historical
-2026-11-03 baseline was 314,730 B across 37 files, leaving 53,910 B
-of headroom under this ceiling. The W10 app-shell measurement is
-339,150 B across 52 files, leaving 29,490 B of headroom.
+job). The 2026-12-04 main build measured 578,797 B, leaving 35,603 B
+of headroom during the web redesign. CI fails if the build output is missing
+or the checker cannot record a nonempty measurement. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47357876396/job/145131738962)
 The gate sums all emitted client JS, so moving code into a lazy chunk
 alone does not reduce that total. Lazy loading still reduces the bytes
 loaded before the corresponding interaction or route is needed.

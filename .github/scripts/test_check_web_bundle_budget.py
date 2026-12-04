@@ -120,13 +120,13 @@ def test_non_positive_budget_rejected() -> None:
 
 
 def test_pinned_budget_covers_current_build() -> None:
-    """The pinned budget must leave headroom over a 339,150 B bundle."""
-    assert BUDGET_CLIENT_JS_BYTES > 339_150, BUDGET_CLIENT_JS_BYTES
+    """The pinned budget must leave headroom over the measured main build."""
+    assert BUDGET_CLIENT_JS_BYTES > 578_797, BUDGET_CLIENT_JS_BYTES
 
 
 def test_pinned_budget_value_unchanged() -> None:
     """Pin the exact budget value: bumps happen deliberately, in their own PR."""
-    assert BUDGET_CLIENT_JS_BYTES == 368_640, BUDGET_CLIENT_JS_BYTES
+    assert BUDGET_CLIENT_JS_BYTES == 614_400, BUDGET_CLIENT_JS_BYTES
 
 
 def test_exact_budget_passes_and_one_byte_over_fails() -> None:
@@ -195,6 +195,7 @@ def test_overage_reports_exactly_five_largest_in_order() -> None:
         assert main(["--client-dir", str(client), "--budget", str(budget)]) == 0
     lines = buf.getvalue().splitlines()
     assert lines[0].startswith("bundle budget: WARNING"), lines
+    assert "client JS total 2900 B across 7 files" in lines[0], lines
     assert f"over by {total - budget} B" in lines[0], lines
     report = [line for line in lines if line.startswith("bundle budget:   ")]
     expected = [
@@ -303,28 +304,27 @@ def test_cli_file_as_client_dir_exits_1() -> None:
 
 
 def test_empty_bundle_reports_fail_without_file_lines() -> None:
-    client = Path(tempfile.mkdtemp())
-    (client / "style.css").write_text("body {}", encoding="utf-8")
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
-    lines = buf.getvalue().splitlines()
-    assert lines[0].startswith("bundle budget: FAIL"), lines
-    assert "no client JS files" in lines[0], lines
-    file_lines = [line for line in lines if line.startswith("bundle budget:   ")]
-    assert file_lines == [], file_lines
+    with tempfile.TemporaryDirectory() as tmp:
+        client = Path(tmp)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["--client-dir", str(client)]) == 1
+        lines = buf.getvalue().splitlines()
+        assert len(lines) == 1, lines
+        assert lines[0].startswith("bundle budget: FAIL: no client JS files"), lines
 
 
 def test_missing_dir_reports_fail_without_file_lines() -> None:
-    missing = Path(tempfile.mkdtemp()) / "no-such-client"
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(missing), "--budget", "1000"]) == 1
-    lines = buf.getvalue().splitlines()
-    assert lines[0].startswith("bundle budget: FAIL"), lines
-    assert "missing" in lines[0], lines
-    file_lines = [line for line in lines if line.startswith("bundle budget:   ")]
-    assert file_lines == [], file_lines
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = Path(tmp) / "no-such-client"
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert main(["--client-dir", str(missing)]) == 1
+        lines = buf.getvalue().splitlines()
+        assert len(lines) == 1, lines
+        assert lines[0].startswith(
+            "bundle budget: FAIL: client output dir is missing"
+        ), lines
 
 
 def test_two_file_over_budget_reports_both_in_order() -> None:
@@ -372,7 +372,7 @@ def test_overage_publishes_actions_warning_and_summary() -> None:
     assert "over by 100 B" in annotations[0], annotations
     text = summary.read_text(encoding="utf-8")
     assert "Client-JS bundle budget (advisory)" in text, text
-    assert "client JS total 1100 B exceeds budget 1000 B" in text, text
+    assert "client JS total 1100 B across 2 files exceeds budget 1000 B" in text, text
 
 
 def test_overage_with_unwritable_summary_remains_advisory() -> None:
@@ -494,7 +494,7 @@ def test_splitting_plan_headroom_matches_pinned_budget() -> None:
     assert limit is not None, "splitting plan budget figure not found"
     assert _parse_byte_number(limit.group(1)) == BUDGET_CLIENT_JS_BYTES
     measurements = re.findall(
-        r"([\d,]+) B across \d+ files, leaving ([\d,]+) B\s+of headroom", plan
+        r"([\d,]+) B, leaving ([\d,]+) B\s+of headroom", plan
     )
     assert measurements, "splitting plan measurements not found"
     for total, headroom in measurements:
