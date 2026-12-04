@@ -2838,7 +2838,7 @@ fn invite_from_row(row: &tokio_postgres::Row) -> Result<InviteRecord, StoreError
         revoked_by: row.try_get("revoked_by").map_err(|_| StoreError)?,
         window_id: row.try_get("window_id").map_err(|_| StoreError)?,
         issuer_email: row.try_get("issuer_email").ok().flatten(),
-        signup_checked_at: 0,
+        signup_checked_at: None,
         require_active_admin_issuer: false,
         owner_bootstrap: false,
     })
@@ -3149,8 +3149,9 @@ impl InviteLookup {
         let Some(row) = self.0 else { return Ok(None) };
         let mut invite = invite_from_row(&row)?;
         invite.expires_at = u64_of(row.try_get("effective_expires_at")?)?;
-        invite.signup_checked_at = u64_of(row.try_get("live_now")?)?;
-        if invite.status(invite.signup_checked_at) == "expired"
+        let now = u64_of(row.try_get("live_now")?)?;
+        invite.signup_checked_at = Some(now);
+        if invite.status(now) == "expired"
             && row
                 .try_get::<_, Option<i64>>("expiry_observed_at")?
                 .is_none()
@@ -3175,11 +3176,10 @@ async fn invite_by_hash_on(
          WHERE invite_codes.code_hash = $1
            AND (invite_codes.kind = 'admin' OR (invite_codes.kind = 'member' AND w.starts_at <= live_now))"
     );
-    Ok(InviteLookup(
-        client
-            .query_typed_opt(&statement, &[(&code_hash, Type::TEXT)])
-            .await?,
-    ))
+    let row = client
+        .query_typed_opt(&statement, &[(&code_hash, Type::TEXT)])
+        .await?;
+    Ok(InviteLookup(row))
 }
 
 async fn insert_credential_on(

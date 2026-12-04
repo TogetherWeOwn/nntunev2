@@ -333,8 +333,8 @@ pub struct InviteRecord {
     pub issuer_email: Option<String>,
     /// Database time sampled by the signup lookup, after request admission.
     #[serde(skip)]
-    pub signup_checked_at: u64,
-    /// Set by private signup after validating the configured owner invite.
+    pub signup_checked_at: Option<u64>,
+    /// Set by private signup after validating the configured invite.
     #[serde(skip)]
     pub require_active_admin_issuer: bool,
     /// Set only after matching an issuerless invite to the configured owner.
@@ -367,7 +367,7 @@ impl InviteRecord {
             revoked_by: None,
             window_id: None,
             issuer_email: None,
-            signup_checked_at: 0,
+            signup_checked_at: None,
             require_active_admin_issuer: false,
             owner_bootstrap: false,
         }
@@ -440,15 +440,23 @@ pub enum InviteProblem {
     Redeemed,
     Revoked,
     Expired,
-    IssuerIneligible,
 }
 
-/// Pure invite validation/preparation. Only a correct code and matching
-/// recipient may see its lifecycle status. Signup callers must use
+/// Pure invite validation/preparation, NOT a database single-use claim.
+/// Signup callers must use
 /// [`consume_invite_atomically`] inside their signup transaction; two
 /// in-memory snapshots are not a uniqueness boundary. The prepared
 /// record carries the spend stamps the conditional claim binds.
 pub fn prepare_invite_redemption(
+    record: InviteRecord,
+    presented_code: &str,
+    redemption: &InviteRedemption<'_>,
+) -> Result<InviteRecord, AuthError> {
+    prepare_signup_invite_redemption(record, presented_code, redemption)
+        .map_err(|_| AuthError::Invalid)
+}
+
+pub(crate) fn prepare_signup_invite_redemption(
     mut record: InviteRecord,
     presented_code: &str,
     redemption: &InviteRedemption<'_>,
@@ -477,7 +485,7 @@ pub fn prepare_invite_redemption(
             return Err(InviteProblem::Unknown);
         }
     }
-    match record.status_at(redemption.now.max(record.signup_checked_at)) {
+    match record.status_at(record.signup_checked_at.unwrap_or(redemption.now)) {
         InviteStatus::Active => {}
         InviteStatus::Redeemed => return Err(InviteProblem::Redeemed),
         InviteStatus::Revoked => return Err(InviteProblem::Revoked),
@@ -681,8 +689,7 @@ pub async fn consume_invite_atomically(
     redemption: &InviteRedemption<'_>,
     store: &impl SingleUseStore,
 ) -> Result<InviteRecord, AuthError> {
-    let prepared = prepare_invite_redemption(record, presented_code, redemption)
-        .map_err(|_| AuthError::Invalid)?;
+    let prepared = prepare_invite_redemption(record, presented_code, redemption)?;
     if store
         .claim(SingleUseClaim::Invite { record: &prepared })
         .await?
@@ -778,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn invite_prepare_reports_lifecycle_only_for_the_recipient() {
+    fn invite_prepare_refuses_every_invalid_class_with_one_error() {
         let now = 1_700_000_000u64;
         let redemption = InviteRedemption {
             user_id: "user-new",
@@ -799,40 +806,42 @@ mod tests {
         // Wrong code.
         assert_eq!(
             prepare_invite_redemption(base(), "WRONG", &redemption),
-            Err(InviteProblem::Unknown)
+            Err(AuthError::Invalid)
         );
-        // Expired (deadline at or before now).
+        // Expiry follows database time even when the worker is behind.
         let mut expired = base();
-        expired.expires_at = now;
+        expired.expires_at = now + 1;
+        expired.signup_checked_at = Some(now + 1);
         assert_eq!(
             prepare_invite_redemption(expired, "INVITE-2", &redemption),
-            Err(InviteProblem::Expired)
+            Err(AuthError::Invalid)
         );
         // Revoked.
         let mut revoked = base();
         revoked.revoked_at = Some(now - 1);
         assert_eq!(
             prepare_invite_redemption(revoked, "INVITE-2", &redemption),
-            Err(InviteProblem::Revoked)
+            Err(AuthError::Invalid)
         );
         // Spent via the redeemed stamp alone (used flag out of sync).
         let mut spent = base();
         spent.redeemed_at = Some(now - 1);
         assert_eq!(
             prepare_invite_redemption(spent, "INVITE-2", &redemption),
-            Err(InviteProblem::Redeemed)
+            Err(AuthError::Invalid)
         );
         // Email-bound to a different address.
         let mut bound = base();
-        bound.revoked_at = Some(now - 1);
         bound.email = Some("other@example.com".to_string());
         assert_eq!(
             prepare_invite_redemption(bound, "INVITE-2", &redemption),
-            Err(InviteProblem::Unknown)
+            Err(AuthError::Invalid)
         );
         // Email-bound to the redeemer (case-insensitive) passes.
         let mut bound_ok = base();
         bound_ok.email = Some("NEW@example.com".to_string());
+        bound_ok.expires_at = now;
+        bound_ok.signup_checked_at = Some(now - 1);
         assert!(prepare_invite_redemption(bound_ok, "INVITE-2", &redemption).is_ok());
         // Self-invite: redeemer's email is the issuer's.
         let self_redemption = InviteRedemption {
@@ -841,7 +850,7 @@ mod tests {
         };
         assert_eq!(
             prepare_invite_redemption(base(), "INVITE-2", &self_redemption),
-            Err(InviteProblem::Unknown)
+            Err(AuthError::Invalid)
         );
         // Self-invite: redeemer's row is the issuer's row.
         let same_row = InviteRedemption {
@@ -852,7 +861,7 @@ mod tests {
         };
         assert_eq!(
             prepare_invite_redemption(base(), "INVITE-2", &same_row),
-            Err(InviteProblem::Unknown)
+            Err(AuthError::Invalid)
         );
     }
 

@@ -3861,12 +3861,9 @@ fn invite_refusal(problem: auth::InviteProblem) -> Response {
     use auth::InviteProblem::*;
     invalid_invite(match problem {
         Unknown => INVITE_UNKNOWN,
-        Redeemed => "This invite has already been used. Ask for a new invite.",
-        Revoked => "This invite was revoked. Ask for a new invite.",
-        Expired => "This invite has expired. Ask for a new invite.",
-        IssuerIneligible => {
-            "This invite is no longer valid. Ask the member to renew or request a new invite."
-        }
+        Redeemed => "Invite already used. Ask for a new code.",
+        Revoked => "Invite revoked. Ask for a new code.",
+        Expired => "Invite expired. Ask for a new code.",
     })
 }
 
@@ -3903,14 +3900,16 @@ async fn prepare_signup_invite(
     redemption: &auth::InviteRedemption<'_>,
 ) -> Result<InviteRecord, Response> {
     let prepared =
-        auth::prepare_invite_redemption(invite, code, redemption).map_err(invite_refusal)?;
+        auth::prepare_signup_invite_redemption(invite, code, redemption).map_err(invite_refusal)?;
     if prepared.owner_bootstrap {
         return Ok(prepared);
     }
-    let now = redemption.now.max(prepared.signup_checked_at);
+    let now = prepared.signup_checked_at.unwrap_or(redemption.now);
     match invite_issuer_can_redeem(store, &prepared, now).await {
         Ok(true) => Ok(prepared),
-        Ok(false) => Err(invite_refusal(auth::InviteProblem::IssuerIneligible)),
+        Ok(false) => Err(invalid_invite(
+            "The inviter is no longer eligible. Ask them to renew or get a new code.",
+        )),
         Err(_) => Err(internal()),
     }
 }
@@ -3980,10 +3979,6 @@ where
             Ok(false) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
         }
-        // No user row exists yet: validate against a sentinel id that
-        // can never equal an issuer, so the hash/spend/revoked/expiry/
-        // email-bind/self-invite (by email) predicates all run; the
-        // prepared record is discarded.
         let issuer_email = invite.issuer_email.clone();
         let redemption = auth::InviteRedemption {
             user_id: "",
@@ -4319,13 +4314,17 @@ where
             return generic_auth();
         }
     }
-    let lookup = async |code: &str| {
+    let lookup = async |code: &str, after_enrollment_error: bool| {
         let mut invite = ctx
             .store
             .invite_by_hash(&auth::hash_invite_code(code))
             .await
             .map_err(|_| internal())?
             .ok_or_else(|| invite_refusal(auth::InviteProblem::Unknown))?;
+        // A lost commit acknowledgement can leave this account enrolled.
+        if after_enrollment_error && invite.redeemed_by.as_deref() == Some(user_id.as_str()) {
+            return Err(generic_auth());
+        }
         if !signup_invite_allowed(ctx.cfg, ctx.store, &mut invite, &magic.email, ctx.now)
             .await
             .map_err(|_| internal())?
@@ -4343,7 +4342,7 @@ where
         prepare_signup_invite(ctx.store, invite, code, &redemption).await
     };
     let invite_redemption = if let Some(code) = body.invite_code.as_deref() {
-        let prepared = match lookup(code).await {
+        let prepared = match lookup(code, false).await {
             Ok(prepared) => prepared,
             Err(response) => return response,
         };
@@ -4409,8 +4408,7 @@ where
         Ok(()) => {}
         // Duplicate credential id (replay under a fresh challenge) stays generic.
         Err(_) => match body.invite_code.as_deref() {
-            // Confirm any invite change after the unsuccessful transaction.
-            Some(code) => match lookup(code).await {
+            Some(code) => match lookup(code, true).await {
                 Err(response) if response.status == 401 => return response,
                 _ => return generic_auth(),
             },
@@ -30008,7 +30006,7 @@ pub(crate) mod tests {
         let calls = h.store.member_invite_calls.borrow();
         assert_eq!(calls[1], ("member".to_owned(), hash));
 
-        let refusal = invite_refusal(auth::InviteProblem::IssuerIneligible).body;
+        let message = "The inviter is no longer eligible. Ask them to renew or get a new code.";
         for (status, seconds_remaining) in [("active", 0), ("canceled", 600), ("past_due", 600)] {
             let mut rows = h.store.playback_subscriptions.borrow_mut();
             let subscription = rows.get_mut("member").unwrap();
@@ -30018,7 +30016,7 @@ pub(crate) mod tests {
             let (denied, _) =
                 signup_with_invite(&h, "signup@example.test", b"signup", 81, Some(code));
             assert_eq!(denied.status, 401);
-            assert_eq!(denied.body, refusal);
+            assert_eq!(denied.body, invalid_invite(message).body);
         }
         seed_entitled(&h, "member", PLAN_PLUS, 10);
         let (enrolled, _) =
@@ -30716,13 +30714,12 @@ pub(crate) mod tests {
         seed_code("self-code", &|_| {});
 
         let mail_before = h.mailer.sent.borrow().len();
-        use auth::InviteProblem::*;
-        for (index, (code, problem)) in [
-            ("unknown-code", Unknown),
-            ("expired-code", Expired),
-            ("revoked-code", Revoked),
-            ("spent-code", Redeemed),
-            ("bound-code", Unknown),
+        for (index, (code, message)) in [
+            ("unknown-code", "Enter a valid invite code."),
+            ("expired-code", "Invite expired. Ask for a new code."),
+            ("revoked-code", "Invite revoked. Ask for a new code."),
+            ("spent-code", "Invite already used. Ask for a new code."),
+            ("bound-code", "Enter a valid invite code."),
         ]
         .into_iter()
         .enumerate()
@@ -30737,7 +30734,7 @@ pub(crate) mod tests {
             );
             assert_eq!(resp.status, 401, "{code}: {}", resp.body);
             assert!(resp.set_cookie.is_none());
-            assert_eq!(resp.body, invite_refusal(problem).body);
+            assert_eq!(resp.body, invalid_invite(message).body);
         }
         // Self-invite: the issuer's own email is refused the same way.
         let self_resp = h.call(
@@ -30746,7 +30743,7 @@ pub(crate) mod tests {
             serde_json::json!({"email": "admin@example.com", "invite_code": "self-code"}),
         );
         assert_eq!(self_resp.status, 401, "{}", self_resp.body);
-        assert_eq!(self_resp.body, invite_refusal(Unknown).body);
+        assert_eq!(self_resp.body, invalid_invite(INVITE_UNKNOWN).body);
         assert_eq!(
             h.mailer.sent.borrow().len(),
             mail_before,
@@ -30809,7 +30806,8 @@ pub(crate) mod tests {
             }),
         );
         assert_eq!(finish.status, 401, "{}", finish.body);
-        assert_eq!(finish.body, invite_refusal(Revoked).body);
+        let message = "Invite revoked. Ask for a new code.";
+        assert_eq!(finish.body, invalid_invite(message).body);
         assert!(block_on(h.store.credentials_for_user(&racer_id))
             .unwrap()
             .is_empty());
@@ -32476,7 +32474,7 @@ pub(crate) mod tests {
         assert_eq!(resp.body, invalid_invite(INVITE_UNKNOWN).body);
         assert!(resp.set_cookie.is_none());
         h.store.expire_invite_before_claim.set(true);
-        let expected = invite_refusal(auth::InviteProblem::Expired).body;
+        let expected = invalid_invite("Invite expired. Ask for a new code.").body;
         for _ in 0..2 {
             let expired = h.call(
                 "POST",

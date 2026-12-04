@@ -2940,7 +2940,7 @@ fn postgres_admin_invite_ledger_uses_effective_expiry_before_limit() {
 }
 
 fn lookup_status(invite: Option<InviteRecord>) -> Option<&'static str> {
-    invite.map(|invite| invite.status(invite.signup_checked_at))
+    invite.map(|invite| invite.status(invite.signup_checked_at.unwrap()))
 }
 
 async fn signup_invite_status(client: &mut Client, code_hash: &str) -> Option<&'static str> {

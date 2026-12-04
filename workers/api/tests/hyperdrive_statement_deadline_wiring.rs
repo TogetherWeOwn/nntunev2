@@ -597,6 +597,7 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
             body.contains(match *name {
                 "invite_by_hash" => "invite_by_hash_on(&client,code_hash).await",
                 "owner_bootstrap_available" => ".query_typed_one(",
+                "invite_by_hash_on" => ".query_typed_opt(",
                 _ => ".query_typed(",
             }),
             "{name} must run its statements unnamed via a typed query"
