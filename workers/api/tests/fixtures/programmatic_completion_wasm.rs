@@ -15,13 +15,16 @@ use crate::{
     ingest_session_auth::{Action, Grant},
     ingest_session_caller::{Authorization, CurrentAuthorization, UploadError},
     ingest_session_complete::{claim, reserve_verification, settle_verification, CompleteRequest},
-    ingest_session_complete_worker::{complete_active, CompleteStorage, CompletionError},
+    ingest_session_complete_worker::{
+        complete_active, complete_and_publish, CompleteStorage, CompletionError,
+    },
     ingest_session_http::{Operation, Route},
     ingest_session_key::{create, CreateResult, CreateScope},
     ingest_session_part::{register, PartCommitment, PartScope},
     ingest_session_request::Request,
     ingest_session_upload::load_upload,
     native_rest::{issue_credential, Pepper, Scope},
+    request_fulfilment::publication::{publish, published},
     storage_digest_read::uuid_text,
     worker_entry::now_millis,
 };
@@ -254,6 +257,73 @@ pub async fn programmatic_completion_worker_test(
     let intent = load_upload(&mut writer, auth, &scope, session, &reload)
         .await
         .unwrap();
+    if mode == "fulfilment" {
+        let ticket = "rf-fixture";
+        let owner = &auth.record.user_id;
+        assert!(
+            !published(&writer, ticket, owner, scope.environment, scope.library)
+                .await
+                .unwrap()
+        );
+        let release = wire_id(id(81));
+        let recording = wire_id(id(82));
+        let track = nntune_ingest::track_writers::TrackRow {
+            release_id: &release,
+            title: "Synthetic fixture",
+            medium_no: 1,
+            track_no: 1,
+            mbid: &recording,
+            file_ordinal: 0,
+        };
+        complete_and_publish(
+            &mut writer,
+            auth,
+            &intent,
+            &request,
+            &receipts,
+            &storage,
+            &reload,
+            async |tx, prepared, verified| {
+                publish(
+                    tx,
+                    ticket,
+                    track.clone(),
+                    prepared,
+                    verified,
+                    storage.retain_until,
+                )
+                .await
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            published(&writer, ticket, owner, scope.environment, scope.library)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !published(&writer, ticket, owner, scope.environment, id(41))
+                .await
+                .unwrap()
+        );
+        let row = writer
+            .query_typed_one(
+                "SELECT t.mbid::text, t.title, l.s3_version_id, r.terminal_reason
+             FROM public.catalogue_s3_sources s JOIN public.tracks t ON t.id = s.track_id
+             JOIN public.storage_s3_locator_intents l USING (object_id)
+             JOIN public.ingest_session_reservations r ON r.id = s.object_id
+             WHERE s.source_job_id = $1",
+                &[(&ticket, Type::TEXT)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, &str>(0), recording);
+        assert_eq!(row.get::<_, &str>(1), "Synthetic fixture");
+        assert_eq!(row.get::<_, &str>(2), "fixture-media-version");
+        assert_eq!(row.get::<_, &str>(3), "completed");
+        return Ok(());
+    }
     let occupied = if mode == "reserved" {
         let held = claim(&mut writer, auth, &intent, &receipts, &reload)
             .await

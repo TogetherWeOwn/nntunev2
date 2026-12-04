@@ -1,11 +1,10 @@
 //! The fulfilment tick as a cron run, under the popular feed's run lease
 //! (161p). Both take the same lease row, so a tick never overlaps a feed run
-//! or another tick. Fulfilment is off by default.
+//! or another tick. Dormant: nothing schedules it yet, and fulfilment is off
+//! by default.
 
 use super::{run_tick, FulfilmentDeps, StoreError, TickReport};
 use crate::popular_feed_run::{RunLock, RUN_LEASE_SECS};
-
-pub const CRON: &str = "*/5 * * * *";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScheduledTick {

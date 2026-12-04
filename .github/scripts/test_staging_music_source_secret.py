@@ -14,8 +14,6 @@ _SPEC.loader.exec_module(script)
 
 KEY = "k3y-value"
 URL = "https://catalog-api.example.com"
-SETTINGS = {script.URL_NAME: URL, script.KEY_NAME: KEY,
-            script.OWNER_NAME: "synthetic-owner", script.BEARER_NAME: "synthetic-bearer"}
 
 
 class MusicSourceSecretTests(unittest.TestCase):
@@ -27,7 +25,7 @@ class MusicSourceSecretTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_with(self, **outcomes):
-        env = {"RUNNER_TEMP": str(self.dir), **SETTINGS, **outcomes}
+        env = {"RUNNER_TEMP": str(self.dir), script.URL_NAME: URL, script.KEY_NAME: KEY, **outcomes}
         script.main(env)
 
     def read(self, name):
@@ -35,7 +33,7 @@ class MusicSourceSecretTests(unittest.TestCase):
 
     def test_writes_its_own_file_when_no_other_secrets_file_is_uploaded(self):
         self.run_with(PRIVATE_S3_OUTCOME="skipped", TRIAL_IDENTITY_OUTCOME="skipped")
-        self.assertEqual(self.read("music-source.json"), SETTINGS)
+        self.assertEqual(self.read("music-source.json"), {script.URL_NAME: URL, script.KEY_NAME: KEY})
         self.assertEqual((self.dir / "music-source.json").stat().st_mode & 0o777, 0o600)
 
     def test_joins_the_file_the_deploy_uploads(self):
@@ -46,7 +44,7 @@ class MusicSourceSecretTests(unittest.TestCase):
             with self.subTest(winner=winner):
                 (self.dir / winner).write_text(json.dumps({"OTHER": "x"}))
                 self.run_with(**outcomes)
-                self.assertEqual(self.read(winner), {"OTHER": "x", **SETTINGS})
+                self.assertEqual(self.read(winner), {"OTHER": "x", script.URL_NAME: URL, script.KEY_NAME: KEY})
                 self.assertFalse((self.dir / "music-source.json").exists())
                 (self.dir / winner).unlink()
 
@@ -79,12 +77,6 @@ class MusicSourceSecretTests(unittest.TestCase):
                 self.assertEqual(self.read("private-staging-s3.json"), {existing: "old"})
                 self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["private-staging-s3.json"])
 
-    def test_refuses_to_arm_without_owner_and_ingest_bearer(self):
-        for field in (script.OWNER_NAME, script.BEARER_NAME):
-            with self.subTest(field=field), self.assertRaisesRegex(SystemExit, field):
-                self.run_with(**{field: ""})
-        self.assertEqual(list(self.dir.iterdir()), [])
-
 
 class ArmingStepTests(unittest.TestCase):
     workflow = (Path(__file__).parents[1] / "workflows" / "deploy.yml").read_text()
@@ -94,26 +86,15 @@ class ArmingStepTests(unittest.TestCase):
         body = step.group(1).split("        run: |\n", 1)[1]
         return "\n".join(line[10:] for line in body.splitlines())
 
-    def test_requires_exact_flag_and_protected_kofra_window(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            probe = root / "workers/api/check_hyperdrive_cache.sh"
-            probe.parent.mkdir(parents=True)
-            probe.write_text("#!/bin/sh\n[ \"$1\" = --config-id ] && [ \"$2\" = " + "a" * 32 + " ]\n")
-            probe.chmod(0o700)
-            for value, mode, armed in (("", "arm", "false"), ("true", "arm", "true"),
-                                       ("True", "arm", "false"), ("true", "disarm", "false"),
-                                       ("true", "", "false")):
-                with self.subTest(value=value, mode=mode), tempfile.NamedTemporaryFile("r") as output:
-                    env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": output.name,
-                           "REQUEST_FULFILMENT_STAGING_ENABLED": value, "PROGRAMMATIC_MODE": mode,
-                           "KOFRA_ENABLED": "true", "REQUEST_FULFILMENT_INGEST_DB_ID": "a" * 32,
-                           "HYPERDRIVE_ID_MB": "b" * 32, "HYPERDRIVE_ID_STAGING": "c" * 32,
-                           "PROGRAMMATIC_INGEST_AUTH_DB_ID": "d" * 32,
-                           "PROGRAMMATIC_INGEST_WRITER_DB_ID": "e" * 32}
-                    subprocess.run(["bash", "-euo", "pipefail", "-c", self.arm_script()],
-                                   cwd=root, env=env, check=True)
-                    self.assertEqual(output.read(), f"armed={armed}\n")
+    def test_only_the_exact_value_true_arms(self):
+        for value, armed in ((None, "false"), ("", "false"), ("true", "true"), ("True", "false"),
+                             ("TRUE", "false"), ("1", "false"), (" true", "false")):
+            with self.subTest(value=value), tempfile.NamedTemporaryFile("r") as output:
+                env = {"PATH": "/usr/bin:/bin", "GITHUB_OUTPUT": output.name}
+                if value is not None:
+                    env["REQUEST_FULFILMENT_STAGING_ENABLED"] = value
+                subprocess.run(["bash", "-euo", "pipefail", "-c", self.arm_script()], env=env, check=True)
+                self.assertEqual(output.read(), f"armed={armed}\n")
 
     def test_later_steps_read_the_arming_output_not_the_variable(self):
         self.assertEqual(self.workflow.count("vars.REQUEST_FULFILMENT_STAGING_ENABLED"), 1)

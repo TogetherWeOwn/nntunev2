@@ -47,11 +47,6 @@ impl CreatedSession {
     pub fn into_file_key(self) -> FileKey {
         self.sealer.into_file_key()
     }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) fn into_sealer(self) -> OriginSealer {
-        self.sealer
-    }
 }
 
 pub async fn create(

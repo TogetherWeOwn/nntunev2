@@ -20,10 +20,7 @@ impl<C: PgConnect> PgFulfilmentStore<C> {
         }
     }
 
-    #[cfg(any(
-        all(test, feature = "postgres-tests"),
-        all(target_arch = "wasm32", feature = "encrypted-upload-caller")
-    ))]
+    #[cfg(all(test, feature = "postgres-tests"))]
     pub(super) fn for_owner(client: C, owner: String) -> Self {
         Self {
             client: Mutex::new(client),

@@ -140,7 +140,7 @@ pub(super) fn artist_pattern(artist: &str) -> Option<String> {
 }
 
 pub struct PgMirror<C> {
-    pub(super) client: C,
+    client: C,
 }
 
 type Res<T> = Result<T, StoreError>;
