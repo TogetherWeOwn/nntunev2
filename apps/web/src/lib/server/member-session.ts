@@ -7,7 +7,8 @@ const sessionCookie = '__Host-nntune-session';
 
 export async function memberPageDenial({ route, url, cookies, platform, setHeaders }: RequestEvent) {
 	const memberPage = route.id !== null && !isPublicPath(route.id) &&
-		!route.id.startsWith('/api/') && route.id !== '/manifest.webmanifest';
+		!route.id.startsWith('/api/') && route.id !== '/manifest.webmanifest' &&
+		route.id !== '/.well-known/security.txt';
 	if (!memberPage && url.pathname !== '/admin') return;
 
 	const api = platform?.env?.SESSION_API;

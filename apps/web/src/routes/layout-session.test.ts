@@ -66,7 +66,8 @@ describe('deployed member page sessions', () => {
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it.each(['/', '/login', '/signup', '/api/health', '/manifest.webmanifest'])('serves public route %s without checking a cookie',
+	it.each(['/', '/login', '/signup', '/api/health', '/manifest.webmanifest', '/.well-known/security.txt'])(
+		'serves public route %s without checking a cookie',
 		async (path) => {
 			const { event, fetch } = request(path, path);
 			expect(await memberPageDenial(event)).toBeUndefined();
