@@ -43,7 +43,7 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_DATABASE != '' || vars.PRODUCTION_MB_POOL_CAP != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -177,6 +177,11 @@ jobs:
           # owner's /v1/credentials endpoints, so it needs its own exact-SHA approval.
           KEYRING_SHA: ${{ vars.PRODUCTION_NATIVE_REST_KEYRING_SHA }}
           HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          PRODUCTION_MB_DATABASE: ${{ vars.PRODUCTION_MB_DATABASE }}
+          PRODUCTION_MB_POOL_CAP: ${{ vars.PRODUCTION_MB_POOL_CAP }}
+          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
+          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}
@@ -250,9 +255,9 @@ jobs:
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
-          # MusicBrainz and Subsonic arms have their own lanes; this lane keeps them off.
+          # Keep the separate Subsonic arm off in this lane.
           # verify:arm already required the same-build armed Stream when playback is enabled.
-          [[ -z "$PRODUCTION_MB_HYPERDRIVE_ID" && "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
+          [[ "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
           [[ "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ ]]
           echo "Prior serving API version: \`$PRIOR_VERSION\` (rollback target)." >> "$GITHUB_STEP_SUMMARY"
           # Only Wrangler receives the deploy token.
@@ -263,6 +268,9 @@ jobs:
           secrets="$RUNNER_TEMP/production-feature-secrets.json"
           trap 'rm -- "$config"; if [[ -e "$secrets" ]]; then rm -- "$secrets"; fi' EXIT
           verified=(--verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID")
+          if [[ -n "$PRODUCTION_MB_HYPERDRIVE_ID" ]]; then
+            verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")
+          fi
           deploy=()
           if [[ "$STATE" == arm ]]; then
             export PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true

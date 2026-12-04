@@ -169,7 +169,17 @@ endpoints. Reissue it with a new seed and policy through the same phases. After
 any database restore, disarm first, reconcile revoked credentials, and replace
 the media root and its `root_version` before arming again.
 
-This lane keeps MusicBrainz and Subsonic off; private playback follows
+This lane accepts an optional production MusicBrainz reader on either API
+phase. Set the verified `PRODUCTION_MB_HYPERDRIVE_ID`, `PRODUCTION_MB_DATABASE`
+(`postgres`) and `PRODUCTION_MB_POOL_CAP` in the protected production
+Environment. Supply the verified origin and read-only login as
+`PRODUCTION_MB_DB_HOST` and `PRODUCTION_MB_DB_LOGIN` secrets. Admission checks
+the dedicated origin, live uncached pool cap and verified TLS before the API
+deploy. Readback requires the exact `MB_DB` binding. To withdraw it, clear the
+Hyperdrive pin and redeploy the current API phase before revoking the login.
+Removing the mirror pin leaves the phase's existing playback settings in effect.
+
+This lane keeps Subsonic off; private playback follows
 [its own arm order](production-playback-arm.md). Disarm leaves the
 inert ingest secrets in place. Rotate the media root before any later rearm
 that follows a database restore.

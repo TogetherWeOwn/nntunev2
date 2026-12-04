@@ -146,6 +146,22 @@ export function poolFitsRole(pool, roleLimit, headroom) {
     pool + headroom <= roleLimit;
 }
 
+export async function checkMusicBrainzHyperdrive(api, env) {
+  const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MB_HYPERDRIVE_ID: hyperdrive,
+    PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_DATABASE: database } = env;
+  requireMatch(HEX.test(hyperdrive ?? '') &&
+    ![env.PRODUCTION_API_HYPERDRIVE_ID, env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID,
+      env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID, 'f446a99b2ae147549049d6d02298eb48',
+      '1c6460d5112448888031973c87f671bc'].includes(hyperdrive) &&
+    /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') && host !== env.PRODUCTION_DB_HOST &&
+    /^[a-z0-9_]+\.[a-z0-9]{10,12}$/.test(user ?? '') && database === 'postgres',
+  'Production MusicBrainz reader pins differ');
+  const config = await checkHyperdrive(api, { account, hyperdrive, host, user, database }, env);
+  const cap = Number(env.PRODUCTION_MB_POOL_CAP);
+  requireMatch(Number.isSafeInteger(cap) && cap >= MIN_POOL && config.origin_connection_limit === cap,
+    'Production MusicBrainz pool differs');
+}
+
 export function ingestConnectionPlan(kind, plan = JSON.parse(readFileSync(PLAN_PATH, 'utf8'))) {
   const login = plan?.logins?.[kind.toLowerCase()];
   requireMatch(poolFitsRole(login?.hyperdrive_origin_connection_limit, login?.role_connection_limit, plan?.headroom),
@@ -204,6 +220,10 @@ export async function checkFeatureApi(api, env, armed) {
     byName.get('HYPERDRIVE')?.type === 'hyperdrive' && byName.get('HYPERDRIVE').id === app &&
     byName.get('HYPERDRIVE_CACHING_DISABLED')?.text === '1' && NEVER.every(name => !byName.has(name)),
   'API candidate or base bindings differ');
+  const mirror = env.PRODUCTION_MB_HYPERDRIVE_ID;
+  const binding = byName.get('MB_DB');
+  requireMatch(mirror ? HEX.test(mirror) && binding?.type === 'hyperdrive' && binding.id === mirror
+    : binding === undefined, 'Production API MusicBrainz binding differs');
   if (armed) {
     for (const binding of Object.keys(INGEST)) {
       const { id } = ingestTarget(env, binding);
@@ -352,6 +372,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     await checkHyperdriveCa(api, account, hyperdriveTlsPolicy(env).ca_certificate_id);
     await checkHyperdrive(api, { account, host, user: env.PRODUCTION_DB_RUNTIME_LOGIN,
       hyperdrive: env.PRODUCTION_API_HYPERDRIVE_ID }, env);
+    if (env.PRODUCTION_MB_HYPERDRIVE_ID) await checkMusicBrainzHyperdrive(api, env);
     if (state === 'arm') {
       for (const binding of Object.keys(INGEST)) {
         const { id, user, kind } = ingestTarget(env, binding);

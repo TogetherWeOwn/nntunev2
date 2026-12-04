@@ -189,7 +189,9 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         self.assertEqual(guard["env"]["UNPROTECTED_APPROVAL"],
                          "${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || "
                          "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || "
-                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' }}")
+                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || "
+                         "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_DATABASE != '' || "
+                         "vars.PRODUCTION_MB_POOL_CAP != '' }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
         with tempfile.TemporaryDirectory() as tmp:
@@ -224,6 +226,17 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         self.assertEqual(self.jobs["production"]["env"][flag],
                          "${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && "
                          "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE || '' }}")
+
+    def test_api_mirror_pins_reach_admission_and_only_the_id_reaches_deploy(self):
+        verify = self.step("Verify Hyperdrives and record")["env"]
+        deploy = self.step("Deploy the API arm state")
+        for name in ("PRODUCTION_MB_DB_HOST", "PRODUCTION_MB_DB_LOGIN"):
+            self.assertEqual(verify[name], "${{ secrets." + name + " }}")
+            self.assertNotIn(name, deploy["env"])
+        self.assertEqual(verify["PRODUCTION_MB_HYPERDRIVE_ID"], deploy["env"]["PRODUCTION_MB_HYPERDRIVE_ID"])
+        self.assertIn('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")', deploy["run"])
+        self.assertLess(deploy["run"].index('verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")'),
+                        deploy["run"].index('if [[ "$STATE" == arm ]]'))
 
     def test_deploy_rechecks_the_stream_host_right_before_activation(self):
         run = self.step("Deploy the API arm state")["run"]

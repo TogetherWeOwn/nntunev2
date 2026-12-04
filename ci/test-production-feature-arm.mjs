@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { rootCertificates } from 'node:tls';
 import { test } from 'node:test';
 import {
-  checkFeatureApi, checkFeatureStream, checkStreamDomain, featureArm, routeCoversPlay, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
+  checkFeatureApi, checkFeatureStream, checkMusicBrainzHyperdrive, checkStreamDomain, featureArm, routeCoversPlay, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
   smokeApex,
 } from './production-feature-arm.mjs';
 
@@ -69,6 +69,44 @@ const armed = [
     'NATIVE_REST_PEPPER_BASE64', 'NATIVE_REST_PEPPER_VERSION', 'KOFRA_S3_RW_ACCESS_KEY_ID',
     'KOFRA_S3_RW_SECRET_ACCESS_KEY'].map(name => ({ name, type: 'secret_text' })),
 ];
+
+test('MusicBrainz rejects foreign origins, stale pool caps and retired bindings', async () => {
+  const mirror = 'f'.repeat(32);
+  const database = 'postgres';
+  const originHost = 'mirror.postgres.psdb.cloud';
+  const login = 'mb_prod_reader.bbbbbbbbbb';
+  const pins = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_MB_DB_HOST: originHost,
+    PRODUCTION_MB_DB_LOGIN: login, PRODUCTION_MB_DATABASE: database, PRODUCTION_MB_POOL_CAP: '5' };
+  const config = { id: mirror, origin_connection_limit: 5, caching: { disabled: true },
+    origin: { database, host: originHost, user: login, port: 5432, scheme: 'postgres' },
+    mtls: { sslmode: 'verify-full', ca_certificate_id: ca } };
+  const mirrorProvider = binding => async (request, method) => {
+    assert.equal(method, undefined);
+    assert.equal(request, `/accounts/${account}/hyperdrive/configs/${mirror}`);
+    return { result: binding };
+  };
+  await checkMusicBrainzHyperdrive(mirrorProvider(config), pins);
+  for (const binding of [{ ...config, origin_connection_limit: 6 }, { ...config, caching: { disabled: false } },
+    { ...config, origin: { ...config.origin, user: env.PRODUCTION_DB_RUNTIME_LOGIN } },
+    { ...config, mtls: { ...config.mtls, sslmode: 'require' } }]) {
+    await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider(binding), pins), /Hyperdrive|MusicBrainz/);
+  }
+  for (const id of [app, auth, writer, 'f446a99b2ae147549049d6d02298eb48', '1c6460d5112448888031973c87f671bc']) {
+    await assert.rejects(checkMusicBrainzHyperdrive(mirrorProvider(config), { ...pins, PRODUCTION_MB_HYPERDRIVE_ID: id }),
+      /reader pins/);
+  }
+});
+
+test('the API requires the admitted mirror even when other features are off', async () => {
+  const mirror = 'f'.repeat(32);
+  const binding = { name: 'MB_DB', type: 'hyperdrive', id: mirror };
+  const pins = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror };
+  await checkFeatureApi(provider([...base, binding]), pins, false);
+  await checkFeatureApi(provider([...armed, binding]), pins, true);
+  await assert.rejects(checkFeatureApi(provider(base), pins, false), /MusicBrainz binding/);
+  await assert.rejects(checkFeatureApi(provider([...base, { ...binding, id: app }]), pins, false), /MusicBrainz binding/);
+  await assert.rejects(checkFeatureApi(provider([...base, binding]), env, false), /MusicBrainz binding/);
+});
 
 const streamDomain = { hostname: 'stream.nntune.com', service: 'nntune-stream', environment: 'production',
   enabled: true, zone_id: '9'.repeat(32), zone_name: 'nntune.com' };
