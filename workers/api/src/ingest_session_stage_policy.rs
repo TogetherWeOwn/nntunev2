@@ -98,7 +98,12 @@ impl StagePolicy {
             && source_audio == Some("1")
             && pins
                 .into_iter()
-                .zip([self.environment, self.library, self.configuration, self.root_version])
+                .zip([
+                    self.environment,
+                    self.library,
+                    self.configuration,
+                    self.root_version,
+                ])
                 .all(|(value, pin)| value.and_then(uuid) == Some(pin))
             && bool::from(ingest_root.ct_eq(playback_root))
     }
@@ -175,7 +180,8 @@ pub mod worker {
                 "PRIVATE_PLAYBACK_ROOT_VERSION",
             ]
             .map(|name| var(env, name));
-            let playback_root = Zeroizing::new(hex::<32>(&secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?)?);
+            let playback_root =
+                Zeroizing::new(hex::<32>(&secret(env, "PRIVATE_PLAYBACK_ROOT_KEY")?)?);
             runtime
                 .policy
                 .admits_production_fulfilment(
