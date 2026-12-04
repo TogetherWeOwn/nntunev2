@@ -21,6 +21,7 @@ class PlanetScaleSweep(unittest.TestCase):
             {"kind": "postgres", "name": NAME, "id": 12, "created": NOW, "modified": None},
         ])
         self.assertIn("datdba = current_user::regrole", query.call_args.args[0])
+        self.assertIn("json_build_array(oid::bigint,", query.call_args.args[0])
 
     def test_inventory_marks_database_left_before_provisioning_finished(self):
         query = Mock(side_effect=[json.dumps([12, NAME, None]), ""])
@@ -59,6 +60,43 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertEqual(site.sweep.main(["--project", "nntunev2", "--apply"], cf=cloud,
                         now=NOW, pr_lookup=lambda _: "closed", extra_inventory=lambda _: [database],
                         remove_extra=remove), 1)
+        remove.assert_not_called()
+
+    def test_database_drop_follows_hyperdrive_and_retries_without_cloud_resources(self):
+        cloud = Mock()
+        hyperdrive = {"name": "ts-nntunev2-pr27-hyperdrive", "id": "hd", "created_on": NOW.isoformat()}
+        cloud.get_all.side_effect = lambda path: [hyperdrive] if path == "hyperdrive/configs" else []
+        cloud.delete.return_value = (True, 200, {})
+        database = {"kind": "postgres", "name": NAME, "id": 12, "created": NOW, "modified": None}
+        attempts = 0
+
+        def drop(item):
+            nonlocal attempts
+            self.assertEqual(item, database)
+            cloud.delete.assert_called_once_with("hyperdrive/configs/hd")
+            attempts += 1
+            return (False, "busy", {}) if attempts == 1 else (True, "absent", {})
+
+        def run():
+            return site.sweep.main(["--project", "nntunev2", "--apply"], cf=cloud,
+                                   now=NOW, pr_lookup=lambda _: "closed",
+                                   extra_inventory=lambda _: [database], remove_extra=drop)
+
+        self.assertEqual(run(), 1)
+        cloud.get_all.side_effect = lambda _: []
+        self.assertEqual(run(), 0)
+        self.assertEqual(attempts, 2)
+
+    def test_nonempty_bucket_keeps_database_pending(self):
+        cloud = Mock()
+        bucket = {"name": "ts-nntunev2-pr27-audio", "creation_date": NOW.isoformat()}
+        cloud.get_all.side_effect = lambda path: [bucket] if path == "r2/buckets" else []
+        cloud.delete.return_value = (False, 409, {})
+        database = {"kind": "postgres", "name": NAME, "id": 12, "created": NOW, "modified": None}
+        remove = Mock()
+        self.assertEqual(site.sweep.main(["--project", "nntunev2", "--apply"], cf=cloud,
+                        now=NOW, pr_lookup=lambda _: "closed", extra_inventory=lambda _: [database],
+                        remove_extra=remove), 0)
         remove.assert_not_called()
 
     @patch.object(site, "connect")

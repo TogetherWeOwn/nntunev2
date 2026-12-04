@@ -6,7 +6,7 @@ import test_site_sweep as S
 
 tok, acct = os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"]
 sub = os.environ["WORKERS_DEV_SUBDOMAIN"]
-name = f"ts-sonari-selftest{os.environ.get('GITHUB_RUN_ID', uuid.uuid4().hex[:8])}"
+name = f"ts-nntunev2-selftest{os.environ.get('GITHUB_RUN_ID', uuid.uuid4().hex[:8])}"
 base = f"{S.CF}/accounts/{acct}"
 boundary = uuid.uuid4().hex
 meta = json.dumps({"main_module": "w.mjs", "compatibility_date": "2026-10-01"})
@@ -30,7 +30,7 @@ for i in range(20):
 else:
     raise SystemExit(f"test site never answered at {url}")
 try:
-    rc = S.main(["--project", "sonari", "--apply", "--only", name, "--max-hours", "0"])
+    rc = S.main(["--project", "nntunev2", "--apply", "--only", name, "--max-hours", "0"])
     assert rc == 0, f"sweep rc {rc}"
     c, _ = S.http("GET", f"{base}/workers/scripts/{name}/settings", tok)
     assert c == 404, f"worker still there after sweep: {c}"

@@ -32,7 +32,7 @@ class Databases:
 
     def inventory(self, now):
         for line in self.query("""
-            SELECT json_build_array(oid, datname, shobj_description(oid, 'pg_database'))
+            SELECT json_build_array(oid::bigint, datname, shobj_description(oid, 'pg_database'))
             FROM pg_database
             WHERE datdba = current_user::regrole AND datname LIKE 'ts-nntunev2-%-db';
         """).splitlines():
@@ -56,7 +56,7 @@ class Databases:
 
     def guarded(self, oid, name, ddl, condition=""):
         # \gexec executes each selected statement outside a transaction. The
-        # same psql session holds the lock used by the deploy provisioner.
+        # same psql session holds the site lock through the catalog change.
         if not DATABASE.fullmatch(name) or type(oid) is not int or oid <= 0:
             raise ValueError("unsafe test-site database identity")
         self.query(f"""

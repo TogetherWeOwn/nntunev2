@@ -222,17 +222,16 @@ def main(argv=None, cf=None, now=None, pr_lookup=None, extra_inventory=None, rem
         print(f"{key}: {len(groups[key])} resources, " + (f"DELETE ({doomed[key]})" if key in doomed else "keep"))
     deleted = failed = 0
     for key, reason in doomed.items():
-        cloud_failed = False
+        cloud_incomplete = False
         for it in sorted(groups[key], key=lambda i: ORDER.get(i["kind"], len(ORDER))):
             if not a.apply:
                 print(f"  would delete {it['kind']} {it['name']}")
                 continue
             if it["kind"] in ORDER:
                 ok, code, body = remove(cf, it)
-                cloud_failed |= not ok
-            elif cloud_failed:
+                cloud_incomplete |= not ok
+            elif cloud_incomplete:
                 print(f"  pending {it['kind']} {it['name']}: Cloudflare cleanup incomplete")
-                failed += 1
                 continue
             else:
                 ok, code, body = remove_extra(it)
