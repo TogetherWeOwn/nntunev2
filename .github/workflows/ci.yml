@@ -987,6 +987,19 @@ jobs:
       - name: Rehearse the protected private trial schema on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_schema_postgres.py
+      - name: Rehearse production publication schema and runtime access
+        if: matrix.leg == 'schema'
+        run: |
+          set -euo pipefail
+          base=postgresql://postgres:ci-throwaway@127.0.0.1:5432
+          psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
+            -c 'CREATE DATABASE nntunev2_production TEMPLATE nntune_ci' \
+            -c 'CREATE ROLE nntune_launch_runtime NOLOGIN' \
+            -c 'CREATE ROLE publication_fixture_bystander NOLOGIN'
+          psql "$base/nntunev2_production" -X -v ON_ERROR_STOP=1 --single-transaction \
+            -c 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO nntune_launch_runtime, publication_fixture_bystander' \
+            -f migrations/0073_production_private_publication.sql \
+            -f workers/api/tests/fixtures/production_private_publication.sql
       - name: Rehearse private trial role isolation on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_role_preflight.py

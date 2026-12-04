@@ -294,15 +294,19 @@ def listening_cohort(env, now=None):
     return rendered
 
 
-def shared_namespace(env, secrets):
-    """Ingested objects must play: a co-armed ingest policy shares playback's namespace and root."""
+def coarmed_storage(env, secrets):
+    """The owner upload namespace and published catalogue use distinct libraries."""
     admitted = json.loads(secrets["PROGRAMMATIC_INGEST_POLICY"])
-    pins = {name: env.get(f"PRIVATE_PLAYBACK_PRODUCTION_{name.upper()}")
-            for name in ("environment", "library", "configuration", "root_version")}
-    pins["configuration"] = env.get("PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION")
+    pins = {
+        "environment": env.get("PRIVATE_PLAYBACK_PRODUCTION_ENVIRONMENT"),
+        "configuration": env.get("PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION"),
+        "root_version": env.get("PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION"),
+    }
     if (any(admitted[name] != value for name, value in pins.items())
             or secrets["PROGRAMMATIC_INGEST_MEDIA_ROOT"] != secrets["PRIVATE_PLAYBACK_ROOT_KEY"]):
-        raise ValueError("Co-armed ingest and playback must share namespace, configuration and root")
+        raise ValueError("Co-armed ingest and playback must share environment, configuration and root")
+    if admitted["library"] == env.get("PRIVATE_PLAYBACK_PRODUCTION_LIBRARY"):
+        raise ValueError("Co-armed ingest and playback require distinct libraries")
 
 
 def kofra_secrets(env, worker, config):
@@ -320,7 +324,7 @@ def kofra_secrets(env, worker, config):
     if worker == "api" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
         secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
         if "PROGRAMMATIC_INGEST_POLICY" in secrets:
-            shared_namespace(env, secrets)
+            coarmed_storage(env, secrets)
     if not secrets:
         raise ValueError("Kofra secrets require an armed production Worker")
     for role, prefix in pairs:
