@@ -245,7 +245,8 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         requireMatch(status.status === 404 && missing?.error === 'not_found', 'Production ingest writer lookup differs');
       }
       if (headless(env, armed)) {
-        // The advertised stream origin is attached and refuses a request without a grant.
+        // The advertised origin is attached and refuses a request without a grant. Not a playback proof:
+        // see docs/ops/production-playback-arm.md#headless-playback for the acceptance run.
         const play = await request(STREAM_ORIGIN + '/play/feature-arm-smoke', { redirect: 'manual', cache: 'no-store',
           signal: AbortSignal.timeout(5000) });
         requireMatch(play.status === 401, 'Production stream origin differs');

@@ -78,7 +78,22 @@ carries `HEADLESS_PLAYBACK = "1"` and
 the render, and an empty or `false` value leaves both unset. Readback requires
 both vars exactly when the variable is `true`, and refuses them otherwise. The
 armed smoke also requires `GET https://stream.nntune.com/play/feature-arm-smoke`
-without a grant to answer 401.
+without a grant to answer 401. That proves only that the origin is attached and
+holds the grant secret, not that any track plays.
+
+Keep the variable unset until native grants can serve tracks in private music
+storage. Today a native grant streams only from the legacy R2 cache, and
+production music is in Kofra storage. `/v1/credentials` and `ntk_` keys need
+only the ingest arm, so keys can be issued while headless playback stays off.
+Before treating headless playback as live, run the headless acceptance client
+(`workers/api/tests/api_acceptance.py --require-stream`) against
+`https://nntune.com` with a production key for a library track. It must get a
+`206` range read.
+
+The apex stays behind Access. A machine client needs both its `ntk_` key and a
+Cloudflare Access service token included by its own `non_identity` policy on
+the production Access application. One token and one policy per client, so
+either can be revoked alone.
 
 `stream.nntune.com` is a Workers custom domain on `nntune-stream`, attached by
 the operator outside the deploy lanes. After any Stream deploy, confirm it is
