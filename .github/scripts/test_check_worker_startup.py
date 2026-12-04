@@ -15,7 +15,9 @@ def log_entry(message: str, level: str = "log") -> str:
 
 
 class WorkerStartupTests(unittest.TestCase):
-    def run_gate(self, log: str | None) -> tuple[subprocess.CompletedProcess[str], str]:
+    def run_gate(
+        self, log: str | None, *options: str
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
         with TemporaryDirectory() as directory:
             path = Path(directory) / "wrangler.log"
             summary = Path(directory) / "summary.md"
@@ -23,7 +25,7 @@ class WorkerStartupTests(unittest.TestCase):
             if log is not None:
                 path.write_text(log, encoding="utf-8")
             result = subprocess.run(
-                [sys.executable, "-I", str(SCRIPT), "staging-api", str(path)],
+                [sys.executable, "-I", str(SCRIPT), *options, "staging-api", str(path)],
                 capture_output=True, text=True, timeout=5,
                 env={"GITHUB_STEP_SUMMARY": str(summary)},
             )
@@ -41,6 +43,27 @@ class WorkerStartupTests(unittest.TestCase):
                 self.assertIn(f"{ms} ms (budget: 50 ms)", summary)
                 self.assertIn(f"staging-api Worker startup: {ms} ms", result.stdout)
                 self.assertNotIn("Synthetic diagnostic payload", summary + result.stdout + result.stderr)
+
+    def test_report_only_records_timing_and_warns_without_failing(self):
+        within_budget = log_entry("Worker Startup Time: 50 ms")
+        missing = "Expected one Wrangler measurement in milliseconds"
+        for log, report, annotation in (
+            (within_budget, "50 ms (budget: 50 ms)", ""),
+            (
+                log_entry("Worker Startup Time: 50.01 ms"),
+                "50.01 ms (budget: 50 ms) — over budget",
+                "::warning::",
+            ),
+            (None, missing, "::warning::"),
+            (within_budget + within_budget, missing, "::warning::"),
+        ):
+            with self.subTest(log=log):
+                result, summary = self.run_gate(log, "--report-only")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    result.stdout.strip(), f"{annotation}staging-api Worker startup: {report}"
+                )
+                self.assertIn(report, summary)
 
     def test_fails_when_measurement_is_missing_malformed_or_ambiguous(self):
         timing = log_entry("Worker Startup Time: 4 ms")
