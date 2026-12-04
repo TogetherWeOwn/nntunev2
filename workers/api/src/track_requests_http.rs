@@ -92,7 +92,8 @@ fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
     admin && config.track_requests_owner.as_deref() == Some(user_id)
 }
 
-/// Return the caller and their allowance after checking the role and page binding.
+/// Session member plus their allowance (`None` = not eligible). Every
+/// route checks the role first, then requires the page's session binding.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,

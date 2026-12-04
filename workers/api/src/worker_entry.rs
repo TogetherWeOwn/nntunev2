@@ -382,25 +382,25 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         Some(secret) => config.with_meter_sink_secret(secret),
         None => config,
     };
-    // Missing-track requests stay dormant (every route the plain 404)
-    // unless the var is exactly "1".
-    if track_requests_enabled(|name| env_string(env, name))
-        || env_string(env, crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
-    {
-        config.track_requests_owner = env
-            .secret("REQUEST_FULFILMENT_OWNER_ID")
-            .ok()
-            .map(|value| value.to_string())
-            .filter(|value| !value.trim().is_empty());
-    }
+    let enabled = track_requests_enabled(|name| env_string(env, name));
+    let owner = env
+        .secret("REQUEST_FULFILMENT_OWNER_ID")
+        .ok()
+        .map(|value| value.to_string());
+    config.track_requests_owner = track_requests_owner(enabled, owner);
     config.track_requests = config.track_requests_owner.is_some();
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
 }
 
+fn track_requests_owner(enabled: bool, owner: Option<String>) -> Option<String> {
+    owner.filter(|id| enabled && !id.trim().is_empty())
+}
+
 fn track_requests_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup("TRACK_REQUESTS_ENABLED").as_deref() == Some("1")
+        || lookup(crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
 }
 
 fn apply_paid_billing_config(
@@ -12688,7 +12688,14 @@ mod tests {
                     .flatten()
             });
             assert_eq!(enabled, expected, "{value:?}");
+            for owner in [None, Some(""), Some(" "), Some("owner")] {
+                let configured = track_requests_owner(enabled, owner.map(str::to_owned));
+                assert_eq!(configured.is_some(), expected && owner == Some("owner"));
+            }
         }
+        assert!(track_requests_enabled(|name| {
+            (name == crate::music_source_runtime::FLAG_VAR).then(|| "1".into())
+        }));
     }
 
     #[test]
