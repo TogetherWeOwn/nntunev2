@@ -169,4 +169,27 @@ pub(super) async fn exercise(
     });
     committed.unwrap();
     assert!(matches!(start, ServiceOpen::Held { max_streams: 2, .. }));
+    // Deletion holds the users-row fence, then cascades to the plan row. A
+    // start queued on the fence holds no plan lock, so neither side deadlocks.
+    let gone = "service-deleted-fixture";
+    writer
+        .execute(
+            "WITH u AS (INSERT INTO public.users (id, email, created_at)
+             VALUES ($1, 'service-deleted@example.invalid', $2) RETURNING id)
+             INSERT INTO public.service_accounts (user_id, created_at) SELECT id, $2 FROM u",
+            &[&gone, &now],
+        )
+        .await
+        .unwrap();
+    let deletion = owner.transaction().await.unwrap();
+    let fence = "SELECT id FROM public.users WHERE id = $1 FOR UPDATE";
+    deletion.query_one(fence, &[&gone]).await.unwrap();
+    let (start, deleted) = tokio::join!(open(writer, gone, NEXT_KEY, track, "guild-7", false), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let removed = "DELETE FROM public.users WHERE id = $1";
+        deletion.execute(removed, &[&gone]).await?;
+        deletion.commit().await
+    });
+    deleted.unwrap();
+    assert!(matches!(start, ServiceOpen::Refused));
 }
