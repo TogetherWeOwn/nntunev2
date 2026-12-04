@@ -17,6 +17,10 @@ mod playlist_membership {
     include!("private_library_playlist_membership.rs");
 }
 
+mod service_key {
+    include!("private_library_service_key.rs");
+}
+
 const DB: &str = "postgresql://postgres:ci-throwaway@127.0.0.1:5432/nntune_private_library_ci";
 const ISSUER: &str = "catalogue-owner";
 const RECIPIENT: &str = "library-invitee";
@@ -304,6 +308,14 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
             .unwrap()
     );
     assert!(load(true).await.is_none());
+    service_key::exercise(
+        &mut writer,
+        &service,
+        scope,
+        (RECIPIENT, OTHER_MEMBER),
+        (&track, MBID),
+    )
+    .await;
     let playlist =
         playlist_membership::exercise(&mut writer, &ctx, &request, &unrelated, &track, libraries)
             .await;

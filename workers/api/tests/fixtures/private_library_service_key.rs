@@ -1,0 +1,121 @@
+// MUSIC-P1: a service account's `stream:read` key plays only the private
+// tracks the owner admitted to it, in up to its service plan's streams.
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio_postgres::Client;
+
+use crate::private_playback::{
+    browser::{BrowserScope, ServiceOpen},
+    PrivatePlayback,
+};
+
+const BOT_KEY: &str = "ntc-service-fixture";
+const OTHER_KEY: &str = "ntc-other-fixture";
+
+pub(super) async fn exercise(
+    writer: &mut Client,
+    service: &PrivatePlayback<'_>,
+    scope: BrowserScope<'_>,
+    (bot, other): (&str, &str),
+    (track, unadmitted): (&str, &str),
+) {
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+    for (id, user) in [(BOT_KEY, bot), (OTHER_KEY, other)] {
+        writer
+            .execute(
+                "INSERT INTO public.native_rest_credentials (id, user_id, key_prefix, key_hmac,
+                 pepper_version, scopes, created_at, expires_at, created_from_ip)
+                 VALUES ($1, $2, 'ntk_fixture', $1, 1, ARRAY['stream:read'], $3, $3 + 3600, '192.0.2.1')",
+                &[&id, &user, &now],
+            )
+            .await
+            .unwrap();
+    }
+    let open = async |writer: &mut Client, user, key, track, session, renewal| {
+        service
+            .open_service_key(writer, user, key, track, session, renewal, scope, SystemTime::now)
+            .await
+            .unwrap()
+    };
+    let opened = |outcome| match outcome {
+        ServiceOpen::Opened(receipt) => receipt,
+        _ => panic!("expected an opened service play"),
+    };
+    assert!(matches!(
+        open(writer, bot, BOT_KEY, track, "guild-1", false).await,
+        ServiceOpen::NotService
+    ));
+    for user in [bot, other] {
+        writer
+            .execute(
+                "INSERT INTO public.service_accounts (user_id, created_at) VALUES ($1, $2)",
+                &[&user, &now],
+            )
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        open(writer, bot, BOT_KEY, track, "guild-1", true).await,
+        ServiceOpen::Renewal
+    ));
+    // Another member's grant, an unadmitted track and a borrowed key refuse.
+    for (user, key, track) in [
+        (other, OTHER_KEY, track),
+        (bot, BOT_KEY, unadmitted),
+        (bot, OTHER_KEY, track),
+    ] {
+        assert!(matches!(
+            open(writer, user, key, track, "guild-1", false).await,
+            ServiceOpen::Refused
+        ));
+    }
+    // Slot 0 still holds the live Subsonic play: two more fill the plan's 3.
+    let first = opened(open(writer, bot, BOT_KEY, track, "guild-1", false).await);
+    let second = opened(open(writer, bot, BOT_KEY, track, "guild-2", false).await);
+    assert!(matches!(
+        open(writer, bot, BOT_KEY, track, "guild-3", false).await,
+        ServiceOpen::Held { max_streams: 3, .. }
+    ));
+    let slots: Vec<(i32, String)> = writer
+        .query(
+            "SELECT slot, play_id FROM public.playback_lease_slots WHERE user_id = $1 ORDER BY slot",
+            &[&bot],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            (1, first.relay().lease.play_id.clone()),
+            (2, second.relay().lease.play_id.clone())
+        ]
+    );
+    let load = async |writer: &Client, grant: &str, headless| {
+        service
+            .load_for_stream(writer, grant, scope, SystemTime::now, true, headless)
+            .await
+            .unwrap()
+    };
+    let grant = first.relay().grant.token.clone();
+    assert!(load(writer, &grant, false).await.is_none(), "headless off");
+    let loaded = load(writer, &grant, true).await.unwrap();
+    assert_eq!(loaded.relay().lease, first.relay().lease);
+    // The same session replaces its own slot; the old grant stops resolving.
+    let replaced = opened(open(writer, bot, BOT_KEY, track, "guild-1", false).await);
+    assert_eq!(replaced.relay().lease.epoch, first.relay().lease.epoch + 1);
+    assert!(load(writer, &grant, true).await.is_none());
+    let grant = replaced.relay().grant.token.clone();
+    assert!(load(writer, &grant, true).await.is_some());
+    // Every read re-checks the key.
+    writer
+        .execute(
+            "UPDATE public.native_rest_credentials SET revoked_at = $2 WHERE id = $1",
+            &[&BOT_KEY, &now],
+        )
+        .await
+        .unwrap();
+    assert!(load(writer, &grant, true).await.is_none());
+}

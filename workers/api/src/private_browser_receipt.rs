@@ -5,8 +5,9 @@ use crate::{
     private_catalogue_read::{lookup_scoped, PublicationScope},
     storage_digest_read::DigestReadTarget,
     worker_entry::{
-        acquire_sole_playback_lease_with_expiry, classify_play_privacy, lock_playback_account,
-        playback_privacy_mark, query_playback_lease_row,
+        acquire_slotted_playback_lease_with_expiry, acquire_sole_playback_lease_with_expiry,
+        classify_play_privacy, lock_playback_account, playback_privacy_mark,
+        query_playback_lease_row,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -176,6 +177,56 @@ async fn current_slot(
         None => return Ok(None),
     };
     matching_pins(lease, raw.as_deref())
+}
+
+/// The outcome of a service-key private play start.
+pub enum ServiceOpen<R = PrivateReceipt> {
+    /// Not a service account: the ordinary play path applies.
+    NotService,
+    Opened(R),
+    /// Every stream the service plan allows is live.
+    Held {
+        max_streams: u32,
+        retry_after_secs: u64,
+    },
+    /// A renewal: a service-key play has one fixed track window.
+    Renewal,
+    /// Not admitted to this account, or not playable now.
+    Refused,
+}
+
+impl<R> ServiceOpen<R> {
+    pub fn map<T>(self, f: impl FnOnce(R) -> T) -> ServiceOpen<T> {
+        match self {
+            Self::Opened(receipt) => ServiceOpen::Opened(f(receipt)),
+            Self::NotService => ServiceOpen::NotService,
+            Self::Held {
+                max_streams,
+                retry_after_secs,
+            } => ServiceOpen::Held {
+                max_streams,
+                retry_after_secs,
+            },
+            Self::Renewal => ServiceOpen::Renewal,
+            Self::Refused => ServiceOpen::Refused,
+        }
+    }
+}
+
+/// The service plan's stream cap, or `None` for an ordinary account.
+async fn service_streams(db: &impl PgQuery, user: &str) -> Result<Option<u32>, StoreError> {
+    let Some(row) = db
+        .query_typed_opt(
+            "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1",
+            &[(&user, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?
+    else {
+        return Ok(None);
+    };
+    let streams: i32 = row.try_get(0).map_err(|_| StoreError)?;
+    Ok(Some(u32::try_from(streams).map_err(|_| StoreError)?))
 }
 
 fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError> {
@@ -443,6 +494,144 @@ impl PrivatePlayback<'_> {
         };
         self.open(db, caller, user, &input, resume_range, scope, now)
             .await
+    }
+
+    /// Start a service account's key play in one of its plan's lease slots.
+    /// Each start is a new play with a fixed track window: the client ends
+    /// nothing and renews nothing, and the same `session` replaces its own
+    /// slot. The owner's admission and the key are re-checked on every read.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn open_service_key(
+        &self,
+        db: &mut impl PgConnect,
+        user: &str,
+        credential: &str,
+        track: &str,
+        session: &str,
+        renewal: bool,
+        scope: BrowserScope<'_>,
+        now: impl Fn() -> SystemTime,
+    ) -> Result<ServiceOpen, StoreError> {
+        let operation = async {
+            let Some(policy) = self
+                .policy
+                .filter(|_| self.grant_secret.len() >= MIN_SECRET_BYTES)
+            else {
+                return Ok(ServiceOpen::NotService);
+            };
+            let tx = db.read_committed().await.map_err(|_| StoreError)?;
+            tx.set_local_statement_timeout(LOOKUP_TIMEOUT_MS)
+                .await
+                .map_err(|_| StoreError)?;
+            let Some(max_streams) = service_streams(&tx, user).await? else {
+                return Ok(ServiceOpen::NotService);
+            };
+            if renewal {
+                return Ok(ServiceOpen::Renewal);
+            }
+            let start = seconds(now())?;
+            let caller = PlaybackCaller::ServiceKey(credential.into());
+            if start >= policy.expires_at
+                || !is_valid_key_field(session, 128)
+                || !lock_playback_account(&tx, user).await?
+                || !caller.authorized(&tx, policy, user, track).await?
+            {
+                return Ok(ServiceOpen::Refused);
+            }
+            let Some((music, row)) =
+                lookup_scoped(&tx, track, scope.publication, None, None).await?
+            else {
+                return Ok(ServiceOpen::Refused);
+            };
+            let (Some(duration_ms), Some(version)) =
+                (duration(&row)?, music.locator.binding().storage_pin())
+            else {
+                return Ok(ServiceOpen::Refused);
+            };
+            if music.target.root_version != scope.root_version {
+                return Ok(ServiceOpen::Refused);
+            }
+            let mut play = random_id::<16>().map_err(|_| StoreError)?;
+            play.insert_str(0, PREFIX);
+            let key = derive_play_idempotency_key(user, track, &play).map_err(|_| StoreError)?;
+            let end = playback::continuation_deadline(
+                start,
+                crate::meter_sink::TrackMeterMeta {
+                    track_duration_ms: Some(duration_ms.get()),
+                    ..Default::default()
+                },
+            )
+            .min(policy.expires_at)
+            .min(start.saturating_add(crate::play_grant::MAX_GRANT_TTL));
+            let (acquired, slot) = acquire_slotted_playback_lease_with_expiry(
+                &tx,
+                user,
+                session,
+                track,
+                &play,
+                start,
+                end,
+                end,
+                max_streams,
+                false,
+            )
+            .await?;
+            let epoch = match acquired {
+                LeaseAcquire::Acquired { epoch } => epoch,
+                LeaseAcquire::Held { retry_after_secs } => {
+                    return Ok(ServiceOpen::Held {
+                        max_streams,
+                        retry_after_secs,
+                    })
+                }
+            };
+            let pins = ReceiptPins {
+                account_session: caller.account_session(user),
+                subsonic_credential: None,
+                service_credential: Some(credential.into()),
+                play: play.clone(),
+                tab: session.into(),
+                epoch,
+                expires_at: end,
+                renew_until: Some(end),
+                request_id: None,
+                accepted_seq: row.try_get("accepted_seq").map_err(|_| StoreError)?,
+                target: music.target,
+                bucket: scope.publication.bucket.into(),
+                version: version.into(),
+                duration_ms,
+                private: classify_play_privacy(&tx, user, session, &key, start).await?,
+            };
+            let lease = LeaseRow {
+                session_id: session.into(),
+                track_id: track.into(),
+                play_id: play,
+                epoch,
+                expires_at: end,
+                continuation_deadline: end,
+            };
+            let Some(receipt) = self
+                .receipt_for(&tx, &caller, user, lease, &pins, scope, seconds(now())?)
+                .await?
+            else {
+                return Ok(ServiceOpen::Refused);
+            };
+            let json = serde_json::to_string(&pins).map_err(|_| StoreError)?;
+            let slot = i32::try_from(slot).map_err(|_| StoreError)?;
+            if tx.execute_typed(
+                "WITH zero AS (UPDATE public.playback_leases SET browser_receipt = $3::text::jsonb WHERE user_id = $1 AND $2 = 0 RETURNING 1), extra AS (UPDATE public.playback_lease_slots SET browser_receipt = $3::text::jsonb WHERE user_id = $1 AND slot = $2 RETURNING 1) SELECT 1 FROM zero UNION ALL SELECT 1 FROM extra",
+                &[(&user, Type::TEXT), (&slot, Type::INT4), (&json, Type::TEXT)],
+            ).await.map_err(|_| StoreError)? != 1 {
+                return Err(StoreError);
+            }
+            tx.commit().await.map_err(|_| StoreError)?;
+            Ok(if now() < receipt.music.grant_deadline {
+                ServiceOpen::Opened(receipt)
+            } else {
+                ServiceOpen::Refused
+            })
+        };
+        with_deadline(operation, LOOKUP_TIMEOUT_MS, StoreError).await
     }
 
     #[allow(clippy::too_many_arguments)]
