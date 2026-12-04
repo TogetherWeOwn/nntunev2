@@ -104,6 +104,7 @@ jobs:
     name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }} # Exact name used by staging admission.
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.post_deploy && 40 || 10 }}
+    environment: staging
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
@@ -192,6 +193,12 @@ jobs:
       # admin ingest can seed a curated track on staging. Live legs are
       # signup, library arrival, returning-user login and the provider
       # 430 control; the gate below budgets the parked skips.
+
+      - name: Issue signup journey fixtures
+        if: success() && inputs.post_deploy && steps.smoke.outcome == 'success'
+        env:
+          PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
+        run: python3 -EsB .github/scripts/staging_signup_invites.py
 
       - name: Run full journey
         id: journey
@@ -342,6 +349,7 @@ jobs:
             exit 1
           fi
           python3 - <<'PY'
+          import json
           import os
           import pathlib
           import shutil
@@ -355,6 +363,8 @@ jobs:
               os.environ.get("SYNTHETIC_NNTP_USER", ""),
               os.environ.get("SYNTHETIC_NNTP_PASS", ""),
           ]
+          fixtures = json.loads(os.environ.get("STAGING_SIGNUP_FIXTURES", "[]"))
+          values.extend(value for fixture in fixtures for value in fixture.values())
           values = [v for v in values if v]
           def fail_closed(action, path, exc):
               # Names and error codes only — never file contents or secret values.

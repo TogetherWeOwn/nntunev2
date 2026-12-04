@@ -99,6 +99,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 #[derive(Default)]
 struct FakeStore {
     users: RefCell<HashMap<String, handlers::UserRecord>>,
+    established_users: RefCell<std::collections::HashSet<String>>,
     challenges: RefCell<HashMap<String, handlers::ChallengeRow>>,
     credentials: RefCell<HashMap<String, auth::PasskeyCredential>>,
     magic: RefCell<HashMap<String, auth::MagicLinkRecord>>,
@@ -344,6 +345,15 @@ impl handlers::Store for FakeStore {
             .borrow_mut()
             .retain(|_, row| row.challenge.expires_at > now);
         Ok(())
+    }
+
+    async fn account_admitted(&self, user_id: &str) -> Result<bool, handlers::StoreError> {
+        Ok(self.established_users.borrow().contains(user_id)
+            || !self.credentials_for_user(user_id).await?.is_empty())
+    }
+
+    async fn user_role(&self, user_id: &str) -> Result<Option<String>, handlers::StoreError> {
+        Ok((user_id == "issuer-admin").then(|| "admin".into()))
     }
 
     async fn invite_by_hash(
@@ -598,6 +608,24 @@ impl Harness {
         self.call_full(method, path, Some(body.to_string()), None, Some(ORIGIN))
     }
 
+    fn register_start(&self, email: &str, code: Option<&str>) -> handlers::Response {
+        let fixture = signup_code(email);
+        let code = code.unwrap_or(&fixture);
+        if !self
+            .store
+            .invites
+            .borrow()
+            .contains_key(&auth::hash_invite_code(code))
+        {
+            self.store.seed_invite(code);
+        }
+        self.call(
+            "POST",
+            "/v1/auth/passkey/register/start",
+            serde_json::json!({"email": email, "invite_code": code}),
+        )
+    }
+
     fn call_full(
         &self,
         method: &str,
@@ -637,6 +665,11 @@ fn seed_user(harness: &Harness, id: &str, email: &str) {
         created_at: NOW,
     }))
     .expect("seed user");
+    harness
+        .store
+        .established_users
+        .borrow_mut()
+        .insert(id.into());
 }
 
 fn magic_cookie(harness: &Harness, user_id: &str, email: &str) -> String {
@@ -804,6 +837,10 @@ fn ceremony_expect(challenge: &str) -> webauthn::Expect<'_> {
 
 // --- Full passkey flows through the public handler API ---------------------------------
 
+fn signup_code(email: &str) -> String {
+    format!("signup-fixture-{email}")
+}
+
 /// Fresh signup through register/start + register/finish. Returns the session
 /// cookie, the credential id, and the signing key seed for later assertions.
 fn register_flow(
@@ -812,11 +849,9 @@ fn register_flow(
     key_seed: u8,
     invite_code: Option<&str>,
 ) -> (String, String) {
-    let response = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": email}),
-    );
+    let fixture = signup_code(email);
+    let invite_code = invite_code.unwrap_or(&fixture);
+    let response = harness.register_start(email, Some(invite_code));
     assert_eq!(response.status, 200, "{email}: {}", response.body);
     let start: serde_json::Value =
         serde_json::from_str(&response.body).expect("start shape is JSON");
@@ -1076,11 +1111,7 @@ fn invite_budget_denies_eleventh_attempt_with_generic_error() {
 
     // Exhaust the per-client redemption budget for the target account via
     // the public atomic reservation (same scope/action the handler uses).
-    let response = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": "throttled@example.com"}),
-    );
+    let response = harness.register_start("throttled@example.com", None);
     assert_eq!(response.status, 200, "{}", response.body);
     let start: serde_json::Value =
         serde_json::from_str(&response.body).expect("start shape is JSON");
@@ -1166,11 +1197,7 @@ fn register_finish_rejects_login_purpose_challenge() {
         serde_json::from_str(&login_start.body).expect("start shape is JSON");
     let login_challenge = login["challenge"].as_str().expect("challenge").to_string();
 
-    let register_start = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": "victim@example.com"}),
-    );
+    let register_start = harness.register_start("victim@example.com", None);
     assert_eq!(register_start.status, 200, "{}", register_start.body);
     let user_id = block_on(harness.store.user_by_email("victim@example.com"))
         .expect("lookup works")
@@ -1271,11 +1298,7 @@ fn login_finish_rejects_register_purpose_challenge() {
 #[test]
 fn register_finish_without_inbox_proof_enrolls_nothing() {
     let harness = harness();
-    let response = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": "fresh@example.com"}),
-    );
+    let response = harness.register_start("fresh@example.com", None);
     assert_eq!(response.status, 200, "{}", response.body);
     let start: serde_json::Value =
         serde_json::from_str(&response.body).expect("start shape is JSON");
@@ -1335,11 +1358,7 @@ fn auth_starts_keep_fixed_shape_for_known_and_unknown() {
         "fresh-shape@example.com",
         "known@example.com",
     ] {
-        let response = harness.call(
-            "POST",
-            "/v1/auth/passkey/register/start",
-            serde_json::json!({"email": email}),
-        );
+        let response = harness.register_start(email, None);
         assert_eq!(response.status, 200, "{email}: {}", response.body);
         let body: serde_json::Value =
             serde_json::from_str(&response.body).expect("start shape is JSON");
@@ -1429,11 +1448,7 @@ fn magic_finish_rejects_replay() {
 #[test]
 fn register_finish_rejects_replayed_challenge() {
     let harness = harness();
-    let start = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": "double@example.com"}),
-    );
+    let start = harness.register_start("double@example.com", None);
     assert_eq!(start.status, 200, "{}", start.body);
     let body: serde_json::Value = serde_json::from_str(&start.body).expect("JSON");
     let challenge = body["challenge"].as_str().expect("challenge").to_string();
@@ -1456,7 +1471,7 @@ fn register_finish_rejects_replayed_challenge() {
         "attestation_object": b64::encode(&none_attestation(&auth_data)),
         "client_data_json": b64::encode(&client_data),
         "magic_token": magic,
-        "invite_code": null,
+        "invite_code": signup_code("double@example.com"),
     });
     let first = harness.call("POST", "/v1/auth/passkey/register/finish", finish.clone());
     assert_eq!(first.status, 200, "{}", first.body);
@@ -1571,11 +1586,7 @@ fn register_start_for_taken_account_stores_nothing() {
 
     let mut stand_ins = Vec::new();
     for _ in 0..3 {
-        let response = harness.call(
-            "POST",
-            "/v1/auth/passkey/register/start",
-            serde_json::json!({"email": "taken@example.com"}),
-        );
+        let response = harness.register_start("taken@example.com", None);
         assert_eq!(response.status, 200, "{}", response.body);
         let body: serde_json::Value = serde_json::from_str(&response.body).expect("JSON");
         stand_ins.push(body["user_id"].clone());
@@ -1845,11 +1856,7 @@ fn assertion_enforces_clone_detection_and_counterless() {
 fn registration_requires_user_verification_and_keeps_failed_challenge_retryable() {
     let harness = harness();
     let email = "uv-register@example.com";
-    let start = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": email}),
-    );
+    let start = harness.register_start(email, None);
     assert_eq!(start.status, 200, "{}", start.body);
     let start: serde_json::Value = serde_json::from_str(&start.body).expect("JSON start");
     let challenge = start["challenge"].as_str().expect("challenge").to_string();
@@ -1882,7 +1889,7 @@ fn registration_requires_user_verification_and_keeps_failed_challenge_retryable(
             "attestation_object": b64::encode(&none_attestation(&presence_only)),
             "client_data_json": b64::encode(&client_data),
             "magic_token": magic_token,
-            "invite_code": null,
+            "invite_code": signup_code(email),
         }),
     );
     assert_eq!(rejected.status, 401, "presence-only enrollment must fail");
@@ -1907,7 +1914,7 @@ fn registration_requires_user_verification_and_keeps_failed_challenge_retryable(
             "attestation_object": b64::encode(&none_attestation(&user_verified)),
             "client_data_json": b64::encode(&client_data),
             "magic_token": magic_token,
-            "invite_code": null,
+            "invite_code": signup_code(email),
         }),
     );
     assert_eq!(
@@ -1985,11 +1992,7 @@ fn login_requires_user_verification_before_consuming_the_challenge() {
 fn enrollment_ignores_untrusted_attestation_counter_and_first_assertion_advances_it() {
     let harness = harness();
     let email = "counter-enrollment@example.com";
-    let start = harness.call(
-        "POST",
-        "/v1/auth/passkey/register/start",
-        serde_json::json!({"email": email}),
-    );
+    let start = harness.register_start(email, None);
     assert_eq!(start.status, 200, "{}", start.body);
     let start: serde_json::Value = serde_json::from_str(&start.body).expect("JSON start");
     let challenge = start["challenge"].as_str().expect("challenge").to_string();
@@ -2018,7 +2021,7 @@ fn enrollment_ignores_untrusted_attestation_counter_and_first_assertion_advances
             "attestation_object": b64::encode(&none_attestation(&auth_data)),
             "client_data_json": b64::encode(&client_data),
             "magic_token": magic_token,
-            "invite_code": null,
+            "invite_code": signup_code(email),
         }),
     );
     assert_eq!(registered.status, 200, "{}", registered.body);
@@ -2180,11 +2183,7 @@ mod registration_snapshot_acceptance {
         let email = "snapshot-register@example.com";
         let invite = "snapshot-registration-invite";
         harness.store.seed_invite(invite);
-        let start = harness.call(
-            "POST",
-            "/v1/auth/passkey/register/start",
-            serde_json::json!({"email": email}),
-        );
+        let start = harness.register_start(email, Some(invite));
         assert_eq!(start.status, 200, "{}", start.body);
         let start: serde_json::Value = serde_json::from_str(&start.body).expect("JSON start");
         let challenge = start["challenge"].as_str().expect("challenge").to_string();

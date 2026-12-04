@@ -287,7 +287,7 @@ test.describe('public UI signup coverage (static pin)', () => {
     const helperRest = accounts.slice(helperStart + 'export async function submitPublicUiSignup'.length);
     const nextExport = helperRest.search(/\nexport /);
     const helper = nextExport === -1 ? accounts.slice(helperStart) : accounts.slice(helperStart, helperStart + 'export async function submitPublicUiSignup'.length + nextExport);
-    expect(helper).toContain('uniqueTestEmail(');
+    expect(helper).toContain('stagedSignupFixture(0)');
     expect(helper).toContain('`${baseURL}/signup`');
     expect(helper).toContain('TESTIDS.signupEmail');
     expect(helper).toContain('TESTIDS.signupSubmit');
@@ -320,7 +320,7 @@ test.describe('public UI signup coverage (static pin)', () => {
     // Null identity = Access pair only: the page starts unauthenticated, so
     // the form is the only account-creation path even with QA_AUTH_TOKEN set.
     expect(dedicated).toContain('applyAccountToPage(page, null, baseURL)');
-    expect(dedicated).toContain('submitPublicUiSignupToBilling(page, request, baseURL)');
+    expect(dedicated).toContain('submitPublicUiSignupToBilling(page, request, baseURL, testInfo.retry)');
     // Arrival asserted at the spec level too (landed URL + billing heading).
     expect(dedicated).toContain("'/account/billing'");
     expect(dedicated).toContain('page.url()');

@@ -59,7 +59,7 @@ test('public UI signup with virtual authenticator reaches billing', async ({
   await applyAccountToPage(page, null, baseURL);
   // Full form flow: email submit → seam code → virtual-passkey finish →
   // billing arrival asserted inside the helper. Diagnostics name no values.
-  await submitPublicUiSignupToBilling(page, request, baseURL);
+  await submitPublicUiSignupToBilling(page, request, baseURL, testInfo.retry);
   // Belt-and-braces arrival assertion at the spec level (the helper already
   // checks the authenticated no-subscription state): URL, heading and action.
   expect(page.url(), 'public UI signup did not land on billing').toContain('/account/billing');

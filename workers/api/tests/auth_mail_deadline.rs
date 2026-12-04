@@ -205,9 +205,23 @@ impl handlers::Store for FakeStore {
     }
     async fn invite_by_hash(
         &self,
-        _: &str,
+        code_hash: &str,
     ) -> Result<Option<auth::InviteRecord>, handlers::StoreError> {
-        Ok(None)
+        Ok(
+            (code_hash == auth::hash_invite_code("synthetic-mail-invite")).then(|| {
+                auth::InviteRecord::new_issued(
+                    code_hash.into(),
+                    Some("mail-fixture-owner".into()),
+                    auth::INVITE_KIND_ADMIN,
+                    None,
+                    NOW,
+                    NOW + 86_400,
+                )
+            }),
+        )
+    }
+    async fn user_role(&self, user_id: &str) -> Result<Option<String>, handlers::StoreError> {
+        Ok((user_id == "mail-fixture-owner").then(|| "admin".into()))
     }
     async fn insert_session(&self, _: &session::SessionRecord) -> Result<(), handlers::StoreError> {
         panic!("auth-start must not issue a session")
@@ -369,7 +383,13 @@ impl Harness {
             origin: Some(ORIGIN.into()),
             authorization: None,
             stripe_signature: None,
-            body: json!({"email": email}).to_string().into_bytes(),
+            body: if register {
+                json!({"email": email, "invite_code": "synthetic-mail-invite"})
+            } else {
+                json!({"email": email})
+            }
+            .to_string()
+            .into_bytes(),
         };
         let attempts_before = self.mailer.attempts.borrow().len();
         let cancelled_before = self.mailer.cancelled.get();

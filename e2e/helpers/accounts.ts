@@ -684,12 +684,24 @@ export async function awaitSignupOutcome(
  * identity; it is never interpolated into an assertion message or
  * diagnostic here.
  */
+function stagedSignupFixture(index: number): { email: string; code: string } {
+  const fixtures = JSON.parse(process.env.STAGING_SIGNUP_FIXTURES ?? '[]');
+  const fixture = Array.isArray(fixtures) ? fixtures[index] : undefined;
+  if (!fixture || typeof fixture.email !== 'string' || typeof fixture.code !== 'string' ||
+      !/^e2e-signup-[a-f0-9]{24}@example\.test$/.test(fixture.email) ||
+      !/^[a-zA-Z0-9_-]{22}$/.test(fixture.code)) {
+    throw new Error('Signup requires a protected staging email-bound invite fixture.');
+  }
+  return fixture;
+}
+
 export async function submitPublicUiSignup(page: Page, baseURL: string): Promise<TestAccount> {
-  const email = uniqueTestEmail('e2e-ui');
+  const { email, code: inviteCode } = stagedSignupFixture(0);
   await page.goto(`${baseURL}/signup`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await waitForHydration(page, 'signup');
   await expect(page.getByTestId(TESTIDS.signupEmail)).toBeVisible({ timeout: 15_000 });
   await page.getByTestId(TESTIDS.signupEmail).fill(email);
+  await page.locator("#signup-invite").fill(inviteCode);
   const registerStatus = recordRegisterStartStatus(page);
   await page.getByTestId(TESTIDS.signupSubmit).click();
   const codeField = page.locator('input[name="magic_code"]');
@@ -832,12 +844,14 @@ export async function submitPublicUiSignupToBilling(
   page: Page,
   request: APIRequestContext,
   baseURL: string,
+  retry: number,
 ): Promise<TestAccount> {
-  const email = uniqueTestEmail('e2e-wizard');
+  const { email, code: inviteCode } = stagedSignupFixture(1 + retry);
   await page.goto(`${baseURL}/signup`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
   await waitForHydration(page, 'signup');
   await expect(page.getByTestId(TESTIDS.signupEmail)).toBeVisible({ timeout: 15_000 });
   await page.getByTestId(TESTIDS.signupEmail).fill(email);
+  await page.locator("#signup-invite").fill(inviteCode);
   const registerStatus = recordRegisterStartStatus(page);
   await page.getByTestId(TESTIDS.signupSubmit).click();
   const codeField = page.locator('input[name="magic_code"]');
