@@ -1,0 +1,129 @@
+name: worker-5xx-alert
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/worker-5xx-alert.yml'
+      - '.github/scripts/worker_5xx_alerts.py'
+      - 'workers/observability/**'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: Test on workers.dev, attach production Tail, or detach production Tail
+        required: true
+        type: choice
+        options: [proof, arm, disarm]
+      sha:
+        description: Full protected main commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --test workers/observability/tests/worker-5xx.test.mjs
+      - run: python3 .github/scripts/test_worker_5xx_alerts.py
+
+  preflight:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require authorized main and exact-commit CI
+        env:
+          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
+          SHA: ${{ inputs.sha }}
+          PHASE: ${{ inputs.phase }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_5XX_ALERT_SHA != '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TRUSTED_MAIN" == true && "$SHA" =~ ^[0-9a-f]{40}$ && "$SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$UNPROTECTED_APPROVAL" == false ]]
+          [[ "$PHASE" == disarm ]] && exit 0
+          ci_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SHA&status=success" --jq '.workflow_runs[0].id')"
+          [[ "$ci_id" =~ ^[1-9][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_id/jobs?per_page=100" --jq \
+            '.jobs[] | select(.name == "ci-ok" and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"
+          [[ "$PHASE" == arm ]] || exit 0
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/worker-5xx-alert.yml/runs?branch=main&event=workflow_dispatch&head_sha=$SHA&status=success" --jq '.workflow_runs[].id')"
+          for run in $runs; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq \
+              '.jobs[] | select(.name == "Disposable 5xx delivery" and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"; then
+              exit 0
+            fi
+          done
+          exit 1
+
+  proof:
+    name: Disposable 5xx delivery
+    needs: [tests, preflight]
+    if: inputs.phase == 'proof'
+    environment: staging
+    concurrency: worker-5xx-proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Deliver and verify the test-only Discord alert
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+        run: python3 .github/scripts/worker_5xx_alerts.py proof
+
+  production:
+    name: Change production 5xx alert attachments
+    needs: [tests, preflight]
+    if: inputs.phase == 'arm' || inputs.phase == 'disarm'
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Recheck production approval under the deploy lock
+        env:
+          PHASE: ${{ inputs.phase }}
+          ACCEPTED: ${{ vars.PRODUCTION_5XX_ALERT_SHA }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$PHASE" == arm ]]; then
+            [[ "$ACCEPTED" == "$GITHUB_SHA" ]]
+            [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          fi
+      - name: Apply and verify only 5xx alert attachments
+        env:
+          PHASE: ${{ inputs.phase }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_5XX_ALERT_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+        run: python3 .github/scripts/worker_5xx_alerts.py "$PHASE"

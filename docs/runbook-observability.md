@@ -92,6 +92,32 @@ After 24 hours of production telemetry, record measured ingestion in GB/day
 for each Worker in the release thread and NNTune project log. Project the
 combined monthly ingestion and compare it with the 6 GB planning share.
 
+## Production HTTP 5xx alerts
+
+The separate production Tail consumer pages the existing ops Discord destination
+after two HTTP 5xx responses from a single Worker within 60 seconds. Each Worker
+has a five-minute cooldown. Healthy requests create no Durable Object traffic.
+Tail CPU and failure-side Durable Object operations use the existing Cloudflare
+allowances. Confirm account headroom during the release and watch for drift.
+
+The [protected alert workflow](../.github/workflows/worker-5xx-alert.yml) only
+changes attachments on manual dispatch. Run `proof` at the green main SHA to
+send two 503s from an isolated workers.dev producer. The job must record Discord
+acceptance within two minutes and verify deletion of both disposable Workers.
+The test uses the staging Environment's `OPS_ALERT_WEBHOOK_URL`.
+
+After production release approval, provision the short-lived Workers Scripts
+Write token `PRODUCTION_5XX_ALERT_API_TOKEN`, account ID
+`PRODUCTION_CLOUDFLARE_ACCOUNT_ID`, and the same webhook secret in the protected
+production Environment. Set `PRODUCTION_5XX_ALERT_SHA` to the approved main SHA
+and dispatch `arm`. Read back every attachment. If ingest or MusicBrainz is
+absent, record it as uncovered and include a new alert arm in that Worker's first
+protected release. Retain the rollback credential for the health watch.
+
+For rollback, dispatch `disarm` on protected main and verify all attachments
+were removed. The consumer has no public route, so detachment stops incoming
+events. After the health watch, revoke the token and remove release custody.
+
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 
 [`workers/observability/runtime.mjs`](../workers/observability/runtime.mjs)
