@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   arm-compatibility:
+    name: Web build and Chromium on ARM64
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 12
     steps:
