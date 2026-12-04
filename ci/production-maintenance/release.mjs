@@ -33,12 +33,13 @@ export async function release(mode, env, code, api, probe) {
     BASE_DEPLOYMENT: baseId, LIVE_DEPLOYMENT: liveId, STAGED_MODULE: staged } = env;
   const production = mode === 'deploy' || mode === 'rollback';
   const name = production ? 'nntune-web' : mode === 'test' ? `ts-nntunev2-160dmaint${env.GITHUB_RUN_ID}` : 'nntune-maintenance-staging';
-  const styled = hash(code) !== seedHash;
+  const module = hash(code);
+  const styled = module !== seedHash;
   requireMatch(['test', 'staging', 'deploy', 'rollback'].includes(mode) && HEX.test(account ?? '') &&
     SHA.test(sha ?? '') && code.length > 0 && code.length <= 32768 && hash(seed) === seedHash &&
     (mode !== 'test' || /^[1-9][0-9]{0,15}$/.test(env.GITHUB_RUN_ID ?? '')) &&
     (!production || (HEX.test(worker ?? '') && UUID.test(baseId ?? '') && styled)) &&
-    (mode !== 'deploy' || hash(code) === staged) && (mode !== 'rollback' || UUID.test(liveId ?? '')),
+    (mode !== 'deploy' || module === staged) && (mode !== 'rollback' || UUID.test(liveId ?? '')),
   'Invalid maintenance release pins');
 
   const root = `/accounts/${account}/workers`;
@@ -137,17 +138,14 @@ export async function release(mode, env, code, api, probe) {
     await verifyVersion(restored.version, seed);
     await probe(origin, false);
   }
-  return { deployment: deployed.id, version: uploaded.id, baseline: active.id, restored, module: hash(code) };
+  return { deployment: deployed.id, version: uploaded.id, baseline: active.id, restored, module };
 }
 
 if (import.meta.main) {
   try {
     const mode = process.argv[2];
-    let headers;
-    if (mode === 'deploy') {
-      const { id, secret } = productionSmokeAccess(process.env);
-      headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
-    }
+    const access = mode === 'deploy' ? productionSmokeAccess(process.env) : null;
+    const headers = access && { 'CF-Access-Client-Id': access.id, 'CF-Access-Client-Secret': access.secret };
     const result = await release(mode, process.env, readFileSync(process.argv[3]),
       cloudflare(process.env.CLOUDFLARE_API_TOKEN), async (origin, styled) => {
         if (mode === 'deploy') await verifyProductionAccessDenial(origin);

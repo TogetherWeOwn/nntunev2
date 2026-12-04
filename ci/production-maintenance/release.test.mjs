@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { release, verifyResponse } from './release.mjs';
@@ -13,53 +14,83 @@ const allocation = (version_id) => [{ version_id, percentage: 100 }];
 const deployment = (n, version, annotations) =>
   ({ id: id(n), created_on: new Date(n * 1000).toISOString(), versions: allocation(version), annotations });
 
-for (const outcome of ['pass', 'probe fails', 'wrong module']) {
-  test(`staging verifies bytes and restores the baseline when ${outcome}`, async () => {
-    const rows = [deployment(1, id(10))];
-    const state = { name: 'nntune-maintenance-staging', id: worker, references: { domains: [] },
-      subdomain: { enabled: true, previews_enabled: false } };
-    let uploaded;
-    const api = async (path, method, data) => {
-      if (path.endsWith('/subdomain')) return { result: { subdomain: 'fixture' } };
-      if (path.includes('/workers/workers?')) return { result: [state] };
-      if (path.endsWith(worker)) return { result: state };
-      if (path.endsWith('/versions?deploy=false') && method === 'POST') {
-        uploaded = { id: id(11), ...data };
-        return { result: uploaded };
-      }
-      if (path.endsWith(id(11) + '?include=modules')) {
-        return { result: outcome === 'wrong module' ? { ...uploaded, modules: [] } : uploaded };
-      }
-      if (path.endsWith(id(10) + '?include=modules')) {
-        return { result: { id: id(10), bindings: [], main_module: 'worker.mjs',
-          modules: [{ name: 'worker.mjs', content_base64: seed.toString('base64') }] } };
-      }
-      assert.ok(path.endsWith('/deployments'));
-      if (method !== 'POST') return { result: { deployments: rows } };
-      rows.unshift(deployment(rows.length + 1, data.versions[0].version_id, data.annotations));
-      throw new Error('simulated lost acknowledgement');
-    };
-    const run = release('staging', env, code, api, async (_origin, styled) => {
-      if (styled && outcome === 'probe fails') throw new Error('simulated failed HTML probe');
-    });
-    if (outcome === 'pass') assert.equal((await run).version, id(11));
-    else await assert.rejects(run, outcome === 'wrong module' ? /module or bindings differ/ : /prior allocation was restored/);
-    assert.deepEqual(rows[0].versions, allocation(id(10)));
-    assert.equal(rows.length, outcome === 'wrong module' ? 1 : 3);
+function fixture(t, mode, outcome) {
+  const staging = mode === 'staging';
+  const pins = { ...env, BASE_DEPLOYMENT: id(1), LIVE_DEPLOYMENT: id(2),
+    STAGED_MODULE: createHash('sha256').update(code).digest('hex') };
+  const rows = [deployment(1, id(10))];
+  const state = { name: staging ? 'nntune-maintenance-staging' : 'nntune-web', id: worker,
+    references: { domains: [] }, subdomain: { enabled: staging, previews_enabled: false } };
+  const access = t.mock.method(globalThis, 'fetch', () => new Response(null, { status: 403 }));
+  let uploaded;
+  const api = async (path, method, data) => {
+    if (path.endsWith('/subdomain')) return { result: { subdomain: 'fixture' } };
+    if (path.includes('/workers/workers?')) return { result: [state] };
+    if (path.endsWith(worker)) return { result: state };
+    if (path.endsWith('/versions?deploy=false') && method === 'POST') {
+      if (!staging) assert.equal(access.mock.callCount(), 1);
+      uploaded = { id: id(11), ...data };
+      return { result: uploaded };
+    }
+    if (path.endsWith(id(11) + '?include=modules')) {
+      return { result: outcome === 'wrong module' ? { ...uploaded, modules: [] } : uploaded };
+    }
+    if (path.endsWith(id(10) + '?include=modules')) {
+      return { result: { id: id(10), bindings: [], main_module: 'worker.mjs',
+        modules: [{ name: 'worker.mjs', content_base64: seed.toString('base64') }] } };
+    }
+    assert.ok(path.endsWith('/deployments'));
+    if (method !== 'POST') return { result: { deployments: rows } };
+    rows.unshift(deployment(rows.length + 1, data.versions[0].version_id, data.annotations));
+    throw new Error('simulated lost acknowledgement');
+  };
+  const probe = async (_origin, styled) => {
+    if (styled && outcome === 'probe fails') throw new Error('simulated failed HTML probe');
+  };
+  return { pins, rows, access, run: (phase = mode, bytes = code) => release(phase, pins, bytes, api, probe) };
+}
+
+const cases = [
+  ['staging', 'pass', 3], ['staging', 'wrong module', 1, /module or bindings differ/],
+  ['deploy', 'pass', 2], ['deploy', 'probe fails', 3, /prior allocation was restored/],
+  ['deploy', 'stale baseline', 1, /baseline moved/], ['deploy', 'wrong staged hash', 1, /invalid maintenance release pins/i],
+  ['deploy', 'seed', 1, /invalid maintenance release pins/i], ['deploy', 'public baseline', 1, /anonymous access/i],
+];
+for (const [phase, outcome, deploymentCount, refusal] of cases) {
+  test(`${phase} handles ${outcome}`, async (t) => {
+    const { pins, rows, access, run } = fixture(t, phase, outcome);
+    if (outcome === 'stale baseline') pins.BASE_DEPLOYMENT = id(99);
+    if (outcome === 'wrong staged hash') pins.STAGED_MODULE = 'f'.repeat(64);
+    if (outcome === 'public baseline') access.mock.mockImplementation(() => new Response(null, { status: 200 }));
+    const result = run(phase, outcome === 'seed' ? seed : code);
+    if (refusal) await assert.rejects(result, refusal);
+    else assert.equal((await result).version, id(11));
+    assert.deepEqual(rows[0].versions, allocation(id(deploymentCount === 2 ? 11 : 10)));
+    assert.equal(rows.length, deploymentCount);
+  });
+}
+
+for (const condition of ['exact pins', 'foreign active', 'foreign prior', 'wrong marker']) {
+  test(`production rollback checks ${condition}`, async (t) => {
+    const { pins, rows, run } = fixture(t, 'deploy');
+    await run();
+    if (condition === 'foreign active') pins.LIVE_DEPLOYMENT = id(99);
+    if (condition === 'foreign prior') pins.BASE_DEPLOYMENT = id(99);
+    if (condition === 'wrong marker') rows[0].annotations = {};
+    if (condition === 'exact pins') assert.equal((await run('rollback')).version, id(10));
+    else await assert.rejects(run('rollback'), /rollback source differs/);
+    assert.deepEqual(rows[0].versions, allocation(id(condition === 'exact pins' ? 10 : 11)));
   });
 }
 
 test('styled maintenance requires both negotiated response contracts', async () => {
-  const request = async (_url, options) => {
+  const request = async (_url, options, vary = 'Accept') => {
     const html = options.headers.accept === 'text/html';
     return new Response(html ? '<h1>NNTune is temporarily unavailable.</h1>' : 'NNTune is temporarily unavailable.\n',
       { status: 503, headers: { 'cache-control': 'no-store', 'x-robots-tag': 'noindex',
-        'content-type': html ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8', vary: 'Accept' } });
+        'content-type': html ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8', vary } });
   };
   await verifyResponse('https://fixture.invalid', true, {}, request);
-  await assert.rejects(verifyResponse('https://fixture.invalid', true, {}, async (...args) => {
-    const response = await request(...args);
-    response.headers.delete('vary');
-    return response;
-  }), /response headers differ/);
+  const missingVary = (url, options) => request(url, options, '');
+  await assert.rejects(verifyResponse('https://fixture.invalid', true, {}, missingVary), /response headers differ/);
 });

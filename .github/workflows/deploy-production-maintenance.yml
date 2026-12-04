@@ -7,10 +7,7 @@ on:
         description: Rehearse on an isolated test site or staging, or deploy or roll back production
         type: choice
         options: [test, staging, deploy, rollback]
-      sha:
-        description: Exact main SHA containing the maintenance release module
-        type: string
-        required: true
+      sha: { description: Exact main SHA to rehearse or release, type: string, required: true }
 
 permissions:
   contents: read
@@ -19,33 +16,27 @@ permissions:
 concurrency:
   group: deploy-production
   cancel-in-progress: false
-
 env:
   PHASE: ${{ inputs.phase }}
   DEPLOY_SHA: ${{ inputs.sha }}
   TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
   WRANGLER_SEND_METRICS: 'false'
-
 jobs:
   qualify:
     runs-on: ubuntu-latest
     timeout-minutes: 12
-    environment:
-      name: staging
-      deployment: false
-    outputs:
-      module: ${{ steps.exercise.outputs.module }}
+    environment: { name: staging, deployment: false }
+    outputs: { module: "${{ steps.exercise.outputs.module }}" }
     steps:
       - name: Require protected main and staging-only credentials
         env:
-          INHERITED: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' || secrets.PRODUCTION_ACCESS_CLIENT_SECRET != '' || vars.PRODUCTION_ACCEPTED_SHA != '' || vars.PRODUCTION_MAINTENANCE_RELEASE_MODE != '' }}
+          INHERITED: ${{ secrets.PRODUCTION_CLOUDFLARE_API_TOKEN != '' || secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID != '' || secrets.PRODUCTION_ACCESS_CLIENT_SECRET != '' || vars.PRODUCTION_MAINTENANCE_RELEASE_SHA != '' || vars.PRODUCTION_MAINTENANCE_RELEASE_MODE != '' }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$INHERITED" == false && "$GITHUB_RUN_ATTEMPT" == 1 && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
       - name: Verify the selected main commit and its release evidence
         if: inputs.phase != 'rollback'
         env:
@@ -63,15 +54,16 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
             DEPLOY_MODE=promote python3 -I ci/staging_admission.py verify-release
           fi
-          git show "$DEPLOY_SHA:ci/production-maintenance/release-worker.mjs" > "$RUNNER_TEMP/maintenance.mjs"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
+          module="$DEPLOY_SHA:ci/production-maintenance/release-worker.mjs"
+          if [[ "$PHASE" != deploy ]] && ! git cat-file -e "$module"; then module="$DEPLOY_SHA:ci/production-maintenance/worker.mjs"; fi
+          git show "$module" > "$RUNNER_TEMP/maintenance.mjs"
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: '24', package-manager-cache: false }
       - name: Rehearse deployment, response checks and rollback
         id: exercise
         if: inputs.phase != 'rollback'
-        env:
+        env: &staging-cloudflare
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
@@ -87,18 +79,15 @@ jobs:
           node ci/production-maintenance/release.mjs "$mode" "$RUNNER_TEMP/maintenance.mjs"
       - name: Delete the temporary workers.dev site
         if: always() && inputs.phase == 'test' && steps.exercise.outcome != 'skipped'
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        env: *staging-cloudflare
         run: |
           set -euo pipefail
           name="ts-nntunev2-160dmaint$GITHUB_RUN_ID"
           config=ci/production-maintenance/rehearsal.toml
-          if [[ -s "$config" ]]; then
-            npx --yes wrangler@4.162.0 delete "$name" --force --config "$config"
-            status="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name/settings")"
-            [[ "$status" == 404 ]]
-          fi
+          [[ -s "$config" ]] || exit 0
+          npx --yes wrangler@4.162.0 delete "$name" --force --config "$config"
+          status="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name/settings")"
+          [[ "$status" == 404 ]]
 
   production:
     needs: qualify
@@ -110,17 +99,11 @@ jobs:
       group: production-worker-mutation
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
+      - *checkout
+      - *node
       - name: Require the protected release approval and verify the allocation change
         env:
-          ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
+          ACCEPTED_SHA: ${{ vars.PRODUCTION_MAINTENANCE_RELEASE_SHA }}
           ACCEPTED_PHASE: ${{ vars.PRODUCTION_MAINTENANCE_RELEASE_MODE }}
           ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}

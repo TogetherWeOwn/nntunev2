@@ -1643,17 +1643,16 @@ complete evidence. See the [first private release handoff](#first-private-releas
 
 ### Maintenance page releases after first launch
 
-Edit `ci/production-maintenance/release-worker.mjs` for maintenance page releases.
-The original `worker.mjs` stays pinned for first-launch recovery.
+Rehearsals use the pinned first-launch `worker.mjs` until the styled `ci/production-maintenance/release-worker.mjs` lands.
 Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
-Both `test` (disposable workers.dev) and `staging` verify the 503 and restore the seed.
-Follow the production release checklist for `deploy`, which serves maintenance at 100%.
+Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
+verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
 Exclude other Worker and route writers through readback. In the production Environment, pin
-`PRODUCTION_ACCEPTED_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
+`PRODUCTION_MAINTENANCE_RELEASE_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
 `PRODUCTION_MAINTENANCE_BASE_DEPLOYMENT` (the current deployment ID).
 Record the resulting deployment ID. To roll back, retain the SHA and baseline, set the mode to
 `rollback` and pin that deployed ID in `PRODUCTION_MAINTENANCE_LIVE_DEPLOYMENT`.
-Verify restored health and clear the approval pins. Reconcile ambiguous writes before retrying.
+Verify restored health and clear the pins before app promotion. Reconcile ambiguous writes against provider history.
 
 ### Production Worker secret-shape gate
 
