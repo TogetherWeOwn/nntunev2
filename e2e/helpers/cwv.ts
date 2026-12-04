@@ -9,23 +9,22 @@ type Stage = 'account' | 'navigation' | 'load' | 'interaction' | 'weight' | 'vit
 declare global {
   interface Window {
     nntuneLabVitals?: Vitals;
-    webVitals: typeof import('web-vitals');
   }
 }
 
 const maxRequests = 256;
 const maxBodyBytes = 16 * 1024 * 1024;
 
-function installVitals() {
+function installVitals(webVitals: typeof import('web-vitals')) {
   const values: Vitals = {};
   window.nntuneLabVitals = values;
   const report = ({ name, value }: CLSMetric | INPMetric | LCPMetric) => {
     values[name] = value;
   };
   const options = { reportAllChanges: true };
-  window.webVitals.onLCP(report, options);
-  window.webVitals.onCLS(report, options);
-  window.webVitals.onINP(report, { ...options, durationThreshold: 16 });
+  webVitals.onLCP(report, options);
+  webVitals.onCLS(report, options);
+  webVitals.onINP(report, { ...options, durationThreshold: 16 });
 }
 
 export const cwvTargets = { pageGzip: 100_000, LCP: 1_000, INP: 100, CLS: 0.02 } as const;
@@ -97,7 +96,7 @@ export async function measureColdPage(
   try {
     // Inject the test-only browser build without making another page request.
     const iife = new URL('./web-vitals.iife.js', import.meta.resolve('web-vitals'));
-    await page.addInitScript({ content: `${readFileSync(iife, 'utf8')}\n(${installVitals.toString()})();` });
+    await page.addInitScript({ content: `${readFileSync(iife, 'utf8')}\n(${installVitals.toString()})(webVitals);` });
     page.on('request', track);
     page.on('requestfinished', finish);
     const response = await page.goto(url, { waitUntil: 'load', timeout: 15_000 });

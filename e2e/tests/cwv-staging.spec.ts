@@ -57,6 +57,7 @@ test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request 
     publish('Sample unavailable. The opening build identity check did not pass.');
     return;
   }
+  publish('Use these rows as a baseline only when the closing web build verification appears.\n');
   publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
   publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
 
@@ -92,6 +93,6 @@ test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request 
   }
 
   publish(await servingBuild() === opening
-    ? `\nServing build verified before and after collection: \`${opening}\`.`
+    ? `\nServing web build verified before and after collection: \`${opening}\`.`
     : '\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');
 });

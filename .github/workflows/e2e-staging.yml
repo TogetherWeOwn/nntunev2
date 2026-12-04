@@ -424,7 +424,6 @@ jobs:
 
       - name: Report staging cold-load CWV
         if: ${{ !cancelled() && (steps.journey.outcome == 'success' || steps.journey.outcome == 'failure') }}
-        continue-on-error: true
         timeout-minutes: 5
         env:
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
@@ -433,4 +432,7 @@ jobs:
           QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
           EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
-        run: npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"
+        run: |
+          if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
+            echo '::warning::Staging CWV collection failed or timed out.'
+          fi
