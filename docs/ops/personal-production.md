@@ -12,8 +12,7 @@ protected dispatch and 30-minute production watch.
 
 ## Public edge after owner enrollment
 
-After owner enrollment and `401 invalid_invite` readback, promote with `open_public_edge=true`.
-The apex policy disables Access enforcement while preserving the original policies. Use `recover-public-edge` with the accepted SHA to restore Access and remove the cutover's www records.
+Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Use `recover-public-edge` with the accepted SHA to restore Access and remove the cutover's www records before using the first-launch apex withdrawal.
 
 ## Production inventory
 
