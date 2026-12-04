@@ -182,6 +182,11 @@ def run(base, key, track_id, max_streams, access=None, stream_origins=None, requ
     rows, complete = tracks_sweep(c, page_limit)
     check(rows, "the key's library has no tracks to sweep")
     check(not complete or track_id.lower() in {row[3] for row in rows}, "a complete sweep omitted the playback track")
+    if page_limit > 1 and len(rows) > 1:
+        # A small fixture can fit on the default page. Force a cursor round trip
+        # and compare both rows to the same catalogue's wider sweep.
+        first_two, _ = tracks_sweep(c, limit=1, max_pages=2)
+        check(first_two == rows[:2], "track cursor did not return the next row from the catalogue sweep")
     track_read(c, max(rows, key=lambda row: any(ch.isalpha() for ch in row[3]))[3])  # prefer a lettered MBID
     live = {}
     try:
