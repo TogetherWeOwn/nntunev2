@@ -96,7 +96,7 @@ def connect():
     def query(statement):
         return psql(env, "SET search_path TO pg_catalog;\n" + statement)
 
-    if query("SELECT current_user ~ '^nntune_test_site_admin([.][a-z0-9]+)?$' "
+    if query("SELECT current_user = 'ts_nntunev2_admin' "
              "AND NOT rolsuper FROM pg_roles WHERE rolname = current_user;").strip() != "t":
         raise ValueError("test-site maintenance role is not the scoped owner")
     return Databases(query)
