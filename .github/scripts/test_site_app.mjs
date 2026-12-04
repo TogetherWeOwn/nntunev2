@@ -1,4 +1,4 @@
-import api from './api/worker/shim.mjs';
+export { default as SiteApi } from './api/worker/shim.mjs';
 import web from './web/cloudflare/_worker.js';
 
 export default {
@@ -9,6 +9,6 @@ export default {
             return Response.json(Object.fromEntries(fixtures));
         }
         const backend = ['/healthz', '/api/library', '/api/test-codes', '/api/test-accounts', '/api/ingest'].includes(path) || /^\/(v1|rest)\//.test(path);
-        return (backend ? api : web).fetch(request, env, ctx);
+        return backend ? ctx.exports.SiteApi.fetch(request) : web.fetch(request, env, ctx);
     },
 };

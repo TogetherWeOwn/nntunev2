@@ -3,7 +3,7 @@ name: deploy-test-site
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled]
-    paths: ['apps/web/**', 'workers/api/**', 'crates/**', 'migrations/**', '.github/scripts/**', '.github/workflows/deploy-test-site.yml']
+    paths: ['apps/web/**', 'workers/api/**', 'crates/**', 'Cargo.*', 'migrations/**', 'ci/locked-wrangler/**', 'fixtures/**', '.github/scripts/**', '.github/workflows/deploy-test-site.yml']
   workflow_dispatch:
     inputs:
       lane: {description: 'Site key (pr<number> or lowercase row slug)', required: true, type: string}
@@ -52,7 +52,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
           pnpm --dir apps/web install --frozen-lockfile
-          pnpm --dir apps/web build
+          BUILD_SHA="$SOURCE" pnpm --dir apps/web build
           (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-api.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-api.log"
           git diff --exit-code -- workers/api/Cargo.lock
