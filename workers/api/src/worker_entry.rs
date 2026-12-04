@@ -11381,6 +11381,33 @@ mod tests {
     }
 
     #[test]
+    fn art_advertising_covers_paged_tracks_and_the_track_read() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
+        for (path, mut body) in [
+            ("/v1/tracks", serde_json::json!([row.clone()])),
+            (
+                "/v1/tracks",
+                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
+            ),
+            (
+                "/v1/tracks/11111111-2222-3333-4444-555555555555",
+                row.clone(),
+            ),
+        ] {
+            catalogue_art::advertise("https://art.nntune.com", path, &mut body);
+            let url = body
+                .get("items")
+                .map(|items| &items[0])
+                .or_else(|| body.get(0))
+                .unwrap_or(&body)["art_url"]
+                .clone();
+            assert_eq!(url, want.as_str(), "{path}");
+        }
+    }
+
+    #[test]
     fn route_path_keeps_the_query_only_for_paged_lists() {
         for (method, url, want) in [
             (Method::Get, "/v1/tracks?limit=2", "/v1/tracks?limit=2"),
@@ -11392,6 +11419,16 @@ mod tests {
             let parse = || url::Url::parse(&format!("https://api.example{url}")).ok();
             assert_eq!(route_path(method, path.into(), parse), want, "{url}");
         }
+    }
+
+    #[test]
+    fn art_advertising_rewrites_the_paged_tracks_envelope() {
+        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
+        let mut body = serde_json::json!({"items": [row], "next_cursor": null});
+        catalogue_art::advertise("https://art.example", "/v1/tracks", &mut body);
+        let want = format!("https://art.example/v1/art/release/{release}/500");
+        assert_eq!(body["items"][0]["art_url"], want.as_str());
     }
 
     #[test]

@@ -331,12 +331,10 @@ fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static st
     }
 }
 
-fn advertise(
-    origin: &str,
-    path: &str,
-    body: &mut serde_json::Value,
-    (kind, key, field): (&str, &str, &str),
-) {
+pub(super) fn advertise(origin: &str, path: &str, body: &mut serde_json::Value) {
+    let Some((kind, key, field)) = artwork_fields(path) else {
+        return;
+    };
     let single = path.starts_with("/v1/tracks/");
     let rows = match body {
         serde_json::Value::Array(rows) => rows.as_mut_slice(),
@@ -480,13 +478,10 @@ pub(super) async fn decorate(
     path: &str,
     response: &mut handlers::Response,
 ) {
-    let Some(fields) = artwork_fields(path) else {
-        return;
-    };
     let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
         return;
     };
-    advertise(origin, path, &mut body, fields);
+    advertise(origin, path, &mut body);
     let releases = color_releases(path, &mut body);
     if !releases.is_empty() {
         let colors = stored_colors(env, &releases).await;
@@ -547,54 +542,6 @@ mod color_tests {
             (A.to_owned(), "#2080c0".to_owned()),
             (B.to_owned(), "none".to_owned()),
         ])
-    }
-
-    #[test]
-    fn art_advertising_covers_paged_tracks_and_the_track_read() {
-        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
-        let want = format!("https://art.nntune.com/v1/art/release/{release}/500");
-        for (path, mut body) in [
-            ("/v1/tracks", serde_json::json!([row.clone()])),
-            (
-                "/v1/tracks",
-                serde_json::json!({"items": [row.clone()], "next_cursor": null}),
-            ),
-            (
-                "/v1/tracks/11111111-2222-3333-4444-555555555555",
-                row.clone(),
-            ),
-        ] {
-            advertise(
-                "https://art.nntune.com",
-                path,
-                &mut body,
-                artwork_fields(path).unwrap(),
-            );
-            let url = body
-                .get("items")
-                .map(|items| &items[0])
-                .or_else(|| body.get(0))
-                .unwrap_or(&body)["art_url"]
-                .clone();
-            assert_eq!(url, want.as_str(), "{path}");
-        }
-    }
-
-    #[test]
-    fn art_advertising_rewrites_the_paged_tracks_envelope() {
-        let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-        let row = serde_json::json!({"release_mbid": release, "art_url": "/old"});
-        let mut body = serde_json::json!({"items": [row], "next_cursor": null});
-        let path = "/v1/tracks";
-        advertise(
-            "https://art.example",
-            path,
-            &mut body,
-            artwork_fields(path).unwrap(),
-        );
-        let want = format!("https://art.example/v1/art/release/{release}/500");
-        assert_eq!(body["items"][0]["art_url"], want.as_str());
     }
 
     #[test]
