@@ -34,6 +34,7 @@ OTHER_SHA = "b" * 40
 REPO = "org/repo"
 REPO_ID = 7
 WORKFLOW_ID = 5
+COMPARISON_ID = 6
 RUN_ID = 100
 ARTIFACT_ID = 900
 MANIFEST = b"[migrations]\n"
@@ -305,6 +306,7 @@ class World:
                     "conclusion": "success", "repository": repo, "head_repository": dict(repo),
                     "created_at": iso(-20), "updated_at": iso(5)}
         self.runs = [self.run]
+        self.comparisons = []
         self.others = {}
         self.next_job_id = 1
         self.jobs = [self.job("staging-web", -10), self.job("staging-api", -10),
@@ -354,6 +356,7 @@ class World:
         base = "?per_page=100&page=1"
         r = {
             "workflows/deploy.yml": self.workflow,
+            "workflows/private-staging-comparison.yml": {"id": COMPARISON_ID, "path": sa.COMPARISON_WORKFLOW},
             f"workflows/{WORKFLOW_ID}/runs?branch=main&event=push&per_page=100&page=1":
                 page("workflow_runs", self.runs),
             f"runs/{RUN_ID}": self.run,
@@ -385,6 +388,13 @@ class World:
                     route = (f"workflows/{WORKFLOW_ID}/runs?branch=main&event={event}&{query}"
                              f"&per_page=100&page={start // 100 + 1}")
                     r[route] = page("workflow_runs", matching[start:start + 100], total=len(matching))
+            if not query.startswith("head_sha="):
+                # The comparison fixture includes only runs from the open date slice.
+                matching = [run for run in self.comparisons if query.startswith("created=%3E")
+                            or query == f"status={run['status']}"]
+                route = (f"workflows/{COMPARISON_ID}/runs?branch=main&event=workflow_dispatch&{query}"
+                         "&per_page=100&page=1")
+                r[route] = page("workflow_runs", matching)
         for rid, jobs_ in self.others.items():
             r[f"runs/{rid}/attempts/1/jobs{base}"] = page("jobs", jobs_)
             r[f"runs/{rid}/jobs?filter=all&per_page=100&page=1"] = page("jobs", jobs_)
@@ -1227,6 +1237,18 @@ class CompetingJobsPaginationTests(Base):
 
 
 class VerifyTests(Base):
+    def test_comparison_writer_invalidates_earlier_journey(self):
+        world = World()
+        comparison = {"id": 800, "workflow_id": COMPARISON_ID, "head_branch": "main",
+                      "event": "workflow_dispatch", "created_at": iso(-30), "updated_at": iso(-1),
+                      "status": "completed", "conclusion": "success"}
+        world.comparisons.append(comparison)
+        self.refused("private staging comparison intervened", world.verify)
+        comparison["updated_at"] = iso(-180)
+        world.verify()
+        comparison.update(status="queued", conclusion=None)
+        self.refused("private staging comparison intervened", world.verify)
+
     def test_positive(self):
         w = World()
         self.assertEqual(w.verify()["result"], "satisfied")

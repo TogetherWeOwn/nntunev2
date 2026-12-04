@@ -1,0 +1,150 @@
+name: Private staging playback comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Reviewed protected-main SHA
+        required: true
+        type: string
+      kofra_preflight:
+        description: Successful Kofra preflight run on the same SHA
+        required: true
+        type: string
+
+# Keep the normal staging writers queued through both readings and restoration.
+concurrency:
+  group: deploy-staging-main
+  queue: max
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  admit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment:
+      name: staging
+      deployment: false
+    outputs:
+      baseline: ${{ steps.capture.outputs.baseline }}
+    steps:
+      - name: Require exact protected main and the Kofra receipt
+        env:
+          REF: ${{ inputs.ref }}
+          PREFLIGHT: ${{ inputs.kofra_preflight }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == TogetherWeOwn/nntunev2 && "$GITHUB_REF" == refs/heads/main &&
+             "$GITHUB_REF_PROTECTED" == true && "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$REF" =~ ^[0-9a-f]{40}$ && "$REF" == "$GITHUB_SHA" && "$PREFLIGHT" =~ ^[1-9][0-9]{0,15}$ ]]
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$PREFLIGHT"
+          gh api "$run" | jq -e --arg sha "$REF" '
+            .path == ".github/workflows/staging-trial-provider-preflight.yml" and .event == "workflow_dispatch" and
+            .head_branch == "main" and .head_sha == $sha and .run_attempt == 1 and .conclusion == "success"' >/dev/null
+          gh api "$run/attempts/1/jobs" | jq -e '
+            [.jobs[] | select(.name == "Prove conditional Kofra staging storage") | .conclusion] == ["success"]' >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Capture the disarmed rollback versions
+        id: capture
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.SUBSONIC_STAGING_WORKERS_READ_TOKEN }}
+          COMPARISON_FIXTURE: ${{ secrets.PRIVATE_STAGING_COMPARISON_FIXTURE }}
+        run: node ci/staging-playback-comparison.mjs capture
+
+  upload-identity:
+    needs: admit
+    uses: ./.github/workflows/deploy.yml
+    with:
+      private_trial_comparison_phase: upload
+    secrets: &deploy-secrets
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+
+  serving-identities:
+    needs: upload-identity
+    uses: ./.github/workflows/deploy.yml
+    with:
+      private_trial_comparison_phase: all
+    secrets: *deploy-secrets
+
+  app-identity:
+    needs: serving-identities
+    uses: ./.github/workflows/deploy.yml
+    with:
+      private_trial_comparison_phase: app
+    secrets: *deploy-secrets
+
+  serial-bootstrap:
+    needs: app-identity
+    uses: ./.github/workflows/deploy.yml
+    with:
+      private_trial_comparison_phase: serial
+    secrets: *deploy-secrets
+
+  compare:
+    needs: serial-bootstrap
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Install Chromium and the pinned runner
+        working-directory: e2e
+        run: |
+          set -euo pipefail
+          npm ci
+          npx playwright install chromium
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: private-staging-stream-${{ github.run_id }}
+          path: ${{ runner.temp }}/comparison-stream
+      - name: Run both playback samples on this runner
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          COMPARISON_FIXTURE: ${{ secrets.PRIVATE_STAGING_COMPARISON_FIXTURE }}
+          WORKERS_OBSERVABILITY_TOKEN: ${{ secrets.PRIVATE_STAGING_COMPARISON_LOGS }}
+          WEB_PIN: ${{ needs.serial-bootstrap.outputs.web_pin }}
+          API_PIN: ${{ needs.serial-bootstrap.outputs.api_pin }}
+          STREAM_PIN: ${{ needs.serial-bootstrap.outputs.stream_pin }}
+        run: node ci/staging-playback-comparison.mjs compare
+
+  restore:
+    needs: [admit, upload-identity, serving-identities, app-identity, serial-bootstrap, compare]
+    if: always() && needs.admit.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore and verify all disarmed rollback versions
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          BASELINE: ${{ needs.admit.outputs.baseline }}
+        run: node ci/staging-playback-comparison.mjs restore

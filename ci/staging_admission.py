@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 POLICY = "ci/staging-admission-policy.json"
 CONTRACT = "ci/product-journey-contract.json"
 WORKFLOW = ".github/workflows/deploy.yml"
+COMPARISON_WORKFLOW = ".github/workflows/private-staging-comparison.yml"
 JOURNEY = "post-deploy-e2e / full journey (signup → library → meter → limits)"
 PRIVATE = "private-music"
 PRIVATE_JOURNEY = "post-deploy private music journey"
@@ -629,7 +630,7 @@ class Actions:
                     "staging run outside requested creation dates")
             yield run
 
-    def conflicts(self, workflow_id, opening):
+    def conflicts(self, workflow_id, opening, events=("push", "workflow_dispatch")):
         # A creation-only recent window would miss old reruns/queued deploys.
         # GitHub permits reruns within 30 days of the INITIAL run, then bounds
         # execution (including waiting/approval) to 35 days. Include 66 days
@@ -650,7 +651,7 @@ class Actions:
         # GitHub date ranges include both UTC dates. Use two closed 22-day
         # slices and one open tail per event, subdivided at GitHub's search ceiling.
         # Both writer types share one deadline.
-        for event in ("push", "workflow_dispatch"):
+        for event in events:
             base = f"workflows/{workflow_id}/runs?branch=main&event={event}"
             for offset in (0, 22, 44):
                 first = cutoff + timedelta(days=offset)
@@ -975,6 +976,12 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
                 if restored is not None and job.get("started_at") and timestamp(job["started_at"]) > restored_at:
                     continue
                 unchanged_by_job(job, opening, other.get("head_sha"), producer_source_ok, deploy_steps[job["name"]])
+    comparison = actions.api("workflows/private-staging-comparison.yml")
+    require(comparison.get("path") == COMPARISON_WORKFLOW, "wrong private staging comparison workflow")
+    for other in actions.conflicts(decimal(comparison.get("id")), opening, ("workflow_dispatch",)):
+        require(other.get("status") == "completed" and other.get("conclusion") in TERMINAL_CONCLUSIONS and
+                timestamp(other.get("updated_at")) <= opening,
+                "private staging comparison intervened; fresh journey required")
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
     run_identity(latest)

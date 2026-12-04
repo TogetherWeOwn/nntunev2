@@ -1118,17 +1118,20 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const dispatchFormat = "format('{0}-gate-{1}', github.workflow, github.ref)";
     const identityModes = ['upload', 'all', 'app'];
     const identityWriter = `contains(fromJSON('${JSON.stringify(identityModes)}'), inputs.private_trial_identity_mode)`;
+    const comparisonFormat = "format('private-staging-comparison-phase-{0}', github.run_id)";
     const lockPattern = /^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: false\n  queue: max$/m;
     const assertDeployLock = (body: string) => {
       const header = body.split('\njobs:\n')[0]!;
-      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n\n/m);
+      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n  workflow_call:\n/m);
       const lock = header.match(lockPattern);
       expect(lock, 'queued workflow-level lock').not.toBeNull();
       expect(lock![1], 'dispatch key must use the workflow and ref').toContain(dispatchFormat);
       const workflowName = header.match(/^name: ([\w-]+)$/m)?.[1];
       expect(workflowName).toBe('deploy');
-      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false): string => {
+      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false, comparison = false): string => {
         const expression = lock![1]!
+          .replace('inputs.private_trial_comparison_phase', String(comparison))
+          .replace(comparisonFormat, "'comparison'")
           .replace("github.event_name == 'push'", String(event === 'push'))
           .replace("inputs.private_trial_cleanup_scope_sha256 != ''", String(hasScope))
           .replace("inputs.private_trial_prepare_ref != ''", String(prepare))
@@ -1137,11 +1140,12 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
           .replace(identityWriter, String(identityModes.includes(identity)))
           .replace(dispatchFormat, "'diagnostic'");
         expect(expression, 'supported staging lock expression').toMatch(
-          /^(?:true|false|'deploy-staging-main'|'diagnostic'|[\s()&|])+$/,
+          /^(?:true|false|'deploy-staging-main'|'diagnostic'|'comparison'|[\s()&|])+$/,
         );
         const selected = Function(`"use strict"; return (${expression});`)();
         return selected === 'diagnostic' ? `${workflowName}-gate-${ref}` : selected;
       };
+      expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, false, false, true)).toBe('comparison');
       expect(groupFor('push', false), 'next candidate waits for the older writer').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', true), 'scoped cleanup waits for writers').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', true), 'preparation waits for writers').toBe(olderWriterGroup);
@@ -2372,6 +2376,36 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(jobSection(deployWorkflow, 'gate')).toMatch(/echo '::error::The requested staging operation requires the deploy credential\.'\n +exit 1\n/);
     const deployStream = stream.split('      - name: Deploy stream to staging\n')[1]!.split('\n      - ')[0]!;
     expect(deployStream).toContain("PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}");
+  });
+
+  test('the locked staging comparison pins the caller across its deploys and restores on failure', () => {
+    const comparison = readFileSync(new URL('private-staging-comparison.yml', workflowDir), 'utf8');
+    expect(comparison).toMatch(/^concurrency:\n  group: deploy-staging-main\n  queue: max\n  cancel-in-progress: false$/m);
+    expect(comparison.match(/private_trial_comparison_phase: (upload|all|app|serial)\n/g)).toEqual([
+      'private_trial_comparison_phase: upload\n', 'private_trial_comparison_phase: all\n',
+      'private_trial_comparison_phase: app\n', 'private_trial_comparison_phase: serial\n',
+    ]);
+    expect(jobSection(comparison, 'restore')).toContain("if: always() && needs.admit.result == 'success'");
+    const step = jobSection(deployWorkflow, 'gate')
+      .split('      - name: Admit phase of the locked private staging comparison\n')[1]!.split('\n      - ')[0]!;
+    const body = step.split('        run: |\n')[1]!.replace(/^          /gm, '');
+    const sha = 'a'.repeat(40);
+    const base = {
+      GITHUB_REPOSITORY: 'TogetherWeOwn/nntunev2', GITHUB_REF: 'refs/heads/main',
+      GITHUB_REF_PROTECTED: 'true', GITHUB_WORKFLOW_SHA: sha, GITHUB_SHA: sha, GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_WORKFLOW_REF: 'TogetherWeOwn/nntunev2/.github/workflows/private-staging-comparison.yml@refs/heads/main',
+      TRIAL_UPLOAD_ARM: '', PLAYBACK_ARM: '', JOURNEY_ARM: '', STREAM_ARM: '', OBSERVATION: '',
+      KOFRA_BUCKET: 'nntune-staging', PHASE: 'app',
+    };
+    expect(runShell(body, base)).toEqual({ status: 0, output: 'identity=app\nphase=app\n' });
+    for (const override of [
+      { GITHUB_EVENT_NAME: 'push' }, { GITHUB_WORKFLOW_REF: 'another-workflow' }, { GITHUB_RUN_ATTEMPT: '2' },
+      { GITHUB_WORKFLOW_SHA: 'b'.repeat(40) }, { KOFRA_BUCKET: 'wrong-bucket' },
+      { PLAYBACK_ARM: 'true' }, { PHASE: 'invalid' },
+    ]) {
+      expect(runShell(body, { ...base, ...override })).toEqual({ status: 1, output: '' });
+    }
   });
 
   test('private trial preparation requires a fresh exact protected-main dispatch', () => {
