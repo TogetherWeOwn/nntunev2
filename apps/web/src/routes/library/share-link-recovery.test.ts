@@ -54,6 +54,7 @@ function pageScript(search: string, tick = () => Promise.resolve()) {
 		compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
 	}).outputText;
 	const bindings = {
+		page: { url: location, state: {} },
 		addTrack: queueFunctions.addTrack,
 		clearQueue: queueFunctions.clearQueue,
 		createQueue: queueFunctions.createQueue,
@@ -80,7 +81,7 @@ function pageScript(search: string, tick = () => Promise.resolve()) {
 		$derived: <T>(value: T) => value
 	};
 	return new Function(...Object.keys(bindings), `${compiled}
-		let renderedItems, playDisplayedDisabled = false;
+		let renderedItems;
 		function endSession() { player.purgeAtAuthBoundary(); handleLocalAuthTransition(); }
 		return {
 			refresh, applyShareLink, handleLocalAuthTransition: endSession, selectTrack,
@@ -94,7 +95,7 @@ function pageScript(search: string, tick = () => Promise.resolve()) {
 			currentAudio: () => media.audio,
 			attachmentVersion: () => media.attachmentVersion,
 			authGeneration: () => queueExportAuthGeneration,
-			playTop: () => { renderedItems = items; return playDisplayedFromTop(); },
+			playTop: () => playLibraryItems(items),
 			playIds: () => playLibraryIds(['coral']),
 			feedback: () => [player.queueAnnouncement.text, player.queueAnnouncement.version],
 			read: () => ({ queue, shareInvalid, handledShareSearch, pendingShareSeek: media.pendingShareSeek, loadError })

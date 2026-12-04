@@ -305,11 +305,18 @@
 	let expandedFromOpener = false;
 
 	// Keep the anchor's normal behavior for modified clicks and new tabs.
+	function ordinaryLinkClick(event: MouseEvent): boolean {
+		return !event.defaultPrevented && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+	}
+
+	function openLibraryAlbums(event: MouseEvent): void {
+		if (!ordinaryLinkClick(event) || page.route.id === '/library') return;
+		event.preventDefault();
+		void goto('/library', { state: { libraryAlbums: true } });
+	}
+
 	function openNowPlaying(event: MouseEvent): void {
-		if (
-			event.defaultPrevented || event.button !== 0 || event.altKey ||
-			event.ctrlKey || event.metaKey || event.shiftKey
-		) return;
+		if (!ordinaryLinkClick(event)) return;
 		event.preventDefault();
 		playerOpener = (event.currentTarget as HTMLElement).id || undefined;
 		void goto('/now-playing', { state: { nowPlayingFromMini: true } });
@@ -577,7 +584,7 @@
 	<a href="/search" aria-current={primaryDestination === 'search' ? 'page' : undefined}>
 		<Icon name="search" size={18} /><span>Search</span>
 	</a>
-	<a href="/library" aria-current={primaryDestination === 'library' ? 'page' : undefined}>
+	<a href="/library" onclick={openLibraryAlbums} aria-current={primaryDestination === 'library' ? 'page' : undefined}>
 		<Icon name="library" size={18} /><span>Your Library</span>
 	</a>
 {/snippet}
@@ -760,6 +767,8 @@
 		background: var(--nt-accent-tint);
 		color: var(--nt-accent);
 	}
+
+	.nt-rail a[aria-current='page'] { border-color: color-mix(in srgb, var(--nt-accent) 22%, transparent); }
 
 	.nt-menu-root {
 		position: relative;
