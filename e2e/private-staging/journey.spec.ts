@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { expect, request as playwrightRequest, test, type Locator, type Page, type Response } from '@playwright/test';
@@ -17,7 +18,9 @@ import {
 import {
   parsePrivateStagingFixture, privateStagingAudio, PRIVATE_TRIAL_UPLOAD, SESSION_COOKIE,
 } from '../helpers/private-staging-fixture.js';
-import { observePrivateBrowser, privateStepTimeout, type PrivatePhase } from '../helpers/private-staging-diagnostics.js';
+import {
+  INVITE_TO_FIRST_AUDIO_LIMIT_MS, INVITE_TO_FIRST_AUDIO_MS, observePrivateBrowser, privateStepTimeout, type PrivatePhase,
+} from '../helpers/private-staging-diagnostics.js';
 import { privateCutoffObservation, privateRunIdentity, privateTrackObservation } from './track-evidence.js';
 import { uploadToLibrary } from './upload-to-library.js';
 
@@ -134,7 +137,7 @@ test('private staging invite serves curated audio and refuses access at cutoff',
     return result.status;
   });
 
-  const invitedBinding = await check('invite redemption and Library arrival', async () => {
+  const invite = await check('invite redemption and Library arrival', async () => {
     const finishUrl = `${ORIGIN}${REGISTER}/finish`;
     let privateListening = false;
     await applyAccountToPage(page, null, ORIGIN, async ({ url, method }, response) => {
@@ -142,6 +145,7 @@ test('private staging invite serves curated audio and refuses access at cutoff',
         privateListening = response.ok() && (await response.json()).private_listening === true;
       }
     });
+    const openedAt = performance.now();
     await page.goto(`${ORIGIN}${PRIVATE_MUSIC.signup.path}`);
     await waitForHydration(page, 'private-signup');
     await page.evaluate((code) => { window.location.hash = `invite=${code}`; }, fixture.inviteCode);
@@ -165,7 +169,7 @@ test('private staging invite serves curated audio and refuses access at cutoff',
       destination: new URL(page.url()).pathname, inviteFragmentCleared: !new URL(page.url()).hash,
       libraryStatus: library.status,
     });
-    return listenerBinding(page.request);
+    return { openedAt, binding: await listenerBinding(page.request), priorIds: library.items.map(({ id }) => id) };
   });
 
   const rows = page.getByTestId(PRIVATE_MUSIC.library.item);
@@ -176,17 +180,8 @@ test('private staging invite serves curated audio and refuses access at cutoff',
     test.info().annotations.push({ type, description });
   };
   const fresh = await check('upload-to-library', async () => {
-    // Protected setup can admit the prepublished companion only after redemption.
-    let priorIds: string[] = [];
-    await expect.poll(async () => {
-      const library = await getLibrary();
-      priorIds = library.items.map(({ id }) => id);
-      return library.status === 200 && priorIds.includes(fixture.companion.trackId);
-    }, { timeout: 60_000, intervals: [1_000] }).toBe(true);
-    await refresh.click();
-    await expect(rowFor(fixture.companion.trackId)).toBeVisible();
     const { publication, annotations } = await uploadToLibrary(
-      run, upload.sha256, priorIds,
+      run, upload.sha256, [...invite.priorIds, fixture.companion.trackId],
       async () => {
         const owner = await playwrightRequest.newContext();
         return post(owner, PRIVATE_TRIAL_UPLOAD, upload.body, {
@@ -203,6 +198,120 @@ test('private staging invite serves curated audio and refuses access at cutoff',
     test.info().annotations.push(...annotations);
     return publication;
   });
+  const rangeHeaders = { ...access, Range: 'bytes=65536-69631', 'Sec-Fetch-Site': 'same-origin' };
+  const verifyRange = async (source: URL, original: Buffer) => {
+    const range = await apiGet(page.request, source.href, rangeHeaders, 'private-range');
+    const headers = range.headers();
+    expect([range.status(), headers['content-type'], headers['content-length'], headers['content-range']])
+      .toEqual([206, 'audio/flac', '4096', `bytes 65536-69631/${original.length}`]);
+    expect((await range.body()).equals(original.subarray(65536, 69632))).toBe(true);
+  };
+  const current = page.locator(PRIVATE_MUSIC.player.currentQueueItem);
+  const audio = page.getByTestId(PRIVATE_MUSIC.player.audio);
+  const transport = page.getByRole('region', { name: 'Player', exact: true });
+  const play = transport.getByRole('button', { name: 'Play', exact: true });
+  const pause = async () => {
+    await transport.getByRole('button', { name: 'Pause', exact: true }).click();
+    await waitForPaused(audio, true, 5_000, 'Player did not pause');
+  };
+  const playSelected = async (trackId: string) => {
+    await check('wait for current queue item', () => expect(current).toHaveAttribute(PRIVATE_MUSIC.player.queueId, trackId));
+    const [start] = await check('start browser playback', () => Promise.all([
+      page.waitForResponse((response) => response.url() === `${ORIGIN}${PRIVATE_MUSIC.player.plays}` &&
+        response.request().method() === 'POST' && response.request().headers()[BROWSER_SELECTOR] === '1',
+      { timeout: 20_000 }),
+      play.click(),
+    ]));
+    await check('wait for audio advancement', () => samplePlaying(audio, 0));
+    const audioObservedAt = performance.now();
+    await pause();
+    return { start, media: await currentMedia(audio, trackId), audioObservedAt };
+  };
+  const retryBrowserPlay = async (start: Response, media: Awaited<ReturnType<typeof currentMedia>>) => {
+    const request = start.request();
+    const binding = request.headers()[BROWSER_BINDING];
+    const issued = request.postDataJSON();
+    const ack = await start.json();
+    if (!binding) throw new Error('Missing browser playback session binding');
+    expect(start.status() === 200 && issued?.track_id === media.trackId && issued.session_id === media.sessionId &&
+      ack.sessionBinding === binding && ack.trackId === media.trackId &&
+      ack.playbackSessionId === media.sessionId && ack.playId === media.playId &&
+      Number.isSafeInteger(ack.durationMs) && ack.durationMs > 0 && Object.keys(ack).length === 5).toBe(true);
+    const target = { track_id: media.trackId, session_id: media.sessionId, play_id: media.playId };
+    const retry = async (context = page.request) => ({
+      ...await post(context, PRIVATE_MUSIC.player.plays, target,
+        { ...access, [BROWSER_SELECTOR]: '1', [BROWSER_BINDING]: binding }),
+      trackId: target.track_id,
+    });
+    const positive = await retry();
+    expect(positive.status).toBe(200);
+    expect(isDeepStrictEqual(JSON.parse(positive.text), ack)).toBe(true);
+    return { retry, binding, trackId: ack.trackId as unknown };
+  };
+  const first = await check('play', async () => {
+    await check('select uploaded track', () => rowFor(fresh.trackId).locator(PRIVATE_MUSIC.library.select).click());
+    await expect(audio).toHaveCount(0);
+    const { start, media, audioObservedAt } = await playSelected(fresh.trackId);
+    const elapsedMs = Math.ceil(audioObservedAt - invite.openedAt);
+    test.info().annotations.push({ type: INVITE_TO_FIRST_AUDIO_MS, description: String(elapsedMs) });
+    expect(elapsedMs).toBeLessThanOrEqual(INVITE_TO_FIRST_AUDIO_LIMIT_MS);
+    const { trackId } = await retryBrowserPlay(start, media);
+    await verifyRange(media.source, upload.body);
+    observe('private-play', fresh, trackId);
+    return media;
+  });
+  await check('seek', async () => {
+    await audio.evaluate((element) => {
+      delete (element as HTMLElement).dataset.seeked;
+      element.addEventListener('seeked', () => { (element as HTMLElement).dataset.seeked = 'yes'; }, { once: true });
+    });
+    const { fraction } = await seekViaPlayerUi(page, audio, 0.55);
+    await expect(audio).toHaveAttribute('data-seeked', 'yes');
+    const paused = await waitForPaused(audio, true, 5_000, 'Seek did not finish paused');
+    expect(Number.isFinite(paused.currentTime) && Number.isFinite(paused.duration) && paused.duration > 0 &&
+      fraction > 0.25 && fraction < 0.75 && !seekProofFailure(paused, fraction, true)).toBe(true);
+    expect((await currentMedia(audio, fresh.trackId)).source.href === first.source.href).toBe(true);
+    await startSampling(audio);
+    await play.click();
+    const resume = await samplePlaying(audio, paused.currentTime);
+    expect(resume.minimumTime >= resumeFloorAfterSeek(paused.currentTime, paused.duration) &&
+      resume.minimumTime <= resume.playback.maxCurrentTime).toBe(true);
+    await pause();
+    expect((await currentMedia(audio, fresh.trackId)).source.href === first.source.href).toBe(true);
+  });
+  const publications = [fresh, fixture.companion];
+  const idsOf = (items: Locator, attr: string) => items.evaluateAll((elements, name) =>
+    elements.flatMap((element) => element.getAttribute(name) ?? []), attr);
+  const order = await check('curated selection', async () => {
+    // Protected setup admits the companion separately from the fresh upload.
+    await expect.poll(async () => {
+      const library = await getLibrary();
+      return library.status === 200 && library.items.some(({ id }) => id === fixture.companion.trackId);
+    }, { timeout: 60_000, intervals: [1_000] }).toBe(true);
+    await refresh.click();
+    await expect(rowFor(fixture.companion.trackId)).toBeVisible();
+    const rendered = assertCuratedLibrary(digests, publications, await idsOf(rows, PRIVATE_MUSIC.library.id));
+    test.info().annotations.push({ type: 'private-rendered-order',
+      description: rendered[0] === fresh.trackId ? 'upload-first' : 'companion-first' });
+    await check('select companion track', () => rowFor(fixture.companion.trackId).locator(PRIVATE_MUSIC.library.select).click());
+    return [fresh.trackId, fixture.companion.trackId];
+  });
+  const queueItems = page.getByTestId(PRIVATE_MUSIC.player.queueItem);
+  await check('queue', async () => {
+    expect(await idsOf(queueItems, PRIVATE_MUSIC.player.queueId)).toEqual(order);
+    await page.getByTestId(PRIVATE_MUSIC.player.next).click();
+    const { start, media } = await playSelected(fixture.companion.trackId);
+    expect(media.sessionId === first.sessionId).toBe(true);
+    await verifyRange(media.source, companion.body);
+    await retryBrowserPlay(start, media);
+  });
+  await check('video-off', async () => {
+    await page.locator('a[href="/now-playing"]').filter({ visible: true }).first().click();
+    await expect(page).toHaveURL(`${ORIGIN}/now-playing`);
+    await expect(page.getByRole('tab', { name: 'Music Video' })).toHaveCount(0);
+    await expect(page.locator('iframe, video')).toHaveCount(0);
+  });
+
   const requestFreshPlay = async (context: typeof request, binding?: string) => {
     const target = { track_id: fresh.trackId, session_id: randomUUID() };
     const result = await post(context, PRIVATE_MUSIC.player.plays, target, {
@@ -242,109 +351,6 @@ test('private staging invite serves curated audio and refuses access at cutoff',
       await outsider.close();
     }
   });
-  const publications = [fresh, fixture.companion];
-  const idsOf = (items: Locator, attr: string) => items.evaluateAll((elements, name) =>
-    elements.flatMap((element) => element.getAttribute(name) ?? []), attr);
-  const order = await check('curated selection', async () => {
-    const rendered = assertCuratedLibrary(digests, publications, await idsOf(rows, PRIVATE_MUSIC.library.id));
-    test.info().annotations.push({ type: 'private-rendered-order',
-      description: rendered[0] === fresh.trackId ? 'upload-first' : 'companion-first' });
-    // Exercise the new upload first, then verify Next plays the companion.
-    await check('select uploaded track', () => rowFor(fresh.trackId).locator(PRIVATE_MUSIC.library.select).click());
-    await check('select companion track', () => rowFor(fixture.companion.trackId).locator(PRIVATE_MUSIC.library.select).click());
-    return [fresh.trackId, fixture.companion.trackId];
-  });
-  const rangeHeaders = { ...access, Range: 'bytes=65536-69631', 'Sec-Fetch-Site': 'same-origin' };
-  const verifyRange = async (source: URL, original: Buffer) => {
-    const range = await apiGet(page.request, source.href, rangeHeaders, 'private-range');
-    const headers = range.headers();
-    expect([range.status(), headers['content-type'], headers['content-length'], headers['content-range']])
-      .toEqual([206, 'audio/flac', '4096', `bytes 65536-69631/${original.length}`]);
-    expect((await range.body()).equals(original.subarray(65536, 69632))).toBe(true);
-  };
-  const current = page.locator(PRIVATE_MUSIC.player.currentQueueItem);
-  const audio = page.getByTestId(PRIVATE_MUSIC.player.audio);
-  const transport = page.getByRole('region', { name: 'Player', exact: true });
-  const play = transport.getByRole('button', { name: 'Play', exact: true });
-  const pause = async () => {
-    await transport.getByRole('button', { name: 'Pause', exact: true }).click();
-    await waitForPaused(audio, true, 5_000, 'Player did not pause');
-  };
-  const playSelected = async (trackId: string) => {
-    await check('wait for current queue item', () => expect(current).toHaveAttribute(PRIVATE_MUSIC.player.queueId, trackId));
-    const [start] = await check('start browser playback', () => Promise.all([
-      page.waitForResponse((response) => response.url() === `${ORIGIN}${PRIVATE_MUSIC.player.plays}` &&
-        response.request().method() === 'POST' && response.request().headers()[BROWSER_SELECTOR] === '1',
-      { timeout: 20_000 }),
-      play.click(),
-    ]));
-    await check('wait for audio advancement', () => samplePlaying(audio, 0));
-    await pause();
-    return { start, media: await currentMedia(audio, trackId) };
-  };
-  const retryBrowserPlay = async (start: Response, media: Awaited<ReturnType<typeof currentMedia>>) => {
-    const request = start.request();
-    const binding = request.headers()[BROWSER_BINDING];
-    const issued = request.postDataJSON();
-    const ack = await start.json();
-    if (!binding) throw new Error('Missing browser playback session binding');
-    expect(start.status() === 200 && issued?.track_id === media.trackId && issued.session_id === media.sessionId &&
-      ack.sessionBinding === binding && ack.trackId === media.trackId &&
-      ack.playbackSessionId === media.sessionId && ack.playId === media.playId &&
-      Number.isSafeInteger(ack.durationMs) && ack.durationMs > 0 && Object.keys(ack).length === 5).toBe(true);
-    const target = { track_id: media.trackId, session_id: media.sessionId, play_id: media.playId };
-    const retry = async (context = page.request) => ({
-      ...await post(context, PRIVATE_MUSIC.player.plays, target,
-        { ...access, [BROWSER_SELECTOR]: '1', [BROWSER_BINDING]: binding }),
-      trackId: target.track_id,
-    });
-    const positive = await retry();
-    expect(positive.status).toBe(200);
-    expect(isDeepStrictEqual(JSON.parse(positive.text), ack)).toBe(true);
-    return { retry, binding, trackId: ack.trackId as unknown };
-  };
-  const first = await check('play', async () => {
-    await expect(audio).toHaveCount(0);
-    const { start, media } = await playSelected(fresh.trackId);
-    const { trackId } = await retryBrowserPlay(start, media);
-    await verifyRange(media.source, upload.body);
-    observe('private-play', fresh, trackId);
-    return media;
-  });
-  await check('seek', async () => {
-    await audio.evaluate((element) => {
-      delete (element as HTMLElement).dataset.seeked;
-      element.addEventListener('seeked', () => { (element as HTMLElement).dataset.seeked = 'yes'; }, { once: true });
-    });
-    const { fraction } = await seekViaPlayerUi(page, audio, 0.55);
-    await expect(audio).toHaveAttribute('data-seeked', 'yes');
-    const paused = await waitForPaused(audio, true, 5_000, 'Seek did not finish paused');
-    expect(Number.isFinite(paused.currentTime) && Number.isFinite(paused.duration) && paused.duration > 0 &&
-      fraction > 0.25 && fraction < 0.75 && !seekProofFailure(paused, fraction, true)).toBe(true);
-    expect((await currentMedia(audio, fresh.trackId)).source.href === first.source.href).toBe(true);
-    await startSampling(audio);
-    await play.click();
-    const resume = await samplePlaying(audio, paused.currentTime);
-    expect(resume.minimumTime >= resumeFloorAfterSeek(paused.currentTime, paused.duration) &&
-      resume.minimumTime <= resume.playback.maxCurrentTime).toBe(true);
-    await pause();
-    expect((await currentMedia(audio, fresh.trackId)).source.href === first.source.href).toBe(true);
-  });
-  const queueItems = page.getByTestId(PRIVATE_MUSIC.player.queueItem);
-  await check('queue', async () => {
-    expect(await idsOf(queueItems, PRIVATE_MUSIC.player.queueId)).toEqual(order);
-    await page.getByTestId(PRIVATE_MUSIC.player.next).click();
-    const { start, media } = await playSelected(fixture.companion.trackId);
-    expect(media.sessionId === first.sessionId).toBe(true);
-    await verifyRange(media.source, companion.body);
-    await retryBrowserPlay(start, media);
-  });
-  await check('video-off', async () => {
-    await page.locator('a[href="/now-playing"]').filter({ visible: true }).first().click();
-    await expect(page).toHaveURL(`${ORIGIN}/now-playing`);
-    await expect(page.getByRole('tab', { name: 'Music Video' })).toHaveCount(0);
-    await expect(page.locator('iframe, video')).toHaveCount(0);
-  });
 
   const cutoff = await check('fresh track works before cutoff', async () => {
     await page.locator('a[href="/library"]').filter({ visible: true }).first().click();
@@ -366,7 +372,7 @@ test('private staging invite serves curated audio and refuses access at cutoff',
     const remaining = fixture.expiresAt * 1000 - Date.now();
     if (remaining <= 0) throw new Error('Cohort cutoff preceded completion of the active journey');
     await delay(remaining + 2_000);
-    const observation = await privateCutoffObservation(page.request, invitedBinding, cutoff.binding, listenerBinding,
+    const observation = await privateCutoffObservation(page.request, invite.binding, cutoff.binding, listenerBinding,
       async (listener) => {
         const revokedLibrary = (await getLibrary(listener)).status;
         const revoked = await cutoff.retry(listener);

@@ -1,7 +1,9 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { FullResult, Reporter, TestCase, TestResult, TestStep } from '@playwright/test/reporter';
-import { isPrivatePhase, PRIVATE_STAGING_DIAGNOSTICS, type PrivatePhase } from './private-staging-diagnostics.js';
+import {
+  INVITE_TO_FIRST_AUDIO_LIMIT_MS, INVITE_TO_FIRST_AUDIO_MS, isPrivatePhase, PRIVATE_STAGING_DIAGNOSTICS, type PrivatePhase,
+} from './private-staging-diagnostics.js';
 
 const identities = ['build-identity', 'build-identity-final'];
 const proofs = {
@@ -100,11 +102,16 @@ export default class PrivateStagingAdmissionReporter implements Reporter {
   }
 
   async onEnd(run: FullResult): Promise<{ status: 'failed' } | void> {
-    if (run.status !== 'passed') {
-      this.writeFailureTrace();
-      return;
-    }
     try {
+      const annotations = this.results.length === 1 ? this.results[0]!.result.annotations : [];
+      const [timing, ...duplicates] = annotations.filter(({ type }) => type === INVITE_TO_FIRST_AUDIO_MS);
+      const elapsedMs = Number(timing?.description);
+      const validTiming = !duplicates.length && Number.isSafeInteger(elapsedMs) && elapsedMs > 0 &&
+        String(elapsedMs) === timing?.description;
+      this.writeTrace(validTiming ? elapsedMs : null);
+      if (run.status !== 'passed') return;
+      if (!validTiming || elapsedMs > INVITE_TO_FIRST_AUDIO_LIMIT_MS) throw new Error();
+
       const { test, result } = exactlyOne(this.results);
       if (test.expectedStatus !== 'passed' || result.status !== 'passed' || result.retry !== 0) throw new Error();
       const steps = [...journeySteps(result.steps)];
@@ -138,17 +145,19 @@ export default class PrivateStagingAdmissionReporter implements Reporter {
       mkdirSync(directory, { recursive: true });
       writeFileSync(fileURLToPath(new URL('admission.xml', directory)), `<testsuite>${cases.join('')}</testsuite>\n`, { mode: 0o600 });
     } catch {
-      this.writeFailureTrace();
+      if (run.status !== 'passed') return;
       process.stderr.write('Private staging admission evidence is incomplete.\n');
       return { status: 'failed' };
     }
   }
 
-  private writeFailureTrace() {
-    try {
-      writeFileSync(`${PRIVATE_STAGING_DIAGNOSTICS}/playwright-trace.json`, JSON.stringify(this.trace), { mode: 0o600 });
-    } catch {
-      // An unavailable diagnostic must not interrupt the explicit failure verdict.
+  private writeTrace(elapsedMs: number | null) {
+    const trace = elapsedMs === null ? this.trace : [
+      ...this.trace, { phase: 'play', kind: 'metric', event: 'observed', [INVITE_TO_FIRST_AUDIO_MS]: elapsedMs },
+    ];
+    if (elapsedMs !== null) {
+      appendFileSync(`${PRIVATE_STAGING_DIAGNOSTICS}/phases.log`, `${INVITE_TO_FIRST_AUDIO_MS}=${elapsedMs}\n`);
     }
+    writeFileSync(`${PRIVATE_STAGING_DIAGNOSTICS}/playwright-trace.json`, JSON.stringify(trace), { mode: 0o600 });
   }
 }

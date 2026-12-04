@@ -204,20 +204,21 @@ from the post-deploy staging journey:
    Library navigation. Check missing-invite signup and anonymous Library in
    fresh contexts. Use a separate authenticated unlisted account for the
    uninvited Library and play assertions.
-3. After redemption, check the companion is visible in the invitee Library.
-   Send the exact `tone-a.flac` bytes to `POST /v1/admin/private-trial/upload`
+3. After redemption, send the exact `tone-a.flac` bytes to `POST /v1/admin/private-trial/upload`
    with the stepped-up owner's cookie in a separate request. Verify that the
    returned canonical ID was absent before upload and becomes visible on
    Refresh. Use the returned ID first for playback and seek, then the
    prepublished `tone-b.flac` companion for Next.
-4. Select the fresh upload and then the companion by their published IDs.
-   Capture browser playback advancement before seeking, and drive a paused seek using
+4. Select the fresh upload by its published ID. Measure from opening the signup
+   page through observed browser audio advancement on that upload. The
+   first protected workflow attempt must record `invite_to_first_audio_ms`
+   at or below 60,000 in its redacted trace. Drive a paused seek using
    [the player UI driver](helpers/player-ui.ts). Observe `seeked` and start
    a fresh playback sampler before resuming. Record the minimum position
    across time updates and polling to catch a restart. Verify media delivery
    and the authorized Range response against the served representation.
-   Compare rendered queue IDs and use Next to verify the active track ID
-   changes to the second selection.
+   Wait for companion admission, select it by ID, compare rendered queue IDs
+   and use Next to verify the active track ID changes to the second selection.
 5. Keep private mode configured while the cohort expires. Check Library and
    same-play browser Retry refusal using the previously working session, and
    repeat the authorized media range request. Refresh Library and check that
@@ -240,14 +241,14 @@ catalogue match evidence and serving bindings are qualified. Prepublish the
 [14-second FLAC fixtures](../fixtures/synthetic-flac/private-staging/manifest.json)
 and retain the version pins separately. Protected fixture setup admits that
 companion to the exact recipient after invite redemption. The browser waits
-up to 60 seconds for that admission before sending tone A.
+up to 60 seconds for that companion after first playback of tone A.
 Set the staging Environment secret `PRIVATE_MUSIC_STAGE_FIXTURE` with the
 unredeemed `example.test` recipient `email`, its `inviteCode`, the cohort's
 `expiresAt` in Unix seconds, the `companion` receipt `{ sha256, trackId }`
 for tone B, and the dedicated owner's stepped-up cookie value as `ownerSession`.
 Refresh `ownerSession` near the end of the Web, API and Stream deploys, before
 the private qualification job starts and reads the Environment secret. Allow
-time for Chromium setup, invite redemption and companion admission within
+time for Chromium setup and invite redemption within
 the ten minutes from step-up to upload.
 Configure `PRIVATE_LISTENING_COHORT` for this recipient
 using the [private listening runbook](../docs/ops.md#private-listening-qualification).

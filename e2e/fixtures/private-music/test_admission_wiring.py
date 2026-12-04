@@ -74,6 +74,7 @@ def setup(root, env):
     }]}).encode())
     write(root, "e2e/private-staging/fixture.spec.ts", f"""
 import {{ test }} from '@playwright/test';
+import {{ INVITE_TO_FIRST_AUDIO_MS }} from '../helpers/private-staging-diagnostics.js';
 import {{ freshTrialPublication, privateStagingAudio }} from '../helpers/private-staging-fixture.js';
 import {{ privateCutoffObservation, privateRunIdentity, privateTrackObservation }} from './track-evidence.js';
 const detail = {json.dumps(PRIVATE_DETAIL)};
@@ -90,6 +91,13 @@ test(detail, async ({{}}, info) => {{
   if (['failure', 'expected'].includes(process.env.FIXTURE_OUTCOME ?? '')) throw new Error(detail);
   if (process.env.FIXTURE_OUTCOME === 'retry' && info.retry === 0) throw new Error(detail);
   info.annotations.push({{ type: 'ignored', description: detail }});
+  const timing = process.env.FIXTURE_OUTCOME;
+  if (timing !== 'missing-timing') {{
+    const description = timing === 'slow' ? '60001' : timing === 'invalid-timing' ? detail : '60000';
+    const observation = {{ type: INVITE_TO_FIRST_AUDIO_MS, description }};
+    info.annotations.push(observation);
+    if (timing === 'duplicate-timing') info.annotations.push(observation);
+  }}
   await info.attach(detail, {{ body: detail, contentType: 'text/plain' }});
   const upload = privateStagingAudio().find(({{ file }}) => file === 'tone-a.flac')!;
   const publicationReceipt = {{ trackId: '{PUBLISHED_TRACK}', sha256: upload.sha256 }};
@@ -172,6 +180,8 @@ def protected_steps():
     record, upload = qualify.split("\n      - name: Upload candidate admission receipt\n")
     assert upload.count("          path:") == 1 and "          path: staging-admission.json\n" in upload
     assert "retention-days: 7" in upload and "${{ github.run_attempt }}-private-music" in upload
+    require_run = qualify.split("\n      - name: Require this run's API and Stream deployment\n", 1)[1]
+    assert 'test "$GITHUB_RUN_ATTEMPT" = 1' in require_run.split("\n      - ", 1)[0]
     opening = qualify.split("\n      - name: Observe opening private staging deployments\n", 1)[1]
     opening, listening = opening.split("\n      - name: Qualify private listening\n", 1)
     listening, _ = listening.split("\n      - name: Summarize private music contract enrollment review evidence\n", 1)
@@ -182,6 +192,9 @@ def protected_steps():
     assert not re.search(r"^        (if|continue-on-error):", opening, re.M)
     assert not re.search(r"^        if:", listening, re.M)
     assert "> /dev/null 2>&1 || status=$?" in listening and "cat private-staging-diagnostics/phases.log" in listening
+    trace = qualify.split("\n      - name: Upload redacted private journey trace\n", 1)[1].split("\n      - ", 1)[0]
+    assert "path: e2e/private-staging-diagnostics/playwright-trace.json" in trace
+    assert "if-no-files-found: error" in trace and "continue-on-error" not in trace
     diagnostics = qualify.split("\n      - name: Upload redacted private journey diagnostics\n", 1)[1]
     diagnostics = diagnostics.split("\n      - name: Record candidate admission receipt\n", 1)[0]
     assert "if: failure() && steps.qualify-private-listening.outcome == 'failure'" in diagnostics
@@ -375,10 +388,12 @@ def run_fixture(root):
     report = root / "e2e/private-staging-results/admission.xml"
     diagnostic_path = root / "e2e/private-staging-diagnostics"
     unavailable_trace = diagnostic_path / "playwright-trace.json"
-    unavailable_trace.mkdir(parents=True)
     incomplete = playwright("no-proof")
     assert incomplete.returncode != 0 and not report.exists()
     assert b"Private staging admission evidence is incomplete." in incomplete.stderr
+    unavailable_trace.unlink()
+    unavailable_trace.mkdir()
+    assert playwright("pass").returncode != 0 and not report.exists()
     unavailable_trace.rmdir()
     assert playwright("timeout").returncode != 0 and not report.exists()
     markers = (diagnostic_path / "phases.log").read_bytes()
@@ -388,8 +403,18 @@ def run_fixture(root):
     assert all(marker not in markers + trace for marker in PRIVATE_MARKERS)
     for refusal in ("failure", "skip", "expected", "retry", "other-track", "switched-session"):
         assert playwright(refusal).returncode != 0 and not report.exists()
+    for refusal in ("missing-timing", "duplicate-timing", "invalid-timing", "slow"):
+        assert playwright(refusal).returncode != 0 and not report.exists()
+        trace = (diagnostic_path / "playwright-trace.json").read_bytes()
+        assert all(marker not in trace for marker in PRIVATE_MARKERS)
+        measurements = [event["invite_to_first_audio_ms"] for event in json.loads(trace) if event["kind"] == "metric"]
+        assert measurements == ([60_001] if refusal == "slow" else [])
     result = playwright("pass")
     assert result.returncode == 0, (result.stdout, result.stderr)
+    trace = (diagnostic_path / "playwright-trace.json").read_bytes()
+    assert [event["invite_to_first_audio_ms"] for event in json.loads(trace) if event["kind"] == "metric"] == [60_000]
+    assert b"invite_to_first_audio_ms=60000\n" in (diagnostic_path / "phases.log").read_bytes()
+    assert all(marker not in trace for marker in PRIVATE_MARKERS)
     cases = ET.parse(report)
     assert {case.attrib["retry"] for case in cases.iter("testcase")} == {"0"}
     expected_track = {"track_id": PUBLISHED_TRACK, "sha256": sha256((ROOT / TRACK_FILE).read_bytes()).hexdigest(),
