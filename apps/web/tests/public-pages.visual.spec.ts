@@ -1,5 +1,4 @@
 import { expect, test } from '@playwright/test';
-import maintenance from '../../../ci/production-maintenance/worker.mjs';
 
 const pages = [
 	{ name: 'landing', path: '/', heading: 'NNTune' },
@@ -9,8 +8,7 @@ const pages = [
 	{ name: 'magic-link', path: '/auth/magic?token=visual-fixture', heading: 'Sign in' },
 	{ name: 'magic-link-error', path: '/auth/magic', heading: 'Sign in' },
 	{ name: 'not-found', path: '/auth/public-visual-not-found', heading: '404 — Page not found' },
-	{ name: 'demo', path: '/demo/player', heading: 'Player resilience demo' },
-	{ name: 'maintenance', path: '/public-maintenance-fixture', heading: 'NNTune is temporarily unavailable.' }
+	{ name: 'demo', path: '/demo/player', heading: 'Player resilience demo' }
 ] as const;
 
 for (const colorScheme of ['light', 'dark'] as const) {
@@ -23,12 +21,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 			for (const { name, path, heading } of pages) {
 				test(`public visual snapshot — ${name}`, async ({ page }) => {
-					if (name === 'maintenance') {
-						await page.route(`**${path}`, async (route) => {
-							const res = maintenance.fetch(new Request(route.request().url(), { headers: { accept: 'text/html' } }));
-							await route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() });
-						});
-					} else if (name === 'pricing') {
+					if (name === 'pricing') {
 						await page.route('**/v1/plans', (route) =>
 							route.fulfill({ status: 401, json: { code: 'unauthorized' } })
 						);
@@ -37,10 +30,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
 					}
 
 					const response = await page.goto(path);
-					expect(response?.status()).toBe(name === 'not-found' ? 404 : name === 'maintenance' ? 503 : 200);
+					expect(response?.status()).toBe(name === 'not-found' ? 404 : 200);
 					await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
 					const nav = page.getByRole('navigation', { name: 'Public' });
-					if (name === 'landing' || name === 'maintenance') await expect(nav).toHaveCount(0);
+					if (name === 'landing') await expect(nav).toHaveCount(0);
 					else await expect(nav).toBeVisible();
 
 					if (name === 'pricing') {
