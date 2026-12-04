@@ -47,12 +47,15 @@ Track and recording total **18,087,870,464 bytes**, about 74% of the
 database. The observer found `uuid` on all stored MBID columns already.
 A 0.03% block sample found 16,586 track rows averaging 80 physical tuple
 bytes and 11,848 recording rows averaging 102.25 bytes, with recording
-titles averaging 20.16 payload bytes. Removing audit columns and
-rebuilding indexes alone cannot recover the needed space. Even removing
-the entire existing track relation would leave 14.08 GB before further
-compaction. The packed candidate below still needs a full-corpus size
-test. The live volume needs to fit under the provider's 70% growth
-threshold on its 10 GB setting, which is 10,737,418,240 allocated bytes.
+titles averaging 20.16 payload bytes. Removing the entire existing
+track relation would leave 14.08 GB before further compaction. Block
+samples of the projected columns, scaled by the estimated row counts,
+put eight non-track relations at about 6.17 GB of tuple data before
+page overhead, indexes, track packs and WAL. The candidate is expected
+to exceed the 10 GB tier's growth threshold. That tier allocates
+10,737,418,240 bytes and grows at 7,516,192,768 bytes used (70%).
+Recording compaction or relocation is required before qualifying a
+full-corpus candidate for the 10 GB tier.
 [PlanetScale autoscaling and shrink][shrink]
 
 ## Lookup columns and indexes
@@ -113,20 +116,25 @@ and the private replay source.
 2. Compare the projected columns of all ten source relations to the
    candidate, with bidirectional `EXCEPT ALL` for track occurrences.
    Verify release searches, empty releases, track keyset paging and
-   member-pair filtering, URL/video and reverse ISRC lookup. Use actual
-   reader roles. Probe unqualified queries with `mb_pruned` first on the
+   member-pair filtering, URL/video and reverse ISRC lookup. In the
+   isolated database, grant equivalent API and Worker reader roles
+   `USAGE` on `mb_pruned` and `SELECT` on their catalogue tables and
+   track view using the live catalogue allowlist. Verify access through
+   the view and role permissions on the backing table and checkpoint
+   separately. Probe unqualified queries with `mb_pruned` first on the
    rehearsal search path and point statements that qualify `public` at
-   the candidate explicitly. Run `ANALYZE` and check plans and p95 on
-   representative and large releases using the usual Worker deadline.
+   the candidate explicitly. Include the recording-only request
+   fulfilment plans that resolve the release through the recording row.
+   Run `ANALYZE` and check plans and p95 on representative and large
+   releases using the usual Worker deadline.
 3. Measure candidate table, TOAST, and index space by summing
    `pg_total_relation_size(oid)` for ordinary relations in `mb_pruned`.
    Measure the provider volume with only the candidate loaded on
    isolated 10 GB stock and allow for replay WAL, maintenance and growth.
    Require a billing readback at the included tier and stable usage below
-   the growth threshold. If the candidate exceeds the target, keep the
-   old serving path and evaluate packing recording lookups or moving the
-   high-volume read projection to the existing snapshot architecture
-   with end-to-end caller parity and total cost measurements.
+   the growth threshold. Qualify the smaller recording layout or the
+   snapshot-backed projection with the same reader probes and measure
+   total cost, including any external storage and requests.
 4. Roll back the rehearsal by discarding the isolated database. The
    original `public` snapshot remains usable throughout the comparison.
 
@@ -136,16 +144,20 @@ The scratch migration has no manifest entry and the protected mirror
 runner dispatches only approved, manifest-pinned writes. A production
 candidate first needs a compatible publish path for its layout and
 qualified readers, including explicit-schema API queries. The current
-replay writes row-oriented `public.mb_track` and cannot publish to the
-packed view. Preserve checkpoint atomicity and demonstrate a real
-incremental cycle, including delete, replacement and retry. Keep the
-license admission and writer coordination from the existing
-[mirror migration procedure](../../containers/mb-import/README.md#mirror-slimming-0065).
+replay writes row-oriented `public.mb_track`, so a compatible publisher
+must update packed occurrences by release. The other projection tables
+copy data without foreign keys. Preserve cascade and set-null semantics
+with explicit updates and deletes in the publish transaction or with
+constraints and supporting indexes where applicable. Include the URL
+reverse lookups that keep cascade work bounded. Preserve checkpoint
+atomicity and demonstrate a real incremental cycle, including delete,
+replacement and retry. Use the license admission and writer coordination in
+the [mirror migration procedure](../../containers/mb-import/README.md#mirror-slimming-0065).
 
-1. Record §2 step 8 production admission in the task thread, including
-   exact checked and reviewed code, staging evidence, an approved release
-   plan and the protected workflow. Coordinate handback with the operator
-   of the hourly replay after their release watch. Record the enabled
+1. Record the [production release evidence](../../CONTRIBUTING.md#production-releases),
+   including exact checked and reviewed code, staging evidence, an
+   approved release plan and the protected workflow. Coordinate handback
+   with the hourly replay operator after their release watch. Record the enabled
    timer, stop it during the approved write window, wait for the service
    to exit and reconcile local and remote checkpoint digests. Keep the
    refresh applier inactive.
@@ -165,7 +177,7 @@ license admission and writer coordination from the existing
    state and replay forward from the matched checkpoint. Verify readers,
    effective grants, capacity and resumed replay before closing rollback.
 5. Record the protected run, merge SHA, provider allocation in bytes and
-   the displayed billable quantity in the queue row. The goal is met
+   the displayed billable quantity in the release evidence. The goal is met
    when the primary is at the included 10 GB tier after the successful
    apply and watch.
 
