@@ -10051,6 +10051,43 @@ pub(crate) fn request_trace(req: &Request) -> String {
     crate::logging::resolve_request_trace(header("cf-ray").as_deref(), None)
 }
 
+fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
+    // Read just the fields the native dispatcher consumes. Headers.get
+    // applies the platform's case-insensitive lookup and value combining.
+    [
+        "authorization",
+        "cf-connecting-ip",
+        "content-type",
+        "cookie",
+        "origin",
+        "range",
+        "sec-fetch-site",
+        "stripe-signature",
+        handlers::SESSION_BINDING_HEADER,
+        "x-nntune-browser-playback",
+        "x-nntune-smoke-scope",
+    ]
+    .into_iter()
+    .filter_map(|name| {
+        headers
+            .get(name)
+            .ok()
+            .flatten()
+            .map(|value| (name.to_owned(), value))
+    })
+    .collect()
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn dispatch_headers_test(req: worker::web_sys::Request) -> worker::js_sys::Object {
+    let result = worker::js_sys::Object::new();
+    for (name, value) in read_dispatch_headers(Request::from(req).headers()) {
+        worker::js_sys::Reflect::set(&result, &name.into(), &value.into()).unwrap();
+    }
+    result
+}
+
 #[path = "catalogue_art.rs"]
 mod catalogue_art;
 
@@ -10066,6 +10103,7 @@ fn boxed<'a, T>(
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();
+    let path = req.path();
     // Build identity first: every record below carries it, including the
     // fail-closed paths. An absent or invalid var becomes explicit
     // `"unknown"`, never a missing key.
@@ -10082,17 +10120,17 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             false,
         )
     };
-    if req.path().starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
-        let result = boxed(catalogue_art::public(&env, &req.path(), req.method())).await;
+    if path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
+        let result = boxed(catalogue_art::public(&env, &path, req.method())).await;
         return finish_early(result, "/v1/art/{image}");
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-    if crate::ingest_session_http::Route::claims(&req.path()) {
+    if crate::ingest_session_http::Route::claims(&path) {
         let result = boxed(crate::ingest_session_worker::dispatch(req, &env)).await;
         return finish_early(result, "/v1/ingest/sessions/{action}");
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-    if req.path() == handlers::private_trial::worker::IDENTITY_PATH {
+    if path == handlers::private_trial::worker::IDENTITY_PATH {
         let response = boxed(handlers::private_trial::worker::probe_identity(
             &req, &env, &build_sha, &trace_id,
         ))
@@ -10108,15 +10146,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             &trace_id,
             serde_json::json!({"error_class": "internal_error", "build_sha": build_sha, "release": build_sha}),
         );
-        return finish_early(
-            internal_render(&trace_id),
-            &served_display_path(&req.path()),
-        );
+        return finish_early(internal_render(&trace_id), &served_display_path(&path));
     };
     // `GET /healthz` reports the same normalized identity the log lines carry.
     let config = config.with_build_sha(Some(build_sha.as_str()));
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-    let trial = if req.method() == Method::Post && req.path() == handlers::private_trial::PATH {
+    let trial = if req.method() == Method::Post && path == handlers::private_trial::PATH {
         let Some(selection) = handlers::private_trial::worker::selected(&env) else {
             return finish_early(
                 render(&handlers::not_found(), &[], &trace_id),
@@ -10138,31 +10173,27 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     // end-of-stream); chunked (length-less) oversized bodies stop
     // buffering at the same cap, and a chunked abort the adapter hides
     // is undetectable at this seam.
-    let body_cap = handlers::max_body_bytes(req.method().as_ref(), &req.path());
+    let body_cap = handlers::max_body_bytes(req.method().as_ref(), &path);
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let body_cap = trial
         .as_ref()
         .map_or(body_cap, |selection| selection.target().fixture.bytes());
     let collected = collect_worker_body(&mut req, body_cap).await;
-    let headers_map: HashMap<String, String> = req
-        .headers()
-        .entries()
-        .map(|(k, v)| (k.to_lowercase(), v))
-        .collect();
+    let mut headers_map = read_dispatch_headers(req.headers());
     // Header-only bearer transports (ADR 0010 native keys, the QA seam
     // bearer): the raw `Authorization` value rides the request's
     // `authorization` field only, never the cookie or query shapes (which
     // the gates never read). Nothing in this module logs header values.
     let request = handlers::Request {
         method: req.method().to_string(),
-        path: route_path(req.method(), req.path(), || req.url().ok()),
-        cookie: headers_map.get("cookie").cloned(),
+        path: route_path(req.method(), path.clone(), || req.url().ok()),
+        cookie: headers_map.remove("cookie"),
         origin: headers_map.get("origin").cloned(),
-        authorization: headers_map.get("authorization").cloned(),
+        authorization: headers_map.remove("authorization"),
         // Raw Stripe signature for the billing webhook carve-out (header
         // keys are lowercased above): the signature IS the webhook's auth,
         // so it rides its own field, never the bearer gate.
-        stripe_signature: headers_map.get("stripe-signature").cloned(),
+        stripe_signature: headers_map.remove("stripe-signature"),
         // Template only: the gate replaces this with the collected bytes
         // on `Complete` and never dispatches it otherwise.
         body: Vec::new(),
@@ -10279,7 +10310,7 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
             let mut response =
                 handle_with_transport_headers(&ctx, collected_request, &headers_map).await;
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-            if served_method == "GET" && req.path() == "/healthz" && response.status == 200 {
+            if served_method == "GET" && path == "/healthz" && response.status == 200 {
                 if let Some(version) = handlers::private_trial::worker::smoke_probe_version(
                     &env,
                     headers_map.get("x-nntune-smoke-scope").map(String::as_str),
@@ -10290,14 +10321,9 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
                 }
             }
             if let Some(origin) = catalogue_art::origin(&env).filter(|_| served_method == "GET") {
-                catalogue_art::advertise(&origin, &req.path(), &mut response);
+                catalogue_art::advertise(&origin, &path, &mut response);
                 // Boxed so the colour read adds no state to the dispatch future.
-                Box::pin(catalogue_art::cover_colors(
-                    &env,
-                    &req.path(),
-                    &mut response,
-                ))
-                .await;
+                Box::pin(catalogue_art::cover_colors(&env, &path, &mut response)).await;
             }
             response
         },
