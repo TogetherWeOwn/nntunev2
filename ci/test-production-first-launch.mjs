@@ -60,7 +60,7 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
   apiPresent = true, maintenanceBindings = [], dnsPages = 1 } = {}) {
   const routes = [], records = [], apps = [], policies = [], writes = [], dnsReads = [];
   let count = 0;
-  return { writes, routes, records, apps, dnsReads, api: async (url, method = 'GET', body) => {
+  return { writes, routes, records, apps, policies, dnsReads, api: async (url, method = 'GET', body) => {
     const path = url.split('?')[0];
     const reply = result => ({ result });
     if (method !== 'GET') writes.push([method, path]);
@@ -103,17 +103,16 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
       return { result: rows, result_info: { page, count: rows.length, total_pages: dnsPages,
         total_count: records.length ? records.length + 1 : 0 } };
     }
-    const list = path.endsWith('/policies') ? policies : path.includes('/access/apps') ? apps :
+    const list = path.includes('/policies') ? policies : path.includes('/access/apps') ? apps :
       path.includes('/workers/routes') ? routes : records;
     if (method === 'GET') return reply(list === policies ? policies.map(policy => ({ ...policy, reusable: false })) : [...list]);
     if (method === 'DELETE') {
       const row = list.findIndex(value => path.endsWith('/' + value.id));
       assert.ok(row >= 0);
-      if (list === apps) policies.length = 0;
       return reply(list.splice(row, 1)[0]);
     }
     const row = { ...body, id: list === apps ? version : (++count).toString(16).padStart(32, '0') };
-    if (list === apps && body.policies) policies.push(...body.policies);
+    if (list === policies) row.id = `f1111111-1111-1111-1111-${row.id.slice(-12)}`;
     list.push(row);
     return reply(row);
   } };
@@ -226,7 +225,7 @@ test('Web promotion requires the candidate migration and serving API build', asy
   await verifyLiveApi(env, health(sha));
   await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
   await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
-  await verifyLiveApi({ DEPLOY_SHA: sha, MIGRATED_SHA: sha }, async (_url, init) => {
+  await verifyLiveApi({ DEPLOY_SHA: sha, MIGRATED_SHA: sha, SMOKE_PRODUCTION_ACCESS: '0' }, async (_url, init) => {
     assert.deepEqual(init.headers, {});
     return Response.json({ ok: true, build_sha: sha });
   });
@@ -235,17 +234,33 @@ test('Web promotion requires the candidate migration and serving API build', asy
 test('public cutover verifies before writing and rolls back a failed acceptance', async () => {
   const state = provider();
   await firstLaunch('cutover', env, { ...state, smoke: async () => {} });
-  const gate = async ({ headers } = {}) => assert.equal(Boolean(headers), state.apps.length === 1);
+  const isPublic = () => state.policies.some(row => row.decision === 'bypass');
+  const gate = async ({ headers } = {}) => assert.equal(Boolean(headers), !isPublic());
   const options = { edge: state.api, worker: state.api, member: gate, invite: gate, wait: async () => {},
-    requireWall: async () => assert.equal(state.apps.length, 1), publicWeb: async () => 0 };
+    requireWall: async () => assert.ok(!isPublic()), publicWeb: async () => 0, homes: async () => assert.ok(isPublic()) };
   const before = state.writes.length;
   await assert.rejects(openPublicEdge(env, { ...options, invite: async () => { throw new Error('invite gate'); } }), /invite gate/);
   assert.equal(state.writes.length, before);
   await assert.rejects(openPublicEdge(env, { ...options, homes: async () => { throw new Error('public failure'); } }),
     /prior Access app and www state were restored/);
-  assert.equal(state.apps.length, 1);
+  assert.ok(!isPublic());
   assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));
-  await openPublicEdge(env, { ...options, homes: async () => assert.equal(state.apps.length, 0) });
-  assert.equal(state.apps.length, 0);
+  const zone = `/zones/${env.PRODUCTION_ZONE_ID}`;
+  await state.api(zone + '/workers/routes', 'POST', { pattern: 'www.nntune.com/*', script: 'nntune-web' });
+  await openPublicEdge(env, options);
+  assert.ok(isPublic());
   assert.ok(state.records.some(row => row.name === 'www.nntune.com'));
+  const after = state.writes.length;
+  await openPublicEdge(env, options);
+  assert.equal(state.writes.length, after);
+  const interrupted = (path, method, data) => {
+    if (path.startsWith(zone + '/dns_records/') && method === 'DELETE') throw new Error('injected stop');
+    return state.api(path, method, data);
+  };
+  const restore = { ...options, restore: true };
+  await assert.rejects(openPublicEdge(env, { ...restore, edge: interrupted }), /injected stop/);
+  await openPublicEdge(env, restore);
+  assert.equal(state.apps.length, 1);
+  assert.equal(state.policies.length, 2);
+  assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));
 });
