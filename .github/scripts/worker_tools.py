@@ -17,17 +17,22 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
 import platform
 import re
+import ssl
 import subprocess
 import sys
 import tarfile
+import time
 import tomllib
 import urllib.request
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / ".github/worker-toolchain.json"
@@ -56,13 +61,33 @@ def load_pins(path: Path = MANIFEST) -> dict:
 
 
 def download(url: str, limit: int) -> bytes:
-    if not url.startswith("https://"):
+    source = urlsplit(url)
+    if source.scheme != "https":
         raise ValueError("tool downloads must use https")
-    with urllib.request.urlopen(url, timeout=120) as response:
-        data = response.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError("tool input exceeds size limit")
-    return data
+    github_release = source.netloc == "github.com" and "/releases/download/" in source.path
+    request_url = url
+    transport_errors = (TimeoutError, ConnectionError, ssl.SSLEOFError, http.client.IncompleteRead)
+    for delay in (1, 2, None):
+        try:
+            with urllib.request.urlopen(request_url, timeout=40) as response:
+                data = response.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("tool input exceeds size limit")
+            return data
+        except (URLError, *transport_errors) as error:
+            if delay is None:
+                raise
+            if isinstance(error, HTTPError):
+                if error.code == 618 and github_release:
+                    # Request a fresh redirect from GitHub after an expired asset URL.
+                    query = "&".join(filter(None, (source.query, f"download_retry={time.time_ns()}")))
+                    request_url = source._replace(query=query).geturl()
+                elif error.code not in (408, 500, 502, 503, 504):
+                    raise
+                error.close()
+            elif isinstance(error, URLError) and not isinstance(error.reason, transport_errors):
+                raise
+            time.sleep(delay)
 
 
 def verified(data: bytes, expected: str) -> bytes:
