@@ -1221,12 +1221,17 @@ class SerializedHTTP:
                 raise ir.urllib.error.HTTPError(req.full_url, 403, "refused", {}, None)
             raise OSError("lost response") from None
         raw = json.dumps(result, ensure_ascii=self.ensure_ascii).encode("utf-8")
+        etag = '"fixture"' if path in ir.RUN_LISTS or ir.RUN_DETAIL.fullmatch(path) else None
+        if etag and req.get_header("If-none-match") == etag:
+            raise ir.urllib.error.HTTPError(req.full_url, 304, "unchanged", {}, None)
         if path == "/graphql":
             v = body["variables"]
             self.pages.append((v["cursor"], v.get("size", 100), len(raw)))
         reads = self.reads
 
         class Response(io.BytesIO):
+            headers = {"ETag": etag} if etag else {}
+
             def read(self, size=-1):
                 reads.append(size)
                 return super().read(size)
@@ -1234,6 +1239,50 @@ class SerializedHTTP:
 
     def mocked(self):
         return patch.object(ir.urllib.request, "build_opener", return_value=self)
+
+
+class ReadCacheTests(unittest.TestCase):
+    def test_existing_receipt_in_small_thread_avoids_graphql_and_duplicate_write(self):
+        run = recent_run(20)
+        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke("success")]},
+                              issues=[issue(7)], comments={7: [{"body": occurrence(20, kind="recovery")}]})
+        with SerializedHTTP(backend).mocked():
+            api = ir.API("token", {})
+            self.assertEqual(ir.recent(api), [f"recovered #7: {SMOKE}"])
+            self.assertEqual(api.readback["graphql"], 0)
+            self.assertEqual([write[:2] for write in backend.writes], [("PATCH", "/issues/7")] * 2)
+
+    def test_recent_batches_issue_reads_and_reuses_completed_attempts(self):
+        runs = [recent_run(21), recent_run(20)]
+        backend = StatefulAPI(runs=runs, jobs={(20, 1): [smoke("success")], (21, 1): [smoke("success")]})
+        with SerializedHTTP(backend).mocked():
+            cold = ir.API("token", {})
+            self.assertEqual(ir.recent(cold), [])
+            self.assertEqual(dict(cold.readback), {"rest": 8})
+            with tempfile.TemporaryDirectory() as directory:
+                path = ir.Path(directory) / "read-cache.json"
+                with patch.dict(os.environ, {}, clear=True):
+                    ir.save_read_cache(path, cold)
+                warm = ir.API("token", ir.load_read_cache(path))
+            self.assertEqual(ir.recent(warm), [])
+            self.assertEqual(dict(warm.readback), {"rest": 6, "rest_304": 5, "job_cache_hits": 2})
+
+    def test_recent_checks_live_identity_before_reusing_attempt(self):
+        run = recent_run(20)
+        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke("failure")]})
+        original = backend.request
+
+        def request(method, path, body=None):
+            if path == "/actions/runs/20":
+                return dict(run, run_attempt=2, status="in_progress")
+            return original(method, path, body)
+
+        backend.request = request
+        with SerializedHTTP(backend).mocked():
+            api = ir.API("token", {f"{SHA}:/actions/runs/20/attempts/1/jobs": [smoke("failure")]})
+            self.assertEqual(ir.recent(api), ["superseded"])
+            self.assertEqual(dict(api.readback), {"rest": 5})
+            self.assertEqual(backend.writes, [])
 
 
 class ByteBoundDeliveryTests(unittest.TestCase):
@@ -1425,7 +1474,7 @@ class WorkflowWiringTests(unittest.TestCase):
                         "INCIDENT_MODE: ${{ inputs.mode }}",
                         "INCIDENT_RUN_ID: ${{ inputs.run_id }}"):
             self.assertIn(binding, code)
-        self.assertNotIn("${{", code.split("        run: |\n", 1)[1])
+        self.assertNotIn("${{", code.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         jobs = code.split("\njobs:\n")[1]
         self.assertRegex(jobs, r"(?m)^  report:")
         for scope in ("contents: read", "actions: read", "issues: write"):
@@ -1442,7 +1491,7 @@ class DispatchTests(unittest.TestCase):
     def select(self, mode="", run_id="", event="workflow_dispatch", exit_code=0):
         with open(os.path.join(os.path.dirname(CI_DIR),
                                ".github/workflows/gate-incidents.yml")) as f:
-            script = textwrap.dedent(f.read().split("        run: |\n", 1)[1])
+            script = textwrap.dedent(f.read().split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         # Execute the shipped selector, not a Python copy of its validation.
         # The stub records inert argv; no reporter, token or network is used.
         with tempfile.TemporaryDirectory() as tools:

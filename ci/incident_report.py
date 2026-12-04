@@ -7,9 +7,11 @@ Offline staging timing uses saved Actions run and job metadata. Stdlib only.
 """
 
 import argparse
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import urllib.error
@@ -26,6 +28,12 @@ SMOKE_STEP = "Run synthetic smoke"
 ACTIVE = {"queued", "in_progress", "waiting", "requested", "pending"}
 OUTCOMES = BAD | {"success", "skipped", "neutral", "stale"}
 MAX_STAGING_TIMING_INPUT = 2 * 1024 * 1024
+MAX_CACHE_BYTES = 8 * 1024 * 1024
+RUN_LISTS = {f"/actions/workflows/{name}/runs?branch=main&per_page=100" for name in WORKFLOWS}
+RUN_DETAIL = re.compile(r"/actions/runs/[1-9][0-9]*")
+COMMENT_FIRST_PAGE = re.compile(r"/issues/[1-9][0-9]*/comments\?per_page=100&page=1")
+RUN_FIELDS = ("id", "run_attempt", "head_sha", "path", "head_branch",
+              "event", "status", "created_at", "updated_at")
 STAGING_PATHS = {".github/workflows/deploy.yml", ".github/workflows/deploy.yml@main"}
 # The successful evidence step prevents skipped/unconfigured jobs from closing
 # an incident. Keys are job names from the reviewed default-branch workflows.
@@ -66,13 +74,26 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def run_summary(run):
+    repo = run.get("head_repository")
+    return {**{key: run.get(key) for key in RUN_FIELDS},
+            "head_repository": {"full_name": repo.get("full_name")} if isinstance(repo, dict) else None}
+
+
 class API:
-    def __init__(self, token):
+    def __init__(self, token, cache=None):
         self.token = token
+        self.cache = cache or {}
+        self.cache_enabled = cache is not None
+        self.next_cache = {}
+        self.readback = Counter()
 
     def request(self, method, path, body=None):
         url = ("https://api.github.com/graphql" if path == "/graphql" else
                "https://api.github.com/repos/" + REPO + path)
+        conditional = (self.cache_enabled and method == "GET"
+                       and (path in RUN_LISTS or RUN_DETAIL.fullmatch(path)))
+        cached = self.cache.get(path) if conditional else None
         req = urllib.request.Request(
             url, method=method,
             data=None if body is None else json.dumps(body).encode(),
@@ -81,19 +102,60 @@ class API:
                      "X-GitHub-Api-Version": "2022-11-28",
                      "Content-Type": "application/json",
                      "User-Agent": "nntune-incident-report/1"})
+        if cached is not None:
+            req.add_header("If-None-Match", cached["etag"])
+        self.readback["graphql" if path == "/graphql" else "rest"] += 1
         try:
             with urllib.request.build_opener(NoRedirect()).open(req, timeout=15) as res:
+                if COMMENT_FIRST_PAGE.fullmatch(path) and 'rel="next"' in res.headers.get("Link", ""):
+                    return None
+                etag = res.headers.get("ETag") if conditional else None
                 raw = res.read(2 * 1024 * 1024 + 1)
         except urllib.error.HTTPError as exc:
+            if exc.code == 304 and cached is not None:
+                self.readback["rest_304"] += 1
+                self.next_cache[path] = cached
+                return cached["data"]
             raise ReportError(f"GitHub {method} refused (HTTP {exc.code})") from None
         except (OSError, ValueError):
             raise ReportError("GitHub transport failed") from None
         if len(raw) > 2 * 1024 * 1024:
             raise ResponseTooLarge("GitHub response exceeded bound")
         try:
-            return json.loads(raw) if raw else None
+            data = json.loads(raw) if raw else None
         except (ValueError, RecursionError):
             raise ReportError("GitHub response malformed") from None
+        if etag and isinstance(data, dict):
+            # Keep only fields this reporter uses. The Actions cache is readable
+            # by other workflows, including pull requests.
+            if path in RUN_LISTS:
+                rows = data.get("workflow_runs")
+                if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+                    self.next_cache[path] = {"etag": etag,
+                                             "data": {"workflow_runs": [run_summary(row) for row in rows]}}
+            else:
+                self.next_cache[path] = {"etag": etag, "data": run_summary(data)}
+        return data
+
+    def completed_jobs(self, run):
+        run_id, attempt, sha = run["id"], run["run_attempt"], run["head_sha"]
+        endpoint = f"/actions/runs/{run_id}/attempts/{attempt}/jobs"
+        key = f"{sha}:{endpoint}"
+        if key in self.cache:
+            self.readback["job_cache_hits"] += 1
+            jobs = self.cache[key]
+        else:
+            jobs = []
+            gates = tuple(GATES[run["path"].rsplit("/", 1)[-1]])
+            for job in self.pages(endpoint, "jobs"):
+                if job.get("name") not in gates:
+                    continue
+                steps = [{key: step.get(key) for key in ("name", "number", "conclusion")}
+                         for step in job_steps(job)]
+                jobs.append({"name": job["name"], "conclusion": job.get("conclusion"), "steps": steps})
+        if self.cache_enabled:
+            self.next_cache[key] = jobs
+        return jobs
 
     def pages(self, path, key=None):
         result, total = [], None
@@ -378,6 +440,16 @@ def ensure_comment(api, issue, key, occurrence, kind, dry_run):
                            key, occurrence, kind, dry_run)
 
 
+def finish_comment(api, issue, state, occurrence, kind, marker, found, dry_run):
+    if not found and not dry_run:
+        prefix = "Recovered." if kind == "recovery" else "Still failing."
+        api.request("POST", f"/issues/{issue['number']}/comments",
+                    {"body": f"{prefix}\n\nRun: {run_url(*occurrence)}\n\n{marker}"})
+    state["delivered"] = True
+    save_delivery(api, issue, state, dry_run)
+    return True
+
+
 def _ensure_comment(api, issue, key, occurrence, kind, dry_run):
     state = delivery(issue)
     if state is None or (state["run_id"], state["attempt"], state["kind"]) != (*occurrence, kind):
@@ -391,6 +463,17 @@ def _ensure_comment(api, issue, key, occurrence, kind, dry_run):
     if state["delivered"]:
         return True
     marker = f"<!-- incident-occurrence: {key} {occurrence[0]}:{occurrence[1]} {kind} -->"
+    if api.cache_enabled and state["cursor"] is None and state.get("page_size", 100) == 100:
+        # A complete small thread needs no cursor. Large or oversized threads
+        # use the existing bounded GraphQL scan and durable progress.
+        try:
+            rows = api.request("GET", f"/issues/{issue['number']}/comments?per_page=100&page=1")
+        except ResponseTooLarge:
+            rows = None
+        if (isinstance(rows, list) and len(rows) < 100 and
+                all(isinstance(row, dict) and isinstance(row.get("body"), str) for row in rows)):
+            found = any(marker in row["body"] for row in rows)
+            return finish_comment(api, issue, state, occurrence, kind, marker, found, dry_run)
     for _ in range(10):
         # Failed reads count too. Never enlarge the transport or request budget,
         # advance past unexamined bodies, or mistake an oversized page for absence.
@@ -414,13 +497,7 @@ def _ensure_comment(api, issue, key, occurrence, kind, dry_run):
         if not more:
             # The durable intent stays pending until POST and the final PATCH
             # succeed. A lost response is searched from its saved lower bound.
-            if not dry_run:
-                prefix = "Recovered." if kind == "recovery" else "Still failing."
-                api.request("POST", f"/issues/{issue['number']}/comments",
-                            {"body": f"{prefix}\n\nRun: {run_url(*occurrence)}\n\n{marker}"})
-            state["delivered"] = True
-            save_delivery(api, issue, state, dry_run)
-            return True
+            return finish_comment(api, issue, state, occurrence, kind, marker, False, dry_run)
     # This invocation spent its bounded lookup budget. Resume next scan from
     # the durable cursor, not page one; never assume an unexamined receipt absent.
     save_delivery(api, issue, state, dry_run)
@@ -486,14 +563,24 @@ def recent(api, dry_run=False):
     evidence = {workflow: {} for workflow in WORKFLOWS}
     for run in outside:
         workflow = run["path"].rsplit("/", 1)[-1]
-        evidence[workflow][(run["id"], run["run_attempt"])] = api.pages(
-            f"/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
+        evidence[workflow][(run["id"], run["run_attempt"])] = api.completed_jobs(run)
     # Pending deliveries outlive the moving run window. Drain them even when
     # no new source run is eligible, and allow unrelated gates to continue.
-    actions = reconcile_pending(api, api.pages("/issues?state=all&labels=incident"), dry_run)
+    issues = api.pages("/issues?state=all&labels=incident")
+    actions = reconcile_pending(api, issues, dry_run)
     for run in sorted(runs, key=lambda r: (r["id"], r["run_attempt"])):
         workflow = run["path"].rsplit("/", 1)[-1]
-        actions.extend(report(api, run["id"], dry_run, newer_evidence=evidence[workflow]))
+        current = api.request("GET", f"/actions/runs/{run['id']}")
+        if not isinstance(current, dict) or any(current.get(key) != run[key] for key in
+                ("id", "head_sha", "path", "event", "head_branch")):
+            raise ReportError("Untrusted gate run recheck")
+        if current.get("run_attempt") != run["run_attempt"] or current.get("status") != "completed":
+            actions.append("superseded")
+            continue
+        if not trusted(current):
+            raise ReportError("Untrusted gate run recheck")
+        actions.extend(report_gates(api, run, api.completed_jobs(run), issues,
+                                    evidence[workflow], dry_run))
     return actions
 
 
@@ -519,16 +606,22 @@ def report(api, run_id, dry_run=False, newer_evidence=None):
     if current["run_attempt"] != attempt or current["status"] != "completed":
         return ["superseded"]
     jobs = api.pages(f"/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
-    newer_jobs = [rows for occurrence, rows in newer_evidence.items()
-                  if occurrence > (run_id, attempt)]
     # Retain source ordering even after recovery, so a delayed older failure
     # cannot reopen the same episode. Reuse a closed keyed issue on recurrence.
     issues = api.pages("/issues?state=all&labels=incident")
-    # Share projected delivery/closure state within this plan, never with the
-    # caller or remote issue snapshot. Only top-level issue fields are changed.
+    actions = reconcile_pending(api, issues, dry_run)
+    return actions + report_gates(api, run, jobs, issues, newer_evidence, dry_run)
+
+
+def report_gates(api, run, jobs, issues, newer_evidence, dry_run):
+    run_id, attempt = run["id"], run["run_attempt"]
+    workflow = run["path"].rsplit("/", 1)[-1]
+    newer_jobs = [rows for occurrence, rows in newer_evidence.items()
+                  if occurrence > (run_id, attempt)]
+    # Dry-run projects issue state for this plan only.
     if dry_run:
         issues = [dict(i) for i in issues]
-    actions = _reconcile_pending(api, issues, dry_run)
+    actions = []
     for name, evidence in GATES[workflow].items():
         try:
             job = gate_result(jobs, name, evidence)
@@ -586,6 +679,8 @@ def report(api, run_id, dry_run=False, newer_evidence=None):
                 updated = dict(issue, body=recorded + "<!-- incident-notification: failure -->\n" +
                                (previous[0] if previous else ""))
                 delivered = ensure_comment(api, updated, key, occurrence, "failure", dry_run)
+                if not dry_run:
+                    issue.update(updated)
                 actions.append(f"commented #{issue['number']}: {name}" if delivered else f"pending: {name}")
             else:
                 actions.append(f"opened: {name}")
@@ -595,6 +690,7 @@ def report(api, run_id, dry_run=False, newer_evidence=None):
                         "body": recorded, "labels": ["incident"]})
                     if not isinstance(created, dict) or type(created.get("number")) is not int:
                         raise ReportError("Issue creation returned no number")
+                    issues.append({"number": created["number"], "state": "open", "body": recorded})
         else:
             for issue in matches:
                 if issue.get("state") == "closed":
@@ -605,8 +701,46 @@ def report(api, run_id, dry_run=False, newer_evidence=None):
                 previous = DELIVERY.search(issue.get("body") or "")
                 updated = dict(issue, body=recorded + (previous[0] if previous else ""))
                 delivered = ensure_comment(api, updated, key, occurrence, "recovery", dry_run)
+                if not dry_run:
+                    issue.update(updated)
                 actions.append(f"recovered #{issue['number']}: {name}" if delivered else f"pending: {name}")
     return actions
+
+
+def load_read_cache(path):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_CACHE_BYTES + 1)
+        if len(raw) > MAX_CACHE_BYTES:
+            return {}
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+    entries = {}
+    for key, entry in data.items():
+        if (key in RUN_LISTS or RUN_DETAIL.fullmatch(key)) and isinstance(entry, dict):
+            etag, body = entry.get("etag"), entry.get("data")
+            if (isinstance(etag, str) and re.fullmatch(r'(?:W/)?"[\x21\x23-\x7e]{1,256}"', etag)
+                    and isinstance(body, dict)):
+                entries[key] = entry
+        elif (re.fullmatch(r"[a-f0-9]{40}:/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*/jobs", key)
+              and isinstance(entry, list) and all(isinstance(job, dict) for job in entry)):
+            entries[key] = entry
+    return entries
+
+
+def save_read_cache(path, api):
+    if api.cache == api.next_cache:
+        return
+    raw = json.dumps(api.next_cache, separators=(",", ":")).encode()
+    if len(raw) > MAX_CACHE_BYTES:
+        return
+    path.write_bytes(raw)
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a", encoding="utf-8") as stream:
+            stream.write("cache_updated=true\n")
 
 
 def main():
@@ -627,8 +761,16 @@ def main():
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         raise ReportError("Missing GitHub token")
-    api = API(token)
-    actions = recent(api, args.dry_run) if args.recent else report(api, args.run_id, args.dry_run)
+    cache_path = os.environ.get("INCIDENT_READ_CACHE") if args.recent and not args.dry_run else None
+    path = Path(cache_path) if cache_path else None
+    api = API(token, load_read_cache(path) if path else None)
+    try:
+        actions = recent(api, args.dry_run) if args.recent else report(api, args.run_id, args.dry_run)
+    finally:
+        print("GitHub readback " + json.dumps({key: api.readback[key] for key in
+              ("rest", "graphql", "rest_304", "job_cache_hits")}), file=sys.stderr)
+    if path:
+        save_read_cache(path, api)
     for action in actions:
         print(("DRY RUN: " if args.dry_run else "") + action)
 

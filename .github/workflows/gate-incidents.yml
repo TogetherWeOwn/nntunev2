@@ -43,12 +43,22 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Restore incident read cache
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gate-incidents.json
+          key: gate-incidents-${{ hashFiles('ci/incident_report.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: gate-incidents-${{ hashFiles('ci/incident_report.py') }}-
       - name: Open, update or recover gate incidents
+        id: report
         env:
           GITHUB_TOKEN: ${{ github.token }}
           INCIDENT_EVENT: ${{ github.event_name }}
           INCIDENT_MODE: ${{ inputs.mode }}
           INCIDENT_RUN_ID: ${{ inputs.run_id }}
+          INCIDENT_READ_CACHE: ${{ github.event_name == 'schedule' && format('{0}/gate-incidents.json', runner.temp) || '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -74,3 +84,10 @@ jobs:
               exit 1
               ;;
           esac
+      - name: Save updated incident read cache
+        if: github.event_name == 'schedule' && steps.report.outputs.cache_updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gate-incidents.json
+          key: gate-incidents-${{ hashFiles('ci/incident_report.py') }}-${{ github.run_id }}-${{ github.run_attempt }}

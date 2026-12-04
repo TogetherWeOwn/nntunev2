@@ -1342,13 +1342,19 @@ an incident. Ordering is per gate: a newer run that skips the gate cannot
 erase its earlier failure or recovery. Each keyed issue records its last
 source run/attempt, including after closure; issue activity time is not a
 proxy for failure time. Older evidence cannot close/reopen a newer episode.
+The scheduled scan batches its issue listing and reads each candidate's live
+run identity once. It reuses completed job conclusions by SHA, run and
+attempt and revalidates workflow listings and live run identities with ETags. The
+`GitHub readback` line in each run records REST requests, GraphQL requests,
+REST 304 responses and completed job cache hits.
 Recurrence reopens the existing keyed issue. Repeat and recovery comments carry
 an occurrence identity: retries reconcile delivery before skipping a recorded
 source, including when a write succeeded but its response was lost. Initial
 issue creation is the opening notification, not an additional repeat comment.
 Delivery intent, occurrence and progress cursor are persisted on the issue
-before posting. Comment receipt lookup uses the read-only GraphQL comments
-connection, with at most ten requests per reconciliation, **including failed
+before posting. The scheduled scan first checks a complete single REST
+comment page when the issue has no saved cursor. Longer histories use the
+read-only GraphQL comments connection, with at most ten GraphQL requests per reconciliation, **including failed
 oversize reads**. Pages start at at most 100 complete bodies; the hard HTTP
 response limit remains 2,097,152 bytes (the reader requests one extra byte to
 detect overflow). A byte-saturated read halves the page size, down to one,

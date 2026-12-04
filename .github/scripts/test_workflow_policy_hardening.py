@@ -213,38 +213,36 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^          node-version: ([0-9]+)$", compatibility, re.M),
                          [deploy_node, journey_node])
 
-    def test_protected_staging_tip_read_retries_without_repinning(self):
+    def test_protected_staging_tip_uses_one_live_git_read_without_repinning(self):
         helper = WORKFLOWS.parent / "scripts/check_staging_main.sh"
         shim = r"""
-          sleep() { :; }
           timeout() {
-            [[ "$*" == "-k 1s 5s gh api --method GET repos/TogetherWeOwn/nntunev2/git/ref/heads/main --jq .object.sha" ]] || return 99
+            [[ "$*" == "-k 1s 5s git -c credential.helper= -c http.followRedirects=false --config-env=http.https://github.com/.extraheader=STAGING_GIT_AUTH ls-remote --exit-code --refs https://github.com/TogetherWeOwn/nntunev2.git refs/heads/main" ]] || return 99
+            [[ "$STAGING_GIT_AUTH" == "Authorization: Basic eC1hY2Nlc3MtdG9rZW46Zml4dHVyZQ==" ]] || return 98
             echo read >&3
-            case "$RESULT" in
-              retry) read -r status <&4; [[ "$status" == ok ]] || return 1 ;;
-              unavailable) return 1 ;;
-            esac
+            [[ "$RESULT" == ok ]] || return 1
             printf '%s\n' "$OBSERVED"
           }
-          export -f timeout sleep
-          bash "$1" "$2" 3>&1 4<<< $'failed\nok'
+          export -f timeout
+          bash "$1" "$2" 3>&1
         """
         expected = "a" * 40
-        for result, observed, status, reads in (
-            ("ok", expected, 0, 1),
-            ("retry", expected, 0, 2),
-            ("ok", "b" * 40, 1, 1),
-            ("unavailable", "", 1, 3),
+        for result, observed, status in (
+            ("ok", expected + "\trefs/heads/main", 0),
+            ("ok", "b" * 40 + "\trefs/heads/main", 1),
+            ("ok", expected + "\trefs/heads/other", 1),
+            ("unavailable", "", 1),
         ):
             with self.subTest(result=result, observed=observed):
                 proc = subprocess.run(
                     ["/bin/bash", "-c", shim, "shim", str(helper), expected],
                     env={"PATH": "/usr/bin:/bin", "GITHUB_REPOSITORY": "TogetherWeOwn/nntunev2",
-                         "RESULT": result, "OBSERVED": observed},
+                         "GH_TOKEN": "fixture", "RESULT": result, "OBSERVED": observed},
                     capture_output=True, text=True, timeout=5,
                 )
-                self.assertEqual(proc.stdout.splitlines(), ["read"] * reads)
-                self.assertEqual(proc.returncode, status, proc.stderr)
+                self.assertEqual(proc.stdout.splitlines()[0], "read")
+                self.assertEqual(proc.stdout.splitlines().count("read"), 1)
+                self.assertEqual(proc.returncode, status, proc.stdout)
 
     def test_shell_uses_environment_data_not_source_interpolation(self):
         ci = (WORKFLOWS / "ci.yml").read_text()
