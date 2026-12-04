@@ -35,12 +35,10 @@ and single-page navigations), which strips queries, fragments and URL
 credentials before it reports to `https://cloudflareinsights.com`. SvelteKit's
 static fallback error document, used when the root layout fails, has no loader.
 
-The beacon also reads the navigation timing entry, which keeps the URL a
-document opened with. So a document opened from a magic link (`token` query)
-or an invite link (`invite` fragment parameter) never starts the beacon. A
-later navigation to such a URL, such as an invite link pasted into an open
-tab, is held until the beacon has started and then replayed out of its sight.
-That needs the Navigation API, so browsers without it get no beacon.
+The same SPA configuration applies to login, signup, magic-link and invite
+entry, and member and admin pages. Keep the existing `Referrer-Policy:
+no-referrer` header. The app supplies only the site token and SPA option to
+the beacon. Cloudflare's beacon handles URL sanitization in its payload.
 
 The web app reads the token when an isolate starts, and Cloudflare may keep
 isolates running across a binding-only change. A code upload starts fresh ones.
@@ -60,8 +58,10 @@ staging uses the same site token. To switch production RUM on:
    code differs from the deployed one, so no isolate keeps the old value.
 3. Load public, signed-in, member and admin pages, using an Access-authenticated
    session for protected ones. Confirm one `data-cf-beacon` script per page, no
-   CSP violations, no beacon after opening synthetic magic and invite links, and
-   page loads and Core Web Vitals in Web Analytics.
+   CSP violations, and page loads and Core Web Vitals in Web Analytics. Open
+   login, signup, and synthetic magic and invite links. Confirm the collector
+   returns HTTP 204 and inspect the request body to verify the test credentials
+   are absent.
 
 To switch RUM off, clear the secret, promote a new commit and confirm that
 pages carry no `rum-init.js` loader. Staging has no rollback verifier: from
