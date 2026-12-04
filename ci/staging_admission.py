@@ -777,14 +777,16 @@ def diagnose_pending_push(sha, evidence):
 
 
 def verified_restore(actions, restore_id, *, workflow_id, repo, repository_id, sha, recorded_at):
-    """Authenticate an explicit teardown of the selected build's staging window."""
+    """Authenticate a protected disarmed deployment of the selected build."""
     run = actions.api(f"runs/{restore_id}")
     require(decimal(run.get("id")) == restore_id and decimal(run.get("workflow_id")) == workflow_id
             and run.get("path") == WORKFLOW and run.get("head_branch") == "main"
             and run.get("head_sha") == sha and run.get("event") == "workflow_dispatch"
             and decimal(run.get("run_attempt")) == "1"
             and run.get("status") == "completed" and run.get("conclusion") == "success"
-            and recorded_at <= timestamp(run.get("created_at")), "wrong protected restoration run")
+            and (recorded_at is None or recorded_at <= timestamp(run.get("created_at"))),
+            "wrong protected restoration run")
+    created_at = timestamp(run.get("created_at"))
     for key in ("repository", "head_repository"):
         row = run.get(key, {})
         require(row.get("full_name") == repo and decimal(row.get("id")) == repository_id,
@@ -799,7 +801,7 @@ def verified_restore(actions, restore_id, *, workflow_id, repo, repository_id, s
                 and job.get("head_sha") == sha and job.get("status") == "completed"
                 and job.get("conclusion") == "success", "restoration job did not pass")
         require_steps(job, (step,), "protected disarmed restoration did not run")
-        require(recorded_at <= timestamp(job.get("started_at")) <= timestamp(job.get("completed_at")),
+        require(created_at <= timestamp(job.get("started_at")) <= timestamp(job.get("completed_at")),
                 "restoration timing mismatch")
         restore_jobs[name] = job
     witness = restore_jobs.pop(RESTORE_JOB)
@@ -816,7 +818,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     # post-launch release uses the public journey without a receipt.
     contract_journey = None if release else approved_contract(policy, contract_bytes).get("journey")
     private = contract_journey == PRIVATE
-    require(restoration_run is None or private and isinstance(restoration_run, str)
+    require(restoration_run is None or (private or release) and isinstance(restoration_run, str)
             and re.fullmatch(r"[1-9][0-9]{0,15}", restoration_run), "invalid restoration run pin")
     deploy_steps = PRIVATE_DEPLOY_STEPS if private else DEPLOY_STEPS
     journey_job = PRIVATE_JOURNEY if private else JOURNEY
@@ -932,7 +934,11 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     if restoration_run is not None:
         restored, restored_at = verified_restore(actions, restoration_run, workflow_id=workflow_id,
             repo=repo, repository_id=repository_id, sha=sha,
-            recorded_at=timestamp(journey.get("completed_at")))
+            recorded_at=None if release else timestamp(journey.get("completed_at")))
+        if release:
+            require(timestamp(restored.get("updated_at")) <= opening,
+                    "release staging journey must follow protected restoration")
+    private_restored = restored is not None and private
     # Per-lane locks are not a reservation. Discover recent/rerunnable runs
     # and every unresolved run, not the workflow's entire lifetime history.
     for other in actions.conflicts(workflow_id, opening):
@@ -941,7 +947,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         # attempt is checked again below after reading the other writers.
         if other_id == run_id:
             continue
-        if restored is not None:
+        if private_restored:
             if other_id == restoration_run:
                 require(other.get("run_attempt") == restored.get("run_attempt")
                         and other.get("updated_at") == restored.get("updated_at"),
@@ -973,13 +979,15 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
                     "missing current-attempt conflicting staging jobs; fresh journey required")
         for job in other_jobs:
             if job.get("name") in deploy_steps:
-                if restored is not None and job.get("started_at") and timestamp(job["started_at"]) > restored_at:
+                if private_restored and job.get("started_at") and timestamp(job["started_at"]) > restored_at:
                     continue
                 unchanged_by_job(job, opening, other.get("head_sha"), producer_source_ok, deploy_steps[job["name"]])
     comparison = actions.api("workflows/private-staging-comparison.yml")
     require(comparison.get("path") == COMPARISON_WORKFLOW, "wrong private staging comparison workflow")
     comparison_runs = actions.conflicts(decimal(comparison.get("id")), opening, ("workflow_dispatch",))
-    clean_baseline = None
+    # A verified release restoration can close earlier comparisons. Ordinary
+    # release admission still requires a new push deploy and live identity.
+    clean_baseline = restored_at if release and restored is not None else None
     for other in sorted(comparison_runs, key=lambda run: timestamp(run.get("updated_at")), reverse=True):
         updated = timestamp(other.get("updated_at"))
         require(other.get("status") == "completed" and other.get("conclusion") in TERMINAL_CONCLUSIONS and
@@ -1064,8 +1072,7 @@ def main():
     git("merge-base", "--is-ancestor", sha, main_tip)
     private = contract.get("journey") == PRIVATE
     restoration_run = env.get("STAGING_RESTORATION_RUN_ID") or None
-    require(restoration_run is None or mode == "promote" and not release,
-            "restoration is only for private app admission")
+    require(restoration_run is None or mode == "promote", "restoration is only for app promotion")
     trees = TRUSTED_TREES + (("fixtures/synthetic-flac/private-staging",) if private else ())
     def source_binding(source):
         records = git("ls-tree", "-z", source, "--", *trees, *TRUSTED_FILES)

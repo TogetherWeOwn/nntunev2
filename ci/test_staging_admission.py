@@ -3274,6 +3274,40 @@ class ReleaseVerifyTests(Base):
     def test_positive_without_receipt_or_approval(self):
         self.assertIsNone(ReleaseWorld().verify())
 
+    def test_release_requires_fresh_journey_after_protected_comparison_restoration(self):
+        world = ReleaseWorld()
+        comparison = dict(world.run, id=800, workflow_id=COMPARISON_ID,
+                          event="workflow_dispatch", created_at=iso(-100), updated_at=iso(-60),
+                          conclusion="failure")
+        world.comparisons.append(comparison)
+        world.others[800] = [dict(world.job("Capture staging baseline", -95), run_id=800),
+                             dict(world.job("Restore staging baseline", -61), run_id=800,
+                                  conclusion="failure")]
+        restore = dict(world.run, id=101, event="workflow_dispatch", created_at=iso(-50), updated_at=iso(-30))
+        world.runs.append(restore)
+        world.others[101] = [
+            dict(world.job(lane, -36, started=-48, steps=[world.step(step, 1)]), run_id=101)
+            for lane, step in sa.PRIVATE_DEPLOY_STEPS.items()
+        ] + [dict(world.job(sa.RESTORE_JOB, -32, started=-35, steps=[world.step(sa.RESTORE_STEP, 1)]), run_id=101)]
+        routes = world.routes()
+        routes["runs/101"] = restore
+
+        self.assertWorldRefused(world, "private staging comparison restoration unverified", routes=routes)
+        self.assertIsNone(world.verify(routes=routes, restoration_run="101"))
+
+        witness = world.others[101][-1]["steps"][0]
+        witness["conclusion"] = "skipped"
+        self.assertWorldRefused(world, "protected disarmed restoration did not run", routes=routes,
+                                restoration_run="101")
+        witness["conclusion"] = "success"
+        comparison["updated_at"] = iso(-31)
+        self.assertWorldRefused(world, "private staging comparison restoration unverified", routes=routes,
+                                restoration_run="101")
+        comparison["updated_at"] = iso(-60)
+        restore["updated_at"] = iso(2)
+        self.assertWorldRefused(world, "release staging journey must follow protected restoration", routes=routes,
+                                restoration_run="101")
+
     def test_refusals(self):
         cases = {
             "required staging deploy step": lambda w: w.jobs[1]["steps"][0].update(conclusion="skipped"),
