@@ -654,6 +654,7 @@ jobs:
           REQUEST_FULFILMENT_ARMED: ${{ steps.fulfilment-arm.outputs.armed }}
           REQUEST_FULFILMENT_INGEST_DB_ID: ${{ vars.REQUEST_FULFILMENT_INGEST_DB_ID }}
           REQUEST_FULFILMENT_FULL_ALBUM: ${{ vars.REQUEST_FULFILMENT_FULL_ALBUM }}
+          REQUEST_FULFILMENT_SOURCE_AUDIO: ${{ vars.REQUEST_FULFILMENT_SOURCE_AUDIO }}
         run: |
           set -euo pipefail
           # The Worker refuses to start unless RP_ORIGIN is the canonical
@@ -742,6 +743,9 @@ jobs:
             request_crons='["0 * * * *", "*/5 * * * *"]'
             if [[ "${REQUEST_FULFILMENT_FULL_ALBUM:-}" == true ]]; then
               request_fulfilment+=$'\nREQUEST_FULFILMENT_FULL_ALBUM = "1"'
+            fi
+            if [[ "${REQUEST_FULFILMENT_SOURCE_AUDIO:-}" == true ]]; then
+              request_fulfilment+=$'\nREQUEST_FULFILMENT_SOURCE_AUDIO = "1"'
             fi
           fi
           # Generated, never committed: bindings + public vars only, no

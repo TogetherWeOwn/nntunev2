@@ -40,7 +40,17 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
             if candidates.contains(&candidate) {
                 continue;
             }
-            let outcome = d.mirror().match_track(&track).await?;
+            let album_requested = job.target.kind == TargetKind::Release
+                || (settings.fetch_full_album && job.origin == Origin::Human);
+            let album = if album_requested && track.album_source_id.is_some() {
+                d.mirror().album_at(&job.target, &track).await?
+            } else {
+                None
+            };
+            let outcome = match album {
+                Some(outcome) => outcome,
+                None => d.mirror().match_track(&track).await?,
+            };
             let chosen = confirmed(&job.target, &candidate, &outcome);
             let albumless = chosen.is_some();
             if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {

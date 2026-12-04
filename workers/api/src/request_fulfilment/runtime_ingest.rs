@@ -1,9 +1,12 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::{lock::Mutex, Stream, StreamExt};
-use nntune_core::media::{Header, PLAIN_CHUNK_SIZE};
+use nntune_core::{
+    media::{Header, PLAIN_CHUNK_SIZE},
+    origin_sealer::{OriginSealer, SealedChunk},
+};
 use nntune_ingest::{
-    multipart::{resume_checkpoint::ResumeBinding, Plan},
+    multipart::{resume_checkpoint::ResumeBinding, Plan, UploadPart},
     track_writers::TrackRow,
 };
 use sha2::{Digest, Sha256};
@@ -42,6 +45,7 @@ pub(super) struct ProgrammaticSink<'a> {
     reader: Client,
     writer: Mutex<Client>,
     bucket: String,
+    fixture_only: bool,
 }
 
 pub(super) struct Tags {
@@ -68,6 +72,7 @@ impl Tags {
 }
 
 const RETAIN_SECS: u64 = 86_400;
+const STAGING_TONE_BYTES: u64 = 177_175;
 // fixtures/synthetic-flac/private-staging/tone-a.flac (CC0).
 const STAGING_TONE_SHA256: &str =
     "c935d3368a1f2f22ca87b8ccfa6b9facae070e6e07be1e16abff513835a5f259";
@@ -103,6 +108,10 @@ impl<'a> ProgrammaticSink<'a> {
             reader,
             writer: Mutex::new(writer),
             bucket,
+            fixture_only: !env
+                .var("REQUEST_FULFILMENT_SOURCE_AUDIO")
+                .ok()
+                .is_some_and(|flag| flag.to_string() == "1"),
         };
         sink.authority().await.map_err(|e| e.code)?;
         Ok(sink)
@@ -131,12 +140,12 @@ impl<'a> ProgrammaticSink<'a> {
         Ok(current)
     }
 
-    async fn upload(
+    async fn upload<B: Stream<Item = Result<Vec<u8>, ()>>>(
         &self,
         ticket: &str,
         tags: &Tags,
         verified: &VerifiedFile,
-        plain: &[u8],
+        body: B,
     ) -> Result<(), HandoffError> {
         let current = self.authority().await?;
         let peers = [self.runtime.pepper()];
@@ -208,7 +217,7 @@ impl<'a> ProgrammaticSink<'a> {
                 )
                 .await
                 .map_err(|_| INGEST_UNAVAILABLE)?;
-            let mut sealer = created.into_sealer();
+            let sealer = created.into_sealer();
             let header = Header::from_bytes(&intent.context.header);
             let plan = Plan::new(upload.target(), header, request.file_bytes)
                 .map_err(|_| INGEST_UNAVAILABLE)?;
@@ -226,51 +235,53 @@ impl<'a> ProgrammaticSink<'a> {
                 generation: &generation,
                 envelope_scheme: 2,
             };
-            for chunk in plain.chunks(PLAIN_CHUNK_SIZE as usize) {
-                let sealed = sealer.seal_chunk(chunk).map_err(|_| INGEST_UNAVAILABLE)?;
-                if partition
-                    .push(&sealed)
-                    .map_err(|_| INGEST_UNAVAILABLE)?
-                    .is_some()
-                {
-                    return Err(refuse("fulfilment_staging_fixture_required"));
-                }
-            }
-            let part = partition
-                .finish()
-                .map_err(|_| INGEST_UNAVAILABLE)?
-                .ok_or(INGEST_UNAVAILABLE)?;
-            let (_, number, bytes, _) = part.request();
-            let checksum = Sha256::digest(bytes).into();
-            let cutoff = register(
-                &mut writer,
-                auth,
-                &parts,
-                &PartCommitment { number, checksum },
-                &reload,
-            )
-            .await
-            .map_err(|_| INGEST_UNAVAILABLE)?;
-            let part = sender
-                .put_part(
-                    binding,
-                    &intent.context,
-                    &part,
-                    &upload,
-                    UNIX_EPOCH + Duration::from_secs(cutoff),
+            let send = async |writer: &mut Client, part: &UploadPart<'_>| {
+                let (_, number, bytes, _) = part.request();
+                let checksum = Sha256::digest(bytes).into();
+                let cutoff = register(
+                    writer,
+                    auth,
+                    &parts,
+                    &PartCommitment { number, checksum },
+                    &reload,
                 )
                 .await
                 .map_err(|_| INGEST_UNAVAILABLE)?;
-            let receipt = Receipt {
-                part_number: number,
-                etag: part.etag().to_owned(),
-                ciphertext_sha256: checksum,
+                let received = sender
+                    .put_part(
+                        binding,
+                        &intent.context,
+                        part,
+                        &upload,
+                        UNIX_EPOCH + Duration::from_secs(cutoff),
+                    )
+                    .await
+                    .map_err(|_| INGEST_UNAVAILABLE)?;
+                Ok::<_, HandoffError>(Receipt {
+                    part_number: number,
+                    etag: received.etag().to_owned(),
+                    ciphertext_sha256: checksum,
+                })
             };
+
+            let mut receipts = Vec::with_capacity(plan.part_count() as usize);
+            seal_source(sealer, body, request.file_bytes, async |sealed| {
+                if let Some(part) = partition.push(&sealed).map_err(|_| INGEST_UNAVAILABLE)? {
+                    receipts.push(send(&mut writer, &part).await?);
+                }
+                Ok(())
+            })
+            .await?;
+            // Only a clean end of the verified stream can complete a session.
+            if let Some(part) = partition.finish().map_err(|_| INGEST_UNAVAILABLE)? {
+                receipts.push(send(&mut writer, &part).await?);
+            }
             let intent = load_upload(&mut writer, auth, &scope, session, &reload)
                 .await
                 .map_err(|_| INGEST_UNAVAILABLE)?;
-            let receipt = CompleteRequest::from_parts(scope.library, &request, vec![&receipt])
-                .map_err(upload_error)?;
+            let receipt =
+                CompleteRequest::from_parts(scope.library, &request, receipts.iter().collect())
+                    .map_err(upload_error)?;
             let storage = CompleteStorage {
                 sender: &sender,
                 root: &self.root,
@@ -318,23 +329,12 @@ impl<'a> ProgrammaticSink<'a> {
         verified: &VerifiedFile,
         body: B,
     ) -> Result<(), HandoffError> {
-        const TONE_BYTES: usize = 177_175;
-        if verified.sha256 != STAGING_TONE_SHA256 || verified.bytes != TONE_BYTES as u64 {
+        if self.fixture_only
+            && (verified.sha256 != STAGING_TONE_SHA256 || verified.bytes != STAGING_TONE_BYTES)
+        {
             return Err(refuse("fulfilment_staging_fixture_required"));
         }
-        let mut plain = Vec::with_capacity(TONE_BYTES);
-        let mut body = std::pin::pin!(body);
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|_| retry("fulfilment_download_changed"))?;
-            if chunk.len() > TONE_BYTES - plain.len() {
-                return Err(refuse("file_size_mismatch"));
-            }
-            plain.extend_from_slice(&chunk);
-        }
-        if plain.len() != TONE_BYTES {
-            return Err(retry("fulfilment_download_changed"));
-        }
-        self.upload(ticket, tags, verified, &plain).await
+        self.upload(ticket, tags, verified, body).await
     }
 
     pub(super) async fn status(&self, ticket: &str) -> Result<Option<IngestStatus>, HandoffError> {
@@ -351,6 +351,41 @@ impl<'a> ProgrammaticSink<'a> {
         .map(|found| found.then_some(IngestStatus::Playable))
         .map_err(upload_error)
     }
+}
+
+/// Frame arbitrary source chunks for the envelope sealer. The caller must
+/// reach a clean verified EOF before it completes the multipart upload.
+pub(crate) async fn seal_source<B: Stream<Item = Result<Vec<u8>, ()>>>(
+    mut sealer: OriginSealer,
+    body: B,
+    mut remaining: u64,
+    mut accept: impl AsyncFnMut(SealedChunk) -> Result<(), HandoffError>,
+) -> Result<(), HandoffError> {
+    let mut body = std::pin::pin!(body);
+    let mut plain = Vec::with_capacity(PLAIN_CHUNK_SIZE as usize);
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|_| retry("fulfilment_download_changed"))?;
+        if chunk.len() as u64 > remaining - plain.len() as u64 {
+            return Err(refuse("file_size_mismatch"));
+        }
+        let mut bytes = chunk.as_slice();
+        while !bytes.is_empty() {
+            let want = remaining.min(PLAIN_CHUNK_SIZE) as usize;
+            let take = bytes.len().min(want - plain.len());
+            plain.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if plain.len() == want {
+                let sealed = sealer.seal_chunk(&plain).map_err(|_| INGEST_UNAVAILABLE)?;
+                remaining -= want as u64;
+                plain.clear();
+                accept(sealed).await?;
+            }
+        }
+    }
+    if remaining != 0 {
+        return Err(retry("fulfilment_download_changed"));
+    }
+    Ok(())
 }
 
 fn upload_error(error: UploadError) -> HandoffError {

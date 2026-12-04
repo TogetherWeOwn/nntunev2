@@ -9,8 +9,8 @@ use super::matching::match_target;
 use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SECS};
 use super::{
     Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob as Job,
-    FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, PulledFile,
-    State, StoreError, Target, TargetKind,
+    FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror,
+    PulledFile, State, StoreError, Target, TargetKind,
 };
 use nntune_music_source::MusicSourceError as E;
 
@@ -183,7 +183,20 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                         fail(job, "too_many_files", now)
                     }
                     JobState::Completed { files } => {
-                        let files = identify_files(&job.target, scope, &chosen, files);
+                        let album_matches = match (scope, chosen.release_mbid.as_deref()) {
+                            (FetchScope::Album, Some(release)) => {
+                                deps.mirror().album_files_match(release, &files).await?
+                            }
+                            (FetchScope::Album, None) => false,
+                            _ => true,
+                        };
+                        let mut files = identify_files(&job.target, scope, &chosen, files);
+                        if !album_matches {
+                            if job.target.kind == TargetKind::Release {
+                                return Ok(fail(job, "album_tracklist_mismatch", now));
+                            }
+                            files.retain(|file| file.recording_mbid.is_some());
+                        }
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())
                         {
@@ -265,7 +278,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                     Err(e) => error = Some(e),
                 }
             }
-            // The target's own file decides; sibling tickets never hold it back.
+            // A release needs every file. A recording only needs its confirmed file.
             let done = target_playable(&job.target, &files);
             let pending = files.iter().any(|f| f.status == FileStatus::Pending);
             let mut job = job;
@@ -283,12 +296,14 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
 }
 
 fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
+    if target.kind == TargetKind::Release {
+        return !files.is_empty() && files.iter().all(|f| f.status == FileStatus::Playable);
+    }
     files.iter().any(|f| {
         f.status == FileStatus::Playable
-            && (target.kind == TargetKind::Release
-                || f.recording_mbid
-                    .as_deref()
-                    .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid)))
+            && f.recording_mbid
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid))
     })
 }
 

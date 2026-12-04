@@ -18,6 +18,7 @@ use super::{
 pub struct MemoryMirror {
     pub hints: BTreeMap<String, TargetHints>,
     pub outcomes: BTreeMap<String, MatchOutcome>,
+    pub reject_albums: bool,
 }
 
 impl Mirror for MemoryMirror {
@@ -36,6 +37,14 @@ impl Mirror for MemoryMirror {
         let found = with_upc.and_then(|k| self.outcomes.get(&k));
         let found = found.or(self.outcomes.get(id));
         Ok(found.cloned().unwrap_or(fallback))
+    }
+
+    async fn album_files_match(
+        &self,
+        _: &str,
+        files: &[nntune_music_source::JobFile],
+    ) -> Result<bool, StoreError> {
+        Ok(!self.reject_albums && !files.is_empty())
     }
 }
 

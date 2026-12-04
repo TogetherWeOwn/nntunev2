@@ -1,7 +1,7 @@
 //! The mirror lookup against real mirror tables, on the fulfilment CI
 //! step's template copy of the migrated `nntune_ci`.
 
-use nntune_music_source::{Isrc, MatchBasis, MatchOutcome, ReviewReason};
+use nntune_music_source::{Isrc, JobFile, MatchBasis, MatchOutcome, ReviewReason};
 
 use super::fixtures::track;
 use super::{Mirror, PgMirror, Target, TargetHints, TargetKind};
@@ -24,7 +24,7 @@ async fn mirror() -> PgMirror<tokio_postgres::Client> {
                ('{OTHER}', '{RELEASE}', 'Another Fixture', 100000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{RELEASE}', '{REC}', 1, 1), ('{RELEASE}', '{OTHER}', 1, 2);
-             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}');"
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}'), ('{OTHER}', 'USAAA8700002');"
         ))
         .await
         .unwrap();
@@ -58,7 +58,7 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         })
     );
     let rel = hints(TargetKind::Release, RELEASE).await.unwrap();
-    assert_eq!((rel.title.as_str(), rel.isrcs.len()), ("Fixture Album", 0));
+    assert_eq!((rel.title.as_str(), rel.isrcs.len()), ("Fixture Album", 2));
     assert_eq!(hints(TargetKind::Release, REC).await, None);
     assert_eq!(hints(TargetKind::Recording, "not-an-mbid").await, None);
 
@@ -88,6 +88,22 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         reasons: vec![ReviewReason::NoCandidate],
     };
     assert_eq!(mirror.match_track(&unknown).await.unwrap(), none);
+    by_isrc.album = Some("Fixture Album".into());
+    let release = target(TargetKind::Release, RELEASE);
+    assert!(matches!(mirror.album_at(&release, &by_isrc).await.unwrap(),
+        Some(MatchOutcome::Match { release_mbid, recording_mbid, .. })
+            if release_mbid == RELEASE && recording_mbid == REC
+    ));
+    use super::worker_tests::file;
+    let matches = async |files: &[JobFile]| mirror.album_files_match(RELEASE, files).await.unwrap();
+    let (mut first, mut second) = (file("f1", 1), file("f2", 2));
+    first.isrc = Some(Isrc::parse(ISRC).unwrap());
+    assert!(!matches(&[first.clone()]).await);
+    assert!(!matches(&[first.clone(), second.clone()]).await);
+    second.isrc = Some(Isrc::parse("USAAA8700002").unwrap());
+    assert!(matches(&[first.clone(), second.clone()]).await);
+    second.track_number = first.track_number;
+    assert!(!matches(&[first, second]).await);
 }
 
 const TWIN: [&str; 5] = [
