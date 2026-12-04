@@ -64,3 +64,28 @@ A first launch admitted on a staging receipt may never have deployed Stream.
 Then `stream-arm` records the prior version as `absent`, and an unconfirmed
 first deploy has nothing to restore. It stays inert, because `api-arm` refuses
 playback until Stream reads back armed. Rerun `stream-arm` to replace it.
+
+## Headless playback
+
+[Headless playback](../playback-leases.md) lets an `ntk_` key start plays and
+stream them from `https://stream.nntune.com`. It rides on `api-arm`, and only
+when the production Environment variable
+`HEADLESS_PLAYBACK_PRODUCTION_ENABLED=true` is set with both the ingest arm
+(which installs the native REST keyring behind `/v1/credentials`) and the
+playback arm (which installs `PLAY_GRANT_SECRET`). The rendered API config then
+carries `HEADLESS_PLAYBACK = "1"` and
+`STREAM_PUBLIC_ORIGIN = "https://stream.nntune.com"`. Any other value fails
+the render, and an empty or `false` value leaves both unset. Readback requires
+both vars exactly when the variable is `true`, and refuses them otherwise. The
+armed smoke also requires `GET https://stream.nntune.com/play/feature-arm-smoke`
+without a grant to answer 401.
+
+`stream.nntune.com` is a Workers custom domain on `nntune-stream`, attached by
+the operator outside the deploy lanes. After any Stream deploy, confirm it is
+still attached. It has no Access application. Until `stream-arm` installs the
+play-grant secret, the route answers 500 to any `/play/` request and serves
+no bytes.
+
+To switch headless playback off, clear the variable and run `api-arm` again,
+or run `api-disarm`. Revoking a key in `/v1/credentials` stops that key at
+once without a deploy.

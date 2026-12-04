@@ -351,6 +351,45 @@ test('API playback readback follows the Environment arm and disarm turns it off'
     armedEnv, true), /API playback arm differs/);
 });
 
+test('headless playback reads back only on a playback arm with the production stream origin', async () => {
+  const headlessEnv = { ...env, ...playbackEnv, HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' };
+  const flags = [plain('HEADLESS_PLAYBACK', '1'), plain('STREAM_PUBLIC_ORIGIN', 'https://stream.nntune.com')];
+  await checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true);
+  // Requested but not deployed, a foreign origin, or headless without playback is refused.
+  await assert.rejects(checkFeatureApi(provider(apiPlayback(armed), streamArmed), headlessEnv, true), /headless/);
+  await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), flags[0],
+    plain('STREAM_PUBLIC_ORIGIN', 'https://stream-staging.nntune.com')], streamArmed), headlessEnv, true), /headless/);
+  await assert.rejects(checkFeatureApi(provider([...armed, ...flags]),
+    { ...env, HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' }, true), /headless/);
+  // Left over after the flag is cleared, or after a disarm, it is refused too.
+  await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed),
+    { ...env, ...playbackEnv }, true), /headless/);
+  await assert.rejects(checkFeatureApi(provider([...base, flags[0]]), headlessEnv, false), /headless/);
+  await checkFeatureApi(provider(base), headlessEnv, false);
+});
+
+test('armed headless smoke requires the stream origin to refuse a request without a grant', async (t) => {
+  const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
+    DEPLOY_SHA: sha, PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: 'ntk_' + 'K'.repeat(43),
+    HEADLESS_PLAYBACK_PRODUCTION_ENABLED: 'true' };
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 302,
+    headers: { location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/nntune.com' } }));
+  const json = (status, body) => new Response(JSON.stringify(body), { status });
+  const seen = [];
+  const apex = streamStatus => async (url, init) => {
+    seen.push(url);
+    if (url.startsWith('https://stream.nntune.com/')) return json(streamStatus, {});
+    if (url.endsWith('/healthz')) return json(200, { ok: true, build_sha: sha });
+    if (!init.headers?.authorization) return json(401, { error: 'unauthenticated' });
+    return init.method === 'GET' ? json(404, { error: 'not_found' }) : json(403, { error: 'forbidden' });
+  };
+  await smokeApex(access, true, apex(401), async () => {});
+  assert.ok(seen.includes('https://stream.nntune.com/play/feature-arm-smoke'));
+  for (const status of [500, 404, 200]) {
+    await assert.rejects(smokeApex(access, true, apex(status), async () => {}), /apex smoke failed/);
+  }
+});
+
 test('playback phases refuse the wrong order', async () => {
   const zone = '9'.repeat(32);
   const accepted = { ...env, ...playbackEnv, PRODUCTION_ZONE_ID: zone, ACCEPTED_SHA: sha, GITHUB_RUN_ATTEMPT: '1',

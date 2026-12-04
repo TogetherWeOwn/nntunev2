@@ -31,6 +31,10 @@ const STREAM_NEVER = ['PRIVATE_PLAYBACK_READ_OBSERVATION', 'PRIVATE_PRODUCTION_S
 const API_NEVER_READ = [...STREAM_READ_SECRETS, 'PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID',
   'PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY'];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
+// Headless `ntk_` playback rides on an API arm whose ingest and playback arms are both on.
+const STREAM_ORIGIN = 'https://stream.' + DOMAIN;
+const HEADLESS = { HEADLESS_PLAYBACK: '1', STREAM_PUBLIC_ORIGIN: STREAM_ORIGIN };
+const headless = (env, armed) => armed && env.HEADLESS_PLAYBACK_PRODUCTION_ENABLED === 'true';
 
 // The armed Worker must carry the custody fingerprint this job rendered, when the job rendered one.
 function fingerprint(byName, env) {
@@ -195,6 +199,8 @@ export async function checkFeatureApi(api, env, armed) {
     requireMatch(text(byName, { PRIVATE_PLAYBACK_ENABLED: 'false' }) && !byName.has('STREAM') &&
       !byName.has('PRIVATE_LISTENING_COHORT'), 'Production API playback is not disarmed');
   }
+  requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
+    : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
   const { result: settings } = await api(live.path + '/settings');
   requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
   return live;
@@ -237,6 +243,12 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
           headers: { ...headers, authorization: 'Bearer ' + bearer } });
         const missing = await status.json().catch(() => null);
         requireMatch(status.status === 404 && missing?.error === 'not_found', 'Production ingest writer lookup differs');
+      }
+      if (headless(env, armed)) {
+        // The advertised stream origin is attached and refuses a request without a grant.
+        const play = await request(STREAM_ORIGIN + '/play/feature-arm-smoke', { redirect: 'manual', cache: 'no-store',
+          signal: AbortSignal.timeout(5000) });
+        requireMatch(play.status === 401, 'Production stream origin differs');
       }
       return;
     } catch {

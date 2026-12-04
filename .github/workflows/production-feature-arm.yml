@@ -217,6 +217,8 @@ jobs:
           PRODUCTION_PLAY_GRANT_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PLAY_GRANT_SECRET || '' }}
           PRODUCTION_METER_SINK_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_METER_SINK_SECRET || '' }}
           PRODUCTION_PRIVATE_LISTENING_COHORT: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_LISTENING_COHORT || '' }}
+          # Headless `ntk_` playback (docs/playback-leases.md); api-disarm always deploys it off.
+          HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
