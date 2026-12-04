@@ -2005,7 +2005,12 @@ jobs:
             cat "$log"
             exit 1
           fi
-          grep -Eiq "^content-security-policy: .*'sha256-" "$headers"
+          # SSR also has a hash in script-src-attr. Require the shell's bootstrap hash.
+          if ! grep -Eiq "^content-security-policy:([^;]*;)*[[:space:]]*script-src[[:space:]][^;]*'sha256-" "$headers" ||
+            grep -Fiq "'nonce-" "$headers"; then
+            echo 'Expected a prerendered document with a hash-based script-src'
+            exit 1
+          fi
           grep -Eiq '^x-request-id: [^[:space:]]+' "$headers"
           curl --fail --silent --show-error --max-time 5 "$base/api/build" |
             jq -e --arg sha "$(git rev-parse HEAD)" '.sha == $sha'
