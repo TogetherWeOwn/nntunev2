@@ -108,4 +108,159 @@ VALUES ('20000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-0000000
 INSERT INTO public.mb_recording_url (recording_mbid, url_mbid, link_name, is_video)
 VALUES ('10000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000002', 'streaming', true),
        ('10000000-0000-0000-0000-000000000001', '40000000-0000-0000-0000-000000000003', 'streaming', false);
+
+-- A dictionary page boundary, including duplicate trigrams and multibyte labels.
+INSERT INTO public.mb_recording (mbid, title)
+SELECT ('b0000000-0000-0000-0000-' || lpad(slot::text, 12, '0'))::uuid,
+       'Été étété ' || slot
+FROM generate_series(1, 260) slot;
+
+DO $$
+DECLARE
+    reissue uuid := '00000000-0000-0000-0000-000000000002';
+    wanted text;
+    floor text;
+    page_at integer;
+BEGIN
+    FOREACH wanted IN ARRAY ARRAY['%mEr%', '%FORM%', '%nal%', E'%100\\%%', '%Été%', '%er%', '%missing%'] LOOP
+        IF (SELECT array_agg(mbid ORDER BY mbid) FROM mb_pruned.mb_artist_like(wanted))
+           IS DISTINCT FROM (SELECT array_agg(mbid ORDER BY mbid) FROM public.mb_artist WHERE name ILIKE wanted)
+           OR (SELECT array_agg(mbid ORDER BY mbid) FROM mb_pruned.mb_release_like(wanted) AS r(mbid))
+           IS DISTINCT FROM (SELECT array_agg(mbid ORDER BY mbid) FROM public.mb_release WHERE title ILIKE wanted) THEN
+            RAISE EXCEPTION 'substring search mismatch for %', wanted;
+        END IF;
+    END LOOP;
+    IF EXISTS (
+        SELECT FROM public.mb_artist source
+        JOIN mb_pruned.mb_artist_lookup(ARRAY[source.mbid]) candidate USING (mbid)
+        WHERE (source.name, source.sort_name, source.type, source.country)
+           IS DISTINCT FROM (candidate.name, candidate.sort_name, candidate.type, candidate.country)
+    ) THEN
+        RAISE EXCEPTION 'artist name or country changed during packing';
+    END IF;
+    IF (SELECT count(*) FROM mb_pruned.mb_artist_search('Performer', 25, 0)
+        WHERE label = 'Performer' AND score = 1) <> 1
+       OR (SELECT artist_name FROM mb_pruned.mb_release_search('Reissue', 1, 0))
+          IS DISTINCT FROM 'Performer'
+       OR (SELECT score FROM mb_pruned.mb_release_search('Reissue', 1, 0))
+          IS DISTINCT FROM 1::real THEN
+        RAISE EXCEPTION 'label score or release artist changed during search';
+    END IF;
+    IF EXISTS (
+        SELECT FROM public.mb_release source JOIN mb_pruned.mb_release candidate USING (mbid)
+        WHERE source.caa_url IS DISTINCT FROM candidate.caa_url
+    ) OR (SELECT count(*) FROM mb_pruned.mb_release_pages p
+          CROSS JOIN LATERAL unnest(p.art_url_overrides) AS u(url) WHERE url IS NOT NULL) <> 1
+       OR (SELECT caa_url FROM mb_pruned.mb_release_lookup(ARRAY[reissue]))
+          IS DISTINCT FROM 'https://example.test/alternate-cover'
+       OR (SELECT count(*) FROM mb_pruned.mb_linked_releases('30000000-0000-0000-0000-000000000001', 'group')) <> 2
+       OR (SELECT count(*) FROM mb_pruned.mb_linked_releases('20000000-0000-0000-0000-000000000001', 'artist')) <> 2 THEN
+        RAISE EXCEPTION 'stored, generated or absent release artwork changed';
+    END IF;
+    IF (SELECT name FROM mb_pruned.mb_release_group_lookup('30000000-0000-0000-0000-000000000002'))
+          IS DISTINCT FROM 'No artist'
+       OR EXISTS (SELECT FROM mb_pruned.mb_release_group_lookup('30000000-0000-0000-0000-000000000003'))
+       OR mb_pruned.mb_url_lookup('40000000-0000-0000-0000-000000000002')
+          IS DISTINCT FROM 'https://example.test/video'
+       OR mb_pruned.mb_url_lookup('40000000-0000-0000-0000-000000000003') IS NOT NULL
+       OR mb_pruned.mb_url_lookup('40000000-0000-0000-0000-000000000004') IS NOT NULL
+       OR (SELECT link_name FROM mb_pruned.mb_artist_urls('20000000-0000-0000-0000-000000000001'))
+          IS DISTINCT FROM 'official homepage'
+       OR (SELECT is_video FROM mb_pruned.mb_recording_urls('10000000-0000-0000-0000-000000000001'))
+          IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'release group or URL lookup changed';
+    END IF;
+    IF EXISTS (
+        (SELECT release_mbid, recording_mbid, medium_no, track_no FROM public.mb_track
+         EXCEPT ALL SELECT * FROM mb_pruned.mb_track)
+        UNION ALL
+        (SELECT * FROM mb_pruned.mb_track EXCEPT ALL
+         SELECT release_mbid, recording_mbid, medium_no, track_no FROM public.mb_track)
+    ) THEN
+        RAISE EXCEPTION 'track membership changed';
+    END IF;
+    IF (SELECT array_agg(medium_no ORDER BY medium_no, track_no)
+        FROM mb_pruned.mb_tracks_for_release(reissue)) IS DISTINCT FROM ARRAY[1, 2]::smallint[]
+       OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000003'))
+       OR EXISTS (SELECT FROM mb_pruned.mb_tracks_for_release('00000000-0000-0000-0000-000000000004'))
+       OR (SELECT count(*) FROM mb_pruned.mb_track_pages) <> 2
+       OR (SELECT track_ends FROM mb_pruned.mb_track_pages WHERE bucket = 0)
+           IS DISTINCT FROM ARRAY[1, 3, 3]
+       OR (SELECT count(*) FROM mb_pruned.mb_release) <> 4 THEN
+        RAISE EXCEPTION 'release packing lost multiplicity or an empty release';
+    END IF;
+    IF (SELECT count(*) FROM mb_pruned.mb_recording WHERE release_mbid IS NULL AND track_no IS NULL) <> 262
+       OR (SELECT count(*) FROM mb_pruned.mb_recording_isrc WHERE isrc = 'USABC2400001') <> 2
+       OR (SELECT count(*) FROM mb_pruned.mb_isrc_recordings(ARRAY[
+           'USABC2400001', 'USABC2400001', 'USABC240xxxx'
+       ])) <> 2
+       OR (SELECT count(*) FROM mb_pruned.mb_recording_isrcs('10000000-0000-0000-0000-000000000001')) <> 2
+       OR EXISTS (
+           (SELECT * FROM public.mb_cc0_refresh_state EXCEPT ALL SELECT * FROM mb_pruned.mb_cc0_refresh_state)
+           UNION ALL
+           (SELECT * FROM mb_pruned.mb_cc0_refresh_state EXCEPT ALL SELECT * FROM public.mb_cc0_refresh_state)
+       ) THEN
+        RAISE EXCEPTION 'recording, ISRC, or checkpoint projection changed';
+    END IF;
+    IF EXISTS (
+        (SELECT recording_mbid, isrc FROM public.mb_recording_isrc
+         EXCEPT ALL SELECT * FROM mb_pruned.mb_recording_isrc)
+        UNION ALL
+        (SELECT * FROM mb_pruned.mb_recording_isrc EXCEPT ALL
+         SELECT recording_mbid, isrc FROM public.mb_recording_isrc)
+    ) THEN
+        RAISE EXCEPTION 'ISRC membership or code changed';
+    END IF;
+    IF EXISTS (
+        (SELECT mbid, release_mbid, title, track_no, duration_ms FROM public.mb_recording
+         EXCEPT ALL SELECT * FROM mb_pruned.mb_recording)
+        UNION ALL
+        (SELECT * FROM mb_pruned.mb_recording EXCEPT ALL
+         SELECT mbid, release_mbid, title, track_no, duration_ms FROM public.mb_recording)
+    ) OR (SELECT count(*) FROM mb_pruned.mb_recording_lookup(ARRAY[
+        '10000000-0000-0000-0000-000000000001',
+        '10000000-0000-0000-0000-000000000001',
+        'ffff0000-0000-0000-0000-000000000001',
+        'ffff0000-0000-0000-0000-000000000003',
+        NULL
+    ]::uuid[]) WHERE title = 'Track') <> 2
+    OR EXISTS (
+        (SELECT mbid, title, similarity(title, 'Amélie') FROM public.mb_recording WHERE title % 'Amélie'
+         EXCEPT ALL SELECT * FROM mb_pruned.mb_recording_search('Amélie', 100, 0))
+        UNION ALL
+        (SELECT * FROM mb_pruned.mb_recording_search('Track', 100, 0) EXCEPT ALL
+         SELECT mbid, title, similarity(title, 'Track') FROM public.mb_recording WHERE title % 'Track')
+    ) OR (SELECT count(*) FROM mb_pruned.mb_recording_search('Track', 100, 0) WHERE label = 'Track') <> 2
+    OR (SELECT array_agg(mbid ORDER BY score DESC, label, mbid::text)
+        FROM mb_pruned.mb_recording_search('Track', 2, 1)) IS DISTINCT FROM ARRAY[
+        'ffff0000-0000-0000-0000-000000000001',
+        '10000000-0000-0000-0000-000000000004'
+    ]::uuid[]
+    OR EXISTS (SELECT FROM mb_pruned.mb_recording_search('Track', 1, 3)) THEN
+        RAISE EXCEPTION 'recording pages or title dictionary changed lookup results';
+    END IF;
+    FOREACH floor IN ARRAY ARRAY['0.7', '0.5', '0.4', '0.3'] LOOP
+        PERFORM set_config('pg_trgm.similarity_threshold', floor, true);
+        FOREACH wanted IN ARRAY ARRAY['Été étété', 'Track', 'Amélie', 'zxxzzqzz', '!!!'] LOOP
+            FOREACH page_at IN ARRAY ARRAY[0, 2, 255] LOOP
+                IF EXISTS (
+                    WITH expected AS (
+                        SELECT mbid, title, similarity(title, wanted)
+                        FROM public.mb_recording WHERE title % wanted
+                        ORDER BY 3 DESC, title, mbid LIMIT 8 OFFSET page_at
+                    ), actual AS (
+                        SELECT * FROM mb_pruned.mb_recording_search(wanted, 8, page_at)
+                    )
+                    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+                    UNION ALL
+                    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+                ) THEN
+                    RAISE EXCEPTION 'recording search mismatch for % at threshold %, offset %', wanted, floor, page_at;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+END
+$$;
+
 \endif
