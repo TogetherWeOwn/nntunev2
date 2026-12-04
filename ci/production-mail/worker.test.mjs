@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import worker from './worker.mjs';
-import { fenceReplacement, finishPublish, prepare, relayConfig, setObservability, verifyReplacement } from './release.mjs';
+import { fenceReplacement, finishPublish, prepare, relayConfig, restoreRefresh, setObservability, verifyReplacement } from './release.mjs';
 
 const bearer = 'a'.repeat(64);
 const owner = 'owner@example.invalid';
@@ -62,7 +62,30 @@ test('health is authenticated and staging has no send path', async () => {
   env.EMAIL = { async send() { throw new Error('synthetic provider refusal'); } };
   response = await worker.fetch(request(), env);
   assert.equal(response.status, 502);
-  assert.equal(await response.text(), '');
+  assert.deepEqual(await response.json(), { request_id: response.headers.get('x-request-id') });
+});
+
+test('relay health and denials return the reference logged for that request', async t => {
+  const log = t.mock.method(console, 'log', () => {});
+  const env = { MAIL_RELAY_BEARER: bearer, BUILD_SHA: sha };
+  const success = await worker.fetch(request('/healthz', { method: 'GET' }), env);
+  const denied = await worker.fetch(request('/send?token=synthetic-secret', { auth: '' }), env);
+  const head = await worker.fetch(request('/healthz', { method: 'HEAD', auth: '' }), env);
+  const refs = [success, denied, head].map(response => response.headers.get('x-request-id'));
+  assert.equal(new Set(refs).size, 3);
+  assert.ok(refs.every(id => /^[a-f0-9]{16}$/.test(id)));
+  assert.equal(success.status, 204);
+  assert.equal(success.body, null);
+  assert.equal(denied.status, 404);
+  assert.deepEqual(await denied.json(), { request_id: refs[1] });
+  assert.equal(head.status, 401);
+  assert.equal(head.body, null);
+  const records = log.mock.calls.map(call => call.arguments[0]);
+  assert.deepEqual(records.map(record => record.fields.request_id), refs);
+  assert.deepEqual(records.map(record => record.fields.route), ['/healthz', 'unknown', '/healthz']);
+  assert.deepEqual(records.map(record => record.fields.status_code), [204, 404, 401]);
+  assert.ok(records.every(record => record.fields.build_sha === sha && record.fields.duration_ms >= 0));
+  assert.doesNotMatch(JSON.stringify(records), /synthetic-secret/);
 });
 
 test('relay deployment has distinct targets and a fixed production recipient', () => {
@@ -161,6 +184,42 @@ test('relay replacement requires the exact fenced owner-only version', async t =
   await assert.rejects(verifyReplacement(api, account, [worker], raw, pin.build_sha, owner), /pin differs/);
   fixtures.get(prefix + '/subdomain').enabled = true;
   await assert.rejects(verifyReplacement(api, account, [worker], raw, sha, owner), /endpoint not pinned/);
+  fixtures.set(prefix + '/settings', { observability: relayConfig({ account, sha, production: true, recipient: owner }).observability });
+  assert.deepEqual(await verifyReplacement(api, account, [worker], raw, sha, owner, true), pin);
+  fixtures.get(prefix + '/subdomain').previews_enabled = true;
+  await assert.rejects(verifyReplacement(api, account, [worker], raw, sha, owner, true), /endpoint not pinned/);
+  fixtures.get(prefix + '/subdomain').previews_enabled = false;
+
+  await t.test('refresh rollback only restores its pinned previous version from the approved build', async () => {
+    const inventory = `/accounts/${account}/workers/workers?per_page=50&page=1`;
+    const deployments = prefix + '/deployments';
+    const prior = fixtures.get(deployments);
+    const candidate = '00000000-0000-4000-8000-000000000003';
+    const replacement = structuredClone(prior);
+    replacement.deployments[0].versions[0].version_id = candidate;
+    const candidateVersion = structuredClone(fixtures.get(prefix + '/versions/' + pin.version_id));
+    candidateVersion.id = candidate;
+    fixtures.set(prefix + '/versions/' + candidate, candidateVersion);
+    fixtures.set(inventory, [worker]);
+    fixtures.set(deployments, replacement);
+    const writes = [];
+    const transport = async (target, method = 'GET', body) => {
+      if (method === 'GET') return api(target);
+      assert.equal(target, deployments);
+      assert.equal(method, 'POST');
+      writes.push(body);
+      fixtures.set(deployments, prior);
+      throw new Error('simulated lost response');
+    };
+    const env = { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, MAIL_RELAY_RECIPIENT: owner,
+      PRODUCTION_MAIL_RELAY_REFRESH: raw };
+    await assert.rejects(restoreRefresh(env, transport), /binding identity differs/);
+    assert.deepEqual(writes, []);
+    candidateVersion.resources.bindings[0].text = sha;
+    await restoreRefresh(env, transport);
+    await restoreRefresh(env, transport);
+    assert.deepEqual(writes, [{ strategy: 'percentage', versions: [{ version_id: pin.version_id, percentage: 100 }] }]);
+  });
 
   await t.test('failed publish consumes the prepared intent after transient provider recovery', async t => {
     const zone = 'd'.repeat(32);

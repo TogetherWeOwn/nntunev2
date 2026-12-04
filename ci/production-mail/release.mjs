@@ -63,7 +63,7 @@ function exactWorker(workers, workerId) {
   return found[0];
 }
 
-export async function verifyReplacement(api, account, workers, rawPin, sha, recipient) {
+export async function verifyReplacement(api, account, workers, rawPin, sha, recipient, refresh = false) {
   const pin = recoveryPin(rawPin, sha);
   if (!pin) {
     requireMatch(!workers.some(worker => worker.name === name), 'Mail relay already exists');
@@ -73,10 +73,11 @@ export async function verifyReplacement(api, account, workers, rawPin, sha, reci
   requireMatch(Array.isArray(worker.references?.domains) &&
     Object.values(worker.references).every(rows => Array.isArray(rows) && rows.length === 0),
     'Mail relay recovery routing differs');
-  const live = await serving(api, account, name, false);
+  const live = await serving(api, account, name, refresh);
   requireMatch(live.id === pin.deployment_id && live.version === pin.version_id,
-    'Fenced mail relay deployment differs');
+    'Pinned mail relay deployment differs');
   await verifyBindings(api, live, pin.build_sha, true, recipient);
+  if (refresh) await verifyObservability(api, live.path + '/settings', true);
   return pin;
 }
 
@@ -133,6 +134,9 @@ export async function prepare(env, production, api) {
   const config = relayConfig({ production, recipient, sha, account });
   let replacement;
   if (production) {
+    const refresh = env.MAIL_RELAY_PHASE === 'refresh';
+    const pin = refresh ? env.PRODUCTION_MAIL_RELAY_REFRESH : env.PRODUCTION_MAIL_RELAY_REPLACEMENT;
+    requireMatch(!refresh || pin && !env.PRODUCTION_MAIL_RELAY_REPLACEMENT, 'Mail relay refresh pin is missing or ambiguous');
     const zone = env.PRODUCTION_ZONE_ID;
     const senderID = env.PRODUCTION_MAIL_SENDER_ID;
     requireMatch(HEX.test(zone) && (UUID.test(senderID) || HEX.test(senderID)), 'Mail relay zone or sender pin invalid');
@@ -148,7 +152,8 @@ export async function prepare(env, production, api) {
       sender.preview_enabled === false &&
       recipients.filter(row => row.email === recipient && row.verified).length === 1,
       'Mail relay provider preflight differs');
-    replacement = await verifyReplacement(api, account, workers, env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha, recipient);
+    const prior = await verifyReplacement(api, account, workers, pin, sha, recipient, refresh);
+    if (!refresh) replacement = prior;
   }
   const { result } = await api(`/accounts/${account}/workers/subdomain`);
   requireMatch(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(result?.subdomain), 'Workers endpoint missing');
@@ -223,7 +228,9 @@ async function verify(env, production, api) {
     JSON.parse(readFileSync(join(output, 'mail-relay-secrets.json')));
   const live = await serving(api, account, worker, true);
   if (production) {
-    const pin = recoveryPin(env.PRODUCTION_MAIL_RELAY_REPLACEMENT, sha);
+    const raw = env.MAIL_RELAY_PHASE === 'refresh'
+      ? env.PRODUCTION_MAIL_RELAY_REFRESH : env.PRODUCTION_MAIL_RELAY_REPLACEMENT;
+    const pin = recoveryPin(raw, sha);
     if (pin) {
       exactWorker(await listing(api, `/accounts/${account}/workers/workers`), pin.worker_id);
       requireMatch(live.id !== pin.deployment_id && live.version !== pin.version_id,
@@ -246,7 +253,17 @@ async function verify(env, production, api) {
     }
     if (attempt < 7) await setTimeout(3_000);
   }
-  requireMatch(proved && (await get()).status === 401, 'Mail relay endpoint did not prove exact authenticated build');
+  const rejected = await get();
+  requireMatch(proved && rejected.status === 401, 'Mail relay endpoint did not prove exact authenticated build');
+  if (env.MAIL_RELAY_PHASE === 'refresh' || env.MAIL_RELAY_PHASE === 'qualify-refresh') {
+    const errorRef = rejected.headers.get('x-request-id');
+    const healthy = await get(auth);
+    const successRef = healthy.headers.get('x-request-id');
+    requireMatch(/^[a-f0-9]{16}$/.test(errorRef) && /^[a-f0-9]{16}$/.test(successRef) &&
+      errorRef !== successRef && healthy.status === 204 && healthy.headers.get('x-build-sha') === sha &&
+      (await rejected.json()).request_id === errorRef, 'Mail relay request references disagree');
+    console.log(`Mail relay 204 reference ${successRef}; 401 reference ${errorRef}`);
+  }
   if (!production) {
     const token = 'A'.repeat(43);
     const denied = await fetch(endpoint + '/send', {
@@ -259,10 +276,31 @@ async function verify(env, production, api) {
   console.log(`Verified mail relay ${live.id} version ${live.version}`);
 }
 
+export async function restoreRefresh(env, api) {
+  const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, MAIL_RELAY_RECIPIENT: recipient } = env;
+  const pin = recoveryPin(env.PRODUCTION_MAIL_RELAY_REFRESH, sha);
+  requireMatch(pin && HEX.test(account) && SHA.test(sha) && recipient, 'Mail relay rollback pin is incomplete');
+  exactWorker(await listing(api, `/accounts/${account}/workers/workers`), pin.worker_id);
+  const live = await serving(api, account, name, true);
+  const normalized = recipient.trim().toLowerCase();
+  await verifyBindings(api, { ...live, version: pin.version_id }, pin.build_sha, true, normalized);
+  if (live.version !== pin.version_id) {
+    await verifyBindings(api, live, sha, true, normalized);
+    // Reconcile a lost write by reading the live version before taking further action.
+    await api(live.path + '/deployments', 'POST', {
+      strategy: 'percentage', versions: [{ version_id: pin.version_id, percentage: 100 }],
+    }).catch(() => {});
+  }
+  const restored = await serving(api, account, name, true);
+  requireMatch(restored.version === pin.version_id, 'Mail relay rollback could not be verified');
+  await verifyObservability(api, restored.path + '/settings', true);
+  console.log(`Restored mail relay version ${restored.version}`);
+}
+
 if (import.meta.main) {
   try {
     const [mode, scope] = process.argv.slice(2);
-    requireMatch(['prepare', 'verify', 'fence', 'observability-on', 'observability-off'].includes(mode) &&
+    requireMatch(['prepare', 'verify', 'fence', 'restore-refresh', 'observability-on', 'observability-off'].includes(mode) &&
       ['staging', 'production'].includes(scope),
       'Unsupported mail relay release action');
     if (mode === 'fence') {
@@ -273,6 +311,9 @@ if (import.meta.main) {
       if (mode === 'observability-on' || mode === 'observability-off') {
         requireMatch(scope === 'production', 'Mail relay telemetry update requires production');
         await setObservability(process.env, api, mode === 'observability-on');
+      } else if (mode === 'restore-refresh') {
+        requireMatch(scope === 'production', 'Mail relay refresh recovery requires production');
+        await restoreRefresh(process.env, api);
       } else {
         await (mode === 'prepare' ? prepare : verify)(process.env, scope === 'production', api);
       }
