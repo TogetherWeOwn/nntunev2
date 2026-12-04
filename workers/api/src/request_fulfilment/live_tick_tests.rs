@@ -128,7 +128,7 @@ impl FulfilmentDeps for StubDeps {
 
 /// The stub's `trk-3` (ISRC only) confirmed as the requested recording.
 fn stub_deps() -> StubDeps {
-    let wire = Wire::new();
+    let wire = Wire::new(900);
     let mut mirror = MemoryMirror::default();
     let outcome = MatchOutcome::RecordingMatch {
         recording_mbid: REC.into(),
@@ -145,7 +145,7 @@ fn stub_deps() -> StubDeps {
     let now = wire.now.clone();
     let config = MusicSourceConfig::from_settings(BASE, KEY).unwrap();
     let ingest = SourceHandoff {
-        regrant: SourceRegrant::new(wire.source(KEY), &config),
+        regrant: SourceRegrant(wire.source(KEY)),
         config,
         download: StubDownload(wire.clone()),
         sink: KeepSink::default(),
@@ -222,7 +222,7 @@ fn a_held_lease_or_switched_off_fulfilment_reads_nothing() {
 
 #[test]
 fn a_stub_link_downloads_its_file_and_a_lapsed_one_is_retried() {
-    let wire = Wire::new();
+    let wire = Wire::new(900);
     let file = pulled(&wire);
     let config = MusicSourceConfig::from_settings(BASE, KEY).unwrap();
     let request = download_request(&config, &file.link, T0 + 60).unwrap();
