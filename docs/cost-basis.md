@@ -267,13 +267,24 @@ planetscale_cluster = SKU
 For the common single-node case (`N = 1`, `X = 0`) the storage term
 reduces to `max(0, D - 10) * 0.125`.
 
-Current shape to price at staging time (from `docs/ops.md` § PlanetScale Postgres,
+October 2026 staging estimate (from `docs/ops.md` § PlanetScale Postgres,
 host-reported there; verified 2026-10-18 against ops.md as of 2026-10-16): two clusters — the app cluster (PS-5 single-node, staging +
 future prod databases on one branch) and the separate MusicBrainz mirror
 cluster (reported $5/month compute; final SKU not specified there, so
 confirm the SKU before pricing it as PS-5). The ~100 GB MusicBrainz
 import target means the mirror cluster's storage term dominates its SKU
 price; it is a capacity target in `docs/ops.md`, not yet imported data.
+
+On 2026-12-04 at 15:34 UTC, PlanetScale reported **39 GiB of provisioned
+disk (41,875,931,136 bytes)** for the Phase A MusicBrainz mirror
+(`nntunev2-mb`, `main`). The PS-5 branch had one primary, zero replicas,
+and a 50 GiB autoscaling ceiling. The provisioned disk was above the 10 GB
+included allowance. The primary used 25.42 GiB (27,296,317,440 bytes) at
+the time of the read. These are point-in-time values from the PlanetScale
+[branch metrics API](https://planetscale.com/docs/api/reference/get_instant_branch_metrics)
+(`planetscale_volume_capacity_bytes` and `planetscale_volume_disk_usage_bytes`).
+The provider bills storage from average provisioned capacity over the billing
+period.
 
 Volume sources: PlanetScale dashboard/billing per cluster (provisioned
 disk GB, backup GB, egress GB), and query/row counts from PlanetScale
