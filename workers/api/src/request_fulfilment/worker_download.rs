@@ -14,21 +14,16 @@ use super::pull::{refuse, retry};
 use super::{Download, HandoffError};
 use crate::music_source_runtime::AbortOnDrop;
 
+/// Deadlines: `open_ms` until the response head, `chunk_ms` for each chunk.
 pub struct WorkerDownload {
-    /// Until the response head arrives.
     pub open_ms: u64,
-    /// Longest wait for the next body chunk before the pull is abandoned.
     pub chunk_ms: u64,
 }
 
-impl Default for WorkerDownload {
-    fn default() -> Self {
-        Self {
-            open_ms: 30_000,
-            chunk_ms: 60_000,
-        }
-    }
-}
+pub const LIVE_DOWNLOAD: WorkerDownload = WorkerDownload {
+    open_ms: 30_000,
+    chunk_ms: 60_000,
+};
 
 /// Fixed codes by status; only `200` opens. A `403` may be a link that
 /// lapsed in flight (the source answers an expired grant with it), so it is
@@ -57,11 +52,10 @@ impl Download for WorkerDownload {
 
     async fn open(&self, request: HttpRequest) -> Result<Self::Body, HandoffError> {
         let unavailable = || retry("download_unavailable");
+        let refused = || refuse("download_refused");
         let headers = worker::Headers::new();
         for (name, value) in &request.headers {
-            headers
-                .set(name, value)
-                .map_err(|_| refuse("download_refused"))?;
+            headers.set(name, value).map_err(|_| refused())?;
         }
         let mut init = worker::RequestInit::new();
         init.with_method(worker::Method::Get)
@@ -73,10 +67,8 @@ impl Download for WorkerDownload {
         let guard = AbortOnDrop(Some(controller));
         let fetch = worker::Fetch::Request(req);
         let sent = fetch.send_with_signal(&signal);
-        let mut response = within(self.open_ms, sent)
-            .await
-            .ok_or_else(unavailable)?
-            .map_err(|_| unavailable())?;
+        let sent = within(self.open_ms, sent).await.ok_or_else(unavailable)?;
+        let mut response = sent.map_err(|_| unavailable())?;
         if response.status_code() != 200 {
             return Err(status_error(response.status_code()));
         }
@@ -103,23 +95,23 @@ mod wasm_test {
     use nntune_music_source::transport::Method;
     use worker::wasm_bindgen::{self, prelude::*};
 
-    /// Opens `url` and reads at most `take` chunks: `error:<code>`, or
-    /// `body:<bytes>:<end|error|open>` (`open` when `take` stopped first and
-    /// the body was dropped).
+    /// Opens `url`, reads at most `take` chunks, then drops the body:
+    /// `error:<code>:<retryable>` or `body:<bytes>:<end|error|open>`.
     #[wasm_bindgen]
     pub async fn fulfilment_download_test(url: String, ms: u32, take: u32) -> String {
-        let (open_ms, chunk_ms) = (u64::from(ms), u64::from(ms));
+        let (open_ms, chunk_ms, body) = (u64::from(ms), u64::from(ms), None);
         let headers = vec![("authorization".into(), "Bearer synthetic-key".into())];
+        let method = Method::Get;
         let request = HttpRequest {
-            method: Method::Get,
+            method,
             url,
             headers,
-            body: None,
+            body,
         };
         let download = WorkerDownload { open_ms, chunk_ms };
         let mut body = match download.open(request).await {
             Ok(body) => body,
-            Err(e) => return format!("error:{}", e.code),
+            Err(e) => return format!("error:{}:{}", e.code, e.retryable),
         };
         let mut bytes = 0;
         for _ in 0..take {

@@ -66,7 +66,7 @@ pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
 pub use transitions::POLL_SECS;
 pub use worker::{run_tick, TickReport};
-pub use worker_download::{status_error, WorkerDownload};
+pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};
 
 use nntune_music_source::SourceTrack;
 use serde::{Deserialize, Serialize};

@@ -22,6 +22,8 @@ pub(super) const T0: u64 = 1_800_000_000;
 pub(super) struct Wire {
     pub stub: Rc<MusicSourceStub>,
     pub now: Rc<Cell<u64>>,
+    /// Seconds each call takes.
+    pub lag: Rc<Cell<u64>>,
 }
 
 impl Wire {
@@ -29,8 +31,8 @@ impl Wire {
         let mut config = StubConfig::with_default_catalogue(KEY);
         config.base_url = BASE.into();
         let stub = Rc::new(MusicSourceStub::new(config));
-        let now = Rc::new(Cell::new(T0));
-        Self { stub, now }
+        let (now, lag) = (Rc::new(Cell::new(T0)), Rc::default());
+        Self { stub, now, lag }
     }
 
     pub(super) fn source(&self, key: &str) -> HttpMusicSource<Wire> {
@@ -38,13 +40,22 @@ impl Wire {
         HttpMusicSource::new(config, self.clone())
     }
 
-    pub(super) fn call(&self, method: &str, request: HttpRequest) -> HttpResponse {
+    /// With a `timeout_ms` per listing attempt.
+    fn regrant(&self, key: &str, timeout_ms: u32) -> SourceRegrant<HttpMusicSource<Wire>> {
+        let config = MusicSourceConfig::from_settings(BASE, key)
+            .unwrap()
+            .with_limits(timeout_ms, 1, 1);
+        SourceRegrant::new(HttpMusicSource::new(config.clone(), self.clone()), &config)
+    }
+
+    pub(super) fn call(&self, request: HttpRequest) -> HttpResponse {
         let request = Request {
-            method: method.into(),
+            method: ["GET", "POST"][usize::from(request.method == Method::Post)].into(),
             url: request.url,
             headers: request.headers,
             body: request.body.unwrap_or_default(),
         };
+        self.now.set(self.now.get() + self.lag.get());
         let r = self.stub.handle(&request, self.now.get());
         let (status, headers, body) = (r.status, r.headers, r.body);
         HttpResponse {
@@ -57,12 +68,7 @@ impl Wire {
 
 impl HttpTransport for Wire {
     async fn send(&self, request: HttpRequest, _ms: u32) -> Result<HttpResponse, TransportError> {
-        let method = if request.method == Method::Get {
-            "GET"
-        } else {
-            "POST"
-        };
-        Ok(self.call(method, request))
+        Ok(self.call(request))
     }
     async fn sleep_ms(&self, _ms: u32) {}
 }
@@ -96,17 +102,18 @@ fn pulled(wire: &Wire) -> PulledFile {
 fn a_regrant_is_a_fresh_link_from_the_listing_or_a_fixed_refusal() {
     let wire = Wire::new();
     let mut file = pulled(&wire);
-    let regrant = SourceRegrant {
-        source: wire.source(KEY),
-    };
+    let regrant = wire.regrant(KEY, 15_000);
     wire.now.set(T0 + 600);
     let fresh = block_on(regrant.regrant(&file, T0 + 600)).unwrap();
     assert!(fresh.is_usable(T0 + 600) && fresh.url.starts_with(BASE));
     assert!(fresh.expires_at_unix > file.link.expires_at_unix);
-    let revoked = SourceRegrant {
-        source: wire.source("revoked-key"),
-    };
-    let err = block_on(revoked.regrant(&file, T0 + 600)).unwrap_err();
+    // A listing that answers 100 s after it was sent (the client's
+    // lifetime check runs on the request-start clock).
+    wire.lag.set(100);
+    let slow = block_on(wire.regrant(KEY, 120_000).regrant(&file, T0 + 600));
+    assert!(slow.unwrap().is_usable(T0 + 700));
+    wire.lag.set(0);
+    let err = block_on(wire.regrant("revoked-key", 15_000).regrant(&file, T0 + 600)).unwrap_err();
     assert_eq!((err.retryable, err.code), (false, "source_unauthorized"));
     file.file.file_id = "99-99.flac".into();
     let err = block_on(regrant.regrant(&file, T0 + 600)).unwrap_err();

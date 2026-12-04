@@ -116,8 +116,7 @@ pub(super) fn check_size(declared: u64) -> Result<(), HandoffError> {
 
 /// Hash `body` while streaming: exactly `declared_bytes` (stopping at the
 /// first overrun), and a declared `sha256` must equal the digest. A short
-/// body is retried: the Workers body stream reports a dropped connection as
-/// a clean end.
+/// body is retried (Workers report a dropped connection as a clean end).
 pub async fn verify_stream<S, E>(
     body: S,
     declared_bytes: u64,
