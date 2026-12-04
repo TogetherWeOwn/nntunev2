@@ -143,38 +143,39 @@ fn matching_pins(
         .then_some((lease, pins)))
 }
 
-/// The receipt held by `play` in an extra lease slot (migration 0071).
+/// The receipt held by `play` in an extra lease slot (migration 0071). The
+/// slot is found from base lease columns first, so a play that holds no
+/// extra slot (every browser and Subsonic play) never reads the receipt
+/// column, which the scoped self-host trial role cannot select.
 async fn current_slot(
     db: &impl PgQuery,
     user: &str,
     play: &str,
 ) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
+    let held = crate::worker_entry::query_playback_lease_slots(db, user)
+        .await?
+        .into_iter()
+        .find(|(slot, row)| *slot > 0 && row.play_id == play && is_browser_play(&row.play_id));
+    let Some((slot, lease)) = held else {
+        return Ok(None);
+    };
     let row = db
         .query_typed_opt(
-            "SELECT session_id, track_id, play_id, epoch, expires_at, continuation_deadline, browser_receipt::text AS receipt FROM public.playback_lease_slots WHERE user_id = $1 AND play_id = $2",
-            &[(&user, Type::TEXT), (&play, Type::TEXT)],
+            "SELECT browser_receipt::text FROM public.playback_lease_slots WHERE user_id = $1 AND slot = $2 AND play_id = $3 AND epoch = $4",
+            &[
+                (&user, Type::TEXT),
+                (&i32::try_from(slot).map_err(|_| StoreError)?, Type::INT4),
+                (&play, Type::TEXT),
+                (&i64::try_from(lease.epoch).map_err(|_| StoreError)?, Type::INT8),
+            ],
         )
         .await
         .map_err(|_| StoreError)?;
-    let Some(row) = row else {
-        return Ok(None);
+    let raw: Option<String> = match row {
+        Some(row) => row.try_get(0).map_err(|_| StoreError)?,
+        None => return Ok(None),
     };
-    let seconds = |column| {
-        let value: i64 = row.try_get(column).map_err(|_| StoreError)?;
-        u64::try_from(value).map_err(|_| StoreError)
-    };
-    let lease = LeaseRow {
-        session_id: row.try_get("session_id").map_err(|_| StoreError)?,
-        track_id: row.try_get("track_id").map_err(|_| StoreError)?,
-        play_id: row.try_get("play_id").map_err(|_| StoreError)?,
-        epoch: seconds("epoch")?,
-        expires_at: seconds("expires_at")?,
-        continuation_deadline: seconds("continuation_deadline")?,
-    };
-    if !is_browser_play(&lease.play_id) {
-        return Ok(None);
-    }
-    matching_pins(lease, row.try_get("receipt").map_err(|_| StoreError)?)
+    matching_pins(lease, raw.as_deref())
 }
 
 fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError> {
