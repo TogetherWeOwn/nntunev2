@@ -190,7 +190,8 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || "
                          "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || "
                          "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || "
-                         "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || "
+                         "vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || "
+                         "vars.PRODUCTION_MB_DB_NAME != '' || "
                          "vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
@@ -231,10 +232,13 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         verify = self.step("Verify Hyperdrives and record")["env"]
         deploy = self.step("Deploy the API arm state")
         readback = self.step("Verify the serving API MusicBrainz reader")
-        for name in ("PRODUCTION_MB_DB_HOST", "PRODUCTION_MB_DB_READER_LOGIN"):
+        for name in ("PRODUCTION_MB_DB_HOST", "PRODUCTION_MB_DB_LOGIN"):
             self.assertEqual(verify[name], "${{ secrets." + name + " }}")
             self.assertEqual(readback["env"][name], verify[name])
             self.assertNotIn(name, deploy["env"])
+        self.assertEqual(verify["PRODUCTION_MB_BRANCH_ID"], "${{ vars.PRODUCTION_MB_BRANCH_ID }}")
+        self.assertEqual(readback["env"]["PRODUCTION_MB_BRANCH_ID"], verify["PRODUCTION_MB_BRANCH_ID"])
+        self.assertNotIn("PRODUCTION_MB_BRANCH_ID", deploy["env"])
         self.assertEqual(verify["PRODUCTION_MB_HYPERDRIVE_ID"], deploy["env"]["PRODUCTION_MB_HYPERDRIVE_ID"])
         self.assertEqual(verify["PRODUCTION_MB_HYPERDRIVE_ID"], readback["env"]["PRODUCTION_MB_HYPERDRIVE_ID"])
         self.assertIn("api-mb-readback", readback["run"])

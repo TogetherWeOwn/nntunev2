@@ -43,7 +43,7 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -179,9 +179,10 @@ jobs:
           HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
           PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
+          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
           PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
-          PRODUCTION_MB_DB_READER_LOGIN: ${{ secrets.PRODUCTION_MB_DB_READER_LOGIN }}
+          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}
@@ -354,9 +355,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
           PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
+          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
           PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
-          PRODUCTION_MB_DB_READER_LOGIN: ${{ secrets.PRODUCTION_MB_DB_READER_LOGIN }}
+          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
         run: timeout 60 node ci/production-feature-arm.mjs api-mb-readback >> "$GITHUB_STEP_SUMMARY"
       - name: Check the Stream playback order and record the serving rollback version
         id: stream-prior
