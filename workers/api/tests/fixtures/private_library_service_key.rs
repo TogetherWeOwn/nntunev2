@@ -25,8 +25,8 @@ pub(super) async fn exercise(
             .execute(
                 "INSERT INTO public.native_rest_credentials (id, user_id, key_prefix, key_hmac,
                  pepper_version, scopes, created_at, expires_at, created_from_ip)
-                 VALUES ($1, $2, 'ntk_fixture', $1, 1, ARRAY['stream:read'], $3, $3 + 3600, '192.0.2.1')",
-                &[&id, &user, &now],
+                 VALUES ($1, $2, 'ntk_fixture', $1, 1, ARRAY['stream:read'], $3, $4, '192.0.2.1')",
+                &[&id, &user, &now, &(now + 3600)],
             )
             .await
             .unwrap();
