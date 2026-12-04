@@ -126,8 +126,7 @@ class API:
         except (ValueError, RecursionError):
             raise ReportError("GitHub response malformed") from None
         if etag and isinstance(data, dict):
-            # Keep only fields this reporter uses. The Actions cache is readable
-            # by other workflows, including pull requests.
+            # Keep only the public fields this reporter uses.
             if path in RUN_LISTS:
                 rows = data.get("workflow_runs")
                 if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
@@ -733,15 +732,10 @@ def load_read_cache(path):
 
 
 def save_read_cache(path, api):
-    if api.cache == api.next_cache:
-        return
     raw = json.dumps(api.next_cache, separators=(",", ":")).encode()
     if len(raw) > MAX_CACHE_BYTES:
         return
     path.write_bytes(raw)
-    if output := os.environ.get("GITHUB_OUTPUT"):
-        with open(output, "a", encoding="utf-8") as stream:
-            stream.write("cache_updated=true\n")
 
 
 def main():
@@ -763,15 +757,16 @@ def main():
     if not token:
         raise ReportError("Missing GitHub token")
     cache_path = os.environ.get("INCIDENT_READ_CACHE") if args.recent and not args.dry_run else None
-    path = Path(cache_path) if cache_path else None
-    api = API(token, load_read_cache(path) if path else None)
+    restore_path = os.environ.get("INCIDENT_RESTORE_CACHE") if cache_path else None
+    ready_cache = load_read_cache(Path(restore_path)) if restore_path else {}
+    api = API(token, ready_cache if cache_path else None)
     try:
         actions = recent(api, args.dry_run) if args.recent else report(api, args.run_id, args.dry_run)
     finally:
         print("GitHub readback " + json.dumps({key: api.readback[key] for key in
               ("rest", "graphql", "rest_304", "job_cache_hits")}), file=sys.stderr)
-    if path:
-        save_read_cache(path, api)
+    if cache_path:
+        save_read_cache(Path(cache_path), api)
     for action in actions:
         print(("DRY RUN: " if args.dry_run else "") + action)
 

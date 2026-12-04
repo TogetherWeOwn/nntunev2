@@ -1344,9 +1344,13 @@ source run/attempt, including after closure; issue activity time is not a
 proxy for failure time. Older evidence cannot close/reopen a newer episode.
 The scheduled scan batches its issue listing and reads each candidate's live
 run identity once. It reuses completed job conclusions by SHA, run and
-attempt and revalidates workflow listings and live run identities with ETags. The
-`GitHub readback` line in each run records REST requests, GraphQL requests,
-REST 304 responses and completed job cache hits.
+attempt and revalidates workflow listings and live run identities with ETags.
+The cache uses a one-day metadata artifact from the previous successful
+scheduled run of the same workflow on main, with the same reporter source
+and workflow content. A missing or unreadable cache triggers live reads.
+The `GitHub readback` line records reporter REST and GraphQL requests,
+REST 304 responses and completed job cache hits. Artifact lookup and
+transfer happen separately.
 Recurrence reopens the existing keyed issue. Repeat and recovery comments carry
 an occurrence identity: retries reconcile delivery before skipping a recorded
 source, including when a write succeeded but its response was lost. Initial

@@ -1,7 +1,8 @@
 name: gate-incidents
 
 # Observe conclusions, never change a deployment or qualification gate. Read
-# completed runs through the API; never execute their source or download artifacts.
+# completed gate runs through the API. Only this reporter's own metadata artifact
+# is restored on the next scheduled run.
 on:
   schedule:
     - cron: '7,17,27,37,47,57 * * * *'
@@ -36,29 +37,52 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # Read trusted run and job conclusions, never logs or artifacts.
+      actions: read # Read gate conclusions and this reporter's prior metadata.
       issues: write # Open, update and recover keyed incidents only.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Restore incident read cache
+      - name: Find the previous successful scheduled reporter
         if: github.event_name == 'schedule'
+        id: prior
         continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/gate-incidents.yml/runs"
+          prior=$(timeout 15s gh api "$endpoint?branch=main&event=schedule&status=success&per_page=1" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" '
+            .workflow_runs[0] | select(.path == ".github/workflows/gate-incidents.yml"
+              and .head_repository.full_name == $repo
+              and .head_branch == "main" and .event == "schedule"
+              and .status == "completed" and .conclusion == "success")
+            | "\(.id) \(.run_attempt)"')
+          if [[ $prior =~ ^([1-9][0-9]{0,19})\ ([1-9][0-9]{0,19})$ && ${BASH_REMATCH[1]} != "$GITHUB_RUN_ID" ]]; then
+            printf 'run_id=%s\nattempt=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the prior reporter's read cache
+        if: steps.prior.outputs.run_id != ''
+        id: restore
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          path: ${{ runner.temp }}/gate-incidents.json
-          key: gate-incidents-${{ hashFiles('ci/incident_report.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: gate-incidents-${{ hashFiles('ci/incident_report.py') }}-
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.prior.outputs.run_id }}
+          name: gate-incidents-${{ hashFiles('ci/incident_report.py', '.github/workflows/gate-incidents.yml') }}-${{ steps.prior.outputs.attempt }}
+          path: ${{ runner.temp }}/previous-gate-incidents
+          digest-mismatch: error
       - name: Open, update or recover gate incidents
-        id: report
         env:
           GITHUB_TOKEN: ${{ github.token }}
           INCIDENT_EVENT: ${{ github.event_name }}
           INCIDENT_MODE: ${{ inputs.mode }}
           INCIDENT_RUN_ID: ${{ inputs.run_id }}
           INCIDENT_READ_CACHE: ${{ github.event_name == 'schedule' && format('{0}/gate-incidents.json', runner.temp) || '' }}
+          INCIDENT_RESTORE_CACHE: ${{ steps.restore.outcome == 'success' && format('{0}/previous-gate-incidents/gate-incidents.json', runner.temp) || '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -85,9 +109,11 @@ jobs:
               ;;
           esac
       - name: Save updated incident read cache
-        if: github.event_name == 'schedule' && steps.report.outputs.cache_updated == 'true'
+        if: github.event_name == 'schedule'
         continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: gate-incidents-${{ hashFiles('ci/incident_report.py', '.github/workflows/gate-incidents.yml') }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/gate-incidents.json
-          key: gate-incidents-${{ hashFiles('ci/incident_report.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: ignore

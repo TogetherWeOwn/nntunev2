@@ -1477,9 +1477,14 @@ class WorkflowWiringTests(unittest.TestCase):
         top, jobs = self.wf.split("\njobs:\n")
         self.assertNotIn("issues:", top)
         self.assertEqual(jobs.count("issues: write"), 1)
-        self.assertNotIn("upload-artifact", self.wf)
-        self.assertNotIn("download-artifact", self.wf)
         self.assertNotIn("/logs", self.wf)
+        self.assertNotIn("actions/cache/", self.wf)
+        self.assertEqual(jobs.count("actions/upload-artifact@"), 1)
+        self.assertEqual(jobs.count("actions/download-artifact@"), 1)
+        self.assertIn('actions/workflows/gate-incidents.yml/runs', jobs)
+        self.assertIn("run-id: ${{ steps.prior.outputs.run_id }}", jobs)
+        self.assertIn("digest-mismatch: error", jobs)
+        self.assertIn("steps.restore.outcome == 'success'", jobs)
 
     def test_schedule_and_dispatch_triggers_with_documented_scopes(self):
         lines = [l for l in self.wf.splitlines() if not l.lstrip().startswith("#")]
@@ -1500,7 +1505,8 @@ class WorkflowWiringTests(unittest.TestCase):
                         "INCIDENT_MODE: ${{ inputs.mode }}",
                         "INCIDENT_RUN_ID: ${{ inputs.run_id }}"):
             self.assertIn(binding, code)
-        self.assertNotIn("${{", code.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+        report_step = code.split("      - name: Open, update or recover gate incidents\n", 1)[1]
+        self.assertNotIn("${{", report_step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         jobs = code.split("\njobs:\n")[1]
         self.assertRegex(jobs, r"(?m)^  report:")
         for scope in ("contents: read", "actions: read", "issues: write"):
@@ -1517,7 +1523,8 @@ class DispatchTests(unittest.TestCase):
     def select(self, mode="", run_id="", event="workflow_dispatch", exit_code=0):
         with open(os.path.join(os.path.dirname(CI_DIR),
                                ".github/workflows/gate-incidents.yml")) as f:
-            script = textwrap.dedent(f.read().split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+            report_step = f.read().split("      - name: Open, update or recover gate incidents\n", 1)[1]
+            script = textwrap.dedent(report_step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         # Execute the shipped selector, not a Python copy of its validation.
         # The stub records inert argv; no reporter, token or network is used.
         with tempfile.TemporaryDirectory() as tools:
