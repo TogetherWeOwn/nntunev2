@@ -92,6 +92,7 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
     });
     if (path.endsWith('/workers/domains')) return reply([]);
     if (path.endsWith('/workers/workers')) return reply([{ name: 'nntune-api', references }]);
+    if (method === 'GET' && path === `/zones/${env.PRODUCTION_ZONE_ID}/access/apps`) return reply([]);
     if (method === 'GET' && path.endsWith('/access/apps/' + version)) return reply(apps[0]);
     if (path.endsWith('/dns_records') && method === 'GET') {
       const params = new URLSearchParams(url.split('?')[1]);

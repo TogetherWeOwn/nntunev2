@@ -12,10 +12,8 @@ protected dispatch and 30-minute production watch.
 
 ## Public edge after owner enrollment
 
-After live owner enrollment and `401 invalid_invite` readback, dispatch
-protected Web promotion with `open_public_edge=true`. Keep the Access backup
-and release smoke pair through acceptance. If needed, prepare the API with
-`access_transition=true`. Failed cutover checks restore the previous edge.
+After owner enrollment and `401 invalid_invite` readback, promote with `open_public_edge=true`.
+Keep the Access backup and smoke pair through acceptance. API preparation uses `access_transition=true`.
 The TWO music bot uses `NNTUNE_API_KEY` (`ntk_`) with `NNTUNE_ACCESS_CLIENT_*` unset.
 
 ## Production inventory
