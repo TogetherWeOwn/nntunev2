@@ -41,7 +41,7 @@ pub struct StubConfig {
     pub api_keys: Vec<String>,
     /// Maximum queued + running jobs per key.
     pub concurrency_cap: usize,
-    /// Lifetime of signed file links, and the secret that signs them.
+    /// Lifetime of signed file links (1..=900 s), and the secret that signs them.
     pub link_ttl_secs: u64,
     pub link_secret: Vec<u8>,
     pub catalogue: Vec<CatalogueTrack>,
@@ -99,7 +99,7 @@ impl StubConfig {
             base_url: "https://music.example.com".into(),
             api_keys: vec![api_key.into()],
             concurrency_cap: 1,
-            link_ttl_secs: 300,
+            link_ttl_secs: 900,
             link_secret: b"stub-link-secret".to_vec(),
             catalogue,
             start_after_secs: 1,
@@ -219,7 +219,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 impl MusicSourceStub {
     /// Panics unless links sit on a public `https://` DNS name with no port
-    /// or path and live 1 to 300 seconds. That is stricter than the client,
+    /// or path and live 1 to 900 seconds. That is stricter than the client,
     /// which also accepts public IPs, ports and base paths.
     pub fn new(config: StubConfig) -> Self {
         // A DNS name of 2+ letter-digit-hyphen labels with an alphabetic TLD,
@@ -240,8 +240,8 @@ impl MusicSourceStub {
             "base_url must be https:// on a public DNS name with no path"
         );
         assert!(
-            (1..=300).contains(&config.link_ttl_secs),
-            "link_ttl_secs must be 1..=300"
+            (1..=900).contains(&config.link_ttl_secs),
+            "link_ttl_secs must be 1..=900"
         );
         Self {
             config,
@@ -269,9 +269,6 @@ impl MusicSourceStub {
             url: request.url.clone(),
             authorized: key.is_some(),
         });
-        if let (["v1", "files", file_id], "GET") = (segments.as_slice(), method.as_str()) {
-            return self.file(&state, file_id, &query, now);
-        }
         let Some(key) = key else {
             return error(401, "unauthorized", "missing or unknown API key");
         };
@@ -282,8 +279,9 @@ impl MusicSourceStub {
                 Some(job) => respond(200, self.job_json(job, now)),
                 None => error(404, "not_found", "unknown job"),
             },
-            (["v1", "jobs", id, "files", file_id, "link"], "POST") => {
-                self.link(&state, &key, id, file_id, now)
+            (["v1", "jobs", id, "files"], "GET") => self.files(&state, &key, id, now),
+            (["v1", "jobs", id, "files", name], "GET") => {
+                self.file(&state, &key, id, name, &query, now)
             }
             _ => error(404, "not_found", "unknown route"),
         }

@@ -69,9 +69,11 @@ fn track_job_progresses_to_a_named_file() {
     );
     assert_eq!(track["isrc"], "ZZNNT2600001");
     assert_eq!(track["bytes"], s.config.catalogue[0].flac.len());
+    let progress = &done["progress"];
+    assert_eq!(done["assets"], json!([]));
     assert_eq!(
-        (&done["assets"], &done["progress"]["tracks_done"]),
-        (&json!([]), &json!(1))
+        (&progress["tracks_done"], &progress["files"]),
+        (&json!(1), &json!(1))
     );
     let default = post(&s, KEY, r#"{"type":"track","id":"trk-2"}"#, 103).json();
     assert_eq!(default["quality"], 27);
@@ -99,12 +101,16 @@ fn album_job_lists_only_its_album_in_disc_and_track_order() {
     let s = MusicSourceStub::new(config);
     start(&s, "album", "alb-1", 0);
     let done = get(&s, "/v1/jobs/job-1", 3).json();
+    // Five tracks of the template's FLAC plus the cover.
+    let bytes = 5 * template.flac.len() + crate::jobs::COVER.len();
+    assert_eq!(done["progress"]["bytes"], bytes);
     // Distinct file names, one per track in (disc, track) order; a repeated
     // position or track 0 falls back to its list index.
     #[rustfmt::skip]
     let ids = ["1.1=\"01-01.flac\"", "1.1=\"track-002.flac\"", "1.2=\"01-02.flac\"",
                "2.0=\"track-004.flac\"", "2.1=\"02-01.flac\""];
     assert_eq!(positions(&done), ids);
+    assert_eq!(done["assets"][0]["file"], "cover.jpg");
     start(&s, "track", "a", 3);
     assert_eq!(
         positions(&get(&s, "/v1/jobs/job-2", 6).json()),

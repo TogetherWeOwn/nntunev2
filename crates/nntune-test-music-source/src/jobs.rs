@@ -7,6 +7,8 @@ use crate::{error, respond, MusicSourceStub, Request, Response, State};
 
 /// Quality codes a job accepts; 27 is the default.
 const QUALITIES: [u64; 4] = [27, 7, 6, 5];
+/// A synthetic placeholder listed as an album job's cover art.
+pub(crate) const COVER: &[u8] = b"\xFF\xD8\xFF\xD9";
 
 pub(crate) struct Job {
     pub(crate) id: String,
@@ -149,6 +151,24 @@ impl MusicSourceStub {
         names
     }
 
+    /// Stored files of a `done` job: `(name, content type, bytes)`, the
+    /// tracks then (album jobs) `cover.jpg`.
+    pub(crate) fn job_files(&self, job: &Job, now: u64) -> Vec<(String, &'static str, &[u8])> {
+        if self.status(job, now) != "done" {
+            return Vec::new();
+        }
+        let tracks = job
+            .tracks
+            .iter()
+            .map(|i| &self.config.catalogue[*i].flac[..]);
+        let names = self.track_names(job).into_iter().zip(tracks);
+        let mut files: Vec<_> = names.map(|(n, f)| (n, "audio/flac", f)).collect();
+        if job.kind == "album" {
+            files.push(("cover.jpg".into(), "image/jpeg", COVER));
+        }
+        files
+    }
+
     /// The wire job object.
     pub(crate) fn job_json(&self, job: &Job, now: u64) -> Value {
         let status = self.status(job, now);
@@ -170,6 +190,12 @@ impl MusicSourceStub {
                 })
             })
             .collect();
+        let files = self.job_files(job, now);
+        let assets = match job.kind {
+            "album" => json!([{ "kind": "cover", "status": status,
+                "file": (status == "done").then_some("cover.jpg"), "error": null }]),
+            _ => json!([]),
+        };
         let done = if status == "done" {
             job.tracks.len()
         } else {
@@ -181,8 +207,10 @@ impl MusicSourceStub {
             "progress": {
                 "tracks_total": job.tracks.len(),
                 "tracks_done": done,
+                "files": files.len(),
+                "bytes": files.iter().map(|f| f.2.len()).sum::<usize>(),
             },
-            "tracks": tracks, "assets": [],
+            "tracks": tracks, "assets": assets,
         })
     }
 }
