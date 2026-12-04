@@ -132,10 +132,10 @@
 	<meta name="description" content="Sign in to NNTune with a passkey or an email magic link." />
 </svelte:head>
 
-<main class="nt-wrap">
+<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack login-card">
 	<h1>Sign in</h1>
 
-	<section aria-labelledby="passkey-heading">
+	<section class="nt-public-stack" aria-labelledby="passkey-heading">
 		<h2 id="passkey-heading">Passkey</h2>
 		<p id="passkey-instructions">Enter your email below, then use your passkey.</p>
 		<button
@@ -163,9 +163,9 @@
 		{/if}
 	</section>
 
-	<section aria-labelledby="magic-link-heading">
+	<section class="nt-public-stack" aria-labelledby="magic-link-heading">
 		<h2 id="magic-link-heading">Email link</h2>
-		<form onsubmit={sendMagicLink}>
+		<form class="nt-public-form" onsubmit={sendMagicLink}>
 			<label for="login-email">
 				Email
 				<input
@@ -194,21 +194,8 @@
 </main>
 
 <style>
-	form {
-		display: grid;
-		gap: var(--nt-space-2);
-		max-width: 28rem;
-		margin-block: var(--nt-space-2);
-	}
-	label {
-		display: grid;
-		gap: var(--nt-space-1);
-		font-weight: 600;
-	}
-	input {
-		padding: var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		font: inherit;
+	.login-card > section + section {
+		padding-block-start: var(--nt-space-4);
+		border-block-start: 1px solid var(--nt-border);
 	}
 </style>

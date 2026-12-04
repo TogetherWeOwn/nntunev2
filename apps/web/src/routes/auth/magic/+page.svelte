@@ -137,7 +137,7 @@
 	<meta name="description" content="Redeem your NNTune email sign-in link." />
 </svelte:head>
 
-<main class="nt-wrap">
+<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack">
 	<h1 bind:this={heading} tabindex="-1">Sign in</h1>
 	{#if status === 'confirm' || status === 'working'}
 		{#if signedInEmail !== null}
