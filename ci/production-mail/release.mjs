@@ -13,6 +13,18 @@ const senderDomain = 'notify.nntune.com';
 const bearerPattern = /^[0-9a-f]{64}$/;
 const recoveryFile = 'mail-relay-recovery.json';
 const fenceRetryDelays = [0, 2_000, 6_000, 12_000];
+const observability = {
+  enabled: true,
+  head_sampling_rate: 1,
+  redact_query_string: true,
+  logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true },
+  traces: { enabled: true, head_sampling_rate: 1, persist: true },
+};
+const disabledObservability = {
+  enabled: false,
+  logs: { enabled: false, invocation_logs: false },
+  traces: { enabled: false },
+};
 
 export function relayConfig({ production, recipient, sha, account }) {
   requireMatch(SHA.test(sha) && HEX.test(account), 'Mail relay candidate or account differs');
@@ -25,18 +37,23 @@ export function relayConfig({ production, recipient, sha, account }) {
     compatibility_date: '2026-10-01',
     workers_dev: true,
     preview_urls: false,
-    observability: { enabled: false },
+    observability,
     vars: { BUILD_SHA: sha },
     ...(production ? { send_email: [{ name: 'EMAIL', destination_address: recipient }] } : {}),
   };
 }
 
+function deploymentPin(pin) {
+  requireMatch(pin && Object.keys(pin).length === 4 && HEX.test(pin.worker_id) &&
+    UUID.test(pin.deployment_id) && UUID.test(pin.version_id) && SHA.test(pin.build_sha),
+    'Mail relay deployment pin differs');
+  return pin;
+}
+
 function recoveryPin(raw, sha) {
   if (!raw) return null;
-  const pin = JSON.parse(raw);
-  requireMatch(pin && Object.keys(pin).length === 4 && HEX.test(pin.worker_id) &&
-    UUID.test(pin.deployment_id) && UUID.test(pin.version_id) && SHA.test(pin.build_sha) &&
-    pin.build_sha !== sha, 'Mail relay recovery pin differs');
+  const pin = deploymentPin(JSON.parse(raw));
+  requireMatch(pin.build_sha !== sha, 'Mail relay recovery pin differs');
   return pin;
 }
 
@@ -161,6 +178,43 @@ async function verifyBindings(api, live, sha, production, recipient) {
       bindings.get('EMAIL').destination_address === recipient), 'Mail relay binding identity differs');
 }
 
+async function verifyObservability(api, path, enabled) {
+  const { result } = await api(path);
+  const actual = result?.observability;
+  const matches = enabled
+    ? Object.entries(observability).every(([key, value]) => typeof value === 'object'
+      ? Object.entries(value).every(([field, setting]) => actual?.[key]?.[field] === setting)
+      : actual?.[key] === value)
+    : actual === null || (actual?.enabled === false &&
+      actual.logs?.enabled !== true && actual.traces?.enabled !== true);
+  requireMatch(matches, 'Mail relay telemetry settings differ');
+}
+
+export async function setObservability(env, api, enabled) {
+  const account = env.CLOUDFLARE_ACCOUNT_ID;
+  const { enabled: approved, ...target } = JSON.parse(env.PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN || '{}');
+  const pin = deploymentPin(target);
+  requireMatch(HEX.test(account) && approved === enabled, 'Mail relay telemetry target or mode differs');
+  const base = `/accounts/${account}/workers`;
+  exactWorker(await listing(api, base + '/workers'), pin.worker_id);
+  const confirmLive = async () => {
+    const live = await serving(api, account, name, true);
+    requireMatch(live.id === pin.deployment_id && live.version === pin.version_id,
+      'Mail relay telemetry deployment differs');
+    return live;
+  };
+  const live = await confirmLive();
+  const { result: version } = await api(live.path + '/versions/' + live.version);
+  requireMatch(version?.id === live.version &&
+    version.resources?.bindings?.some(binding => binding.name === 'BUILD_SHA' && binding.text === pin.build_sha),
+  'Mail relay telemetry build differs');
+  const path = live.path + '/settings';
+  await api(path, 'PATCH', { observability: enabled ? observability : disabledObservability });
+  await verifyObservability(api, path, enabled);
+  await confirmLive();
+  console.log(`Verified mail relay telemetry ${enabled ? 'enabled' : 'disabled'} on ${live.version}`);
+}
+
 async function verify(env, production, api) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, RUNNER_TEMP: output } = env;
   const { endpoint, name: worker } = JSON.parse(readFileSync(join(output, 'mail-relay-endpoint.json')));
@@ -176,6 +230,7 @@ async function verify(env, production, api) {
     }
   }
   await verifyBindings(api, live, sha, production, recipient);
+  await verifyObservability(api, live.path + '/settings', true);
   const auth = { Authorization: 'Bearer ' + bearer };
   const get = (headers = {}) => fetch(endpoint + '/healthz', {
     headers, redirect: 'error', signal: AbortSignal.timeout(5_000),
@@ -206,14 +261,20 @@ async function verify(env, production, api) {
 if (import.meta.main) {
   try {
     const [mode, scope] = process.argv.slice(2);
-    requireMatch(['prepare', 'verify', 'fence'].includes(mode) && ['staging', 'production'].includes(scope),
+    requireMatch(['prepare', 'verify', 'fence', 'observability-on', 'observability-off'].includes(mode) &&
+      ['staging', 'production'].includes(scope),
       'Unsupported mail relay release action');
     if (mode === 'fence') {
       requireMatch(scope === 'production', 'Mail relay recovery fence requires production');
       await finishPublish(process.env);
     } else {
       const api = cloudflare(process.env.CLOUDFLARE_API_TOKEN);
-      await (mode === 'prepare' ? prepare : verify)(process.env, scope === 'production', api);
+      if (mode === 'observability-on' || mode === 'observability-off') {
+        requireMatch(scope === 'production', 'Mail relay telemetry update requires production');
+        await setObservability(process.env, api, mode === 'observability-on');
+      } else {
+        await (mode === 'prepare' ? prepare : verify)(process.env, scope === 'production', api);
+      }
     }
   } catch {
     console.error('Mail relay release check refused. Reconcile the protected target before any further dispatch.');

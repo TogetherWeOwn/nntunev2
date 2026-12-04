@@ -93,7 +93,7 @@ class ProductionLaunchConfig(unittest.TestCase):
             "head_sampling_rate": 1.0,
             "redact_query_string": True,
             "logs": {"enabled": True, "invocation_logs": True},
-            "traces": {"enabled": False},
+            "traces": {"enabled": True},
         })
         self.assertTrue({"build", "routes", "services", "r2_buckets"}.isdisjoint(config))
         self.assertEqual(config["vars"], {

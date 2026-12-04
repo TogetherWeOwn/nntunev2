@@ -7,6 +7,11 @@ on:
         description: Independently approved exact main SHA
         required: true
         type: string
+      phase:
+        description: Publish a relay version or change telemetry on the pinned live relay
+        type: choice
+        default: publish
+        options: [publish, observability-on, observability-off]
 
 permissions:
   actions: read # Verify the exact candidate's CI run and staged journey jobs.
@@ -34,7 +39,8 @@ jobs:
           INHERITED: >-
             ${{ secrets.PRODUCTION_MAIL_RELAY_DEPLOY_TOKEN != '' || secrets.PRODUCTION_MAIL_RELAY_BEARER != '' ||
                 secrets.PRODUCTION_ACCESS_OWNER_EMAIL != '' || vars.PRODUCTION_MAIL_RELAY_SHA != '' ||
-                vars.PRODUCTION_MAIL_SENDER_ID != '' || vars.PRODUCTION_MAIL_RELAY_REPLACEMENT != '' }}
+                vars.PRODUCTION_MAIL_SENDER_ID != '' || vars.PRODUCTION_MAIL_RELAY_REPLACEMENT != '' ||
+                vars.PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN != '' }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$ENABLED" == true && "$INHERITED" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
@@ -101,6 +107,7 @@ jobs:
           package-manager-cache: false
       - name: Recheck protected authorization and publish the owner-only relay
         id: publish
+        if: inputs.phase == 'publish'
         timeout-minutes: 10
         working-directory: apps/web
         env:
@@ -126,7 +133,7 @@ jobs:
             { echo '::error::Mail relay deployment outcome needs reconciliation'; exit 1; }
           node "$helper" verify production
       - name: Re-fence the exact Worker after failed recovery
-        if: ${{ always() }}
+        if: ${{ always() && inputs.phase == 'publish' }}
         timeout-minutes: 2
         env:
           PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
@@ -134,3 +141,18 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_MAIL_RELAY_DEPLOY_TOKEN }}
           PRODUCTION_MAIL_RELAY_REPLACEMENT: ${{ vars.PRODUCTION_MAIL_RELAY_REPLACEMENT }}
         run: node ci/production-mail/release.mjs fence production
+      - name: Change telemetry on the pinned serving mail relay
+        if: inputs.phase == 'observability-on' || inputs.phase == 'observability-off'
+        timeout-minutes: 3
+        env:
+          ACTION: ${{ inputs.phase }}
+          APPROVED_SHA: ${{ vars.PRODUCTION_MAIL_RELAY_SHA }}
+          ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_MAIL_RELAY_DEPLOY_TOKEN }}
+          PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN: ${{ vars.PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" == "$DEPLOY_SHA" && "$ENABLED" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+          node ci/production-mail/release.mjs "$ACTION" production
