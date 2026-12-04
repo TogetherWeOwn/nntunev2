@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 from test_ci_pnpm_retry import job_level_field, split_jobs
@@ -153,11 +154,55 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertIn('"$prefix/usr/sbin/pgbouncer" -d', pool)
 
     def test_staging_build_does_not_restore_or_save_package_caches(self):
-        web = job((WORKFLOWS / "deploy.yml").read_text(), "staging-web")
-        self.assertIn("package-manager-cache: false", web)
-        self.assertNotRegex(web, r"(?m)^\s+cache:")
-        self.assertIn("pnpm install --frozen-lockfile", web)
+        deploy = (WORKFLOWS / "deploy.yml").read_text()
+        build = job(deploy, "staging-web-build")
+        web = job(deploy, "staging-web")
+        for section in (build, web):
+            self.assertIn("package-manager-cache: false", section)
+            self.assertNotRegex(section, r"(?m)^\s+cache:")
+            self.assertIn("pnpm install --frozen-lockfile", section)
+        self.assertIn("needs: [gate]", build)
+        self.assertIn("needs: [gate, staging-web-build, staging-api, staging-stream]", web)
+        self.assertIn("needs.staging-web-build.result == 'success'", web)
+        self.assertIn("artifact_id: ${{ steps.bundle.outputs.artifact-id }}", build)
+        self.assertIn("artifact-ids: ${{ needs.staging-web-build.outputs.artifact_id }}", web)
+        self.assertIn("digest-mismatch: error", web)
+        self.assertNotIn("run-id:", web)
+        self.assertNotIn("run: pnpm build", web)
         self.assertIn("command: deploy --env staging", web)
+
+    def test_protected_staging_tip_read_retries_without_repinning(self):
+        helper = WORKFLOWS.parent / "scripts/check_staging_main.sh"
+        shim = r"""
+          sleep() { :; }
+          timeout() {
+            [[ "$*" == "-k 1s 5s gh api --method GET repos/TogetherWeOwn/nntunev2/git/ref/heads/main --jq .object.sha" ]] || return 99
+            echo read >&3
+            case "$RESULT" in
+              retry) read -r status <&4; [[ "$status" == ok ]] || return 1 ;;
+              unavailable) return 1 ;;
+            esac
+            printf '%s\n' "$OBSERVED"
+          }
+          export -f timeout sleep
+          bash "$1" "$2" 3>&1 4<<< $'failed\nok'
+        """
+        expected = "a" * 40
+        for result, observed, status, reads in (
+            ("ok", expected, 0, 1),
+            ("retry", expected, 0, 2),
+            ("ok", "b" * 40, 1, 1),
+            ("unavailable", "", 1, 3),
+        ):
+            with self.subTest(result=result, observed=observed):
+                proc = subprocess.run(
+                    ["/bin/bash", "-c", shim, "shim", str(helper), expected],
+                    env={"PATH": "/usr/bin:/bin", "GITHUB_REPOSITORY": "TogetherWeOwn/nntunev2",
+                         "RESULT": result, "OBSERVED": observed},
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(proc.stdout.splitlines(), ["read"] * reads)
+                self.assertEqual(proc.returncode, status, proc.stderr)
 
     def test_shell_uses_environment_data_not_source_interpolation(self):
         ci = (WORKFLOWS / "ci.yml").read_text()

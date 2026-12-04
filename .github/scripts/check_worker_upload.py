@@ -423,18 +423,23 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
                           label=f"gate pipelined selector {value!r}")
             check((checked.returncode == 0) == ok, f"gate pipelined selector mishandled {value!r}")
         preflight = step_text(gate, "Validate private staging trial settings")
-        condition = ("        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || "
-                     "(github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || "
-                     "vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != '')) }}")
-        check(condition in preflight.splitlines() and gate.splitlines().count(condition) == 2,
-              "trial preflight and its checkout must run for bootstrap and armed pushes")
+        armed_push = ("(github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || "
+                      "vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != ''))")
+        preflight_if = "        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || " + armed_push + " }}"
+        checkout_if = "        if: ${{ github.event_name == 'workflow_dispatch' || " + armed_push + " }}"
+        checkout = re.search(r"^      - uses: actions/checkout@[^\n]*\n(.*?)(?=^      - |\Z)", gate, re.M | re.S)
+        check(preflight_if in preflight.splitlines(), "trial preflight must run for bootstrap and armed pushes")
+        check(checkout and checkout_if in checkout.group(1).splitlines()
+              and checkout.start() < gate.index("      - name: Admit private trial"),
+              "gate checkout must run before admission on dispatches and armed pushes")
         check("        id: trial" in preflight.splitlines(), "missing trial preflight output ID")
         check("browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}" in gate,
               "the protected gate must supply a default-off browser mode")
         web = job_text(wf_text, "staging-web")
-        check("    needs: [gate, staging-api, staging-stream]" in web.splitlines(),
-              "the web deploy must wait for the API and Stream jobs")
-        web_build = step_text(web, "Build staging web")
+        check("    needs: [gate, staging-web-build, staging-api, staging-stream]" in web.splitlines()
+              and "needs.staging-web-build.result == 'success'" in web,
+              "the web deploy must wait for API, Stream and a successful Web build")
+        web_build = step_text(job_text(wf_text, "staging-web-build"), "Build staging web")
         check("PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}" in web_build,
               "the browser build must use the validated trial gate result")
         readiness = step_text(web, "Verify armed playback deployments")

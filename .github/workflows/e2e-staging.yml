@@ -96,10 +96,10 @@ on:
 permissions:
   contents: read
 
-# Smoke and post-deploy calls share this queue. Use a new group so reruns of
-# historical smoke workflows keep their single-pending policy on e2e-staging.
+# The deploy caller holds the staging write lock throughout post-deploy E2E.
+# Monitor runs only read health and can complete independently.
 concurrency:
-  group: e2e-staging-queued
+  group: ${{ inputs.post_deploy && 'e2e-staging-post-deploy' || 'e2e-staging-queued' }}
   cancel-in-progress: false
   queue: max
 
@@ -143,10 +143,8 @@ jobs:
         if: inputs.post_deploy && steps.staging.outputs.configured == 'true'
         timeout-minutes: 3
         run: |
-          if ! command -v psql >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-client
-          fi
+          psql --version
+          test -r /etc/ssl/certs/ca-certificates.crt
 
       # This environment-only credential is available only in the trusted
       # fixture step before the job installs or executes browser dependencies.
@@ -176,16 +174,10 @@ jobs:
         if: steps.staging.outputs.configured == 'true'
         timeout-minutes: 10
         working-directory: e2e
-        # The hosted image already carries Chromium's libraries; fall back to
-        # an apt install only if a real launch fails.
         run: |
           set -euo pipefail
           npx playwright install --only-shell chromium
-          probe="require('@playwright/test').chromium.launch().then((b) => b.close())"
-          if ! node -e "$probe"; then
-            npx playwright install-deps chromium
-            node -e "$probe"
-          fi
+          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())"
 
       - name: Run synthetic smoke
         id: smoke
