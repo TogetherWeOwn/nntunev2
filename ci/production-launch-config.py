@@ -22,6 +22,7 @@ HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
 STREAM_ORIGIN = "https://stream.nntune.com"
+FULFILMENT_CRON = "*/5 * * * *"
 
 
 def checked(env, key, pattern):
@@ -96,9 +97,15 @@ def api_config(env, *, verified_hyperdrive_ids):
     if mirror_db:
         bindings["MB_DB"] = checked(env, "PRODUCTION_MB_HYPERDRIVE_ID", HYPERDRIVE_ID)
     ingest_arm = optional_arm(env, "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED")
+    fulfilment_arm = optional_arm(env, "REQUEST_FULFILMENT_PRODUCTION_ENABLED")
     if ingest_arm:
         for binding in ("PROGRAMMATIC_INGEST_AUTH_DB", "PROGRAMMATIC_INGEST_WRITER_DB"):
             bindings[binding] = checked(env, f"PRODUCTION_{binding}_ID", HYPERDRIVE_ID)
+    if fulfilment_arm:
+        if not (ingest_arm and mirror_db and optional_arm(env, "PRIVATE_PLAYBACK_PRODUCTION_ENABLED")
+                and env.get("PRODUCTION_REQUEST_FULFILMENT_SHA") == env.get("DEPLOY_SHA")):
+            raise ValueError("Production fulfilment requires the exact API, playback and mirror arms")
+        bindings["REQUEST_FULFILMENT_INGEST_DB"] = checked(env, "PRODUCTION_REQUEST_FULFILMENT_DB_ID", HYPERDRIVE_ID)
     if len(set(bindings.values())) != len(bindings) or set(bindings.values()) != set(verified_hyperdrive_ids):
         raise ValueError("Each production Hyperdrive binding needs its own verified target")
     variables = {
@@ -127,6 +134,8 @@ def api_config(env, *, verified_hyperdrive_ids):
         variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
     if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
         variables["SUBSONIC_REST_ENABLED"] = "1"
+    if fulfilment_arm:
+        variables.update(REQUEST_FULFILMENT_ENABLED="1", REQUEST_FULFILMENT_SOURCE_AUDIO="1")
     return {
         "name": API,
         "main": "build/worker/shim.mjs",
@@ -143,6 +152,7 @@ def api_config(env, *, verified_hyperdrive_ids):
         },
         "vars": variables,
         "hyperdrive": [{"binding": name, "id": target} for name, target in bindings.items()],
+        "triggers": {"crons": [FULFILMENT_CRON] if fulfilment_arm else []},
         **({"services": [{"binding": "STREAM", "service": STREAM}]}
            if variables["PRIVATE_PLAYBACK_ENABLED"] == "true" else {}),
     }
@@ -321,12 +331,41 @@ def kofra_secrets(env, worker, config):
         secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
         if "PROGRAMMATIC_INGEST_POLICY" in secrets:
             shared_namespace(env, secrets)
+        if variables.get("REQUEST_FULFILMENT_ENABLED") == "1":
+            secrets.update(fulfilment_secrets(env, secrets))
     if not secrets:
         raise ValueError("Kofra secrets require an armed production Worker")
     for role, prefix in pairs:
         secrets.update({f"{prefix}_{field}": checked(env, f"KOFRA_S3_{role}_{field}", pattern)
                         for field, pattern in fields.items()})
     return secrets
+
+
+def fulfilment_secrets(env, secrets):
+    owner = json.loads(secrets["PRIVATE_LISTENING_COHORT"])
+    if owner.get("library_scope") is None:
+        raise ValueError("Production fulfilment requires the private catalogue scope")
+    provider = checked(env, "PRODUCTION_MUSIC_SOURCE_BASE_URL",
+                       r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    key = checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}")
+    bearer = checked(env, "PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER", r"ntk_[A-Za-z0-9]{43}")
+    credential = checked(env, "PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID", r"[A-Za-z0-9_-]{1,64}")
+    if (credential == json.loads(secrets["PROGRAMMATIC_INGEST_POLICY"])["credentials"][0]["id"]
+            or bearer == env.get("PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER")):
+        raise ValueError("Production fulfilment needs a separate ingest credential")
+    pepper = secrets["NATIVE_REST_PEPPER_BASE64"]
+    decoded = base64.urlsafe_b64decode(pepper + "=" * (-len(pepper) % 4))
+    digest = hmac.new(decoded, bearer.encode("ascii"), hashlib.sha256).hexdigest()
+    policy = {
+        "environment": owner["library_scope"]["environment_id"],
+        "library": owner["library_scope"]["library_id"],
+        "configuration": env["PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION"],
+        "root_version": env["PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION"],
+        "credentials": [{"id": credential, "hmac_sha256": digest}],
+    }
+    return {"MUSIC_SOURCE_BASE_URL": provider, "MUSIC_SOURCE_API_KEY": key,
+            "REQUEST_FULFILMENT_OWNER_ID": owner["owner_user_id"], "REQUEST_FULFILMENT_INGEST_BEARER": bearer,
+            "REQUEST_FULFILMENT_INGEST_POLICY": json.dumps(policy, separators=(",", ":"), sort_keys=True)}
 
 
 def edge_plan(env):
