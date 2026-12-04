@@ -79,7 +79,7 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
         &self,
         job: &JobId,
         file: &FileId,
-        now_unix: u64,
+        now_unix: &dyn Fn() -> u64,
     ) -> Result<SignedLink, MusicSourceError> {
         let request = self.request(Method::Get, &format!("/v1/jobs/{job}/files"));
         let list: WireFileList = self.call(request).await?;
@@ -104,7 +104,7 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
             url: found.url,
             expires_at_unix: list.expires_at,
         };
-        if !link.is_usable(now_unix) {
+        if !link.is_usable(now_unix()) {
             return Err(MusicSourceError::BadResponse(
                 "signed link expired or too long-lived",
             ));
@@ -259,7 +259,7 @@ mod tests {
         now: u64,
     ) -> Result<SignedLink, MusicSourceError> {
         let (job, file) = (JobId::parse("j1").unwrap(), FileId::parse(file).unwrap());
-        run(client(s).signed_link(&job, &file, now))
+        run(client(s).signed_link(&job, &file, &|| now))
     }
 
     #[test]

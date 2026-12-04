@@ -1,7 +1,4 @@
-//! [`Download`] over the Workers fetch API. Redirects surface as a 3xx
-//! (manual mode) and are refused, so the keyed request never leaves the
-//! source origin. Opening and every body chunk run under a deadline, and
-//! dropping the body aborts the request. Errors carry fixed codes only.
+//! Workers [`Download`] with manual redirects, deadlines, and abort on drop.
 
 use std::time::Duration;
 
@@ -25,9 +22,7 @@ pub const LIVE_DOWNLOAD: WorkerDownload = WorkerDownload {
     chunk_ms: 60_000,
 };
 
-/// Fixed codes by status; only `200` opens. A `403` may be a link that
-/// lapsed in flight (the source answers an expired grant with it), so it is
-/// retried on a fresh grant; a `401` is a refused key.
+/// A `403` may be an expired grant, so retry it on a fresh grant.
 pub fn status_error(status: u16) -> HandoffError {
     match status {
         300..=399 => refuse("download_redirect"),
@@ -52,10 +47,11 @@ impl Download for WorkerDownload {
 
     async fn open(&self, request: HttpRequest) -> Result<Self::Body, HandoffError> {
         let unavailable = || retry("download_unavailable");
-        let refused = || refuse("download_refused");
         let headers = worker::Headers::new();
         for (name, value) in &request.headers {
-            headers.set(name, value).map_err(|_| refused())?;
+            headers
+                .set(name, value)
+                .map_err(|_| refuse("download_refused"))?;
         }
         let mut init = worker::RequestInit::new();
         init.with_method(worker::Method::Get)
@@ -73,14 +69,12 @@ impl Download for WorkerDownload {
             return Err(status_error(response.status_code()));
         }
         let body = response.stream().map_err(|_| unavailable())?;
-        // The guard rides in the stream state: dropping the body aborts.
         let (start, chunk_ms) = ((body, Some(guard)), self.chunk_ms);
         let body = futures_util::stream::unfold(start, move |(mut body, guard)| async move {
             let guard = guard?;
             match within(chunk_ms, body.next()).await {
                 Some(Some(Ok(chunk))) => Some((Ok(chunk), (body, Some(guard)))),
                 Some(None) => None,
-                // A stall or a stream error ends the body with an error.
                 _ => Some((Err(()), (body, None))),
             }
         });
@@ -88,25 +82,20 @@ impl Download for WorkerDownload {
     }
 }
 
-/// Driven by `tests/fulfilment_download_wasm.cjs` over a mocked `fetch`.
 #[cfg(all(target_arch = "wasm32", feature = "staging-body-wasm-test"))]
 mod wasm_test {
     use super::*;
     use nntune_music_source::transport::Method;
     use worker::wasm_bindgen::{self, prelude::*};
 
-    /// Opens `url`, reads at most `take` chunks, then drops the body:
-    /// `error:<code>:<retryable>` or `body:<bytes>:<end|error|open>`.
     #[wasm_bindgen]
     pub async fn fulfilment_download_test(url: String, ms: u32, take: u32) -> String {
-        let (open_ms, chunk_ms, body) = (u64::from(ms), u64::from(ms), None);
-        let headers = vec![("authorization".into(), "Bearer synthetic-key".into())];
-        let method = Method::Get;
+        let (open_ms, chunk_ms) = (u64::from(ms), u64::from(ms));
         let request = HttpRequest {
-            method,
+            method: Method::Get,
             url,
-            headers,
-            body,
+            headers: vec![("authorization".into(), "Bearer synthetic-key".into())],
+            body: None,
         };
         let download = WorkerDownload { open_ms, chunk_ms };
         let mut body = match download.open(request).await {
