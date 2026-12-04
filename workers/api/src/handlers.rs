@@ -30009,15 +30009,11 @@ pub(crate) mod tests {
         assert_eq!(calls[1], ("member".to_owned(), hash));
 
         let refusal = invite_refusal(auth::InviteProblem::IssuerIneligible).body;
-        for (status, paid_until) in [
-            ("active", NOW),
-            ("canceled", NOW + 600),
-            ("past_due", NOW + 600),
-        ] {
+        for (status, seconds_remaining) in [("active", 0), ("canceled", 600), ("past_due", 600)] {
             let mut rows = h.store.playback_subscriptions.borrow_mut();
             let subscription = rows.get_mut("member").unwrap();
             subscription.status = status.into();
-            subscription.paid_through_at_unix = Some(paid_until as i64);
+            subscription.paid_through_at_unix = Some((NOW + seconds_remaining) as i64);
             drop(rows);
             let (denied, _) =
                 signup_with_invite(&h, "signup@example.test", b"signup", 81, Some(code));
