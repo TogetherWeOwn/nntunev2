@@ -26,7 +26,7 @@ tiers:
   # Add ordinary scopes for isolated UI, routine tests and pure implementation.
   # Mixed runtime directories and privileged automation stay T0 by default.
   ordinary: [
-    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/**/*.md", "progress/**/*.md",
+    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/**/*.md",
     "apps/web/README.md", "apps/web/src/**/*.css", "apps/web/src/**/*.test.ts",
     "apps/web/static/icons/*.png", "apps/web/static/fonts/*.woff2",
     "crates/nntune-core/tests/flac_boundaries.rs", "crates/nntune-test-music-source/",
@@ -46,12 +46,13 @@ tiers:
     - ".github/dependabot.yml"
     - ".github/worker-toolchain.json"
     - "**/CODEOWNERS"
-    - "AGENTS.md"
-    - "CLAUDE.md"
+    - "**/AGENTS.md"
+    - "**/AGENTS.override.md"
+    - "**/CLAUDE.md"
     - "CONTRIBUTING.md"
     - "REVIEW.md"
     - "SECURITY.md"
-    - ".claude/"
+    - "**/.claude/**"
     - "**/skills/"
     - "**/settings*.json"
     - ".gitleaks.toml"
