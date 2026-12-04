@@ -231,9 +231,14 @@ The final smoke also requires the serving build SHA.
 
 Keep the owner as the sole allowed human while creating the first app account.
 The first-launch workflow keeps `PRODUCTION_INVITES_REQUIRED=true` and issues
-the bound owner invitation during the protected schema phase. Promote that
-account using the [reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion)
-under its own release admission.
+the bound owner invitation during the protected schema phase. The protected
+API deployment, including arm and disarm after cutover, binds the same mailbox
+as `OWNER_BOOTSTRAP_EMAIL` using the `PRODUCTION_ACCESS_OWNER_EMAIL` secret. With no
+admin in the database, enrollment consumes that issuerless invite, registers
+the passkey and grants the owner the admin role in one transaction. If the owner
+already registered without the bootstrap, use the
+[reviewed first-admin procedure](../ops.md#admin-bootstrap-owner-promotion).
+Keep Access in place until the live API is verified to require invites.
 
 Pin Web and API build IDs, sign in as the owner and load Library. When
 `PRODUCTION_SUBSONIC_ENABLED=true`, configure the dedicated pepper and the

@@ -122,8 +122,8 @@ class StoreRunnerInventoryGuardTests(unittest.TestCase):
         extra.add(runner.PREFIX + "postgres_unlisted_surprise")
         self.assert_rejected_before_execution(extra)
 
-    def test_expected_inventory_has_forty_one_db_cases_and_four_config_cases(self):
-        self.assertEqual(len(runner.EXPECTED), 41)
+    def test_expected_inventory_has_forty_two_db_cases_and_four_config_cases(self):
+        self.assertEqual(len(runner.EXPECTED), 42)
         self.assertIn(
             runner.PREFIX + "postgres_magic_issuance_skips_locked_expired_proof_and_retries",
             runner.EXPECTED,
@@ -150,6 +150,7 @@ class StoreRunnerInventoryGuardTests(unittest.TestCase):
             "postgres_signup_expiry_audit_failure_and_timeout_are_retryable",
             "postgres_registration_invite_claim_stamps_spend_and_invited_by",
             "postgres_registration_invite_claim_survives_issuer_deletion",
+            "postgres_owner_invite_creates_first_admin_atomically",
             "postgres_admin_ingest_upload_accept_then_duplicate_converges",
             "postgres_admin_ingest_rejected_upload_stores_failed_without_original",
             "postgres_admin_ingest_delete_then_reupload_is_fresh",

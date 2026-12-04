@@ -334,6 +334,9 @@ pub struct InviteRecord {
     /// Set by private signup after validating the configured invite.
     #[serde(skip)]
     pub require_active_admin_issuer: bool,
+    /// Set only after matching an issuerless invite to the configured owner.
+    #[serde(skip)]
+    pub owner_bootstrap: bool,
 }
 
 impl InviteRecord {
@@ -362,6 +365,7 @@ impl InviteRecord {
             window_id: None,
             issuer_email: None,
             require_active_admin_issuer: false,
+            owner_bootstrap: false,
         }
     }
 
