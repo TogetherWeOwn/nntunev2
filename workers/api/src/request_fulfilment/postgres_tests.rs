@@ -300,7 +300,7 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
 
     let scoped = PgFulfilmentStore::for_owner(connect().await, owner.to_owned());
     assert!(!admit(&scoped, "rf-private-request", recording, Origin::Human).await);
-    let mut previous = all.get(&feed).await.unwrap().unwrap();
+    let mut previous = all.get(&feed.request_id).await.unwrap().unwrap();
     previous.state = State::Playable;
     assert!(all.save(&previous, 0).await.unwrap());
     let unrelated = "a0a00000-0000-4000-8000-000000000003";
