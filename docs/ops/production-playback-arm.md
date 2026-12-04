@@ -16,7 +16,9 @@ the owner-only policy with a key-field `owner_user_id`, up to eight
 playback pins. Playback stops at that deadline until a new arm. Only the arm
 phases read these values.
 Use an ownerless catalogue library for playback and a separate owner-bound
-library for programmatic uploads. The arms share environment, configuration,
+library for programmatic uploads. Establish the playback namespace with a
+`NULL` owner under the protected database change for the same environment.
+The arms share environment, configuration,
 root version and media root key. Both Workers carry
 `PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT`, an HMAC keyed by the
 root key over the other three secrets, so readback can prove they match.

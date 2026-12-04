@@ -370,4 +370,4 @@ sha256 = "e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6"
 [[migration]]
 file = "0073_production_private_publication.sql"
 target = "app"
-sha256 = "0410a6abc451e8b277aea45e58389e8c9320b3593e061a159164033a2ffc3d37"
+sha256 = "97eb8c7ad6e2695a4423e66dbf660c3bb2374ce8174f4b538b48661164af86dc"

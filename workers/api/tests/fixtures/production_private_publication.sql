@@ -17,7 +17,9 @@ BEGIN
     IF has_column_privilege('nntune_launch_runtime', 'public.service_accounts', 'user_id', 'UPDATE')
        OR has_column_privilege('nntune_launch_runtime', 'public.service_accounts', 'max_concurrent_streams', 'UPDATE')
        OR has_any_column_privilege('nntune_launch_runtime', 'public.service_accounts', 'INSERT, REFERENCES')
-       OR has_table_privilege('nntune_launch_runtime', 'public.service_accounts', 'DELETE, TRUNCATE, TRIGGER') THEN
+       OR has_table_privilege('nntune_launch_runtime', 'public.service_accounts', 'DELETE, TRUNCATE, TRIGGER')
+       OR has_any_column_privilege('publication_fixture_bystander', 'public.service_accounts', 'SELECT, INSERT, UPDATE, REFERENCES')
+       OR has_table_privilege('publication_fixture_bystander', 'public.service_accounts', 'DELETE, TRUNCATE, TRIGGER') THEN
         RAISE EXCEPTION 'Runtime can change a service account plan';
     END IF;
 END

@@ -998,6 +998,8 @@ jobs:
             -c 'CREATE ROLE publication_fixture_bystander NOLOGIN'
           psql "$base/nntunev2_production" -X -v ON_ERROR_STOP=1 --single-transaction \
             -c 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO nntune_launch_runtime, publication_fixture_bystander' \
+            -c 'GRANT ALL ON public.service_accounts TO nntune_launch_runtime, publication_fixture_bystander' \
+            -c 'GRANT UPDATE (max_concurrent_streams) ON public.service_accounts TO publication_fixture_bystander' \
             -f migrations/0073_production_private_publication.sql \
             -f workers/api/tests/fixtures/production_private_publication.sql
       - name: Rehearse private trial role isolation on disposable PostgreSQL

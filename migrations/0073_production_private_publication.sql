@@ -91,6 +91,19 @@ BEGIN
                        'public.private_library_admissions, public.service_accounts FROM %I',
                        pg_get_userbyid(grantee.role_id));
     END LOOP;
+    -- Standalone column grants on the existing plan table are separate from relacl.
+    FOR grantee IN
+        SELECT DISTINCT acl.grantee AS role_id, a.attname AS column_name
+          FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid
+          CROSS JOIN LATERAL aclexplode(a.attacl) acl
+         WHERE c.oid = 'public.service_accounts'::regclass
+           AND a.attnum > 0 AND NOT a.attisdropped AND acl.grantee <> c.relowner
+    LOOP
+        EXECUTE format('REVOKE ALL (%I) ON public.service_accounts FROM %s',
+                       grantee.column_name,
+                       CASE WHEN grantee.role_id = 0 THEN 'PUBLIC'
+                            ELSE quote_ident(pg_get_userbyid(grantee.role_id)) END);
+    END LOOP;
 
     GRANT SELECT ON public.storage_s3_locator_intents, public.catalogue_s3_sources,
         public.private_library_admissions TO nntune_launch_runtime;
