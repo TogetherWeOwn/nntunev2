@@ -12,13 +12,15 @@ on:
         description: Full protected main commit
         required: true
         type: string
-
+concurrency:
+  group: worker-5xx-${{ inputs.phase }}
+  cancel-in-progress: false
 permissions:
   contents: read
-  actions: read
-
+  actions: read # Verify CI and disposable proof jobs on the approved SHA.
 jobs:
   preflight:
+    name: 5xx alert release preflight
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -53,7 +55,6 @@ jobs:
     needs: preflight
     if: inputs.phase == 'proof'
     environment: staging
-    concurrency: worker-5xx-proof
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
