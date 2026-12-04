@@ -6,7 +6,7 @@
 version: 2
 default_tier: sensitive
 
-sensitive_suffixes: [.sql, .pem, .p12, .key]
+sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts, .server.js, .server.mjs, .pem, .p12, .key]
 sensitive_stems: [webauthn, passkey, sigv4]
 sensitive_names: [auth, authn, authz, authentication, authorization, authenticate,
   authenticated, authorize, authorized, oauth, reauth, reauthenticate,
@@ -14,21 +14,33 @@ sensitive_names: [auth, authn, authz, authentication, authorization, authenticat
   billing, payment, payments, stripe, checkout, subscription, subscriptions, webhook,
   entitlement, entitlements, membership, credential, credentials, secret, secrets,
   vault, crypto, encrypt, decrypt, encryption, keyring, keystore, signing, signer,
-  signature, grant, grants, jwt, hmac, hkdf, nonce, oidc, mfa, totp, token, cookie,
+  signature, grant, grants, jwt, hmac, hkdf, nonce, oidc, mfa, totp, token, apikey, apikeys, cookie,
   cookies, csrf, password, passwords, privilege, permissions, acl, rbac,
   access, cors, csp, security, privacy, admin, erasure, gdpr, retention,
-  migration, migrations, ruleset, rulesets, custody, backup]
+  migration, migrations, ruleset, rulesets, custody, backup, hyperdrive, gate]
 
 tiers:
-  # Other automation falls to T0 unless its purpose is separately classified.
+  # Add ordinary scopes for isolated UI, routine tests and pure implementation.
+  # Mixed runtime directories and privileged automation stay T0 by default.
   ordinary: [
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/", "progress/",
     "apps/web/README.md", "apps/web/playwright.config.ts", "apps/web/tsconfig.json",
-    "apps/web/src/", "apps/web/static/", "apps/web/tests/",
-    "crates/", "workers/", "containers/", "e2e/", "fixtures/", "scripts/",
-    ".github/scripts/test_*.py", ".github/scripts/docs_*_lint.py",
-    ".github/scripts/check_web_bundle_budget.py", ".github/scripts/check_web_initial_js.py",
-    ".github/scripts/report_worker_wasm_sizes.py", "ci/test_incident_report.py",
+    "apps/web/src/**/*.css", "apps/web/src/**/*.test.*", "apps/web/tests/",
+    "apps/web/src/lib/attributions/", "apps/web/src/lib/design/", "apps/web/src/lib/discovery/",
+    "apps/web/src/lib/interactions/", "apps/web/src/lib/player/*.svelte", "apps/web/src/lib/shell/toasts.ts",
+    "apps/web/src/lib/library/filter.ts", "apps/web/src/lib/library/group.ts",
+    "apps/web/src/lib/library/order.ts", "apps/web/src/lib/library/selection.ts",
+    "apps/web/src/routes/search/", "apps/web/src/routes/now-playing/",
+    "apps/web/static/icons/", "apps/web/static/fonts/", "apps/web/static/placeholder-artwork.svg",
+    "crates/*/README.md", "crates/*/tests/", "crates/nntune-test-*/",
+    "crates/nntune-core/src/flac_*.rs", "crates/nntune-core/src/transcode.rs",
+    "crates/nntune-popular-feed/src/matching*", "crates/nntune-popular-feed/src/plan*",
+    "workers/*/tests/", "workers/*/README.md",
+    "workers/stream/src/yenc.rs", "workers/ingest/src/audio_grouping.rs",
+    "containers/genre-*/", "containers/*/README.md", "containers/*/tests/",
+    "e2e/README.md", "fixtures/subsonic/", "fixtures/synthetic-audio/",
+    "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
+    ".github/scripts/test_*.py", "ci/test_incident_report.py",
   ]
 
   sensitive:
@@ -36,6 +48,13 @@ tiers:
     - ".github/review-tiers.yml"
     - ".github/pull_request_template.md"
     - ".github/workflows/"
+    - ".github/scripts/test_review_tier.py"
+    - ".github/scripts/test_alerts_staging.py"
+    - ".github/scripts/test_workflow_policy_hardening.py"
+    - ".github/scripts/test_ci_fixture_secrets.py"
+    - ".github/scripts/test_ci_public_pr_security.py"
+    - ".github/scripts/test_ci_required_check_concurrency.py"
+    - ".github/scripts/test_worker_build_workflow.py"
     - ".github/worker-toolchain.json"
     - "**/CODEOWNERS"
     - "AGENTS.md"
@@ -79,10 +98,12 @@ tiers:
     - "**/wrangler*.toml*"
     - "**/.env*"
     - "config/"
-    - "e2e/helpers/accounts.ts"
+    - "e2e/playwright*.config.*"
+    - "e2e/helpers/"
+    - "e2e/fixtures/"
     - "e2e/private-staging/"
-    - "e2e/playwright.private-*.config.ts"
-    - "e2e/scripts/enforce-journey-evidence.mjs"
+    - "e2e/scripts/"
+    - "e2e/tests/"
     - "fixtures/cc0/"
     - "containers/mb-import/*deploy*"
     - "containers/mb-import/mirror-approvals.json"
@@ -95,72 +116,19 @@ tiers:
     - "**/sql/"
     - "**/db/"
     - "**/migrations/"
-    - "**/*api_key.*"
-    - "**/*service_key.*"
-    - "**/*private_key.*"
-    - "crates/nntune-ssrf-guard/src/"
-    - "crates/nntune-subsonic/src/app.rs"
-    - "crates/nntune-subsonic/src/routes.rs"
-    - "workers/api/src/handlers.rs"
-    - "workers/api/src/handlers/private_trial.rs"
-    - "workers/api/src/handlers/private_trial/"
-    - "workers/api/src/lib.rs"
-    - "workers/api/src/worker_entry.rs"
-    - "workers/api/src/native_rest.rs"
-    - "workers/api/src/magic_redemption*"
-    - "workers/api/src/random.rs"
-    - "workers/api/src/rotation.rs"
-    - "workers/api/src/field_envelope.rs"
-    - "workers/api/src/ledger.rs"
-    - "workers/api/src/plan_limits.rs"
-    - "workers/api/src/rate_limit.rs"
-    - "workers/api/src/postgres.rs"
-    - "workers/api/src/private_*.rs"
-    - "workers/api/src/listen_history*.rs"
-    - "workers/api/src/history_key.rs"
-    - "workers/api/src/music_source_runtime.rs"
-    - "workers/api/src/subsonic_lifecycle.rs"
-    - "workers/api/src/subsonic_pg.rs"
-    - "workers/api/src/track_requests*.rs"
-    - "workers/api/src/request_fulfilment.rs"
-    - "workers/api/src/request_fulfilment/regrant.rs"
-    - "workers/api/src/request_fulfilment/publication.rs"
-    - "workers/api/src/request_fulfilment/runtime_ingest.rs"
-    - "workers/api/src/request_fulfilment/worker_download.rs"
-
-    # Private media authorization and integrity.
-    - "crates/nntune-core/src/digest_*.rs"
-    - "crates/nntune-core/src/media_envelope*"
-    - "crates/nntune-core/src/origin_sealer.rs"
-    - "crates/nntune-core/src/provider_authority_store.rs"
-    - "crates/nntune-core/src/s3_*.rs"
-    - "crates/nntune-music-source/src/callback.rs"
-    - "crates/nntune-music-source/src/client*.rs"
-    - "crates/nntune-music-source/src/config.rs"
-    - "crates/nntune-music-source/src/link.rs"
-    - "crates/nntune-music-source/src/transport.rs"
-    - "crates/nntune-logging/src/lib.rs"
-    - "workers/api/src/browser_playback_relay.rs"
-    - "workers/api/src/playback.rs"
-    - "workers/api/src/storage_digest_read*"
-    - "workers/api/src/storage_digest_read/"
-    - "workers/stream/src/enrolled_playback*"
+    - "**/*_key.*"
+    - "workers/**/keys.*"
+    - "workers/**/tokens.*"
+    - "**/tests/support/"
+    - "workers/api/tests/fixtures/"
+    - "workers/api/tests/*storage_digest*"
+    - "workers/api/tests/*staging*"
+    - "workers/api/src/"
     - "workers/stream/src/enrolled_playback/"
-    - "workers/stream/src/original_play*"
     - "workers/stream/src/original_play/"
-    - "workers/stream/src/play.rs"
-    - "workers/stream/src/play_route.rs"
-    - "workers/stream/src/r2_play.rs"
-    - "workers/stream/src/routes.rs"
-    - "workers/stream/src/runtime.rs"
-    - "workers/ingest/src/lib.rs"
-    - "workers/ingest/src/dispatch.rs"
-    - "workers/ingest/src/multipart/s3_*.rs"
-    - "workers/mb/src/art/upstream.rs"
-    - "workers/mb/src/snapshot.rs"
-    - "scripts/programmatic_ingest_smoke.cjs"
 
     # Browser session, edge privacy and protected entry points.
+    - "apps/web/src/app.html"
     - "apps/web/src/env.ts"
     - "apps/web/src/hooks.*"
     - "apps/web/src/service-worker.*"
@@ -172,9 +140,13 @@ tiers:
     - "apps/web/src/lib/api/client.ts"
     - "apps/web/src/lib/library/cache.ts"
     - "apps/web/src/lib/library/refresh.ts"
+    - "apps/web/src/lib/player/AppPlayer.svelte"
+    - "apps/web/src/lib/player/NativeAudio.svelte"
+    - "apps/web/src/lib/player/NativePlayer.svelte"
     - "apps/web/src/lib/player/cacheHeaders.ts"
     - "apps/web/src/lib/shell/public-routes.ts"
     - "apps/web/src/lib/observability/web-analytics.ts"
     - "apps/web/static/_headers"
     - "apps/web/static/_redirects"
+    - "apps/web/static/appearance-init.js"
     - "apps/web/static/rum-init.js"

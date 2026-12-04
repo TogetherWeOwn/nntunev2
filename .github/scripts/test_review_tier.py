@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 import unittest
 
 import yaml
@@ -22,7 +23,8 @@ class ReviewTierTest(unittest.TestCase):
             ".github/rulesets/main.json", ".github/workflows/ci.yml",
             ".github/workflows/deploy-production.yml", ".github/worker-toolchain.json",
             ".github/scripts/check_worker_upload.py", "ci/staging_admission.py",
-            "e2e/scripts/enforce-journey-evidence.mjs", "fixtures/cc0/publish.py",
+            ".github/scripts/test_review_tier.py", ".github/scripts/check_web_bundle_budget.py",
+            ".github/scripts/check_web_initial_js.py", "fixtures/cc0/publish.py",
             "migrations/manifest.toml", "migrations/0064_mb_cc0_refresh_state.sql",
             "containers/mb-import/mirror-approvals.json", "workers/api/Cargo.lock",
             "workers/api/tests/.cargo/config.toml", "workers/api/tests/sql/query.rs",
@@ -31,18 +33,23 @@ class ReviewTierTest(unittest.TestCase):
             "workers/api/src/handlers.rs", "workers/api/src/worker_entry.rs",
             "workers/api/src/plan_limits.rs", "workers/api/src/billing.rs",
             "workers/api/src/paid_invite_billing.rs", "workers/api/src/webauthn.rs",
+            "workers/api/src/subsonic_http.rs", "workers/ingest/src/newznab.rs",
             "workers/ingest/src/caller_auth.rs", "apps/web/src/lib/OAuth2Client.ts",
             "apps/web/src/lib/api/client.ts", "apps/web/src/lib/library/cache.ts",
             # Credentials, member data and private playback.
             "workers/api/src/account_deletion.rs", "scripts/account_export.py",
             "workers/api/src/listen_history_controls.rs", "workers/api/src/rotation.rs",
+            "workers/api/src/library.rs", "workers/api/src/preference_rows.rs",
+            "workers/api/src/taste_signal.rs", "workers/api/src/realtime_presence.rs",
             "crates/nntune-core/src/s3_signing.rs", "crates/nntune-core/src/digest_enrollment.rs",
             "workers/api/src/private_browser_receipt.rs", "workers/stream/src/enrolled_playback/route/worker.rs",
             # Access, privacy and request trust boundaries.
             "apps/web/wrangler.toml", "apps/web/static/_headers", "apps/web/static/rum-init.js",
+            "apps/web/src/app.html", "apps/web/static/appearance-init.js", "apps/web/src/lib/signed-in-email.ts",
             "apps/web/src/hooks.server.ts", "apps/web/src/routes/+layout.server.ts",
             "apps/web/src/routes/api/ready/+server.ts", "apps/web/src/routes/home/+page.server.js",
             "apps/web/src/routes/home/+layout.server.mjs", "workers/mb/src/art/upstream.rs",
+            "workers/mb/src/lib.rs", "workers/stream/src/lib.rs", "containers/mb-import/live_projection.py",
         ))
 
     def test_ordinary_paths(self):
@@ -51,12 +58,20 @@ class ReviewTierTest(unittest.TestCase):
             "docs/adr/0015-standard-s3-storage-boundary.md", "docs/design/player.md",
             "apps/web/src/lib/design/tokens.css", "apps/web/src/lib/design/tokens.test.ts",
             "apps/web/src/lib/player/VolumeControls.svelte", "apps/web/static/placeholder-artwork.svg",
-            "apps/web/tests/accessibility-axe.spec.ts", "e2e/tests/player-seek.spec.ts",
-            ".github/scripts/test_ci_pnpm_retry.py", ".github/scripts/docs_link_lint.py",
+            "apps/web/tests/accessibility-axe.spec.ts", "e2e/README.md",
+            ".github/scripts/test_ci_pnpm_retry.py", "workers/api/tests/test_api_acceptance.py",
             "workers/stream/src/yenc.rs", "workers/ingest/src/audio_grouping.rs",
             "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
             "fixtures/subsonic/getAlbum.json", "scripts/genre_root_coverage.py",
         ))
+
+    def test_privileged_journey_paths(self):
+        # Release jobs can execute specs, helpers and runner configs beneath e2e.
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "e2e"], cwd=ROOT)
+        paths = tracked.decode("utf-8").split("\0")[:-1]
+        self.assertIn("e2e/playwright.config.ts", paths)
+        self.assertIn("e2e/helpers/private-staging-fixture.ts", paths)
+        self.assert_floor("T0", [path for path in paths if not path.endswith("/README.md")])
 
     def test_highest_floor_applies_across_paths(self):
         paths = ["workers/api/src/session.rs", "README.md"]
