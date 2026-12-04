@@ -270,7 +270,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .is_none());
     let load = async |enabled| {
         service
-            .load_for_stream(&writer, grant, scope, SystemTime::now, enabled)
+            .load_for_stream(&writer, grant, scope, SystemTime::now, enabled, false)
             .await
             .unwrap()
     };

@@ -42,6 +42,8 @@ struct ReceiptPins {
     account_session: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subsonic_credential: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service_credential: Option<String>,
     play: String,
     tab: String,
     epoch: u64,
@@ -64,25 +66,35 @@ impl PlaybackCaller {
             Self::Subsonic(credential) => {
                 crate::subsonic_dispatch::compat_session_id(user, credential)
             }
+            Self::ServiceKey(credential) => format!("service:{credential}"),
         }
     }
 
     fn credential(&self) -> Option<&str> {
         match self {
-            Self::Browser(_) => None,
             Self::Subsonic(id) => Some(id),
+            Self::Browser(_) | Self::ServiceKey(_) => None,
+        }
+    }
+
+    fn service_credential(&self) -> Option<&str> {
+        match self {
+            Self::ServiceKey(id) => Some(id),
+            Self::Browser(_) | Self::Subsonic(_) => None,
         }
     }
 
     fn compatible_with(&self, user: &str, pins: &ReceiptPins) -> bool {
         pins.subsonic_credential.as_deref() == self.credential()
+            && pins.service_credential.as_deref() == self.service_credential()
             && pins.account_session == self.account_session(user)
     }
 
     fn expires_at(&self) -> u64 {
         match self {
             Self::Browser(claims) => claims.expires_at,
-            Self::Subsonic(_) => u64::MAX,
+            // Every resolve re-checks the key and the owner's admission.
+            Self::Subsonic(_) | Self::ServiceKey(_) => u64::MAX,
         }
     }
 }
@@ -112,6 +124,14 @@ async fn current(
         return Ok(None);
     };
     let raw: Option<&str> = row.try_get(0).map_err(|_| StoreError)?;
+    matching_pins(lease, raw)
+}
+
+/// The receipt only when its play, holder, epoch and expiry match the lease.
+fn matching_pins(
+    lease: LeaseRow,
+    raw: Option<&str>,
+) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
     let Some(raw) = raw else {
         return Ok(None);
     };
@@ -121,6 +141,40 @@ async fn current(
         && pins.epoch == lease.epoch
         && pins.expires_at == lease.expires_at)
         .then_some((lease, pins)))
+}
+
+/// The receipt held by `play` in an extra lease slot (migration 0071).
+async fn current_slot(
+    db: &impl PgQuery,
+    user: &str,
+    play: &str,
+) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
+    let row = db
+        .query_typed_opt(
+            "SELECT session_id, track_id, play_id, epoch, expires_at, continuation_deadline, browser_receipt::text AS receipt FROM public.playback_lease_slots WHERE user_id = $1 AND play_id = $2",
+            &[(&user, Type::TEXT), (&play, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let seconds = |column| {
+        let value: i64 = row.try_get(column).map_err(|_| StoreError)?;
+        u64::try_from(value).map_err(|_| StoreError)
+    };
+    let lease = LeaseRow {
+        session_id: row.try_get("session_id").map_err(|_| StoreError)?,
+        track_id: row.try_get("track_id").map_err(|_| StoreError)?,
+        play_id: row.try_get("play_id").map_err(|_| StoreError)?,
+        epoch: seconds("epoch")?,
+        expires_at: seconds("expires_at")?,
+        continuation_deadline: seconds("continuation_deadline")?,
+    };
+    if !is_browser_play(&lease.play_id) {
+        return Ok(None);
+    }
+    matching_pins(lease, row.try_get("receipt").map_err(|_| StoreError)?)
 }
 
 fn duration(row: &tokio_postgres::Row) -> Result<Option<NonZeroU64>, StoreError> {
@@ -196,7 +250,9 @@ impl PrivatePlayback<'_> {
             user_id: user.into(),
             session_binding: match caller {
                 PlaybackCaller::Browser(claims) => session_binding(claims),
-                PlaybackCaller::Subsonic(_) => pins.account_session.clone(),
+                PlaybackCaller::Subsonic(_) | PlaybackCaller::ServiceKey(_) => {
+                    pins.account_session.clone()
+                }
             },
             lease,
             artifact_sha256: digest,
@@ -240,7 +296,9 @@ impl PrivatePlayback<'_> {
     }
 
     /// Recover the caller only from the committed receipt and bind it to the
-    /// exact reconstructed bearer. Subsonic receipts require the mount flag.
+    /// exact reconstructed bearer. Subsonic receipts require the mount flag;
+    /// service-key receipts and extra lease slots require headless playback.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn load_for_stream(
         &self,
         db: &impl PgQuery,
@@ -248,14 +306,27 @@ impl PrivatePlayback<'_> {
         scope: BrowserScope<'_>,
         now: impl Fn() -> SystemTime,
         subsonic_enabled: bool,
+        headless_enabled: bool,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let Some(user) = stream_grant_user(self.grant_secret, bearer, seconds(now())?) else {
+        let Some((user, play)) = stream_grant_user(self.grant_secret, bearer, seconds(now())?)
+        else {
             return Ok(None);
         };
-        let Some((lease, pins)) = current(db, &user).await? else {
+        // Slot 0 first, exactly as before; an extra slot only when headless.
+        let (found, extra_slot) = match current(db, &user).await? {
+            Some(found) if found.0.play_id == play => (Some(found), false),
+            _ if headless_enabled => (current_slot(db, &user, &play).await?, true),
+            _ => (None, false),
+        };
+        let Some((lease, pins)) = found else {
             return Ok(None);
         };
-        let caller = if let Some(id) = pins.subsonic_credential.as_ref() {
+        let caller = if let Some(id) = pins.service_credential.as_ref() {
+            if !headless_enabled {
+                return Ok(None);
+            }
+            PlaybackCaller::ServiceKey(id.clone())
+        } else if let Some(id) = pins.subsonic_credential.as_ref() {
             if !subsonic_enabled {
                 return Ok(None);
             }
@@ -279,7 +350,13 @@ impl PrivatePlayback<'_> {
         }) else {
             return Ok(None);
         };
-        let lease = query_playback_lease_row(db, &user).await?;
+        let lease = if extra_slot {
+            current_slot(db, &user, &play)
+                .await?
+                .map(|(lease, _)| lease)
+        } else {
+            query_playback_lease_row(db, &user).await?
+        };
         Ok(
             (lease.as_ref() == Some(&receipt.relay.lease) && now() < receipt.music.grant_deadline)
                 .then_some(receipt),
@@ -467,6 +544,7 @@ impl PrivatePlayback<'_> {
                 ReceiptPins {
                     account_session: caller.account_session(user),
                     subsonic_credential: caller.credential().map(str::to_owned),
+                    service_credential: None,
                     play,
                     tab: tab.clone(),
                     epoch: 0,
@@ -538,7 +616,8 @@ impl PrivatePlayback<'_> {
     }
 }
 
-fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<String> {
+/// The signed `(user, play)` of a live v4 browser-shaped grant.
+fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, String)> {
     if bearer.len() > 1800 {
         return None;
     }
@@ -570,7 +649,7 @@ fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<String> {
     {
         return None;
     }
-    Some(user.into())
+    Some((user.into(), play.into()))
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -590,8 +669,8 @@ mod tests {
         let digest = "a".repeat(64);
         let grant = mint_grant(&key, "member", "track", &play, 1, 120, &digest).unwrap();
         assert_eq!(
-            stream_grant_user(&key, &grant.token, 119).as_deref(),
-            Some("member")
+            stream_grant_user(&key, &grant.token, 119),
+            Some(("member".into(), play.clone()))
         );
         assert!(stream_grant_user(&key, &grant.token, 120).is_none());
         assert!(stream_grant_user(&[17; 32], &grant.token, 119).is_none());
@@ -640,6 +719,7 @@ mod tests {
                     &grant.token,
                     scope,
                     || UNIX_EPOCH + Duration::from_secs(119),
+                    false,
                     false,
                 )
                 .await

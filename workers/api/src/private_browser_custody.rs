@@ -191,7 +191,14 @@ async fn serve(
         async {
             let mut db = store.connect().await?;
             let Some(receipt) = playback
-                .load_for_stream(&db, bearer, scope, now, subsonic_enabled)
+                .load_for_stream(
+                    &db,
+                    bearer,
+                    scope,
+                    now,
+                    subsonic_enabled,
+                    cfg.headless_playback,
+                )
                 .await?
             else {
                 return Ok(None);
