@@ -14,6 +14,8 @@ mod handoff;
 mod handoff_tests;
 #[cfg(test)]
 mod live_stub_tests;
+#[cfg(test)]
+mod live_tick_tests;
 mod matching;
 #[cfg(test)]
 mod matching_tests;
@@ -41,6 +43,7 @@ mod regrant;
 mod review;
 #[cfg(test)]
 mod review_tests;
+mod scheduled;
 mod seams;
 mod transitions;
 mod worker;
@@ -64,6 +67,7 @@ pub use pull::{download_request, held_to, verify_stream, VerifiedFile, MAX_FILE_
 pub use queue::{enqueue_request, on_source_callback, EnqueueOutcome, Requester};
 pub use regrant::{regrant_error, SourceRegrant};
 pub use review::{review, ReviewDecision, ReviewOutcome};
+pub use scheduled::{run_tick_scheduled, ScheduledTick};
 pub use transitions::POLL_SECS;
 pub use worker::{run_tick, TickReport};
 pub use worker_download::{status_error, WorkerDownload, LIVE_DOWNLOAD};

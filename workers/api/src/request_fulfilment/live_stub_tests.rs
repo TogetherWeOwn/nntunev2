@@ -60,7 +60,7 @@ impl HttpTransport for Wire {
     async fn sleep_ms(&self, _ms: u32) {}
 }
 
-fn pulled(wire: &Wire) -> PulledFile {
+pub(super) fn pulled(wire: &Wire) -> PulledFile {
     let source = wire.source(KEY);
     let fetch = FetchRequest {
         kind: FetchKind::Track,
