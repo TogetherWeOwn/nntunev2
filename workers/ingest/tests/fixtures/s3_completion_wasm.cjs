@@ -59,7 +59,9 @@ async function verifySignedRequest(request, method, query, operationHeaders, obj
   assert.equal(request.url, `https://fixture.test:8443${path}${query ? `?${query}` : ''}`);
   assert.equal(request.method, method);
   assert.equal(request.redirect, 'manual');
-  assert.equal(request.cache, 'no-store');
+  assert.equal(request.cache, 'default');
+  assert.equal(request.headers.get('cache-control'), null);
+  assert.equal(request.headers.get('pragma'), null);
   assert.equal(request.headers.get('accept-encoding'), 'identity');
   const body = Buffer.from(await request.arrayBuffer());
   const payload = sha256(body);

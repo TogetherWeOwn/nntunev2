@@ -67,7 +67,9 @@ async function exercise(scenario = {}) {
   for (const [index, request] of requests.entries()) {
     const [, pin] = expected[index];
     assert.equal(request.redirect, 'manual');
-    assert.equal(request.cache, 'no-store');
+    assert.equal(request.cache, 'default');
+    assert.equal(request.headers.get('cache-control'), null);
+    assert.equal(request.headers.get('pragma'), null);
     assert.equal((await request.arrayBuffer()).byteLength, 0);
     const fields = {
       host: 'fixture.test:8443',
@@ -187,6 +189,8 @@ test('synthetic TLS origin checks signed headers and refuses ambiguous wire repl
       }));
       assert.equal(line, `${method} ${path}?${queryFor(pin)} HTTP/1.1`);
       assert.equal(headers.get('host'), host);
+      // The standalone TLS adapter writes these itself; the Worker fetch
+      // path is checked for their absence above.
       assert.equal(headers.get('cache-control'), 'no-cache, no-store');
       assert.equal(headers.get('pragma'), 'no-cache');
       const signed = { host, 'x-amz-date': headers.get('x-amz-date'),

@@ -29,7 +29,9 @@ const reconfirm = (bucket) => async (t) => {
     assert.equal(request.url, `https://fixture.test:8443${path}?${query}`);
     assert.equal(request.method, method);
     assert.equal(request.redirect, 'manual');
-    assert.equal(request.cache, 'no-store');
+    assert.equal(request.cache, 'default');
+    assert.equal(request.headers.get('cache-control'), null);
+    assert.equal(request.headers.get('pragma'), null);
     assert.equal((await request.arrayBuffer()).byteLength, 0);
     const fields = {
       host: 'fixture.test:8443',
@@ -79,7 +81,7 @@ test('requires a fresh exact-version HEAD after the first absence read fails', a
   });
 
   const retry = () => cleanup(bucket, mediaKey, mediaVersion, sidecarKey, pageVersion);
-  const mediaAttempt = [['DELETE', media, 'no-store'], ['HEAD', media, 'no-store']];
+  const mediaAttempt = [['DELETE', media, 'default'], ['HEAD', media, 'default']];
   await assert.rejects(retry(), (error) => error === 'Unconfirmed');
   assert.deepEqual(requests, mediaAttempt);
   await assert.rejects(retry(), (error) => error === 'Unconfirmed');
@@ -88,7 +90,7 @@ test('requires a fresh exact-version HEAD after the first absence read fails', a
   mediaHeadStatus = 404;
   await retry();
   assert.deepEqual(requests, [...mediaAttempt, ...mediaAttempt, ...mediaAttempt,
-    ['DELETE', page, 'no-store'], ['HEAD', page, 'no-store']]);
+    ['DELETE', page, 'default'], ['HEAD', page, 'default']]);
 });
 
 test('preserves transport refusal for a foreign bucket', async (t) => {

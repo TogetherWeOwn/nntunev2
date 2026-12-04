@@ -29,6 +29,9 @@ function verifyGet(req, host, page = false, range = 'bytes=65600-65616', bucket 
   // Undici also appends identity automatically for a ranged request.
   assert.match(req.headers['accept-encoding'], /^identity(?:, identity)?$/);
   assert.equal(req.headers['x-amz-content-sha256'], hash(''));
+  // Kofra refuses unsigned object metadata such as cache-control.
+  assert.equal(req.headers['cache-control'], undefined);
+  assert.equal(req.headers.pragma, undefined);
   const date = req.headers['x-amz-date'];
   assert.match(date, /^\d{8}T\d{6}Z$/);
   const signed = page ? 'host;x-amz-content-sha256;x-amz-date' : 'host;range;x-amz-content-sha256;x-amz-date';
