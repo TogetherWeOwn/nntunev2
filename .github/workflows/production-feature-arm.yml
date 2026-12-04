@@ -42,7 +42,7 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -151,6 +151,7 @@ jobs:
           # The ingest arm installs the shared native REST keyring, which also enables the
           # owner's /v1/credentials endpoints, so it needs its own exact-SHA approval.
           KEYRING_SHA: ${{ vars.PRODUCTION_NATIVE_REST_KEYRING_SHA }}
+          HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}

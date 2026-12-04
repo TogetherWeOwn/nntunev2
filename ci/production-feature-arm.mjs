@@ -36,6 +36,14 @@ const STREAM_ORIGIN = 'https://stream.' + DOMAIN;
 const HEADLESS = { HEADLESS_PLAYBACK: '1', STREAM_PUBLIC_ORIGIN: STREAM_ORIGIN };
 const headless = (env, armed) => armed && env.HEADLESS_PLAYBACK_PRODUCTION_ENABLED === 'true';
 
+// The advertised hostname must be the production Stream's only custom domain mapping, not another Worker.
+export async function checkStreamDomain(api, account) {
+  const host = new URL(STREAM_ORIGIN).hostname;
+  const { result } = await api(`/accounts/${account}/workers/domains?hostname=${host}`);
+  requireMatch(Array.isArray(result) && result.length === 1 && result[0].hostname === host &&
+    result[0].service === STREAM && result[0].environment === 'production', 'Production stream domain differs');
+}
+
 // The armed Worker must carry the custody fingerprint this job rendered, when the job rendered one.
 function fingerprint(byName, env) {
   const value = byName.get('PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT')?.text;
@@ -201,6 +209,7 @@ export async function checkFeatureApi(api, env, armed) {
   }
   requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
     : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
+  if (headless(env, armed)) await checkStreamDomain(api, account);
   const { result: settings } = await api(live.path + '/settings');
   requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
   return live;
@@ -307,6 +316,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   if (check === 'stream-readback') return checkFeatureStream(api, env, state === 'arm');
   if (check === 'verify') {
     if (state === 'arm' && playback(env)) await checkFeatureStream(api, env, true);
+    if (headless(env, state === 'arm')) await checkStreamDomain(api, account);
     const host = env.PRODUCTION_DB_HOST;
     await checkHyperdriveCa(api, account, hyperdriveTlsPolicy(env).ca_certificate_id);
     await checkHyperdrive(api, { account, host, user: env.PRODUCTION_DB_RUNTIME_LOGIN,

@@ -76,7 +76,10 @@ playback arm (which installs `PLAY_GRANT_SECRET`). The rendered API config then
 carries `HEADLESS_PLAYBACK = "1"` and
 `STREAM_PUBLIC_ORIGIN = "https://stream.nntune.com"`. Any other value fails
 the render, and an empty or `false` value leaves both unset. Readback requires
-both vars exactly when the variable is `true`, and refuses them otherwise. The
+both vars exactly when the variable is `true`, and refuses them otherwise.
+Preflight refuses the variable when it is set at repository or organization
+scope. Before the deploy and again in readback, Cloudflare's domain inventory
+must map `stream.nntune.com` only to the production `nntune-stream`. The
 armed smoke also requires `GET https://stream.nntune.com/play/feature-arm-smoke`
 without a grant to answer 401. That proves only that the origin is attached and
 holds the grant secret, not that any track plays.

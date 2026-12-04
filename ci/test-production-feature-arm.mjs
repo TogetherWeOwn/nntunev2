@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { rootCertificates } from 'node:tls';
 import { test } from 'node:test';
 import {
-  checkFeatureApi, checkFeatureStream, featureArm, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
+  checkFeatureApi, checkFeatureStream, checkStreamDomain, featureArm, ingestConnectionPlan, poolFitsRole, provisionIngestHyperdrives,
   smokeApex,
 } from './production-feature-arm.mjs';
 
@@ -70,6 +70,9 @@ const armed = [
     'KOFRA_S3_RW_SECRET_ACCESS_KEY'].map(name => ({ name, type: 'secret_text' })),
 ];
 
+const streamDomain = { hostname: 'stream.nntune.com', service: 'nntune-stream', environment: 'production' };
+let domains = [streamDomain];
+
 // `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.
 function provider(bindings, streamBindings = streamOff, pool = 5, existing = []) {
   const script = `/accounts/${account}/workers/scripts/nntune-api`;
@@ -78,6 +81,7 @@ function provider(bindings, streamBindings = streamOff, pool = 5, existing = [])
   const configs = `/accounts/${account}/hyperdrive/configs`;
   const writes = [];
   const api = async (path, method, body) => {
+    if (path === `/accounts/${account}/workers/domains?hostname=stream.nntune.com`) return { result: domains };
     if (path === certPath) return { result: { id: ca, ca: true, certificates: planetscaleCa } };
     if (path === certPath + '/associations') return { result: [{ service: 'hyperdrive', status: 'active' }] };
     if (path === configs + '?per_page=50&page=1') return { result: existing };
@@ -366,6 +370,18 @@ test('headless playback reads back only on a playback arm with the production st
     { ...env, ...playbackEnv }, true), /headless/);
   await assert.rejects(checkFeatureApi(provider([...base, flags[0]]), headlessEnv, false), /headless/);
   await checkFeatureApi(provider(base), headlessEnv, false);
+  // The hostname must map to the production Stream alone, even if another Worker would also answer 401.
+  for (const wrong of [[], [{ ...streamDomain, service: 'nntune-stream-staging' }],
+    [{ ...streamDomain, environment: 'staging' }], [streamDomain, { ...streamDomain, service: 'nntune-web' }]]) {
+    domains = wrong;
+    try {
+      await assert.rejects(checkFeatureApi(provider([...apiPlayback(armed), ...flags], streamArmed), headlessEnv, true),
+        /stream domain differs/);
+      await assert.rejects(checkStreamDomain(provider(base), account), /stream domain differs/);
+    } finally {
+      domains = [streamDomain];
+    }
+  }
 });
 
 test('armed headless smoke requires the stream origin to refuse a request without a grant', async (t) => {
