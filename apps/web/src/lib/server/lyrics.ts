@@ -1,3 +1,4 @@
+import { activeLyricIndex } from '../player/lyrics.js';
 const MAX_LRC_LENGTH = 64 * 1024; // UTF-16 code units
 const MAX_CUES = 1024;
 const MAX_IDENTITY_LENGTH = 256;
@@ -47,15 +48,7 @@ export function parseTimedLrc(input?: string | null): TimedLyrics | null {
 
 /** Last cue at or before the playback position, or null before the first cue. */
 export function cueAt(cues: TimedLyrics, positionMs: number): LyricCue | null {
-	if (!Number.isFinite(positionMs) || positionMs < 0) return null;
-	let low = 0;
-	let high = cues.length;
-	while (low < high) {
-		const mid = Math.floor((low + high) / 2);
-		if (cues[mid].atMs <= positionMs) low = mid + 1;
-		else high = mid;
-	}
-	return cues[low - 1] ?? null;
+	return cues[activeLyricIndex(cues, positionMs)] ?? null;
 }
 
 export type ExactTrack = Readonly<{

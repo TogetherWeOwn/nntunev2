@@ -89,3 +89,12 @@ it('drops stale text when the queue advances or clears and accepts the new selec
 	expectNoLyrics(empty);
 	expect(empty).not.toContain('New line');
 });
+
+it('links the LRCLIB credit when its lyrics appear', () => {
+	const { body } = draw();
+	const html = body({
+		trackId: 'first',
+		result: { source: 'lrclib', attributionId: 'lrclib', cues: [{ atMs: 0, text: 'Example lyric' }] }
+	});
+	expect(html).toMatch(/<a\b[^>]*href="https:\/\/lrclib\.net\/"[^>]*>Lyrics: LRCLIB<\/a>/);
+});

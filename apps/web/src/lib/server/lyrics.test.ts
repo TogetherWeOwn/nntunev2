@@ -132,7 +132,7 @@ describe('lyrics resolution', () => {
 		expect(provider).not.toHaveBeenCalled();
 	});
 
-	it('checks the exact release and duration and returns a planned source credit', async () => {
+	it('checks the exact release and duration and returns the LRCLIB source credit', async () => {
 		const provider = vi.fn<ExactLyricsProvider>();
 		for (const other of [{ trackName: 'Different Track' }, { artistName: 'Different Artist' },
 			{ albumName: 'Another Edition' }, { durationSeconds: 122.01 }]) {
@@ -146,10 +146,10 @@ describe('lyrics resolution', () => {
 		expect(provider).toHaveBeenLastCalledWith(track, expect.any(AbortSignal));
 		expect(result?.source).toBe('lrclib');
 		const id = result?.source === 'lrclib' ? result.attributionId : undefined;
-		expect(plannedAttributions.find((entry) => entry.id === id)).toMatchObject({
-			name: 'LRCLIB', sourceUrl: 'https://lrclib.net/', status: 'planned', license: 'not-assessed'
+		expect(activeAttributions.find((entry) => entry.id === id)).toMatchObject({
+			name: 'LRCLIB', sourceUrl: 'https://lrclib.net/', status: 'active', license: 'not-assessed'
 		});
-		expect(activeAttributions.some((entry) => entry.id === id)).toBe(false);
+		expect(plannedAttributions.some((entry) => entry.id === id)).toBe(false);
 	});
 
 	it('caches positive results for one hour from completion, without sliding expiry', async () => {

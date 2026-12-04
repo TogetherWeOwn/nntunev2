@@ -73,10 +73,10 @@ export const attributionInventory: AttributionInventory = {
 			evidence: ['AGENTS.md', 'docs/attributions.md']
 		},
 		{
-			id: 'lrclib', name: 'LRCLIB', kind: 'data', status: 'planned', license: 'not-assessed',
+			id: 'lrclib', name: 'LRCLIB', kind: 'data', status: 'active', license: 'not-assessed',
 			sourceUrl: 'https://lrclib.net/', licenseUrl: 'https://lrclib.net/docs',
-			notice: 'LRCLIB is planned, not integrated. No lyrics licence is asserted.',
-			obligations: 'Inactive. Service documentation is a provenance pointer, not a content licence. Assess lyrics rights and applicable terms before any integration; a server software licence does not clear lyrics rights.',
+			notice: 'LRCLIB provides synced and plain lyrics.',
+			obligations: 'Show linked LRCLIB attribution wherever its lyrics appear.',
 			evidence: ['docs/attributions.md']
 		}
 	]
