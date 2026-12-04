@@ -53,6 +53,7 @@ export class Worker5xxBurst extends DurableObject {
         return null;
       }
       await tx.put(STATE_KEY, { cooldownUntil: now + COOLDOWN_MS });
+      if (this.env.ALERT_MODE === 'test') await tx.delete('synthetic-delivery');
       return earlier !== undefined && now - earlier < WINDOW_MS ? earlier : now;
     });
     if (first === null) return;

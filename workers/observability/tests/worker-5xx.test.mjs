@@ -97,15 +97,22 @@ test('all six production script names can trigger a burst', async (t) => {
   const scripts = [API, WEB, 'nntune-stream', 'nntune-ingest', 'nntune-mb-production', 'nntune-dropbox-production'];
   await h.tail(...scripts.flatMap((script) => [invocation(script, 500), invocation(script, 503)]));
   assert.equal(h.requests.length, scripts.length);
+  for (const script of scripts) assert.ok(h.requests.some((text) => text.includes(` on ${script}.`)));
 });
 
 test('synthetic receipt requires Discord acceptance', async (t) => {
   const h = harness(t, 'test');
   await h.tail(invocation(API, 500), invocation(PROOF, 503));
+  assert.equal(h.objects.has(API), false);
   assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
   await h.tail(invocation(PROOF, 503));
   assert.equal(await h.objects.get(PROOF).syntheticDelivery(), START);
   assert.match(h.requests[0], /Synthetic Worker 5xx burst/);
+
+  h.clock.now += 300_000;
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
+  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
 });
 
 test('failed Discord delivery does not issue a receipt or retry during cooldown', async (t) => {
