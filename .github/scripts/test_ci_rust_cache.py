@@ -16,7 +16,7 @@ import os
 import re
 import unittest
 
-from test_ci_pnpm_retry import check_required_step, split_jobs, split_steps, step_level_field
+from test_ci_pnpm_retry import check_required_step, job_needs, split_jobs, split_steps, step_level_field
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CI_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")
@@ -38,7 +38,6 @@ REQUIRED_CACHE_JOBS = {
     *STANDALONE_WORKSPACES,
     "rust-test",
     "rust-wasm",
-    "test-nntp",
     "worker-wasm-budget",
 }
 
@@ -106,6 +105,20 @@ class TestRustCachePolicy(unittest.TestCase):
     def test_real_ci_is_compliant(self):
         """The committed ci.yml satisfies the cache policy."""
         self.assertEqual(cache_errors(self.ci), [])
+
+    def test_nntp_standalone_checks_share_the_required_native_job(self):
+        jobs = split_jobs(self.ci)
+        self.assertNotIn("test-nntp", jobs)
+        steps = {step_level_field(step, "run"): step for step in split_steps(jobs["rust-test"])}
+        for command in (
+            "cargo test -p nntune-test-nntp --all-targets",
+            "cargo clippy -p nntune-test-nntp --all-targets -- -D warnings",
+            "cargo fmt -p nntune-test-nntp -- --check",
+        ):
+            self.assertIn(command, steps)
+            self.assertIsNone(step_level_field(steps[command], "if"))
+            self.assertIsNone(step_level_field(steps[command], "continue-on-error"))
+        self.assertIn("rust-test", job_needs(jobs["ci-ok"]))
 
     def test_dropped_save_if_fails(self):
         """Removing one lane's main-only save-if is caught."""

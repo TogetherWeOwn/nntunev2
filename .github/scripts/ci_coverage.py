@@ -16,13 +16,13 @@ WORKERS = {"api", "ingest", "mb", "repair", "stream", "transcode", "youtube"}
 BACKEND = {
     "api", "api-migrations", "mb-import", "mb-import-etl", "repair-container",
     "rust-ingest", "rust-mb", "rust-repair", "rust-test", "rust-transcode",
-    "rust-wasm", "test-nntp", "transcode-container",
+    "rust-wasm", "transcode-container",
 } | RELEASE
 # API implementation and test files do not build into the isolated NNTP,
 # repair, transcode or mirror import suites. Keep the workspace, MB and ingest
 # lanes for cross-Worker contracts, and keep the PostgreSQL and release suites.
 API_LOCAL = BACKEND - {
-    "test-nntp", "rust-repair", "repair-container", "rust-transcode",
+    "rust-repair", "repair-container", "rust-transcode",
     "transcode-container", "mb-import", "mb-import-etl",
 }
 # The pooler smoke test has no checkout and consumes only its workflow block

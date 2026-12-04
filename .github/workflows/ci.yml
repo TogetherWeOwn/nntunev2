@@ -152,6 +152,11 @@ jobs:
       # TLS-integration proof (covered by the default-feature tests above).
       # Same job, so failures fail rust-test and the ci-ok aggregate.
       - run: cargo test --locked -p nntune-core --no-default-features
+      # Exercise the shim under its standalone feature selection as well as
+      # in the workspace above. Both checks can use the same Cargo target.
+      - run: cargo test -p nntune-test-nntp --all-targets
+      - run: cargo clippy -p nntune-test-nntp --all-targets -- -D warnings
+      - run: cargo fmt -p nntune-test-nntp -- --check
 
   # Validate fixture shape separately; byte-exact handler comparison runs
   # in the nntune-subsonic tests in rust-test.
@@ -525,30 +530,6 @@ jobs:
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
-  test-nntp:
-    needs: [ci-commits, public-text, nzb-guard]
-    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'test-nntp') }}
-    name: test-nntp
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --component rustfmt,clippy
-          rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # nntune-test-nntp re-exports velmora-test-nntp at the pinned rev. Its
-      # boundary tests drive the pinned nntune-core client against that server
-      # so a pin bump that regresses fetch, decode or POST fails this gate.
-      - run: cargo test -p nntune-test-nntp --all-targets
-      - run: cargo clippy -p nntune-test-nntp --all-targets -- -D warnings
-      - run: cargo fmt -p nntune-test-nntp -- --check
-
   billing-pool-fixture:
     name: billing-pool-fixture
     needs: [ci-commits, public-text, nzb-guard]
@@ -618,10 +599,13 @@ jobs:
             packages+=("$target")
           done <<< "${POOLER_PACKAGES%$'\n'}"
           test "${#packages[@]}" -eq 3
-          apt_fetch_options=(-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
-          sudo apt-get "${apt_fetch_options[@]}" update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get "${apt_fetch_options[@]}" install -y --no-install-recommends -- "${packages[@]}"
-          sudo systemctl stop pgbouncer.service
+          # Extract only the verified payloads. The pooler runs unprivileged
+          # with its own OpenSSL libraries and the runner's system libraries.
+          prefix="$RUNNER_TEMP/billing-pooler"
+          mkdir -- "$prefix"
+          for package in "${packages[@]}"; do
+            dpkg-deb --extract "$package" "$prefix"
+          done
       - name: Save pinned Ubuntu packages from protected main
         if: steps.pooler-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -658,7 +642,10 @@ jobs:
             "pidfile = $RUNNER_TEMP/billing-pool/pgbouncer.pid" \
             "logfile = $RUNNER_TEMP/billing-pool/pgbouncer.log" \
             > "$RUNNER_TEMP/billing-pool/pgbouncer.ini"
-          pgbouncer -d "$RUNNER_TEMP/billing-pool/pgbouncer.ini"
+          prefix="$RUNNER_TEMP/billing-pooler"
+          lib="$prefix/usr/lib/x86_64-linux-gnu"
+          LD_LIBRARY_PATH="$lib" OPENSSL_MODULES="$lib/ossl-modules" \
+            "$prefix/usr/sbin/pgbouncer" -d "$RUNNER_TEMP/billing-pool/pgbouncer.ini"
           for attempt in {1..20}; do
             if pg_isready -h 127.0.0.1 -p 6433 -U fixture -d nntune_ci; then break; fi
             if [ "$attempt" -eq 20 ]; then exit 1; fi
@@ -888,8 +875,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Ensure psql client
-        run: command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client)
+      - name: Verify the runner PostgreSQL client
+        run: psql --version
       # Prove the running server is the documented major before any
       # migration/replay/SQL check; never infer it from the image tag alone.
       - name: Assert PostgreSQL server major is 18
@@ -2337,11 +2324,13 @@ jobs:
         leg: [bundles, ledger, s3, boundary, trial]
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      NEEDS_WRANGLER: ${{ contains(fromJSON('["bundles","ledger","s3"]'), matrix.leg) }}
     permissions:
       contents: read
     services:
       postgres:
-        image: postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336
+        image: ${{ contains(fromJSON('["bundles","s3","trial"]'), matrix.leg) && 'postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci
@@ -2368,6 +2357,32 @@ jobs:
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary -p test_dns_ownership.py
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      # Use the compiler cache only for Cargo-built test fixtures. The
+      # canonical Worker toolchain and deployable bundles use unwrapped rustc.
+      - name: Prepare the Wasm fixture compiler cache
+        id: fixture-compiler
+        if: matrix.leg != 'bundles'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          release=sccache-v0.12.0-x86_64-unknown-linux-musl
+          curl -fsSL --connect-timeout 5 --max-time 25 --retry 2 \
+            "https://github.com/mozilla/sccache/releases/download/v0.12.0/$release.tar.gz" \
+            -o "$RUNNER_TEMP/$release.tar.gz"
+          printf '%s  %s\n' b0e89ead6899224a4ba2b90e9073bf1ce036d95bab30f3dc33c1e1468bc4ad44 \
+            "$RUNNER_TEMP/$release.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP" "$release/sccache"
+          "$RUNNER_TEMP/$release/sccache" --version
+          printf 'SCCACHE_DIR=%s/wasm-fixture-compiler-cache\nSCCACHE_CACHE_SIZE=256M\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'wrapper=%s\n' "$RUNNER_TEMP/$release/sccache" >> "$GITHUB_OUTPUT"
+      - name: Restore Wasm fixture compiler outputs
+        id: fixture-compiler-cache
+        if: steps.fixture-compiler.outputs.wrapper != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: fixture-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/worker-toolchain.json') }}-${{ hashFiles('Cargo.lock', 'workers/api/Cargo.lock', 'workers/ingest/Cargo.lock') }}
+          restore-keys: fixture-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/worker-toolchain.json') }}-
       # Tools still compile from their verified crate sources every run; the
       # cache holds only compiled locked dependencies, saved from main.
       - id: worker-tools-cache
@@ -2412,6 +2427,7 @@ jobs:
           printf 'API release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
             "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
       - id: pnpm-setup
+        if: env.NEEDS_WRANGLER == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true
         with:
@@ -2424,6 +2440,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: ${{ env.NEEDS_WRANGLER == 'true' && 'pnpm' || '' }}
+          cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Exercise construction ledger on wasm32 release
         if: matrix.leg == 'ledger'
         run: |
@@ -2461,6 +2479,8 @@ jobs:
           grep -Eq 'the `#\[global_allocator\]` in (conflicting_allocator_dep|nntune_api) conflicts with global allocator in: (nntune_api|conflicting_allocator_dep)' "$RUNNER_TEMP/ledger-conflict.log"
       - name: Exercise staging body adapter in a synthetic WASM stream runtime
         if: matrix.leg == 'ledger'
+        env:
+          RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
@@ -2473,9 +2493,10 @@ jobs:
         if: matrix.leg == 'trial'
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+          FIXTURE_RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
-          command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client)
+          psql --version
           bash workers/api/tests/run_migration_tests.sh --migrate-only
           # Snapshot the disposable schema before the fixture jobs write their own data.
           TRIAL_IDENTITY_OIDS=$(env -i PATH="$PATH" PGPASSWORD=ci-throwaway psql -XwqAt -h 127.0.0.1 -p 5432 -U postgres -d postgres \
@@ -2497,12 +2518,14 @@ jobs:
             -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntunev2_production TEMPLATE nntune_ci' \
             -c "SELECT oid FROM pg_catalog.pg_database WHERE datname = 'nntunev2_production'")
           export PROGRAMMATIC_PRODUCTION_OID
-          cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
+          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features staging-body-wasm-test,encrypted-upload-caller --target-dir "$RUNNER_TEMP/upload-caller-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/upload-caller-js" "$RUNNER_TEMP/upload-caller-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           PRIVATE_TRIAL_DISPATCH_WASM_JS="$RUNNER_TEMP/upload-caller-js/nntune_api.js" \
             timeout -k 5s 45s node --test workers/api/tests/fixtures/private_trial_dispatch_wasm.cjs workers/api/tests/fixtures/private_trial_cleanup_wasm.cjs
       - name: Exercise ingest queue and signed S3 completion in a synthetic WASM runtime
         if: matrix.leg == 's3'
+        env:
+          RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
           cargo build --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown --features cleanup-dispatch-wasm-test,s3-completion-wasm-test --target-dir "$RUNNER_TEMP/ingest-wasm-target"
@@ -2515,24 +2538,27 @@ jobs:
         if: matrix.leg == 's3'
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+          FIXTURE_RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
           # This leg's own service: migrate it before seeding the Subsonic cohort.
           bash workers/api/tests/run_migration_tests.sh --migrate-only
-          cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features catalogue-playback-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
+          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked --manifest-path workers/api/Cargo.toml --target wasm32-unknown-unknown --features catalogue-playback-wasm-test --target-dir "$RUNNER_TEMP/staging-body-target"
           wasm-bindgen --target nodejs --out-dir "$RUNNER_TEMP/catalogue-playback-js" "$RUNNER_TEMP/staging-body-target/wasm32-unknown-unknown/debug/nntune_api.wasm"
           # The stream and ingest lockfiles pin different wasm-bindgen versions.
           bindgen=wasm-bindgen-0.2.129-x86_64-unknown-linux-musl
           curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.129/$bindgen.tar.gz" -o "$RUNNER_TEMP/$bindgen.tar.gz"
           echo "82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e  $RUNNER_TEMP/$bindgen.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$bindgen.tar.gz" -C "$RUNNER_TEMP"
-          cargo build --locked -p nntune-stream --target wasm32-unknown-unknown --features s3-transport-fixture --target-dir "$RUNNER_TEMP/stream-wasm-target"
+          RUSTC_WRAPPER="$FIXTURE_RUSTC_WRAPPER" cargo build --locked -p nntune-stream --target wasm32-unknown-unknown --features s3-transport-fixture --target-dir "$RUNNER_TEMP/stream-wasm-target"
           "$RUNNER_TEMP/$bindgen/wasm-bindgen" --target nodejs --out-dir "$RUNNER_TEMP/s3-fixture" "$RUNNER_TEMP/stream-wasm-target/wasm32-unknown-unknown/debug/nntune_stream.wasm"
           export NODE_EXTRA_CA_CERTS="$RUNNER_TEMP/s3-fixture/loopback.crt" S3_FIXTURE_KEY="$RUNNER_TEMP/s3-fixture/loopback.key"
           openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=localhost -addext subjectAltName=DNS:nntune-trial-db-op.nntune.com,IP:127.0.0.1,IP:::1 -keyout "$S3_FIXTURE_KEY" -out "$NODE_EXTRA_CA_CERTS"
           INGEST_WASM_JS="$RUNNER_TEMP/ingest-wasm-js/nntune_ingest.js" CATALOGUE_PLAYBACK_WASM_JS="$RUNNER_TEMP/catalogue-playback-js/nntune_api.js" S3_FIXTURE_WASM="$RUNNER_TEMP/s3-fixture/nntune_stream.js" node --test workers/ingest/tests/fixtures/s3_upload_playback_https.cjs
       - name: Exercise the standalone provider preflight with a synthetic version
         if: matrix.leg == 'boundary'
+        env:
+          RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
         run: |
           set -euo pipefail
           # This leg runs without the catalogue step, so mint the same loopback pair.
@@ -2550,6 +2576,7 @@ jobs:
       # Reuse the existing locked Wrangler dependency. No root prepare or
       # dependency install scripts are needed for upload-only dry-runs.
       - name: Install locked upload CLI without lifecycle scripts
+        if: env.NEEDS_WRANGLER == 'true'
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
       # Reads the cohort the catalogue step seeded, so it runs in that leg
@@ -2725,6 +2752,22 @@ jobs:
         with:
           path: ${{ runner.temp }}/worker-tools-target
           key: ${{ steps.worker-tools-cache.outputs.cache-primary-key }}
+      - name: Report Wasm fixture compiler cache usage
+        if: steps.fixture-compiler.outputs.wrapper != ''
+        env:
+          FIXTURE_RUSTC_WRAPPER: ${{ steps.fixture-compiler.outputs.wrapper }}
+        run: '"$FIXTURE_RUSTC_WRAPPER" --show-stats >> "$GITHUB_STEP_SUMMARY"'
+      # The S3 leg compiles API, Ingest and Stream, so one writer supplies
+      # the dependency objects shared by the remaining fixture legs.
+      - name: Save Wasm fixture compiler outputs from protected main
+        if: >-
+          ${{ matrix.leg == 's3' && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+              github.ref_protected && steps.fixture-compiler.outputs.wrapper != '' &&
+              steps.fixture-compiler-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.fixture-compiler-cache.outputs.cache-primary-key }}
 
   changed-lines-mutation:
     name: changed-lines-mutation
@@ -2758,7 +2801,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # Live draft state.
-    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, test-nntp, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: *trusted-pr-runner
     timeout-minutes: 5

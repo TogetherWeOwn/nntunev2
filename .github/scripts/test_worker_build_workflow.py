@@ -838,6 +838,29 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock", build)
         self.assertIn("check_worker_upload.py --wrangler", items[prepare + 2])
 
+    def test_fixture_compiler_cache_is_scoped_to_disposable_builds(self):
+        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
+        items = steps(ci)
+        wrapped = [step for step in items if "RUSTC_WRAPPER" in step and "cargo build" in step]
+        self.assertEqual(len(wrapped), 5)
+        for step in wrapped:
+            self.assertIn("steps.fixture-compiler.outputs.wrapper", step)
+            self.assertNotIn("worker-build --release", step)
+        self.assertNotIn("RUSTC_WRAPPER", ci.split("    steps:", 1)[0])
+        setup = next(step for step in items if "id: fixture-compiler\n" in step)
+        self.assertIn("if: matrix.leg != 'bundles'", setup)
+        self.assertLess(setup.index("sha256sum --check"), setup.index("tar -xzf"))
+        restore = next(step for step in items if "id: fixture-compiler-cache" in step)
+        save = next(step for step in items if "Save Wasm fixture compiler outputs" in step)
+        self.assertIn("uses: actions/cache/restore@", restore)
+        self.assertIn("uses: actions/cache/save@", save)
+        self.assertIn("path: ${{ env.SCCACHE_DIR }}", restore)
+        self.assertIn("path: ${{ env.SCCACHE_DIR }}", save)
+        self.assertIn("key: ${{ steps.fixture-compiler-cache.outputs.cache-primary-key }}", save)
+        self.assertIn("github.event_name == 'push'", save)
+        self.assertIn("github.ref == 'refs/heads/main' &&", save)
+        self.assertIn("github.ref_protected &&", save)
+
     def test_candidate_upload_uses_verified_preparation_outputs(self):
         ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
         items = steps(ci)
