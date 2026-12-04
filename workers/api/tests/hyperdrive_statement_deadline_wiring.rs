@@ -353,15 +353,12 @@ fn every_store_method_races_its_statements_through_the_shared_seam() {
                 .strip_suffix("lookup.resolve(&mutclient).await}")
                 .expect("lookup must end by handing off to the bounded expiry resolver");
             assert_bounded(lookup, name);
-            assert_eq!(
-                function_body(&source, "implInviteLookup{asyncfnresolve("),
-                concat!(
-                    "{matchself{Self::Active(row)=>invite_from_row(&row).map(Some),",
-                    "Self::Expired(id)=>{try_observe_invite_expiry(client,id).await;Ok(None)}",
-                    "Self::Refused=>Ok(None),}}",
-                ),
-                "the expiry resolver must await only the best-effort audit"
+            let resolver = function_body(&source, "implInviteLookup{asyncfnresolve(");
+            assert!(
+                resolver.contains("try_observe_invite_expiry(client,invite.id).await;"),
+                "the expiry resolver must hand its only awaited operation to the best-effort audit"
             );
+            assert_eq!(resolver.matches(".await").count(), 1);
             assert_bounded(
                 function_body(&source, "asyncfntry_observe_invite_expiry("),
                 "try_observe_invite_expiry",

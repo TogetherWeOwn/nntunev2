@@ -791,8 +791,13 @@ code material is never stored, logged, or audited. A code is consumed
 atomically inside signup completion only, so an abandoned signup
 leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
-Every invalid code — unknown, expired, revoked, spent, email-mismatch
-or the issuer's own email — gets the same generic signup error.
+Signup start and finish require an invite regardless of billing rollout
+configuration. Expired, used and revoked codes return their own refusal
+messages. Codes bound to another address and self-invites return the
+unknown-code message. Member invitations require current confirmed payment
+coverage and an active plan at issuance and redemption. Past-due playback
+grace does not grant invite privileges. Existing admin-issued invites
+redeem without a paid plan while their issuer remains an admin.
 Signup refuses issuerless codes except for the protected owner
 invitation. Private first launch keeps `PRODUCTION_INVITES_REQUIRED=true`
 through owner enrollment. Verify that the live API requires invites
@@ -1164,8 +1169,7 @@ on default builds. An explicitly configured cohort uses `owner_user_id`, up
 to eight `invite_ids`, and a shared `expires_at` in Unix seconds. Use the
 existing administrator account and email-bound single invites it issued in
 the same environment. Carry only ledger IDs in configuration. Keep invite
-links and actual cohort configuration in private custody. Keep
-`INVITES_REQUIRED` enabled for invite-only environments independently.
+links and actual cohort configuration in private custody. Signup always requires a valid invite.
 The cohort setting restricts Library, catalogue and play grants to the named
 cohort while set. Regular account and billing routes retain their own access
 rules. Unset the cohort setting to use the regular paid playback gate.

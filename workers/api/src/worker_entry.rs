@@ -2838,6 +2838,7 @@ fn invite_from_row(row: &tokio_postgres::Row) -> Result<InviteRecord, StoreError
         revoked_by: row.try_get("revoked_by").map_err(|_| StoreError)?,
         window_id: row.try_get("window_id").map_err(|_| StoreError)?,
         issuer_email: row.try_get("issuer_email").ok().flatten(),
+        signup_checked_at: 0,
         require_active_admin_issuer: false,
         owner_bootstrap: false,
     })
@@ -3138,25 +3139,25 @@ async fn try_observe_invite_expiry(client: &mut impl PgConnect, id: i64) {
     .await;
 }
 
-enum InviteLookup {
-    Active(tokio_postgres::Row),
-    Expired(i64),
-    Refused,
-}
+struct InviteLookup(Option<tokio_postgres::Row>);
 
 impl InviteLookup {
     async fn resolve(
         self,
         client: &mut impl PgConnect,
     ) -> Result<Option<InviteRecord>, StoreError> {
-        match self {
-            Self::Active(row) => invite_from_row(&row).map(Some),
-            Self::Expired(id) => {
-                try_observe_invite_expiry(client, id).await;
-                Ok(None)
-            }
-            Self::Refused => Ok(None),
+        let Some(row) = self.0 else { return Ok(None) };
+        let mut invite = invite_from_row(&row)?;
+        invite.expires_at = u64_of(row.try_get("effective_expires_at")?)?;
+        invite.signup_checked_at = u64_of(row.try_get("live_now")?)?;
+        if invite.status(invite.signup_checked_at) == "expired"
+            && row
+                .try_get::<_, Option<i64>>("expiry_observed_at")?
+                .is_none()
+        {
+            try_observe_invite_expiry(client, invite.id).await;
         }
+        Ok(Some(invite))
     }
 }
 
@@ -3164,37 +3165,20 @@ async fn invite_by_hash_on(
     client: &impl PgQuery,
     code_hash: &str,
 ) -> Result<InviteLookup, StoreError> {
-    // Preflight only; both the claim and the audit recheck under lock.
     let statement = format!(
-        "SELECT {INVITE_COLUMNS}, issuer.email AS issuer_email, invite_codes.expiry_observed_at, \
-                LEAST(invite_codes.expires_at, w.ends_at) <= live_now AS expired \
-         FROM invite_codes \
-         LEFT JOIN users issuer ON issuer.id = invite_codes.issued_by \
-         LEFT JOIN invite_windows w ON w.id = invite_codes.window_id \
-         CROSS JOIN (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS live_now) tick \
-         WHERE invite_codes.code_hash = $1 AND NOT invite_codes.used \
-           AND invite_codes.redeemed_at IS NULL AND invite_codes.revoked_at IS NULL \
+        "SELECT {INVITE_COLUMNS}, issuer.email AS issuer_email, invite_codes.expiry_observed_at,
+                LEAST(invite_codes.expires_at, w.ends_at) AS effective_expires_at, live_now
+         FROM invite_codes
+         LEFT JOIN users issuer ON issuer.id = invite_codes.issued_by
+         LEFT JOIN invite_windows w ON w.id = invite_codes.window_id
+         CROSS JOIN (SELECT floor(extract(epoch FROM clock_timestamp()))::bigint AS live_now) tick
+         WHERE invite_codes.code_hash = $1
            AND (invite_codes.kind = 'admin' OR (invite_codes.kind = 'member' AND w.starts_at <= live_now))"
     );
-    let mut rows = client
-        .query_typed(&statement, &[(&code_hash, Type::TEXT)])
-        .await
-        .map_err(|_| StoreError)?;
-    if rows.len() > 1 {
-        return Err(StoreError);
-    }
-    let Some(row) = rows.pop() else {
-        return Ok(InviteLookup::Refused);
-    };
-    if !row.try_get::<_, bool>("expired").map_err(|_| StoreError)? {
-        return Ok(InviteLookup::Active(row));
-    }
-    let observed_at: Option<i64> = row.try_get("expiry_observed_at").map_err(|_| StoreError)?;
-    if observed_at.is_some() {
-        return Ok(InviteLookup::Refused);
-    }
-    Ok(InviteLookup::Expired(
-        row.try_get("id").map_err(|_| StoreError)?,
+    Ok(InviteLookup(
+        client
+            .query_typed_opt(&statement, &[(&code_hash, Type::TEXT)])
+            .await?,
     ))
 }
 

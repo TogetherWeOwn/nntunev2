@@ -1432,6 +1432,35 @@ pub trait Store {
     fn owner_bootstrap_available(&self) -> impl Future<Output = Result<bool, StoreError>> {
         async { Ok(false) }
     }
+    fn invite_issuer_can_redeem(
+        &self,
+        invite: &InviteRecord,
+        now: u64,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async move {
+            let Some(issuer) = invite.issued_by.as_deref() else {
+                return Ok(false);
+            };
+            let role = self.user_role(issuer).await?;
+            if role.is_none() || self.account_deleting(issuer).await? {
+                return Ok(false);
+            }
+            if invite.kind == auth::INVITE_KIND_ADMIN
+                && crate::admin::is_admin_role(role.as_deref())
+            {
+                return Ok(true);
+            }
+            if invite.require_active_admin_issuer {
+                return Ok(false);
+            }
+            Ok(self
+                .live_subscription(issuer)
+                .await?
+                .as_ref()
+                .and_then(|row| crate::billing::active_paid_invite_end(row.as_view()))
+                .is_some_and(|end| i64::try_from(now).is_ok_and(|now| now < end)))
+        }
+    }
     fn insert_session(
         &self,
         record: &SessionRecord,
@@ -3840,20 +3869,56 @@ const INVITE_UNKNOWN: &str = "Enter a valid invite code.";
 async fn signup_invite_allowed(
     cfg: &Config,
     store: &impl Store,
-    invite: &InviteRecord,
+    invite: &mut InviteRecord,
     email: &str,
     now: u64,
 ) -> Result<bool, StoreError> {
     if invite.issued_by.is_none() {
-        return Ok(invite.kind == auth::INVITE_KIND_ADMIN
+        invite.owner_bootstrap = invite.kind == auth::INVITE_KIND_ADMIN
             && invite.email.as_deref() == Some(email)
             && cfg.owner_bootstrap_email.as_deref() == Some(email)
-            && store.owner_bootstrap_available().await?);
+            && store.owner_bootstrap_available().await?;
+        return Ok(invite.owner_bootstrap);
     }
     Ok(cfg
         .private_listening
         .as_ref()
         .is_none_or(|policy| policy.accepts_invite(invite, now)))
+}
+
+fn invite_refusal(problem: auth::InviteProblem) -> Response {
+    use auth::InviteProblem::*;
+    invalid_invite(match problem {
+        Required => INVITE_REQUIRED,
+        Unknown => INVITE_UNKNOWN,
+        Redeemed => "This invite has already been used. Ask for a new invite.",
+        Revoked => "This invite was revoked. Ask for a new invite.",
+        Expired => "This invite has expired. Ask for a new invite.",
+        IssuerIneligible => {
+            "This invite is no longer valid. Ask the member to renew or request a new invite."
+        }
+    })
+}
+
+async fn prepare_signup_invite(
+    store: &impl Store,
+    invite: InviteRecord,
+    code: &str,
+    redemption: &auth::InviteRedemption<'_>,
+) -> Result<InviteRecord, Response> {
+    let prepared =
+        auth::prepare_invite_redemption(invite, code, redemption).map_err(invite_refusal)?;
+    if prepared.owner_bootstrap {
+        return Ok(prepared);
+    }
+    match store
+        .invite_issuer_can_redeem(&prepared, redemption.now.max(prepared.signup_checked_at))
+        .await
+    {
+        Ok(true) => Ok(prepared),
+        Ok(false) => Err(invite_refusal(auth::InviteProblem::IssuerIneligible)),
+        Err(_) => Err(internal()),
+    }
 }
 
 async fn register_start<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
@@ -3870,15 +3935,14 @@ where
         return generic_auth();
     };
     if signup_requires_invite(ctx.cfg) && body.invite_code.as_deref().is_none_or(str::is_empty) {
-        return invalid_invite(INVITE_REQUIRED);
+        return invite_refusal(auth::InviteProblem::Required);
     }
     if let Err(retry_after) = ctx.admit_auth_start(req, &email).await {
         return throttled(retry_after);
     }
     // Invite pre-check (spec §6.3): when the signup page presents a
     // code, validate it — never consume it — before any signup row is
-    // minted, so a bad code returns invalid_invite and leaves no
-    // account behind. Both stages reserve per-client and per-email
+    // minted. Both stages reserve per-client and per-email
     // redemption budgets before looking up the invite.
     // Consumption still happens only inside `complete_registration`;
     // a valid pre-check leaves the code redeemable.
@@ -3908,7 +3972,7 @@ where
         if !allowed {
             return generic_auth();
         }
-        let invite = match ctx
+        let mut invite = match ctx
             .store
             .invite_by_hash(&auth::hash_invite_code(code))
             .await
@@ -3917,7 +3981,7 @@ where
             Ok(None) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
         };
-        match signup_invite_allowed(ctx.cfg, ctx.store, &invite, &email, ctx.now).await {
+        match signup_invite_allowed(ctx.cfg, ctx.store, &mut invite, &email, ctx.now).await {
             Ok(true) => {}
             Ok(false) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
@@ -3933,8 +3997,9 @@ where
             issuer_email: issuer_email.as_deref(),
             now: ctx.now,
         };
-        if auth::prepare_invite_redemption(invite, code, &redemption).is_err() {
-            return invalid_invite(INVITE_UNKNOWN);
+        invite.require_active_admin_issuer = ctx.cfg.private_listening.is_some();
+        if let Err(response) = prepare_signup_invite(ctx.store, invite, code, &redemption).await {
+            return response;
         }
     }
     // Identical 200 shape for every admitted outcome below (new email,
@@ -4224,7 +4289,7 @@ where
     // code step). Single-use is enforced by the conditional store claim,
     // not this snapshot. All claims and enrollment commit together.
     if signup_requires_invite(ctx.cfg) && body.invite_code.as_deref().is_none_or(str::is_empty) {
-        return invalid_invite(INVITE_REQUIRED);
+        return invite_refusal(auth::InviteProblem::Required);
     }
     let invite_redemption = if let Some(code) = body.invite_code.as_deref() {
         // Atomic redemption budgets BEFORE the lookup, claimed as one
@@ -4259,7 +4324,7 @@ where
         if !allowed {
             return generic_auth();
         }
-        let invite = match ctx
+        let mut invite = match ctx
             .store
             .invite_by_hash(&auth::hash_invite_code(code))
             .await
@@ -4268,15 +4333,13 @@ where
             Ok(None) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
         };
-        match signup_invite_allowed(ctx.cfg, ctx.store, &invite, &magic.email, ctx.now).await {
+        match signup_invite_allowed(ctx.cfg, ctx.store, &mut invite, &magic.email, ctx.now).await {
             Ok(true) => {}
             Ok(false) => return generic_auth(),
             Err(_) => return internal(),
         }
-        // The snapshot prepare validates every refusal class with the
-        // one generic error (unknown/expired/revoked/email-mismatch/
-        // self-invite are indistinguishable) and stamps the spend the
-        // conditional claim will bind. It grants nothing on its own.
+        // Check the recipient and issuer before stamping the spend for
+        // the conditional claim.
         let issuer_email = invite.issuer_email.clone();
         let redemption = auth::InviteRedemption {
             user_id: &user_id,
@@ -4284,12 +4347,11 @@ where
             issuer_email: issuer_email.as_deref(),
             now: ctx.now,
         };
-        let mut prepared = match auth::prepare_invite_redemption(invite, code, &redemption) {
+        invite.require_active_admin_issuer = ctx.cfg.private_listening.is_some();
+        let prepared = match prepare_signup_invite(ctx.store, invite, code, &redemption).await {
             Ok(prepared) => prepared,
-            Err(_) => return invalid_invite(INVITE_UNKNOWN),
+            Err(response) => return response,
         };
-        prepared.require_active_admin_issuer = ctx.cfg.private_listening.is_some();
-        prepared.owner_bootstrap = prepared.issued_by.is_none();
         // The `invite.redeemed` audit rides the enrollment transaction
         // inside `complete_registration`, so it can never be separated
         // from the claim it records. It references the invite by row
@@ -11258,6 +11320,18 @@ pub(crate) mod tests {
             self.member_invite_calls
                 .borrow_mut()
                 .push((issuer.into(), hash.into()));
+            let invite = InviteRecord::new_issued(
+                hash.into(),
+                Some(issuer.into()),
+                auth::INVITE_KIND_MEMBER,
+                None,
+                NOW,
+                NOW + 600,
+            );
+            if !self.invite_issuer_can_redeem(&invite, NOW).await? {
+                return Ok(MemberInviteIssueOutcome::Ineligible);
+            }
+            self.invites.borrow_mut().insert(hash.into(), invite);
             Ok(MemberInviteIssueOutcome::Issued {
                 id: 1,
                 expires_at: 2,
@@ -29913,15 +29987,44 @@ pub(crate) mod tests {
         assert_eq!(call(session.clone(), None, None).status, 401);
         let body = Some(r#"{"issuer":"other"}"#.into());
         assert_eq!(call(session.clone(), origin, body).status, 422);
+        let unpaid = call(session.clone(), origin, None);
+        assert_eq!(unpaid.status, 403);
+        assert!(unpaid.body.contains("An active paid subscription"));
+        seed_entitled(&h, "member", PLAN_PLUS, 10);
         let response = call(session, origin, None);
         assert_eq!(response.status, 201);
         assert!(response
             .extra_headers
             .contains(&("cache-control".into(), "private, no-store".into())));
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        let hash = auth::hash_invite_code(body["code"].as_str().unwrap());
+        let code = body["code"].as_str().unwrap();
+        let hash = auth::hash_invite_code(code);
         let calls = h.store.member_invite_calls.borrow();
-        assert_eq!(*calls, [("member".to_owned(), hash)]);
+        assert_eq!(calls[1], ("member".to_owned(), hash));
+
+        for (status, paid_until) in [
+            ("active", NOW),
+            ("canceled", NOW + 600),
+            ("past_due", NOW + 600),
+        ] {
+            let mut rows = h.store.playback_subscriptions.borrow_mut();
+            let subscription = rows.get_mut("member").unwrap();
+            subscription.status = status.into();
+            subscription.paid_through_at_unix = Some(paid_until as i64);
+            drop(rows);
+            let (denied, _) =
+                signup_with_invite(&h, "signup@example.test", b"signup", 81, Some(code));
+            assert_eq!(denied.status, 401);
+            assert_eq!(
+                denied.body,
+                invite_refusal(auth::InviteProblem::IssuerIneligible).body
+            );
+        }
+        seed_entitled(&h, "member", PLAN_PLUS, 10);
+        let (enrolled, _) =
+            signup_with_invite(&h, "signup@example.test", b"signup", 81, Some(code));
+        assert_eq!(enrolled.status, 200);
+        assert!(enrolled.set_cookie.is_some());
     }
 
     #[test]
@@ -30582,7 +30685,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn invite_invalid_classes_share_one_generic_error_at_signup_start() {
+    fn invite_start_reports_lifecycle_only_for_the_recipient() {
         let mut h = harness();
         let admin_cookie = seed_admin(&h, "admin1", "admin@example.com");
         h.config.invites_required = true;
@@ -30613,15 +30716,15 @@ pub(crate) mod tests {
         seed_code("self-code", &|_| {});
 
         let mail_before = h.mailer.sent.borrow().len();
-        let mut bodies = Vec::new();
-        for (index, code) in [
-            "unknown-code",
-            "expired-code",
-            "revoked-code",
-            "spent-code",
-            "bound-code",
+        use auth::InviteProblem::*;
+        for (index, (code, problem)) in [
+            ("unknown-code", Unknown),
+            ("expired-code", Expired),
+            ("revoked-code", Revoked),
+            ("spent-code", Redeemed),
+            ("bound-code", Unknown),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
             let resp = h.call(
@@ -30634,7 +30737,7 @@ pub(crate) mod tests {
             );
             assert_eq!(resp.status, 401, "{code}: {}", resp.body);
             assert!(resp.set_cookie.is_none());
-            bodies.push(resp.body);
+            assert_eq!(resp.body, invite_refusal(problem).body);
         }
         // Self-invite: the issuer's own email is refused the same way.
         let self_resp = h.call(
@@ -30643,11 +30746,7 @@ pub(crate) mod tests {
             serde_json::json!({"email": "admin@example.com", "invite_code": "self-code"}),
         );
         assert_eq!(self_resp.status, 401, "{}", self_resp.body);
-        bodies.push(self_resp.body);
-        assert!(
-            bodies.iter().all(|body| body == &bodies[0]),
-            "every invalid class must be byte-identical: {bodies:?}"
-        );
+        assert_eq!(self_resp.body, invite_refusal(Unknown).body);
         assert_eq!(
             h.mailer.sent.borrow().len(),
             mail_before,
@@ -30657,7 +30756,7 @@ pub(crate) mod tests {
         // A valid code passes the pre-check WITHOUT being consumed:
         // abandoning this signup leaves it redeemable, and finishing a
         // later signup with it succeeds. Revoking it in between a start
-        // and its finish makes that finish fail generically instead.
+        // and its finish returns the revocation message.
         let issued = h.call_full(
             "POST",
             "/v1/admin/invites",
@@ -30710,7 +30809,7 @@ pub(crate) mod tests {
             }),
         );
         assert_eq!(finish.status, 401, "{}", finish.body);
-        assert_eq!(finish.body, bodies[0]);
+        assert_eq!(finish.body, invite_refusal(Revoked).body);
         assert!(block_on(h.store.credentials_for_user(&racer_id))
             .unwrap()
             .is_empty());
@@ -32233,6 +32332,11 @@ pub(crate) mod tests {
 
     fn registration_insert_failure_retry(invite_mode: Option<bool>) {
         let mut h = harness();
+        seed_user(&h, "issuer-admin", "issuer@example.test");
+        h.store
+            .user_roles
+            .borrow_mut()
+            .insert("issuer-admin".into(), "admin".into());
         h.config.invites_required = invite_mode.unwrap_or(false);
         let invite_hash = auth::hash_invite_code("retry-invite");
         h.store.invites.borrow_mut().insert(
@@ -32318,6 +32422,11 @@ pub(crate) mod tests {
         // the SAME challenge and token still enrolls — the signup page's
         // stay-on-the-code-step retry must not be a dead end.
         let h = harness();
+        seed_user(&h, "issuer-admin", "issuer@example.test");
+        h.store
+            .user_roles
+            .borrow_mut()
+            .insert("issuer-admin".into(), "admin".into());
         let good_hash = auth::hash_invite_code("right-invite");
         h.store.invites.borrow_mut().insert(
             good_hash.clone(),
@@ -32368,7 +32477,7 @@ pub(crate) mod tests {
         assert_eq!(resp.body, invalid_invite(INVITE_UNKNOWN).body);
         assert!(resp.set_cookie.is_none());
         h.store.expire_invite_before_claim.set(true);
-        for expected in [generic_auth(), invalid_invite(INVITE_UNKNOWN)] {
+        for expected in [generic_auth(), invite_refusal(auth::InviteProblem::Expired)] {
             let expired = h.call(
                 "POST",
                 "/v1/auth/passkey/register/finish",
@@ -34017,6 +34126,11 @@ pub(crate) mod tests {
         // the 11th redemption attempt inside the window denies generically,
         // while another account from the same client still proceeds.
         let h = harness();
+        seed_user(&h, "issuer-admin", "issuer@example.test");
+        h.store
+            .user_roles
+            .borrow_mut()
+            .insert("issuer-admin".into(), "admin".into());
         let finish_with_code = |user_id: &str, email: &str, cred_id: &[u8], code: &str| {
             // Fresh single-use challenge + inbox proof per attempt, without
             // touching the register/start budget.
