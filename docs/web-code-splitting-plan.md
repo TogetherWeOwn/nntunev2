@@ -7,11 +7,11 @@ follow, and the order to apply them in.
 
 ## The constraint
 
-CI warns when total client JS exceeds 614,400 raw bytes
+CI warns when total client JS exceeds 600,000 raw bytes
 (`.github/scripts/check_web_bundle_budget.py`, run by the `web-build`
-job). The 2026-12-04 main build measured 578,797 B, leaving 35,603 B
+job). The 2026-12-04 route-split build measured 581,418 B, leaving 18,582 B
 of headroom during the web redesign. CI fails if the build output is missing
-or the checker cannot record a nonempty measurement. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47357876396/job/145131738962)
+or the checker cannot record a nonempty measurement. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145184904089)
 The gate sums all emitted client JS, so moving code into a lazy chunk
 alone does not reduce that total. Lazy loading still reduces the bytes
 loaded before the corresponding interaction or route is needed.
@@ -69,17 +69,29 @@ own vendor and shared chunk placement.
    A change that halves the remaining headroom needs a splitting note like
    this one.
 
-## Initial JS per route (CEIL-BUNDLE, 2026-12-02)
+## Initial JS per route (CEIL-BUNDLE, 2026-12-04)
 
-What a visitor waits for is each route's cold-load JS, not the total. Targets:
-150,000 B raw and 60,000 B gzip per route, 40,000 B gzip route-specific.
+The cold-load targets are 150,000 B raw and 60,000 B gzip per route, with
+40,000 B gzip for route-specific code.
 `apps/web/tests/web-vitals.spec.ts` measures LCP, INP, CLS and the JS fetched
 on the preview build, advisory on a miss and failing on a missing measurement.
-The root layout now loads the app player from its universal load on app
-routes only. Gzip bytes of each route's startup chunks, their static-import
-closure and `appearance-init.js`, main (4f3d7f5) to this change: `/` 97,530 to
-59,547; `/pricing` 100,784 to 63,509; `/login` 100,191 to 69,461; `/home`
-102,199 to 103,062; `/library` 135,624 to 136,489.
+After the split, the cold browser runs measured the following JS, gzipped
+through startup network idle. [Route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145189147818)
+
+| Route | Gzip bytes |
+| --- | ---: |
+| `/` | 61,921 |
+| `/pricing` | 65,886 |
+| `/login` | 72,384 |
+| `/home` | 77,479 |
+| `/library` | 140,055 |
+
+The previous run recorded 105,792 B gzip on `/home`, measuring through
+visible route readiness. Use the network-idle window consistently for
+future comparisons and repeat the cold-route readback after the next
+protected production release. The earlier ~205 kB estimate covered all
+emitted JS chunks. [Previous route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47366097067/job/145162343175)
+
 Follow-up after the shell, public-page, and member-screen redesigns land:
 
 - Extract context access from the player wrapper. Defer its presentation on

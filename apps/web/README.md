@@ -31,12 +31,12 @@ and system-library requirements remain in `playwright.config.ts`.
 
 ## Bundle budget
 
-CI warns in `web-build` when total client JS exceeds **614,400 B (600 KiB)**.
+CI warns in `web-build` when total client JS exceeds **600,000 B**.
 The checker reports the file count and raw bytes of every `*.js` file under
 `.svelte-kit/output/client` after `pnpm build`. The budget is pinned in
 [`check_web_bundle_budget.py`](../../.github/scripts/check_web_bundle_budget.py)
-(`BUDGET_CLIENT_JS_BYTES`). Baseline was 578,797 B on main on 2026-12-04,
-leaving 35,603 B (~6.2%) of headroom during the web redesign. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47357876396/job/145131738962)
+(`BUDGET_CLIENT_JS_BYTES`). Baseline was 581,418 B after the route split on
+2026-12-04, leaving 18,582 B (~3.2%) of headroom during the web redesign. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145184904089)
 
 Production builds run a build-only Terser compression pass in Vite's
 `renderChunk` hook, alongside the default Oxc minification. This happens before
@@ -46,9 +46,9 @@ application features and the raw-byte report remain unchanged. Verify the result
 in the exact-head Actions `web-build` job, which runs the build and
 `python3 .github/scripts/check_web_bundle_budget.py`; cite its job URL and total.
 
-To update the budget deliberately, in its own PR: use that Actions build,
-confirm the growth is expected from the dependency/route change, bump `BUDGET_CLIENT_JS_BYTES`
-with a comment citing the reason, and update the number in this paragraph.
+Update the budget in its own PR. Use that Actions build to verify the total,
+account for expected dependency or route growth, and record the measurement
+here and in the splitting plan alongside the new `BUDGET_CLIENT_JS_BYTES`.
 Never bump it just to hide a warning. A missing or empty build output, a 0 B
 total or a result with no files still fails the job. Wasm/script size gates are out
 of scope here (tracked separately as Wasm enforcement). Before adding code
