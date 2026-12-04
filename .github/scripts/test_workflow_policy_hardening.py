@@ -196,6 +196,17 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertEqual(job_level_field(journey, "runs-on"),
                          "${{ inputs.post_deploy && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}")
 
+    def test_staging_arm_compatibility_uses_deploy_tool_versions(self):
+        deploy = (WORKFLOWS / "deploy.yml").read_text()
+        journey = (WORKFLOWS / "e2e-staging.yml").read_text()
+        compatibility = (WORKFLOWS / "staging-arm-compatibility.yml").read_text()
+        deploy_node = re.search(r'^  NODE_VERSION: "([0-9]+)"$', deploy, re.M)[1]
+        deploy_pnpm = re.search(r"^  PNPM_VERSION: ([0-9.]+)$", deploy, re.M)[1]
+        journey_node = re.search(r"^          node-version: ([0-9]+)$", journey, re.M)[1]
+        self.assertIn(f"          version: {deploy_pnpm}\n", compatibility)
+        self.assertEqual(re.findall(r"^          node-version: ([0-9]+)$", compatibility, re.M),
+                         [deploy_node, journey_node])
+
     def test_protected_staging_tip_read_retries_without_repinning(self):
         helper = WORKFLOWS.parent / "scripts/check_staging_main.sh"
         shim = r"""

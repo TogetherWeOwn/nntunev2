@@ -1,5 +1,6 @@
 name: Staging ARM compatibility
 
+# guards: paths
 on:
   pull_request:
     paths:
