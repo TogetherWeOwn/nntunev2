@@ -258,13 +258,13 @@ pub enum CreateOutcome {
     AlreadySupporting(String),
     /// The caller can already play the target (own or shared ledger row).
     AlreadyAvailable,
-    SharedRequest,
     /// The monthly allowance is spent; carries the count used and the
     /// cap that governed the refusal.
     QuotaExhausted {
         used: u32,
         limit: u32,
     },
+    SharedRequest,
     /// The plan's feature row was switched off (or removed) before the
     /// spend transaction read it.
     NotEligible,

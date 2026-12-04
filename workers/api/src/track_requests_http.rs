@@ -92,9 +92,7 @@ fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
     admin && config.track_requests_owner.as_deref() == Some(user_id)
 }
 
-/// Session member plus their allowance (`None` = not eligible). Every
-/// route first requires the page's session binding (`expected`), so no
-/// read, sweep or write runs under a session that replaced the page's one.
+/// Return the caller and their allowance after checking the role and page binding.
 async fn member<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -225,7 +223,7 @@ where
                 Err(_) => return internal(),
             };
             let (limit, remaining) = match allowance {
-                Allowance::Unlimited => (None, None),
+                Allowance::Unlimited | Allowance::OwnerOnly => (None, None),
                 Allowance::Monthly { limit, .. } => (Some(limit), Some(limit.saturating_sub(used))),
             };
             serde_json::json!({
@@ -239,17 +237,14 @@ where
     // Members never see `revision`: its count would reveal moderation
     // history. Only the admin queue carries it.
     let mut requests = serde_json::json!(rows);
+    let mut progress = match ctx.store.owner_request_progress(&claims.user_id).await {
+        Ok(progress) => progress,
+        Err(_) => return internal(),
+    };
     for row in requests.as_array_mut().into_iter().flatten() {
         row.as_object_mut().and_then(|row| row.remove("revision"));
-    }
-    if ctx.cfg.track_requests_owner.is_some() {
-        let Ok(mut progress) = ctx.store.owner_request_progress(&claims.user_id).await else {
-            return internal();
-        };
-        for row in requests.as_array_mut().into_iter().flatten() {
-            if let Some(item) = row["id"].as_str().and_then(|id| progress.remove(id)) {
-                row["fulfilment"] = item;
-            }
+        if let Some(item) = row["id"].as_str().and_then(|id| progress.remove(id)) {
+            row["fulfilment"] = item;
         }
     }
     json_response(

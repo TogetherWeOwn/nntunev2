@@ -7808,7 +7808,9 @@ impl Store for PgStore {
         Self::bounded(
             async {
                 let client = self.connect().await?;
-                crate::request_fulfilment::owner_progress(&client, owner).await
+                crate::request_fulfilment::owner_progress(&client, owner)
+                    .await
+                    .map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7827,6 +7829,7 @@ impl Store for PgStore {
                 let client = self.connect().await?;
                 crate::request_fulfilment::retry_owner_request(&client, owner, id, version, now)
                     .await
+                    .map_err(|_| StoreError)
             },
             TOTAL_TIMEOUT_MS,
         )

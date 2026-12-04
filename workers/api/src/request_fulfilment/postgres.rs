@@ -77,43 +77,31 @@ const OWNER_REQUEST: &str = "fulfilment_jobs.origin = 'human' AND EXISTS ( \
 pub(crate) type OwnerProgress = std::collections::HashMap<String, serde_json::Value>;
 
 const RETRYABLE: &str = "NOT holds_slot AND (state = 'needs_review' OR
-    (state = 'failed' AND job->'state'->>'reason' <> 'source_start_unconfirmed'))";
+    (state = 'failed' AND job->'state'->>'reason' IN ('source_job_failed',
+     'target_not_in_mirror', 'album_tracklist_mismatch', 'too_many_files',
+     'target_file_missing', 'rejected_in_review')))";
 
-/// Project only queue labels, fixed failure codes and the retry revision.
 pub(crate) async fn owner_progress(pg: &impl PgQuery, owner: &str) -> Res<OwnerProgress> {
     let sql = format!(
         "WITH recent AS (
              SELECT request_id FROM track_request_supporters WHERE user_id = $2
              ORDER BY requested_at DESC, request_id LIMIT $1
          )
-         SELECT recent.request_id, jsonb_build_object('state', state,
+         SELECT COALESCE(jsonb_object_agg(recent.request_id, jsonb_build_object('state', state,
              'reason', COALESCE(job->'state'->>'reason', job->'state'->'reasons'->>0, job->>'last_error'),
-             'retry_version', CASE WHEN {RETRYABLE} THEN version END)::text
-         FROM recent JOIN fulfilment_job_requests m USING (request_id)
-         JOIN fulfilment_jobs ON fulfilment_jobs.request_id = m.job_id
+             'retry_version', CASE WHEN {RETRYABLE} THEN version END)), '{{}}')::text
+         FROM recent JOIN fulfilment_jobs USING (request_id)
          WHERE {OWNER_REQUEST}"
     );
-    let rows = db(pg
-        .query_typed(
-            &sql,
-            &[
-                (&crate::track_requests::MEMBER_LIST_MAX, Type::INT8),
-                (&owner, Type::TEXT),
-            ],
-        )
-        .await)?;
-    rows.iter()
-        .map(|row| {
-            Ok((
-                db(row.try_get(0))?,
-                db(serde_json::from_str(db(row.try_get(1))?))?,
-            ))
-        })
-        .collect()
+    let params: [Param<'_>; 2] = [
+        (&crate::track_requests::MEMBER_LIST_MAX, Type::INT8),
+        (&owner, Type::TEXT),
+    ];
+    let progress: String = one(pg, &sql, &params).await?;
+    db(serde_json::from_str(&progress))
 }
 
-/// Reset only a stopped job at the revision the owner saw. An uncertain source
-/// start needs reconciliation before another job can be safely submitted.
+/// Reset a job at the revision the owner saw once its prior work has stopped.
 pub(crate) async fn retry_owner_request(
     pg: &impl PgQuery,
     owner: &str,

@@ -460,12 +460,11 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
 	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment } = row;
 	const request = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
-	if (fulfilment === undefined) return request;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
-		(fulfilment.reason !== null && (typeof fulfilment.reason !== 'string' || !/^[a-z_]{1,64}$/.test(fulfilment.reason))) ||
-		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return null;
+		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {
-		state: fulfilment.state, reason: fulfilment.reason, retry_version: fulfilment.retry_version
+		state: fulfilment.state, retry_version: fulfilment.retry_version,
+		reason: typeof fulfilment.reason === 'string' && /^[a-z_]{1,64}$/.test(fulfilment.reason) ? fulfilment.reason : null
 	} };
 }
 

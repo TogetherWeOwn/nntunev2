@@ -1,8 +1,7 @@
 # Missing-track requests
 
-The Sonari queue is available only to the configured admin owner. The page
-shows status and offers retry for stopped jobs. The paid-plan policies below
-describe the dormant legacy contract. Paid plan flags cannot grant admission.
+The [Sonari queue](request-fulfilment-staging.md) is available only to the configured
+admin owner. The paid-plan policies below describe the dormant legacy contract.
 
 Members on an entitled paid plan, and admins, can request a MusicBrainz
 recording or release that has no audio yet. Admins work a deduplicated

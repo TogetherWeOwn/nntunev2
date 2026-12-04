@@ -311,20 +311,28 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         panic!("expected exactly one owner job");
     };
     assert_eq!(only.request_id, "rf-private-request");
-    let mut stopped = only.clone();
-    stopped.state = State::Failed {
-        reason: "source_job_failed".into(),
-    };
-    assert!(scoped.save(&stopped, 0).await.unwrap());
-    let progress = super::owner_progress(&observer, owner).await.unwrap();
-    assert_eq!(progress[&only.request_id]["retry_version"], 1);
     let retry = |actor, version| {
         super::retry_owner_request(&observer, actor, &only.request_id, version, NOW as u64)
     };
-    assert!(!retry("rf-private-member", 1).await.unwrap());
-    assert!(!retry(owner, 0).await.unwrap());
-    assert!(retry(owner, 1).await.unwrap());
-    assert!(!retry(owner, 1).await.unwrap());
+    let mut stopped = only.clone();
+    for (version, reason, can_retry) in
+        [(0, "ingest_overdue", false), (1, "source_job_failed", true)]
+    {
+        stopped.state = State::Failed {
+            reason: reason.into(),
+        };
+        assert!(scoped.save(&stopped, version).await.unwrap());
+        let progress = super::owner_progress(&observer, owner).await.unwrap();
+        let revision = version + 1;
+        assert_eq!(
+            progress[&only.request_id]["retry_version"].as_u64(),
+            can_retry.then_some(revision)
+        );
+        assert!(!retry("rf-private-member", revision).await.unwrap());
+        assert!(!retry(owner, version).await.unwrap());
+        assert_eq!(retry(owner, revision).await.unwrap(), can_retry);
+        assert!(!retry(owner, revision).await.unwrap());
+    }
     observer.execute(
         "INSERT INTO track_request_supporters VALUES ('rf-private-request', 'rf-private-member', 2)",
         &[],
