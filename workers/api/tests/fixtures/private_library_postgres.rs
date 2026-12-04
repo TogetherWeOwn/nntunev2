@@ -81,8 +81,14 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     let owner = session(ISSUER).await;
     let unrelated = session(OTHER_MEMBER).await;
     let outsider = session("catalogue-other").await;
-    assert!(ids(handle(&ctx, &request).await).is_empty());
-    assert_eq!(handle(&ctx, &outsider).await.status, 403);
+    for path in ["/api/library", "/v1/library"] {
+        let for_path = |req: &Request| Request {
+            path: path.into(),
+            ..req.clone()
+        };
+        assert!(ids(handle(&ctx, &for_path(&request)).await).is_empty());
+        assert_eq!(handle(&ctx, &for_path(&outsider)).await.status, 403);
+    }
     let occurrence = fixture.occurrence(JOB, ISSUER, MBID);
     let mut tx = writer.transaction().await.unwrap();
     assert_eq!(
@@ -136,7 +142,10 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     ] {
         assert!(!stage_admission(&tx, config, attempt).await.unwrap());
     }
-    assert!(page(&tx, RECIPIENT, policy, None).await.unwrap().is_empty());
+    assert!(page(&tx, RECIPIENT, policy, None)
+        .await
+        .unwrap()
+        .is_some_and(|entries| entries.is_empty()));
     for (role, expected) in [("member", false), ("admin", true)] {
         tx.execute(
             "UPDATE users SET role = $1 WHERE id = $2",
@@ -391,7 +400,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         .unwrap();
     assert_eq!(handle(&ctx, &request).await.status, 403);
     assert!(art_releases(&writer, RECIPIENT, policy).await.unwrap().is_empty());
-    assert!(page(&writer, RECIPIENT, policy, None).await.unwrap().is_empty());
+    assert!(page(&writer, RECIPIENT, policy, None).await.unwrap().is_none());
     playlist_membership::assert_denied(
         private_playlists::route(
             &ctx,

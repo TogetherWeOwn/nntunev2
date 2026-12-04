@@ -318,23 +318,25 @@ pub(super) async fn subsonic(
     }
 }
 
-pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Response) {
-    let (kind, key, field) = match path {
-        "/v1/artists" => ("artist", "mbid", "image_url"),
-        "/v1/releases" => ("release", "mbid", "art_url"),
-        detail if detail.starts_with("/v1/releases/") => ("release", "mbid", "art_url"),
-        "/v1/tracks" | "/v1/library" | "/api/library" => ("release", "release_mbid", "art_url"),
-        track if track.starts_with("/v1/tracks/") => ("release", "release_mbid", "art_url"),
-        _ => return,
+fn artwork_fields(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match path {
+        "/v1/artists" => Some(("artist", "mbid", "image_url")),
+        "/v1/releases" => Some(("release", "mbid", "art_url")),
+        detail if detail.starts_with("/v1/releases/") => Some(("release", "mbid", "art_url")),
+        "/v1/tracks" | "/v1/library" | "/api/library" => {
+            Some(("release", "release_mbid", "art_url"))
+        }
+        track if track.starts_with("/v1/tracks/") => Some(("release", "release_mbid", "art_url")),
+        _ => None,
+    }
+}
+
+pub(super) fn advertise(origin: &str, path: &str, body: &mut serde_json::Value) {
+    let Some((kind, key, field)) = artwork_fields(path) else {
+        return;
     };
     let single = path.starts_with("/v1/tracks/");
-    if response.status != 200 {
-        return;
-    }
-    let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
-        return;
-    };
-    let rows = match &mut body {
+    let rows = match body {
         serde_json::Value::Array(rows) => rows.as_mut_slice(),
         item if single => std::slice::from_mut(item),
         list if list["items"].is_array() => list["items"]
@@ -350,7 +352,6 @@ pub(super) fn advertise(origin: &str, path: &str, response: &mut handlers::Respo
         row[field] =
             public_art_url(origin, kind, row[key].as_str().unwrap_or_default(), "500").into();
     }
-    response.body = body.to_string();
 }
 
 const COLOR_FIELD: &str = "cover_dominant_color";
@@ -464,21 +465,28 @@ async fn stored_colors(env: &Env, releases: &[String]) -> HashMap<String, String
     found.into_iter().flatten().flatten().flatten().collect()
 }
 
-/// Fills `cover_dominant_color` on release and track rows from the values
-/// stored with each release's 250 px front cover.
-pub(super) async fn cover_colors(env: &Env, path: &str, response: &mut handlers::Response) {
-    if response.status != 200 {
-        return;
-    }
+/// Checks the route before reading artwork configuration from the Worker.
+pub(super) fn response_origin(env: &Env, path: &str) -> Option<String> {
+    artwork_fields(path)?;
+    origin(env)
+}
+
+/// Advertises art URLs and cached cover colours using a single JSON pass.
+pub(super) async fn decorate(
+    env: &Env,
+    origin: &str,
+    path: &str,
+    response: &mut handlers::Response,
+) {
     let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&response.body) else {
         return;
     };
+    advertise(origin, path, &mut body);
     let releases = color_releases(path, &mut body);
-    if releases.is_empty() {
-        return;
+    if !releases.is_empty() {
+        let colors = stored_colors(env, &releases).await;
+        apply_colors(path, &mut body, &colors);
     }
-    let colors = stored_colors(env, &releases).await;
-    apply_colors(path, &mut body, &colors);
     response.body = body.to_string();
 }
 

@@ -2251,12 +2251,18 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::catalogue::LibraryDbRow>, StoreError>> {
         async { Ok(Vec::new()) }
     }
+    /// Returns None when the private listening cohort denies the caller.
     fn private_library(
         &self,
-        _user_id: &str,
-        _policy: &crate::private_listening::PrivateListening,
-    ) -> impl Future<Output = Result<Vec<crate::catalogue::LibraryEntry>, StoreError>> {
-        async { Ok(Vec::new()) }
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError>> {
+        async move {
+            let allowed = self
+                .private_listening_access(user_id, &policy.owner_user_id, &policy.invite_ids)
+                .await?;
+            Ok(allowed.then(Vec::new))
+        }
     }
     /// Caller-member artist collection page (only artists of the caller's
     /// member releases).
@@ -2429,13 +2435,22 @@ pub struct Response {
 }
 
 fn json_response(status: u16, body: serde_json::Value) -> Response {
+    serialized_json_response(status, body.to_string())
+}
+
+fn serialized_json_response(status: u16, body: String) -> Response {
     Response {
         status,
-        body: body.to_string(),
+        body,
         set_cookie: None,
         retry_after: None,
         extra_headers: Vec::new(),
     }
+}
+
+fn private_listening_required() -> Response {
+    let error = crate::api_error::ApiError::forbidden("private listening access required");
+    json_response(error.status, serde_json::json!(error))
 }
 
 fn generic_auth() -> Response {
@@ -3423,8 +3438,7 @@ where
         {
             return Ok(Some(policy.expires_at));
         }
-        let error = crate::api_error::ApiError::forbidden("private listening access required");
-        Err(json_response(error.status, serde_json::json!(error)))
+        Err(private_listening_required())
     }
 
     /// Full request authentication: signed token + current server row via
@@ -5129,12 +5143,26 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match bearer.filter(|user| !user.is_empty()) {
-        Some(user) => user.to_string(),
-        None => ctx.authenticate(req, false).await?.0.user_id,
-    };
+    let user_id = catalogue_identity(ctx, req, bearer).await?;
     ctx.private_listening_deadline(&user_id).await?;
     Ok(user_id)
+}
+
+async fn catalogue_identity<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<&str>,
+) -> Result<String, Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    match bearer.filter(|user| !user.is_empty()) {
+        Some(user) => Ok(user.to_string()),
+        None => Ok(ctx.authenticate(req, false).await?.0.user_id),
+    }
 }
 
 pub(crate) async fn catalogue_art_caller<S, M, D, N>(
@@ -5157,8 +5185,8 @@ where
 /// Serialize a catalogue page, failing closed on the (in practice
 /// unreachable) encoding error rather than panicking.
 fn catalogue_response<T: serde::Serialize>(entries: &T) -> Response {
-    match serde_json::to_value(entries) {
-        Ok(body) => json_response(200, body),
+    match serde_json::to_string(entries) {
+        Ok(body) => serialized_json_response(200, body),
         Err(_) => internal(),
     }
 }
@@ -5178,7 +5206,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_identity(ctx, req, bearer).await {
         Ok(user) => user,
         Err(resp) => return resp,
     };
@@ -5211,9 +5239,6 @@ where
         Ok(pair) => pair,
         Err(resp) => return resp,
     };
-    if let Err(resp) = ctx.private_listening_deadline(&claims.user_id).await {
-        return resp;
-    }
     let mut response = catalogue_library_entries(ctx, &claims.user_id).await;
     if is_cookie && response.status == 200 {
         response
@@ -5241,13 +5266,21 @@ where
         .as_ref()
         .filter(|policy| policy.library_scope.is_some())
     {
+        if ctx.now >= policy.expires_at {
+            return private_listening_required();
+        }
         entries = match ctx.store.private_library(user_id, policy).await {
-            Ok(entries) => entries,
+            Ok(Some(entries)) => entries,
+            Ok(None) => return private_listening_required(),
             Err(_) => return internal(),
         };
         if entries.len() == crate::catalogue::CATALOGUE_MAX_PAGE_SIZE {
             return catalogue_response(&entries);
         }
+    } else if let Err(resp) = ctx.private_listening_deadline(user_id).await {
+        // A cohort may be configured without a private library scope. The
+        // legacy ledger still requires admission in that configuration.
+        return resp;
     }
     match ctx.store.catalogue_library(user_id).await {
         Ok(rows) => {
