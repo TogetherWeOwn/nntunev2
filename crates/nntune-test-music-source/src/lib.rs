@@ -1,4 +1,4 @@
-//! In-process stub of the generic music-source API (wire contract v1).
+//! In-process stub of the generic music-source API (wire contract v2).
 //!
 //! Tests call [`MusicSourceStub::handle`] as their HTTP transport, with the
 //! clock injected as `now` (unix seconds). See `README.md` for the contract.
@@ -9,7 +9,7 @@ mod jobs;
 
 pub use delivery::{callback_signature, Callback};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -112,7 +112,7 @@ impl StubConfig {
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub method: String,
-    /// Path plus optional query, e.g. `/v1/search?isrc=X`. A full URL is
+    /// Path plus optional query, e.g. `/v1/match?isrc=X`. A full URL is
     /// also accepted; scheme and authority are ignored.
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -144,8 +144,6 @@ pub struct Seen {
 struct State {
     seen: Vec<Seen>,
     jobs: Vec<jobs::Job>,
-    /// `(key, Idempotency-Key)` to the index of the job it created.
-    idempotency: HashMap<(String, String), usize>,
 }
 
 pub struct MusicSourceStub {
@@ -278,7 +276,7 @@ impl MusicSourceStub {
             return error(401, "unauthorized", "missing or unknown API key");
         };
         match (segments.as_slice(), method.as_str()) {
-            (["v1", "search"], "GET") => self.search(&query),
+            (["v1", "match"], "GET") => self.search(&query),
             (["v1", "jobs"], "POST") => self.create_job(&mut state, &key, request, now),
             (["v1", "jobs", id], "GET") => match self.find(&state, &key, id) {
                 Some(job) => respond(200, self.job_json(job, now)),
@@ -293,6 +291,11 @@ impl MusicSourceStub {
 
     fn search(&self, query: &BTreeMap<String, String>) -> Response {
         let get = |k: &str| query.get(k).filter(|v| !v.is_empty());
+        let limit = match query.get("limit").map(|l| l.parse::<usize>()) {
+            None => 10,
+            Some(Ok(l)) if (1..=50).contains(&l) => l,
+            Some(_) => return error(400, "invalid_pagination", "limit must be 1..=50"),
+        };
         let matches: Box<dyn Fn(&CatalogueTrack) -> bool> = if let Some(isrc) = get("isrc") {
             Box::new(move |t| t.isrc.as_ref() == Some(isrc))
         } else if let Some(upc) = get("upc") {
@@ -302,23 +305,26 @@ impl MusicSourceStub {
                 t.artist.eq_ignore_ascii_case(artist) && t.title.eq_ignore_ascii_case(title)
             })
         } else {
-            let message = "search needs isrc, upc, or artist and title";
-            return error(400, "bad_query", message);
+            let message = "match needs isrc, upc, or artist and title";
+            return error(400, "invalid_match_query", message);
         };
-        let results: Vec<Value> = self
+        let items: Vec<Value> = self
             .config
             .catalogue
             .iter()
             .filter(|t| matches(t))
+            .take(limit)
             .map(|t| {
                 json!({
-                    "source_id": t.source_id, "album_source_id": t.album_source_id, "kind": "track",
-                    "isrc": t.isrc, "upc": t.upc, "artist": t.artist, "title": t.title, "album": t.album,
-                    "disc_number": t.disc_number, "track_number": t.track_number, "duration_ms": t.duration_ms,
+                    "track_id": t.source_id, "isrc": t.isrc, "upc": t.upc, "title": t.title,
+                    "version": null, "artists": [{ "name": t.artist }],
+                    "album": { "id": t.album_source_id, "title": t.album },
+                    "disc_number": t.disc_number, "track_number": t.track_number,
+                    "duration": (u64::from(t.duration_ms) + 500) / 1_000,
                 })
             })
             .collect();
-        respond(200, json!({ "results": results }))
+        respond(200, json!({ "items": items }))
     }
 }
 

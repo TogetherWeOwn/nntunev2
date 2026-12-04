@@ -22,7 +22,7 @@ fn rejects_missing_or_unknown_key() {
     let s = stub();
     let mut r = Request {
         method: "GET".into(),
-        url: "/v1/search?isrc=ZZNNT2600001".into(),
+        url: "/v1/match?isrc=ZZNNT2600001".into(),
         ..Default::default()
     };
     assert_eq!(s.handle(&r, 0).status, 401);
@@ -43,32 +43,51 @@ fn rejects_missing_or_unknown_key() {
 #[test]
 fn search_by_isrc_upc_and_artist_title() {
     let s = stub();
-    let hit = get(&s, "https://source.test/v1/search?isrc=ZZNNT2600002");
+    let hit = get(&s, "https://source.test/v1/match?isrc=ZZNNT2600002");
     assert_eq!(hit.status, 200);
-    let expected = json!({ "results": [{
-        "source_id": "trk-2", "album_source_id": "alb-1", "kind": "track",
-        "isrc": "ZZNNT2600002", "upc": DEFAULT_UPC, "artist": "Stub Artist",
-        "title": "Second Wind", "album": "Stub Album",
-        "disc_number": 1, "track_number": 2, "duration_ms": 2043,
+    let expected = json!({ "items": [{
+        "track_id": "trk-2", "isrc": "ZZNNT2600002", "upc": DEFAULT_UPC,
+        "title": "Second Wind", "version": null, "artists": [{ "name": "Stub Artist" }],
+        "album": { "id": "alb-1", "title": "Stub Album" },
+        "disc_number": 1, "track_number": 2, "duration": 2,
     }]});
     assert_eq!(hit.json(), expected, "the complete wire shape");
 
-    let album = get(&s, &format!("/v1/search?upc={DEFAULT_UPC}")).json();
-    let ids: Vec<_> = album["results"]
+    let mut config = StubConfig::with_default_catalogue(KEY);
+    config.catalogue[1].duration_ms = u32::MAX;
+    let long = get(&MusicSourceStub::new(config), "/v1/match?isrc=ZZNNT2600002").json();
+    assert_eq!(long["items"][0]["duration"], 4_294_967, "no overflow");
+
+    let mut config = StubConfig::with_default_catalogue(KEY);
+    let template = config.catalogue[0].clone();
+    config.catalogue = (0..11).map(|_| template.clone()).collect();
+    let url = format!("/v1/match?upc={DEFAULT_UPC}");
+    let many = get(&MusicSourceStub::new(config), &url).json();
+    assert_eq!(many["items"].as_array().unwrap().len(), 10, "default limit");
+
+    let album = get(&s, &format!("/v1/match?upc={DEFAULT_UPC}")).json();
+    let ids: Vec<_> = album["items"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r["source_id"].clone())
+        .map(|r| r["track_id"].clone())
         .collect();
     assert_eq!(ids, ["trk-1", "trk-2"]);
+    let one = get(&s, &format!("/v1/match?upc={DEFAULT_UPC}&limit=1")).json();
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    let max = get(&s, &format!("/v1/match?upc={DEFAULT_UPC}&limit=50"));
+    assert_eq!(
+        (max.status, max.json()["items"].as_array().unwrap().len()),
+        (200, 2)
+    );
 
-    let by_name = get(&s, "/v1/search?artist=stub+artist&title=Lone%20Single").json();
-    assert_eq!(by_name["results"][0]["source_id"], "trk-3");
-    assert!(by_name["results"][0]["upc"].is_null());
+    let by_name = get(&s, "/v1/match?artist=stub+artist&title=Lone%20Single").json();
+    assert_eq!(by_name["items"][0]["track_id"], "trk-3");
+    assert!(by_name["items"][0]["upc"].is_null());
 
     assert_eq!(
-        get(&s, "/v1/search?isrc=ZZNNT2699999").json(),
-        json!({ "results": [] })
+        get(&s, "/v1/match?isrc=ZZNNT2699999").json(),
+        json!({ "items": [] })
     );
 }
 
@@ -76,7 +95,17 @@ fn search_by_isrc_upc_and_artist_title() {
 fn errors_carry_code_and_message() {
     let s = stub();
     for (url, status, code) in [
-        ("/v1/search?artist=only", 400, "bad_query"),
+        ("/v1/match?artist=only", 400, "invalid_match_query"),
+        (
+            "/v1/match?isrc=ZZNNT2600001&limit=51",
+            400,
+            "invalid_pagination",
+        ),
+        (
+            "/v1/match?isrc=ZZNNT2600001&limit=",
+            400,
+            "invalid_pagination",
+        ),
         ("/v1/unknown", 404, "not_found"),
     ] {
         let r = get(&s, url);
@@ -105,15 +134,15 @@ fn decode_keeps_invalid_escapes_and_never_panics() {
     let mut config = StubConfig::with_default_catalogue(KEY);
     config.catalogue[2].artist = "100% Artist".into();
     let s = MusicSourceStub::new(config);
-    let hit = get(&s, "/v1/search?artist=100%+Artist&title=Lone+Single").json();
-    assert_eq!(hit["results"][0]["source_id"], "trk-3");
+    let hit = get(&s, "/v1/match?artist=100%+Artist&title=Lone+Single").json();
+    assert_eq!(hit["items"][0]["track_id"], "trk-3");
     // Non-UTF-8 input and `://` inside a relative query are served, not lost.
     assert_eq!(
-        get(&s, "/v1/search?artist=%FF&title=%C3").json(),
-        json!({ "results": [] })
+        get(&s, "/v1/match?artist=%FF&title=%C3").json(),
+        json!({ "items": [] })
     );
     assert_eq!(
-        get(&s, "/v1/search?artist=Stub+Artist&title=Mix://Live").status,
+        get(&s, "/v1/match?artist=Stub+Artist&title=Mix://Live").status,
         200
     );
 }

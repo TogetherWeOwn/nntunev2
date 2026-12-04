@@ -77,7 +77,7 @@ impl MusicSourceStub {
     ) -> Response {
         let owned = self
             .find(state, key, job_id)
-            .is_some_and(|j| self.status(j, now) == "completed");
+            .is_some_and(|j| self.status(j, now) == "done");
         let in_job = self
             .file_track(state, file_id)
             .is_some_and(|(j, _)| j.id == job_id);
