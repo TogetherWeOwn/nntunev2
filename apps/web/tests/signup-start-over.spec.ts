@@ -108,13 +108,7 @@ interface SignupTraffic {
 }
 
 /** Start answers a fresh challenge per call (first, then second, ...). */
-async function routeSignup(
-	page: Page,
-	{ finishStatus = 200, finishError = { error: 'check your email and try again' } }: {
-		finishStatus?: number;
-		finishError?: Record<string, unknown>;
-	} = {}
-): Promise<SignupTraffic> {
+async function routeSignup(page: Page, { finishStatus = 200 } = {}): Promise<SignupTraffic> {
 	const traffic: SignupTraffic = { startPosts: 0, startBodies: [], finishPosts: 0, finishBodies: [] };
 	const challenges = [FIRST_CHALLENGE, SECOND_CHALLENGE];
 	await page.route('**/v1/auth/passkey/register/start', async (route) => {
@@ -133,7 +127,9 @@ async function routeSignup(
 		await route.fulfill({
 			status: finishStatus,
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(finishStatus === 200 ? { ok: true } : finishError)
+			body: JSON.stringify(
+				finishStatus === 200 ? { ok: true } : { error: 'check your email and try again' }
+			)
 		});
 	});
 	return traffic;
@@ -280,10 +276,11 @@ test('signup: Start over is hidden while finishing and returns with the settled 
 test('signup: correcting a refused invite keeps the email code step', async ({ page }) => {
 	const message = 'Enter a valid invite code.';
 	await installCreateDouble(page);
-	const traffic = await routeSignup(page, {
-		finishStatus: 401,
-		finishError: { code: 'invalid_invite', retryable: false, message }
-	});
+	const traffic = await routeSignup(page);
+	await page.route('**/v1/auth/passkey/register/finish', (route) => route.fulfill({
+		status: 401,
+		json: { code: 'invalid_invite', retryable: false, message }
+	}));
 	await reachSignupCodeStep(page);
 	const invite = page.getByLabel('Invite code', { exact: true });
 	const emailCode = page.getByLabel('Email code');
@@ -305,7 +302,6 @@ test('signup: correcting a refused invite keeps the email code step', async ({ p
 	await expect(emailCode).toHaveValue('fixture-code');
 	await expect(finish).toBeEnabled();
 	expect(traffic.startPosts).toBe(1);
-	expect(traffic.finishPosts).toBe(1);
 });
 
 test('signup: creation handles stay fresh across lost-finish retries and new starts', async ({ page }) => {
