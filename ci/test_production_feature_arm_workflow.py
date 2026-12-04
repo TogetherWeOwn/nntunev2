@@ -169,9 +169,8 @@ class IngestHyperdrivePreflightTest(unittest.TestCase):
         self.assertEqual(ran, ["python3 verify-logins", "node hyperdrive"])
 
 
-class HeadlessFlagWiringTest(unittest.TestCase):
-    """The headless flag comes only from the production Environment, reaches the pre-deploy verify and the
-    deploy on api-arm, and never reaches a disarm."""
+class FeatureArmFlagWiringTest(unittest.TestCase):
+    """Protected feature selectors are supplied only to the phases that use them."""
 
     FLAG = "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"
     ARM_ONLY = "${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}"
@@ -183,12 +182,13 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         (step,) = [s for s in self.jobs["production"]["steps"] if s.get("name", "").startswith(prefix)]
         return step
 
-    def test_preflight_refuses_the_flag_outside_the_environment(self):
+    def test_preflight_refuses_protected_flags_outside_the_environment(self):
         (guard,) = [s for s in self.jobs["preflight"]["steps"] if "UNPROTECTED_APPROVAL" in s.get("env", {})]
         # Each approval-scoped variable is an independent veto: an `&&` would let one through alone.
         self.assertEqual(guard["env"]["UNPROTECTED_APPROVAL"],
                          "${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || "
-                         "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' }}")
+                         "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || "
+                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' }}")
         self.assertNotIn("environment", self.jobs["preflight"])
         # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,7 +206,7 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(calls.exists(), expect_gh)
 
-    def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
+    def test_verify_and_deploy_receive_the_headless_flag_only_on_api_arm(self):
         for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):
             with self.subTest(step=prefix):
                 self.assertEqual(self.step(prefix)["env"][self.FLAG], self.ARM_ONLY)
@@ -217,6 +217,15 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                                  "Verify Hyperdrives and record the serving rollback version",
                                  "Deploy the API arm state, read it back and smoke the apex"])
         self.assertNotIn(self.FLAG, str(self.jobs["production"].get("env", {})))
+
+    def test_playback_arm_phases_receive_the_first_byte_selector(self):
+        flag = "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE"
+        production = self.jobs["production"]
+        self.assertEqual(production["environment"], "production")
+        self.assertEqual(production["env"][flag],
+                         "${{ (inputs.phase == 'api-arm' || inputs.phase == 'stream-arm') && "
+                         "vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE || '' }}")
+        self.assertNotIn(flag, self.jobs["recover"]["env"])
 
     def test_deploy_rechecks_the_stream_host_right_before_activation(self):
         run = self.step("Deploy the API arm state")["run"]

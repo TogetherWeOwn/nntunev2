@@ -149,6 +149,7 @@ def api_config(env, *, verified_hyperdrive_ids):
 
 
 def stream_config(env):
+    pipelined = optional_arm(env, "PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE")
     config = tomllib.loads((Path(__file__).resolve().parents[1] / "workers/stream/wrangler.toml").read_text())
     for key in ("env", "build", "routes"):
         config.pop(key, None)
@@ -161,6 +162,8 @@ def stream_config(env):
         storage = kofra_storage(env)
         variables.update(PRIVATE_PLAYBACK_S3_ENV_CREDENTIALS="true",
                          PRIVATE_PLAYBACK_S3_ENDPOINT=storage["endpoint"], PRIVATE_PLAYBACK_S3_REGION=storage["region"])
+        if pipelined:
+            variables["PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"] = "true"
         config["limits"] = {"subrequests": 132000}
     config["vars"] = variables
     return config

@@ -53,6 +53,17 @@ treating playback as live.
 Both arm phases first run `ci/production-kofra-probe.sh` with the writer and
 reader that dispatch will deploy, so `api-arm` re-proves the writer it ships.
 
+Keep `PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE` unset until the
+[Kofra staging A/B](private-staging-rearm.md) qualifies the pipelined read
+and the production release review approves it. Set it to `true` in the
+production Environment for both arm phases. The Stream deploy renders
+`PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE = "true"`, and both phases verify
+that binding on the serving Stream version. An unset, empty or `false`
+value requires the binding to be absent, as does a Stream disarm. To return
+to the serial read, clear the variable and run `api-disarm`, `stream-arm`,
+then `api-arm`. Preflight rejects the variable at repository or organization
+scope.
+
 If an API or Stream phase ends unfinished after recording its prior version,
 whether it failed, was cancelled or timed out, a separate `recover` job runs
 `ci/production-restore-prior.sh` after the phase job exits. GitHub's
