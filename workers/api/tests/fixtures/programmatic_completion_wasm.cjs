@@ -52,8 +52,7 @@ function seed() {
       GRANT INSERT, UPDATE (object_id, generation, expires_at) ON public.storage_digest_reservations TO ${writer};
       GRANT INSERT ON public.storage_digest_map_intents, public.storage_digest_map_page_intents TO ${writer};
       GRANT EXECUTE ON FUNCTION public.store_storage_digest_candidate(uuid, uuid, uuid, uuid, bigint, bytea[]) TO ${writer};
-      ${readFileSync(join(__dirname, 'storage_s3_locator_schema.sql'), 'utf8')}
-      ${readFileSync(join(__dirname, '../../../ingest/tests/fixtures/catalogue_source_schema.sql'), 'utf8')}
+      -- Reuse the programmatic overlay installed by the dispatch fixture.
       GRANT SELECT, INSERT ON public.storage_s3_locator_intents, public.catalogue_s3_sources,
         public.storage_validated_digest_references TO ${writer};
       GRANT SELECT ON public.storage_validated_digest_winners, public.storage_digest_map_intents,
