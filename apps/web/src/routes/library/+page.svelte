@@ -418,6 +418,7 @@
 				(retainedQueueWithoutListing || queueController.snapshot.tracks.length > 0);
 			requiresSignIn = state.requiresSignIn;
 			if (revoked) {
+				albumQuery = '';
 				queueFilterQuery = '';
 				clearFavoritesExportFeedback();
 				releaseFavoritesDownload();

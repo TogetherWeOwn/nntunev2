@@ -795,6 +795,37 @@ test('a sign-in that lands before the delayed transition is intentionally expire
 	expect.soft(new URL(page.url()).pathname).toBe('/library');
 });
 
+test('cross-tab logout clears saved albums and their filter', async ({ page }) => {
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.addInitScript((key) => {
+		sessionStorage.setItem(key, 'album-session');
+		localStorage.setItem('nntune.library.favorites.v1.album-session', '["old-track"]');
+	}, AUTH_CONTEXT);
+	let track = { id: 'old-track', title: 'Old Song', release: 'Old Album' };
+	await page.route('**/api/library', (route) => route.fulfill({ json: [track] }));
+	await page.goto('/library');
+	const main = page.getByRole('main');
+	const albums = main.getByRole('heading', { name: 'All albums' });
+	const filter = main.getByRole('searchbox', { name: 'Filter library' });
+	const favorite = main.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: 'Old Song' });
+	await page.getByRole('navigation', { name: 'Primary', exact: true })
+		.getByRole('link', { name: 'Your Library', exact: true }).click();
+	await expect(main.getByRole('button', { name: 'Play Old Album' })).toBeVisible();
+	await expect(favorite).toBeVisible();
+	await filter.fill('Old Album');
+
+	await actorLogout(page);
+	await expect(main.getByRole('link', { name: 'Sign in' })).toBeVisible();
+	await expect(albums).toHaveCount(0);
+	await expect(favorite).toHaveCount(0);
+	await expect(page).toHaveURL('/library');
+
+	track = { id: 'fresh-track', title: 'Fresh Song', release: 'Fresh Album' };
+	await main.getByRole('button', { name: 'Retry' }).click();
+	await expect(filter).toHaveValue('');
+	await expect(main.getByRole('button', { name: 'Play Fresh Album' })).toBeVisible();
+});
+
 test('after the transition, explicit revalidation resumes fresh work while old work stays fenced', async ({
 	page
 }) => {
