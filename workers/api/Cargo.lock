@@ -862,6 +862,7 @@ dependencies = [
  "nntune-popular-feed",
  "nntune-ssrf-guard",
  "nntune-subsonic",
+ "nntune-test-music-source",
  "p256",
  "rand",
  "rusqlite",
@@ -952,6 +953,15 @@ version = "0.1.0"
 [[package]]
 name = "nntune-subsonic"
 version = "0.1.0"
+
+[[package]]
+name = "nntune-test-music-source"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "num-traits"

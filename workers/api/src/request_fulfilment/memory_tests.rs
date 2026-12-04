@@ -79,6 +79,7 @@ fn fakes_replay_idempotently_and_refuse_what_their_contracts_refuse() {
     .unwrap();
     let pulled = PulledFile {
         request_id: "r1".into(),
+        source_job_id: "sj-r1".into(),
         link,
         file,
         release_mbid: None,

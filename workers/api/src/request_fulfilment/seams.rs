@@ -25,6 +25,8 @@ pub trait Mirror {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PulledFile {
     pub request_id: String,
+    /// The source job that listed the file, for a fresh grant.
+    pub source_job_id: String,
     pub link: SignedLink,
     pub file: FileProgress,
     pub release_mbid: Option<String>,

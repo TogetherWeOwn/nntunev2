@@ -239,6 +239,7 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                 };
                 let pulled = PulledFile {
                     request_id: job.request_id.clone(),
+                    source_job_id: source_job_id.clone(),
                     link,
                     file: files[i].clone(),
                     release_mbid: chosen.release_mbid.clone(),

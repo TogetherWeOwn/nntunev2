@@ -106,6 +106,7 @@ fn pulled(request: &str, file: &str, bytes: Option<u64>, sha256: Option<&str>) -
     first.expires_at_unix = clock() + 60;
     PulledFile {
         request_id: request.into(),
+        source_job_id: "sj-1".into(),
         link: first,
         file: FileProgress {
             file_id,

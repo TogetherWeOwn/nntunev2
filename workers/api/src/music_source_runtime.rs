@@ -77,7 +77,7 @@ pub fn music_source(
 pub struct WorkerTransport;
 
 /// A dropped fetch future does not cancel the request; abort on every exit.
-struct AbortOnDrop(Option<worker::AbortController>);
+pub(crate) struct AbortOnDrop(pub(crate) Option<worker::AbortController>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

@@ -29,7 +29,7 @@ pub(super) fn refuse(code: &'static str) -> HandoffError {
     }
 }
 
-fn retry(code: &'static str) -> HandoffError {
+pub(super) fn retry(code: &'static str) -> HandoffError {
     HandoffError {
         retryable: true,
         code,
