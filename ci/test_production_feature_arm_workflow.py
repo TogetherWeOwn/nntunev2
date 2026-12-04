@@ -166,9 +166,26 @@ class HeadlessFlagWiringTest(unittest.TestCase):
 
     def test_preflight_refuses_the_flag_outside_the_environment(self):
         (guard,) = [s for s in self.jobs["preflight"]["steps"] if "UNPROTECTED_APPROVAL" in s.get("env", {})]
-        self.assertIn(f"vars.{self.FLAG} != ''", guard["env"]["UNPROTECTED_APPROVAL"])
-        self.assertIn('"$UNPROTECTED_APPROVAL" == false', guard["run"])
+        # Each approval-scoped variable is an independent veto: an `&&` would let one through alone.
+        self.assertEqual(guard["env"]["UNPROTECTED_APPROVAL"],
+                         "${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || "
+                         "vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' }}")
         self.assertNotIn("environment", self.jobs["preflight"])
+        # The shell guard exits before any GitHub call when the evaluated veto is true, and passes it otherwise.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "gh").write_text(f"#!/bin/bash\necho \"$*\" >> {tmp}/gh.calls\nexit 1\n")
+            Path(tmp, "gh").chmod(0o755)
+            for veto, expect_gh in (("true", False), ("false", True)):
+                env = {"PATH": f"{tmp}:/usr/bin:/bin", "TRUSTED_MAIN": "true", "UNPROTECTED_APPROVAL": veto,
+                       "GITHUB_RUN_ATTEMPT": "1", "ENABLED": "true", "DEPLOY_SHA": "a" * 40,
+                       "GITHUB_SHA": "a" * 40, "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}
+                calls = Path(tmp, "gh.calls")
+                if calls.exists():
+                    calls.unlink()
+                result = subprocess.run(["bash", "-c", guard["run"]], env=env, capture_output=True, timeout=30)
+                with self.subTest(veto=veto):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(calls.exists(), expect_gh)
 
     def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
         for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):
