@@ -48,8 +48,10 @@ pub struct MemoryStore {
     fulfilled: RefCell<Vec<String>>,
     /// Set: the next `get` is followed by another writer's save.
     pub race_after_get: std::cell::Cell<bool>,
-    /// Each cap count and insert, in call order.
+    /// Store operations observed by the run-lease tests.
     pub calls: RefCell<Vec<&'static str>>,
+    #[cfg(test)]
+    pub(super) fail_due: std::cell::Cell<bool>,
 }
 
 impl MemoryStore {
@@ -111,6 +113,12 @@ impl FulfilmentStore for MemoryStore {
     }
 
     async fn due(&self, now: i64, limit: usize) -> Result<Vec<FulfilmentJob>, StoreError> {
+        #[cfg(test)]
+        self.calls.borrow_mut().push("due");
+        #[cfg(test)]
+        if self.fail_due.get() {
+            return Err(StoreError);
+        }
         let ready = |j: &&FulfilmentJob| j.due_at <= now && j.state.is_workable();
         let js = self.jobs.borrow();
         let mut due: Vec<_> = js.values().filter(ready).cloned().collect();
