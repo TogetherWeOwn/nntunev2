@@ -10,8 +10,6 @@ Use the [first private release handoff](../first-private-music-launch.md) for
 the candidate SHA, exact-build staging checks, reviewed journey admission,
 protected dispatch and 30-minute production watch.
 
-Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Use `recover-public-edge` with the accepted SHA to restore Access and remove the cutover's www records before withdrawing the first-launch apex.
-
 ## Production inventory
 
 | Surface | Readback before first release | Launch configuration |
