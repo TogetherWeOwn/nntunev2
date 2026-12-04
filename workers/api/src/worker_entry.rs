@@ -8637,24 +8637,6 @@ fn production_mail_relay_url(url: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
-#[cfg(test)]
-#[test]
-fn production_mail_relay_url_requires_a_credential_free_send_endpoint() {
-    let url = "https://nntune-mail-relay.example-account.workers.dev/send";
-    assert!(production_mail_relay_url(url));
-    for rejected in [
-        format!("{url}/secret"),
-        format!("{url}?secret=sample"),
-        format!("{url}#sample"),
-        url.replace("https://", "https://user:sample@"),
-        url.replace(".workers.dev", ".workers.dev:443"),
-        url.replace("example-account", "wrong.account"),
-        url.replace("example-account", "-not-a-dns-label"),
-    ] {
-        assert!(!production_mail_relay_url(&rejected));
-    }
-}
-
 impl Mailer for WebhookMailer {
     async fn send_magic_link(&self, email: &str, token: &str) -> Result<(), StoreError> {
         let url = env_string(&self.env, "EMAIL_WEBHOOK_URL").ok_or(StoreError)?;
@@ -10395,6 +10377,23 @@ mod billing_store_postgres_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_mail_relay_url_requires_a_credential_free_send_endpoint() {
+        let url = "https://nntune-mail-relay.example-account.workers.dev/send";
+        assert!(production_mail_relay_url(url));
+        for rejected in [
+            format!("{url}/secret"),
+            format!("{url}?secret=sample"),
+            format!("{url}#sample"),
+            url.replace("https://", "https://user:sample@"),
+            url.replace(".workers.dev", ".workers.dev:443"),
+            url.replace("example-account", "wrong.account"),
+            url.replace("example-account", "-not-a-dns-label"),
+        ] {
+            assert!(!production_mail_relay_url(&rejected));
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]
