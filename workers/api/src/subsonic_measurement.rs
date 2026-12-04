@@ -2,7 +2,7 @@
 
 use nntune_subsonic::staging_rejection::{RejectionFormat, StagingRejection, StagingRejection::*};
 use worker::js_sys::JsString;
-use worker::{web_sys, web_sys::Request, Env, Response, Result as WorkerResult};
+use worker::{web_sys, Env, Response, Result as WorkerResult};
 
 use crate::staging_runner_auth::authorized_runner;
 use crate::subsonic_experiment_gate::{Deployment, Lease};
