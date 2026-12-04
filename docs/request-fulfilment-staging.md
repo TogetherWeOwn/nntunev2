@@ -7,6 +7,13 @@ admin as their sole supporter. Production and paid-member fulfilment stay off.
 
 Use **Track requests** to submit, follow and retry requests as the configured admin.
 For authorized Sonari audio in staging, set `REQUEST_FULFILMENT_SOURCE_AUDIO=true`.
+To prove the signed completion path, configure the exact HTTPS staging receiver
+at `/v1/internal/request-fulfilment/source-callback` on the Sonari service key's
+allowlist. Store the receiver URL and its separate signing key as a JSON object
+with `url` and `signing_key` fields in the staging `MUSIC_SOURCE_CALLBACK`
+Environment secret. The receiver makes the owner's job due, and the next tick
+reads the authoritative job state from Sonari before ingesting. Record the
+Sonari delivery and the matching accepted job ID from the Worker log.
 
 1. Set up [programmatic ingest](programmatic-ingest-contract.md) for staging
    Kofra. Provision a cache-disabled `REQUEST_FULFILMENT_INGEST_DB_ID` for the

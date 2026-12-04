@@ -67,7 +67,15 @@ pub async fn on_source_callback<D: FulfilmentDeps>(
     if !deps.settings().enabled {
         return Ok(false);
     }
-    let Some(mut job) = deps.store().find_by_source_job(source_job_id).await? else {
+    make_source_job_due(deps.store(), source_job_id, now).await
+}
+
+pub(super) async fn make_source_job_due(
+    store: &impl FulfilmentStore,
+    source_job_id: &str,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let Some(mut job) = store.find_by_source_job(source_job_id).await? else {
         return Ok(false);
     };
     // Only a fetch on its normal poll is woken. A backoff or wait (which sets
@@ -81,5 +89,5 @@ pub async fn on_source_callback<D: FulfilmentDeps>(
     }
     let expected = job.version;
     job.due_at = now;
-    deps.store().save(&job, expected).await
+    store.save(&job, expected).await
 }

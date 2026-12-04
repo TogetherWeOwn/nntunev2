@@ -358,6 +358,25 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
         assert_eq!(retry(owner, revision).await.unwrap(), can_retry);
         assert!(!retry(owner, revision).await.unwrap());
     }
+    let mut member_job = all.get("rf-member-request").await.unwrap().unwrap();
+    member_job.state = fetching(Some("sj-member-scope"));
+    member_job.due_at = NOW + 60;
+    assert!(all.save(&member_job, member_job.version).await.unwrap());
+    let mut owner_job = scoped.get(&only.request_id).await.unwrap().unwrap();
+    owner_job.state = fetching(Some("sj-owner-scope"));
+    owner_job.due_at = NOW + 60;
+    assert!(scoped.save(&owner_job, owner_job.version).await.unwrap());
+    let wake = super::queue::make_source_job_due;
+    assert!(!wake(&scoped, "sj-member-scope", NOW).await.unwrap());
+    assert!(wake(&scoped, "sj-owner-scope", NOW).await.unwrap());
+    assert_eq!(
+        scoped.get(&only.request_id).await.unwrap().unwrap().due_at,
+        NOW
+    );
+    assert_eq!(
+        all.get("rf-member-request").await.unwrap().unwrap().due_at,
+        NOW + 60
+    );
     observer.execute(
         "INSERT INTO track_request_supporters VALUES ('rf-private-request', 'rf-private-member', 2)",
         &[],

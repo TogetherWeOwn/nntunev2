@@ -69,6 +69,21 @@ function sameOrigin(config, host, user) {
     origin.scheme === 'postgres' && origin.port === 5432 && config.caching?.disabled === true;
 }
 
+export async function checkReaderHyperdrive(cf, account, env, hyperdrive) {
+  const { PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_BRANCH_ID: branch } = env;
+  requireMatch(HEX.test(hyperdrive ?? '') && /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') &&
+    /^[a-z0-9]{10,12}$/.test(branch ?? '') &&
+    ![STAGING_ID, env.HYPERDRIVE_ID_STAGING, env.HYPERDRIVE_ID_PROD].includes(hyperdrive),
+  'Production reader config pin refused');
+  const tls = hyperdriveTlsPolicy(env);
+  const { result: live } = await cf(`/accounts/${account}/hyperdrive/configs/${hyperdrive}`);
+  requireMatch(live?.id === hyperdrive && live.name === 'nntune-mb-production' &&
+    sameOrigin(live, host, `${READER}.${branch}`) && live.origin_connection_limit === POOL_CAP &&
+    live.mtls?.sslmode === tls.sslmode && live.mtls.ca_certificate_id === tls.ca_certificate_id &&
+    live.mtls.mtls_certificate_id == null, 'Production reader config readback differs');
+  return live;
+}
+
 function targetSql(pins) {
   return `EXISTS (SELECT FROM pg_database WHERE datname=current_database() AND datname='${DATABASE}' AND oid=${pins.oid})
     AND current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
@@ -156,11 +171,7 @@ export async function provisionReader(env, cf, sql = postgres) {
     caching: { disabled: true }, origin_connection_limit: POOL_CAP,
     origin: { host: pins.host, port: 5432, database: DATABASE, scheme: 'postgres', user: login, password } });
   requireMatch(HEX.test(provisioned?.id) && provisioned.id !== STAGING_ID, 'Production reader config identity differs');
-  const { result: live } = await cf(`${path}/${provisioned.id}`);
-  requireMatch(live?.id === provisioned.id && live.name === 'nntune-mb-production' &&
-    sameOrigin(live, pins.host, login) && live.origin_connection_limit === POOL_CAP &&
-    live.mtls?.sslmode === tls.sslmode && live.mtls.ca_certificate_id === tls.ca_certificate_id &&
-    live.mtls.mtls_certificate_id == null, 'Production reader config readback differs');
+  const live = await checkReaderHyperdrive(cf, pins.account, env, provisioned.id);
   return { hyperdrive: live.id, database: DATABASE, pool_cap: POOL_CAP, reader_connection_limit: ROLE_LIMIT };
 }
 

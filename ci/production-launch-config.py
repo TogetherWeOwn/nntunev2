@@ -379,7 +379,8 @@ def music_source_secrets(env):
     provider = checked(env, "PRODUCTION_MUSIC_SOURCE_BASE_URL",
                        r"https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
     return {"MUSIC_SOURCE_BASE_URL": provider,
-            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}")}
+            "MUSIC_SOURCE_API_KEY": checked(env, "PRODUCTION_MUSIC_SOURCE_API_KEY", r"[!-~]{1,253}"),
+            "MUSIC_SOURCE_CALLBACK": env.get("PRODUCTION_MUSIC_SOURCE_CALLBACK") or "{}"}
 
 
 def edge_plan(env):

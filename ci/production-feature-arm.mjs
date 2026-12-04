@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { productionSmokeAccess, verifyProductionAccessDenial } from '../bin/smoke.mjs';
+import { checkReaderHyperdrive } from './production-mb-reader.mjs';
 import {
   API, DOMAIN, HEX, SHA, UUID, checkHyperdrive, checkHyperdriveCa, cloudflare, hyperdriveTlsPolicy, listing,
   requireMatch, serving,
@@ -18,7 +19,7 @@ const INGEST_SECRETS = ['PROGRAMMATIC_INGEST_POLICY', 'PROGRAMMATIC_INGEST_MEDIA
   'KOFRA_S3_RW_ACCESS_KEY_ID', 'KOFRA_S3_RW_SECRET_ACCESS_KEY'];
 const FULFILMENT_DB = 'REQUEST_FULFILMENT_INGEST_DB';
 const FULFILMENT_CRON = '*/5 * * * *';
-const SOURCE_SECRETS = ['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'];
+const SOURCE_SECRETS = ['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'MUSIC_SOURCE_CALLBACK'];
 const FULFILMENT_SECRETS = ['REQUEST_FULFILMENT_OWNER_ID',
   'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'];
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
@@ -409,6 +410,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
       if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true') {
         requireMatch(env.PRODUCTION_REQUEST_FULFILMENT_SHA === sha && playback(env),
           'Production fulfilment approval differs');
+        await checkReaderHyperdrive(api, account, env, env.PRODUCTION_MB_HYPERDRIVE_ID);
       }
       if (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true') {
         await checkFulfilmentHyperdrive(api, account, env);
