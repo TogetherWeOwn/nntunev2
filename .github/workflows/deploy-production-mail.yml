@@ -47,11 +47,12 @@ jobs:
           [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ inputs.phase == 'publish' && inputs.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify the exact CI and staged private journey
+      - name: Verify exact CI and staging admission
         env:
+          PHASE: ${{ inputs.phase }}
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
@@ -64,7 +65,13 @@ jobs:
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.run_attempt == 1 and .status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
-          python3 -EsB ci/production_smoke_admission.py prepare
+          if [[ "$PHASE" == publish ]]; then
+            python3 -EsB ci/production_smoke_admission.py prepare
+          else
+            # The post-cutover verifier runs from the trusted dispatch checkout.
+            DEPLOY_MODE=promote python3 -I ci/staging_admission.py verify-release
+            git switch --detach "$DEPLOY_SHA"
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.34.7
