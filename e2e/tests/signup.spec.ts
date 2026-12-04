@@ -67,7 +67,7 @@ test.describe.serial('signup → library', () => {
 // signup-arrival.spec.ts; see row 1 of docs/m1-exit-traceability.md). The
 // offline pin in workflows.spec.ts isolates this case by title and forbids a
 // mint in it.
-test('public UI signup succeeds even when the test-account seam is configured', async ({ page }) => {
+test('public UI signup succeeds even when the test-account seam is configured', async ({ page }, testInfo) => {
   const baseURL = stagingBaseUrl('skip', 'ui-signup');
   if (!baseURL) {
     test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy) — see e2e/README.md.');
@@ -79,5 +79,5 @@ test('public UI signup succeeds even when the test-account seam is configured', 
   await applyAccountToPage(page, null, baseURL);
   // Asserts: unique synthetic identity submitted, no inline signup error,
   // emailed-code step reached. Diagnostics name no values.
-  await submitPublicUiSignup(page, baseURL);
+  await submitPublicUiSignup(page, baseURL, testInfo.retry);
 });

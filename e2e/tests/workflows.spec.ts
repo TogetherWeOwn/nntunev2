@@ -278,7 +278,7 @@ test.describe('public UI signup coverage (static pin)', () => {
     // Null identity = Access pair only: the page starts unauthenticated, so
     // the form is the only account-creation path even with QA_AUTH_TOKEN set.
     expect(dedicated).toContain('applyAccountToPage(page, null, baseURL)');
-    expect(dedicated).toContain('submitPublicUiSignup(page, baseURL)');
+    expect(dedicated).toContain('submitPublicUiSignup(page, baseURL, testInfo.retry)');
     expect(dedicated).not.toContain('tryMintTestAccount');
 
     const accounts = readFileSync(new URL('../helpers/accounts.ts', import.meta.url), 'utf8');
@@ -287,7 +287,7 @@ test.describe('public UI signup coverage (static pin)', () => {
     const helperRest = accounts.slice(helperStart + 'export async function submitPublicUiSignup'.length);
     const nextExport = helperRest.search(/\nexport /);
     const helper = nextExport === -1 ? accounts.slice(helperStart) : accounts.slice(helperStart, helperStart + 'export async function submitPublicUiSignup'.length + nextExport);
-    expect(helper).toContain('uniqueTestEmail(');
+    expect(helper).toContain('stagedSignupFixture(retry)');
     expect(helper).toContain('`${baseURL}/signup`');
     expect(helper).toContain('TESTIDS.signupEmail');
     expect(helper).toContain('TESTIDS.signupSubmit');
@@ -320,7 +320,7 @@ test.describe('public UI signup coverage (static pin)', () => {
     // Null identity = Access pair only: the page starts unauthenticated, so
     // the form is the only account-creation path even with QA_AUTH_TOKEN set.
     expect(dedicated).toContain('applyAccountToPage(page, null, baseURL)');
-    expect(dedicated).toContain('submitPublicUiSignupToBilling(page, request, baseURL)');
+    expect(dedicated).toContain('submitPublicUiSignupToBilling(page, request, baseURL, testInfo.retry)');
     // Arrival asserted at the spec level too (landed URL + billing heading).
     expect(dedicated).toContain("'/account/billing'");
     expect(dedicated).toContain('page.url()');
@@ -1224,9 +1224,19 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
 
   test('caller passes exactly the secrets e2e-staging reads, explicitly', () => {
     expect(deployWorkflow).not.toContain('secrets: inherit');
+    const fixtureSecret = 'PLANETSCALE_MIGRATOR_URL_STAGING';
+    const fixtureStep = stagingWorkflow.indexOf('- name: Issue signup journey fixtures');
+    const setupNode = stagingWorkflow.indexOf('- uses: actions/setup-node');
+    expect(fixtureStep).toBeGreaterThan(-1);
+    expect(fixtureStep).toBeLessThan(setupNode);
+    expect(stagingWorkflow).toContain('environment: {name: staging, deployment: false}');
+    const secretRefs = [...stagingWorkflow.matchAll(/secrets\.PLANETSCALE_MIGRATOR_URL_STAGING/g)];
+    expect(secretRefs).toHaveLength(1);
+    expect(secretRefs[0]!.index).toBeGreaterThan(fixtureStep);
+    expect(secretRefs[0]!.index).toBeLessThan(setupNode);
     const used = [...new Set(
       [...stagingWorkflow.matchAll(/secrets\.([A-Z0-9_]+)/g)].map(m => m[1]!),
-    )].sort();
+    )].filter(name => name !== fixtureSecret).sort();
     const declaredBlock = stagingOnBlock
       .split('    secrets:\n')[1]!
       .split('\n  workflow_dispatch:')[0]!;
