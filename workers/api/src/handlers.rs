@@ -7287,6 +7287,82 @@ fn mint_play(
     }
 }
 
+/// A service account's key play (MUSIC-P1): a v4 grant for Stream's
+/// `GET /play` private-storage path on a track the owner admitted to the
+/// account, in one of its service plan's lease slots. The grant covers one
+/// fixed track window, so there is no heartbeat or renewal. `None` sends
+/// every other account (and an unparseable body) down the ordinary path.
+async fn service_play_issue<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    user_id: &str,
+    credential_id: &str,
+) -> Option<Response>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    use crate::private_playback::browser::ServiceOpen;
+    if !ctx.store.browser_playback_enabled() || ctx.cfg.private_listening.is_none() {
+        return None;
+    }
+    let body = parse_body::<PlayIssueBody>(req)?;
+    let opened = ctx
+        .store
+        .open_service_playback(
+            user_id,
+            credential_id,
+            &body.track_id,
+            &body.session_id,
+            body.play_id.is_some(),
+            ctx.cfg,
+        )
+        .await;
+    let error =
+        |error: crate::api_error::ApiError| json_response(error.status, serde_json::json!(error));
+    Some(match opened {
+        Ok(ServiceOpen::NotService) => return None,
+        Ok(ServiceOpen::Opened(receipt)) if receipt.user_id == user_id => {
+            let mut response = json_response(
+                200,
+                serde_json::json!({
+                    "grant": receipt.grant.token,
+                    "play_id": receipt.lease.play_id,
+                    "lease_epoch": receipt.lease.epoch,
+                    "expires_at": receipt.grant.exp_unix,
+                    "lease_expires_at": receipt.lease.expires_at,
+                    "heartbeat_interval_secs": null,
+                    "stream_url": ctx.cfg.stream_url(&receipt.lease.track_id),
+                }),
+            );
+            response
+                .extra_headers
+                .push(("cache-control".into(), "private, no-store".into()));
+            response
+        }
+        Ok(ServiceOpen::Held {
+            max_streams,
+            retry_after_secs,
+        }) => plan_limit_refusal(crate::plan_limits::deny_concurrent_lease(
+            &crate::plan_limits::PlanCaps {
+                stream_seconds_month: 0,
+                max_concurrent_streams: max_streams,
+            },
+            retry_after_secs,
+        )),
+        Ok(ServiceOpen::Renewal) => error(crate::api_error::ApiError::by_code(
+            "conflict",
+            "service plays are not renewed; start a new play",
+        )),
+        Ok(ServiceOpen::Opened(_) | ServiceOpen::Refused) => error(
+            crate::api_error::ApiError::forbidden("track not granted to this account"),
+        ),
+        Err(_) => unavailable(),
+    })
+}
+
 pub(crate) async fn browser_play_issue<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
@@ -9601,6 +9677,11 @@ where
             Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
             Err(_) => return unavailable(),
         }
+        if matches!(route, PlayIssue) {
+            if let Some(response) = service_play_issue(ctx, req, user_id, credential_id).await {
+                return response;
+            }
+        }
         // Strict continuation: a renewal naming a play that is no longer
         // live answers 409 instead of starting a new play, so a delayed
         // renewal cannot displace the session's next track.
@@ -10166,6 +10247,9 @@ pub(crate) mod tests {
         slots
     }
 
+    /// `(user, credential, track, session, renewal)` of one service-key open.
+    type ServiceOpenCall = (String, String, String, String, bool);
+
     #[derive(Default)]
     struct FakeStore {
         taste_rows: RefCell<HashMap<(String, String, String), crate::preference_rows::TasteDbRow>>,
@@ -10359,6 +10443,15 @@ pub(crate) mod tests {
         browser_receipt: RefCell<Option<browser_playback_relay::BrowserReceipt>>,
         browser_playback_armed: std::cell::Cell<bool>,
         browser_playback_opens: std::cell::Cell<usize>,
+        /// Queued service-key outcomes (front first) and the calls taking them.
+        service_opens: RefCell<
+            Vec<
+                crate::private_playback::browser::ServiceOpen<
+                    browser_playback_relay::BrowserReceipt,
+                >,
+            >,
+        >,
+        service_open_calls: RefCell<Vec<ServiceOpenCall>>,
         /// Stored play windows by idempotency key, mirroring the
         /// monotonic upsert (see `record_play_window`).
         play_windows: RefCell<HashMap<String, crate::ledger::PlayWindow>>,
@@ -10903,6 +10996,29 @@ pub(crate) mod tests {
             _: &Config,
         ) -> Result<Option<browser_playback_relay::BrowserReceipt>, StoreError> {
             Ok(self.browser_receipt.borrow().clone())
+        }
+
+        async fn open_service_playback(
+            &self,
+            user: &str,
+            credential: &str,
+            track: &str,
+            session: &str,
+            renewal: bool,
+            _: &Config,
+        ) -> Result<
+            crate::private_playback::browser::ServiceOpen<browser_playback_relay::BrowserReceipt>,
+            StoreError,
+        > {
+            let call = (user.into(), credential.into(), track.into(), session.into());
+            let (user, credential, track, session) = call;
+            self.service_open_calls
+                .borrow_mut()
+                .push((user, credential, track, session, renewal));
+            let mut queue = self.service_opens.borrow_mut();
+            (!queue.is_empty())
+                .then(|| queue.remove(0))
+                .ok_or(StoreError)
         }
 
         async fn admin_invite_tree(
@@ -23304,6 +23420,7 @@ pub(crate) mod tests {
     }
 
     include!("../tests/fixtures/private_media_relay.rs");
+    include!("../tests/fixtures/service_key_playback.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

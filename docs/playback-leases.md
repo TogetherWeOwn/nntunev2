@@ -142,3 +142,27 @@ monthly total.
   so recent seconds can post after a quick handoff. A play that crosses
   the cap finishes, and a start made once that usage is recorded gets
   `402 plan_limit_exceeded`.
+
+## Service accounts (private library)
+
+A service account (for example a music bot) has a row in
+`service_accounts` (migration 0071). That row is its internal service plan:
+no subscription, price or monthly hours, and `max_concurrent_streams`
+(default 3). With headless playback and private playback both on, its
+`stream:read` key plays only the private-library tracks the owner admitted
+to that account. Member upload namespaces and other members' admissions
+never match.
+
+- `POST /v1/plays` returns a private grant and the same `stream_url`. Send
+  it to `GET /play/{track_id}` like any grant. Stream reads the track from
+  private storage, and every read re-checks the key, the admission and the
+  lease.
+- The grant covers one fixed window: the track's duration plus slack.
+  `heartbeat_interval_secs` is `null`. Heartbeat, end and renewal (a
+  `play_id` in the body, which answers `409`) are not available for these
+  plays.
+- Each `session_id` holds at most one play. Starting the next track on the
+  same `session_id` replaces that play at once, and its old grant stops
+  resolving. A new `session_id` takes a free stream, or gets `429` with
+  `Retry-After` while every stream is live.
+- A track the account was not granted answers `403`.
