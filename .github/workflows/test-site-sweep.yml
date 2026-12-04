@@ -17,11 +17,16 @@ on:
         default: ''
 
 permissions:
-  contents: read
-  pull-requests: read
+  contents: read # Check out the sweep implementation.
+  pull-requests: read # Read the state of each test site's PR.
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('test-site-sweep-pr-{0}', github.ref) || 'test-site-sweep' }}
+  cancel-in-progress: false
 
 jobs:
   tests:
+    name: Test the site sweep
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -32,6 +37,7 @@ jobs:
       - run: python3 -m unittest discover -s .github/scripts -p 'test_nntune_test_site_sweep.py'
 
   sweep:
+    name: Sweep expired test sites
     needs: tests
     if: >-
       github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' &&
@@ -40,9 +46,6 @@ jobs:
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency:
-      group: test-site-sweep
-      cancel-in-progress: false
     environment:
       name: staging
       deployment: false
