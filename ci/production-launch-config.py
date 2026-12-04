@@ -21,6 +21,7 @@ SUBSONIC_PATH = "/rest/*"
 HYPERDRIVE_ID = r"[0-9a-f]{32}"
 UUID_V4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 STREAM = "nntune-stream"
+STREAM_ORIGIN = "https://stream.nntune.com"
 
 
 def checked(env, key, pattern):
@@ -118,6 +119,12 @@ def api_config(env, *, verified_hyperdrive_ids):
             "PROGRAMMATIC_INGEST_S3_ORIGIN": storage["endpoint"],
             "PROGRAMMATIC_INGEST_S3_REGION": storage["region"],
         })
+    if optional_arm(env, "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"):
+        # `ntk_` play grants need the native keyring (shipped by the ingest arm) and the
+        # play-grant secret (shipped by the playback arm); the Worker accepts only this origin pair.
+        if not (ingest_arm and variables["PRIVATE_PLAYBACK_ENABLED"] == "true"):
+            raise ValueError("Headless playback needs the ingest and playback arms")
+        variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
     if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
         variables["SUBSONIC_REST_ENABLED"] = "1"
     return {

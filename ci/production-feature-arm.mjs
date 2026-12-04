@@ -31,6 +31,39 @@ const STREAM_NEVER = ['PRIVATE_PLAYBACK_READ_OBSERVATION', 'PRIVATE_PRODUCTION_S
 const API_NEVER_READ = [...STREAM_READ_SECRETS, 'PRIVATE_PLAYBACK_S3_ACCESS_KEY_ID',
   'PRIVATE_PLAYBACK_S3_SECRET_ACCESS_KEY'];
 const FINGERPRINT = /^[0-9a-f]{64}$/;
+// Headless `ntk_` playback rides on an API arm whose ingest and playback arms are both on.
+const STREAM_ORIGIN = 'https://stream.' + DOMAIN;
+const HEADLESS = { HEADLESS_PLAYBACK: '1', STREAM_PUBLIC_ORIGIN: STREAM_ORIGIN };
+const headless = (env, armed) => armed && env.HEADLESS_PLAYBACK_PRODUCTION_ENABLED === 'true';
+
+// Could a zone route pattern match a `/play/` request on the stream host? Patterns are `host/path` with an
+// optional scheme, a leading host wildcard (`*.example.com`, `*example.com`) and a trailing path wildcard.
+// Anything else unexpected counts as a match.
+export function routeCoversPlay(pattern, host) {
+  const [, hostPart = '', path = ''] = String(pattern ?? '').replace(/^[a-z]+:\/\//i, '').match(/^([^/]*)(.*)$/) ?? [];
+  const target = hostPart.toLowerCase();
+  if (!target || /[^a-z0-9.*-]/.test(target) || target.slice(1).includes('*') || path.slice(0, -1).includes('*')) {
+    return true;
+  }
+  if (!(target === host || (target.startsWith('*') && host.endsWith(target.slice(1))))) return false;
+  if (!path.endsWith('*')) return path.startsWith('/play/');
+  const prefix = path.slice(0, -1);
+  return '/play/'.startsWith(prefix) || prefix.startsWith('/play/');
+}
+
+// The advertised hostname must be the production Stream's only custom domain mapping, and no Workers Route
+// (which takes precedence over a custom domain) may cover its play path.
+export async function checkStreamDomain(api, account, zone) {
+  const host = new URL(STREAM_ORIGIN).hostname;
+  requireMatch(HEX.test(zone ?? ''), 'Production stream domain differs');
+  const [{ result }, { result: routes }] = await Promise.all([
+    api(`/accounts/${account}/workers/domains?hostname=${host}`), api(`/zones/${zone}/workers/routes`),
+  ]);
+  requireMatch(Array.isArray(result) && result.length === 1 && result[0].hostname === host &&
+    result[0].service === STREAM && result[0].environment === 'production' && result[0].enabled === true &&
+    result[0].zone_id === zone && result[0].zone_name === DOMAIN && Array.isArray(routes) &&
+    !routes.some(route => routeCoversPlay(route?.pattern, host)), 'Production stream domain differs');
+}
 
 // The armed Worker must carry the custody fingerprint this job rendered, when the job rendered one.
 function fingerprint(byName, env) {
@@ -195,6 +228,9 @@ export async function checkFeatureApi(api, env, armed) {
     requireMatch(text(byName, { PRIVATE_PLAYBACK_ENABLED: 'false' }) && !byName.has('STREAM') &&
       !byName.has('PRIVATE_LISTENING_COHORT'), 'Production API playback is not disarmed');
   }
+  requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
+    : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
+  if (headless(env, armed)) await checkStreamDomain(api, account, env.PRODUCTION_ZONE_ID);
   const { result: settings } = await api(live.path + '/settings');
   requireMatch(settings?.observability?.redact_query_string === true, 'API query redaction not confirmed');
   return live;
@@ -238,6 +274,13 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         const missing = await status.json().catch(() => null);
         requireMatch(status.status === 404 && missing?.error === 'not_found', 'Production ingest writer lookup differs');
       }
+      if (headless(env, armed)) {
+        // The advertised origin is attached and refuses a request without a grant. Not a playback proof:
+        // see docs/ops/production-playback-arm.md#headless-playback for the acceptance run.
+        const play = await request(STREAM_ORIGIN + '/play/feature-arm-smoke', { redirect: 'manual', cache: 'no-store',
+          signal: AbortSignal.timeout(5000) });
+        requireMatch(play.status === 401, 'Production stream origin differs');
+      }
       return;
     } catch {
       if (attempt < 7) await wait(5000);
@@ -265,8 +308,13 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     return serving(api, account, STREAM);
   }
   const [check, state] = mode.split(':');
-  requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort']
-    .includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+  requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort',
+    'stream-domain'].includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+  // Immediately before an armed headless deploy: the stream host is still the production Stream's alone.
+  if (check === 'stream-domain') {
+    requireMatch(state === 'arm' && headless(env, true), 'Production headless playback is not enabled');
+    return checkStreamDomain(api, account, zone);
+  }
   // Before an API playback deploy: the rendered custody must already match the serving Stream.
   if (check === 'custody') {
     requireMatch(state === 'arm' && playback(env) && FINGERPRINT.test(env.EXPECTED_CUSTODY_FINGERPRINT ?? ''),
@@ -294,6 +342,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   if (check === 'stream-readback') return checkFeatureStream(api, env, state === 'arm');
   if (check === 'verify') {
     if (state === 'arm' && playback(env)) await checkFeatureStream(api, env, true);
+    if (headless(env, state === 'arm')) await checkStreamDomain(api, account, zone);
     const host = env.PRODUCTION_DB_HOST;
     await checkHyperdriveCa(api, account, hyperdriveTlsPolicy(env).ca_certificate_id);
     await checkHyperdrive(api, { account, host, user: env.PRODUCTION_DB_RUNTIME_LOGIN,

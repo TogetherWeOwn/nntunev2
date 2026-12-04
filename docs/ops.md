@@ -1299,7 +1299,9 @@ Set the repository variable `HEADLESS_PLAYBACK_STAGING_ENABLED=true` to arm
 `deploy.yml` push then deploys the staging API with `HEADLESS_PLAYBACK = "1"`
 and `STREAM_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"`. An empty
 or `false` value leaves both unset; any other value fails the job.
-`deploy-production.yml` never sets either.
+`deploy-production.yml` never sets either. Production arms them through
+`production-feature-arm` `api-arm`; see
+[headless playback](ops/production-playback-arm.md#headless-playback).
 
 Prerequisites:
 
