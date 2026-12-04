@@ -1,13 +1,15 @@
+import { hasMountedAppPlayer } from '#lib/player/mountedAppPlayer.js';
 import { isPublicPath } from '#lib/shell/public-routes.js';
 import type { LayoutLoad } from './$types';
 
-// Route split (docs/web-code-splitting-plan.md): the app player wraps every
-// signed-in route but no public or not-found page, so it loads here, behind a
-// dynamic import, instead of as a static import that every route paid for.
-// Universal loads finish before SSR and hydration, so markup is unchanged.
-export const load: LayoutLoad = async ({ route }) => ({
-	shellPlayer:
-		route.id === null || isPublicPath(route.id)
-			? null
-			: (await import('#lib/player/AppPlayer.svelte')).default
-});
+export const load: LayoutLoad = async ({ route }) => {
+	const id = route.id;
+	// Library and Now Playing consume the player context during rendering.
+	// Other member routes only need it when a mounted player is carrying the
+	// queue and audio across navigation.
+	const needsPlayer = id !== null && !isPublicPath(id) &&
+		(id === '/library' || id === '/now-playing' || hasMountedAppPlayer());
+	return {
+		shellPlayer: needsPlayer ? (await import('#lib/player/AppPlayer.svelte')).default : null
+	};
+};

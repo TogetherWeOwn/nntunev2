@@ -36,6 +36,37 @@ async function toCheckoutLimit(
 	await page.getByRole('button', { name: 'Choose' }).first().click();
 }
 
+test('checkout keeps the limit message usable when its dialog chunk fails', async ({ page }) => {
+	let requestedDialog = false;
+	await page.route('**/_app/immutable/chunks/*.js', async (route) => {
+		const response = await route.fetch();
+		// Identify the compiled dialog by its unique DOM hook across asset hashes.
+		if ((await response.text()).includes('data-testid="plan-limit-notice"')) {
+			requestedDialog = true;
+			await route.abort();
+		} else {
+			await route.fulfill({ response });
+		}
+	});
+	await page.route('**/v1/billing/checkout', (route) =>
+		route.fulfill({ status: 402, json: { code: 'plan_limit_exceeded' } })
+	);
+
+	await page.goto('/pricing');
+	const choose = page.getByRole('button', { name: 'Choose' }).first();
+	await expect(choose).toBeEnabled();
+	expect(requestedDialog).toBe(false);
+	await choose.click();
+
+	const notice = page.getByRole('alert');
+	await expect(notice).toBeVisible();
+	expect(requestedDialog).toBe(true);
+	await expect(page.getByRole('link', { name: /upgrade your plan/i })).toHaveAttribute('href', '/pricing');
+	await page.getByRole('button', { name: 'Not now' }).click();
+	await expect(notice).toHaveCount(0);
+	await expect(choose).toBeFocused();
+});
+
 test('pricing checkout limit shows paywall without a duplicate inline alert', async ({ page }) => {
 	await collectPaywallEvents(page);
 	await page.route('**/v1/billing/checkout', (route) =>

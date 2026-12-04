@@ -80,10 +80,13 @@ test.describe('Web Vitals and initial JS (advisory targets)', () => {
 		test(`measures ${path}`, async ({ page }: { page: Page }) => {
 			await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
 			const scripts = new Map<string, Promise<Buffer>>();
+			const origin = new URL(test.info().project.use.baseURL!).origin;
 			page.on('response', (response) => {
 				// Same-origin scripts, including the render-blocking appearance-init.js.
-				const { hostname, pathname } = new URL(response.url());
-				if (hostname === 'localhost' && pathname.endsWith('.js') && !scripts.has(pathname)) scripts.set(pathname, response.body());
+				const url = new URL(response.url());
+				if (url.origin === origin && url.pathname.endsWith('.js') && !scripts.has(url.href)) {
+					scripts.set(url.href, response.body());
+				}
 			});
 			await page.addInitScript(observeVitals);
 			const response = await page.goto(path);
@@ -93,10 +96,10 @@ test.describe('Web Vitals and initial JS (advisory targets)', () => {
 			const marker = page.locator('main h1').filter({ hasText: new RegExp(`^\\s*${heading}\\s*$`) });
 			await expect(marker).toBeVisible();
 			if (content) await expect(page.locator('main').getByText(content).first()).toBeVisible();
-			const bodies = await Promise.all(scripts.values()); // everything fetched before hydration
 			// LCP stops at the first input: let the page settle and paint before clicking.
 			await page.waitForLoadState('networkidle');
 			await page.waitForFunction(() => (window as unknown as { __vitals: { lcp: number | null } }).__vitals.lcp !== null);
+			const bodies = await Promise.all(scripts.values()); // include startup chunks fetched after hydration
 			const point = await page.evaluate(inertPoint);
 			expect(point, 'main has an inert point to click').not.toBeNull();
 			await page.mouse.click(point!.x, point!.y);
