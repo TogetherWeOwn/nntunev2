@@ -241,7 +241,7 @@ function probeDiagnostic(error) {
 
 export async function smoke(
   baseUrl,
-  { timeoutMs = 5_000, log = console.log, versionOverride, expectedSha, productionAccess } = {},
+  { timeoutMs = 5_000, log = console.log, versionOverride, expectedSha, productionAccess, expectRum = false } = {},
 ) {
   const base = assertBaseUrl(baseUrl);
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
@@ -301,6 +301,7 @@ export async function smoke(
     try {
       const body = await getText(new URL(route.path, base), headers, timeoutMs, HTML_BYTE_LIMIT);
       check(route.marker.test(body), route.path, "marker mismatch");
+      if (expectRum) check(body.includes('src="/rum-init.js"'), route.path, "Web Analytics loader missing");
     } catch (error) {
       failures += 1;
       log(`FAIL ${route.path}: ${probeDiagnostic(error)}`);
@@ -342,6 +343,7 @@ async function main() {
       expectedSha: args.expectedSha,
       productionAccess: process.env.SMOKE_PRODUCTION_ACCESS === "1"
         ? productionSmokeAccess(process.env) : undefined,
+      expectRum: process.env.SMOKE_EXPECT_RUM === "1",
     });
     process.exitCode = failures === 0 ? 0 : 1;
   } catch {

@@ -1743,7 +1743,7 @@ jobs:
       - name: Rehearse protected first-launch edge cutover and recovery
         run: node --test ci/test-production-first-launch.mjs ci/test-production-private-smoke.mjs
       - name: Rehearse production Access smoke
-        run: node --test ci/test-production-access-smoke.mjs
+        run: node --test ci/test-production-access-smoke.mjs ci/test-production-public-edge.mjs
       - name: Verify the owner-only mail relay without sending email
         run: node --test ci/production-mail/worker.test.mjs
       - name: Unit-test candidate staging admission (offline synthetic evidence only)

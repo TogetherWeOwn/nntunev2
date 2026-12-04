@@ -18,6 +18,10 @@ on:
         description: Full protected main SHA
         required: true
         type: string
+      access_transition:
+        description: Use the protected Access smoke pair while preparing the public cutover
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -314,8 +318,9 @@ jobs:
           # Headless `ntk_` playback (docs/playback-leases.md); api-disarm always deploys it off.
           HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_ACCESS_OWNER_EMAIL: ${{ secrets.PRODUCTION_ACCESS_OWNER_EMAIL }}
-          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
-          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
+          SMOKE_PRODUCTION_ACCESS: ${{ inputs.access_transition && '1' || '0' }}
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ inputs.access_transition && secrets.PRODUCTION_ACCESS_CLIENT_ID || '' }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ inputs.access_transition && secrets.PRODUCTION_ACCESS_CLIENT_SECRET || '' }}
         run: |
           set -euo pipefail
           # Keep the separate Subsonic arm off in this lane.

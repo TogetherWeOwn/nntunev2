@@ -10,6 +10,30 @@ Use the [first private release handoff](../first-private-music-launch.md) for
 the candidate SHA, exact-build staging checks, reviewed journey admission,
 protected dispatch and 30-minute production watch.
 
+## Public edge after owner enrollment
+
+Release the app-session gate and invite enforcement first. Verify owner
+enrollment and confirm that a production registration start with a synthetic
+email and no invite returns HTTP 401 with `invalid_invite`. Inventory and
+back up the zone’s Access apps and policies before the cutover.
+
+Dispatch the protected Web promotion with `open_public_edge=true` for the
+reviewed SHA. If that SHA needs an API rollout beforehand, use
+`access_transition=true` for that API phase. Keep the existing protected
+apex smoke pair available through acceptance. The Web workflow verifies both
+app gates before opening the edge, attaches the `www` Web route and DNS,
+removes the apex Access app, and runs the public smoke without credentials.
+If acceptance fails during the change, the step recreates the captured
+Access application and policies, removes the new `www` state and verifies
+the restored boundary. The build remains on the verified app-session gate.
+
+The regular Web promotion, feature-arm and scheduled public smoke run without
+the Access pair. The staging Access applications stay on the staging hosts.
+The TWO music bot uses its own `NNTUNE_API_KEY` (`ntk_`), with
+`NNTUNE_API_BASE=https://nntune.com` and
+`NNTUNE_STREAM_ORIGIN=https://stream.nntune.com`. Leave both
+`NNTUNE_ACCESS_CLIENT_*` settings unset for the bot.
+
 ## Production inventory
 
 | Surface | Readback before first release | Launch configuration |
