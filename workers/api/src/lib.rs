@@ -5,12 +5,9 @@
 //! Subsonic-compatible `/rest/*` surface (wasm32 only), which adapts to
 //! the transport-free `nntune-subsonic` dispatcher.
 //!
-//! The production Subsonic `Library` (PlanetScale via Hyperdrive, R2
-//! audio/artwork via the stream worker) plugs in behind the `Library`
-//! seam. Until then the Worker uses `MemStore::empty()`, which holds no
-//! credentials and rejects every auth attempt. Per-client `apiKey`
-//! credentials resolve through the unmounted async core and the additive
-//! `subsonic_credentials` schema; legacy `subsonic_clients` is never promoted.
+//! The disabled Subsonic mount serves the public capability document and
+//! refuses credentials without loading the catalogue dispatcher. The armed
+//! async mount resolves per-client `apiKey` credentials in Hyperdrive.
 
 // The synthetic ledger artifact selects the pinned wasm System allocator. A
 // second active Rust global allocator in its linked graph is a compiler error.
@@ -207,7 +204,8 @@ mod span_runtime_probe;
 use futures_util::StreamExt;
 #[cfg(target_arch = "wasm32")]
 use nntune_subsonic::{
-    oversized_body_response, unreadable_body_response, BodyFault, FormBody, MemStore, SubsonicApp,
+    app::disabled_mount_response, oversized_body_response, unreadable_body_response, BodyFault,
+    FormBody,
 };
 #[cfg(target_arch = "wasm32")]
 use worker::*;
@@ -714,8 +712,7 @@ async fn subsonic_response(req: &mut Request, env: &Env, trace_id: &str) -> Resu
         )
         .await;
     }
-    let app = SubsonicApp::production(MemStore::empty());
-    let res = app.handle(&method, &path, query, &body);
+    let res = disabled_mount_response(&method, &path, query, &body);
     respond(&res)
 }
 

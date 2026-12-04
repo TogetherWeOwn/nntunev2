@@ -4,9 +4,9 @@
 //! Cloudflare worker shell, native tests, and the golden fixture suite.
 //! Mutations go through `RefCell` so `handle` stays `&self`.
 
-use crate::auth::{authenticate, Credentials, Identity};
+use crate::auth::{authenticate, AuthStore, Credentials, Identity};
 use crate::capped_render::{self, Format};
-use crate::endpoints::{handle_endpoint, EndpointResult, Params};
+use crate::endpoints::{handle_endpoint, public_endpoint, EndpointResult, Params};
 use crate::envelope::{
     error_document, is_valid_jsonp_callback, ok_document, render_json, render_jsonp, render_xml,
     JSONP_CONTENT_TYPE, JSON_CONTENT_TYPE, XML_CONTENT_TYPE,
@@ -48,7 +48,7 @@ pub struct SubsonicApp<S> {
     production: bool,
 }
 
-impl<S: Library> SubsonicApp<S> {
+impl<S> SubsonicApp<S> {
     /// Legacy protocol behaviour for the golden fixtures, not a production mount.
     pub fn new(store: S) -> SubsonicApp<S> {
         SubsonicApp {
@@ -73,7 +73,29 @@ impl<S: Library> SubsonicApp<S> {
     /// For POST, body pairs are merged after query pairs (v1 reads params
     /// with `$request->input()`, query plus form body); query wins on
     /// duplicates since `Params::get` returns the first value.
-    pub fn handle(&self, method: &str, path: &str, query: &str, body: &str) -> HttpResponse {
+    pub fn handle(&self, method: &str, path: &str, query: &str, body: &str) -> HttpResponse
+    where
+        S: Library,
+    {
+        self.handle_with(method, path, query, body, |name, params| {
+            let mut store = self.store.borrow_mut();
+            match authenticate_params(&*store, params) {
+                Ok(identity) => {
+                    handle_endpoint(&mut *store, &identity, name, params, !self.production)
+                }
+                Err(result) => result,
+            }
+        })
+    }
+
+    fn handle_with(
+        &self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: &str,
+        serve_protected: impl FnOnce(&str, &Params) -> EndpointResult,
+    ) -> HttpResponse {
         // v1 caps the body before routing or auth: only the query string is
         // parsed for `f`, since body parameters are untrusted past the cap.
         if method == "POST" && body.len() > MAX_BODY_BYTES {
@@ -93,15 +115,7 @@ impl<S: Library> SubsonicApp<S> {
             }
             // Public per the OpenSubsonic spec: body merge and cap apply,
             // authentication is skipped (v1 serves it outside the auth group).
-            Route::PublicEndpoint(name) => {
-                let params = parse();
-                let identity = Identity::for_public_route();
-                let mut store = self.store.borrow_mut();
-                self.render_endpoint(
-                    &params,
-                    handle_endpoint(&mut *store, &identity, name, &params, !self.production),
-                )
-            }
+            Route::PublicEndpoint(name) => self.render_endpoint(&parse(), public_endpoint(name)),
             Route::Endpoint(name) => {
                 let params = parse();
                 // Presence, not the winning value: an empty or duplicate p=
@@ -115,19 +129,7 @@ impl<S: Library> SubsonicApp<S> {
                         ),
                     );
                 }
-                let get = |key: &str| params.get(key).map(|s| s.to_string());
-                let creds = Credentials::from_params(get);
-                let mut store = self.store.borrow_mut();
-                let identity = match authenticate(&*store, &creds) {
-                    Ok(identity) => identity,
-                    Err((error_code, message)) => {
-                        return self.render(&params, &error_document(error_code, &message));
-                    }
-                };
-                self.render_endpoint(
-                    &params,
-                    handle_endpoint(&mut *store, &identity, name, &params, !self.production),
-                )
+                self.render_endpoint(&params, serve_protected(name, &params))
             }
         }
     }
@@ -215,6 +217,44 @@ impl<S: Library> SubsonicApp<S> {
         let fixed = fixed_staging_rejection(rejection, format);
         HttpResponse::document(fixed.status, fixed.content_type, fixed.body.to_vec())
     }
+}
+
+fn authenticate_params(
+    store: &impl AuthStore,
+    params: &Params,
+) -> Result<Identity, EndpointResult> {
+    let credentials = Credentials::from_params(|key| params.get(key).map(str::to_owned));
+    authenticate(store, &credentials).map_err(|(code, message)| EndpointResult::Err(code, message))
+}
+
+struct NoAccounts;
+
+impl AuthStore for NoAccounts {
+    fn verify_api_key(&self, _: &str) -> Option<Identity> {
+        None
+    }
+
+    fn verify_password(&self, _: &str, _: &str) -> Option<Identity> {
+        None
+    }
+
+    fn verify_token(&self, _: &str, _: &str, _: &str) -> Option<Identity> {
+        None
+    }
+}
+
+/// Serve the public capability endpoint and protocol refusals when the
+/// authenticated Subsonic mount is disabled.
+pub fn disabled_mount_response(method: &str, path: &str, query: &str, body: &str) -> HttpResponse {
+    SubsonicApp::production(NoAccounts).handle_with(method, path, query, body, |_, params| {
+        match authenticate_params(&NoAccounts, params) {
+            Err(result) => result,
+            Ok(_) => EndpointResult::Err(
+                crate::envelope::code::WRONG_CREDENTIALS,
+                "Wrong username or password.".to_string(),
+            ),
+        }
+    })
 }
 
 /// Error-10 document for an over-cap POST body, answered without touching
@@ -501,6 +541,47 @@ mod tests {
         assert!(String::from_utf8(res.body)
             .unwrap()
             .contains("\"status\":\"ok\""));
+    }
+
+    #[test]
+    fn disabled_mount_preserves_empty_production_wire_responses() {
+        let previous = SubsonicApp::production(MemStore::empty());
+        for (method, path, query, body) in [
+            ("GET", "/rest/ping", "", ""),
+            (
+                "GET",
+                "/rest/getArtists.view",
+                "apiKey=test-key-1&f=json",
+                "",
+            ),
+            ("GET", "/rest/stream", "apiKey=&u=test&f=json", ""),
+            ("GET", "/rest/ping", "u=test&t=test-token&f=json", ""),
+            ("GET", "/rest/ping", "u=test&t=test-token&s=test-salt", ""),
+            ("POST", "/rest/ping", "apiKey=test-key-1&f=json", "p="),
+            ("POST", "/rest/ping", "f=json", "f=xml&apiKey=test-key-1"),
+            (
+                "POST",
+                "/rest/getOpenSubsonicExtensions.view",
+                "",
+                "f=jsonp&callback=extensions&p=",
+            ),
+            (
+                "POST",
+                "/rest/getOpenSubsonicExtensions",
+                "f=jsonp",
+                "callback=bad%28",
+            ),
+            ("GET", "/rest/jukeboxControl", "f=json", ""),
+            ("GET", "/rest/hls.m3u8", "", ""),
+            ("GET", "/rest/unknown", "", ""),
+            ("PUT", "/rest/getOpenSubsonicExtensions", "", ""),
+        ] {
+            assert_eq!(
+                disabled_mount_response(method, path, query, body),
+                previous.handle(method, path, query, body),
+                "{method} {path}?{query}"
+            );
+        }
     }
 
     #[test]

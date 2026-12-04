@@ -427,6 +427,27 @@ fn artist_index<S: Library>(store: &S) -> Vec<Value> {
 
 // --- dispatch ---
 
+pub(crate) fn public_endpoint(name: &str) -> EndpointResult {
+    match name {
+        // v1 advertises exactly apiKeyAuthentication and formPost. The
+        // lyrics stub and lack of transcoding leave other extensions absent.
+        "getOpenSubsonicExtensions" => EndpointResult::Doc(vec![(
+            "openSubsonicExtensions".to_string(),
+            Value::List(vec![
+                Value::map(vec![
+                    ("name", Value::str_value("apiKeyAuthentication")),
+                    ("versions", Value::List(vec![Value::int_value(1)])),
+                ]),
+                Value::map(vec![
+                    ("name", Value::str_value("formPost")),
+                    ("versions", Value::List(vec![Value::int_value(1)])),
+                ]),
+            ]),
+        )]),
+        _ => EndpointResult::Err(code::GENERIC, format!("Unknown endpoint {name}.")),
+    }
+}
+
 pub fn handle_endpoint<S: Library>(
     store: &mut S,
     identity: &Identity,
@@ -1004,24 +1025,7 @@ pub fn handle_endpoint<S: Library>(
             "tokenInfo".to_string(),
             Value::map(vec![("username", Value::str_value(&identity.username))]),
         )]),
-        // v1 `GetOpenSubsonicExtensionsController`: exactly
-        // `apiKeyAuthentication` + `formPost`. `songLyrics` is deliberately
-        // NOT claimed because `getLyrics` is a stub; `transcodeOffset` is
-        // not claimed because no transcoding exists. Served without auth
-        // (see `Route::PublicEndpoint`).
-        "getOpenSubsonicExtensions" => EndpointResult::Doc(vec![(
-            "openSubsonicExtensions".to_string(),
-            Value::List(vec![
-                Value::map(vec![
-                    ("name", Value::str_value("apiKeyAuthentication")),
-                    ("versions", Value::List(vec![Value::int_value(1)])),
-                ]),
-                Value::map(vec![
-                    ("name", Value::str_value("formPost")),
-                    ("versions", Value::List(vec![Value::int_value(1)])),
-                ]),
-            ]),
-        )]),
+        "getOpenSubsonicExtensions" => public_endpoint(name),
         "getSongsByGenre" => {
             let genre = ok_or_return!(req(params, "genre")).to_lowercase();
             let (size, offset) = size_offset(params);
