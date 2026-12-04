@@ -950,7 +950,7 @@ async fn acquire_playback_lease_slot_with_expiry(
     }
 }
 
-/// Seal, choose a slot for `session_id` under `max_streams` and acquire it
+/// Seal, pick a slot for `session_id` under `max_streams` and acquire it
 /// with an explicit idle expiry. Call under the account lock, so two new
 /// plays cannot pick the same free slot or exceed the cap. Returns the
 /// outcome and the chosen slot.
