@@ -92,7 +92,7 @@ function provider({ database = 'nntunev2_production', module = true, apiSha = sh
     });
     if (path.endsWith('/workers/domains')) return reply([]);
     if (path.endsWith('/workers/workers')) return reply([{ name: 'nntune-api', references }]);
-    if (method === 'GET' && path === `/zones/${env.PRODUCTION_ZONE_ID}/access/apps`) return reply([]);
+    if (path === `/zones/${env.PRODUCTION_ZONE_ID}/access/apps`) return reply([]);
     if (method === 'GET' && path.endsWith('/access/apps/' + version)) return reply(apps[0]);
     if (path.endsWith('/dns_records') && method === 'GET') {
       const params = new URLSearchParams(url.split('?')[1]);
@@ -220,15 +220,11 @@ test('Web upload follows the live API and migration gate', () => {
   assert.match(workflow.slice(0, gate), /MIGRATED_SHA: \$\{\{ vars\.PRODUCTION_MIGRATED_SHA \}\}/);
 });
 
-test('Web promotion requires the candidate migration and serving API build', async () => {
+test('Web promotion requires the candidate migration and authenticated API build', async () => {
   const health = build_sha => async () => Response.json({ ok: true, build_sha });
   await verifyLiveApi(env, health(sha));
   await assert.rejects(verifyLiveApi(env, health('c'.repeat(40))), /different build/);
   await assert.rejects(verifyLiveApi({ ...env, MIGRATED_SHA: '' }, health(sha)), /migration pin/);
-  await verifyLiveApi({ DEPLOY_SHA: sha, MIGRATED_SHA: sha, SMOKE_PRODUCTION_ACCESS: '0' }, async (_url, init) => {
-    assert.deepEqual(init.headers, {});
-    return Response.json({ ok: true, build_sha: sha });
-  });
 });
 
 test('public cutover verifies before writing and rolls back a failed acceptance', async () => {
@@ -246,6 +242,9 @@ test('public cutover verifies before writing and rolls back a failed acceptance'
   assert.ok(!isPublic());
   assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));
   const zone = `/zones/${env.PRODUCTION_ZONE_ID}`;
+  const { result: wildcard } = await state.api(zone + '/workers/routes', 'POST', { pattern: '*.nntune.com/login*' });
+  await assert.rejects(openPublicEdge(env, options), /Unexpected production www state/);
+  await state.api(zone + '/workers/routes/' + wildcard.id, 'DELETE');
   await state.api(zone + '/workers/routes', 'POST', { pattern: 'www.nntune.com/*', script: 'nntune-web' });
   await openPublicEdge(env, options);
   assert.ok(isPublic());
@@ -258,8 +257,9 @@ test('public cutover verifies before writing and rolls back a failed acceptance'
     return state.api(path, method, data);
   };
   const restore = { ...options, restore: true };
-  await assert.rejects(openPublicEdge(env, { ...restore, edge: interrupted }), /injected stop/);
-  await openPublicEdge(env, restore);
+  const accepted = { ...env, ACCEPTED_SHA: sha };
+  await assert.rejects(openPublicEdge(accepted, { ...restore, edge: interrupted }), /injected stop/);
+  await openPublicEdge(accepted, restore);
   assert.equal(state.apps.length, 1);
   assert.equal(state.policies.length, 2);
   assert.ok([...state.records, ...state.routes].every(row => !(row.name ?? row.pattern).startsWith('www.')));

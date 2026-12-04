@@ -17,7 +17,7 @@ export async function verifyPublicHomes(request = fetch) {
   for (const origin of [APEX, 'https://www.nntune.com']) {
     const url = origin + '/';
     const response = await probe(url, request, { method: 'HEAD' });
-    if (!response.ok) throw new Error(`${url}: expected 2xx, got ${response.status}`);
+    if (response.status !== 200) throw new Error(`${url}: expected 200, got ${response.status}`);
   }
 }
 
@@ -58,12 +58,6 @@ export async function verifyInviteRequired({ request = fetch, headers = {} } = {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    await verifyPublicHomes();
-    await verifyMemberBoundary();
-    console.log('Production public home and member session smoke passed.');
-  } catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-  }
+  await verifyPublicHomes();
+  await verifyMemberBoundary();
 }

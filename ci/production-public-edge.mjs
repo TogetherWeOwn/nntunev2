@@ -13,9 +13,9 @@ const PUBLIC_POLICY = { name: 'NNTune public edge', decision: 'bypass', preceden
 const has = (row, shape) => Object.entries(shape).every(([key, value]) => isDeepStrictEqual(row[key], value));
 const scopes = app => [app.domain, ...(app.self_hosted_domains ?? []),
   ...(app.destinations ?? []).map(({ uri }) => uri)].filter(Boolean);
-function matchesPublicHost(scope) {
-  const host = scope.replace(/^https?:\/\//i, '').split('/')[0].replace(/\.$/, '').toLowerCase();
-  return [DOMAIN, WWW].some(name => host === name || (host.startsWith('*') && name.endsWith(host.slice(1))));
+function coversHost(pattern, name) {
+  const host = pattern.replace(/^https?:\/\//i, '').split('/')[0].replace(/\.$/, '').toLowerCase();
+  return host === name || (host.startsWith('*') && name.endsWith(host.slice(1)));
 }
 
 async function retry(check, wait) {
@@ -35,6 +35,7 @@ export async function openPublicEdge(env, {
 } = {}) {
   const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone, DEPLOY_SHA: sha } = env;
   requireMatch(HEX.test(account) && HEX.test(zone) && SHA.test(sha), 'Production edge pins missing');
+  requireMatch(!restore || sha === env.ACCEPTED_SHA, 'Public edge recovery requires the accepted build');
   const { id, secret } = productionSmokeAccess(env);
   const headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
   const dns = `/zones/${zone}/dns_records`;
@@ -43,7 +44,8 @@ export async function openPublicEdge(env, {
   const { result: zoneRecord } = await edge(`/zones/${zone}`);
   requireMatch(zoneRecord?.id === zone && zoneRecord.name === DOMAIN && zoneRecord.account?.id === account &&
     zoneRecord.status === 'active', 'Production zone or account differs');
-  const publicApps = (await listing(edge, apps)).filter(app => scopes(app).some(matchesPublicHost));
+  const publicApps = (await listing(edge, apps)).filter(app => scopes(app).some(scope =>
+    coversHost(scope, DOMAIN) || coversHost(scope, WWW)));
   const [app] = publicApps;
   requireMatch(publicApps.length === 1 && UUID.test(app?.id), 'Unexpected public Access inventory');
   const { result: detail } = await edge(apps + '/' + app.id);
@@ -58,17 +60,16 @@ export async function openPublicEdge(env, {
     return matches[0];
   };
   const inventory = async () => {
-    const [{ result: records }, { result: rows }] = await Promise.all([edge(dns + '?name.exact=' + WWW), edge(routes)]);
-    const result = [[dns, records, WWW_DNS], [routes, rows.filter(row => row.pattern.startsWith(WWW)), WEB_ROUTE]];
+    const [{ result: records, result_info: info }, { result: rows }] = await Promise.all([
+      edge(dns + '?name.exact=' + WWW + '&page=1&per_page=50'), edge(routes),
+    ]);
+    requireMatch(info?.page === 1 && info.total_pages === 1 && info.count === records?.length && Array.isArray(rows),
+      'Incomplete production www inventory');
+    const result = [[dns, records, WWW_DNS], [routes, rows.filter(row => coversHost(row.pattern, WWW)), WEB_ROUTE]];
     requireMatch(result.every(([, records, shape]) => records.length <= 1 && records.every(row => HEX.test(row.id) && has(row, shape))),
       'Unexpected production www state');
     return result;
   };
-  const api = await serving(worker, account, API);
-  const { result: version } = await worker(api.path + '/versions/' + api.version);
-  const bindings = new Map(version.resources?.bindings?.map(binding => [binding.name, binding.text]));
-  requireMatch(bindings.get('BUILD_SHA') === sha, 'Serving API build differs');
-
   async function restoreEdge() {
     const [active, records] = await Promise.all([policy(), inventory()]);
     if (active) await edge(policies + '/' + active.id, 'DELETE');
@@ -83,6 +84,10 @@ export async function openPublicEdge(env, {
   }
   if (restore) return restoreEdge();
 
+  const api = await serving(worker, account, API);
+  const { result: version } = await worker(api.path + '/versions/' + api.version);
+  const bindings = new Map(version.resources?.bindings?.map(binding => [binding.name, binding.text]));
+  requireMatch(bindings.get('BUILD_SHA') === sha, 'Serving API build differs');
   requireMatch(bindings.get('INVITES_REQUIRED') === 'true', 'Serving API invite requirement differs');
   const [active, records] = await Promise.all([policy(), inventory()]);
   if (!active) {

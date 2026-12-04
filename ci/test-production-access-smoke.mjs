@@ -71,7 +71,7 @@ test('missing credentials, malformed credentials and other origins fail before a
   assert.equal(requests, 0);
 });
 
-test('both homes require direct anonymous 2xx responses', async () => {
+test('both homes require direct anonymous HTTP 200 responses', async () => {
   const urls = [];
   await verifyPublicHomes(async (url, init) => {
     urls.push(url);
@@ -79,7 +79,7 @@ test('both homes require direct anonymous 2xx responses', async () => {
     return new Response(null);
   });
   assert.deepEqual(urls, ['https://nntune.com/', 'https://www.nntune.com/']);
-  for (const status of [301, 302, 503]) {
+  for (const status of [204, 301, 302, 503]) {
     await assert.rejects(verifyPublicHomes(async (url) => new Response(null, {
       status: url === urls[1] ? status : 200,
       headers: { location: 'https://fixture.cloudflareaccess.com/login?private=redact' },

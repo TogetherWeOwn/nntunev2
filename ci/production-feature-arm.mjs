@@ -359,7 +359,8 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
   const base = 'https://' + DOMAIN;
   const healthPath = '/healthz';
   const ingestPath = '/v1/ingest/sessions';
-  const protectedEdge = env.SMOKE_PRODUCTION_ACCESS === '1';
+  const protectedEdge = await verifyProductionAccessDenial(base, armed ? ingestPath : healthPath)
+    .then(() => true, () => false);
   let headers = {};
   if (protectedEdge) {
     const { id, secret } = productionSmokeAccess(env);
@@ -367,7 +368,6 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
   }
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      if (protectedEdge) await verifyProductionAccessDenial(base, armed ? ingestPath : healthPath);
       const health = await request(base + healthPath, { headers, redirect: 'manual', cache: 'no-store',
         signal: AbortSignal.timeout(5000) });
       const body = health.ok ? await health.json() : null;

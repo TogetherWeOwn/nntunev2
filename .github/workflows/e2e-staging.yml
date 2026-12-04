@@ -436,6 +436,7 @@ jobs:
           retention-days: 7
 
   production-public-smoke:
+    name: Production public homepage and sign-in smoke
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
