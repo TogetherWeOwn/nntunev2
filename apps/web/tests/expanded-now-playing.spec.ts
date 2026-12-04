@@ -145,7 +145,6 @@ test('expanded shuffle reorders only upcoming tracks and repeat persists', async
 	await miniLink(page).click();
 	await page.getByRole('button', { name: 'Shuffle upcoming' }).click();
 	expect(await decoder.evaluate((node) => !node.paused && document.querySelector('audio') === node)).toBe(true);
-
 	const repeat = page.getByRole('button', { name: 'Repeat', exact: true });
 	const repeatMode = () => page.evaluate(() => localStorage.getItem('nntune:library-repeat:v1'));
 	await repeat.click();

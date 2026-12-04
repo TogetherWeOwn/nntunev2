@@ -9,7 +9,6 @@ import {
 for (const { title, suffix, context } of approvedDesignScenarios) {
 	test.describe(title, () => {
 		test.use(context);
-
 		test('renders all four approved listening surfaces', async ({ page }) => {
 			await installApprovedDesignFixture(page);
 			await page.goto('/library');
@@ -23,14 +22,11 @@ for (const { title, suffix, context } of approvedDesignScenarios) {
 			const snapshot = approvedDesignScreenshot(page, suffix);
 			await snapshot('library');
 			await snapshot('player', page.getByTestId('player-bar'));
-
 			await navigation.getByRole('link', { name: 'Home', exact: true }).click();
 			await expect(page.getByRole('region', { name: 'Recent listens' }).getByRole('listitem')).toHaveCount(3);
 			await snapshot('home');
-
 			await page.getByTestId('mini-player').getByRole('link').click();
 			await snapshot('now-playing');
-
 			await page.getByRole('button', { name: 'Back', exact: true }).click();
 			await page.getByRole('link', { name: 'View album', exact: true }).click();
 			await expect(page.getByRole('heading', { name: 'All albums' })).toBeVisible();

@@ -46,6 +46,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
 						await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
 					} else if (name === 'demo') {
 						await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
+						await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
+						const audio = page.getByTestId('demo-audio');
+						await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.duration)).toBeGreaterThan(0);
+						// Cached metadata can arrive before the Demo attaches its listener.
+						await audio.dispatchEvent('durationchange');
+						await expect(page.getByTestId('track-time-summary')).toHaveText('Elapsed 0:00 of 0:16');
 						await expect(page.getByTestId('fallback-failure-artwork').getByTestId('track-artwork-fallback')).toBeVisible();
 					}
 
