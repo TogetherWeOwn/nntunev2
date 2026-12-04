@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import { Clock, Storage, START } from './runtime-harness.mjs';
+
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === 'cloudflare:workers') {
+      return { shortCircuit: true, url: 'data:text/javascript,export class DurableObject {constructor(ctx,env){Object.assign(this,{ctx,env})}}' };
+    }
+    return next(specifier, context);
+  },
+});
+const { default: worker, Worker5xxBurst } = await import('../worker-5xx.mjs');
+hooks.deregister();
+
+const API = 'nntune-api';
+const WEB = 'nntune-web';
+const PROOF = 'ts-nntunev2-cx5xx';
+const PRIVATE = 'fake-user-private-query';
+const invocation = (scriptName, status) => ({
+  scriptName, outcome: 'ok',
+  event: { response: { status }, request: { url: `https://example.invalid/?key=${PRIVATE}` } },
+});
+
+function harness(t, mode, responseStatus = 200) {
+  const clock = new Clock();
+  const requests = [];
+  const objects = new Map();
+  const env = {
+    ALERT_MODE: mode,
+    LOGS_ACCOUNT_ID: 'a'.repeat(32),
+    OPS_ALERT_WEBHOOK_URL: 'https://discord.com/api/webhooks/123/synthetic-test',
+    BURSTS: {
+      getByName(script) {
+        if (!objects.has(script)) {
+          const storage = new Storage(clock);
+          objects.set(script, new Worker5xxBurst({ storage: storage.api() }, env));
+        }
+        return objects.get(script);
+      },
+    },
+  };
+  t.mock.method(Date, 'now', () => clock.now);
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, `${env.OPS_ALERT_WEBHOOK_URL}?wait=true`);
+    const payload = JSON.parse(init.body);
+    assert.ok(!init.body.includes(PRIVATE));
+    assert.deepEqual(payload.allowed_mentions, { parse: [] });
+    requests.push(payload.content);
+    return new Response(null, { status: responseStatus });
+  });
+  return {
+    clock, requests, objects, env,
+    async tail(...events) {
+      const waits = [];
+      worker.tail(events, env, { waitUntil: (promise) => waits.push(promise) });
+      await Promise.all(waits);
+    },
+  };
+}
+
+test('only allowlisted integer HTTP 5xx statuses reach storage', async (t) => {
+  const h = harness(t, 'production');
+  await h.tail(invocation(API, 200), invocation(API, 499), invocation(API, 600),
+    invocation(API, '500'), invocation(API, undefined), invocation(PROOF, 503),
+    invocation('nntune-api-staging', 500), { scriptName: API, outcome: 'exception' });
+  assert.equal(h.objects.size, 0);
+  h.env.ALERT_MODE = undefined;
+  await h.tail(invocation(API, 500));
+  assert.equal(h.objects.size, 0);
+  assert.equal(worker.fetch().status, 404);
+});
+
+test('per-Worker rolling window pages immediately and reserves the cooldown atomically', async (t) => {
+  const h = harness(t, 'production');
+  await h.tail(invocation(API, 500), invocation(WEB, 503));
+  assert.equal(h.requests.length, 0);
+  h.clock.now += 60_000;
+  await h.tail(invocation(API, 502));
+  assert.equal(h.requests.length, 0);
+  h.clock.now += 59_999;
+  await Promise.all([h.tail(invocation(API, 599)), h.tail(invocation(API, 500))]);
+  assert.equal(h.requests.length, 1);
+  assert.match(h.requests[0], /Production Worker 5xx burst on nntune-api/);
+  await h.tail(invocation(WEB, 500), invocation(WEB, 503), invocation(WEB, 504));
+  assert.equal(h.requests.length, 2);
+  assert.match(h.requests[1], /nntune-web\/production\/observability\/logs/);
+  h.clock.now += 300_000;
+  await h.tail(invocation(API, 500), invocation(API, 502));
+  assert.equal(h.requests.length, 3);
+  assert.equal(await h.objects.get(API).syntheticDelivery(), null);
+});
+
+test('all six production script names can trigger a burst', async (t) => {
+  const h = harness(t, 'production');
+  const scripts = [API, WEB, 'nntune-stream', 'nntune-ingest', 'nntune-mb-production', 'nntune-dropbox-production'];
+  await h.tail(...scripts.flatMap((script) => [invocation(script, 500), invocation(script, 503)]));
+  assert.equal(h.requests.length, scripts.length);
+  for (const script of scripts) assert.ok(h.requests.some((text) => text.includes(` on ${script}.`)));
+});
+
+test('synthetic receipt requires Discord acceptance', async (t) => {
+  const h = harness(t, 'test');
+  await h.tail(invocation(API, 500), invocation(PROOF, 503));
+  assert.equal(h.objects.has(API), false);
+  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
+  await h.tail(invocation(PROOF, 503));
+  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), START);
+  assert.match(h.requests[0], /Synthetic Worker 5xx burst/);
+
+  h.clock.now += 300_000;
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
+  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
+});
+
+test('failed Discord delivery does not issue a receipt or retry during cooldown', async (t) => {
+  const h = harness(t, 'test', 503);
+  await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
+  await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
+  assert.equal(h.requests.length, 1);
+  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
+});

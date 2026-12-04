@@ -2299,6 +2299,8 @@ jobs:
           node --check workers/observability/runtime.mjs
           node --check workers/observability/tests/runtime-harness.mjs
           node --check workers/observability/tests/runtime.test.mjs
+      - name: Run Worker HTTP 5xx burst tests
+        run: node --test workers/observability/tests/worker-5xx.test.mjs
       - name: Run durable Tail alert runtime acceptance tests
         run: node --experimental-vm-modules --test workers/observability/tests/runtime.test.mjs
       - name: Run Tail projection acceptance tests

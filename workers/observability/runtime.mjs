@@ -206,7 +206,7 @@ async function appendRows(tx, window, observations) {
   window.count = rows.length;
 }
 
-function webhookEndpoint(value) {
+export function webhookEndpoint(value) {
   // Validate raw spelling as well as parsed authority: URL normalizes default
   // ports, dot segments and some escapes that are not accepted configuration.
   if (typeof value !== 'string'
@@ -233,11 +233,11 @@ function logsLink(value) {
   }
 }
 
-async function deliver(endpoint, payload) {
+export async function deliver(endpoint, payload) {
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((resolve) => {
-    timer = setTimeout(() => { controller.abort(); resolve(); }, DELIVERY_MS);
+    timer = setTimeout(() => { controller.abort(); resolve(false); }, DELIVERY_MS);
   });
   const attempt = (async () => {
     try {
@@ -248,13 +248,16 @@ async function deliver(endpoint, payload) {
       // No response text is useful here, for success or failure. Cancellation
       // consumes zero bytes; the deadline bounds even a hung cancellation.
       if (response.body) await response.body.cancel();
+      return response.ok;
     } catch {
       // At-most-once attempt: errors, redirects, 429/5xx and aborts never retry,
       // log exception text, store responses or expose the endpoint/token.
+      return false;
     }
   })();
-  await Promise.race([attempt, deadline]);
+  const accepted = await Promise.race([attempt, deadline]);
   clearTimeout(timer);
+  return accepted;
 }
 
 export class ErrorRateAlerts extends DurableObject {
