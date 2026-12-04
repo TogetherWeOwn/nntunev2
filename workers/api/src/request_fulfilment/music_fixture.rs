@@ -15,7 +15,11 @@ const TONE_B: (usize, &str) = (
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 pub(crate) const PATH: &str = "/v1/admin/music-fixture/upload";
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-pub(crate) const BODY_CAP: usize = TONE_A.0;
+pub(crate) const BODY_CAP: usize = if TONE_A.0 > TONE_B.0 {
+    TONE_A.0
+} else {
+    TONE_B.0
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,13 +77,17 @@ fn plan(raw: &str, now: u64) -> Option<Plan> {
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
 impl Plan {
-    pub(crate) fn load(env: &worker::Env, origin: &str, now: u64) -> Option<Self> {
+    pub(crate) fn load(
+        env: &worker::Env,
+        config: &crate::handlers::Config,
+        now: u64,
+    ) -> Option<Self> {
         use crate::ingest_session_stage_policy::worker::secret;
         let armed = |name| env.var(name).ok().is_some_and(|var| var.to_string() == "1");
-        if origin != "https://nntune.com"
+        if config.origin != "https://nntune.com"
             || !armed("MUSIC_P1_FIXTURE_ENABLED")
-            || armed("REQUEST_FULFILMENT_ENABLED")
-            || armed("HEADLESS_PLAYBACK")
+            || armed(crate::music_source_runtime::FLAG_VAR)
+            || config.headless_playback
         {
             return None;
         }

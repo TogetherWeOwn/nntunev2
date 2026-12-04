@@ -10245,8 +10245,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     use crate::request_fulfilment::music_fixture;
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     let music_fixture = if path == music_fixture::PATH {
-        let plan = (req.method() == Method::Post)
-            .then(|| music_fixture::Plan::load(&env, &config.origin, now_millis() / 1000))
+        let production_origin = req
+            .url()
+            .ok()
+            .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com");
+        let plan = (req.method() == Method::Post && production_origin)
+            .then(|| music_fixture::Plan::load(&env, &config, now_millis() / 1000))
             .flatten();
         let Some(plan) = plan else {
             return finish_early(
