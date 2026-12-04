@@ -169,6 +169,20 @@ pub mod worker {
             connect_role(env, "PROGRAMMATIC_INGEST_WRITER_DB", target.writer, target).await
         }
 
+        pub(crate) async fn connect_fulfilment_writer(env: &Env) -> Result<Client, StoreError> {
+            use crate::ingest_session_http::STAGING_TARGET;
+            if database_target(env) != Some(&STAGING_TARGET) {
+                return Err(StoreError);
+            }
+            connect_role(
+                env,
+                "REQUEST_FULFILMENT_INGEST_DB",
+                "nntune_fulfilment_ingest",
+                &STAGING_TARGET,
+            )
+            .await
+        }
+
         pub async fn read_authority(
             &self,
             reader: &Client,
@@ -278,7 +292,7 @@ pub mod worker {
         env.var(name).ok().map(|value| value.to_string())
     }
 
-    fn secret(env: &Env, name: &str) -> Option<Zeroizing<String>> {
+    pub(crate) fn secret(env: &Env, name: &str) -> Option<Zeroizing<String>> {
         env.secret(name)
             .ok()
             .map(|value| Zeroizing::new(value.to_string()))

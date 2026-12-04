@@ -1,6 +1,5 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use nntune_core::origin_sealer::OriginSealer;
 use nntune_ingest::multipart::s3_completion::S3CompletionSender;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, UNIX_EPOCH};
@@ -156,8 +155,7 @@ pub async fn programmatic_completion_worker_test(
     };
     let [_, _, _, session, generation, _] = created.context.identities;
     let header = nntune_core::media::Header::from_bytes(&created.context.header);
-    let mut sealer =
-        OriginSealer::from_session(request.file_bytes, created.into_file_key(), header).unwrap();
+    let mut sealer = created.into_sealer();
     let mut wire = header.to_bytes().to_vec();
     for chunk in audio.chunks(65_536) {
         wire.extend(sealer.seal_chunk(chunk).unwrap().bytes);
