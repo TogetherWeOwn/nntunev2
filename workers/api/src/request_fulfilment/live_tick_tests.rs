@@ -59,18 +59,36 @@ impl IngestSink for KeepSink {
     }
 }
 
-/// One lease; logs each call.
-#[derive(Default)]
-struct Lease {
+/// One lease with snapshots of the store at acquisition and release.
+struct Lease<'a> {
     held: RefCell<Option<(String, i64)>>,
     log: RefCell<Vec<String>>,
+    store: &'a MemoryStore,
 }
 
-impl RunLock for Lease {
-    async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError> {
+impl<'a> Lease<'a> {
+    fn new(store: &'a MemoryStore) -> Self {
+        Self {
+            held: RefCell::default(),
+            log: RefCell::default(),
+            store,
+        }
+    }
+
+    fn note(&self, call: String) {
+        let reads = self.store.calls.borrow().join(" ");
+        let job = self.store.job("r1").unwrap();
+        let state = job.state.as_str();
+        let version = job.version;
         self.log
             .borrow_mut()
-            .push(format!("acquire {holder} {now}..{until}"));
+            .push(format!("{call} after [{reads}], {state} v{version}"));
+    }
+}
+
+impl RunLock for Lease<'_> {
+    async fn acquire(&self, holder: &str, now: i64, until: i64) -> Result<bool, StoreError> {
+        self.note(format!("acquire {holder} {now}..{until}"));
         let mut held = self.held.borrow_mut();
         if held.as_ref().is_some_and(|(_, end)| *end > now) {
             return Ok(false);
@@ -79,11 +97,10 @@ impl RunLock for Lease {
         Ok(true)
     }
     async fn release(&self, holder: &str) -> Result<(), StoreError> {
-        self.log.borrow_mut().push(format!("release {holder}"));
         let mut held = self.held.borrow_mut();
-        if held.as_ref().is_some_and(|(h, _)| h == holder) {
-            *held = None;
-        }
+        assert_eq!(held.as_ref().map(|(h, _)| h.as_str()), Some(holder));
+        self.note(format!("release {holder}"));
+        *held = None;
         Ok(())
     }
 }
@@ -94,6 +111,7 @@ type Handoff = SourceHandoff<StubDownload, SourceRegrant<Source>, KeepSink, Cloc
 
 struct StubDeps {
     wire: Wire,
+    clock_available: bool,
     settings: FulfilmentSettings,
     source: Source,
     store: MemoryStore,
@@ -122,7 +140,7 @@ impl FulfilmentDeps for StubDeps {
         &self.ingest
     }
     fn now_unix(&self) -> Option<u64> {
-        Some(self.wire.now.get())
+        self.clock_available.then(|| self.wire.now.get())
     }
 }
 
@@ -158,6 +176,7 @@ fn stub_deps() -> StubDeps {
     let (source, store) = (wire.source(KEY), MemoryStore::default());
     let d = StubDeps {
         wire,
+        clock_available: true,
         settings,
         source,
         store,
@@ -166,29 +185,38 @@ fn stub_deps() -> StubDeps {
     };
     let queued = enqueue_request(&d, "r1", recording(), Requester::SuperAdmin, T0 as i64);
     assert_eq!(block_on(queued), Ok(EnqueueOutcome::Queued));
+    d.store.calls.borrow_mut().clear();
     d
 }
 
-fn tick(d: &StubDeps, lease: &Lease, holder: &str) -> ScheduledTick {
+fn tick(d: &StubDeps, lease: &Lease<'_>, holder: &str) -> ScheduledTick {
     block_on(run_tick_scheduled(d, lease, holder)).unwrap()
 }
 
 #[test]
 fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
-    let (d, lease) = (stub_deps(), Lease::default());
+    let d = stub_deps();
+    let lease = Lease::new(&d.store);
+    let queued_version = d.store.job("r1").unwrap().version;
     assert!(matches!(tick(&d, &lease, "t-1"), ScheduledTick::Ran(_)));
     let job = d.store.job("r1").unwrap();
     assert!(job.state.source_job_id().is_some(), "{job:?}");
+    let fetched_version = job.version;
     d.wire.now.set(T0 + POLL_SECS as u64);
     assert!(matches!(tick(&d, &lease, "t-2"), ScheduledTick::Ran(_)));
-    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let job = d.store.job("r1").unwrap();
+    assert_eq!(job.state, State::Playable);
+    let playable_version = job.version;
     let (start, until) = (T0 as i64, T0 as i64 + RUN_LEASE_SECS);
     let second = (start + POLL_SECS, until + POLL_SECS);
     let want = [
-        format!("acquire t-1 {start}..{until}"),
-        "release t-1".into(),
-        format!("acquire t-2 {}..{}", second.0, second.1),
-        "release t-2".into(),
+        format!("acquire t-1 {start}..{until} after [], queued v{queued_version}"),
+        format!("release t-1 after [due], fetching v{fetched_version}"),
+        format!(
+            "acquire t-2 {}..{} after [due], fetching v{fetched_version}",
+            second.0, second.1
+        ),
+        format!("release t-2 after [due due], playable v{playable_version}"),
     ];
     assert_eq!(*lease.log.borrow(), want);
     assert!(lease.held.borrow().is_none());
@@ -208,16 +236,46 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
 
 #[test]
 fn a_held_lease_or_switched_off_fulfilment_reads_nothing() {
-    let (mut d, lease) = (stub_deps(), Lease::default());
+    let mut d = stub_deps();
+    let lease = Lease::new(&d.store);
     *lease.held.borrow_mut() = Some(("feed-run".into(), T0 as i64 + 1));
     assert_eq!(tick(&d, &lease, "t-1"), ScheduledTick::Busy);
     assert_eq!(d.store.job("r1").unwrap().state, State::Queued);
     assert!(d.wire.stub.seen().is_empty());
+    assert!(d.store.calls.borrow().is_empty());
     d.settings.enabled = false;
     lease.log.borrow_mut().clear();
     assert_eq!(tick(&d, &lease, "t-2"), ScheduledTick::Off);
     assert!(lease.log.borrow().is_empty(), "no lease taken while off");
     assert!(d.wire.stub.seen().is_empty());
+    d.settings.enabled = true;
+    d.clock_available = false;
+    assert_eq!(tick(&d, &lease, "t-3"), ScheduledTick::NoClock);
+    assert!(
+        lease.log.borrow().is_empty(),
+        "no lease taken without a clock"
+    );
+    assert!(d.store.calls.borrow().is_empty());
+    assert!(d.wire.stub.seen().is_empty());
+}
+
+#[test]
+fn a_store_read_failure_during_a_tick_still_releases_the_lease() {
+    let d = stub_deps();
+    let lease = Lease::new(&d.store);
+    d.store.fail_due.set(true);
+    assert_eq!(
+        block_on(run_tick_scheduled(&d, &lease, "t-1")),
+        Err(StoreError)
+    );
+    let (start, end) = (T0 as i64, T0 as i64 + RUN_LEASE_SECS);
+    let version = d.store.job("r1").unwrap().version;
+    let want = [
+        format!("acquire t-1 {start}..{end} after [], queued v{version}"),
+        format!("release t-1 after [due], queued v{version}"),
+    ];
+    assert_eq!(*lease.log.borrow(), want);
+    assert!(lease.held.borrow().is_none());
 }
 
 #[test]
