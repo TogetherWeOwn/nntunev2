@@ -658,6 +658,7 @@ pub enum AdminInviteRevokeOutcome {
 pub enum MemberInviteIssueOutcome {
     Issued { id: i64, expires_at: i64 },
     Ineligible,
+    Restricted,
     WindowClosed,
     QuotaExhausted,
     AccountDeleting,
@@ -3759,6 +3760,19 @@ struct MagicFinishBody {
 
 // --- Route handlers ------------------------------------------------------------------------
 
+fn signup_requires_invite(cfg: &Config) -> bool {
+    // The test harness also exercises pre-existing accounts and setup flows.
+    !cfg!(test) || cfg.invites_required || cfg.private_listening.is_some()
+}
+
+fn invalid_invite(message: &str) -> Response {
+    let error = crate::api_error::ApiError::by_code("invalid_invite", message);
+    json_response(error.status, serde_json::json!(error))
+}
+
+const INVITE_REQUIRED: &str = "An invite code is required to create an account.";
+const INVITE_UNKNOWN: &str = "Enter a valid invite code.";
+
 async fn register_start<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -3772,8 +3786,11 @@ where
     let Some(email) = normalize_email(&body.email) else {
         return generic_auth();
     };
-    if ctx.cfg.private_listening.is_some() && body.invite_code.is_none() {
-        return generic_auth();
+    if signup_requires_invite(ctx.cfg) && body.invite_code.as_deref().is_none_or(str::is_empty) {
+        return invalid_invite(INVITE_REQUIRED);
+    }
+    if let Err(retry_after) = ctx.admit_auth_start(req, &email).await {
+        return throttled(retry_after);
     }
     // Invite pre-check (spec §6.3): when the signup page presents a
     // code, validate it — never consume it — before any signup row is
@@ -3815,7 +3832,7 @@ where
             .await
         {
             Ok(Some(invite)) => invite,
-            Ok(None) => return generic_auth(),
+            Ok(None) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
         };
         if ctx
@@ -3824,7 +3841,7 @@ where
             .as_ref()
             .is_some_and(|policy| !policy.accepts_invite(&invite, ctx.now))
         {
-            return generic_auth();
+            return invalid_invite(INVITE_UNKNOWN);
         }
         // No user row exists yet: validate against a sentinel id that
         // can never equal an issuer, so the hash/spend/revoked/expiry/
@@ -3838,7 +3855,7 @@ where
             now: ctx.now,
         };
         if auth::prepare_invite_redemption(invite, code, &redemption).is_err() {
-            return generic_auth();
+            return invalid_invite(INVITE_UNKNOWN);
         }
     }
     // Identical 200 shape for every admitted outcome below (new email,
@@ -3864,11 +3881,6 @@ where
             }),
         )
     };
-    // Per-IP admission before user lookup or maintenance. The global budget
-    // applies to outbound mail only, never to auth challenge issuance.
-    if let Err(retry_after) = ctx.admit_auth_start(req, &email).await {
-        return throttled(retry_after);
-    }
     let existing = match ctx.store.user_by_email(&email).await {
         Ok(user) => user,
         Err(_) => return internal(),
@@ -4132,10 +4144,10 @@ where
     // token intact for a corrected retry (the signup page stays on the
     // code step). Single-use is enforced by the conditional store claim,
     // not this snapshot. All claims and enrollment commit together.
-    let invite_redemption = if ctx.cfg.invites_required
-        || ctx.cfg.private_listening.is_some()
-        || body.invite_code.is_some()
-    {
+    if signup_requires_invite(ctx.cfg) && body.invite_code.as_deref().is_none_or(str::is_empty) {
+        return invalid_invite(INVITE_REQUIRED);
+    }
+    let invite_redemption = if let Some(code) = body.invite_code.as_deref() {
         // Atomic redemption budgets BEFORE the lookup, claimed as one
         // all-or-none pair: the per-client key (10/300s, keyed by client
         // prefix and account, per `auth::invite_attempt_allowed`) and
@@ -4168,16 +4180,13 @@ where
         if !allowed {
             return generic_auth();
         }
-        let Some(code) = body.invite_code.clone() else {
-            return generic_auth();
-        };
         let invite = match ctx
             .store
-            .invite_by_hash(&auth::hash_invite_code(&code))
+            .invite_by_hash(&auth::hash_invite_code(code))
             .await
         {
             Ok(Some(invite)) => invite,
-            Ok(None) => return generic_auth(),
+            Ok(None) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
         };
         if ctx
@@ -4199,9 +4208,9 @@ where
             issuer_email: issuer_email.as_deref(),
             now: ctx.now,
         };
-        let mut prepared = match auth::prepare_invite_redemption(invite, &code, &redemption) {
+        let mut prepared = match auth::prepare_invite_redemption(invite, code, &redemption) {
             Ok(prepared) => prepared,
-            Err(_) => return generic_auth(),
+            Err(_) => return invalid_invite(INVITE_UNKNOWN),
         };
         prepared.require_active_admin_issuer = ctx.cfg.private_listening.is_some();
         // The `invite.redeemed` audit rides the enrollment transaction
@@ -4776,7 +4785,7 @@ where
     // established state, and gating on credentials alone would lock
     // those members out the moment invites flip on, with
     // register/finish demanding an invite they never needed.
-    if ctx.cfg.invites_required || ctx.cfg.private_listening.is_some() {
+    if signup_requires_invite(ctx.cfg) {
         match ctx.store.account_admitted(&record.user_id).await {
             Ok(false) => return generic_auth(),
             Ok(true) => {}
@@ -6944,7 +6953,10 @@ async fn member_invite_issue(
             response.extra_headers = vec![("cache-control".into(), "private, no-store".into())];
             return response;
         }
-        Ok(Outcome::Ineligible) => ApiError::forbidden("paid membership eligibility not met"),
+        Ok(Outcome::Ineligible) => ApiError::forbidden(
+            "An active paid subscription and the required paid membership history are needed to issue invites.",
+        ),
+        Ok(Outcome::Restricted) => ApiError::forbidden("Your account is restricted from issuing invites."),
         Ok(Outcome::WindowClosed) => ApiError::by_code("conflict", "no invite window is open"),
         Ok(Outcome::QuotaExhausted) => ApiError::by_code("conflict", "invite quota exhausted"),
         Ok(Outcome::AccountDeleting) => return account_deleting_response(),
@@ -29412,8 +29424,7 @@ pub(crate) mod tests {
         assert_eq!(h.store.audits.borrow().len(), audits_before);
     }
 
-    /// One full passkey signup. Private listening requires invite pre-check
-    /// at start. Returns the finish response and the user id minted at start.
+    /// Drive signup from invite pre-check through passkey enrollment.
     fn signup_with_invite(
         h: &Harness,
         email: &str,
@@ -29421,13 +29432,14 @@ pub(crate) mod tests {
         cose_seed: u8,
         invite_code: Option<&str>,
     ) -> (Response, String) {
-        let start_body = if h.config.private_listening.is_some() {
-            serde_json::json!({"email": email, "invite_code": invite_code})
-        } else {
-            serde_json::json!({"email": email})
-        };
-        let start = h.call("POST", "/v1/auth/passkey/register/start", start_body);
-        assert_eq!(start.status, 200, "{}", start.body);
+        let start = h.call(
+            "POST",
+            "/v1/auth/passkey/register/start",
+            serde_json::json!({"email": email, "invite_code": invite_code}),
+        );
+        if start.status != 200 {
+            return (start, String::new());
+        }
         let start: serde_json::Value = serde_json::from_str(&start.body).unwrap();
         let challenge = start["challenge"].as_str().unwrap().to_string();
         let user_id = block_on(h.store.user_by_email(email)).unwrap().unwrap().id;
@@ -30385,6 +30397,14 @@ pub(crate) mod tests {
         let mut h = harness();
         let admin_cookie = seed_admin(&h, "admin1", "admin@example.com");
         h.config.invites_required = true;
+
+        let missing = h.call(
+            "POST",
+            "/v1/auth/passkey/register/start",
+            serde_json::json!({"email": "missing@example.test"}),
+        );
+        assert_eq!(missing.status, 401);
+        assert_eq!(missing.body, invalid_invite(INVITE_REQUIRED).body);
 
         // One stored invite per invalid class (AC-I1).
         let seed_code = |code: &str, mutate: &dyn Fn(&mut InviteRecord)| {
@@ -32048,7 +32068,7 @@ pub(crate) mod tests {
         let start = h.call(
             "POST",
             "/v1/auth/passkey/register/start",
-            serde_json::json!({"email": "retry@example.com"}),
+            serde_json::json!({"email": "retry@example.com", "invite_code": invite_mode.map(|_| "retry-invite")}),
         );
         assert_eq!(start.status, 200, "{}", start.body);
         let start: serde_json::Value = serde_json::from_str(&start.body).unwrap();

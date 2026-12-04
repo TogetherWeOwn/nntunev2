@@ -33,6 +33,11 @@ pub const REGISTRY: &[CodeSpec] = &[
         retryable: false,
     },
     CodeSpec {
+        code: "invalid_invite",
+        status: 401,
+        retryable: false,
+    },
+    CodeSpec {
         code: "reauth_required",
         status: 401,
         retryable: false,

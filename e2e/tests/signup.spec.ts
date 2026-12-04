@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { stagingBaseUrl } from '../helpers/access.js';
+import { API } from '../helpers/contract.js';
 import {
   annotateSignupPath,
   applyAccountToPage,
@@ -80,4 +82,30 @@ test('public UI signup succeeds even when the test-account seam is configured', 
   // Asserts: unique synthetic identity submitted, no inline signup error,
   // emailed-code step reached. Diagnostics name no values.
   await submitPublicUiSignup(page, baseURL, testInfo.retry);
+});
+
+test('signup sends no email challenge for missing and unknown invite codes', async ({ page }) => {
+  const baseURL = stagingBaseUrl('skip', 'invite-rejection');
+  if (!baseURL) return;
+  await applyAccountToPage(page, null, baseURL);
+  await page.goto(`${baseURL}/signup`);
+  await waitForHydration(page, 'invite-rejection');
+
+  const email = `e2e-invite-rejection-${randomUUID()}@example.test`;
+  for (const [inviteCode, message] of [
+    ['', 'An invite code is required to create an account.'],
+    ['AAAAAAAAAAAAAAAAAAAAAA', 'Enter a valid invite code.'],
+  ]) {
+    // Use the browser's real request with Access routing and assert the
+    // API decision independently of the signup form's wording.
+    const response = await page.evaluate(async ({ path, inviteCode, email }) => {
+      const result = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, invite_code: inviteCode || undefined }),
+      });
+      return { status: result.status, body: await result.json() };
+    }, { path: API.authStarts[0], inviteCode, email });
+    expect(response).toEqual({ status: 401, body: { code: 'invalid_invite', retryable: false, message } });
+  }
 });
