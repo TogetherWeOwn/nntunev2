@@ -94,29 +94,12 @@ combined monthly ingestion and compare it with the 6 GB planning share.
 
 ## Production HTTP 5xx alerts
 
-The separate production Tail consumer pages the existing ops Discord destination
-after two HTTP 5xx responses from a single Worker within 60 seconds. Each Worker
-has a five-minute cooldown. Healthy requests create no Durable Object traffic.
-Tail CPU and failure-side Durable Object operations use the existing Cloudflare
-allowances. Confirm account headroom during the release and watch for drift.
+Two HTTP 5xx responses from a Worker within 60 seconds page ops Discord, with a five-minute per-Worker cooldown.
+Run `proof` on green `main` with the staging `OPS_ALERT_WEBHOOK_URL` in the [protected workflow](../.github/workflows/production-worker-5xx-alert.yml). It checks attachment retention through redeploy, Discord acceptance and cleanup. After failed cleanup, use [test-site-sweep](../.github/workflows/test-site-sweep.yml) with `only: ts-nntunev2-cx5xx` before a fresh proof.
 
-The [protected alert workflow](../.github/workflows/production-worker-5xx-alert.yml) only
-changes attachments on manual dispatch. Run `proof` at the green main SHA to
-send two 503s from an isolated workers.dev producer. The job must record Discord
-acceptance within two minutes and verify deletion of both disposable Workers.
-The test uses the staging Environment's `OPS_ALERT_WEBHOOK_URL`.
+Arm after release approval and confirmation of zero incremental Cloudflare cost. Set `PRODUCTION_5XX_ALERT_SHA` to the approved SHA and provision the protected production secrets `PRODUCTION_5XX_ALERT_API_TOKEN` (Workers Scripts Write), `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `OPS_ALERT_WEBHOOK_URL`. Dispatch `arm` and verify attachments. After each production Worker deployment, read back its Tail settings and account for any newly deployed ingest or MusicBrainz Worker. Restore drifted coverage through the protected release process.
 
-After production release approval, provision the short-lived Workers Scripts
-Write token `PRODUCTION_5XX_ALERT_API_TOKEN`, account ID
-`PRODUCTION_CLOUDFLARE_ACCOUNT_ID`, and the same webhook secret in the protected
-production Environment. Set `PRODUCTION_5XX_ALERT_SHA` to the approved main SHA
-and dispatch `arm`. Read back every attachment. If ingest or MusicBrainz is
-absent, record it as uncovered and include a new alert arm in that Worker's first
-protected release. Retain the rollback credential for the health watch.
-
-For rollback, dispatch `disarm` on protected main and verify all attachments
-were removed. The consumer has no public route, so detachment stops incoming
-events. After the health watch, revoke the token and remove release custody.
+For rollback, dispatch `disarm`. If the shared production lock cancels the queued run, dispatch it again and verify detachment. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
 
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 

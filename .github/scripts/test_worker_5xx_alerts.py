@@ -23,11 +23,17 @@ class AttachmentsTest(unittest.TestCase):
             self.assertEqual(settings["tail_consumers"], [other])
             self.assertEqual(client.call_count, 6)
 
-    def test_disarm_attempts_all_workers_after_error(self):
-        with patch.object(alerts, "attachments", side_effect=[RuntimeError(), True, True, True, False, False]) as mutate:
-            with self.assertRaisesRegex(RuntimeError, "nntune-api"):
-                alerts.disarm()
-        self.assertEqual([call.args[0] for call in mutate.call_args_list], list(alerts.REQUIRED + alerts.OPTIONAL))
+    def test_partial_arm_rolls_back_every_worker_even_if_detaching_one_fails(self):
+        scripts = alerts.REQUIRED + alerts.OPTIONAL
+        outcomes = [True, False, RuntimeError(), True, True, True, False, False]
+        owned = {"bindings": [{"name": alerts.OWNER_VAR, "text": "true"}]}
+        with (patch.object(alerts, "api", return_value=owned), patch.object(alerts, "consumer"),
+              patch.object(alerts, "attachments", side_effect=outcomes) as mutate):
+            with self.assertRaisesRegex(RuntimeError, "Detachment unverified: nntune-api"):
+                alerts.arm(None)
+        self.assertEqual([call.args for call in mutate.call_args_list],
+                         [(script, alerts.CONSUMER, True) for script in scripts[:2]]
+                         + [(script, alerts.CONSUMER, False) for script in scripts])
 
 
 if __name__ == "__main__":

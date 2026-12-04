@@ -15,9 +15,10 @@ import urllib.request
 
 from alerts_staging import NoRedirect
 
-ROOT = Path(__file__).resolve().parents[2] / "workers/observability"
+ROOT = Path(__file__).resolve().parents[2]
 PROOF = "ts-nntunev2-cx5xx"
 CONSUMER = "nntune-alerts-production"
+OWNER_VAR = "NNTUNE_5XX_ALERT_OWNER"
 REQUIRED = ("nntune-api", "nntune-web", "nntune-stream", "nntune-dropbox-production")
 OPTIONAL = ("nntune-ingest", "nntune-mb-production")
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open
@@ -48,8 +49,9 @@ def api(method, path, body=None, *, missing=False):
 
 def deploy(directory, name, entry, config, bindings, *, public=False):
     path = directory / "wrangler.toml"
+    main = ROOT / "workers/observability" / entry
     path.write_text(
-        f'name = "{name}"\nmain = "{ROOT / entry}"\ncompatibility_date = "2026-10-01"\n'
+        f'name = "{name}"\nmain = "{main}"\ncompatibility_date = "2026-10-01"\n'
         f'workers_dev = {str(public).lower()}\npreview_urls = false\nsend_metrics = false\n'
         f'{config}\n[observability]\nenabled = false\n'
         '[observability.logs]\nenabled = false\ninvocation_logs = false\n'
@@ -58,8 +60,9 @@ def deploy(directory, name, entry, config, bindings, *, public=False):
     secret_file = directory / "worker-secrets.json"
     secret_file.write_text(json.dumps(bindings))
     subprocess.run(
-        ["npm", "exec", "--yes", "--package=wrangler@4.162.0", "--", "wrangler",
-         "deploy", "--config", str(path), "--secrets-file", str(secret_file)],
+        [str(ROOT / "apps/web/node_modules/.bin/wrangler"), "deploy",
+         "--config", str(path), "--secrets-file", str(secret_file)],
+        env={key: os.environ[key] for key in ("PATH", "HOME", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID")},
         check=True,
     )
 
@@ -76,6 +79,7 @@ class_name = "Worker5xxBurst"
 tag = "v1"
 new_sqlite_classes = ["Worker5xxBurst"]
 [vars]
+{OWNER_VAR} = "true"
 ALERT_MODE = "{mode}"
 LOGS_ACCOUNT_ID = "{os.environ['CLOUDFLARE_ACCOUNT_ID']}"
 """, {"OPS_ALERT_WEBHOOK_URL": webhook})
@@ -92,8 +96,7 @@ def attachments(script, target, enabled):
         updated.append({"service": target})
     if updated != previous:
         api("PATCH", path, {"tail_consumers": updated})
-    settings = api("GET", path)
-    actual = settings.get("tail_consumers") or []
+    actual = api("GET", path).get("tail_consumers") or []
     if (sum(item["service"] == target for item in actual) != int(enabled)
             or [item for item in actual if item["service"] != target]
             != [item for item in previous if item["service"] != target]):
@@ -113,14 +116,17 @@ def disarm():
 
 
 def arm(directory):
-    scripts = REQUIRED + OPTIONAL
-    for script in scripts:
+    existing = api("GET", f"scripts/{CONSUMER}/settings", missing=True)
+    if existing is not None and not any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
+                                        for binding in (existing.get("bindings") or [])):
+        raise RuntimeError("The production consumer name is already in use")
+    for script in REQUIRED + OPTIONAL:
         settings = api("GET", f"scripts/{script}/script-settings", missing=script in OPTIONAL)
         if settings and any(t["service"] == CONSUMER for t in (settings.get("tail_consumers") or [])):
             raise RuntimeError("Disarm the active consumer before a new arm")
     consumer(directory, CONSUMER, "production")
     try:
-        for script in scripts:
+        for script in REQUIRED + OPTIONAL:
             present = attachments(script, CONSUMER, True)
             if not present and script in REQUIRED:
                 raise RuntimeError(f"Required Worker disappeared: {script}")
@@ -142,8 +148,11 @@ def probe(origin, key, path):
 def wait_for(check, seconds, failure):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if result := check():
-            return result
+        try:
+            if result := check():
+                return result
+        except (urllib.error.URLError, TimeoutError):
+            pass
         time.sleep(2)
     raise RuntimeError(failure)
 
@@ -160,20 +169,23 @@ def proof(directory):
     key = secrets.token_urlsafe(32)
     try:
         consumer(directory, tail, "test")
-        deploy(directory, PROOF, "worker-5xx-proof.mjs", f"""
-[[tail_consumers]]
-service = "{tail}"
+        config = f"""
 [[durable_objects.bindings]]
 name = "BURSTS"
 class_name = "Worker5xxBurst"
 script_name = "{tail}"
-""", {"PROBE_KEY": key}, public=True)
+"""
+        producer = (directory, PROOF, "worker-5xx-proof.mjs", config, {"PROBE_KEY": key})
+        deploy(*producer, public=True)
+        if not attachments(PROOF, tail, True):
+            raise RuntimeError("Test producer missing before attachment")
+        deploy(*producer, public=True)
+        settings = api("GET", f"scripts/{PROOF}/script-settings")
+        if [item["service"] for item in (settings.get("tail_consumers") or [])] != [tail]:
+            raise RuntimeError("Producer redeploy changed its Tail attachment")
         wait_for(lambda: probe(origin, key, "/")[0] == 204, 60, "Test site did not become ready")
-        if probe(origin, key, "/receipt") != (200, b"null"):
-            raise RuntimeError("Expected a fresh delivery receipt")
         if probe(origin, key, "/burst")[0] != 503 or probe(origin, key, "/receipt") != (200, b"null"):
             raise RuntimeError("First 503 did not leave the receipt empty")
-        started = time.monotonic()
         if probe(origin, key, "/burst")[0] != 503:
             raise RuntimeError("Second synthetic response did not return 503")
 
@@ -182,7 +194,7 @@ script_name = "{tail}"
             return status == 200 and re.fullmatch(rb"[1-9][0-9]{12}", body)
 
         wait_for(accepted, 120, "No confirmed Discord delivery after the two 503 responses")
-        print(f"Discord accepted the synthetic alert after {time.monotonic() - started:.1f}s")
+        print("Discord accepted the synthetic alert")
     finally:
         failed = []
         for name in (PROOF, tail):
