@@ -69,9 +69,11 @@ fn track_job_progresses_to_a_named_file() {
     );
     assert_eq!(track["isrc"], "ZZNNT2600001");
     assert_eq!(track["bytes"], s.config.catalogue[0].flac.len());
+    let progress = &done["progress"];
+    assert_eq!(done["assets"], json!([]));
     assert_eq!(
-        (&done["assets"], &done["progress"]["files"]),
-        (&json!([]), &json!(1))
+        (&progress["tracks_done"], &progress["files"]),
+        (&json!(1), &json!(1))
     );
     let default = post(&s, KEY, r#"{"type":"track","id":"trk-2"}"#, 103).json();
     assert_eq!(default["quality"], 27);

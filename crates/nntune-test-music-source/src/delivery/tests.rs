@@ -114,17 +114,25 @@ fn links_only_for_files_the_job_stored() {
     let album = r#"{"type":"album","id":"alb-1"}"#;
     s.handle(&req(KEY, "POST", "/v1/jobs", album), 0);
     let list = listing(&s, KEY, "job-2", 3);
-    let names: Vec<_> = list.json()["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["content_type"].clone())
-        .collect();
-    assert_eq!(
-        names,
-        ["audio/flac", "audio/flac", "image/jpeg"],
-        "tracks, then cover art"
-    );
+    // Tracks, then cover art; every URL shares the listing's expiry.
+    let (body, cat) = (list.json(), &s.config.catalogue);
+    let expires = body["expires_at"].as_u64().unwrap();
+    let want = [
+        ("01-01.flac", "audio/flac", cat[0].flac.len()),
+        ("01-02.flac", "audio/flac", cat[1].flac.len()),
+        ("cover.jpg", "image/jpeg", crate::jobs::COVER.len()),
+    ];
+    let files = body["files"].as_array().unwrap();
+    assert_eq!(files.len(), want.len());
+    for (f, (name, content_type, bytes)) in files.iter().zip(want) {
+        let got = (&f["name"], &f["content_type"], &f["bytes"]);
+        assert_eq!(got, (&json!(name), &json!(content_type), &json!(bytes)));
+        let url = f["url"].as_str().unwrap();
+        assert!(
+            url.contains(&format!("/files/{name}?expires={expires}&")),
+            "{url}"
+        );
+    }
     assert_eq!(
         listing(&s, OTHER, "job-2", 3).status,
         404,
@@ -139,6 +147,19 @@ fn links_only_for_files_the_job_stored() {
     // Keep job-2's expiry and signature but ask for job-1's bytes.
     let other_job = url.replace("/job-2/", "/job-1/");
     assert_eq!(s.handle(&req(KEY, "GET", &other_job, ""), 3).status, 403);
+    // The signature covers the file name too.
+    let swapped = url.replace("/01-02.flac?", "/01-01.flac?");
+    assert_eq!(s.handle(&req(KEY, "GET", &swapped, ""), 3).status, 403);
+    // A validly signed name the job never stored, or an alias of one, is unknown.
+    for name in ["99-99.flac", "01-02.FLAC", "./01-02.flac"] {
+        let sig = s.link_sig("job-2", name, 903);
+        let signed = format!("/v1/jobs/job-2/files/{name}?expires=903&signature={sig}");
+        assert_eq!(
+            s.handle(&req(KEY, "GET", &signed, ""), 3).status,
+            404,
+            "{name}"
+        );
+    }
     let cover = s.handle(&req(KEY, "GET", &url_of(&list, "cover.jpg"), ""), 3);
     assert_eq!(header(&cover.headers, "content-type"), Some("image/jpeg"));
 }
