@@ -8,7 +8,6 @@ import { fixtureFrom } from '../e2e/private-staging/measure-first-byte.mjs';
 const workers = ['api', 'web', 'stream'];
 const selector = 'PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE';
 const env = process.env;
-const temp = name => join(env.RUNNER_TEMP, `${name}.json`);
 
 async function bindings(api, { path, version }) {
   const { result: detail } = await api(`${path}/versions/${version}`);
@@ -20,10 +19,9 @@ async function bindings(api, { path, version }) {
 }
 
 function requireDisarmed(worker, active, secrets) {
-  if (worker === 'web') return;
   const playback = active.get('PRIVATE_PLAYBACK_ENABLED')?.text;
   const inactivePins = /^PRIVATE_TRIAL_(?:[A-Z]+_DB_ROLE|DATABASE_OID|IDENTITY_RUNNER)$/;
-  requireMatch((playback === 'false' || worker === 'api' && playback === undefined) &&
+  requireMatch((playback === 'false' || worker !== 'stream' && playback === undefined) &&
     !active.has(selector) && ![...active.keys(), ...secrets].some(name =>
       (name.startsWith('PRIVATE_TRIAL_') && !inactivePins.test(name)) ||
       name.startsWith('PRIVATE_PLAYBACK_S3_ENV_') || name === 'PRIVATE_LISTENING_COHORT'),
@@ -75,12 +73,11 @@ async function restore(api, account) {
   requireMatch(outcomes.every(outcome => outcome.status === 'fulfilled'), 'Staging restoration incomplete');
 }
 
-function percentile(samples, q) {
+function stats(samples) {
   const sorted = [...samples].sort((a, b) => a - b);
-  return Math.round(sorted[Math.ceil(sorted.length * q) - 1] * 1000) / 1000;
+  const percentile = q => Math.round(sorted[Math.ceil(sorted.length * q) - 1] * 1000) / 1000;
+  return { p50: percentile(0.5), p95: percentile(0.95) };
 }
-
-const stats = values => ({ p50: percentile(values, 0.5), p95: percentile(values, 0.95) });
 
 async function streamTiming(logs, account, samples, version, ended) {
   const traces = new Set(samples.map(sample => sample.trace));
@@ -141,7 +138,7 @@ async function report(api, account) {
   for (const [arm, stream] of [
     ['serial', { version: serial.version_id, deployment: serial.deployment_id }], ['pipelined', pipelined],
   ]) {
-    const { rows, ended } = JSON.parse(readFileSync(temp(`audio-${arm}`), 'utf8'));
+    const { rows, ended } = JSON.parse(readFileSync(join(env.RUNNER_TEMP, `audio-${arm}.json`), 'utf8'));
     requireMatch(rows.length === 30 && Number.isSafeInteger(ended), 'Incomplete staging playback samples');
     rows.forEach(row => ranges.add(row.range));
     summary[arm] = { samples: rows.length, ...stream,

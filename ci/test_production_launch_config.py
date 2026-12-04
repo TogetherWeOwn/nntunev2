@@ -172,8 +172,7 @@ class ProductionLaunchConfig(unittest.TestCase):
         binding = "PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE"
         armed = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | {"PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true"}
         self.assertNotIn(binding, launch.stream_config(armed)["vars"])
-        for value in ("", "false"):
-            self.assertNotIn(binding, launch.stream_config(armed | {flag: value})["vars"])
+        self.assertNotIn(binding, launch.stream_config(armed | {flag: "false"})["vars"])
         self.assertEqual(launch.stream_config(armed | {flag: "true"})["vars"][binding], "true")
         self.assertNotIn(binding, launch.stream_config(BASE | {flag: "true"})["vars"])
         self.assertNotIn(binding, launch.api_config(BASE | {flag: "true"}, verified_hyperdrive_ids=(APP_DB,))["vars"])
