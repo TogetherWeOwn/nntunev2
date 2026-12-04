@@ -11,8 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl xz-utils \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-RUN curl -fsSL -o par2.tar.xz \
-      "https://github.com/animetosho/par2cmdline-turbo/releases/download/v${PAR2_VERSION}/par2cmdline-turbo-${PAR2_VERSION}.tar.xz" \
+# The request timestamp asks GitHub for a fresh signed release redirect.
+RUN curl -fsSL --proto '=https' --proto-redir '=https' \
+      --connect-timeout 10 --max-time 40 --retry 2 --retry-max-time 45 -o par2.tar.xz \
+      "https://github.com/animetosho/par2cmdline-turbo/releases/download/v${PAR2_VERSION}/par2cmdline-turbo-${PAR2_VERSION}.tar.xz?download_retry=$(date +%s%N)" \
  && echo "${PAR2_SHA256}  par2.tar.xz" | sha256sum -c - \
  && tar -xJf par2.tar.xz --strip-components=1 \
  && ./configure --quiet \

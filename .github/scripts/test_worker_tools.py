@@ -6,12 +6,15 @@ import base64
 import hashlib
 import io
 import json
+import ssl
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -475,6 +478,53 @@ class Checksums(unittest.TestCase):
     def test_download_requires_https(self):
         with self.assertRaises(ValueError):
             wt.download("http://example.invalid/x", 10)
+
+    def test_download_retries_transient_transport_and_http_failures(self):
+        url = "https://index.crates.io/wo/rk/worker-build"
+        responses = [
+            URLError(ssl.SSLEOFError("interrupted TLS connection")),
+            HTTPError(url, 503, "unavailable", {}, None),
+            io.BytesIO(b"index"),
+        ]
+        with mock.patch("urllib.request.urlopen", side_effect=responses) as fetch, mock.patch("time.sleep") as sleep:
+            self.assertEqual(wt.download(url, 5), b"index")
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [url] * 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_github_release_download_refreshes_expired_redirect(self):
+        url = "https://github.com/org/repo/releases/download/v1/archive.tgz"
+        responses = [HTTPError(url, 618, "jwt:expired", {}, None), io.BytesIO(b"asset")]
+        with mock.patch("urllib.request.urlopen", side_effect=responses) as fetch, mock.patch("time.sleep"):
+            self.assertEqual(wt.download(url, 5), b"asset")
+        first, retry = (call.args[0] for call in fetch.call_args_list)
+        self.assertEqual(first, url)
+        split = urlsplit(retry)
+        self.assertTrue(split.query)
+        self.assertEqual(split._replace(query="").geturl(), url)
+
+    def test_download_stops_after_three_failed_attempts(self):
+        url = "https://example.invalid/tool"
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError) as fetch, mock.patch("time.sleep"):
+            with self.assertRaises(TimeoutError):
+                wt.download(url, 10)
+        self.assertEqual(fetch.call_count, 3)
+
+    def test_download_does_not_retry_permanent_failures(self):
+        url = "https://example.invalid/tool"
+        errors = [
+            HTTPError(url, 404, "not found", {}, None),
+            HTTPError(url, 618, "expired", {}, None),
+            URLError(ssl.SSLCertVerificationError("invalid certificate")),
+        ]
+        for error in errors:
+            with self.subTest(error=error), mock.patch("urllib.request.urlopen", side_effect=error) as fetch:
+                with self.assertRaises(type(error)):
+                    wt.download(url, 10)
+                fetch.assert_called_once()
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"too large")) as fetch:
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                wt.download(url, 5)
+            fetch.assert_called_once()
 
 
 class CheckBuild(unittest.TestCase):
