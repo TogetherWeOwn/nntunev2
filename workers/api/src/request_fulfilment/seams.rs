@@ -1,6 +1,6 @@
 //! The seams the worker drives: mirror reads and the ingest handoff.
 
-use nntune_music_source::{MatchOutcome, SignedLink, SourceTrack};
+use nntune_music_source::{JobFile, MatchOutcome, SignedLink, SourceTrack};
 
 use super::{FileProgress, StoreError, Target};
 
@@ -19,6 +19,16 @@ pub trait Mirror {
     /// `None` when the mirror has no such entity.
     async fn target_hints(&self, target: &Target) -> Result<Option<TargetHints>, StoreError>;
     async fn match_track(&self, track: &SourceTrack) -> Result<MatchOutcome, StoreError>;
+    async fn album_at(
+        &self,
+        _: &Target,
+        _: &SourceTrack,
+    ) -> Result<Option<MatchOutcome>, StoreError> {
+        Ok(None)
+    }
+    async fn album_files_match(&self, _: &str, files: &[JobFile]) -> Result<bool, StoreError> {
+        Ok(!files.is_empty())
+    }
 }
 
 /// One finished source file handed to the existing ingest.

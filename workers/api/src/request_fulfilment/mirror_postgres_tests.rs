@@ -24,7 +24,7 @@ async fn mirror() -> PgMirror<tokio_postgres::Client> {
                ('{OTHER}', '{RELEASE}', 'Another Fixture', 100000);
              INSERT INTO mb_track (release_mbid, recording_mbid, medium_no, track_no) VALUES \
                ('{RELEASE}', '{REC}', 1, 1), ('{RELEASE}', '{OTHER}', 1, 2);
-             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}');"
+             INSERT INTO mb_recording_isrc (recording_mbid, isrc) VALUES ('{REC}', '{ISRC}'), ('{OTHER}', 'USAAA8700002');"
         ))
         .await
         .unwrap();
@@ -58,7 +58,7 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         })
     );
     let rel = hints(TargetKind::Release, RELEASE).await.unwrap();
-    assert_eq!((rel.title.as_str(), rel.isrcs.len()), ("Fixture Album", 0));
+    assert_eq!((rel.title.as_str(), rel.isrcs.len()), ("Fixture Album", 2));
     assert_eq!(hints(TargetKind::Release, REC).await, None);
     assert_eq!(hints(TargetKind::Recording, "not-an-mbid").await, None);
 
@@ -88,6 +88,15 @@ async fn mirror_hints_and_evidence_confirm_the_requested_recording() {
         reasons: vec![ReviewReason::NoCandidate],
     };
     assert_eq!(mirror.match_track(&unknown).await.unwrap(), none);
+    by_isrc.album = Some("Fixture Album".into());
+    let release = target(TargetKind::Release, RELEASE);
+    assert!(matches!(mirror.album_at(&release, &by_isrc).await.unwrap(),
+        Some(MatchOutcome::Match { release_mbid, recording_mbid, .. })
+            if release_mbid == RELEASE && recording_mbid == REC
+    ));
+    let mut first = super::worker_tests::file("f1", 1);
+    first.isrc = Some(Isrc::parse(ISRC).unwrap());
+    assert!(!mirror.album_files_match(RELEASE, &[first]).await.unwrap());
 }
 
 const TWIN: [&str; 5] = [

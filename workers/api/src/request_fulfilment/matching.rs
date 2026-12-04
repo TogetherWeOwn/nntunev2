@@ -2,7 +2,7 @@
 
 use nntune_music_source::{Isrc, MatchOutcome, MusicSource, SearchQuery, Upc};
 
-use super::transitions::{fail, source_failure, transition};
+use super::transitions::{fail, retry, source_failure, transition};
 use super::{
     Candidate, Chosen, FetchScope, FulfilmentDeps, FulfilmentJob as Job, FulfilmentSettings,
     Mirror, Origin, State, StoreError, Target, TargetHints, TargetKind,
@@ -26,8 +26,10 @@ fn queries(hints: &TargetHints) -> Vec<SearchQuery> {
 /// the job's next state without saving it; the caller saves by version.
 pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Result<Job, StoreError> {
     let settings = d.settings();
-    let Some(hints) = d.mirror().target_hints(&job.target).await? else {
-        return Ok(fail(job, "target_not_in_mirror", now));
+    let hints = match d.mirror().target_hints(&job.target).await {
+        Ok(Some(hints)) => hints,
+        Ok(None) => return Ok(fail(job, "target_not_in_mirror", now)),
+        Err(_) => return Ok(retry(settings, job, "fulfilment_mirror_unavailable", now)),
     };
     let (mut candidates, mut reasons): (Vec<Candidate>, Vec<String>) = (vec![], vec![]);
     'search: for query in queries(&hints) {
@@ -40,7 +42,21 @@ pub async fn match_target<D: FulfilmentDeps>(d: &D, job: Job, now: i64) -> Resul
             if candidates.contains(&candidate) {
                 continue;
             }
-            let outcome = d.mirror().match_track(&track).await?;
+            let album_requested = job.target.kind == TargetKind::Release
+                || (settings.fetch_full_album && job.origin == Origin::Human);
+            let album = if album_requested && track.album_source_id.is_some() {
+                d.mirror().album_at(&job.target, &track).await
+            } else {
+                Ok(None)
+            };
+            let outcome = match album {
+                Ok(Some(outcome)) => Ok(outcome),
+                Ok(None) => d.mirror().match_track(&track).await,
+                Err(error) => Err(error),
+            };
+            let Ok(outcome) = outcome else {
+                return Ok(retry(settings, job, "fulfilment_mirror_unavailable", now));
+            };
             let chosen = confirmed(&job.target, &candidate, &outcome);
             let albumless = chosen.is_some();
             if let Some(state) = chosen.and_then(|c| fetch_state(settings, &job, c)) {

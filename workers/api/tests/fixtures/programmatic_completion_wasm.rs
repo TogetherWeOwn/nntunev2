@@ -23,7 +23,10 @@ use crate::{
     ingest_session_request::Request,
     ingest_session_upload::load_upload,
     native_rest::{issue_credential, Pepper, Scope},
-    request_fulfilment::publication::{publish, published},
+    request_fulfilment::{
+        publication::{publish, published},
+        runtime_ingest::seal_source,
+    },
     storage_digest_read::uuid_text,
     worker_entry::now_millis,
 };
@@ -155,11 +158,19 @@ pub async fn programmatic_completion_worker_test(
     };
     let [_, _, _, session, generation, _] = created.context.identities;
     let header = nntune_core::media::Header::from_bytes(&created.context.header);
-    let mut sealer = created.into_sealer();
     let mut wire = header.to_bytes().to_vec();
-    for chunk in audio.chunks(65_536) {
-        wire.extend(sealer.seal_chunk(chunk).unwrap().bytes);
-    }
+    let fragments = futures_util::stream::iter(audio.chunks(7_919).map(|part| Ok(part.to_vec())));
+    seal_source(
+        created.into_sealer(),
+        fragments,
+        request.file_bytes,
+        async |sealed| {
+            wire.extend(sealed.bytes);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
     if mode == "authentication" {
         *wire.last_mut().unwrap() ^= 1;
     }

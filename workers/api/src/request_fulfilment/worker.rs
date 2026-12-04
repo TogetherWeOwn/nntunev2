@@ -9,8 +9,8 @@ use super::matching::match_target;
 use super::transitions::{fail, retry, source_failure, transition, wait, POLL_SECS};
 use super::{
     Chosen, FetchScope, FileProgress, FileStatus, FulfilmentDeps, FulfilmentJob as Job,
-    FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, PulledFile,
-    State, StoreError, Target, TargetKind,
+    FulfilmentSettings, FulfilmentStore, HandoffError, IngestHandoff, IngestStatus, Mirror,
+    PulledFile, State, StoreError, Target, TargetKind,
 };
 use nntune_music_source::MusicSourceError as E;
 
@@ -183,6 +183,23 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
                         fail(job, "too_many_files", now)
                     }
                     JobState::Completed { files } => {
+                        if scope == FetchScope::Album {
+                            let Some(release) = chosen.release_mbid.as_deref() else {
+                                return Ok(fail(job, "release_unconfirmed", now));
+                            };
+                            match deps.mirror().album_files_match(release, &files).await {
+                                Ok(true) => {}
+                                Ok(false) => return Ok(fail(job, "album_tracklist_mismatch", now)),
+                                Err(_) => {
+                                    return Ok(retry(
+                                        settings,
+                                        job,
+                                        "fulfilment_mirror_unavailable",
+                                        now,
+                                    ))
+                                }
+                            }
+                        }
                         let files = identify_files(&job.target, scope, &chosen, files);
                         if job.target.kind == TargetKind::Recording
                             && !files.iter().any(|f| f.recording_mbid.is_some())
@@ -283,13 +300,17 @@ async fn step<D: FulfilmentDeps>(deps: &D, mut job: Job, claimed: bool, now: i64
 }
 
 fn target_playable(target: &Target, files: &[FileProgress]) -> bool {
-    files.iter().any(|f| {
-        f.status == FileStatus::Playable
-            && (target.kind == TargetKind::Release
-                || f.recording_mbid
+    match target.kind {
+        TargetKind::Release => {
+            !files.is_empty() && files.iter().all(|f| f.status == FileStatus::Playable)
+        }
+        TargetKind::Recording => files.iter().any(|f| {
+            f.status == FileStatus::Playable
+                && f.recording_mbid
                     .as_deref()
-                    .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid)))
-    })
+                    .is_some_and(|m| m.eq_ignore_ascii_case(&target.mbid))
+        }),
+    }
 }
 
 /// Claims the track fetch's only file, or the one album file at the matched

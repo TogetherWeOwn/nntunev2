@@ -1,12 +1,13 @@
 //! The MusicBrainz lookup for fulfilment over the mirror cluster: what to
 //! ask the source for, and the evidence the pure matcher confirms a source
-//! track against. The mirror carries no barcodes, so a release is never
-//! confirmed by barcode and release targets wait for super-admin review.
+//! track against. The mirror carries no barcodes. Album confirmation uses
+//! release title, position, recording ISRC and the complete tracklist.
 //! Evidence is never silently cut short: a lookup that hits a row bound
 //! sends the track to review instead of letting the matcher decide.
 
 use nntune_music_source::{
-    match_track, MatchBasis, MatchOutcome, MbEvidence, MbRecording, ReviewReason, SourceTrack,
+    match_track, JobFile, MatchBasis, MatchOutcome, MbEvidence, MbRecording, ReviewReason,
+    SourceTrack,
 };
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::Row;
@@ -38,8 +39,11 @@ pub(super) fn recording_hints_sql() -> String {
     )
 }
 
-pub(super) const RELEASE_HINTS_SQL: &str =
-    "SELECT r.title, a.name AS artist_name, ARRAY[]::text[] AS isrcs FROM mb_release r \
+pub(super) const RELEASE_HINTS_SQL: &str = "SELECT r.title, a.name AS artist_name, ARRAY(
+        SELECT i.isrc FROM mb_track t JOIN mb_recording_isrc i USING (recording_mbid)
+        WHERE t.release_mbid = r.mbid AND t.medium_no > 0 AND t.track_no > 0
+        ORDER BY t.medium_no, t.track_no, i.isrc LIMIT 6
+     ) AS isrcs FROM mb_release r
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE r.mbid = $1::text::uuid";
 
 /// The recordings carrying ISRC `$1`, at most `$2 + 1`.
@@ -262,6 +266,87 @@ impl<C: PgQuery> Mirror for PgMirror<C> {
             recordings_for_artist_title: by_text,
         };
         Ok(judge(track, &evidence, [isrc_cut, text_cut]))
+    }
+
+    async fn album_at(&self, target: &Target, track: &SourceTrack) -> Res<Option<MatchOutcome>> {
+        let (Some(album), Some(isrc), Some(disc), Some(slot)) = (
+            track.album.as_deref(),
+            track.isrc.as_ref(),
+            track.disc_number,
+            track.track_number,
+        ) else {
+            return Ok(None);
+        };
+        let (Ok(disc_no), Ok(track_no)) = (i16::try_from(disc), i16::try_from(slot)) else {
+            return Ok(None);
+        };
+        let duration = track.duration_ms.and_then(|ms| i32::try_from(ms).ok());
+        let target_is_release = target.kind == TargetKind::Release;
+        let rows = self
+            .rows(
+                "SELECT r.mbid::text AS release, rec.mbid::text AS recording
+             FROM mb_track t
+             JOIN mb_release r ON r.mbid = t.release_mbid
+             JOIN mb_recording rec ON rec.mbid = t.recording_mbid
+             JOIN mb_recording_isrc i ON i.recording_mbid = rec.mbid AND i.isrc = $5
+             WHERE (($1 AND r.mbid = $2::text::uuid)
+                 OR (NOT $1 AND rec.mbid = $2::text::uuid AND rec.release_mbid = r.mbid))
+               AND t.medium_no = $3 AND t.track_no = $4
+               AND lower(btrim(r.title)) = lower(btrim($6))
+               AND ($7::int4 IS NULL OR rec.duration_ms IS NULL OR
+                    abs(rec.duration_ms::bigint - $7) <= $8)
+             LIMIT 2",
+                &[
+                    (&target_is_release, Type::BOOL),
+                    (&target.mbid, Type::TEXT),
+                    (&disc_no, Type::INT2),
+                    (&track_no, Type::INT2),
+                    (&isrc.as_str(), Type::TEXT),
+                    (&album, Type::TEXT),
+                    (&duration, Type::INT4),
+                    (
+                        &i64::from(nntune_music_source::matching::ISRC_LENGTH_TOLERANCE_MS),
+                        Type::INT8,
+                    ),
+                ],
+            )
+            .await?;
+        let [row] = rows.as_slice() else {
+            return Ok(None);
+        };
+        Ok(Some(MatchOutcome::Match {
+            release_mbid: get(row, "release")?,
+            recording_mbid: get(row, "recording")?,
+            medium_no: disc,
+            track_no: slot,
+        }))
+    }
+
+    async fn album_files_match(&self, release: &str, files: &[JobFile]) -> Res<bool> {
+        let manifest = serde_json::Value::Array(files.iter().map(|f| serde_json::json!({
+            "disc": f.disc_number, "track": f.track_number, "isrc": f.isrc.as_ref().map(|i| i.as_str()),
+        })).collect()).to_string();
+        let count = files.len() as i64;
+        let rows = self
+            .rows(
+                "WITH expected AS MATERIALIZED (
+                 SELECT medium_no, track_no, recording_mbid FROM mb_track
+                 WHERE release_mbid = $1::text::uuid AND medium_no > 0 AND track_no > 0
+             )
+             SELECT $3 > 0 AND (SELECT count(*) FROM expected) = $3
+               AND count(DISTINCT (e.medium_no, e.track_no)) = $3 AS matches
+             FROM expected e
+             JOIN jsonb_to_recordset($2::text::jsonb) f(disc bigint, track bigint, isrc text)
+               ON (e.medium_no, e.track_no) = (f.disc, f.track)
+             JOIN mb_recording_isrc i ON i.recording_mbid = e.recording_mbid AND i.isrc = f.isrc",
+                &[
+                    (&release, Type::TEXT),
+                    (&manifest, Type::TEXT),
+                    (&count, Type::INT8),
+                ],
+            )
+            .await?;
+        get(rows.first().ok_or(StoreError)?, "matches")
     }
 }
 

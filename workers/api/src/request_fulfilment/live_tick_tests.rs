@@ -235,6 +235,46 @@ fn a_stub_request_runs_to_playable_over_two_ticks_under_the_lease() {
 }
 
 #[test]
+fn the_sonari_fake_ingests_every_file_of_a_requested_album() {
+    use super::fixtures::REL;
+    let mut d = stub_deps();
+    d.store = MemoryStore::default();
+    let target = Target {
+        kind: TargetKind::Release,
+        mbid: REL.into(),
+    };
+    let mut hints = d.mirror.hints[REC].clone();
+    hints.isrcs = vec!["ZZNNT2600001".into()];
+    d.mirror.hints.insert(REL.into(), hints);
+    d.mirror.outcomes.insert(
+        "trk-1".into(),
+        MatchOutcome::Match {
+            release_mbid: REL.into(),
+            recording_mbid: REC.into(),
+            medium_no: 1,
+            track_no: 1,
+        },
+    );
+    let job = enqueue_request(&d, "r1", target, Requester::SuperAdmin, T0 as i64);
+    assert_eq!(block_on(job), Ok(EnqueueOutcome::Queued));
+    let lease = Lease::new(&d.store);
+    tick(&d, &lease, "start");
+    assert!(matches!(
+        d.store.job("r1").unwrap().state,
+        State::Fetching {
+            scope: FetchScope::Album,
+            ..
+        }
+    ));
+    d.wire.now.set(T0 + POLL_SECS as u64);
+    tick(&d, &lease, "finish");
+    assert_eq!(d.store.job("r1").unwrap().state, State::Playable);
+    let kept = d.ingest.sink.kept.borrow();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|(_, bytes)| bytes.starts_with(b"fLaC")));
+}
+
+#[test]
 fn a_held_lease_or_switched_off_fulfilment_reads_nothing() {
     let mut d = stub_deps();
     let lease = Lease::new(&d.store);
