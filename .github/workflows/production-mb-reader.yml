@@ -40,7 +40,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
           for workflow in ci deploy; do
             run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
@@ -68,8 +68,6 @@ jobs:
           WINDOW_END: ${{ vars.PRODUCTION_MB_READER_WINDOW_END }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_HYPERDRIVE_API_TOKEN }}
-          PLANETSCALE_ORG: ${{ secrets.PRODUCTION_MB_PLANETSCALE_ORG }}
-          PLANETSCALE_TOKEN: ${{ secrets.PRODUCTION_MB_PLANETSCALE_TOKEN }}
           PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
           PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}

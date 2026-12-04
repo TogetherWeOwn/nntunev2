@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,28 +41,26 @@ function passwordValid(value) {
 }
 
 function pinsFor(env) {
-  const { CLOUDFLARE_ACCOUNT_ID: account, PLANETSCALE_ORG: org, PRODUCTION_MB_DB_HOST: host,
+  const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MB_DB_HOST: host,
     PRODUCTION_MB_BRANCH_ID: branch, PRODUCTION_MB_DB_OID: oid, PRODUCTION_MB_ADMIN_LOGIN: admin,
     PRODUCTION_MB_STAGING_DB_LOGIN: staging } = env;
-  requireMatch(HEX.test(account) && /^[a-z0-9-]+$/.test(org ?? '') && /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') &&
+  requireMatch(HEX.test(account) && /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') &&
     /^[a-z0-9]{10,12}$/.test(branch ?? '') && /^[1-9][0-9]{0,9}$/.test(oid ?? ''), 'Mirror target pin refused');
   const login = new RegExp(`^([a-z0-9_]+)\\.${branch}$`);
   requireMatch(login.test(admin ?? '') && login.test(staging ?? '') && admin !== staging &&
-    passwordValid(env.PRODUCTION_MB_ADMIN_PASSWORD), 'Mirror administrator or staging identity refused');
-  return { account, org, host, branch, oid, admin, staging, login };
+    ![admin, staging].includes(`${READER}.${branch}`) && passwordValid(env.PRODUCTION_MB_ADMIN_PASSWORD),
+    'Mirror administrator or staging identity refused');
+  return { account, host, branch, oid, admin, staging, login };
 }
 
-function planetscale(token) {
-  requireMatch(typeof token === 'string' && /^[^\s:]+:[^\s:]+$/.test(token), 'Missing scoped PlanetScale token');
-  return async (path, method = 'GET', body) => {
-    const response = await fetch(`https://api.planetscale.com/v1${path}`, {
-      method, redirect: 'error', signal: AbortSignal.timeout(15_000),
-      headers: { Authorization: token, 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    requireMatch(response.ok, 'PlanetScale refused with HTTP ' + response.status);
-    return response.json();
-  };
+function readerCredential() {
+  const password = randomBytes(24).toString('hex');
+  const salt = randomBytes(16);
+  const salted = pbkdf2Sync(password, salt, 4096, 32, 'sha256');
+  const client = createHmac('sha256', salted).update('Client Key').digest();
+  const stored = createHash('sha256').update(client).digest('base64');
+  const server = createHmac('sha256', salted).update('Server Key').digest('base64');
+  return { password, verifier: `SCRAM-SHA-256$4096:${salt.toString('base64')}$${stored}:${server}` };
 }
 
 function sameOrigin(config, host, user) {
@@ -84,57 +83,65 @@ function readerSql(role) {
     AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=r.oid)
     AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
     AND NOT EXISTS (SELECT FROM pg_namespace n WHERE has_schema_privilege(r.oid,n.oid,'CREATE'))
+    AND NOT EXISTS (SELECT FROM pg_foreign_server s WHERE has_server_privilege(r.oid,s.oid,'USAGE'))
+    AND NOT EXISTS (SELECT FROM pg_tablespace t WHERE has_tablespace_privilege(r.oid,t.oid,'CREATE'))
     AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE c.relowner=r.oid OR (n.nspname NOT IN ('pg_catalog','information_schema') AND c.relkind IN ('r','p','v','m','f')
+      AND has_schema_privilege(r.oid,n.oid,'USAGE')
       AND (has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
         OR has_any_column_privilege(r.oid,c.oid,'INSERT,UPDATE,REFERENCES')
-        OR has_table_privilege(r.oid,c.oid,'SELECT') IS DISTINCT FROM
-          (n.nspname='public' AND c.relname IN (${CATALOGUE})))))
-    AND NOT EXISTS (SELECT FROM pg_proc p WHERE p.proowner=r.oid)
+        OR CASE WHEN n.nspname='public' AND c.relname IN (${CATALOGUE})
+          THEN NOT has_table_privilege(r.oid,c.oid,'SELECT') ELSE has_any_column_privilege(r.oid,c.oid,'SELECT') END)))
+    AND NOT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+      WHERE CASE WHEN c.relkind='S' THEN has_schema_privilege(r.oid,n.oid,'USAGE')
+        AND has_sequence_privilege(r.oid,c.oid,'USAGE,SELECT,UPDATE') ELSE false END)
+    AND NOT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+      WHERE p.proowner=r.oid OR (p.prosecdef AND n.nspname NOT IN ('pg_catalog','information_schema')
+        AND has_schema_privilege(r.oid,n.oid,'USAGE') AND has_function_privilege(r.oid,p.oid,'EXECUTE')))
     AND has_schema_privilege(r.oid,'public','USAGE'))`;
 }
 
-export async function provisionReader(env, cf, ps, sql = postgres) {
+export async function provisionReader(env, cf, sql = postgres) {
   const pins = pinsFor(env);
   const path = `/accounts/${pins.account}/hyperdrive/configs`;
-  const branchPath = `/organizations/${pins.org}/databases/nntunev2-mb/branches/main`;
-  const rolesPath = branchPath + '/roles';
   const tls = hyperdriveTlsPolicy(env);
   const ownerSql = statement => sql(pins, pins.admin, env.PRODUCTION_MB_ADMIN_PASSWORD, statement);
-  const [inventory, { result: stage }, branch, roles] = await Promise.all([
-    listing(cf, path), cf(`${path}/${STAGING_ID}`), ps(branchPath), ps(rolesPath + '?per_page=100'),
-    checkHyperdriveCa(cf, pins.account, tls.ca_certificate_id),
+  const [inventory, { result: stage }] = await Promise.all([
+    listing(cf, path), cf(`${path}/${STAGING_ID}`), checkHyperdriveCa(cf, pins.account, tls.ca_certificate_id),
   ]);
-  requireMatch(branch?.id === pins.branch && branch.name === 'main' && branch.ready === true, 'Mirror branch pin differs');
   requireMatch(sameOrigin(stage, pins.host, pins.staging) && stage.id === STAGING_ID &&
     [60, POOL_CAP].includes(stage.origin_connection_limit) &&
     !inventory.some(config => config.name === 'nntune-mb-production' ||
-      (config.id !== STAGING_ID && config.origin?.host === pins.host)), 'Mirror Hyperdrive inventory differs');
-  requireMatch(Array.isArray(roles?.data) && roles.data.length < 100 && !roles.data.some(role => role.name === READER),
-    'Reader already exists or role inventory is incomplete; reconcile before provisioning');
+      (config.id !== STAGING_ID && (pins.login.test(config.origin?.user ?? '') ||
+        (config.origin?.host === pins.host && !/^[a-z0-9_]+\.[a-z0-9]{10,12}$/.test(config.origin?.user ?? ''))))),
+    'Mirror Hyperdrive inventory differs');
   const target = targetSql(pins);
+  const absent = `NOT EXISTS (SELECT FROM pg_roles WHERE rolname='${READER}')`;
   requireMatch(ownerSql(`BEGIN READ ONLY; SELECT (${target}) AND session_user=current_user
-    AND session_user='${pins.login.exec(pins.admin)[1]}' AND
-    (SELECT rolcreaterole FROM pg_roles WHERE rolname=current_user); ROLLBACK;`) === 't', 'Mirror origin admission refused');
+    AND session_user='${pins.login.exec(pins.admin)[1]}' AND (SELECT rolcreaterole FROM pg_roles WHERE rolname=current_user)
+    AND (${absent})
+    AND (SELECT rolconnlimit NOT BETWEEN 0 AND ${POOL_CAP} FROM pg_roles WHERE rolname='${pins.login.exec(pins.staging)[1]}')
+    AND has_database_privilege(current_user,current_database(),'CONNECT WITH GRANT OPTION')
+    AND has_schema_privilege(current_user,'public','USAGE WITH GRANT OPTION')
+    AND (SELECT bool_and(has_table_privilege(current_user,'public.' || name,'SELECT WITH GRANT OPTION'))
+      FROM unnest(ARRAY[${CATALOGUE}]) name); ROLLBACK;`) === 't', 'Mirror origin admission refused');
 
-  const created = await ps(rolesPath, 'POST', { name: READER, inherited_roles: [], with_replication: false });
-  const reader = pins.login.exec(created?.username ?? '');
-  requireMatch(reader && created.name === READER && created.branch?.id === pins.branch &&
-    [created.access_host_url, created.public_access_host_url].includes(pins.host) &&
-    created.database_name === DATABASE && passwordValid(created.password) &&
-    ![pins.admin, pins.staging].includes(created.username), 'New reader identity differs');
-  const role = reader[1];
-  const ready = readerSql(role);
+  const { password, verifier } = readerCredential();
+  const login = `${READER}.${pins.branch}`;
+  const ready = readerSql(READER);
   ownerSql(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s';
-    DO $$ BEGIN IF NOT (${target}) THEN RAISE EXCEPTION 'mirror target changed'; END IF; END $$;
-    ALTER ROLE "${role}" NOINHERIT CONNECTION LIMIT ${ROLE_LIMIT};
-    GRANT CONNECT ON DATABASE ${DATABASE} TO "${role}";
-    GRANT USAGE ON SCHEMA public TO "${role}";
-    GRANT SELECT ON ${TABLES.map(name => `public.${name}`).join(', ')} TO "${role}";
+    DO $$ BEGIN IF NOT ((${target}) AND (${absent})) THEN RAISE EXCEPTION 'mirror target changed'; END IF; END $$;
+    SET LOCAL createrole_self_grant = '';
+    CREATE ROLE ${READER} LOGIN NOINHERIT CONNECTION LIMIT ${ROLE_LIMIT} PASSWORD '${verifier}';
+    ALTER ROLE ${READER} SET default_transaction_read_only = on;
+    GRANT CONNECT ON DATABASE ${DATABASE} TO ${READER};
+    GRANT USAGE ON SCHEMA public TO ${READER};
+    GRANT SELECT ON ${TABLES.map(name => `public.${name}`).join(', ')} TO ${READER};
     DO $$ BEGIN IF NOT (${ready}) THEN RAISE EXCEPTION 'reader grant mismatch'; END IF; END $$;
     COMMIT;`);
-  requireMatch(sql(pins, created.username, created.password, `BEGIN READ ONLY;
-    SELECT (${target}) AND (${ready}) AND current_user='${role}' AND session_user='${role}'; ROLLBACK;`) === 't',
+  requireMatch(sql(pins, login, password, `BEGIN READ ONLY;
+    SELECT (${target}) AND (${ready}) AND current_user='${READER}' AND session_user='${READER}'
+      AND current_setting('default_transaction_read_only')='on'; ROLLBACK;`) === 't',
   'Dedicated reader failed direct TLS or privilege verification');
 
   if (stage.origin_connection_limit !== POOL_CAP) {
@@ -147,12 +154,11 @@ export async function provisionReader(env, cf, ps, sql = postgres) {
     capped.mtls?.mtls_certificate_id === stage.mtls?.mtls_certificate_id, 'Staging pool cap readback differs');
   const { result: provisioned } = await cf(path, 'POST', { name: 'nntune-mb-production', mtls: tls,
     caching: { disabled: true }, origin_connection_limit: POOL_CAP,
-    origin: { host: pins.host, port: 5432, database: DATABASE, scheme: 'postgres', user: created.username,
-      password: created.password } });
+    origin: { host: pins.host, port: 5432, database: DATABASE, scheme: 'postgres', user: login, password } });
   requireMatch(HEX.test(provisioned?.id) && provisioned.id !== STAGING_ID, 'Production reader config identity differs');
   const { result: live } = await cf(`${path}/${provisioned.id}`);
   requireMatch(live?.id === provisioned.id && live.name === 'nntune-mb-production' &&
-    sameOrigin(live, pins.host, created.username) && live.origin_connection_limit === POOL_CAP &&
+    sameOrigin(live, pins.host, login) && live.origin_connection_limit === POOL_CAP &&
     live.mtls?.sslmode === tls.sslmode && live.mtls.ca_certificate_id === tls.ca_certificate_id &&
     live.mtls.mtls_certificate_id == null, 'Production reader config readback differs');
   return { hyperdrive: live.id, database: DATABASE, pool_cap: POOL_CAP, reader_connection_limit: ROLE_LIMIT };
@@ -161,7 +167,7 @@ export async function provisionReader(env, cf, ps, sql = postgres) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const env = process.env;
-    const receipt = await provisionReader(env, cloudflare(env.CLOUDFLARE_API_TOKEN), planetscale(env.PLANETSCALE_TOKEN));
+    const receipt = await provisionReader(env, cloudflare(env.CLOUDFLARE_API_TOKEN));
     console.log(JSON.stringify(receipt));
   } catch {
     console.error('Production MB reader provisioning stopped. Reconcile provider receipts before retrying.');
