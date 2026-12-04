@@ -213,11 +213,13 @@ impl<R> ServiceOpen<R> {
     }
 }
 
-/// The service plan's stream cap, or `None` for an ordinary account.
+/// The service plan's stream cap, or `None` for an ordinary account. The
+/// row stays share-locked until the admission commits, so a concurrent cap
+/// change waits rather than letting this start count against the old cap.
 async fn service_streams(db: &impl PgQuery, user: &str) -> Result<Option<u32>, StoreError> {
     let Some(row) = db
         .query_typed_opt(
-            "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1",
+            "SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = $1 FOR SHARE",
             &[(&user, Type::TEXT)],
         )
         .await
