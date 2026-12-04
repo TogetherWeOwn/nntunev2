@@ -115,6 +115,30 @@ class ProductionLaunchConfig(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "require an armed production Worker"):
             launch.kofra_secrets(env, "api", config)
 
+    def test_headless_playback_needs_both_arms_and_names_the_production_stream(self):
+        auth, writer = "d" * 32, "e" * 32
+        armed = BASE | KOFRA | PLAYBACK | PLAYBACK_SECRETS | INGEST | {
+            "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "true", "PROGRAMMATIC_INGEST_PRODUCTION_ENABLED": "true",
+            "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": auth, "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": writer,
+        }
+        ids = (APP_DB, auth, writer)
+        for value in ("", "false"):
+            with self.subTest(value=value):
+                variables = launch.api_config(armed | {"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": value},
+                                              verified_hyperdrive_ids=ids)["vars"]
+                self.assertTrue({"HEADLESS_PLAYBACK", "STREAM_PUBLIC_ORIGIN"}.isdisjoint(variables))
+        variables = launch.api_config(armed | {"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "true"},
+                                      verified_hyperdrive_ids=ids)["vars"]
+        self.assertEqual((variables["HEADLESS_PLAYBACK"], variables["STREAM_PUBLIC_ORIGIN"]),
+                         ("1", "https://stream.nntune.com"))
+        for missing, verified in (("PRIVATE_PLAYBACK_PRODUCTION_ENABLED", ids),
+                                  ("PROGRAMMATIC_INGEST_PRODUCTION_ENABLED", (APP_DB,))):
+            env = armed | {missing: "false", "HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "true"}
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "ingest and playback arms"):
+                launch.api_config(env, verified_hyperdrive_ids=verified)
+        with self.assertRaisesRegex(ValueError, "HEADLESS_PLAYBACK_PRODUCTION_ENABLED"):
+            launch.api_config(armed | {"HEADLESS_PLAYBACK_PRODUCTION_ENABLED": "1"}, verified_hyperdrive_ids=ids)
+
     def test_hyperdrive_requires_separate_verified_bindings(self):
         for requested, verified in ((MB_DB, (APP_DB,)), (APP_DB, (APP_DB,)), (MB_DB, (MB_DB,))):
             with self.subTest(requested=requested, verified=verified):

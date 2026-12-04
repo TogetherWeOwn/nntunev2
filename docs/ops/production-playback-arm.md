@@ -64,3 +64,58 @@ A first launch admitted on a staging receipt may never have deployed Stream.
 Then `stream-arm` records the prior version as `absent`, and an unconfirmed
 first deploy has nothing to restore. It stays inert, because `api-arm` refuses
 playback until Stream reads back armed. Rerun `stream-arm` to replace it.
+
+## Headless playback
+
+[Headless playback](../playback-leases.md) lets an `ntk_` key start plays and
+stream them from `https://stream.nntune.com`. It rides on `api-arm`, and only
+when the production Environment variable
+`HEADLESS_PLAYBACK_PRODUCTION_ENABLED=true` is set with both the ingest arm
+(which installs the native REST keyring behind `/v1/credentials`) and the
+playback arm (which installs `PLAY_GRANT_SECRET`). The rendered API config then
+carries `HEADLESS_PLAYBACK = "1"` and
+`STREAM_PUBLIC_ORIGIN = "https://stream.nntune.com"`. Any other value fails
+the render, and an empty or `false` value leaves both unset. Readback requires
+both vars exactly when the variable is `true`, and refuses them otherwise.
+Preflight refuses the variable when it is set at repository or organization
+scope. Before the deploy and again in readback, Cloudflare's domain inventory
+must map `stream.nntune.com` only to the production `nntune-stream`, and no
+Workers Route in the zone may cover its `/play/` path, because a route takes
+precedence over a custom domain. The mapping must be enabled and belong to the
+`nntune.com` zone that is scanned. The deploy step rechecks both right before
+activation. Make no Workers Route or custom domain change on `nntune.com`
+while a headless `api-arm` runs. A change made after the readback check is not
+detected until the next arm, and grants already issued stay valid until they
+expire. The
+armed smoke also requires `GET https://stream.nntune.com/play/feature-arm-smoke`
+without a grant to answer 401. That proves only that the origin is attached and
+holds the grant secret, not that any track plays.
+
+Keep the variable unset until native grants can serve tracks in private music
+storage. Today a native grant streams only from the legacy R2 cache, and
+production music is in Kofra storage. `/v1/credentials` and `ntk_` keys need
+only the ingest arm, so keys can be issued while headless playback stays off.
+Before treating headless playback as live, run the headless acceptance client
+(`workers/api/tests/api_acceptance.py --require-stream`) against
+`https://nntune.com` with the intended client's own key and Access token, on a
+library track held only in Kofra storage. It must get a `206` range read whose
+bytes match the known object.
+
+The apex stays behind Access. A machine client needs both its `ntk_` key and a
+Cloudflare Access service token included by its own `non_identity` policy on
+the production Access application. One token and one policy per client, so
+either can be revoked alone. The first-launch Access verifier
+(`ci/production-first-launch.mjs`, used by the cutover and smoke-window phases)
+still expects exactly the owner and release-smoke policies, so remove the
+client policies before rerunning either phase and restore them afterwards.
+
+`stream.nntune.com` is a Workers custom domain on `nntune-stream`, attached by
+the operator outside the deploy lanes. After any Stream deploy, confirm it is
+still attached. It has no Access application. Until `stream-arm` installs the
+play-grant secret, the route answers 500 to any `/play/` request and serves
+no bytes.
+
+To switch headless playback off, clear the variable and run `api-arm` again,
+or run `api-disarm`. Revoking a key in `/v1/credentials` stops that key's API
+calls at once without a deploy, including grant renewals. A play grant already
+issued stays valid until its own `expires_at`.

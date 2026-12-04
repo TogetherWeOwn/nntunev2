@@ -110,12 +110,18 @@ test('production requires the independently accepted SHA before checkout or cred
   assert.doesNotMatch(match[1], /if:|secrets\./);
   assert.match(match[1], /ACCEPTED_SHA: \$\{\{ vars\.PRODUCTION_ACCEPTED_SHA \}\}/);
   assert.ok(production.indexOf(match[0]) < production.indexOf('uses: actions/checkout@'));
+  assert.match(match[1], /ADMISSION: \$\{\{ vars\.PRODUCTION_PROMOTE_ADMISSION \}\}/);
   const deploy = 'a'.repeat(40);
+  const run = (env) => spawnSync('/bin/bash', ['-c', match[2].replace(/^ {10}/gm, '')], {
+    encoding: 'utf8', timeout: 5_000, env: { DEPLOY_SHA: deploy, ADMISSION: 'post-cutover', SMOKE_RUN: '', ...env },
+  }).status;
   for (const accepted of [deploy, 'b'.repeat(40), '']) {
-    const result = spawnSync('/bin/bash', ['-c', match[2].replace(/^ {10}/gm, '')], {
-      encoding: 'utf8', timeout: 5_000, env: { DEPLOY_SHA: deploy, ACCEPTED_SHA: accepted },
-    });
-    assert.equal(result.status, accepted === deploy ? 0 : 1);
+    assert.equal(run({ ACCEPTED_SHA: accepted }), accepted === deploy ? 0 : 1);
+  }
+  // The protected Environment, not the dispatch input, selects the admission path.
+  for (const [ADMISSION, SMOKE_RUN, ok] of [['first-launch-smoke', '42', true], ['post-cutover', '42', false],
+    ['first-launch-smoke', '', false], ['', '', false]]) {
+    assert.equal(run({ ACCEPTED_SHA: deploy, ADMISSION, SMOKE_RUN }), ok ? 0 : 1);
   }
 });
 

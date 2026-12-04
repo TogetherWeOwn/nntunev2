@@ -1299,7 +1299,9 @@ Set the repository variable `HEADLESS_PLAYBACK_STAGING_ENABLED=true` to arm
 `deploy.yml` push then deploys the staging API with `HEADLESS_PLAYBACK = "1"`
 and `STREAM_PUBLIC_ORIGIN = "https://stream-staging.nntune.com"`. An empty
 or `false` value leaves both unset; any other value fails the job.
-`deploy-production.yml` never sets either.
+`deploy-production.yml` never sets either. Production arms them through
+`production-feature-arm` `api-arm`; see
+[headless playback](ops/production-playback-arm.md#headless-playback).
 
 Prerequisites:
 
@@ -1606,6 +1608,53 @@ To switch off, close admission and restore the pinned maintenance allocation
 and API/media denials via protected rollback. Preserve the database and snapshot.
 Record the recovery entry point, operator, triggers and 30-minute watch before promotion.
 
+### Post-cutover releases
+
+Once the apex is routed, `production-first-launch` refuses `migrate` and `api`.
+Release one green main SHA, with a passed staging push deploy, in order. Each
+dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
+temporary production Environment authority that is withdrawn afterwards.
+
+1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
+   dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
+   `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
+   phases refuse them); afterwards, whatever the outcome, delete both and revoke the migrator
+   password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
+   `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
+   with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before
+   `window.start` and kept a day past `window.end`; the window lasts at most an hour:
+
+   ```json
+   {"sha": "<release SHA>", "manifest_sha256": "<sha256 of migrations/manifest.toml>", "baseline": "backup",
+    "branch_id": "<branch>", "direct_host": "<host>", "migrator_login": "<role>.<branch>", "database_oid": "<oid>",
+    "window": {"start": 1800000000, "end": 1800001800}, "backup": {"id": "<id>", "state": "success",
+    "branch_id": "<branch>", "created_at": 1799999880, "completed_at": 1799999910, "expires_at": 1800088200}}
+   ```
+
+   Before writing, the step checks that the pinned API Hyperdrive's live origin is this host and
+   login, and that the ledger is an owner-written base table beside the launch tables recording
+   exactly a checksum-valid manifest prefix through at least `LAUNCH_HEAD`. The shared runner
+   applies pending files, each with its ledger row; its process group is killed a minute before
+   `window.end`, stopping new work and unsent COMMITs. A COMMIT already sent may land, so a killed
+   run leaves its last file unresolved: rerun with a fresh backup and window to reconcile. Release
+   the API only after a run passes, which needs every app entry recorded exactly once.
+2. **API**: phase `api-disarm`, or `api-arm` once a feature is armed, deploys the
+   exact SHA, reads it back, smokes the apex and restores the prior version if
+   it cannot confirm. After confirmation, roll back by reverting on main and
+   releasing the revert through these same steps.
+3. **Web**: set `PRODUCTION_MIGRATED_SHA` to the same SHA and
+   `PRODUCTION_PROMOTE_ADMISSION` to `post-cutover` in the production
+   Environment, then dispatch `deploy-production` `promote` without a smoke run.
+   (`first-launch-smoke` selects the retired first-launch smoke receipt, whose
+   enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
+   verify-release`) needs green exact-SHA CI and one attempt of the same-SHA push
+   deploy run whose Web and API deploy steps, journey and evidence gate passed in
+   order. No other staging writer may finish after those deploys start, and
+   staging must still serve the SHA, so promote before the next main push. The
+   upload refuses unless `/healthz` already serves the SHA. Custody uses
+   `maintenance` for the first application promotion and `previous` afterwards;
+   `recover-worker` is the rollback.
+
 ### Production promotion publishes a CalVer release
 
 After a successful production promotion and its post-promotion smoke, the
@@ -1690,9 +1739,11 @@ requires independent release approval. A push to `main` deploys to the
   run skips `post-deploy-e2e`. Require passing same-attempt health proof and
   the private music journey and receipt from the exact Web, API and Stream
   deployments. Record the ordinary job as inapplicable to this run. Missing
-  private proof still blocks promotion, and the protected production
-  preflight currently refuses application promotion. Follow the
+  private proof still blocks the private launch. Follow the
   [private launch procedure](first-private-music-launch.md#qualify-the-candidate).
+  A post-cutover `promote` instead needs an unarmed push run whose ordinary
+  journey passed (see [Post-cutover releases](#post-cutover-releases)), so an
+  armed run is not evidence for it.
 - [ ] Access intact: the `NNTune v2 staging` Access app, its owner-OTP allow
   policy and the QA service-token policy still gate `staging.nntune.com`.
   No bypass, no shared-token rotation, and both `CF_ACCESS_CLIENT_*`

@@ -4,6 +4,7 @@ name: production-feature-arm
 # protected dispatch from main, admitted by the production Environment's
 # PRODUCTION_FEATURE_ARM_SHA and PRODUCTION_FEATURE_ARM_MODE. The first-launch
 # workflow refuses once the apex is routed, so this lane owns later API arms.
+# app-migrate applies pending app migrations inside a reviewed window after a provider backup.
 # Playback phase order and custody rotation: docs/ops/production-playback-arm.md.
 on:
   workflow_dispatch:
@@ -12,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [ingest-database, ingest-hyperdrive, api-arm, api-disarm, stream-arm, stream-disarm]
+        options: [app-migrate, ingest-database, ingest-hyperdrive, api-arm, api-disarm, stream-arm, stream-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -42,7 +43,7 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -91,9 +92,15 @@ jobs:
       KOFRA_S3_BUCKET: ${{ vars.KOFRA_S3_BUCKET }}
     steps:
       - name: Recheck protected authorization under the mutation lock
+        env:
+          HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}
+          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}
         run: |
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          # Presence only: migration custody exists for app-migrate and for no other phase.
+          want=false; [[ "$PHASE" != app-migrate ]] || want=true
+          [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" ]]
           # Job deadline, so activation can prove its recovery window still remains.
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,6 +118,21 @@ jobs:
           KOFRA_S3_RO_ACCESS_KEY_ID: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ env.PRIVATE_PLAYBACK_PRODUCTION_ENABLED == 'true' && secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY || '' }}
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
+      # The admission pins the provider backup taken for this window, the exact SHA and manifest.
+      - name: Apply pending app migrations inside the reviewed backup window
+        if: inputs.phase == 'app-migrate'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
+          PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
+        run: |
+          set -euo pipefail
+          node ci/production-feature-arm.mjs verify:off  # the pinned API Hyperdrive's live origin is this host and login
+          if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+          python3 -EsB .github/scripts/production_migrate.py successor >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
         env:
@@ -151,6 +173,7 @@ jobs:
           # The ingest arm installs the shared native REST keyring, which also enables the
           # owner's /v1/credentials endpoints, so it needs its own exact-SHA approval.
           KEYRING_SHA: ${{ vars.PRODUCTION_NATIVE_REST_KEYRING_SHA }}
+          HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}
@@ -217,6 +240,8 @@ jobs:
           PRODUCTION_PLAY_GRANT_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PLAY_GRANT_SECRET || '' }}
           PRODUCTION_METER_SINK_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_METER_SINK_SECRET || '' }}
           PRODUCTION_PRIVATE_LISTENING_COHORT: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_LISTENING_COHORT || '' }}
+          # Headless `ntk_` playback (docs/playback-leases.md); api-disarm always deploys it off.
+          HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
@@ -255,6 +280,10 @@ jobs:
           if [[ "$STATE" == arm && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then playback=true; fi
           # Refuse before any traffic moves if the serving Stream holds different custody.
           if [[ "$playback" == true ]]; then timeout 120 node ci/production-feature-arm.mjs custody:arm; fi
+          # Recheck the stream host's mapping and route state as late as possible before activation.
+          if [[ "$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true ]]; then
+            timeout 120 node ci/production-feature-arm.mjs stream-domain:arm
+          fi
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           # Recovery reserve: deploy 600 + readback 180 + smoke 240 + reconciliation up to 1860, plus margin.
           # A slow build refuses here, before activation, instead of eating the rollback window.

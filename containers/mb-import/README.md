@@ -537,6 +537,16 @@ recordings it wrote. Redirects are never pruned, and live replay never admits
 them. Activation waits for their replay and the cursor-pin transition (a failed
 flagged import still changes `CURSOR_SHA`). Rollback is a forward migration.
 
+## URL link indexes (0071)
+
+0071 indexes `mb_artist_url.url_mbid` and `mb_recording_url.url_mbid`. Both
+reference `mb_url` with `ON DELETE CASCADE`, so without them every deleted url
+scans both link tables, and a replay packet deleting tens of urls exceeds the
+300 s statement timeout. Apply it through the protected mirror modes like
+`0065`, with the replay applier stopped; each `CREATE INDEX` blocks writes, not
+reads, and took under 10 s on a restored copy. Rollback is a forward migration
+dropping both indexes.
+
 ## Dormant CC0 export refresh
 
 Rank 164 uses the full-export diff fallback. The Rank 157 import consumes raw

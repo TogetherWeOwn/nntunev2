@@ -91,6 +91,7 @@ MAX_JOB_PAGE = 4 * 1024 * 1024
 PENDING_RUN_STATES = ("queued", "in_progress", "waiting", "pending", "requested")
 TERMINAL_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "timed_out",
                         "action_required", "neutral", "stale", "startup_failure")
+JOURNEY_GATES = ("Run full journey", "Enforce journey evidence gate (all-skipped must fail)")
 DEPLOY_STEPS = {"staging-web": "Deploy to staging", "staging-api": "Deploy api to staging"}
 PRIVATE_DEPLOY_STEPS = {**DEPLOY_STEPS, "staging-stream": "Deploy stream to staging"}
 
@@ -786,10 +787,11 @@ def verified_restore(actions, restore_id, *, workflow_id, repo, repository_id, s
 
 
 def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifest_hash,
-           producer_source_ok, private_track_sha256=None, restoration_run=None):
+           producer_source_ok, private_track_sha256=None, restoration_run=None, release=False):
     require(isinstance(sha, str) and SHA.fullmatch(sha), "invalid selected candidate")
-    # Approval absence is a refusal even when every legacy job is green.
-    contract_journey = approved_contract(policy, contract_bytes).get("journey")
+    # Approval absence is a refusal even when every legacy job is green. A
+    # post-launch release uses the public journey without a receipt.
+    contract_journey = None if release else approved_contract(policy, contract_bytes).get("journey")
     private = contract_journey == PRIVATE
     require(restoration_run is None or private and isinstance(restoration_run, str)
             and re.fullmatch(r"[1-9][0-9]{0,15}", restoration_run), "invalid restoration run pin")
@@ -854,44 +856,55 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     require(all(job.get("status") == "completed" and job.get("conclusion") == "success"
                 for job in selected_jobs.values()), "required job did not pass in selected attempt")
     journey = selected_jobs[journey_job]
-    if private:
+    if release:
+        # No receipt: this attempt's job window is the evidence. Opening is the
+        # earliest candidate deploy start, so any later staging writer refuses.
         for lane, step in deploy_steps.items():
-            require_steps(selected_jobs[lane], (step,), "required private deploy step did not pass")
-        journey_steps = ("Qualify private listening", RECORD, UPLOAD)
+            require_steps(selected_jobs[lane], (step,), "required staging deploy step did not pass")
+        require_steps(journey, JOURNEY_GATES, "journey and evidence gate steps must succeed in order")
+        opening = min(timestamp(selected_jobs[lane].get("started_at")) for lane in deploy_steps)
+        require(max(timestamp(selected_jobs[lane].get("completed_at")) for lane in deploy_steps)
+                <= timestamp(journey.get("started_at")), "journey preceded candidate deployment")
+        receipt = None
     else:
-        journey_steps = ("Run full journey", "Enforce journey evidence gate (all-skipped must fail)", RECORD, UPLOAD)
-    require_steps(journey, journey_steps, "journey, evaluator and receipt steps must succeed in order")
-    name = artifact_name(sha, run_id, attempt, contract_journey)
-    query = urllib.parse.urlencode({"name": name})
-    artifacts = actions.listing(f"runs/{run_id}/artifacts?{query}", "artifacts")
-    matches = [a for a in artifacts if a.get("name") == name]
-    require(len(matches) == 1, "missing or ambiguous attempt-bound receipt")
-    artifact = matches[0]
-    producer = artifact.get("workflow_run", {})
-    require(artifact.get("expired") is False and type(artifact.get("size_in_bytes")) is int
-            and 0 < artifact["size_in_bytes"] <= MAX_ARCHIVE
-            and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("digest", ""))
-            and decimal(producer.get("id")) == run_id
-            and decimal(producer.get("repository_id")) == repository_id
-            and decimal(producer.get("head_repository_id")) == repository_id
-            and producer.get("head_branch") == "main" and producer.get("head_sha") == sha,
-            "invalid artifact provenance")
-    require(timestamp(artifact.get("expires_at")) > datetime.now(timezone.utc), "expired receipt")
-    archive = actions.read(f"artifacts/{decimal(artifact.get('id'))}/zip", MAX_ARCHIVE)
-    require(len(archive) == artifact["size_in_bytes"], "artifact archive size mismatch")
-    require("sha256:" + digest(archive) == artifact["digest"], "artifact content digest mismatch")
-    receipt = validate_receipt(read_archive(archive), repo=repo, sha=sha, run_id=run_id, attempt=attempt,
-                               workflow_sha=sha, manifest_hash=manifest_hash,
-                               policy=policy, contract_bytes=contract_bytes, private_track_sha256=private_track_sha256)
-    opening = timestamp(receipt["identities"]["build-identity"]["observed_at"])
-    closing = timestamp(receipt["identities"]["build-identity-final"]["observed_at"])
-    recorded_at = timestamp(receipt["recorded_at"])
-    require(timestamp(journey.get("started_at")) <= opening < closing
-            <= recorded_at <= timestamp(journey.get("completed_at")),
-            "journey timing mismatch")
-    for name in deploy_steps:
-        require(timestamp(selected_jobs[name].get("completed_at")) <= opening,
-                "journey preceded candidate deployment")
+        if private:
+            for lane, step in deploy_steps.items():
+                require_steps(selected_jobs[lane], (step,), "required private deploy step did not pass")
+            journey_steps = ("Qualify private listening", RECORD, UPLOAD)
+        else:
+            journey_steps = (*JOURNEY_GATES, RECORD, UPLOAD)
+        require_steps(journey, journey_steps, "journey, evaluator and receipt steps must succeed in order")
+        name = artifact_name(sha, run_id, attempt, contract_journey)
+        query = urllib.parse.urlencode({"name": name})
+        artifacts = actions.listing(f"runs/{run_id}/artifacts?{query}", "artifacts")
+        matches = [a for a in artifacts if a.get("name") == name]
+        require(len(matches) == 1, "missing or ambiguous attempt-bound receipt")
+        artifact = matches[0]
+        producer = artifact.get("workflow_run", {})
+        require(artifact.get("expired") is False and type(artifact.get("size_in_bytes")) is int
+                and 0 < artifact["size_in_bytes"] <= MAX_ARCHIVE
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("digest", ""))
+                and decimal(producer.get("id")) == run_id
+                and decimal(producer.get("repository_id")) == repository_id
+                and decimal(producer.get("head_repository_id")) == repository_id
+                and producer.get("head_branch") == "main" and producer.get("head_sha") == sha,
+                "invalid artifact provenance")
+        require(timestamp(artifact.get("expires_at")) > datetime.now(timezone.utc), "expired receipt")
+        archive = actions.read(f"artifacts/{decimal(artifact.get('id'))}/zip", MAX_ARCHIVE)
+        require(len(archive) == artifact["size_in_bytes"], "artifact archive size mismatch")
+        require("sha256:" + digest(archive) == artifact["digest"], "artifact content digest mismatch")
+        receipt = validate_receipt(read_archive(archive), repo=repo, sha=sha, run_id=run_id, attempt=attempt,
+                                   workflow_sha=sha, manifest_hash=manifest_hash,
+                                   policy=policy, contract_bytes=contract_bytes, private_track_sha256=private_track_sha256)
+        opening = timestamp(receipt["identities"]["build-identity"]["observed_at"])
+        closing = timestamp(receipt["identities"]["build-identity-final"]["observed_at"])
+        recorded_at = timestamp(receipt["recorded_at"])
+        require(timestamp(journey.get("started_at")) <= opening < closing
+                <= recorded_at <= timestamp(journey.get("completed_at")),
+                "journey timing mismatch")
+        for name in deploy_steps:
+            require(timestamp(selected_jobs[name].get("completed_at")) <= opening,
+                    "journey preceded candidate deployment")
     restored = None
     if restoration_run is not None:
         restored, restored_at = verified_restore(actions, restoration_run, workflow_id=workflow_id,
@@ -953,7 +966,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     diagnoses = {"diagnose-terminal-push": ("terminal", diagnose_terminal_push),
                  "diagnose-pending-push": ("pending push", diagnose_pending_push)}
-    parser.add_argument("mode", choices=("produce", "produce-private", "verify", *diagnoses))
+    parser.add_argument("mode", choices=("produce", "produce-private", "verify", "verify-release", *diagnoses))
     parser.add_argument("candidate_sha", nargs="?", help="pinned source SHA for a diagnose mode")
     args = parser.parse_args()
     if args.mode in diagnoses:
@@ -971,7 +984,8 @@ def main():
     env = os.environ
     policy = parse_json((ROOT / POLICY).read_bytes())
     contract_bytes = (ROOT / CONTRACT).read_bytes() if (ROOT / CONTRACT).is_file() else b""
-    if args.mode != "verify":
+    release = args.mode == "verify-release"
+    if args.mode not in ("verify", "verify-release"):
         private = args.mode == "produce-private"
         xml_path = ROOT / ("e2e/private-staging-results/admission.xml" if private else "e2e/test-results/junit.xml")
         with xml_path.open("rb") if xml_path.is_file() else io.BytesIO() as report:
@@ -992,15 +1006,17 @@ def main():
     require(SHA.fullmatch(trusted) and git("rev-parse", "HEAD").decode().strip() == trusted,
             "verifier checkout is not workflow source")
     mode = env.get("DEPLOY_MODE")
-    require(mode in ("promote", "bootstrap-maintenance"), "invalid production admission mode")
-    contract = approved_contract(policy, contract_bytes)
-    require(mode != "promote" or contract.get("journey") == PRIVATE,
+    require(mode in ("promote", "bootstrap-maintenance") and (not release or mode == "promote"),
+            "invalid production admission mode")
+    contract = {} if release else approved_contract(policy, contract_bytes)
+    require(release or mode != "promote" or contract.get("journey") == PRIVATE,
             "application promotion requires the approved private-music journey")
     main_tip = current_main(trusted)
     git("merge-base", "--is-ancestor", sha, main_tip)
     private = contract.get("journey") == PRIVATE
     restoration_run = env.get("STAGING_RESTORATION_RUN_ID") or None
-    require(restoration_run is None or mode == "promote", "restoration is only for private app admission")
+    require(restoration_run is None or mode == "promote" and not release,
+            "restoration is only for private app admission")
     trees = TRUSTED_TREES + (("fixtures/synthetic-flac/private-staging",) if private else ())
     def source_binding(source):
         records = git("ls-tree", "-z", source, "--", *trees, *TRUSTED_FILES)
@@ -1021,7 +1037,12 @@ def main():
                      repository_id=decimal(env["GITHUB_REPOSITORY_ID"]), sha=sha, policy=policy,
                      contract_bytes=contract_bytes, manifest_hash=digest(manifest), producer_source_ok=producer_source_ok,
                      private_track_sha256=digest(git_file(sha, PRIVATE_TRACK_FILE)) if private else None,
-                     **({"restoration_run": restoration_run} if restoration_run else {}))
+                     release=release, **({"restoration_run": restoration_run} if restoration_run else {}))
+    if release:
+        # Staging must still serve the SHA that its journey qualified.
+        current_identity(env, sha)
+        print("release SHA staging deploy, journey and live identity verified (not operational acceptance)")
+        return
     try:
         if restoration_run:
             print(f"verified_staging_restoration_run={restoration_run}")

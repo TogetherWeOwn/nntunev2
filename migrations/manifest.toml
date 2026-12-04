@@ -358,6 +358,11 @@ target = "mirror"
 sha256 = "ccf83f183f5e427d001f1d418586ceb79a2d585c77f2dd7e86093da5a25442b5"
 
 [[migration]]
-file = "0071_service_accounts.sql"
+file = "0071_mb_url_link_indexes.sql"
+target = "mirror"
+sha256 = "4e13f235920bd171c433bcba234b7c28cba1ed567f730a49853967f0a095b0cf"
+
+[[migration]]
+file = "0072_service_accounts.sql"
 target = "app"
 sha256 = "e2c3132c645d44c2e9b410026402c2ee6f8fc4eca47a2565ac42de478b05e7b6"

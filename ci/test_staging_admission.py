@@ -1941,7 +1941,8 @@ class SourceBindingTests(Base):
         return self.git(*args).decode().strip()
 
     def run_main(self, candidate_files=None, trusted_files=None, current_files=None, private=False,
-                 mode="bootstrap-maintenance", world_factory=None, live_error=None, cli_refusal=None, actions_hook=None):
+                 mode="bootstrap-maintenance", world_factory=None, live_error=None, cli_refusal=None, actions_hook=None,
+                 command="verify"):
         candidate = self.commit(candidate_files or self.files)
         trusted = self.commit(trusted_files or self.files, candidate)
         current = self.commit(current_files or trusted_files or self.files, trusted)
@@ -1967,7 +1968,7 @@ class SourceBindingTests(Base):
                        STAGING_BASE_URL="https://staging.example.invalid", CF_ACCESS_CLIENT_ID="synthetic-id",
                        CF_ACCESS_CLIENT_SECRET="synthetic-secret")
         with patch.object(sa, "ROOT", self.root), patch.dict(sa.os.environ, env, clear=True), \
-                patch.object(sa.sys, "argv", ["staging_admission.py", "verify"]), \
+                patch.object(sa.sys, "argv", ["staging_admission.py", command]), \
                 patch.object(sa, "Actions", return_value=actions), \
                 patch.object(sa, "current_identity", side_effect=live_error) as live, \
                 patch("sys.stdout", new=io.StringIO()) as output:
@@ -1994,7 +1995,8 @@ class SourceBindingTests(Base):
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), trusted)
         self.assertEqual(self.git("rev-parse", "origin/main").decode().strip(), trusted)
         self.assertFalse((self.root / "FETCH_HEAD").exists())
-        self.assertIn(f"artifacts/{ARTIFACT_ID}/zip", actions.calls)
+        # The release mode never reads a receipt artifact.
+        self.assertEqual(f"artifacts/{ARTIFACT_ID}/zip" in actions.calls, command == "verify")
         return world, output.getvalue().splitlines()
 
     def test_main_accepts_matching_closure_despite_unrelated_main_movement(self):
@@ -2358,6 +2360,17 @@ class SourceBindingTests(Base):
             with self.subTest(live_drift=surface):
                 self.refused("current staging identity drift", self.run_main, mode="bootstrap-maintenance",
                              live_error=sa.CurrentStagingBuildDrift(surface))
+
+    def test_verify_release_cli_requires_promote_and_the_live_identity(self):
+        release = dict(command="verify-release", world_factory=ReleaseWorld)
+        _, lines = self.run_main(mode="promote", **release)
+        self.assertEqual(lines, ["release SHA staging deploy, journey and live identity verified "
+                                 "(not operational acceptance)"])
+        for surface in ("Web", "API"):
+            with self.subTest(live_drift=surface):
+                self.refused("current staging identity drift", self.run_main, mode="promote",
+                             live_error=sa.CurrentStagingBuildDrift(surface), **release)
+        self.refused("invalid production admission mode", self.run_main, mode="bootstrap-maintenance", **release)
 
     def test_main_source_binding_is_independent_of_initial_branch(self):
         for initial_branch in ("main", "master"):
@@ -2724,10 +2737,25 @@ class WiringTests(Base):
         self.assertIn("persist-credentials: false", evidence)
         self.assertIn("fetch-depth: 0", evidence)
         verification = evidence.split("      - name: Verify candidate deployment and accepted journey receipt\n")[1]
-        self.assertIn("if: inputs.mode != 'recover-worker'", verification)
+        verification = verification.split("      - name:")[0]
+        self.assertIn("        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''\n",
+                      verification)
+        # Post-launch promotion adds exact-SHA CI and swaps the receipt for verify-release.
+        ci = evidence.split("      - name: Require green CI on the exact promotion SHA\n")[1].split("      - name:")[0]
+        self.assertIn("if: inputs.mode == 'promote' && inputs.production_smoke_run_id == ''\n", ci)
+        self.assertIn('select(.name == "ci-ok" and .conclusion == "success")', ci)
+        script = verification.split("        run: |\n")[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "python3"
+            stub.write_text('#!/bin/sh\necho "$@"\n')
+            stub.chmod(0o755)
+            for mode, argv in (("promote", "verify-release"), ("bootstrap-maintenance", "verify")):
+                done = subprocess.run(["bash", "-c", script.replace("\n          ", "\n").strip()],
+                                      env={"PATH": f"{tmp}:/usr/bin:/bin", "DEPLOY_MODE": mode},
+                                      capture_output=True, text=True, check=True)
+                self.assertEqual(done.stdout, f"-I ci/staging_admission.py {argv}\n")
         self.assertIn("DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}", verification)
         self.assertIn("DEPLOY_MODE: ${{ inputs.mode }}", verification)
-        self.assertIn("run: python3 -I ci/staging_admission.py verify", verification)
         self.assertNotIn("continue-on-error", evidence)
         self.assertIn("needs: [preflight, staging-evidence]", workflow)
         self.assertIn("PRODUCTION_DEPLOY_ENABLED", workflow)
@@ -3094,6 +3122,42 @@ class ProductionSmokeCandidateTests(unittest.TestCase):
         for log in (opening, closing, opening + closing.replace(SHA.encode(), OTHER_SHA.encode())):
             with self.subTest(log=log), self.assertRaises(SmokeAdmissionRefused):
                 smoke_admission.verify_journey_identities(log, SHA)
+
+
+class ReleaseWorld(World):
+    """Post-launch release: executed deploys and the public journey, no receipt or approval."""
+
+    def __init__(self):
+        super().__init__()
+        # Discovery is bounded from the earliest candidate deploy start.
+        self.receipt["identities"]["build-identity"]["observed_at"] = iso(-15)
+        self.artifact = None
+        for job, step in zip(self.jobs, sa.DEPLOY_STEPS.values()):
+            job["steps"] = [self.step(step, 1)]
+        del self.jobs[-1]["steps"][2:]
+
+    def verify(self, routes=None, hook=None, **over):
+        unapproved = {"schema": 1, "evaluator": "junit-map-v1", "approvals": []}
+        return super().verify(routes, hook, release=True, **{"policy": unapproved, **over})
+
+
+class ReleaseVerifyTests(Base):
+    def test_positive_without_receipt_or_approval(self):
+        self.assertIsNone(ReleaseWorld().verify())
+
+    def test_refusals(self):
+        cases = {
+            "required staging deploy step": lambda w: w.jobs[1]["steps"][0].update(conclusion="skipped"),
+            "journey and evidence gate": lambda w: w.jobs[-1]["steps"].pop(),
+            "journey preceded candidate deployment": lambda w: w.jobs[-1].update(started_at=iso(-12)),
+            # A later writer (including a rollback) replaced what the journey qualified.
+            "intervening staging deployment": lambda w: w.add_other("success"),
+        }
+        for reason, mutate in cases.items():
+            with self.subTest(reason=reason):
+                world = ReleaseWorld()
+                mutate(world)
+                self.assertWorldRefused(world, reason)
 
 
 if __name__ == "__main__":

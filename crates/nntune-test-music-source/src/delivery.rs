@@ -6,8 +6,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::json;
 use sha2::Sha256;
 
-use crate::jobs::{hex, Job};
-use crate::{error, respond, CatalogueTrack, MusicSourceStub, Response, State};
+use crate::jobs::hex;
+use crate::{error, respond, MusicSourceStub, Response, State};
 
 /// A completion callback the stub wants delivered to `url`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,46 +60,43 @@ impl MusicSourceStub {
         callbacks
     }
 
-    fn link_sig(&self, file_id: &str, expires: u64) -> String {
-        hmac_hex(
-            &self.config.link_secret,
-            format!("{file_id}.{expires}").as_bytes(),
+    fn link_sig(&self, job_id: &str, name: &str, expires: u64) -> String {
+        let message = format!("{job_id}/{name}.{expires}");
+        hmac_hex(&self.config.link_secret, message.as_bytes())
+    }
+
+    /// `GET /v1/jobs/{id}/files`: every stored file with a signed URL that
+    /// shares one expiry. Empty until the job is `done`.
+    pub(crate) fn files(&self, state: &State, key: &str, job_id: &str, now: u64) -> Response {
+        let Some(job) = self.find(state, key, job_id) else {
+            return error(404, "not_found", "unknown job");
+        };
+        let Some(expires) = now.checked_add(self.config.link_ttl_secs) else {
+            return error(500, "clock_overflow", "link expiry overflows");
+        };
+        let files: Vec<_> = self.job_files(job, now).into_iter().map(|(name, content_type, bytes)| {
+            let sig = self.link_sig(&job.id, &name, expires);
+            let url = format!(
+                "{}/v1/jobs/{}/files/{name}?expires={expires}&signature={sig}",
+                self.config.base_url, job.id
+            );
+            json!({ "name": name, "bytes": bytes.len(), "content_type": content_type, "url": url })
+        }).collect();
+        let status = self.status(job, now);
+        respond(
+            200,
+            json!({ "job": job.id, "status": status, "expires_at": expires, "files": files }),
         )
     }
 
-    pub(crate) fn link(
+    /// Serves a stored file for a valid link before `expires`. Like every
+    /// other route it also needs the key that owns the job.
+    pub(crate) fn file(
         &self,
         state: &State,
         key: &str,
         job_id: &str,
-        file_id: &str,
-        now: u64,
-    ) -> Response {
-        let owned = self
-            .find(state, key, job_id)
-            .is_some_and(|j| self.status(j, now) == "done");
-        let in_job = self
-            .file_track(state, file_id)
-            .is_some_and(|(j, _)| j.id == job_id);
-        if !(owned && in_job) {
-            return error(404, "not_found", "unknown or unfinished file");
-        }
-        let Some(expires) = now.checked_add(self.config.link_ttl_secs) else {
-            return error(500, "clock_overflow", "link expiry overflows");
-        };
-        let sig = self.link_sig(file_id, expires);
-        let url = format!(
-            "{}/v1/files/{file_id}?expires={expires}&sig={sig}",
-            self.config.base_url
-        );
-        respond(200, json!({ "url": url, "expires_at": expires }))
-    }
-
-    /// Serves the FLAC for a valid link before `expires_at`; needs no API key.
-    pub(crate) fn file(
-        &self,
-        state: &State,
-        file_id: &str,
+        name: &str,
         query: &BTreeMap<String, String>,
         now: u64,
     ) -> Response {
@@ -107,27 +104,20 @@ impl MusicSourceStub {
             .get("expires")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        let valid = query.get("sig") == Some(&self.link_sig(file_id, expires)) && now < expires;
-        match self.file_track(state, file_id) {
-            Some((_, track)) if valid => Response {
-                status: 200,
-                headers: vec![("Content-Type".into(), "audio/flac".into())],
-                body: track.flac.clone(),
-            },
-            _ => error(403, "forbidden", "invalid or expired link"),
+        let signed = query.get("signature") == Some(&self.link_sig(job_id, name, expires));
+        if !(signed && now < expires) {
+            return error(403, "link_invalid_or_expired", "invalid or expired link");
         }
-    }
-
-    /// Resolves `file_id` (`<job_id>.<n>`) to its job and catalogue track.
-    fn file_track<'a>(
-        &'a self,
-        state: &'a State,
-        file_id: &str,
-    ) -> Option<(&'a Job, &'a CatalogueTrack)> {
-        let (job_id, n) = file_id.rsplit_once('.')?;
-        let job = state.jobs.iter().find(|j| j.id == job_id)?;
-        let index = n.parse::<usize>().ok().filter(|i| i.to_string() == n)?;
-        Some((job, &self.config.catalogue[*job.tracks.get(index)?]))
+        let job = self.find(state, key, job_id);
+        let files = job.map(|j| self.job_files(j, now)).unwrap_or_default();
+        match files.into_iter().find(|f| f.0 == name) {
+            Some((_, content_type, bytes)) => Response {
+                status: 200,
+                headers: vec![("Content-Type".into(), content_type.into())],
+                body: bytes.to_vec(),
+            },
+            None => error(404, "not_found", "unknown file"),
+        }
     }
 }
 

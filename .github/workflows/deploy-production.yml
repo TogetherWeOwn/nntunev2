@@ -16,11 +16,13 @@ name: deploy-production
 # - workflow_dispatch with an explicit full 40-hex main SHA.
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
-# - staging-evidence requires an attempt-bound receipt from the exact main
-#   push and the independently approved product mapping. Application promotion
-#   requires the private-music journey and Web, API and Stream deployments
-#   from that attempt. Maintenance bootstrap retains its ordinary full-journey
-#   prerequisites. The approval list is empty, so real admission refuses.
+# - staging-evidence: application promotion after launch requires green
+#   exact-SHA CI (ci-ok), one attempt of the exact main push deploy run whose
+#   Web and API deploys and full journey passed in order, no other staging
+#   writer since, and staging still serving the SHA (verify-release). The
+#   protected PRODUCTION_PROMOTE_ADMISSION selects it over the first-launch smoke
+#   receipt. The production API must already serve the SHA (checked before
+#   upload). Maintenance bootstrap keeps its receipt; the approval list is empty.
 # - deploy-production uploads one Worker version without mutating routes,
 #   custom domains or triggers, then calls the shared central
 #   gradual-promote action (pinned below): 5% -> 50% -> 100% with per-stage
@@ -271,6 +273,18 @@ jobs:
               sys.exit(1)
           print(f"staging evidence job prerequisites ok: deploy run {latest['id']} on {sha}; receipt verification still required")
           PY
+      - name: Require green CI on the exact promotion SHA
+        if: inputs.mode == 'promote' && inputs.production_smoke_run_id == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
+          [[ "$run_id" =~ ^[1-9][0-9]+$ ]] || { echo '::error::No single successful push CI run on the promotion SHA'; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
+      # The incident reporter keys staging-evidence recovery on this step name, so a post-cutover
+      # promote (no smoke run) verifies here too: verify-release, without the pre-launch receipt.
       - name: Verify candidate deployment and accepted journey receipt
         if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''
         env: &staging-proof-env
@@ -282,7 +296,9 @@ jobs:
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-        run: python3 -I ci/staging_admission.py verify
+        run: |
+          mode=verify; [[ "$DEPLOY_MODE" != promote ]] || mode=verify-release
+          python3 -I ci/staging_admission.py "$mode"
       - name: Verify the first-launch production smoke receipt
         if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id != ''
         env: *staging-proof-env
@@ -316,9 +332,15 @@ jobs:
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           ACCEPTED_SHA: ${{ vars.PRODUCTION_ACCEPTED_SHA }}
           FIRST_LAUNCH_MODE: ${{ vars.PRODUCTION_FIRST_LAUNCH_MODE }}
+          ADMISSION: ${{ vars.PRODUCTION_PROMOTE_ADMISSION }}
+          SMOKE_RUN: ${{ inputs.production_smoke_run_id }}
         run: |
           set -euo pipefail
           test -z "${FIRST_LAUNCH_MODE:-}"
+          # The protected Environment selects the admission path; the dispatch input cannot.
+          expected=post-cutover; [ -z "$SMOKE_RUN" ] || expected=first-launch-smoke
+          [ "${ADMISSION:-}" = "$expected" ] ||
+            { echo "::error::PRODUCTION_PROMOTE_ADMISSION must be $expected for this dispatch"; exit 1; }
           if [ -z "$ACCEPTED_SHA" ] || [ "$DEPLOY_SHA" != "$ACCEPTED_SHA" ]; then
             echo '::error::Dispatch SHA must match PRODUCTION_ACCEPTED_SHA in the production Environment'
             exit 1

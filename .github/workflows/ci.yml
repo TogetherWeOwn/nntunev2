@@ -1054,6 +1054,8 @@ jobs:
           grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
+          cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
+          grep -F 'test result: ok. 3 passed; 0 failed;' "$RUNNER_TEMP/mirror-test.log"
       - name: Exercise ingest candidate adapter on disposable PostgreSQL
         if: matrix.leg == 'retry'
         env:
@@ -1631,7 +1633,7 @@ jobs:
       - name: Apply mirror migrations
         run: |
           psql "host=localhost port=5432 user=postgres dbname=postgres" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE nntune_mb_import_scratch'
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/0001_mb_mirror.sql -f migrations/0014_mb_import_resume_dlq.sql -f migrations/0016_mb_track.sql -f migrations/0017_mb_replication_packet_ledger.sql -f migrations/0030_mb_mirror_w6b.sql -f migrations/0065_mb_mirror_slim.sql -f migrations/0070_mb_recording_credits.sql -f migrations/0071_mb_url_link_indexes.sql
         env:
           DATABASE_URL: host=localhost port=5432 user=postgres dbname=nntune_mb_import_scratch
           # These pre-convention migrations carry no search_path header, so pin
@@ -1746,6 +1748,8 @@ jobs:
         run: python3 ci/test_read_promotion_receipt.py
       - name: Test private-release API and Stream identity readback offline
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_backend_identity.py
+      - name: Unit-test the post-launch successor migration admission (offline)
+        run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_migrate_successor.py
       - name: Rehearse the paired backend readback caller offline
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_backend_readback.py
       - name: Rehearse release-watch closeout with missing or failed readbacks (offline)
