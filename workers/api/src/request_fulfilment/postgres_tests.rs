@@ -294,7 +294,9 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     let all = PgFulfilmentStore::new(connect().await);
     assert!(admit(&all, "rf-member-request", member_track, Origin::Human).await);
     let feed = format!("auto-popular.recording.{recording}");
-    assert!(admit(&all, &feed, recording, Origin::AutoPopular).await);
+    let mut feed = job(&feed, "recording", recording, Origin::AutoPopular);
+    feed.created_at = NOW - 1;
+    assert!(all.insert(&feed).await.unwrap());
 
     let scoped = PgFulfilmentStore::for_owner(connect().await, owner.to_owned());
     assert!(admit(&scoped, "rf-private-request", recording, Origin::Human).await);
