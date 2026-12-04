@@ -134,6 +134,59 @@ pub(crate) async fn subsonic_access(
     .map_err(|_| StoreError)
 }
 
+/// A service account's live `stream:read` native key may play only the
+/// tracks the owner admitted to that account, under the same invitation,
+/// publication and retention rules as [`subsonic_access`]. Member upload
+/// namespaces never match (`owner_id IS NULL`).
+pub(crate) async fn service_key_access(
+    db: &impl PgQuery,
+    user: &str,
+    credential: &str,
+    track: &str,
+    policy: &PrivateListening,
+) -> Result<bool, StoreError> {
+    let Some(scope) = policy.library_scope.as_ref() else {
+        return Ok(false);
+    };
+    if !crate::ledger::is_valid_key_field(credential, 128) || !canonical_uuid(track) {
+        return Ok(false);
+    }
+    db.query_typed_one(
+        concat!(
+            "WITH access(allowed) AS (",
+            include_str!("private_listening_access.sql"),
+            ") ",
+            "SELECT EXISTS (SELECT FROM public.native_rest_credentials c ",
+            "WHERE c.id = $8 AND c.user_id = $1 AND c.revoked_at IS NULL ",
+            "AND c.created_at <= extract(epoch FROM statement_timestamp()) ",
+            "AND c.expires_at >= extract(epoch FROM statement_timestamp()) ",
+            "AND $9 = ANY (c.scopes)) ",
+            "AND EXISTS (SELECT FROM public.service_accounts s WHERE s.user_id = $1) ",
+            "AND EXISTS (SELECT 1 ",
+            include_str!("private_library_page.sql"),
+            ")"
+        ),
+        &[
+            (&user, Type::TEXT),
+            (&policy.owner_user_id, Type::TEXT),
+            (&policy.invite_ids, Type::INT8_ARRAY),
+            (&scope.environment_id, Type::TEXT),
+            (&scope.library_id, Type::TEXT),
+            (
+                &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
+                Type::INT8,
+            ),
+            (&Some(track), Type::TEXT),
+            (&credential, Type::TEXT),
+            (&crate::native_rest::SCOPE_STREAM_READ, Type::TEXT),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?
+    .try_get(0)
+    .map_err(|_| StoreError)
+}
+
 pub(crate) async fn art_releases(
     db: &impl PgQuery,
     user: &str,

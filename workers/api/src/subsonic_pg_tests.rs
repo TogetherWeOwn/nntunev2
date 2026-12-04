@@ -880,6 +880,39 @@ async fn app_role_flow(admin: &Client, app: &mut Client) -> Result<(), String> {
     Ok(())
 }
 
+/// With headless playback on, a grant whose play no lease slot holds any
+/// more is a plain miss (404) under the trial ACL, not a denied read (503).
+async fn replaced_grant_misses(app: &Client) {
+    use crate::private_catalogue_read::PublicationScope;
+    use crate::private_playback::{browser::BrowserScope, mint_grant, PrivatePlayback};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secret = [42; 32];
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let play = "private_browser_AAAAAAAAAAAAAAAAAAAAAA";
+    let grant = mint_grant(&secret, ACL_USER, ID, play, 1, now + 60, &"a".repeat(64)).unwrap();
+    let service = PrivatePlayback {
+        policy: None,
+        grant_secret: &secret,
+    };
+    let publication = PublicationScope {
+        environment: [0; 16],
+        library: [0; 16],
+        provider_configuration: [0; 16],
+        bucket: "fixture",
+    };
+    let scope = BrowserScope {
+        publication,
+        root_version: [0; 16],
+    };
+    let loaded = service
+        .load_for_stream(app, &grant.token, scope, SystemTime::now, false, true)
+        .await;
+    assert!(matches!(loaded, Ok(None)), "replaced grant must miss");
+}
+
 /// The trial app ACL (.github/scripts/staging_trial_selfhost_app_acl.py,
 /// rendered by CI) covers every Subsonic statement, and each of its
 /// subsonic_credentials column grants is used by at least one of them.
@@ -930,6 +963,7 @@ async fn app_role_grants_are_exactly_what_subsonic_paths_use() {
         .await
         .unwrap();
     app_role_flow(&admin, &mut app).await.unwrap();
+    replaced_grant_misses(&app).await;
     for (privilege, column) in &granted {
         let on = format!("{privilege} ({column}) ON public.subsonic_credentials");
         admin

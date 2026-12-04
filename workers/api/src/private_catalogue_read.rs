@@ -10,7 +10,7 @@ use crate::{
     meter_sink::is_uuid_shaped,
     postgres::{PgConnect, PgQuery},
     storage_digest_read::{uuid_text, DigestReadTarget, ReadUuid},
-    worker_entry::query_playback_lease_row,
+    worker_entry::query_play_lease_row,
 };
 
 /// Independent pins for this exact committed receipt, supplied by the
@@ -52,7 +52,9 @@ pub async fn resolve(
     }
 
     let tx = client.read_only_snapshot().await.map_err(|_| StoreError)?;
-    let Some(lease) = query_playback_lease_row(&tx, &receipt.user_id).await? else {
+    // The receipt's own slot: extra slots hold service-key plays.
+    let Some(lease) = query_play_lease_row(&tx, &receipt.user_id, &expected_lease.play_id).await?
+    else {
         return Ok(None);
     };
     let lease_authorizes = || {

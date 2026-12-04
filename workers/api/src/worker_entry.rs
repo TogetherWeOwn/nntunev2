@@ -886,11 +886,30 @@ pub(crate) async fn query_playback_lease_slots(
         .collect()
 }
 
+/// The lease row holding `play_id`: slot 0 when it holds the play (one
+/// query, as before), else the extra slot that does, else slot 0's row so
+/// the caller's exact-holder check refuses as before.
+pub(crate) async fn query_play_lease_row(
+    client: &impl PgQuery,
+    user_id: &str,
+    play_id: &str,
+) -> Result<Option<crate::playback::LeaseRow>, StoreError> {
+    let zero = query_playback_lease_row(client, user_id).await?;
+    if zero.as_ref().is_some_and(|row| row.play_id == play_id) {
+        return Ok(zero);
+    }
+    let extra = query_playback_lease_slots(client, user_id)
+        .await?
+        .into_iter()
+        .find(|(slot, row)| *slot > 0 && row.play_id == play_id);
+    Ok(extra.map(|(_, row)| row).or(zero))
+}
+
 /// Acquire one extra slot (1..=63) on the caller's connection. The caller
 /// chose the slot under the account lock, so zero rows (the deletion
 /// fence) reads as retry-now.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn acquire_playback_lease_slot_on(
+async fn acquire_playback_lease_slot_with_expiry(
     client: &impl PgQuery,
     user_id: &str,
     slot: u32,
@@ -899,6 +918,7 @@ pub(crate) async fn acquire_playback_lease_slot_on(
     play_id: &str,
     now: u64,
     continuation_deadline: u64,
+    expires_at: u64,
     takeover: bool,
 ) -> Result<crate::playback::LeaseAcquire, StoreError> {
     let slot = i32::try_from(slot).map_err(|_| StoreError)?;
@@ -910,10 +930,7 @@ pub(crate) async fn acquire_playback_lease_slot_on(
                 (&session_id, Type::TEXT),
                 (&track_id, Type::TEXT),
                 (&play_id, Type::TEXT),
-                (
-                    &i64_of(crate::playback::lease_expiry(now, continuation_deadline))?,
-                    Type::INT8,
-                ),
+                (&i64_of(expires_at)?, Type::INT8),
                 (&i64_of(now)?, Type::INT8),
                 (&takeover, Type::BOOL),
                 (&i64_of(continuation_deadline)?, Type::INT8),
@@ -931,6 +948,63 @@ pub(crate) async fn acquire_playback_lease_slot_on(
         }),
         _ => Err(StoreError),
     }
+}
+
+/// Seal, pick a slot for `session_id` under `max_streams` and acquire it
+/// with an explicit idle expiry. Call under the account lock, so two new
+/// plays cannot pick the same free slot or exceed the cap. Returns the
+/// outcome and the chosen slot.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
+    client: &impl PgQuery,
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    expires_at: u64,
+    max_streams: u32,
+    takeover: bool,
+) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
+    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
+    seal_lapsed_leases(client, user_id, now).await?;
+    let slots = query_playback_lease_slots(client, user_id).await?;
+    let slot = match choose_lease_slot(&slots, session_id, max_streams, takeover, now) {
+        SlotChoice::Held { retry_after_secs } => {
+            return Ok((LeaseAcquire::Held { retry_after_secs }, 0))
+        }
+        SlotChoice::Use(slot) => slot,
+    };
+    let result = if slot == 0 {
+        acquire_playback_lease_with_expiry(
+            client,
+            user_id,
+            session_id,
+            track_id,
+            play_id,
+            now,
+            continuation_deadline,
+            expires_at,
+            takeover,
+        )
+        .await?
+    } else {
+        acquire_playback_lease_slot_with_expiry(
+            client,
+            user_id,
+            slot,
+            session_id,
+            track_id,
+            play_id,
+            now,
+            continuation_deadline,
+            expires_at,
+            takeover,
+        )
+        .await?
+    };
+    Ok((result, slot))
 }
 
 /// Commit an admitted lease; roll back everything else (sealing included).
@@ -1991,46 +2065,19 @@ impl PgStore {
                 // The account lock serializes slot choice with every other
                 // acquisition for this user, so two new plays cannot pick
                 // the same free slot or exceed the cap.
-                seal_lapsed_leases(&tx, user_id, now).await?;
-                let slots = query_playback_lease_slots(&tx, user_id).await?;
-                let result = match crate::playback::choose_lease_slot(
-                    &slots,
+                let (result, _) = acquire_slotted_playback_lease_with_expiry(
+                    &tx,
+                    user_id,
                     session_id,
+                    track_id,
+                    play_id,
+                    now,
+                    continuation_deadline,
+                    crate::playback::lease_expiry(now, continuation_deadline),
                     max_streams,
                     takeover,
-                    now,
-                ) {
-                    crate::playback::SlotChoice::Held { retry_after_secs } => {
-                        crate::playback::LeaseAcquire::Held { retry_after_secs }
-                    }
-                    crate::playback::SlotChoice::Use(0) => {
-                        acquire_playback_lease_on(
-                            &tx,
-                            user_id,
-                            session_id,
-                            track_id,
-                            play_id,
-                            now,
-                            continuation_deadline,
-                            takeover,
-                        )
-                        .await?
-                    }
-                    crate::playback::SlotChoice::Use(slot) => {
-                        acquire_playback_lease_slot_on(
-                            &tx,
-                            user_id,
-                            slot,
-                            session_id,
-                            track_id,
-                            play_id,
-                            now,
-                            continuation_deadline,
-                            takeover,
-                        )
-                        .await?
-                    }
-                };
+                )
+                .await?;
                 finish_lease_acquisition(tx, result).await
             },
             TOTAL_TIMEOUT_MS,
