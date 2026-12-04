@@ -269,9 +269,22 @@ def legacy_vault_cutover(base, q):
 
     finish("smoke-stale", 401)
     q("UPDATE magic_link_tokens SET expires_at = 2 WHERE user_id = 'smoke-stale';")
+    signup = base + "/v1/auth/passkey/register/start"
+    request = {"email": "cleanup-trigger@example.test"}
+    status, cookie, body = http("POST", signup, json.dumps(request).encode(), headers,
+                                response_header="set-cookie")
+    check(status == 401 and not cookie and json.loads(body).get("code") == "invalid_invite",
+          "release Worker must reject signup without an invite")
+
+    invite = secrets.token_urlsafe(16)
+    q("""
+        INSERT INTO users (id, email, created_at, role) VALUES ('smoke-owner', 'owner@example.test', 1, 'admin');
+        INSERT INTO invite_codes (code_hash, issued_by, kind, email, created_at, expires_at)
+        VALUES (:'hash', 'smoke-owner', 'admin', :'email', :now, :now + 600);
+    """, hash=hashlib.sha256(invite.encode()).hexdigest(), email=request["email"], now=int(time.time()))
     # Run cleanup before issuing the marker account any token or session.
-    status, _, _ = http("POST", base + "/v1/auth/passkey/register/start",
-                        b'{"email":"cleanup-trigger@example.test"}', headers)
+    request["invite_code"] = invite
+    status, _, _ = http("POST", signup, json.dumps(request).encode(), headers)
     check(status == 200, f"register start for cleanup: got {status}, want 200")
     ids = q("SELECT id FROM users WHERE id IN ('smoke-marker', 'smoke-stale') ORDER BY id;")
     check(ids == "smoke-marker", "cleanup must preserve the marker-only user and reap the stale signup")

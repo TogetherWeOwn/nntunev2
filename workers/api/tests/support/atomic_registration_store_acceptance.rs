@@ -228,18 +228,18 @@ impl Fixture {
         };
         client
             .execute(
-                "INSERT INTO users (id, email, created_at) VALUES ($1, $2, $3)",
-                &[&user_id, &email, &(NOW as i64)],
+                "INSERT INTO users (id, email, created_at, role) VALUES
+                    ($1, $2, $3, 'member'), ($4, $5, $3, 'admin')",
+                &[
+                    &user_id,
+                    &email,
+                    &(NOW as i64),
+                    &issuer,
+                    &format!("{issuer}@example.test"),
+                ],
             )
             .await
             .expect("seed disposable user");
-        client
-            .execute(
-                "INSERT INTO users (id, email, created_at, role) VALUES ($1, $2, $3, 'admin')",
-                &[&issuer, &format!("{issuer}@example.test"), &(NOW as i64)],
-            )
-            .await
-            .expect("seed the disposable owner");
         client
             .execute(
                 "INSERT INTO auth_challenges (id, user_id, rp_id, origin, expires_at, consumed, purpose) VALUES ($1, $2, $3, $4, $5, FALSE, 'register')",
@@ -3313,8 +3313,25 @@ fn postgres_member_invite_requires_its_own_open_window_and_unexpired_code() {
             let lookup = invite_by_hash_on(&client, code).await.unwrap();
             assert!(lookup.resolve(&mut client).await.unwrap().is_some());
         }
-        finish_with_invite(&mut client, &open).await.unwrap();
-        assert_member_enrollment(&client, &open, true).await;
+        let issuer = open.invite.issued_by.as_ref().unwrap();
+        for (status, seconds_remaining, allowed) in [
+            ("active", -1_i64, false),
+            ("canceled", 600, false),
+            ("past_due", 600, false),
+            ("active", 600, true),
+        ] {
+            client.execute(
+                "UPDATE subscriptions SET status = $2, paid_through_at = now() + $3::bigint * interval '1 second'
+                 WHERE user_id = $1",
+                &[&issuer, &status, &seconds_remaining],
+            ).await.unwrap();
+            assert_eq!(
+                finish_with_invite(&mut client, &open).await.is_ok(),
+                allowed,
+                "{status}"
+            );
+            assert_member_enrollment(&client, &open, allowed).await;
+        }
         assert!(finish_with_invite(&mut client, &open).await.is_err());
         assert_expiry_audits(&client, open.invite.id, 0).await;
 
@@ -3785,41 +3802,6 @@ async fn ingest_audit_chain(
         .collect();
     chain.sort();
     chain
-}
-
-#[test]
-#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
-fn postgres_registration_rechecks_paid_issuer_under_lock() {
-    run_test(async {
-        let mut db = connect().await;
-        let (window, end) = seed_member_window(&db, 600).await;
-        let fixture = seed_member_claim(&db, window, end).await;
-        let issuer = fixture.invite.issued_by.as_ref().unwrap();
-        for (status, seconds_remaining) in
-            [("active", -1_i64), ("canceled", 600), ("past_due", 600)]
-        {
-            db.execute(
-                "UPDATE subscriptions SET status = $2, paid_through_at = now() + $3::bigint * interval '1 second'
-                 WHERE user_id = $1",
-                &[&issuer, &status, &seconds_remaining],
-            ).await.unwrap();
-            assert!(
-                finish_with_invite(&mut db, &fixture).await.is_err(),
-                "{status}"
-            );
-            fixture.assert_state(&db, (false, false, false, 0)).await;
-        }
-        db.execute(
-            "UPDATE subscriptions SET status = 'active', paid_through_at = now() + interval '1 day'
-             WHERE user_id = $1",
-            &[&issuer],
-        )
-        .await
-        .unwrap();
-        finish_with_invite(&mut db, &fixture).await.unwrap();
-        assert_member_enrollment(&db, &fixture, true).await;
-        remove_member_window_fixture(&db, window).await;
-    });
 }
 
 #[test]

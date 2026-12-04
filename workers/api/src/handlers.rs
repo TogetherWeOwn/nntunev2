@@ -30398,14 +30398,6 @@ pub(crate) mod tests {
         let admin_cookie = seed_admin(&h, "admin1", "admin@example.com");
         h.config.invites_required = true;
 
-        let missing = h.call(
-            "POST",
-            "/v1/auth/passkey/register/start",
-            serde_json::json!({"email": "missing@example.test"}),
-        );
-        assert_eq!(missing.status, 401);
-        assert_eq!(missing.body, invalid_invite(INVITE_REQUIRED).body);
-
         // One stored invite per invalid class (AC-I1).
         let seed_code = |code: &str, mutate: &dyn Fn(&mut InviteRecord)| {
             let hash = auth::hash_invite_code(code);
@@ -32184,17 +32176,17 @@ pub(crate) mod tests {
             finish("wrong-invite"),
         );
         assert_eq!(resp.status, 401, "{}", resp.body);
+        assert_eq!(resp.body, invalid_invite(INVITE_UNKNOWN).body);
         assert!(resp.set_cookie.is_none());
         h.store.expire_invite_before_claim.set(true);
-        for _ in 0..2 {
-            // First refusal is at claim time; the same code fails preflight next.
+        for expected in [generic_auth(), invalid_invite(INVITE_UNKNOWN)] {
             let expired = h.call(
                 "POST",
                 "/v1/auth/passkey/register/finish",
                 finish("racing-invite"),
             );
             assert_eq!(expired.status, 401);
-            assert_eq!(expired.body, resp.body);
+            assert_eq!(expired.body, expected.body);
             assert!(expired.set_cookie.is_none());
             assert!(!h.store.challenges.borrow()[&challenge].challenge.consumed);
             assert!(!h.store.magic.borrow()[&auth::hash_magic_token(&emailed)].used);

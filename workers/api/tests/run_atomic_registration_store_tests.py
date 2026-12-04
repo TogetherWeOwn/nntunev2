@@ -56,7 +56,6 @@ EXPECTED = {
         "postgres_invite_revocation_wins_against_stale_redemption_snapshot",
         "postgres_registration_invite_claim_stamps_spend_and_invited_by",
         "postgres_registration_invite_claim_refuses_deleted_issuer",
-        "postgres_registration_rechecks_paid_issuer_under_lock",
         "postgres_admin_ingest_upload_accept_then_duplicate_converges",
         "postgres_admin_ingest_rejected_upload_stores_failed_without_original",
         "postgres_admin_ingest_delete_then_reupload_is_fresh",
