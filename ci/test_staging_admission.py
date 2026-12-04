@@ -2491,7 +2491,7 @@ python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
             if route == f"runs/{RUN_ID}":
                 routes[route] = dict(routes[route], head_sha=OTHER_SHA)
 
-        for phase in ("observability-on", "observability-off"):
+        for phase in ("observability-on", "observability-off", "qualify-refresh", "refresh"):
             with self.subTest(phase=phase):
                 self.assertEqual(verify_step(phase), [
                     SHA, "promote", "-I ci/staging_admission.py verify-release", f"git switch --detach {SHA}",

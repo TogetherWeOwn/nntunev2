@@ -42,38 +42,60 @@ async function readPayload(request) {
   }
 }
 
+async function dispatch(request, env, route) {
+  if (route === 'unknown') return reply(404);
+  if (!(await equalBearer(request.headers.get('authorization') ?? '', env.MAIL_RELAY_BEARER))) {
+    return reply(401);
+  }
+  if (route === '/healthz') {
+    if (request.method !== 'GET') return reply(405);
+    return reply(204, { 'x-build-sha': env.BUILD_SHA, 'x-mail-binding': env.EMAIL ? 'present' : 'absent' });
+  }
+  if (request.method !== 'POST') return reply(405);
+  if (request.headers.get('content-type') !== 'application/json') return reply(415);
+
+  const body = await readPayload(request);
+  if (!body || Object.keys(body).length !== 3 || typeof body.to !== 'string' ||
+    typeof body.token !== 'string' || !TOKEN.test(body.token) ||
+    body.magic_link !== `https://nntune.com/auth/magic?token=${body.token}`) return reply(400);
+  const recipient = body.to.trim().toLowerCase();
+  if (!CONTACT.test(recipient) || recipient !== env.MAIL_RELAY_RECIPIENT) return reply(403);
+  if (!env.EMAIL) return reply(503);
+
+  try {
+    const result = await env.EMAIL.send({
+      from: sender,
+      to: recipient,
+      subject: 'Sign in to NNTune',
+      text: `Sign in using this link:\n${body.magic_link}\n\nOr enter this code in NNTune:\n${body.token}\n`,
+    });
+    return reply(typeof result?.messageId === 'string' && result.messageId ? 204 : 502);
+  } catch {
+    return reply(502);
+  }
+}
+
 export default {
   async fetch(request, env) {
+    const started = Date.now();
+    const traceId = crypto.randomUUID().replaceAll('-', '');
+    const requestId = traceId.slice(0, 16);
     const url = new URL(request.url);
-    if (url.search || !['/healthz', '/send'].includes(url.pathname)) return reply(404);
-    if (!(await equalBearer(request.headers.get('authorization') ?? '', env.MAIL_RELAY_BEARER))) {
-      return reply(401);
-    }
-    if (url.pathname === '/healthz') {
-      if (request.method !== 'GET') return reply(405);
-      return reply(204, { 'x-build-sha': env.BUILD_SHA, 'x-mail-binding': env.EMAIL ? 'present' : 'absent' });
-    }
-    if (request.method !== 'POST') return reply(405);
-    if (request.headers.get('content-type') !== 'application/json') return reply(415);
-
-    const body = await readPayload(request);
-    if (!body || Object.keys(body).length !== 3 || typeof body.to !== 'string' ||
-      typeof body.token !== 'string' || !TOKEN.test(body.token) ||
-      body.magic_link !== `https://nntune.com/auth/magic?token=${body.token}`) return reply(400);
-    const recipient = body.to.trim().toLowerCase();
-    if (!CONTACT.test(recipient) || recipient !== env.MAIL_RELAY_RECIPIENT) return reply(403);
-    if (!env.EMAIL) return reply(503);
-
-    try {
-      const result = await env.EMAIL.send({
-        from: sender,
-        to: recipient,
-        subject: 'Sign in to NNTune',
-        text: `Sign in using this link:\n${body.magic_link}\n\nOr enter this code in NNTune:\n${body.token}\n`,
-      });
-      return reply(typeof result?.messageId === 'string' && result.messageId ? 204 : 502);
-    } catch {
-      return reply(502);
-    }
+    const route = !url.search && ['/healthz', '/send'].includes(url.pathname) ? url.pathname : 'unknown';
+    const response = await dispatch(request, env, route).catch(() => reply(500));
+    response.headers.set('x-request-id', requestId);
+    const { status, headers } = response;
+    const end = Date.now();
+    console.log({
+      ts: new Date(end).toISOString(), level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+      worker: 'mail-relay', trace_id: traceId, event: 'mail-relay.request.served',
+      fields: {
+        request_id: requestId, route, build_sha: env.BUILD_SHA,
+        duration_ms: end - started, status_code: status,
+        error_class: status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : null,
+      },
+    });
+    return status >= 400 && request.method !== 'HEAD'
+      ? Response.json({ request_id: requestId }, { status, headers }) : response;
   },
 };
