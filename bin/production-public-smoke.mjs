@@ -2,7 +2,6 @@
 import { pathToFileURL } from 'node:url';
 
 const APEX = 'https://nntune.com';
-const WWW = 'https://www.nntune.com';
 
 async function probe(url, request, init = {}) {
   try {
@@ -15,19 +14,16 @@ async function probe(url, request, init = {}) {
 }
 
 export async function verifyPublicHomes(request = fetch) {
-  for (const origin of [APEX, WWW]) {
+  for (const origin of [APEX, 'https://www.nntune.com']) {
     const url = origin + '/';
     const response = await probe(url, request, { method: 'HEAD' });
-    await response.body?.cancel().catch(() => {});
-    // With redirects disabled, an Access login redirect fails like any non-2xx.
     if (!response.ok) throw new Error(`${url}: expected 2xx, got ${response.status}`);
   }
 }
 
 export async function verifyMemberBoundary({ request = fetch, headers = {} } = {}) {
   const checkLogin = async (path, extraHeaders) => {
-    const url = APEX + path;
-    const response = await probe(url, request, { headers: { ...headers, ...extraHeaders } });
+    const response = await probe(APEX + path, request, { headers: { ...headers, ...extraHeaders } });
     await response.body?.cancel().catch(() => {});
     const location = response.headers.get('location');
     if (response.status !== 303 || !['/login', APEX + '/login'].includes(location)) {
