@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { stagingBaseUrl } from '../helpers/access.js';
+import { API, TESTIDS } from '../helpers/contract.js';
 import {
   annotateSignupPath,
   applyAccountToPage,
@@ -80,4 +82,20 @@ test('public UI signup succeeds even when the test-account seam is configured', 
   // Asserts: unique synthetic identity submitted, no inline signup error,
   // emailed-code step reached. Diagnostics name no values.
   await submitPublicUiSignup(page, baseURL, testInfo.retry);
+});
+
+test('signup rejects an unknown invite code before the emailed-code step', async ({ page }) => {
+  const baseURL = stagingBaseUrl('skip', 'invite-rejection');
+  if (!baseURL) return;
+  await applyAccountToPage(page, null, baseURL);
+  await page.goto(`${baseURL}/signup`);
+  await waitForHydration(page, 'invite-rejection');
+  await page.getByTestId(TESTIDS.signupEmail).fill(`e2e-invite-${randomUUID()}@example.test`);
+  await page.locator('#signup-invite').fill('AAAAAAAAAAAAAAAAAAAAAA');
+  const refusal = page.waitForResponse((response) => new URL(response.url()).pathname === API.authStarts[0]);
+  await page.getByTestId(TESTIDS.signupSubmit).click();
+  const response = await refusal;
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toMatchObject({ code: 'invalid_invite', retryable: false });
+  await expect(page.getByTestId(TESTIDS.signupError)).toBeVisible();
 });
