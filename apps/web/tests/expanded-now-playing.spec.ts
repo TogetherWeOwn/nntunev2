@@ -7,6 +7,7 @@ const track = {
 	streamUrl: '/api/demo/audio?track=coral'
 };
 const nextTrack = { id: 'expanded-moss', title: 'Expanded Moss' };
+const lastTrack = { id: 'expanded-stone', title: 'Expanded Stone' };
 
 const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
 const miniLink = (page: Page) => page.getByTestId('mini-player').getByRole('link');
@@ -17,7 +18,7 @@ const heading = (page: Page) =>
 	page.getByRole('main').getByRole('heading', { name: 'Now Playing', exact: true });
 
 async function serveLibrary(page: Page) {
-	await page.route('**/api/library', (route) => route.fulfill({ json: [track, nextTrack] }));
+	await page.route('**/api/library', (route) => route.fulfill({ json: [track, nextTrack, lastTrack] }));
 }
 
 async function startPlayback(page: Page) {
@@ -136,6 +137,26 @@ test('desktop Back restores the exact fixed-player link that opened the route', 
 		await expect(page).toHaveURL(/\/library$/);
 		await expect(opener).toBeFocused();
 	}
+});
+
+test('expanded shuffle reorders only upcoming tracks and repeat persists', async ({ page }) => {
+	await page.addInitScript(() => { Math.random = () => 0; });
+	const decoder = await startPlayback(page);
+	await miniLink(page).click();
+	await page.getByRole('button', { name: 'Shuffle upcoming' }).click();
+	expect(await decoder.evaluate((node) => !node.paused && document.querySelector('audio') === node)).toBe(true);
+
+	const repeat = page.getByRole('button', { name: 'Repeat', exact: true });
+	const repeatMode = () => page.evaluate(() => localStorage.getItem('nntune:library-repeat:v1'));
+	await repeat.click();
+	await expect(repeat).toHaveAttribute('aria-pressed', 'true');
+	await expect(repeat).toHaveAccessibleDescription('Entire queue');
+	await expect.poll(repeatMode).toBe('queue');
+	await repeat.click();
+	await expect.poll(repeatMode).toBe('off');
+	await back(page).click();
+	await expect.poll(() => page.getByTestId('queue-item').evaluateAll((rows) =>
+		rows.map((row) => row.getAttribute('data-track-id')))).toEqual([track.id, lastTrack.id, nextTrack.id]);
 });
 
 test('a track without a stream keeps its mobile Now Playing link', async ({ page }) => {
@@ -381,6 +402,10 @@ test('unavailable fullscreen leaves the expanded view and Back usable', async ({
 	await expect(enterFullscreen(page)).toBeDisabled();
 	await expect(page.getByText('Full screen is unavailable in this browser.')).toBeVisible();
 	await expect.poll(() => noFullscreen(page)).toBe(true);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect(enterFullscreen(page)).toBeHidden();
+	await expect(page.getByText('Full screen is unavailable in this browser.')).toBeHidden();
+	await page.setViewportSize({ width: 1280, height: 800 });
 	await back(page).click();
 	await expect(page).toHaveURL(/\/library$/);
 	await expect(desktopLink(page)).toBeFocused();

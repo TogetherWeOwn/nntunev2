@@ -783,6 +783,7 @@
 		background: var(--nt-accent-tint);
 		color: var(--nt-accent);
 	}
+
 	.nt-rail a[aria-current='page'] { border-color: color-mix(in srgb, var(--nt-accent) 22%, transparent); }
 
 	.nt-menu-root {

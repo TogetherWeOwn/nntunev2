@@ -108,7 +108,7 @@
 	<title>Now Playing — NNTune</title>
 </svelte:head>
 
-<main class="expanded" id="main-content" use:observeFullscreen>
+<main class="expanded" class:fullscreen-unavailable={!fullscreenAvailable} id="main-content" use:observeFullscreen>
 	<header class="expanded-header">
 		{#if page.state.nowPlayingFromMini === true}
 			<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>
@@ -172,9 +172,11 @@
 								{#snippet after()}
 									<button class="nt-player-icon repeat" type="button" aria-label="Repeat" title={$repeat === 'one' ? 'Repeat track' : 'Repeat queue'}
 										aria-pressed={$repeat !== 'off'}
+										aria-describedby={$repeat === 'off' ? undefined : 'nt-repeat-mode'}
 										onclick={() => media.setRepeat($repeat === 'off' ? 'queue' : 'off', browserStorage('local'))}>
 										<Icon name={$repeat === 'one' ? 'repeat-1' : 'repeat'} size={18} />
 									</button>
+									<span id="nt-repeat-mode" hidden>{$repeat === 'one' ? 'Current track' : 'Entire queue'}</span>
 								{/snippet}
 							</PlayerTransport>
 							{#if streamUrl}
@@ -288,6 +290,7 @@
 	.playback-settings :global(select), .playback-settings :global(summary) { min-block-size: 1.9rem; }
 	.playback-settings :global(p) { grid-column: 1 / -1; margin: .3rem 0 0; }
 	@media (width <= 55rem) { .media-view { gap: 1.65rem; } }
+	@media (width < 50rem) { .fullscreen-unavailable .fullscreen-control { display: none; } }
 	@media (width < 44rem) {
 		.media-view { display: block; min-block-size: auto; padding: .85rem .95rem 1.3rem; }
 		.artwork { inline-size: min(100%, 20.5rem); margin-inline: auto; }

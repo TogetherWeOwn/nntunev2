@@ -318,7 +318,7 @@
 		background: var(--nt-surface-pane);
 		color: var(--nt-fg);
 		border: 1px solid var(--nt-border);
-		box-shadow: var(--nt-shadow);
+		box-shadow: var(--nt-shadow-overlay);
 	}
 	.nt-queue-drawer::backdrop { background: var(--nt-scrim); }
 	.nt-queue-drawer header { display: flex; align-items: center; justify-content: space-between; }
