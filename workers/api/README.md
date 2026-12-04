@@ -656,15 +656,18 @@ Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
 
 ## Track lyrics
 
-`GET /v1/tracks/{trackId}/lyrics` accepts a playback UUID or recording MBID in
-the caller’s library. Use a session or the bot’s `ntk_` bearer with `library:read`
+`GET /v1/tracks/{track_id}/lyrics` accepts a playback UUID or recording MBID in
+the caller’s library. Use a session or an `ntk_` bearer with `library:read`
 (300 requests per key per minute).
 
 ```json
-{"trackId":"11111111-2222-4333-8444-555555555555","source":"lrclib","synced":true,"instrumental":false,"lines":[{"tMs":1500,"text":"Synthetic example"}],"plain":"Synthetic example","attribution":{"name":"LRCLIB","url":"https://lrclib.net"}}
+{"track_id":"11111111-2222-4333-8444-555555555555","synced":[{"t_ms":1500,"text":"Synthetic example"}],"plain":"Synthetic example","instrumental":false,"source":"LRCLIB","fetched_at":"2026-12-04T23:30:00.000Z"}
 ```
 
-Empty timed rows clear the highlight. Plain-only or instrumental results have
-empty `lines`. Instrumental results have `plain: null`. Render the linked credit.
-A 404 uses `not_found` for invisible tracks, `lyrics_not_found` for misses, or
-`lyrics_removed` for blocked tracks. [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)
+`synced` and `plain` are nullable. Empty timed lines clear the highlight.
+Render the linked [LRCLIB](https://lrclib.net) credit. A 200 supplies a strong
+`ETag` and `Cache-Control: private, no-cache, no-transform`. Send `If-None-Match`
+to revalidate. A matching, still-accessible representation returns a bodyless 304.
+A lookup miss returns `404 {"error":"lyrics_not_found"}`. A takedown returns
+`404 {"error":"lyrics_removed"}`. Treat 429 and 5xx as temporary and honor
+`Retry-After` on 429. [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)

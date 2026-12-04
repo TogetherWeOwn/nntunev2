@@ -42,7 +42,7 @@ jobs:
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
-          UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
+          UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' }}
           GH_TOKEN: ${{ github.token }}
@@ -78,8 +78,6 @@ jobs:
       PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID }}
       PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID: ${{ vars.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID }}
       PRODUCTION_DATABASE_OID: ${{ vars.PRODUCTION_DATABASE_OID }}
-      PRODUCTION_MB_HYPERDRIVE_ID: ${{ inputs.phase == 'api-arm' && vars.PRODUCTION_MB_HYPERDRIVE_ID || '' }}
-      PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_SHA: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
@@ -201,7 +199,6 @@ jobs:
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}
-          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
           # Read-only owner proof: the logins cannot read the namespace owner.
           PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_MIGRATOR_URL || '' }}
         run: |
@@ -252,6 +249,7 @@ jobs:
           PRIOR_VERSION: ${{ steps.prior.outputs.version }}
           PRODUCTION_INVITES_REQUIRED: "true"
           PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_POLICY: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_POLICY || '' }}
@@ -275,8 +273,9 @@ jobs:
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
+          # MusicBrainz and Subsonic arms have their own lanes; this lane keeps them off.
           # verify:arm already required the same-build armed Stream when playback is enabled.
-          [[ "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
+          [[ -z "$PRODUCTION_MB_HYPERDRIVE_ID" && "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
           [[ "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ ]]
           echo "Prior serving API version: \`$PRIOR_VERSION\` (rollback target)." >> "$GITHUB_STEP_SUMMARY"
           # Only Wrangler receives the deploy token.
@@ -292,9 +291,6 @@ jobs:
             export PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true
             verified+=(--verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID"
                        --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID")
-            if [[ -n "$PRODUCTION_MB_HYPERDRIVE_ID" ]]; then
-              verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")
-            fi
             if [[ "${REQUEST_FULFILMENT_PRODUCTION_ENABLED:-}" == true || "${MUSIC_P1_PRODUCTION_FIXTURE_ENABLED:-}" == true ]]; then
               verified+=(--verified-hyperdrive-id "$PRODUCTION_REQUEST_FULFILMENT_DB_ID")
             fi

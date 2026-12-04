@@ -119,10 +119,10 @@ export async function checkHyperdriveCa(api, account, ca) {
   'Production Hyperdrive CA association is not active');
 }
 
-export async function checkHyperdrive(api, { account, hyperdrive, host, user, database = DATABASE }, env) {
+export async function checkHyperdrive(api, { account, hyperdrive, host, user }, env) {
   const tls = hyperdriveTlsPolicy(env);
   const { result } = await api(`/accounts/${account}/hyperdrive/configs/${hyperdrive}`);
-  requireMatch(result?.id === hyperdrive && result.origin?.database === database &&
+  requireMatch(result?.id === hyperdrive && result.origin?.database === DATABASE &&
     host?.endsWith('.psdb.cloud') && result.origin.host === host && result.origin.port === 5432 &&
     result.origin.scheme === 'postgres' &&
     user && result.origin.user === user && result.caching?.disabled === true &&

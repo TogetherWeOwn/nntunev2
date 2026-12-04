@@ -69,7 +69,6 @@ pub(crate) async fn remove(db: &impl PgQuery, id: &str, actor: &str) -> Result<b
     ).await.map_err(|_| StoreError)?.is_some())
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 async fn reserve(db: &impl PgQuery) -> Result<Option<String>, StoreError> {
     let row = db.query_typed_opt(
         "UPDATE public.lrclib_pacing SET available_at = clock_timestamp() + interval '6 seconds'
@@ -80,7 +79,6 @@ async fn reserve(db: &impl PgQuery) -> Result<Option<String>, StoreError> {
         .transpose()
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 async fn finish(db: &impl PgQuery, lease: &str, delay_ms: i64) -> Result<(), StoreError> {
     db.query_typed(
         "UPDATE public.lrclib_pacing SET available_at = CASE WHEN available_at = $1::text::timestamptz
@@ -99,32 +97,33 @@ pub(crate) async fn fill(
     key: &str,
     signature: &Signature<'_>,
 ) -> Result<Cached, StoreError> {
-    use crate::worker_entry::with_deadline;
-    let Some(lease) = with_deadline(reserve(db), 1000, StoreError).await? else {
-        // A concurrent request may have just populated the cache.
-        return with_deadline(read(db, id, key), 1000, StoreError).await;
+    let Some(lease) = reserve(db).await? else {
+        return match read(db, id, key).await? {
+            Cached::Stale => Err(StoreError),
+            cached => Ok(cached),
+        };
     };
-    let current = with_deadline(read(db, id, key), 1000, StoreError).await;
+    let current = read(db, id, key).await;
     if !matches!(current, Ok(Cached::Stale)) {
-        with_deadline(finish(db, &lease, 0), 1000, StoreError).await?;
+        finish(db, &lease, 0).await?;
         return current;
     }
-    let result = with_deadline(lookup(signature), 3750, Backoff(5000)).await;
+    let result = lookup(signature).await;
     let delay = result.as_ref().map_or_else(|backoff| backoff.0, |_| 750);
-    // Publish the cache entry before letting another miss contact LRCLIB.
-    let saved = match result {
-        Ok(lyrics) => with_deadline(save(db, id, key, lyrics.as_ref()), 1000, StoreError)
-            .await
-            .map(|stored| {
-                if stored {
-                    Cached::Fresh(lyrics)
-                } else {
-                    Cached::Removed
-                }
-            }),
-        Err(_) => Err(StoreError),
-    };
-    with_deadline(finish(db, &lease, delay), 1000, StoreError).await?;
+    // Release upstream admission after the cache is visible to other callers.
+    let saved = async {
+        let mut lyrics = result.map_err(|_| StoreError)?;
+        if let Some(lyrics) = &mut lyrics {
+            lyrics.fetched_at_ms = worker::Date::now().as_millis();
+        }
+        Ok(if save(db, id, key, lyrics.as_ref()).await? {
+            Cached::Fresh(lyrics)
+        } else {
+            Cached::Removed
+        })
+    }
+    .await;
+    finish(db, &lease, delay).await?;
     saved
 }
 
@@ -201,9 +200,9 @@ mod tests {
         let tx = client.transaction().await.unwrap();
         let id = "f1e03f67-1cbf-436a-8825-b9c3d357a911";
         let actor = "lyrics-fixture-admin";
-        let lyrics: Lyrics = serde_json::from_value(serde_json::json!({
-            "synced": false, "instrumental": false, "lines": [], "plain": "Synthetic lyric"
-        }))
+        let lyrics: Lyrics = serde_json::from_str(
+            r#"{"fetched_at_ms":1,"instrumental":false,"lines":[],"plain":"Synthetic lyric"}"#,
+        )
         .unwrap();
         tx.batch_execute(
             "INSERT INTO public.users (id, email, role, created_at)

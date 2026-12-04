@@ -1,13 +1,18 @@
 //! LRCLIB track matching and the native lyrics response.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub(crate) const NOT_FOUND: &str = r#"{"error":"lyrics_not_found"}"#;
+pub(crate) const REMOVED: &str = r#"{"error":"lyrics_removed"}"#;
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) const USER_AGENT: &str = concat!(
     "NNTune v",
     env!("CARGO_PKG_VERSION"),
     " (https://nntune.com)"
 );
-pub(crate) const ORIGIN: &str = "https://lrclib.net";
+
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
 pub(crate) const HIT_TTL: i64 = 3600;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
@@ -26,6 +31,7 @@ pub(crate) fn admin_track_id(path: &str) -> Option<String> {
     track_id(path, "/v1/admin/tracks/", "/lyrics/takedown")
 }
 
+#[derive(Clone)]
 pub enum Lookup {
     Found(Lyrics),
     Missing,
@@ -33,26 +39,36 @@ pub enum Lookup {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Lyrics {
-    synced: bool,
     instrumental: bool,
     lines: Vec<Line>,
     plain: Option<String>,
+    pub(crate) fetched_at_ms: u64,
 }
 
 impl Lyrics {
     pub(crate) fn response(&self, id: &str) -> serde_json::Value {
         serde_json::json!({
-            "trackId": id, "source": "lrclib", "synced": self.synced,
-            "instrumental": self.instrumental, "lines": self.lines, "plain": self.plain,
-            "attribution": {"name": "LRCLIB", "url": ORIGIN}
+            "track_id": id, "source": "LRCLIB", "instrumental": self.instrumental,
+            "synced": (!self.lines.is_empty()).then_some(&self.lines), "plain": self.plain,
+            "fetched_at": crate::logging::unix_millis_to_rfc3339(self.fetched_at_ms)
         })
     }
 }
 
+pub(crate) fn etag(body: &str) -> String {
+    format!("\"{:x}\"", Sha256::digest(body.as_bytes()))
+}
+
+pub(crate) fn matches_etag(tags: &str, etag: &str) -> bool {
+    tags.trim() == "*"
+        || tags
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Line {
     t_ms: u32,
     text: String,
@@ -64,7 +80,6 @@ pub(crate) use provider::Signature;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
-    use sha2::{Digest, Sha256};
     use url::Url;
 
     const MAX_TEXT: usize = 64 * 1024;
@@ -101,7 +116,7 @@ mod provider {
 
         pub(crate) fn url(&self, search: bool) -> Url {
             let path = if search { "/api/search" } else { "/api/get" };
-            let mut url = Url::parse(ORIGIN).expect("valid LRCLIB origin");
+            let mut url = Url::parse("https://lrclib.net").expect("valid LRCLIB origin");
             url.set_path(path);
             url.query_pairs_mut()
                 .append_pair("track_name", self.title)
@@ -130,15 +145,11 @@ mod provider {
         }
 
         pub(crate) fn decode(&self, search: bool, bytes: &[u8]) -> Result<Option<Lyrics>, ()> {
-            if !search {
-                let record: Record = serde_json::from_slice(bytes).map_err(|_| ())?;
-                return if self.matches(&record) {
-                    record.lyrics()
-                } else {
-                    Ok(None)
-                };
-            }
-            let records: Vec<Record> = serde_json::from_slice(bytes).map_err(|_| ())?;
+            let records: Vec<Record> = if search {
+                serde_json::from_slice(bytes).map_err(|_| ())?
+            } else {
+                vec![serde_json::from_slice(bytes).map_err(|_| ())?]
+            };
             let mut matches = records.into_iter().filter(|record| self.matches(record));
             match (matches.next(), matches.next()) {
                 (Some(record), None) => record.lyrics(),
@@ -188,7 +199,7 @@ mod provider {
                 };
             }
             Ok(Some(Lyrics {
-                synced: !lines.is_empty(),
+                fetched_at_ms: 0,
                 instrumental: self.instrumental,
                 lines,
                 plain: if self.instrumental { None } else { plain },
@@ -317,13 +328,13 @@ mod provider {
                 serde_json::json!("[00:02.30][00:03]A line\n[00:01.2]\n[offset:+200]");
             let timed = decode(&payload).unwrap().unwrap();
             assert_eq!(
-                timed.response("id")["lines"],
+                timed.response("id")["synced"],
                 serde_json::json!([
-                    {"tMs": 1000, "text": ""}, {"tMs": 2100, "text": "A line"}, {"tMs": 2800, "text": "A line"}
+                    {"t_ms": 1000, "text": ""}, {"t_ms": 2100, "text": "A line"}, {"t_ms": 2800, "text": "A line"}
                 ])
             );
             payload["syncedLyrics"] = serde_json::json!("unusable timing");
-            assert!(!decode(&payload).unwrap().unwrap().synced);
+            assert!(decode(&payload).unwrap().unwrap().lines.is_empty());
             payload["instrumental"] = serde_json::json!(true);
             let instrumental = decode(&payload).unwrap().unwrap();
             assert!(

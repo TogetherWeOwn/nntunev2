@@ -5559,20 +5559,28 @@ where
             Err(_) => return unavailable(),
         }
     }
-    use crate::lyrics::Lookup;
-    let code = match ctx
+    use crate::lyrics::{self, Lookup};
+    match ctx
         .store
         .track_lyrics(&user, id, ctx.cfg.private_listening.as_ref())
         .await
     {
-        Ok(Some(Lookup::Found(lyrics))) => return json_response(200, lyrics.response(id)),
-        Ok(Some(Lookup::Removed)) => ("lyrics_removed", "lyrics removed"),
-        Ok(Some(Lookup::Missing)) => ("lyrics_not_found", "lyrics not found"),
-        Ok(None) => return not_found(),
-        Err(_) => return unavailable(),
-    };
-    let error = crate::api_error::ApiError::by_code(code.0, code.1);
-    serialized_json_response(error.status, error.body_json())
+        Ok(Some(Lookup::Found(lyrics))) => {
+            let mut response = json_response(200, lyrics.response(id));
+            response.extra_headers = vec![
+                ("etag".into(), lyrics::etag(&response.body)),
+                (
+                    "cache-control".into(),
+                    "private, no-cache, no-transform".into(),
+                ),
+                ("vary".into(), "authorization, cookie".into()),
+            ];
+            response
+        }
+        Ok(Some(Lookup::Removed)) => serialized_json_response(404, lyrics::REMOVED.into()),
+        Ok(None | Some(Lookup::Missing)) => serialized_json_response(404, lyrics::NOT_FOUND.into()),
+        Err(_) => unavailable(),
+    }
 }
 
 async fn admin_remove_lyrics<S, M, D, N>(
@@ -5594,7 +5602,7 @@ where
         return validation_failed("expected an empty body");
     }
     match ctx.store.remove_lyrics(id, &admin.user_id).await {
-        Ok(true) => json_response(200, serde_json::json!({"trackId": id, "blocked": true})),
+        Ok(true) => json_response(200, serde_json::json!({"track_id": id, "blocked": true})),
         Ok(false) => not_found(),
         Err(_) => unavailable(),
     }
@@ -10618,6 +10626,7 @@ pub(crate) mod tests {
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
         catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
+        lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
         catalogue_release_tracks:
             RefCell<HashMap<String, Vec<crate::catalogue::ReleaseTrackDbRow>>>,
         /// Catalogue store-error pin: when set, every catalogue read fails
@@ -12934,6 +12943,20 @@ pub(crate) mod tests {
                 .cloned()
                 .collect())
         }
+        async fn track_lyrics(
+            &self,
+            user: &str,
+            id: &str,
+            _: Option<&crate::private_listening::PrivateListening>,
+        ) -> Result<Option<crate::lyrics::Lookup>, StoreError> {
+            Ok(self
+                .lyrics_fixture
+                .borrow()
+                .as_ref()
+                .filter(|(owner, track, _)| owner == user && track == id)
+                .map(|(_, _, lyrics)| lyrics.clone()))
+        }
+
         async fn catalogue_tracks(
             &self,
             user_id: &str,
@@ -30836,19 +30859,69 @@ pub(crate) mod tests {
             Some(format!("Bearer {library_secret}")),
         );
         assert_eq!(ok.status, 404, "{}", ok.body);
-        let (_, track) = paged_ids(21);
-        let lyrics = format!("/v1/tracks/{track}/lyrics");
-        let takedown = format!("/v1/admin/tracks/{track}/lyrics/takedown");
-        let library = Some(format!("Bearer {library_secret}"));
-        let stream = Some(format!("Bearer {stream_secret}"));
-        assert_eq!(h.call_bearer("GET", &lyrics, library.clone()).status, 404);
-        assert_eq!(h.call_bearer("GET", &lyrics, stream).status, 403);
+        let (_, id) = paged_ids(21);
+        let lyrics = format!("/v1/tracks/{id}/lyrics");
+        let takedown = format!("/v1/admin/tracks/{id}/lyrics/takedown");
         assert_eq!(
-            h.call_bearer("PUT", &takedown, library).body,
-            not_found().body
+            h.call_bearer("GET", &lyrics, Some(format!("Bearer {stream_secret}")))
+                .status,
+            403
+        );
+        assert_eq!(
+            h.call_bearer("PUT", &takedown, Some(format!("Bearer {library_secret}")))
+                .status,
+            404
         );
         assert!(options_preflight_served(&lyrics, false));
         assert!(!options_preflight_served(&takedown, false));
+        // Pin the TWO Music bot contract through the native dispatch and the transport.
+        let request = Request {
+            method: "GET".into(),
+            path: lyrics,
+            cookie: None,
+            origin: None,
+            authorization: Some(format!("Bearer {library_secret}")),
+            stripe_signature: None,
+            body: vec![],
+        };
+        let call = |tags: &str| {
+            block_on(crate::worker_entry::handle_with_transport_headers(
+                &h.ctx(),
+                request.clone(),
+                &HashMap::from([("if-none-match".into(), tags.into())]),
+            ))
+        };
+        let set =
+            |value| *h.store.lyrics_fixture.borrow_mut() = Some(("u1".into(), id.clone(), value));
+        set(crate::lyrics::Lookup::Found(serde_json::from_value(serde_json::json!({
+            "instrumental": false, "lines": [{"t_ms": 12340, "text": "Fixture"}], "plain": null, "fetched_at_ms": 1000
+        })).unwrap()));
+        let found = call("\"old\"");
+        assert_eq!(found.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&found.body).unwrap(),
+            serde_json::json!({
+                "track_id": id, "source": "LRCLIB", "synced": [{"t_ms": 12340, "text": "Fixture"}],
+                "plain": null, "instrumental": false, "fetched_at": "1970-01-01T00:00:01.000Z"
+            })
+        );
+        let (_, tag) = found.extra_headers.first().unwrap();
+        assert_eq!(found.extra_headers[0].0, "etag");
+        let cached = call(&format!("W/{tag}"));
+        assert_eq!((cached.status, cached.body.as_str()), (304, ""));
+        assert_eq!(cached.extra_headers, found.extra_headers);
+        *h.store.lyrics_fixture.borrow_mut() = None;
+        let missing = call(tag);
+        assert_eq!(
+            (missing.status, missing.body.as_str()),
+            (404, r#"{"error":"lyrics_not_found"}"#)
+        );
+        set(crate::lyrics::Lookup::Removed);
+        let removed = call("*");
+        assert_eq!(
+            (removed.status, removed.body.as_str()),
+            (404, r#"{"error":"lyrics_removed"}"#)
+        );
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert!(
             rows.iter().any(|r| r.last_used_at == Some(NOW)),

@@ -128,12 +128,6 @@ test('arm readback requires both production ingest bindings, the arm and every i
   for (const drop of ['PROGRAMMATIC_INGEST_POLICY', 'KOFRA_S3_RW_SECRET_ACCESS_KEY', 'PROGRAMMATIC_INGEST_S3_BUCKET']) {
     await assert.rejects(checkFeatureApi(provider(armed.filter(row => row.name !== drop)), env, true), /arm differs/);
   }
-  const mirrorId = '8'.repeat(32);
-  const mirrored = [...armed, { name: 'MB_DB', type: 'hyperdrive', id: mirrorId }];
-  const mirrorEnv = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirrorId };
-  await checkFeatureApi(provider(mirrored), mirrorEnv, true);
-  await assert.rejects(checkFeatureApi(provider(armed), mirrorEnv, true), /catalogue reader differs/);
-  await assert.rejects(checkFeatureApi(provider(mirrored), env, true), /catalogue reader differs/);
   const swapped = armed.map(row => row.name === 'PROGRAMMATIC_INGEST_AUTH_DB' ? { ...row, id: writer } : row);
   await assert.rejects(checkFeatureApi(provider(swapped), env, true), /ingest database binding/);
   await assert.rejects(checkFeatureApi(provider([...armed, { name: 'INGEST_STAGING_ENABLED', text: 'true' }]), env, true),
@@ -163,7 +157,7 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
   await assert.rejects(checkFeatureApi(cf(bindings, '*/10 * * * *'), settings, true), /cron differs/);
   for (const missing of ['MB_DB', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER']) {
     await assert.rejects(checkFeatureApi(cf(bindings.filter(row => row.name !== missing), '*/5 * * * *'),
-      settings, true), /(?:arm|catalogue reader) differs/);
+      settings, true), /(?:arm|MusicBrainz binding) differs/);
   }
   const fixture = { ...settings, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'false', MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: 'true' };
   const fixtureBindings = bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'].includes(row.name));
