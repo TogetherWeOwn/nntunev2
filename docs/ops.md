@@ -1636,6 +1636,22 @@ temporary production Environment authority that is withdrawn afterwards.
    `window.end`, stopping new work and unsent COMMITs. A COMMIT already sent may land, so a killed
    run leaves its last file unresolved: rerun with a fresh backup and window to reconcile. Release
    the API only after a run passes, which needs every app entry recorded exactly once.
+2. **API**: phase `api-disarm`, or `api-arm` once a feature is armed, deploys the
+   exact SHA, reads it back, smokes the apex and restores the prior version if
+   it cannot confirm. After confirmation, roll back by reverting on main and
+   releasing the revert through these same steps.
+3. **Web**: set `PRODUCTION_MIGRATED_SHA` to the same SHA and
+   `PRODUCTION_PROMOTE_ADMISSION` to `post-cutover` in the production
+   Environment, then dispatch `deploy-production` `promote` without a smoke run.
+   (`first-launch-smoke` selects the retired first-launch smoke receipt, whose
+   enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
+   verify-release`) needs green exact-SHA CI and one attempt of the same-SHA push
+   deploy run whose Web and API deploy steps, journey and evidence gate passed in
+   order. No other staging writer may finish after those deploys start, and
+   staging must still serve the SHA, so promote before the next main push. The
+   upload refuses unless `/healthz` already serves the SHA. Custody uses
+   `maintenance` for the first application promotion and `previous` afterwards;
+   `recover-worker` is the rollback.
 
 ### Production promotion publishes a CalVer release
 
@@ -1721,9 +1737,11 @@ requires independent release approval. A push to `main` deploys to the
   run skips `post-deploy-e2e`. Require passing same-attempt health proof and
   the private music journey and receipt from the exact Web, API and Stream
   deployments. Record the ordinary job as inapplicable to this run. Missing
-  private proof still blocks promotion, and the protected production
-  preflight currently refuses application promotion. Follow the
+  private proof still blocks the private launch. Follow the
   [private launch procedure](first-private-music-launch.md#qualify-the-candidate).
+  A post-cutover `promote` instead needs an unarmed push run whose ordinary
+  journey passed (see [Post-cutover releases](#post-cutover-releases)), so an
+  armed run is not evidence for it.
 - [ ] Access intact: the `NNTune v2 staging` Access app, its owner-OTP allow
   policy and the QA service-token policy still gate `staging.nntune.com`.
   No bypass, no shared-token rotation, and both `CF_ACCESS_CLIENT_*`

@@ -198,7 +198,7 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
             ["CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "STAGING_BASE_URL"],
         )
         self.assertIn("persist-credentials: false", evidence)
-        self.assertIn("run: python3 -I ci/staging_admission.py verify", evidence)
+        self.assertIn('python3 -I ci/staging_admission.py "$mode"', evidence)
         self.assertNotIn("environment:", job(production, "preflight"))
         self.assertIn("      name: production\n", job(production, "deploy-production"))
         self.assertIn("needs: [preflight, staging-evidence]", job(production, "deploy-production"))
