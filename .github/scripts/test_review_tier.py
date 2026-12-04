@@ -66,6 +66,8 @@ class ReviewTierTest(unittest.TestCase):
             "docs/design/verified-email-change.md", "docs/deletion-grace-period-copy-deck.md",
             "docs/production-database-bootstrap.md", "docs/database-restore-runbook.md",
             "docs/ops/production-playback-arm.md", "docs/ops/first-release-recovery-example.md",
+            ".github/scripts/test_ci_coverage.py", ".github/scripts/test_workflow_pr_shas.py",
+            "containers/genre-mirror/requirements.txt",
         ))
 
     def test_ordinary_paths(self):
@@ -73,21 +75,32 @@ class ReviewTierTest(unittest.TestCase):
             "README.md", "apps/web/README.md", "docs/authors.md",
             "docs/design/player.md",
             "apps/web/src/lib/design/tokens.css", "apps/web/src/lib/design/tokens.test.ts",
-            "apps/web/src/lib/player/VolumeControls.svelte", "apps/web/static/placeholder-artwork.svg",
-            "apps/web/tests/accessibility-axe.spec.ts", "e2e/README.md",
-            ".github/scripts/test_ci_pnpm_retry.py", "workers/api/tests/test_api_acceptance.py",
-            "workers/stream/src/yenc.rs", "workers/ingest/src/audio_grouping.rs",
+            "apps/web/static/placeholder-artwork.svg",
+            "e2e/README.md", ".github/scripts/test_docs_link_lint.py",
+            "workers/api/tests/test_api_acceptance.py", "workers/stream/src/yenc.rs",
             "crates/nntune-core/tests/flac_boundaries.rs", "containers/genre-extract/extract.py",
             "fixtures/subsonic/getAlbum.json", "scripts/genre_root_coverage.py",
         ))
 
-    def test_privileged_journey_paths(self):
-        # Release jobs can execute specs, helpers and runner configs beneath e2e.
-        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "e2e"], cwd=ROOT)
+    def test_credential_bearing_workflow_inputs(self):
+        # CI fixture suites and staging journeys execute these inputs with credentials.
+        roots = (
+            "apps/web/src", "apps/web/tests", "apps/web/playwright.config.ts",
+            "workers/ingest/src", "workers/ingest/tests", "crates/nntune-core/src",
+            "crates/nntune-logging/src", "crates/nntune-ssrf-guard/src",
+            "crates/nntune-test-fixtures/src", "crates/nntune-test-nntp/src", "fixtures/cc0",
+            "e2e", "ci", "bin",
+        )
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "--", *roots], cwd=ROOT)
         paths = tracked.decode("utf-8").split("\0")[:-1]
         self.assertIn("e2e/playwright.config.ts", paths)
         self.assertIn("e2e/helpers/private-staging-fixture.ts", paths)
-        self.assert_floor("T0", [path for path in paths if not path.endswith("/README.md")])
+        # Source-local Vitest specs run in web-checks, outside the Playwright runner.
+        for path in paths:
+            if path.startswith("apps/web/src/") and path.endswith((".css", ".test.ts")):
+                continue
+            if not path.endswith("/README.md") and path != "ci/test_incident_report.py":
+                self.assert_floor("T0", (path,))
 
     def test_highest_floor_applies_across_paths(self):
         paths = ["workers/api/src/session.rs", "README.md"]

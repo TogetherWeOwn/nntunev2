@@ -24,23 +24,17 @@ tiers:
   # Mixed runtime directories and privileged automation stay T0 by default.
   ordinary: [
     "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/", "progress/",
-    "apps/web/README.md", "apps/web/playwright.config.ts", "apps/web/tsconfig.json",
-    "apps/web/src/**/*.css", "apps/web/src/**/*.test.*", "apps/web/tests/",
-    "apps/web/src/lib/attributions/", "apps/web/src/lib/design/", "apps/web/src/lib/discovery/",
-    "apps/web/src/lib/interactions/", "apps/web/src/lib/player/*.svelte", "apps/web/src/lib/shell/toasts.ts",
-    "apps/web/src/lib/library/filter.ts", "apps/web/src/lib/library/group.ts",
-    "apps/web/src/lib/library/order.ts", "apps/web/src/lib/library/selection.ts",
-    "apps/web/src/routes/search/", "apps/web/src/routes/now-playing/",
+    "apps/web/README.md", "apps/web/src/**/*.css", "apps/web/src/**/*.test.ts",
     "apps/web/static/icons/", "apps/web/static/fonts/", "apps/web/static/placeholder-artwork.svg",
     "crates/*/README.md", "crates/*/tests/", "crates/nntune-test-*/",
-    "crates/nntune-core/src/flac_*.rs", "crates/nntune-core/src/transcode.rs",
     "crates/nntune-popular-feed/src/matching*", "crates/nntune-popular-feed/src/plan*",
     "workers/*/tests/", "workers/*/README.md",
-    "workers/stream/src/yenc.rs", "workers/ingest/src/audio_grouping.rs",
+    "workers/stream/src/yenc.rs",
     "containers/genre-*/", "containers/*/README.md", "containers/*/tests/",
     "e2e/README.md", "fixtures/subsonic/", "fixtures/synthetic-audio/",
     "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
-    ".github/scripts/test_*.py", "ci/test_incident_report.py",
+    ".github/scripts/test_docs_citation_lint.py", ".github/scripts/test_docs_link*.py",
+    ".github/scripts/test_report_worker_wasm_*.py", "ci/test_incident_report.py",
   ]
 
   sensitive:
@@ -49,12 +43,7 @@ tiers:
     - ".github/pull_request_template.md"
     - ".github/workflows/"
     - ".github/scripts/test_review_tier.py"
-    - ".github/scripts/test_alerts_staging.py"
-    - ".github/scripts/test_workflow_policy_hardening.py"
-    - ".github/scripts/test_ci_fixture_secrets.py"
-    - ".github/scripts/test_ci_public_pr_security.py"
-    - ".github/scripts/test_ci_required_check_concurrency.py"
-    - ".github/scripts/test_worker_build_workflow.py"
+    - ".github/dependabot.yml"
     - ".github/worker-toolchain.json"
     - "**/CODEOWNERS"
     - "AGENTS.md"
@@ -63,6 +52,8 @@ tiers:
     - "REVIEW.md"
     - "SECURITY.md"
     - ".claude/"
+    - "**/skills/"
+    - "**/settings*.json"
     - ".gitleaks.toml"
     - "scripts/post_pr_evidence.py"
     - "ci/ci_workflow_guard.py"
@@ -99,6 +90,8 @@ tiers:
     - "**/.cargo/"
     - "**/rust-toolchain*"
     - "**/.npmrc"
+    - "**/pyproject.toml"
+    - "**/requirements*.txt"
     - "apps/web/vite.config.*"
     - "apps/web/svelte.config.*"
     - "**/wrangler*.toml*"
@@ -111,6 +104,15 @@ tiers:
     - "e2e/scripts/"
     - "e2e/tests/"
     - "fixtures/cc0/"
+    # These files run in builds or suites that receive fixture R2 credentials.
+    - "apps/web/src/**/*.svelte"
+    - "apps/web/tests/"
+    - "apps/web/playwright*.config.*"
+    - "workers/ingest/src/"
+    - "workers/ingest/tests/"
+    - "crates/nntune-core/src/"
+    - "crates/nntune-test-fixtures/src/"
+    - "crates/nntune-test-nntp/src/"
     - "containers/mb-import/*deploy*"
     - "containers/mb-import/mirror-approvals.json"
     - "containers/mb-import/pg-env.sh"
@@ -147,9 +149,6 @@ tiers:
     - "apps/web/src/lib/api/client.ts"
     - "apps/web/src/lib/library/cache.ts"
     - "apps/web/src/lib/library/refresh.ts"
-    - "apps/web/src/lib/player/AppPlayer.svelte"
-    - "apps/web/src/lib/player/NativeAudio.svelte"
-    - "apps/web/src/lib/player/NativePlayer.svelte"
     - "apps/web/src/lib/player/cacheHeaders.ts"
     - "apps/web/src/lib/shell/public-routes.ts"
     - "apps/web/src/lib/observability/web-analytics.ts"
