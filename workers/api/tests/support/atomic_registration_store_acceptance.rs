@@ -3610,12 +3610,19 @@ fn postgres_owner_invite_creates_first_admin_atomically() {
         fixture.invite.email = owner_invite.email;
         fixture.invite.owner_bootstrap = true;
 
-        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+        let (existing_admin, _) = seed_admin_test_users(&client).await;
+        assert!(
+            finish_with_invite(&mut client, &fixture).await.is_err(),
+            "an existing administrator blocks owner invite enrollment"
+        );
         fixture
             .assert_state(&client, (false, false, false, 0))
             .await;
         client
-            .execute("UPDATE users SET role = 'member' WHERE role = 'admin'", &[])
+            .execute(
+                "UPDATE users SET role = 'member' WHERE id = $1",
+                &[&existing_admin],
+            )
             .await
             .unwrap();
 
