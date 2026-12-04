@@ -46,7 +46,7 @@ export async function openPublicEdge(env, {
   const headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
   const dns = '/zones/' + zone + '/dns_records';
   const routes = '/zones/' + zone + '/workers/routes';
-  const apps = '/accounts/' + account + '/access/apps';
+  const apps = '/zones/' + zone + '/access/apps';
   const publicAccess = async () => (await listing(edge, apps)).filter(app => scopes(app).some(matchesPublicHost));
   const wwwDns = async () => (await edge(dns + '?name.exact=' + WWW)).result;
   const wwwRoutes = async () => (await edge(routes)).result.filter(row => row.pattern.startsWith(WWW));
