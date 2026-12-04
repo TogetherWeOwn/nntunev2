@@ -54,9 +54,22 @@ jobs:
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
+  # An empty Environment sees only repository and organization secrets, so a fallback owner
+  # digest that the production job would otherwise resolve is refused before it runs.
+  secret-scope:
+    name: Refuse an owner digest outside the production Environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: {name: secret-scope-probe, deployment: false}
+    steps:
+      - name: Require no repository or organization owner digest
+        env:
+          FALLBACK_OWNER_INVITE: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}
+        run: '[[ "$FALLBACK_OWNER_INVITE" == false ]]'
+
   production:
     name: Apply the protected production phase
-    needs: preflight
+    needs: [preflight, secret-scope]
     runs-on: ubuntu-latest
     # The deploy step refuses to activate unless its full recovery reserve remains inside this limit.
     timeout-minutes: 90

@@ -761,8 +761,9 @@ admission window and migrator credential custody as `app-migrate`; the
 admission must also carry `"phase": "owner-bootstrap"` (or
 `"owner-bootstrap-restore"`), so one window cannot authorize the other. Add
 `PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production Environment
-for this phase only, and confirm before dispatch that no repository or
-organization secret has that name (GitHub would otherwise resolve it).
+for this phase only. The workflow's `secret-scope` job runs in the empty
+`secret-scope-probe` Environment and refuses a repository or organization
+secret of that name, which the production job would otherwise resolve.
 Each invitation can promote once, and its audit row records the invitation. Use the digest of the invitation already
 issued by the first-launch workflow and confirm the owner has successfully
 redeemed it and enrolled a passkey. The transaction verifies the redeemed
@@ -770,8 +771,9 @@ email-bound invitation, the enrolled passkey and the absence of another
 admin, then records only the role change and its audit. Withdraw the digest
 and migrator custody after the run. If it needs undo before the new admin
 issues any invites, use the same protected procedure with
-`owner-bootstrap-restore` and a fresh review and a backup taken after the
-promotion. Restore only undoes the account's latest role change. Confirm the role
+`owner-bootstrap-restore` and a fresh review and a backup taken at least
+five minutes after the promotion, whose rehearsal restore shows the
+promotion's audit row. Restore only undoes the account's latest role change. Confirm the role
 and audit state using read-only queries after either run.
 
 For staging, run the reviewed operator step in one transaction (replace

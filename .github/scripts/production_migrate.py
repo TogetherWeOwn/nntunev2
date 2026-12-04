@@ -227,6 +227,10 @@ def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
     ledger_prefix(root, connection, query, complete=True)
 
 
+# Provider and database clocks differ, and the promotion commits after its statement starts.
+BACKUP_COMMIT_MARGIN = 300
+
+
 def set_bootstrap_owner_role(connection, invite_hash, deadline, backup_at, *, restore=False, query=psql):
     if (not re.fullmatch(r"[a-f0-9]{64}", invite_hash) or type(deadline) is not int
             or type(backup_at) is not int):
@@ -235,7 +239,7 @@ def set_bootstrap_owner_role(connection, invite_hash, deadline, backup_at, *, re
     # Restore must undo the effective promotion by this invite, taken before the restore's backup.
     restored_guard = f"""
           AND (SELECT a.details @> jsonb_build_object('old', 'member', 'new', 'admin',
-                         'via', 'protected-owner-bootstrap', 'invite_id', i.id) AND a.at < {backup_at}
+                         'via', 'protected-owner-bootstrap', 'invite_id', i.id) AND a.at + {BACKUP_COMMIT_MARGIN} < {backup_at}
                FROM public.audit_log a
                WHERE a.subject_user_id = u.id AND a.action = 'user.role_changed' AND a.ok
                ORDER BY a.at DESC, a.id DESC LIMIT 1)

@@ -124,7 +124,7 @@ def run_owner_invitation_case(env):
     invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
 
     def bootstrap(*, digest=invite_hash, deadline=253402300799, backup_at=None, restore=False):
-        backup_at = int(time.time()) + 60 if backup_at is None else backup_at
+        backup_at = int(time.time()) + 400 if backup_at is None else backup_at
         production_migrate.set_bootstrap_owner_role(env, digest, deadline, backup_at, restore=restore)
 
     def expect_bootstrap_refused(**kwargs):
@@ -151,7 +151,14 @@ def run_owner_invitation_case(env):
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "admin"
     expect_bootstrap_refused()
     expect_bootstrap_refused(restore=True, backup_at=1)  # The restore backup predates the promotion.
-    bootstrap(restore=True)
+    expect_bootstrap_refused(restore=True, backup_at=int(time.time()) + 30)  # Inside the commit margin.
+    run_psql(env, """
+        INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
+        VALUES ('owner', 'user.role_changed', true, 'test', 9999999999, 'owner', '{"old":"admin","new":"admin"}');
+    """)
+    expect_bootstrap_refused(restore=True, backup_at=10000000400)  # A later role change supersedes it.
+    run_psql(env, "DELETE FROM public.audit_log WHERE at = 9999999999;")
+    bootstrap(restore=True, backup_at=int(time.time()) + 400)
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
     expect_bootstrap_refused(restore=True)
     expect_bootstrap_refused()  # One promotion per invite, even after a restore.
