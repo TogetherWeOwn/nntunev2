@@ -1613,15 +1613,14 @@ Release one green main SHA, with a passed staging push deploy, in order. Each
 dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
 temporary production Environment authority that is withdrawn afterwards.
 
-1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back
-   and dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
-   `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch
-   (other phases refuse them); afterwards, whatever the outcome, delete both and revoke the
-   migrator password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and
-   the `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider
-   readback with `database_branch.id` as `branch_id`, started and completed within the 15
-   minutes before `window.start` and kept a day past `window.end`; the window lasts at most an
-   hour:
+1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
+   dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
+   `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
+   phases refuse them); afterwards, whatever the outcome, delete both and revoke the migrator
+   password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
+   `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
+   with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before
+   `window.start` and kept a day past `window.end`; the window lasts at most an hour:
 
    ```json
    {"sha": "<release SHA>", "manifest_sha256": "<sha256 of migrations/manifest.toml>", "baseline": "backup",
@@ -1630,13 +1629,13 @@ temporary production Environment authority that is withdrawn afterwards.
     "branch_id": "<branch>", "created_at": 1799999880, "completed_at": 1799999910, "expires_at": 1800088200}}
    ```
 
-   The ledger must be an owner-written base table beside the launch tables, recording exactly a
-   checksum-valid manifest prefix through at least `LAUNCH_HEAD` (renamed entries count). The
-   shared runner then applies pending files, each with its ledger row. Its process group is
-   killed a minute before `window.end`, stopping new work and unsent COMMITs; a COMMIT already
-   sent may land, so a killed run leaves its last file unresolved: rerun with a fresh backup and
-   window to reconcile from the ledger. Release the API only after a run passes, which needs
-   every app entry recorded exactly once.
+   Before writing, the step checks that the pinned API Hyperdrive's live origin is this host and
+   login, and that the ledger is an owner-written base table beside the launch tables recording
+   exactly a checksum-valid manifest prefix through at least `LAUNCH_HEAD`. The shared runner
+   applies pending files, each with its ledger row; its process group is killed a minute before
+   `window.end`, stopping new work and unsent COMMITs. A COMMIT already sent may land, so a killed
+   run leaves its last file unresolved: rerun with a fresh backup and window to reconcile. Release
+   the API only after a run passes, which needs every app entry recorded exactly once.
 
 ### Production promotion publishes a CalVer release
 

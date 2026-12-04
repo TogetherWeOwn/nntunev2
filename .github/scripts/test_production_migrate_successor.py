@@ -48,7 +48,7 @@ class SuccessorMigration(unittest.TestCase):
             calls.append(sql)
             if sql in (production_migrate.LEDGER_GUARD, production_migrate.LAUNCH_ANCHORS):
                 return guard
-            if sql == production_migrate.ROWS_SQL:
+            if sql == production_migrate.LEDGER_ROWS:
                 return json.dumps(next(ledgers))
             return observed
 
@@ -58,19 +58,11 @@ class SuccessorMigration(unittest.TestCase):
         production_migrate.migrate_successor(env, now=lambda: NOW, query=query, apply=apply)
         return calls
 
-    def test_guards_the_ledger_then_applies_and_requires_the_complete_ledger(self):
-        calls = self.run_successor(environment(admission()))
-        applied = calls.index(("apply", NOW + 1800 - production_migrate.KILL_RESERVE))
-        self.assertIn(production_migrate.LEDGER_GUARD, calls[:applied])
-        self.assertIn(production_migrate.LAUNCH_ANCHORS, calls[:applied])
-        self.assertIn(production_migrate.ROWS_SQL, calls[applied:])
-
     def test_refuses_admission_mismatches_before_connecting(self):
         cases = {
             "other sha": admission(sha="b" * 40),
             "other manifest": admission(manifest_sha256="0" * 64),
-            "first-launch baseline": admission(baseline="empty"),
-            "bad backup id": admission(backup=backup(id="x")),
+            "first-launch baseline": admission(baseline="empty"), "bad backup id": admission(backup=backup(id="x")),
             "backup after window": admission(backup=backup(created_at=NOW)),
             "backup completes after window start": admission(backup=backup(completed_at=NOW - 30)),
             "window not open": admission(window={"start": NOW + 10, "end": NOW + 1000}, backup=backup(created_at=NOW)),
@@ -102,7 +94,10 @@ class SuccessorMigration(unittest.TestCase):
             self.run_successor(environment(admission()), observed="99:nntunev2_production")
 
     def test_requires_a_launch_prefix_before_and_the_full_ledger_after_applying(self):
-        self.run_successor(environment(admission()), rows=(LEDGER[:LAUNCH], LEDGER))
+        calls = self.run_successor(environment(admission()), rows=(LEDGER[:LAUNCH], LEDGER))
+        applied = calls.index(("apply", NOW + 1800 - production_migrate.KILL_RESERVE))
+        self.assertEqual(calls[applied + 1:].count(production_migrate.LEDGER_ROWS), 1)
+        self.assertTrue(production_migrate.LEDGER_ROWS.startswith("SET row_security = off;"))
         self.run_successor(environment(admission()), rows=(LEDGER[:LAUNCH + 1], LEDGER))  # retry after one commit
         extra = [["9999_x.sql", "0" * 64]]
         for label, before, guard in (("short of the launch", LEDGER[:LAUNCH - 1], "t"), ("writable", LEDGER, "f"),
@@ -150,8 +145,11 @@ class BoundedApply(unittest.TestCase):
     def test_a_runner_failure_refuses_and_reaps_its_group(self):
         self.assert_group_reaped(1, "refused", 30)
 
+    def test_never_starts_the_runner_after_the_deadline(self):
+        with self.assertRaisesRegex(ValueError, "before the runner started"):
+            production_migrate.bounded_apply(ROOT, {}, "url", time.time() - 1, command=["false"])
+
     def test_the_real_successor_apply_entry_refuses_with_a_fixed_message(self):
-        # The real child entry: a URL for another database is refused before any connection.
         with self.assertRaisesRegex(ValueError, "refused"):
             production_migrate.bounded_apply(ROOT, {"PATH": os.environ["PATH"], "GITHUB_RUN_ID": "1"},
                                              "postgresql://u:p@localhost:5432/other", time.time() + 30)
@@ -189,8 +187,9 @@ class Workflow(unittest.TestCase):
         block = step("Apply pending app migrations inside the reviewed backup window")
         self.assertIn("if: inputs.phase == 'app-migrate'", block)
         with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
             self.assertEqual(run_script(block, {}, tmp).returncode, 0)
-            self.assertEqual((Path(tmp) / "calls").read_text(),
+            self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"
                              "-EsB .github/scripts/production_migrate.py successor\n")
 
 

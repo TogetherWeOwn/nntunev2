@@ -122,10 +122,12 @@ jobs:
       - name: Apply pending app migrations inside the reviewed backup window
         if: inputs.phase == 'app-migrate'
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
           PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
         run: |
           set -euo pipefail
+          node ci/production-feature-arm.mjs verify:off  # the pinned API Hyperdrive's live origin is this host and login
           if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates

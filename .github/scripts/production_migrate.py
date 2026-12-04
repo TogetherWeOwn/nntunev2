@@ -153,6 +153,7 @@ LAUNCH_HEAD = "0067_playback_lease_slots.sql"
 BACKUP_FRESHNESS = 900
 # The staging API gate's ledger guard: a public base table, (file, sha256) text, written only by its owner.
 LEDGER_GUARD = GUARD_SQL.replace("'nntunev2_staging'", f"'{DATABASE}'", 1)
+LEDGER_ROWS = "SET row_security = off;\n" + ROWS_SQL  # a policy-filtered read errors instead of hiding rows
 LAUNCH_ANCHORS = """SELECT count(*) = 2 AND bool_and(c.relkind = 'r' AND c.relowner = l.relowner)
     FROM pg_catalog.pg_class c, pg_catalog.pg_class l
     WHERE l.oid = to_regclass('public.schema_migrations')
@@ -164,15 +165,16 @@ def ledger_prefix(root, connection, query, *, complete):
     if query(connection, LEDGER_GUARD).strip() != "t" or query(connection, LAUNCH_ANCHORS).strip() != "t":
         raise ValueError("Production ledger or launch schema is missing or writable by another role")
     expected = load_expected(root / "migrations/manifest.toml")
-    rows = parse_rows(query(connection, ROWS_SQL))
+    rows = parse_rows(query(connection, LEDGER_ROWS))
     least = len(expected) if complete else [e[0] for e in expected].index(LAUNCH_HEAD) + 1
     if not least <= len(rows) <= len(expected) or not compare(expected[:len(rows)], rows):
         raise ValueError("Production ledger is not a checksum-valid manifest prefix from the launch")
 
 
-def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):
-    """Run the shared all-pending runner in its own process group; kill the whole group at the deadline."""
+def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):  # the shared runner, own group
     command = command or [sys.executable, "-EsB", str(Path(__file__).resolve()), "successor-apply"]
+    if now() >= deadline:
+        raise ValueError("Approved window closed before the runner started")
     child = subprocess.Popen(command, env={**env, SECRET_ENV: url}, cwd=root, start_new_session=True)
     try:
         code = child.wait(timeout=max(0, deadline - now()))
@@ -190,7 +192,6 @@ def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):
 
 
 def migrate_successor(env, *, now=time.time, query=psql, apply=bounded_apply):
-    """Apply pending app migrations after launch, inside a reviewed window that follows a provider backup."""
     root = Path(__file__).resolve().parents[2]
     receipt = json.loads(env["PRODUCTION_DATABASE_ADMISSION"], object_pairs_hook=unique_fields)
     backup, window = receipt["backup"], receipt["window"]
