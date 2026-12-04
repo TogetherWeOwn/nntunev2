@@ -64,7 +64,7 @@ def seed_database(site, password, fixtures):
         COMMENT ON DATABASE "{db}" IS '{stamp}';
         REVOKE ALL ON DATABASE "{db}" FROM PUBLIC;
         CREATE ROLE "{runtime}" LOGIN PASSWORD '{password}' NOINHERIT CONNECTION LIMIT 3;
-        GRANT CONNECT ON DATABASE "{db}" TO "{runtime}";
+        GRANT CONNECT, CREATE ON DATABASE "{db}" TO "{runtime}";
         ALTER DATABASE "{db}" ALLOW_CONNECTIONS true;
     ''')
     admin = connection_env(os.environ['TEST_SITE_DATABASE_ADMIN_URL'])
@@ -82,7 +82,6 @@ def seed_database(site, password, fixtures):
             AND datname IN ('nntunev2_staging', 'nntunev2_production')
             AND has_database_privilege(datname, 'CONNECT');""").strip() != '0':
         raise ValueError('site runtime can connect to a shared database')
-    # The protected checkout supplies migrations. Apply DDL as the lane login.
     for entry in load_entries(Path('.')):
         if entry['target'] != 'app':
             continue
@@ -91,7 +90,8 @@ def seed_database(site, password, fixtures):
             raise ValueError('migration checksum mismatch')
         psql(application, transaction_body(data.decode()), single_transaction=True)
         psql(owner, insert_sql(entry['file'], entry['sha256'], 'test-site'), single_transaction=True)
-    psql(owner, 'CREATE TABLE public.test_site_audio (name text PRIMARY KEY, sha256 text NOT NULL);', single_transaction=True)
+    psql(owner, f'''REVOKE CREATE ON DATABASE "{db}" FROM "{runtime}";
+        CREATE TABLE public.test_site_audio (name text PRIMARY KEY, sha256 text NOT NULL);''', single_transaction=True)
     for name, _, digest in fixtures:
         psql(owner, f"INSERT INTO public.test_site_audio VALUES ('{name}', '{digest}');", single_transaction=True)
     return {'host': admin['PGHOST'], 'port': int(admin['PGPORT']), 'database': db,
