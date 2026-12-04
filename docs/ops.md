@@ -856,11 +856,9 @@ the ID serving and rollback versions bind. Then re-dispatch
 `ingest-hyperdrive` so the workflow reads it back.
 
 The [protected mirror reader plan](ops/personal-production.md#protected-musicbrainz-reader)
-gives staging and production separate read logins and uncached pools. They
-share the mirror's compute and availability with the dedicated replay writer.
-The pool split reserves connection headroom for replay and direct operations.
-The retired config ID stays retired. Production binding activation uses the
-new config after separate protected admission.
+uses separate uncached pools and read logins on the same origin. Both readers
+share compute and availability with replay. Production binding needs its own
+protected admission and new config ID.
 
 The two app pools share one PS-5 single-node cluster, alongside direct
 migrator/admin connections; they do **not** have independent branch allowances.

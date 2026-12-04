@@ -28,40 +28,29 @@ and [binding inventory](../ops.md#hyperdrive-bindings).
 ### Protected MusicBrainz reader
 
 Run the [reader provisioning workflow](../../.github/workflows/production-mb-reader.yml)
-under the production writer handoff after the grants rollback rehearsal and
-exact-commit release review. Schedule a short window between successful replay
-ticks. Set `PRODUCTION_MB_READER_SHA` and `PRODUCTION_MB_READER_WINDOW_END` in
-the production Environment. The end is a Unix timestamp before the next tick.
-Pin the verified branch ID and database OID there. Load the scoped direct
-mirror administrator and Cloudflare Hyperdrive credentials, existing staging
-login, and origin host as protected workflow inputs. The Hyperdrive token
-needs to edit both the staging and production pools for this phase.
+after the grant rollback rehearsal, exact-commit release review and writer handoff.
+In the production Environment, pin `PRODUCTION_MB_READER_SHA`, the verified branch
+ID and database OID, and `PRODUCTION_MB_READER_WINDOW_END` before the next replay
+tick (Unix time). Load the mirror admin credentials, staging login, origin host
+and Hyperdrive token with access to edit both pools.
 
-The two cache-disabled Hyperdrives each cap at five origin connections. The
-new reader role caps at six. Admission requires at least 22 general database
-slots, leaving ten for replay and direct operations after allowing one
-additional connection per pool. Provisioning checks the exact staging config
-before lowering its cap. It verifies the new login over `verify-full` TLS
-and confirms its effective catalogue grants before creating the production
-Hyperdrive. The SQL issuer creates `nntune_mb_production_reader` and grants
-catalogue access in one transaction. The new login defaults to read-only
-transactions.
+Each uncached pool caps at five and the production role at six. Of the 22
+required slots, ten remain for replay and direct operations after one extra
+connection per pool. The workflow verifies the staging config before capping
+it. It creates `nntune_mb_production_reader` with catalogue grants and read-only
+transaction defaults, then verifies grants over `verify-full` TLS before creating
+the production pool.
 
-Use the summary's Hyperdrive ID to read back the exact origin and login in
-protected custody. Expect `nntune_mb_production_reader.<branch-id>`. Pin the
-ID, origin host, `postgres` database, login, branch ID, and pool cap in the
-protected deployment. Recheck both staging readers after the pool change.
-Remove temporary provisioning custody after confirmation.
+Use the summary's ID to verify the origin and `nntune_mb_production_reader.<branch-id>`
+login in protected custody. Pin the ID, host, `postgres` database, login, branch ID
+and cap for deployment. Recheck both staging readers and withdraw temporary custody.
 
-If provisioning stops, reconcile the named role and config, and read back
-the staging cap before another dispatch. A previously created resource
-requires operator reconciliation. For rollback, withdraw any production
-binding through its protected deployment and verify it is absent. Remove the
-new Hyperdrive and confirm its origin sessions have drained. Using the same
-SQL issuer, revoke the reader's ten catalogue grants, schema usage and
-database connection, then drop the role in the same transaction. Read back
-the role's absence. Restore the recorded staging cap if needed and verify
-both staging readers and the replay timer after recovery.
+After a failure, reconcile the role, configs and staging cap before dispatching
+again. To roll back, remove the production binding through its protected deploy
+and verify removal. Delete the new Hyperdrive and confirm its sessions drained.
+Using the SQL issuer, revoke the ten table grants, schema usage and database
+connection, then drop the role in the same transaction and verify its absence.
+Restore the recorded staging cap if needed. Verify both readers and the timer.
 
 ## Protected first-launch phases
 
