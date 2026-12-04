@@ -1,13 +1,14 @@
 # Path floors. Sensitive wins on overlap and by default.
 # Globs are repo-relative and case-sensitive. * stays within a segment.
 # ** spans zero or more segments. A trailing slash covers descendants.
+# Security stems match compounds except in prose filenames.
 # See CONTRIBUTING.md for content-based escalation and review requirements.
 
 version: 2
 default_tier: sensitive
 
 sensitive_suffixes: [.sql, .lock, .lockb, .sh, .server.ts, .server.js, .server.mjs, .pem, .p12, .key]
-sensitive_stems: [webauthn, passkey, sigv4]
+sensitive_stems: [webauthn, passkey, sigv4, signin, login, apikey, privatekey]
 sensitive_names: [auth, authn, authz, authentication, authorization, authenticate,
   authenticated, authorize, authorized, oauth, reauth, reauthenticate,
   session, sessions, login, logout, signin, signup, passkey, passkeys, invite, invites, registration,
@@ -15,26 +16,25 @@ sensitive_names: [auth, authn, authz, authentication, authorization, authenticat
   entitlement, entitlements, membership, credential, credentials, secret, secrets,
   vault, crypto, encrypt, decrypt, encryption, keyring, keystore, signing, signer,
   signature, grant, grants, jwt, hmac, hkdf, nonce, oidc, mfa, totp, token, apikey, apikeys, cookie,
-  cookies, csrf, password, passwords, privilege, permissions, acl, rbac,
+  cookies, csrf, password, passwords, privilege, permission, permissions, role, roles, acl, rbac,
   access, cors, csp, security, privacy, admin, erasure, gdpr, retention,
-  migration, migrations, ruleset, rulesets, custody, backup, hyperdrive, gate]
+  migration, migrations, ruleset, rulesets, custody, backup, hyperdrive, gate,
+  key, keys, cert, tls, jwks, runbook, deploy, deployment, release, releases, launch,
+  production, authority, envelope, tenant, rotation, private, meter, redaction, yenc]
 
 tiers:
   # Add ordinary scopes for isolated UI, routine tests and pure implementation.
   # Mixed runtime directories and privileged automation stay T0 by default.
   ordinary: [
-    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/", "progress/",
+    "README.md", "ROADMAP.md", "LICENSE", ".gitignore", "docs/**/*.md", "progress/**/*.md",
     "apps/web/README.md", "apps/web/src/**/*.css", "apps/web/src/**/*.test.ts",
-    "apps/web/static/icons/", "apps/web/static/fonts/", "apps/web/static/placeholder-artwork.svg",
-    "crates/*/README.md", "crates/*/tests/", "crates/nntune-test-*/",
-    "crates/nntune-popular-feed/src/matching*", "crates/nntune-popular-feed/src/plan*",
-    "workers/*/tests/", "workers/*/README.md",
-    "workers/stream/src/yenc.rs",
-    "containers/genre-*/", "containers/*/README.md", "containers/*/tests/",
-    "e2e/README.md", "fixtures/subsonic/", "fixtures/synthetic-audio/",
+    "apps/web/static/icons/*.png", "apps/web/static/fonts/*.woff2",
+    "crates/nntune-core/tests/flac_boundaries.rs", "crates/nntune-test-music-source/",
+    "workers/api/tests/", "workers/api/README.md", "workers/stream/tests/", "workers/stream/README.md",
+    "containers/genre-extract/extract.py",
+    "e2e/README.md", "fixtures/subsonic/getAlbum.json", "fixtures/synthetic-audio/player-seek/seek-fixture.wav",
     "scripts/genre_root_coverage.py", "scripts/test_genre_root_coverage.py",
     ".github/scripts/test_docs_citation_lint.py", ".github/scripts/test_docs_link*.py",
-    ".github/scripts/test_report_worker_wasm_*.py", "ci/test_incident_report.py",
   ]
 
   sensitive:
@@ -68,10 +68,7 @@ tiers:
     - "docs/adr/"
     - "docs/ops.md"
     - "docs/ops/"
-    - "docs/first-private-music-launch.md"
-    - "docs/production-database-bootstrap.md"
-    - "docs/database-restore-runbook.md"
-    - "docs/design/verified-email-change.md"
+    - "docs/design/"
     - "docs/deletion-grace-period-copy-deck.md"
 
     # Build inputs that can affect artifacts or execute in privileged jobs.
@@ -79,7 +76,7 @@ tiers:
     - "**/Cargo.lock"
     - "**/package.json"
     - "**/package-lock.json"
-    - "**/pnpm-lock.yaml"
+    - "**/*lock*.y*ml"
     - "**/pnpm-workspace.yaml"
     - "**/deny.toml"
     - "release-please-config.json"
@@ -104,15 +101,12 @@ tiers:
     - "e2e/scripts/"
     - "e2e/tests/"
     - "fixtures/cc0/"
-    # These files run in builds or suites that receive fixture R2 credentials.
-    - "apps/web/src/**/*.svelte"
+    # Web and ingest fixture jobs run with credentials. Unlisted sources stay T0.
     - "apps/web/tests/"
     - "apps/web/playwright*.config.*"
     - "workers/ingest/src/"
     - "workers/ingest/tests/"
     - "crates/nntune-core/src/"
-    - "crates/nntune-test-fixtures/src/"
-    - "crates/nntune-test-nntp/src/"
     - "containers/mb-import/*deploy*"
     - "containers/mb-import/mirror-approvals.json"
     - "containers/mb-import/pg-env.sh"
@@ -125,10 +119,9 @@ tiers:
     - "**/db/"
     - "**/migrations/"
     - "**/*_key.*"
-    - "workers/**/keys.*"
     - "workers/**/tokens.*"
     - "**/tests/support/"
-    - "workers/api/tests/api_acceptance.py"
+    - "workers/api/tests/*api_acceptance.py"
     - "workers/api/tests/fixtures/"
     - "workers/api/tests/*storage_digest*"
     - "workers/api/tests/*staging*"
@@ -141,11 +134,9 @@ tiers:
     - "apps/web/src/env.ts"
     - "apps/web/src/hooks.*"
     - "apps/web/src/service-worker.*"
-    - "apps/web/src/routes/+layout.svelte"
     - "apps/web/src/routes/**/+server.*"
     - "apps/web/src/routes/**/+layout.server.*"
     - "apps/web/src/routes/**/+page.server.*"
-    - "apps/web/src/routes/settings/+page.svelte"
     - "apps/web/src/lib/api/client.ts"
     - "apps/web/src/lib/library/cache.ts"
     - "apps/web/src/lib/library/refresh.ts"
