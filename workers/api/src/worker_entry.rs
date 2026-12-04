@@ -8620,12 +8620,28 @@ impl Drop for AbortMailOnDrop {
     }
 }
 
+fn production_mail_relay_url(url: &str) -> bool {
+    let Some(account) = url
+        .strip_prefix("https://nntune-mail-relay.")
+        .and_then(|host| host.strip_suffix(".workers.dev/send"))
+    else {
+        return false;
+    };
+    // Traces record the outbound URL. Only the relay's account DNS label can vary.
+    let bytes = account.as_bytes();
+    bytes.len() <= 63
+        && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
 impl Mailer for WebhookMailer {
     async fn send_magic_link(&self, email: &str, token: &str) -> Result<(), StoreError> {
         let url = env_string(&self.env, "EMAIL_WEBHOOK_URL").ok_or(StoreError)?;
-        // The webhook is operator-provisioned config, must be https, and
-        // is the email provider boundary: the link goes only there.
-        if !url.starts_with("https://") {
+        let production = self.origin == "https://nntune.com";
+        if !url.starts_with("https://") || (production && !production_mail_relay_url(&url)) {
             return Err(StoreError);
         }
         let body = magic_link_payload(&self.origin, email, token).to_string();
@@ -8641,6 +8657,9 @@ impl Mailer for WebhookMailer {
         init.with_method(Method::Post)
             .with_headers(headers)
             .with_body(Some(body.into()));
+        if production {
+            init.with_redirect(worker::RequestRedirect::Error);
+        }
         let request = Request::new_with_init(&url, &init).map_err(|_| StoreError)?;
         let controller = worker::AbortController::default();
         let signal = controller.signal();
@@ -10358,6 +10377,23 @@ mod billing_store_postgres_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_mail_relay_url_requires_a_credential_free_send_endpoint() {
+        let url = "https://nntune-mail-relay.example-account.workers.dev/send";
+        assert!(production_mail_relay_url(url));
+        for rejected in [
+            format!("{url}/secret"),
+            format!("{url}?secret=sample"),
+            format!("{url}#sample"),
+            url.replace("https://", "https://user:sample@"),
+            url.replace(".workers.dev", ".workers.dev:443"),
+            url.replace("example-account", "wrong.account"),
+            url.replace("example-account", "-not-a-dns-label"),
+        ] {
+            assert!(!production_mail_relay_url(&rejected));
+        }
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[tokio::test]

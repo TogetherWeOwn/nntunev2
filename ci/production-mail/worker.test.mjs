@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import worker from './worker.mjs';
-import { fenceReplacement, finishPublish, prepare, relayConfig, verifyReplacement } from './release.mjs';
+import { fenceReplacement, finishPublish, prepare, relayConfig, setObservability, verifyReplacement } from './release.mjs';
 
 const bearer = 'a'.repeat(64);
 const owner = 'owner@example.invalid';
@@ -72,10 +72,61 @@ test('relay deployment has distinct targets and a fixed production recipient', (
   assert.notEqual(prod.name, staging.name);
   assert.equal(prod.main, staging.main);
   assert.equal(prod.preview_urls, false);
-  assert.equal(prod.observability.enabled, false);
+  assert.deepEqual(prod.observability, {
+    enabled: true, head_sampling_rate: 1, redact_query_string: true,
+    logs: { enabled: true, head_sampling_rate: 1, invocation_logs: true, persist: true },
+    traces: { enabled: true, head_sampling_rate: 1, persist: true },
+  });
+  assert.deepEqual(staging.observability, prod.observability);
   assert.deepEqual(prod.send_email, [{ name: 'EMAIL', destination_address: owner }]);
   assert.equal(staging.send_email, undefined);
   assert.throws(() => relayConfig({ ...input, production: false, recipient: owner }), /recipient differs/);
+});
+
+test('relay telemetry updates and restores settings on the exact live version', async () => {
+  const account = 'a'.repeat(32);
+  const pin = { worker_id: 'b'.repeat(32), deployment_id: '00000000-0000-4000-8000-000000000001',
+    version_id: '00000000-0000-4000-8000-000000000002', build_sha: sha };
+  const env = { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN: JSON.stringify({ ...pin, enabled: true }) };
+  const base = `/accounts/${account}/workers`;
+  const path = base + '/scripts/nntune-mail-relay';
+  const fixtures = new Map([
+    [base + '/workers?per_page=50&page=1', [{ name: 'nntune-mail-relay', id: pin.worker_id }]],
+    [path + '/subdomain', { enabled: true, previews_enabled: false }],
+    [path + '/deployments', { deployments: [{ id: pin.deployment_id, strategy: 'percentage',
+      versions: [{ version_id: pin.version_id, percentage: 100 }] }] }],
+    [path + '/versions/' + pin.version_id, { id: pin.version_id, resources: {
+      bindings: [{ name: 'BUILD_SHA', text: sha }],
+    } }],
+    [path + '/settings', { observability: null }],
+  ]);
+  const writes = [];
+  let drift = false;
+  const api = async (target, method = 'GET', body) => {
+    if (method === 'PATCH') {
+      assert.equal(target, path + '/script-settings');
+      writes.push(body);
+      if (!drift) fixtures.set(path + '/settings', body);
+      return { result: fixtures.get(path + '/settings') };
+    }
+    assert.equal(method, 'GET');
+    assert.ok(fixtures.has(target));
+    return { result: fixtures.get(target) };
+  };
+  await setObservability(env, api, true);
+  await assert.rejects(setObservability({
+    ...env, PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN: JSON.stringify({ ...pin, worker_id: 'c'.repeat(32), enabled: true }),
+  }, api, true), /Worker differs/);
+  await assert.rejects(setObservability(env, api, false), /mode differs/);
+  assert.deepEqual(writes, [{ observability: relayConfig({ production: true, recipient: owner, sha, account }).observability }]);
+  await setObservability({
+    ...env, PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN: JSON.stringify({ ...pin, enabled: false }),
+  }, api, false);
+  assert.deepEqual(writes.at(-1), { observability: {
+    enabled: false, logs: { enabled: false, invocation_logs: false }, traces: { enabled: false },
+  } });
+  drift = true;
+  await assert.rejects(setObservability(env, api, true), /telemetry settings differ/);
 });
 
 test('relay replacement requires the exact fenced owner-only version', async t => {

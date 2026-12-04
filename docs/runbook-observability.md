@@ -19,13 +19,21 @@ applies the reviewed `apps/web/wrangler.toml` block after every read-only gate
 and verifies it before upload. A rollback keeps it; the next promotion reapplies
 an unverified write. To switch Logs or Traces off, change the block and promote.
 
-Automatic fetch spans can include outbound URL paths. Before enabling
-API traces, verify that each environment's mail endpoint keeps its credential in the
-authorization header. Legacy ingest accepts provider-supplied NZB and indexer
-URLs, which can carry credentials in their paths. Its Worker uses invocation
-logs with query redaction while that outbound path exists. The staging alert
+Automatic fetch spans can include outbound URL paths. The production API only
+sends mail to the relay's fixed `/send` endpoint over HTTPS, refuses redirects
+and sends the credential in the authorization header. Legacy ingest accepts
+provider-supplied NZB and indexer URLs, which can carry credentials in their
+paths. Its Worker uses invocation logs with query redaction while that outbound
+path exists. The staging alert
 consumer has a credential-bearing Discord webhook path. The retired YouTube
 spike has no serving deployment.
+
+The protected mail relay workflow applies full-rate logs and traces on publish.
+For a serving relay, use its `observability-on` phase with the reviewed
+`PRODUCTION_MAIL_RELAY_OBSERVABILITY_PIN` (Worker, deployment, version, build
+and desired `enabled` state).
+The settings update keeps the existing version and hostname. The matching
+`observability-off` phase restores telemetry to disabled on the same live pin.
 
 The web Worker adds the same-origin loader
 [`rum-init.js`](../apps/web/static/rum-init.js) to every page it renders when
