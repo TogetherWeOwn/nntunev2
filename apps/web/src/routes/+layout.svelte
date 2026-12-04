@@ -33,6 +33,7 @@
 	import Icon from '#lib/design/Icon.svelte';
 	import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 	import '../app.css';
+	import '#lib/shell/public.css';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
@@ -199,7 +200,7 @@
 	// native links only: the shell never fetches, uploads or processes
 	// anything by itself; the only request it can ever send is the sign-out
 	// POST behind the account menu's Sign out control.
-	const isPublicRoute = $derived(isPublicPath(page.route.id ?? page.url.pathname));
+	const isPublicRoute = $derived(page.route.id === null || isPublicPath(page.route.id));
 
 	type PrimaryDestination = 'home' | 'search' | 'library';
 
@@ -451,22 +452,21 @@
 <a class="skip-link" href="#main-content" onclick={focusMain}>Skip to content</a>
 
 {#if isPublicRoute}
-	<header class="nt-public nt-wrap" data-testid="shell-topbar">
-		{@render brand('/')}
-		<div class="nt-public-links">
-			<a href="/pricing">Pricing</a>
-			<a href="/login">Log in</a>
-		</div>
-		<!-- Same device-local control as the app top bar (one instance per
-			page: the shells never co-render). Signed-out routes keep the
-			theme switcher so the appearance journey stays intact. -->
-		<div class="nt-appearance">
-			<label for="nt-appearance-select">Appearance</label>
-			<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
-				<option value="system">System</option>
-				<option value="light">Light</option>
-				<option value="dark">Dark</option>
-			</select>
+	<header class="nt-public-topbar" data-testid="shell-topbar">
+		<div class="nt-public-container nt-public-topbar-inner">
+			{@render brand('/')}
+			<nav class="nt-public-nav" aria-label="Public">
+				<a href="/pricing" aria-current={page.route.id === '/pricing' ? 'page' : undefined}>Pricing</a>
+				<a href="/login" aria-current={page.route.id === '/login' ? 'page' : undefined}>Log in</a>
+			</nav>
+			<div class="nt-appearance nt-public-appearance">
+				<label for="nt-appearance-select">Appearance</label>
+				<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
+					<option value="system">System</option>
+					<option value="light">Light</option>
+					<option value="dark">Dark</option>
+				</select>
+			</div>
 		</div>
 	</header>
 	{@render children()}
@@ -638,27 +638,6 @@
 		border-radius: .62rem;
 		background: var(--nt-accent);
 		color: var(--nt-accent-fg);
-	}
-
-	.nt-public {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
-		justify-content: space-between;
-		gap: var(--nt-space-2) var(--nt-space-4);
-		padding-block: var(--nt-space-2);
-		border-bottom: 1px solid var(--nt-border);
-	}
-
-	.nt-public-links {
-		display: flex;
-		align-items: center;
-		gap: var(--nt-space-2) var(--nt-space-3);
-	}
-
-	.nt-public-links a {
-		color: var(--nt-fg-muted);
-		text-decoration: none;
 	}
 
 	.nt-topbar {

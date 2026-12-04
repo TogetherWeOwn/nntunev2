@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import Icon from '#lib/design/Icon.svelte';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 
 	const status = $derived(page.status);
@@ -16,7 +17,8 @@
 	/>
 </svelte:head>
 
-<main class="nt-wrap" data-testid="error-page">
+<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack" data-testid="error-page">
+	<span class="nt-public-icon"><Icon name="alert-triangle" /></span>
 	<h1>{isNotFound ? '404 — Page not found' : `${status} — Something went wrong`}</h1>
 	<p role={isNotFound ? undefined : 'alert'}>
 		{isNotFound
@@ -26,19 +28,11 @@
 	{#if page.error?.request_id}
 		<p><ErrorReference reference={page.error.request_id} /></p>
 	{/if}
-	<p>
+	<div class="nt-public-actions">
 		{#if !isNotFound}
 			<button class="nt-button" type="button" onclick={() => window.location.reload()}>Reload</button>
 		{/if}
 		<a class="nt-button" href="/library">Back to your library</a>
 		<a class="nt-button nt-button--ghost" href="/login">Sign in</a>
-	</p>
+	</div>
 </main>
-
-<style>
-	button {
-		font: inherit;
-		border: 0;
-		cursor: pointer;
-	}
-</style>

@@ -214,13 +214,13 @@
 	<meta name="description" content="Create your NNTune account with a passkey. If you need a subscription, choose an account plan after signup." />
 </svelte:head>
 
-<main class="nt-wrap">
+<main class="nt-public-container nt-public-page nt-public-page--narrow nt-public-card nt-public-stack">
 	<h1>Get started</h1>
 	<p>
 		Create your account with a passkey. If you received an invite, enter its code before requesting an email code.
 	</p>
 	{#if status === 'code-sent' || status === 'finishing' || status === 'code-error' || status === 'dismissed' || status === 'created'}
-		<form method="post" onsubmit={finishAccount}>
+		<form class="nt-public-form" method="post" onsubmit={finishAccount}>
 			<p id="signup-code-guidance" role="status">
 				We emailed a sign-in link and a code to {email.trim()} — enter the code here to
 				prove the address is yours, then touch your security key when asked. (Don't use
@@ -275,7 +275,7 @@
 		</form>
 	{:else}
 		{#if inviteFromLink}<p role="status">Invite link added. Enter your email to get started.</p>{/if}
-		<form method="post" onsubmit={startAccount}>
+		<form class="nt-public-form" method="post" onsubmit={startAccount}>
 			<label for="signup-email">
 				Email
 				<input
@@ -324,23 +324,3 @@
 	{/if}
 	<p>Already have an account? <a href="/login">Sign in</a>.</p>
 </main>
-
-<style>
-	form {
-		display: grid;
-		gap: var(--nt-space-2);
-		max-width: 28rem;
-		margin-block: var(--nt-space-2);
-	}
-	label {
-		display: grid;
-		gap: var(--nt-space-1);
-		font-weight: 600;
-	}
-	input {
-		padding: var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius);
-		font: inherit;
-	}
-</style>
