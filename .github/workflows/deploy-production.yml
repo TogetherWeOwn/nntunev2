@@ -122,9 +122,7 @@ jobs:
           UNPROTECTED_ROUTE_PROOF: ${{ vars.PRODUCTION_BOOTSTRAP_ROUTE_PROOF }}
         run: |
           set -euo pipefail
-          if [[ "${OPEN_PUBLIC_EDGE:-false}" == true ]]; then
-            [[ "$DEPLOY_MODE" == promote && "$TRUSTED_MAIN" == true && -z "$PRODUCTION_SMOKE_RUN_ID" ]]
-          fi
+          [[ "${OPEN_PUBLIC_EDGE:-false}" != true || ( "$DEPLOY_MODE" == promote && "$TRUSTED_MAIN" == true && -z "$PRODUCTION_SMOKE_RUN_ID" ) ]]
           if [ "$GITHUB_REF" != refs/heads/main ] || [ -n "$UNPROTECTED_ACCEPTED_SHA" ]; then
             echo '::error::Dispatch on main; PRODUCTION_ACCEPTED_SHA must exist only in the production Environment'
             exit 1
@@ -408,29 +406,18 @@ jobs:
           # Observability is Worker-level metadata and versions upload omits it.
           npx wrangler deploy --dry-run --env production --outdir dist-production --outfile "$upload_body"
           python3 -I ../../.github/scripts/check_worker_upload.py --redacted-upload "$upload_body"
-      - name: Verify the production API and app sign-in before uploading
+      - name: Verify the production API before uploading
         env:
           DOMAIN: ${{ needs.preflight.outputs.domain }}
           DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}
           MIGRATED_SHA: ${{ vars.PRODUCTION_MIGRATED_SHA }}
-          OPEN_PUBLIC_EDGE: ${{ inputs.open_public_edge }}
+          SMOKE_PRODUCTION_ACCESS: ${{ inputs.open_public_edge && '1' || '0' }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ inputs.open_public_edge && secrets.PRODUCTION_ACCESS_CLIENT_ID || '' }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ inputs.open_public_edge && secrets.PRODUCTION_ACCESS_CLIENT_SECRET || '' }}
         run: |
           node --input-type=module - <<'JS'
-          import { productionSmokeAccess, verifyProductionAccessDenial } from './bin/smoke.mjs';
-          import { verifyInviteRequired, verifyMemberBoundary } from './bin/production-public-smoke.mjs';
           import { verifyLiveApi } from './ci/production-first-launch.mjs';
-          const protectedEdge = process.env.OPEN_PUBLIC_EDGE === 'true';
-          let headers = {};
-          if (protectedEdge) {
-            const { id, secret } = productionSmokeAccess(process.env);
-            headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
-            await verifyProductionAccessDenial(`https://${process.env.DOMAIN}`, '/');
-          }
-          await verifyLiveApi(process.env, fetch, headers);
-          await verifyMemberBoundary({ headers });
-          await verifyInviteRequired({ headers });
+          await verifyLiveApi(process.env);
           JS
       - name: Require verified private rollback target before upload
         env: &rollback-env

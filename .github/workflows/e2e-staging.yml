@@ -198,6 +198,10 @@ jobs:
             rm -- test-results/junit.xml
           fi
 
+      - name: Check both production homepages
+        if: always() && !cancelled() && github.event_name == 'schedule'
+        run: node bin/production-public-smoke.mjs
+
       # No NZB is staged for this run: the secret-held real-NZB leg is
       # retired under the CC0-only fixture rule
       # (docs/fixture-audio-licences.md) and user NZB ingest itself is
