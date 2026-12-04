@@ -1,4 +1,6 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
+	import Icon from '#lib/design/Icon.svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
@@ -68,10 +70,10 @@
 	<title>Search — NNTune</title>
 </svelte:head>
 
-<main class="nt-wrap" id="main-content">
-	<h1>Search</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact" id="main-content">
+	<h1 class="nt-workbench-title">Search</h1>
 
-	<form role="search" aria-labelledby="library-search-label" onsubmit={onSubmit}>
+	<form class="search-form" role="search" aria-labelledby="library-search-label" onsubmit={onSubmit}>
 		<label id="library-search-label" for="search-field">Search your library</label>
 		<input
 			id="search-field"
@@ -80,10 +82,11 @@
 			autocomplete="off"
 			bind:value={draft}
 		/>
-		<button type="submit">Search</button>
+		<button class="nt-button" type="submit"><Icon name="search" size={18} />Search</button>
 	</form>
 
-	<p role="status" aria-atomic="true" class:nt-visually-hidden={!statusMessage}>{statusMessage}</p>
+	<p role="status" aria-atomic="true" class:nt-visually-hidden={!statusMessage}
+		class:nt-signed-empty={!loading && !!statusMessage && results.length === 0}>{statusMessage}</p>
 	{#if !loading}
 		{#if requiresSignIn}
 			<p>
@@ -95,13 +98,13 @@
 				<button type="button" onclick={() => refresher.refresh()}>Retry</button>
 			</div>
 		{:else if libraryUnavailable}
-			<p>Your library is not available yet.</p>
+			<p class="nt-signed-empty">Your library is not available yet.</p>
 		{:else if trimmed.length === 0}
-			<p>Type above to search your library by title or artist.</p>
+			<p class="nt-signed-empty">Type above to search your library by title or artist.</p>
 		{:else if results.length > 0}
-			<ul>
+			<ul class="nt-signed-list" role="list">
 				{#each results as item (libraryItemKey(item))}
-					<li>{displayTitle(item)}{displayArtist(item) ? ` — ${displayArtist(item)}` : ''}</li>
+					<li><strong>{displayTitle(item)}</strong>{displayArtist(item) ? ` — ${displayArtist(item)}` : ''}</li>
 				{/each}
 			</ul>
 		{/if}
@@ -109,6 +112,16 @@
 </main>
 
 <style>
+	.search-form {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: var(--nt-space-2);
+		max-inline-size: 32rem;
+	}
+	.search-form label {
+		grid-column: 1 / -1;
+		font-weight: var(--nt-weight-strong);
+	}
 	.nt-visually-hidden {
 		position: absolute;
 		width: 1px;

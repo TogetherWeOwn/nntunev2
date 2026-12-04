@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from '#lib/design/Icon.svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { onMount } from 'svelte';
 	import { ApiClient, ApiError } from '../api/client.js';
@@ -127,7 +128,7 @@
 </script>
 
 <section aria-labelledby="liked-songs-heading">
-	<h2 id="liked-songs-heading">Liked Songs</h2>
+	<h2 class="nt-workbench-heading" id="liked-songs-heading">Liked Songs</h2>
 	{#if phase === 'loading'}
 		<p role="status">Loading your liked songs…</p>
 	{:else if phase === 'sign-in'}
@@ -137,9 +138,9 @@
 		<button class="nt-button nt-button--ghost" type="button" onclick={load}>Retry liked songs</button>
 	{:else}
 		{#if songs.length === 0}
-			<p>No songs saved to this account yet.</p>
+			<p class="nt-signed-empty">No songs saved to this account yet.</p>
 		{:else}
-			<ul>
+			<ul class="nt-signed-list" role="list">
 				{#each songs as song (song.targetId)}
 					<li>{(shelfBinding === libraryBinding && titles.get(song.targetId)) || 'Unknown track'}</li>
 				{/each}
@@ -148,6 +149,7 @@
 		{#if canImport || importing || feedback}
 			{#if canImport}<p>Import favorites from this device into your signed-in account.</p>{/if}
 			<button class="nt-button" type="button" onclick={importLikes} aria-disabled={importing || !canImport}>
+				<Icon name="upload" size={18} />
 				{importing ? 'Importing…' : 'Import device favorites'}
 			</button>
 		{/if}

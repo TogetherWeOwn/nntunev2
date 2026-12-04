@@ -83,7 +83,7 @@
 </script>
 
 <section aria-labelledby="recent-plays-heading">
-	<h2 id="recent-plays-heading">Recently played</h2>
+	<h2 class="nt-workbench-heading" id="recent-plays-heading">Recently played</h2>
 	{#if view.kind === 'loading'}
 		<p role="status">Loading listening history…</p>
 	{:else if view.kind === 'sign-in'}
@@ -95,9 +95,9 @@
 		<button type="button" onclick={load}>Retry</button>
 	{:else if view.kind === 'ready'}
 		{#if view.plays.length === 0}
-			<p>No recent plays yet.</p>
+			<p class="nt-signed-empty">No recent plays yet.</p>
 		{:else}
-			<ul>
+			<ul class="nt-signed-list" role="list">
 				{#each view.plays as play (play.key)}
 					<li>
 						{view.titles.get(play.trackId) ?? 'Unknown track'} —

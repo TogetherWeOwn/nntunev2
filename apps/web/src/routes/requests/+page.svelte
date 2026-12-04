@@ -1,4 +1,6 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
+	import Icon from '#lib/design/Icon.svelte';
 	import { onMount, tick, untrack } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import {
@@ -323,8 +325,8 @@
 	{/if}
 {/snippet}
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Track requests</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Track requests</h1>
 	{#if error}
 		<p role="alert">{error}</p>
 		{#if signedOut}<p><a href="/login">Log in</a></p>{/if}
@@ -355,14 +357,16 @@
 
 		{#if release}
 			<section aria-labelledby="release-heading">
-				<h2 id="release-heading" tabindex="-1" bind:this={releaseHeading}>{release.release.title}</h2>
+				<h2 class="nt-workbench-heading release-heading" id="release-heading" tabindex="-1" bind:this={releaseHeading}>
+					<Icon name="disc-3" size={24} />{release.release.title}
+				</h2>
 				<p>{release.release.artist_name ?? 'Unknown artist'}{release.release.year ? ` · ${release.release.year}` : ''}</p>
 				<div class="row">
 					<span>Whole release</span>
 					{@render action('release', release.release.mbid, release.release.title, release.release)}
 				</div>
 				{#if release.tracks.length}
-					<ol class="tracks">
+					<ol class="tracks nt-signed-list" role="list">
 						{#each release.tracks as track (`${track.medium_no}-${track.track_no}-${track.recording_mbid}`)}
 							<li class="row">
 								<span class="num">{track.medium_no > 1 ? `${track.medium_no}-` : ''}{track.track_no}</span>
@@ -373,15 +377,15 @@
 						{/each}
 					</ol>
 				{:else}
-					<p>This release has no listed tracks.</p>
+					<p class="nt-signed-empty">This release has no listed tracks.</p>
 				{/if}
 				<p><button type="button" class="nt-button nt-button--ghost" onclick={backToResults}>Back to results</button></p>
 			</section>
 		{:else if results}
 			<section aria-labelledby="results-heading">
-				<h2 id="results-heading">Results</h2>
+				<h2 class="nt-workbench-heading" id="results-heading">Results</h2>
 				{#if results.length}
-					<ul class="results">
+					<ul class="results nt-signed-list" role="list">
 						{#each results as hit (hit.mbid)}
 							<li>
 								<button type="button" id={`result-${hit.mbid}`} class="link" aria-disabled={!!request} onclick={() => openRelease(hit)}>
@@ -392,7 +396,7 @@
 						{/each}
 					</ul>
 				{:else}
-					<p>No releases match that search.</p>
+					<p class="nt-signed-empty">No releases match that search.</p>
 				{/if}
 			</section>
 		{/if}
@@ -400,7 +404,7 @@
 
 	{#if summary && !error}
 		<section aria-labelledby="mine-heading">
-			<h2 id="mine-heading" tabindex="-1">Your requests</h2>
+			<h2 class="nt-workbench-heading" id="mine-heading" tabindex="-1">Your requests</h2>
 			{#if summary.requests.length}
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to scroll the table.) -->
 				<div class="table" tabindex="0" role="region" aria-labelledby="mine-caption">
@@ -432,13 +436,18 @@
 					</table>
 				</div>
 			{:else}
-				<p>You haven’t requested anything yet.</p>
+				<p class="nt-signed-empty">You haven’t requested anything yet.</p>
 			{/if}
 		</section>
 	{/if}
 </main>
 
 <style>
+	.release-heading {
+		display: flex;
+		align-items: center;
+		gap: var(--nt-space-2);
+	}
 	section { border-top: 1px solid var(--nt-border); padding-block: var(--nt-space-3); margin-top: var(--nt-space-3); }
 	label { display: block; font-weight: 600; }
 	.controls { display: flex; flex-wrap: wrap; gap: var(--nt-space-2); margin-block: var(--nt-space-2); }

@@ -113,7 +113,7 @@
 </svelte:head>
 
 <main>
-	<h1>Account security</h1>
+	<h1 class="nt-workbench-title">Account security</h1>
 	<p>Sign out of this browser or end every active session on your account.</p>
 
 	{#if data.sessionCheckFailed}
@@ -129,7 +129,7 @@
 		</p>
 	{/if}
 
-	<div class="actions">
+	<div class="actions nt-signed-card">
 		<button type="button" onclick={signOut} disabled={busy !== null}>
 			{busy === 'local' ? 'Signing out…' : 'Sign out'}
 		</button>

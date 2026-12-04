@@ -266,11 +266,11 @@
 {/snippet}
 
 <main>
-	<h1 bind:this={heading} tabindex="-1">Invites</h1>
+	<h1 class="nt-workbench-title" bind:this={heading} tabindex="-1">Invites</h1>
 	<p>Create a single-use signup link for someone you’d like to invite to NNTune.</p>
 	<p>Invites are available to eligible paid members during an open invite window.</p>
 	<section aria-labelledby="invite-summary-heading">
-		<h2 id="invite-summary-heading">Invite summary</h2>
+		<h2 class="nt-workbench-heading" id="invite-summary-heading">Invite summary</h2>
 		{#if summary.kind === 'ready'}
 			{@const { paid_seconds, required_paid_seconds, entitled, eligible, per_window_limit, open_window, next_window } = summary.data}
 			<p>Paid progress: {months(paid_seconds)} of {months(required_paid_seconds)} months. One policy month is 30 days.</p>
@@ -301,7 +301,7 @@
 	</section>
 	{#if invite}
 		<section aria-labelledby="new-invite-heading">
-			<h2 id="new-invite-heading">Your invite link</h2>
+			<h2 class="nt-workbench-heading" id="new-invite-heading">Your invite link</h2>
 			<p id="invite-link-help">
 				Share this link privately. Copy it before leaving: once hidden, it can’t be shown again.
 			</p>
@@ -325,9 +325,9 @@
 	{#if summary.kind !== 'loading' && summary.fence}
 		{@const fence = summary.fence}
 		<section aria-labelledby="invite-history-heading">
-			<h2 id="invite-history-heading">Issued invites</h2>
+			<h2 class="nt-workbench-heading" id="invite-history-heading">Issued invites</h2>
 			{#if inviteHistory?.invites.length}
-				<ul class="history-list" role="list">
+				<ul class="history-list nt-signed-list" role="list">
 					{#each inviteHistory.invites as row}
 						<li>
 							<strong>{statusLabels[row.status]}</strong><br />
