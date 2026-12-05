@@ -241,6 +241,7 @@ class IdentityTests(unittest.TestCase):
         wiring = (Path(__file__).parents[1] / "workflows/deploy.yml").read_text()
         deploy, report = wiring.split("- name: Deploy api to staging\n", 1)[1].split("- name: Record API deployment outcome\n", 1)
         hook = " ".join(dedent(deploy.split("postCommands: >-\n", 1)[1].split("\n      #", 1)[0]).splitlines())
+        hook = hook.replace("${{ needs.gate.outputs.release_sha || github.sha }}", SHA)
         # A YAML block ends at the next less-indented line, not a blank line.
         block = report.split("        run: |\n", 1)[1]
         script = dedent(re.split(r"\n(?= {0,9}\S)", block, maxsplit=1)[0])
@@ -270,6 +271,7 @@ class IdentityTests(unittest.TestCase):
             with self.subTest(status=status, rc=rc, payload=payload), TemporaryDirectory() as temp:
                 output, summary, probe = (Path(temp, name) for name in ("output", "summary", "python3"))
                 probe.write_text(f"#!/bin/sh\n[ \"$*\" = '-I ../../.github/scripts/staging_api_identity.py' ] || exit 2\n"
+                                 f"[ \"$GITHUB_SHA\" = '{SHA}' ] || exit 2\n"
                                  f"printf '%s\\n' '{payload}'\nexit {rc}\n")
                 probe.chmod(0o700)
                 env = {"PATH": f"{temp}:{identity.os.defpath}", "RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),

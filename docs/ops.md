@@ -1627,14 +1627,12 @@ Record the recovery entry point, operator, triggers and 30-minute watch before p
 ### Post-cutover releases
 
 Once the apex is routed, `production-first-launch` refuses `migrate` and `api`.
-Cut a green `main` SHA after [release approval](../CONTRIBUTING.md#production-releases).
-Set repo variables `RELEASE_STAGING_HOLD_STARTED_AT` to `date +%s` and `RELEASE_STAGING_HOLD_SHA` to the candidate.
-Drain prior staging writers and turn off the private journey, playback, upload and Stream arms.
-Run `gh workflow run deploy.yml -R TogetherWeOwn/nntunev2 --ref main -f release_sha="$sha"`.
-Pass its `staging_release_run_id` to app migration, API and Web. An existing green push deploy
-can also qualify if staging still serves the held SHA and source checks pass.
-Dispatch production from protected `main` using the held ancestor with matching workflow bytes.
-CI warns after two hours. Clear both variables at HANDBACK to resume main-push staging deploys.
+After [release approval](../CONTRIBUTING.md#production-releases), cut a green `main` SHA.
+Set repo variables `RELEASE_STAGING_HOLD_SHA` to the candidate and `RELEASE_STAGING_HOLD_STARTED_AT` to `date +%s`.
+Drain staging writers and turn off the private journey, playback, upload and Stream arms.
+Run `gh workflow run deploy.yml -R TogetherWeOwn/nntunev2 --ref main -f release_sha="$sha"` and pass its `staging_release_run_id` to app migration, API and Web.
+A green push deploy can qualify while it still serves the held SHA and passes source checks.
+Dispatch from protected `main` with matching workflow bytes. CI warns at two hours. Clear both variables at HANDBACK.
 
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
@@ -1668,11 +1666,9 @@ CI warns after two hours. Clear both variables at HANDBACK to resume main-push s
    Environment, then dispatch `deploy-production` `promote` without a smoke run.
    (`first-launch-smoke` selects the retired first-launch smoke receipt, whose
    enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
-   verify-release`) checks the hold, exact-SHA CI, ordered Web and API deploys and full
-   journey, and live staging SHAs. Intervening writers, producer or policy drift, and
-   changed migration manifests invalidate qualification. After a failed comparison restore,
-   run protected `restore` before setting the hold, then qualify a fresh deploy and
-   pass `staging_restoration_run_id` to each release phase.
+   verify-release`) checks the hold, exact-SHA CI, Web and API deploys followed by the full journey, and live staging SHAs.
+   Intervening writers, producer or policy drift, and migration manifest changes invalidate qualification.
+   After a failed comparison restore, run protected `restore` before the hold. Requalify and pass `staging_restoration_run_id` to each phase.
 
    The upload refuses unless `/healthz` already serves the SHA. Custody uses
    `maintenance` for the first application promotion and `previous` afterwards;

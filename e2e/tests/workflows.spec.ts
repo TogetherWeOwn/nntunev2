@@ -2675,7 +2675,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     );
     // Api lane without the public BUILD_SHA var: records would render
     // "unknown" instead of the deploy SHA.
-    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ github.sha }}', '');
+    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ needs.gate.outputs.release_sha || github.sha }}', '');
     // Api lane without the generated-config parity pin: a mis-set
     // HYPERDRIVE_ID_STAGING (e.g. the prod value) deploys staging against
     // the wrong database with no CI failure.
