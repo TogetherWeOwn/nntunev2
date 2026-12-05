@@ -6933,13 +6933,10 @@ impl Store for PgStore {
     /// pure-mirror reads below run on the mirror connection (ADR 0002 §1);
     /// the library read splits across both databases (see below).
     ///
-    /// The library read cannot join across databases, so it runs as four
-    /// statements: the app-side page (the `library` ledger is app-target,
-    /// migration 0035) plus three bounded mirror probes over the page's
-    /// well-formed MBIDs only — poisoned stored values never bind (the
-    /// probes' `$n::uuid[]` casts see only `enrichment_key` output, so they
-    /// cannot fail). [`crate::catalogue::assemble_library_rows`] joins the
-    /// four results with the old listing's per-field NULL degradation.
+    /// Read the app-side page, then batch the mirror lookups for its
+    /// well-formed MBIDs. The mirror casts only values accepted by
+    /// `enrichment_key`. [`crate::catalogue::assemble_library_rows`]
+    /// preserves per-field NULL degradation.
     async fn catalogue_library(
         &self,
         user_id: &str,

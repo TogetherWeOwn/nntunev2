@@ -1496,7 +1496,7 @@ pub trait Store {
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
 
     /// Fetch session and cohort state together when the store supports it.
-    /// Authentication takes precedence over any error from the cohort read.
+    /// Validate the returned session record before using its admission result.
     fn session_with_private_access(
         &self,
         id: &str,
