@@ -157,6 +157,7 @@ describe('settings About NNTune (licences/about)', () => {
 		const parsed = JSON.parse(payload) as typeof attributionInventory;
 		expect(validateAttributionInventory(parsed)).toEqual([]);
 		expect(parsed).toEqual(attributionInventory);
+		expect(html.toLowerCase()).not.toContain('lrclib');
 		// The JSON block keeps the full inventory, including planned entries
 		// and obligations: the visible lists render only the active entries
 		// derived from the same object.
