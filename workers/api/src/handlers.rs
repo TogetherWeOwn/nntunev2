@@ -15314,6 +15314,15 @@ pub(crate) mod tests {
     /// The first paid period delivered in one Stripe mode: the session,
     /// subscription, invoice and event all carry `livemode`.
     fn deliver_first_period_in(h: &Harness, event_id: &str, livemode: bool) -> Vec<u8> {
+        seed_first_period(h, livemode, livemode);
+        let body = checkout_completed_body(event_id, "cs_test_1", livemode);
+        webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
+        body
+    }
+
+    /// Seed the Stripe objects and operation of a first paid period; the
+    /// session's mode may differ from the rest to model a mismatched pointer.
+    fn seed_first_period(h: &Harness, livemode: bool, session_livemode: bool) {
         let period_start = BILLING_NOW;
         let period_end = BILLING_NOW + BILLING_PERIOD;
         let mut session = test_session(
@@ -15324,7 +15333,7 @@ pub(crate) mod tests {
             Some("sub_test_1"),
             Some("op_test_1"),
         );
-        session.livemode = livemode;
+        session.livemode = session_livemode;
         h.stripe
             .sessions
             .borrow_mut()
@@ -15356,10 +15365,6 @@ pub(crate) mod tests {
             Some("cus_test_1"),
         ))
         .expect("op insert");
-        let body = checkout_completed_body(event_id, "cs_test_1", livemode);
-        let resp = h.call_webhook(&body, Some(sign(&body, BILLING_NOW)));
-        webhook_ok(&resp);
-        body
     }
 
     /// A worker explicitly configured for live mode: live bearer prefix,
@@ -15397,28 +15402,13 @@ pub(crate) mod tests {
     #[test]
     fn live_configured_worker_refuses_a_test_session_behind_a_live_event() {
         let h = live_stripe_harness();
-        // A live event pointing at a test-mode session activates nothing.
-        let mut session = test_session(
-            "cs_test_1",
-            "complete",
-            "paid",
-            Some("cus_test_1"),
-            Some("sub_test_1"),
-            Some("op_test_1"),
-        );
-        session.livemode = false;
-        h.stripe
-            .sessions
-            .borrow_mut()
-            .insert("cs_test_1".to_string(), session);
+        // Everything is live and bound except the session the live event
+        // names: only its mode can refuse the delivery.
+        seed_first_period(&h, true, false);
         let body = checkout_completed_body("evt_mixed", "cs_test_1", true);
         let resp = h.call_webhook(&body, Some(sign(&body, BILLING_NOW)));
-        assert_ne!(
-            resp.status, 200,
-            "refused retrieval retries, never acks state"
-        );
-        assert!(live_for(&h, "u1").is_none());
-        assert!(h.store.invoice_history.borrow().is_empty());
+        assert_eq!(resp.status, 500, "refused retrieval retries, never acks");
+        assert!(live_for(&h, "u1").is_none() && h.store.invoice_history.borrow().is_empty());
     }
 
     #[test]

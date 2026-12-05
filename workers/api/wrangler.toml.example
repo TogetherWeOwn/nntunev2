@@ -258,13 +258,13 @@ SESSION_TTL_SECS = "86400"
 #                                 STRIPE_LIVEMODE=1 only `sk_live_...`).
 #                                 Operator-provisioned, never hardcoded. The
 #                                 other prefix or shape refuses startup.
-#   STRIPE_LIVEMODE               Unset by default, set by no workflow: test
-#                                 mode only. Exactly "1" admits only live-mode
-#                                 objects and prices (T0 live-launch release).
 #                                 Unset, Stripe-touching paths fail closed
 #                                 per-request (the webhook 500s so Stripe
 #                                 retries it) while every other route keeps
 #                                 serving.
+#   STRIPE_LIVEMODE               Unset by default, set by no workflow: test
+#                                 mode only. Exactly "1" admits only live-mode
+#                                 objects and prices (T0 live-launch release).
 #   STRIPE_WEBHOOK_SECRET         Stripe webhook signing secret (`whsec_...`)
 #                                 for `POST /v1/billing/webhook`. Unset, the
 #                                 webhook fails closed per-request (500)
