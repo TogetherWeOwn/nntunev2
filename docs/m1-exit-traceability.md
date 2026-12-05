@@ -187,7 +187,7 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
     row 4 play assertion.
 - `e2e/tests/security-headers.spec.ts` is the staging probe that the live
   app-shell document response still carries the security headers and
-  nonce-bearing CSP (static posture pinned offline by
+  hash-based CSP (static posture pinned offline by
   `apps/web/tests/`). Staging hardening, not journey coverage.
 - `e2e/tests/scoped-credentials.spec.ts` pins the scoped native REST
   credential contract (ADR 0010) both offline and live: the offline

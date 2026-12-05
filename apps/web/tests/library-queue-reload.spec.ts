@@ -151,6 +151,8 @@ test('share verification preserves a pending route navigation and consumes the L
 	await expect(page.getByRole('heading', { name: 'Account security' })).toBeVisible();
 	await page.goBack();
 	await expect(page).toHaveURL(link);
+	// The browser URL changes before the client router restores the Library entry.
+	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 	await page.reload();
 	await expect(currentRow(page)).toHaveAttribute('data-track-id', 'third');
 });

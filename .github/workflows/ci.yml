@@ -2005,6 +2005,40 @@ jobs:
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Smoke the generated Web Worker in workerd
+        shell: bash
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          log="$RUNNER_TEMP/web-worker.log"
+          headers="$RUNNER_TEMP/web-worker-headers.txt"
+          base=http://127.0.0.1:8787
+          pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8787 --inspector-port 0 >"$log" 2>&1 &
+          worker=$!
+          trap 'kill "$worker" 2>/dev/null || true' EXIT
+          if ! curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused \
+            --max-time 5 --dump-header "$headers" --output /dev/null "$base/"; then
+            cat "$log"
+            exit 1
+          fi
+          # SSR also has a hash in script-src-attr. Require the shell's bootstrap hash.
+          if ! grep -Eiq "^content-security-policy:([^;]*;)*[[:space:]]*script-src[[:space:]][^;]*'sha256-" "$headers" ||
+            grep -Fiq "'nonce-" "$headers"; then
+            echo 'Expected a prerendered document with a hash-based script-src'
+            exit 1
+          fi
+          grep -Eiq '^x-request-id: [^[:space:]]+' "$headers"
+          # A host outside the deployed origins must not receive a member page or its data.
+          for path in /library /library/__data.json; do
+            status=$(curl --silent --show-error --max-time 5 --header 'Host: web.example.test' \
+              --write-out '%{http_code}' --output /dev/null "$base$path")
+            if [[ "$status" != 404 ]]; then
+              echo "Expected the session gate for $path, got HTTP $status"
+              exit 1
+            fi
+          done
+          curl --fail --silent --show-error --max-time 5 "$base/api/build" |
+            jq -e --arg sha "$(git rev-parse HEAD)" '.sha == $sha'
       - name: Dry-run the first-release maintenance Worker (no deployment)
         env:
           WRANGLER_SEND_METRICS: 'false'
