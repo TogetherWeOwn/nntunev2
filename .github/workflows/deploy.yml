@@ -158,7 +158,7 @@ jobs:
           inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == '' &&
           inputs.programmatic_ingest_mode == 'off' && inputs.programmatic_ingest_ref == '' &&
           inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == '' }}
-    runs-on: &staging-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
       name: staging
@@ -261,7 +261,7 @@ jobs:
     environment:
       name: staging
       deployment: false
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
@@ -439,7 +439,7 @@ jobs:
     name: Build staging Web
     needs: [gate]
     if: ${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.outputs.enabled == 'true' }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       artifact_id: ${{ steps.bundle.outputs.artifact-id }}
@@ -478,7 +478,7 @@ jobs:
     name: staging-web
     needs: [gate, staging-web-build, staging-api, staging-stream]
     if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '')) && needs.gate.result == 'success' && needs.gate.outputs.enabled == 'true' && needs.staging-web-build.result == 'success' }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     # Protected staging environment; deployment uses repository credentials.
     environment:
@@ -566,7 +566,7 @@ jobs:
     name: staging-restoration-evidence
     needs: [gate, staging-web, staging-api, staging-stream]
     if: needs.gate.outputs.private_trial_prepare == 'restore'
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     environment:
       name: staging
@@ -601,7 +601,7 @@ jobs:
     name: staging-api
     needs: [gate]
     if: ${{ (github.event_name == 'push' && needs.gate.outputs.enabled == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && (((needs.gate.outputs.private_trial_prepare != '' || needs.gate.outputs.programmatic_ingest != '' || needs.gate.outputs.mb_staging != '') && needs.gate.outputs.enabled == 'true') || (contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) && (needs.gate.outputs.private_trial_comparison != '' || (inputs.private_trial_cleanup_scope_sha256 == '' && inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''))))) }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment. Deploy uses repository credentials;
     # only the Subsonic readback step uses the dedicated environment secrets.
@@ -1334,7 +1334,7 @@ jobs:
     name: staging-mb
     needs: [gate]
     if: ${{ needs.gate.outputs.enabled == 'true' && (github.event_name == 'push' || needs.gate.outputs.mb_staging != '') }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment; deployment uses repository credentials.
     environment:
@@ -1491,7 +1491,7 @@ jobs:
     name: staging-ingest
     needs: [gate, staging-mb]
     if: ${{ github.event_name == 'push' && needs.gate.outputs.enabled == 'true' }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     # Protected staging environment; deployment uses repository credentials.
     environment:
@@ -1771,7 +1771,7 @@ jobs:
     name: staging-stream
     needs: [gate, staging-api]
     if: ${{ (github.event_name == 'push' && (vars.STREAM_STAGING_DEPLOY_ENABLED == 'true' || vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true')) || (github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && github.run_attempt == 1 && needs.gate.outputs.private_trial_prepare != '' && needs.gate.result == 'success') }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     environment:
       name: staging
@@ -1934,7 +1934,7 @@ jobs:
     name: post-deploy private music journey
     needs: [staging-web, staging-api, staging-stream]
     if: ${{ github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}
-    runs-on: *staging-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 26
     env:
       WEB_PIN: ${{ needs.staging-web.outputs.private_pin }}

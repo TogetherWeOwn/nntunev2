@@ -53,10 +53,7 @@ class TestWebPlaywrightImage(unittest.TestCase):
         verify = next((s for s in steps if step_field(s, "name") == VERIFY_NAME), None)
         self.assertIsNotNone(verify, "require an actual Chromium launch/close before the suite")
         self.assertEqual(step_field(self.job, "timeout-minutes"), "45")
-        self.assertEqual(
-            step_field(self.job, "runs-on"),
-            "${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}",
-        )
+        self.assertEqual(step_field(self.job, "runs-on"), "ubuntu-latest")
         self.assertEqual(step_field(self.job, "working-directory"), "apps/web")
         self.assertIsNone(step_field(verify, "working-directory"))
         self.assertIsNone(step_field(suite, "working-directory"))

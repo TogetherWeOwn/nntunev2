@@ -74,11 +74,12 @@ class GuardFixtures(unittest.TestCase):
 
 
 class TrustedPRRunnerTests(unittest.TestCase):
-    non_pr = "github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER"
-    non_pr_pinned = (
-        "github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER != 'ubuntu-latest'"
-        " && vars.CI_HEAVY_RUNNER"
-    )
+    boat_accounts = """fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]')"""
+    boat_events = """contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)"""
+    boat_actors = f"contains({boat_accounts}, github.actor) && contains({boat_accounts}, github.triggering_actor)"
+    boat_guard = f"{boat_events} && {boat_actors}"
+    non_pr = f"{boat_guard} && vars.CI_HEAVY_RUNNER"
+    non_pr_pinned = f"{boat_guard} && vars.CI_HEAVY_RUNNER != 'ubuntu-latest' && vars.CI_HEAVY_RUNNER"
 
     def test_runner_selection_stays_scoped_to_trusted_prs(self):
         accounts = "fromJSON('[\"Rick7C2\", \"togetherweown[bot]\"]')"
@@ -125,7 +126,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     job_id: "${{ " + expression + " }}" for job_id, expression in jobs.items()
                 })
 
-    def test_non_pr_ci_routes_all_jobs_except_the_ubuntu_26_04_fixture(self):
+    def test_ci_uses_boat_for_trusted_events_without_exposing_fixture_secrets(self):
         source = (ACTIONS / "ci.yml").read_text()
         self.assertEqual(
             {"pull_request", "push", "merge_group", "schedule", "workflow_dispatch"},
@@ -133,12 +134,11 @@ class TrustedPRRunnerTests(unittest.TestCase):
         )
         self.assertEqual(["main"], workflows(source)["push"]["branches"])
         jobs = yaml.load(source, Loader=WorkflowLoader)["jobs"]
-        accounts = """fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]')"""
         native = (
-            "(github.event_name != 'pull_request'"
-            " || (github.event.pull_request.head.repo.full_name == github.repository"
-            f" && contains({accounts}, github.actor)"
-            f" && contains({accounts}, github.triggering_actor)))"
+            f"({self.boat_events} || (github.event_name == 'pull_request'"
+            " && github.event.pull_request.head.repo.full_name == github.repository"
+            f" && contains({self.boat_accounts}, github.event.pull_request.user.login)))"
+            f" && {self.boat_actors}"
             " && vars.CI_HEAVY_RUNNER || 'ubuntu-latest'"
         )
         for job_id, job in jobs.items():
@@ -150,6 +150,8 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 runner = job["runs-on"]
                 if job_id == "billing-pool-fixture":
                     self.assertEqual("ubuntu-26.04", runner)
+                elif "environment" in job:
+                    self.assertEqual("ubuntu-latest", runner)
                 elif job_id == "rust-test":
                     self.assertEqual("${{ " + native + " }}", runner)
                 elif job_id == "database-bootstrap-fixture":
@@ -157,27 +159,25 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 elif "CI_BLACKSMITH_2VCPU" not in runner:
                     self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", runner)
 
-    def test_release_and_deploy_jobs_use_boat_for_their_non_pr_events(self):
-        expected = {
-            "deploy": {"push", "workflow_dispatch", "workflow_call"},
-            "deploy-production": {"workflow_dispatch"},
-            "e2e-staging": {"workflow_call", "workflow_dispatch", "schedule"},
-            "release": {"workflow_call", "workflow_dispatch"},
-        }
-        for workflow, events in expected.items():
+    def test_protected_deploy_chains_stay_on_hosted_runners(self):
+        for workflow in ("deploy", "deploy-production", "e2e-staging"):
             source = (ACTIONS / f"{workflow}.yml").read_text()
-            self.assertEqual(events, set(workflows(source)), workflow)
-            gate = ""
-            if "workflow_call" in events:
-                gate = """contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && """
             for job_id, job in yaml.load(source, Loader=WorkflowLoader)["jobs"].items():
                 if "uses" in job:
                     continue
                 with self.subTest(workflow=workflow, job=job_id):
-                    self.assertEqual(
-                        "${{ " + gate + "vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}",
-                        job["runs-on"],
-                    )
+                    self.assertNotIn("CI_HEAVY_RUNNER", job["runs-on"])
+                    self.assertNotIn("boat", job["runs-on"])
+
+    def test_release_tags_use_boat_for_trusted_events_and_queue_in_order(self):
+        source = (ACTIONS / "release.yml").read_text()
+        self.assertEqual({"workflow_call", "workflow_dispatch"}, set(workflows(source)))
+        tag = yaml.load(source, Loader=WorkflowLoader)["jobs"]["tag"]
+        self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", tag["runs-on"])
+        self.assertEqual(
+            {"group": "release", "cancel-in-progress": "false", "queue": "max"},
+            tag["concurrency"],
+        )
 
 
 class RequiredLintTests(unittest.TestCase):
