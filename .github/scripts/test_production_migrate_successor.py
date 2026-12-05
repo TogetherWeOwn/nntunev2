@@ -214,23 +214,30 @@ class Workflow(unittest.TestCase):
             ("owner-bootstrap", "true", "true", "true", True),
             ("owner-bootstrap", "true", "true", "false", False),
             ("owner-bootstrap-restore", "true", "true", "true", True),
+            ("owner-invite-reissue", "true", "true", "false", True),
+            ("owner-invite-reissue", "true", "true", "true", False),
+            ("owner-invite-revoke", "true", "true", "false", True),
+            ("owner-invite-revoke", "true", "false", "false", False),
             ("api-disarm", "false", "false", "false", True),
             ("api-disarm", "true", "false", "false", False),
             ("ingest-database", "false", "true", "false", False),
         )
         for phase, migrator, admitted, invite, ok in cases:
+            rotation = phase in {"owner-invite-reissue", "owner-invite-revoke"}
             env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator,
-                   "HAS_ADMISSION": admitted, "HAS_OWNER_INVITE": invite}
+                   "HAS_ADMISSION": admitted, "HAS_OWNER_INVITE": invite,
+                   "HAS_INVITE_ROTATION": str(rotation).lower()}
             with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
+                self.assertNotEqual(run_script(block, env | {"HAS_INVITE_ROTATION": str(not rotation).lower()}, tmp).returncode, 0)
 
     def test_database_change_runs_only_the_admitted_operation(self):
         block = step("Apply the authorized app database change inside the reviewed backup window")
-        self.assertIn("if: inputs.phase == 'app-migrate' || inputs.phase == 'owner-bootstrap' || "
-                      "inputs.phase == 'owner-bootstrap-restore'\n", block)
         for phase, operation in (("app-migrate", "successor"), ("owner-bootstrap", "owner-bootstrap"),
-                                 ("owner-bootstrap-restore", "owner-bootstrap-restore")):
+                                 ("owner-bootstrap-restore", "owner-bootstrap-restore"),
+                                 ("owner-invite-reissue", "owner-invite"), ("owner-invite-revoke", "owner-invite")):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                self.assertIn(f'"{phase}"', block.split("env:", 1)[0])
                 (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
                 self.assertEqual(run_script(block, {"PHASE": phase}, tmp).returncode, 0)
                 self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"

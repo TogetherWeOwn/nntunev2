@@ -757,9 +757,9 @@ for this phase only. The workflow's `secret-scope` job runs in the empty
 `secret-scope-probe` Environment and refuses a repository or organization
 secret with that name, or with the migrator URL or admission name, which
 the production job would otherwise resolve.
-Each invitation can promote once, and its audit row records the invitation. Use the digest of the invitation already
-issued by the first-launch workflow and confirm the owner has successfully
-redeemed it and enrolled a passkey. The transaction verifies the redeemed
+Each invitation can promote once, and its audit row records the invitation.
+Use the digest of the redeemed launch invitation or its protected replacement.
+Confirm the owner has redeemed it and enrolled a passkey. The transaction verifies the redeemed
 email-bound invitation, the enrolled passkey and the absence of another
 admin, then records only the role change and its audit. Withdraw the digest
 and migrator custody after the run. If it needs undo before the new admin
@@ -768,6 +768,21 @@ issues any invites, use the same protected procedure with
 five minutes after the promotion, whose rehearsal restore shows the
 promotion's audit row. Restore only undoes the account's latest role change. Confirm the role
 and audit state using read-only queries after either run.
+
+If the routed API's first-owner invitation expired unused, run
+`owner-invite-reissue` with its own backup, restore rehearsal and reviewed
+database admission. Set `PRODUCTION_OWNER_INVITE_ROTATION_SHA256` in the
+production Environment to the original digest and the fresh replacement digest,
+separated by a colon. Keep the replacement plaintext in approved custody for
+the bound recipient. The transaction inherits the original email and issues a
+24-hour invite only if that address has no account or live invite and the
+database has no admin. A replay preserves the expiry.
+
+To undo an unredeemed replacement, dispatch `owner-invite-revoke` with a fresh
+phase-specific admission and the same two digests. Confirm the original row
+and affected invite state by digest after either phase, then withdraw custody.
+The owner redeems the replacement with their usual email and passkey flow
+before `owner-bootstrap`.
 
 To promote an existing staging account, run the reviewed operator step in
 one transaction (replace the email and use epoch seconds for `at`):

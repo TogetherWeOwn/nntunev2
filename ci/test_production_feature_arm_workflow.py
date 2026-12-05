@@ -235,6 +235,7 @@ class HeadlessFlagWiringTest(unittest.TestCase):
         (step,) = probe["steps"]
         self.assertEqual(step["env"], {"FALLBACK_CUSTODY":
                                        "${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || "
+                                       "secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || "
                                        "secrets.PRODUCTION_DATABASE_ADMISSION != '' || "
                                        "secrets.PRODUCTION_MIGRATOR_URL != '' }}"})
         for present, ok in (("true", False), ("false", True)):

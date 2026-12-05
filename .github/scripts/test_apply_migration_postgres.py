@@ -35,6 +35,7 @@ import pathlib
 import subprocess
 import tempfile
 import time
+from unittest.mock import patch
 
 import apply_migration
 import production_migrate
@@ -66,6 +67,69 @@ def assert_psql_fails(env, sql):
                             capture_output=True, timeout=15)
     # Never print connection details or database stderr.
     assert result.returncode != 0, "expected psql to fail, but it succeeded"
+
+
+def run_owner_invitation_rotation_case(env, previous, row):
+    digest = hashlib.sha256(b"replacement-fixture").hexdigest()
+    competing = hashlib.sha256(b"competing-fixture").hexdigest()
+    oid = scalar(env, "SELECT oid FROM pg_database WHERE datname=current_database();")
+    run_psql(env, """
+        INSERT INTO public.users (id, email, created_at) VALUES ('member', 'member@example.test', 1);
+    """)
+
+    def rotate(phase, *, receipt_phase=None, replacement=digest):
+        authorization = {
+            "PHASE": phase,
+            "PRODUCTION_DATABASE_OID": oid,
+            "PRODUCTION_OWNER_INVITE_ROTATION_SHA256": f"{previous}:{replacement}",
+        }
+        target = (None, {"phase": receipt_phase or phase}, None, env, int(time.time()) + 60)
+        with patch.object(production_migrate, "DATABASE", TEST_DB), \
+                patch.object(production_migrate, "successor_target", return_value=target), \
+                patch.object(production_migrate, "ledger_prefix"):
+            production_migrate.rotate_bootstrap_invite(authorization)
+
+    def expect_refused(phase, **options):
+        before = row()
+        try:
+            rotate(phase, **options)
+        except (ValueError, apply_migration.ApplyError):
+            assert row() == before
+        else:
+            raise AssertionError("an ineligible invitation rotation succeeded")
+
+    reissue, revoke = "owner-invite-reissue", "owner-invite-revoke"
+    expect_refused(reissue, receipt_phase=revoke)
+    expect_refused(revoke, replacement=competing)
+    rotate(reissue)
+    issued = row()
+    assert scalar(env, f"""
+        SELECT email = 'owner@example.test' AND kind = 'admin' AND NOT used
+          AND expires_at = created_at + 86400 AND revoked_at IS NULL
+        FROM public.invite_codes WHERE code_hash = '{digest}';
+    """) == "t"
+    rotate(reissue)
+    assert row() == issued, "a replay must preserve the initial expiry"
+    expect_refused(reissue, replacement=competing)
+    expect_refused(revoke, receipt_phase=reissue)
+    run_psql(env, f"UPDATE public.invite_codes SET used = true WHERE code_hash = '{digest}';")
+    expect_refused(revoke)
+    run_psql(env, f"UPDATE public.invite_codes SET used = false WHERE code_hash = '{digest}';")
+    rotate(revoke)
+    revoked = row()
+    rotate(revoke)
+    assert row() == revoked, "a revoke replay must preserve the original revocation"
+    assert scalar(env, f"""
+        SELECT (SELECT revoked_at IS NULL AND expires_at = 1 FROM public.invite_codes WHERE code_hash = '{previous}')
+          AND (SELECT revoked_at IS NOT NULL FROM public.invite_codes WHERE code_hash = '{digest}');
+    """) == "t"
+    expect_refused(reissue)
+    run_psql(env, "UPDATE public.users SET role = 'admin' WHERE id = 'member';")
+    expect_refused(reissue, replacement=competing)
+    run_psql(env, "UPDATE public.users SET role = 'member', email = 'owner@example.test' WHERE id = 'member';")
+    expect_refused(reissue, replacement=competing)
+    run_psql(env, "DELETE FROM public.users WHERE id = 'member';")
+    print("apply-migration-postgres: passed protected owner invitation rotation")
 
 
 def run_owner_invitation_case(env):
@@ -116,12 +180,13 @@ def run_owner_invitation_case(env):
     run_psql(env, "UPDATE public.invite_codes SET expiry_observed_at = 2;")
     expect_refused()
     print("apply-migration-postgres: passed first-owner-invitation")
-    run_psql(env, """
+    invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+    run_owner_invitation_rotation_case(env, invite_hash, row)
+    run_psql(env, f"""
         INSERT INTO public.users (id, email, created_at) VALUES ('owner', 'owner@example.test', 1);
         UPDATE public.invite_codes SET used = true, redeemed_by = 'owner', redeemed_at = 2,
-            expires_at = 100, expiry_observed_at = NULL;
+            expires_at = 100, expiry_observed_at = NULL WHERE code_hash = '{invite_hash}';
     """)
-    invite_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
 
     def bootstrap(*, digest=invite_hash, deadline=253402300799, backup_at=None, restore=False):
         backup_at = int(time.time()) + 400 if backup_at is None else backup_at
@@ -174,10 +239,10 @@ def run_owner_invitation_case(env):
     assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == "member"
     expect_bootstrap_refused(restore=True)
     expect_bootstrap_refused()  # One promotion per invite, even after a restore.
-    assert scalar(env, """
+    assert scalar(env, f"""
         SELECT count(*) = 2 AND bool_and(subject_user_id = 'owner' AND ok
             AND action = 'user.role_changed' AND details->>'via' = 'protected-owner-bootstrap'
-            AND details->'invite_id' = (SELECT to_jsonb(id) FROM public.invite_codes))
+            AND details->'invite_id' = (SELECT to_jsonb(id) FROM public.invite_codes WHERE code_hash = '{invite_hash}'))
         FROM public.audit_log;
     """) == "t"
     print("apply-migration-postgres: passed protected-owner-role-change")

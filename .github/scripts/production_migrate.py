@@ -294,6 +294,80 @@ def bootstrap_owner(env, *, restore=False, now=time.time, query=psql):
                              deadline, receipt["backup"]["created_at"], restore=restore, query=query)
 
 
+def rotate_bootstrap_invite(env, *, now=time.time, query=psql):
+    phase = env["PHASE"]
+    if phase not in {"owner-invite-reissue", "owner-invite-revoke"}:
+        raise ValueError("Unknown owner invitation operation")
+    hashes = env["PRODUCTION_OWNER_INVITE_ROTATION_SHA256"]
+    if not re.fullmatch(r"[a-f0-9]{64}:[a-f0-9]{64}", hashes):
+        raise ValueError("Invalid owner invitation pins")
+    previous, replacement = hashes.split(":")
+    if previous == replacement:
+        raise ValueError("The replacement invitation must use a fresh code")
+    root, receipt, _, connection, deadline = successor_target(env, now, query)
+    if receipt.get("phase") != phase:
+        raise ValueError("Database admission is not for this invitation phase")
+    ledger_prefix(root, connection, query, complete=True)
+    oid = int(env["PRODUCTION_DATABASE_OID"])
+    operation = f"""
+        INSERT INTO public.invite_codes (code_hash, created_at, email, expires_at)
+        SELECT '{replacement}', at, owner_email, at + 86400
+        WHERE NOT EXISTS (SELECT FROM public.invite_codes WHERE code_hash = '{replacement}');
+        IF NOT EXISTS (
+            SELECT FROM public.invite_codes WHERE code_hash = '{replacement}' AND email = owner_email
+              AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL
+              AND expires_at > at AND NOT used AND revoked_at IS NULL
+              AND redeemed_at IS NULL AND redeemed_by IS NULL
+        ) THEN
+            RAISE EXCEPTION 'Replacement invitation unavailable';
+        END IF;
+    """ if phase == "owner-invite-reissue" else f"""
+        UPDATE public.invite_codes SET revoked_at = coalesce(revoked_at, at)
+        WHERE code_hash = '{replacement}' AND email = owner_email
+          AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL
+          AND NOT used AND redeemed_at IS NULL AND redeemed_by IS NULL;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Replacement invitation cannot be revoked';
+        END IF;
+    """
+    reissue_check = """
+        IF EXISTS (SELECT FROM public.users WHERE role = 'admin' OR lower(email) = lower(owner_email))
+           OR EXISTS (
+               SELECT FROM public.invite_codes WHERE lower(email) = lower(owner_email)
+                 AND code_hash <> replacement_hash AND NOT used AND revoked_at IS NULL AND expires_at > at
+           ) THEN
+            RAISE EXCEPTION 'Owner invitation is already available or enrolled';
+        END IF;
+    """ if phase == "owner-invite-reissue" else ""
+    query(connection, f"""
+        SET LOCAL lock_timeout = '2s';
+        SET LOCAL statement_timeout = '10s';
+        LOCK TABLE public.users, public.invite_codes IN SHARE ROW EXCLUSIVE MODE;
+        DO $owner_invite$
+        DECLARE
+            at bigint := floor(extract(epoch FROM clock_timestamp()))::bigint;
+            owner_email text;
+            replacement_hash constant text := '{replacement}';
+        BEGIN
+            IF current_database() <> '{DATABASE}' OR NOT EXISTS (
+                SELECT FROM pg_database WHERE datname=current_database() AND oid={oid}
+            ) OR at >= {deadline} THEN
+                RAISE EXCEPTION 'Owner invitation target or window refused';
+            END IF;
+            SELECT email INTO STRICT owner_email FROM public.invite_codes
+            WHERE code_hash = '{previous}' AND email IS NOT NULL
+              AND kind = 'admin' AND issued_by IS NULL AND window_id IS NULL AND expires_at <= at
+              AND NOT used AND redeemed_at IS NULL AND redeemed_by IS NULL AND revoked_at IS NULL;
+            {reissue_check}
+            {operation}
+            IF extract(epoch FROM clock_timestamp()) >= {deadline} THEN
+                RAISE EXCEPTION 'Owner invitation window ended';
+            END IF;
+        END
+        $owner_invite$;
+    """, single_transaction=True)
+
+
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["verify-runtime"]:
@@ -310,6 +384,9 @@ if __name__ == "__main__":
         elif sys.argv[1:] in (["owner-bootstrap"], ["owner-bootstrap-restore"]):
             bootstrap_owner(os.environ, restore=sys.argv[1] == "owner-bootstrap-restore")
             print("Protected owner role change and audit recorded.")
+        elif sys.argv[1:] == ["owner-invite"]:
+            rotate_bootstrap_invite(os.environ)
+            print("Protected owner invitation phase completed.")
         else:
             completed = migrate(os.environ)
             print(f"Production migration manifest applied or verified ({len(completed)} entries).")

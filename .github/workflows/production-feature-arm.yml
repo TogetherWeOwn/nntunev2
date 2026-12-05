@@ -13,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
+        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -64,7 +64,7 @@ jobs:
     steps:
       - name: Require no repository or organization database custody
         env:
-          FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' }}
+          FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' }}
         run: '[[ "$FALLBACK_CUSTODY" == false ]]'
 
   production:
@@ -116,13 +116,17 @@ jobs:
           HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}
           HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}
           HAS_OWNER_INVITE: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}
+          HAS_INVITE_ROTATION: ${{ secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' }}
         run: |
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           owner=false
           [[ "$PHASE" != owner-bootstrap && "$PHASE" != owner-bootstrap-restore ]] || owner=true
-          want="$owner"; [[ "$PHASE" != app-migrate ]] || want=true
-          [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" && "$HAS_OWNER_INVITE" == "$owner" ]]
+          rotation=false
+          [[ "$PHASE" != owner-invite-reissue && "$PHASE" != owner-invite-revoke ]] || rotation=true
+          want="$owner"; [[ "$PHASE" != app-migrate && "$rotation" != true ]] || want=true
+          [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" &&
+             "$HAS_OWNER_INVITE" == "$owner" && "$HAS_INVITE_ROTATION" == "$rotation" ]]
           # Job deadline, so activation can prove its recovery window still remains.
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,13 +146,14 @@ jobs:
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       # The admission pins the provider backup taken for this window, the exact SHA and manifest.
       - name: Apply the authorized app database change inside the reviewed backup window
-        if: inputs.phase == 'app-migrate' || inputs.phase == 'owner-bootstrap' || inputs.phase == 'owner-bootstrap-restore'
+        if: contains(fromJSON('["app-migrate","owner-bootstrap","owner-bootstrap-restore","owner-invite-reissue","owner-invite-revoke"]'), inputs.phase)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_MIGRATOR_URL: ${{ secrets.PRODUCTION_MIGRATOR_URL }}
           PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
           PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 }}
+          PRODUCTION_OWNER_INVITE_ROTATION_SHA256: ${{ secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 }}
         run: |
           set -euo pipefail
           node ci/production-feature-arm.mjs verify:off  # the pinned API Hyperdrive's live origin is this host and login
@@ -159,6 +164,8 @@ jobs:
           case "$PHASE" in
             app-migrate) operation=successor ;;
             owner-bootstrap|owner-bootstrap-restore) operation="$PHASE" ;;
+            owner-invite-reissue|owner-invite-revoke) operation=owner-invite ;;
+            *) exit 1 ;;
           esac
           python3 -EsB .github/scripts/production_migrate.py "$operation" >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
