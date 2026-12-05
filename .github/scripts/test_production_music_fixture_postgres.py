@@ -21,6 +21,7 @@ def uid(number):
 ENVIRONMENT, LIBRARY, CONFIG, ROOT_VERSION, OWNER_LIBRARY, RELEASE = map(uid, range(1, 7))
 OWNER = "music-fixture-owner"
 BOT = "music-fixture-bot"
+OTHER_MEMBER = "music-fixture-other-member"
 
 
 def seed_publication(connection, index, digest):
@@ -77,7 +78,8 @@ class ProductionMusicFixture(unittest.TestCase):
             INSERT INTO public.storage_environments VALUES ('{ENVIRONMENT}');
             INSERT INTO public.users (id, role, email, invite_code_hash, created_at)
             VALUES ('{OWNER}', 'admin', 'owner@example.invalid', NULL, 1),
-                   ('{BOT}', 'member', 'bot@example.invalid', repeat('a', 64), 1);
+                   ('{BOT}', 'member', 'bot@example.invalid', repeat('a', 64), 1),
+                   ('{OTHER_MEMBER}', 'member', 'other@example.invalid', NULL, 1);
             INSERT INTO public.storage_library_namespaces VALUES ('{OWNER_LIBRARY}', '{ENVIRONMENT}', '{OWNER}');
             INSERT INTO public.invite_codes
                 (code_hash, used, created_at, issued_by, kind, email, expires_at, redeemed_by, redeemed_at)
@@ -132,8 +134,8 @@ class ProductionMusicFixture(unittest.TestCase):
                 ("provider version", {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**plan, "tracks": wrong_version})}),
                 ("provider configuration", {"PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION": uid(90)}),
                 ("root version", {"PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION": uid(91)}),
-                ("issuer", {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**plan, "issuer": BOT}),
-                            "PRODUCTION_PRIVATE_LISTENING_COHORT": json.dumps({**cohort, "owner_user_id": BOT})}),
+                ("issuer", {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**plan, "issuer": OTHER_MEMBER}),
+                            "PRODUCTION_PRIVATE_LISTENING_COHORT": json.dumps({**cohort, "owner_user_id": OTHER_MEMBER})}),
             ):
                 with self.subTest(label):
                     with self.assertRaises(ApplyError):

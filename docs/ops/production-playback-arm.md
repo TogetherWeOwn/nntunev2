@@ -12,9 +12,11 @@ Keep `PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY` (64 lowercase hex),
 `PRODUCTION_METER_SINK_SECRET` (each at least 32 characters and distinct) in
 its protected secrets. Also keep `PRODUCTION_PRIVATE_LISTENING_COHORT` there:
 the owner-only policy with a key-field `owner_user_id`, up to eight
-`invite_ids`, a future `expires_at` and an optional `library_scope` naming the
-playback pins. Playback stops at that deadline until a new arm. Only the arm
-phases read these values.
+`invite_ids` and a future `expires_at`. For `music-fixture-admit`, include
+`library_scope` naming the playback pins, list the redeemed invite and keep
+the cohort JSON to 1,024 bytes. `api-arm` reads this cohort and
+`music-fixture-admit` checks it before writing. Playback stops at the cohort
+deadline until a new arm.
 Use an ownerless catalogue library for playback and a separate owner-bound
 library for programmatic uploads. Establish the playback namespace with a
 `NULL` owner under the protected database change for the same environment.
@@ -127,10 +129,12 @@ list tracks, read the fixture by recording MBID and start a fixed-window play.
 Match a `206` range from its `stream_url` against the known fixture bytes.
 
 To roll back fixture access, revoke the issued key if present and run
-`api-disarm`. Wait for any issued play grants to expire before closing the
-rollback. The ownerless library, fixture admission rows and service-account
-row persist. If the rows must be undone, use the reviewed PlanetScale backup
-and rehearsed production restore path after accounting for later writes.
+`api-disarm`. If the custody probe refuses the run, remove the repository or
+organization fallback secret before retrying. Wait for any issued play grants
+to expire before closing the rollback. The ownerless library, fixture admission
+rows and service-account row persist. If the rows must be undone, use the
+reviewed PlanetScale backup and rehearsed production restore path after
+accounting for later writes.
 
 The apex stays behind Access. A machine client needs both its `ntk_` key and a
 Cloudflare Access service token included by its own `non_identity` policy on
