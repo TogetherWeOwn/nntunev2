@@ -30,7 +30,20 @@ use crate::postgres::{PgConnect, PgQuery};
 /// migration 0066).
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
 /// Upper bound for an admin-set monthly quota (CHECK in migration 0066).
-pub const MAX_MONTHLY_QUOTA: u32 = 10_000;
+pub const MAX_MONTHLY_QUOTA: i32 = 10_000;
+/// Stored `monthly_quota` of an unlimited plan (0075); NULL reads as 0.
+pub const UNLIMITED_QUOTA: i32 = -1;
+/// The limit an unlimited plan resolves to: no count reaches it.
+pub const UNLIMITED: u32 = u32::MAX;
+
+/// -1 is [`UNLIMITED`]; NULL or any other negative value is 0 (fail closed).
+pub fn limit_of(quota: Option<i32>) -> u32 {
+    match quota {
+        Some(UNLIMITED_QUOTA) => UNLIMITED,
+        Some(quota) => u32::try_from(quota).unwrap_or(0),
+        None => 0,
+    }
+}
 /// Rows the member list returns (most recent first).
 pub const MEMBER_LIST_MAX: i64 = 100;
 /// Rows the admin queue returns (open first, most supported first).
@@ -109,7 +122,8 @@ impl RequestStatus {
 pub struct PlanFeatureRow {
     pub plan_id: String,
     pub enabled: bool,
-    pub monthly_quota: Option<u32>,
+    /// -1 ([`UNLIMITED_QUOTA`]) is unlimited; NULL reads as 0.
+    pub monthly_quota: Option<i32>,
     /// 0 for a migration seed or a plan with no row.
     pub updated_at: u64,
     /// Bumped by every admin write; an admin write names the revision it
@@ -117,14 +131,15 @@ pub struct PlanFeatureRow {
     pub revision: u64,
 }
 
-/// How many requests the caller may make this UTC month.
+/// How many requests the caller may make this quota window
+/// ([`QUOTA_WINDOW_SQL`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Allowance {
     /// Admins: no quota.
     Unlimited,
     /// Owner queue: unlimited, with no joins to earlier shared requests.
     OwnerOnly,
-    /// Paid tiers: the plan's monthly quota (0 means exhausted), for
+    /// Paid tiers: the plan's quota ([`UNLIMITED`] for -1), for
     /// display. The spend transaction re-resolves the live plan and
     /// re-reads its feature row, so a downgrade, lapse or admin edit that
     /// lands after this read still governs the spend.
@@ -133,7 +148,7 @@ pub enum Allowance {
 
 /// Who may request, and how much. Admins always may. Members need an
 /// entitled paid plan (never the reserved `free` row) whose feature row is
-/// enabled; a missing quota reads as 0, never unlimited.
+/// enabled; a missing quota reads as 0, only -1 is unlimited.
 pub fn allowance(
     is_admin: bool,
     effective: &EffectivePlan,
@@ -150,8 +165,69 @@ pub fn allowance(
         .find(|row| row.plan_id == effective.plan.as_str())?;
     row.enabled.then(|| Allowance::Monthly {
         plan_id: effective.plan.as_str(),
-        limit: row.monthly_quota.unwrap_or(0),
+        limit: limit_of(row.monthly_quota),
     })
+}
+
+/// The member's paid billing period: of the paid invoices whose Stripe
+/// line period holds `now`, the earliest start (a mid-period proration never
+/// restarts the count); the latest paid end at or before `now`; and the
+/// latest subscription period end after `now`. [`quota_window`] combines them.
+pub const QUOTA_WINDOW_SQL: &str = "SELECT c.start_unix, c.end_unix, \
+       (SELECT EXTRACT(EPOCH FROM MAX(period_end))::BIGINT FROM paid_invoice_history \
+         WHERE user_id = $1 AND period_end <= to_timestamp($2::bigint) \
+           AND (c.sub IS NULL OR stripe_subscription_id = c.sub)) AS prev_end, \
+       (SELECT EXTRACT(EPOCH FROM MAX(current_period_end))::BIGINT FROM subscriptions \
+         WHERE user_id = $1 AND current_period_end > to_timestamp($2::bigint)) AS next_end \
+     FROM (SELECT 1) AS one LEFT JOIN LATERAL ( \
+       SELECT EXTRACT(EPOCH FROM period_start)::BIGINT AS start_unix, \
+         EXTRACT(EPOCH FROM period_end)::BIGINT AS end_unix, stripe_subscription_id AS sub \
+       FROM paid_invoice_history WHERE user_id = $1 AND period_start <= to_timestamp($2::bigint) \
+         AND period_end > to_timestamp($2::bigint) \
+       ORDER BY period_start ASC, period_end DESC LIMIT 1) AS c ON TRUE";
+
+/// Longest renewal gap still read as the next billing period: the renewal
+/// settlement allowance plus the seven-day past-due grace.
+pub const RENEWAL_GAP_SECS: u64 = 8 * 86_400;
+
+/// `[start, end)` of the quota window holding `now`: the paid period, not
+/// before its subscription's previous paid end (a proration billed on the
+/// renewal stays behind); in a renewal gap or grace under
+/// [`RENEWAL_GAP_SECS`], the last paid end to the subscription's next end
+/// (else to the gap's end); otherwise the UTC calendar month.
+pub fn quota_window(
+    now: u64,
+    current: Option<(u64, u64)>,
+    prev_end: Option<u64>,
+    next_end: Option<u64>,
+) -> (u64, u64) {
+    match (current, prev_end, next_end) {
+        (Some((start, end)), prev, _) => (prev.map_or(start, |p| p.max(start)), end),
+        (None, Some(prev), next) if now.saturating_sub(prev) < RENEWAL_GAP_SECS => {
+            (prev, next.unwrap_or(prev + RENEWAL_GAP_SECS))
+        }
+        _ => month_window(now),
+    }
+}
+
+/// [`quota_window`] for `user_id` from [`QUOTA_WINDOW_SQL`].
+pub async fn quota_window_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    now: u64,
+) -> Result<(u64, u64), StoreError> {
+    let row = client
+        .query_typed_one(
+            QUOTA_WINDOW_SQL,
+            &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let at = |column: &str| -> Result<Option<u64>, StoreError> {
+        get::<Option<i64>>(&row, column)?.map(u64_of).transpose()
+    };
+    let current = at("start_unix")?.zip(at("end_unix")?);
+    Ok(quota_window(now, current, at("prev_end")?, at("next_end")?))
 }
 
 /// `[start, next)` Unix seconds of the UTC calendar month holding `now`.
@@ -311,7 +387,7 @@ pub enum StatusOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanFeatureOutcome {
     Applied {
-        previous: Option<(bool, Option<u32>)>,
+        previous: Option<(bool, Option<i32>)>,
     },
     PlanMissing,
     /// The row's revision differs from the one the caller last saw.
@@ -386,9 +462,7 @@ pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRo
             Ok(PlanFeatureRow {
                 plan_id: get(row, "plan_id")?,
                 enabled: get(row, "enabled")?,
-                monthly_quota: quota
-                    .map(|q| u32::try_from(q).map_err(|_| StoreError))
-                    .transpose()?,
+                monthly_quota: quota,
                 updated_at: u64_of(get(row, "updated_at")?)?,
                 revision: u64_of(get(row, "revision")?)?,
             })
@@ -396,10 +470,14 @@ pub async fn plan_features_on(client: &impl PgQuery) -> Result<Vec<PlanFeatureRo
         .collect()
 }
 
-const USAGE_SQL: &str = "SELECT count(*) AS used FROM track_request_supporters \
-     WHERE user_id = $1 AND requested_at >= $2 AND requested_at < $3";
+const USAGE_SQL: &str = "SELECT count(*) AS used FROM track_request_supporters s \
+     JOIN track_requests r ON r.id = s.request_id \
+     WHERE s.user_id = $1 AND s.requested_at >= $2 AND s.requested_at < $3 \
+       AND r.status <> 'declined'";
 
-/// Supporter rows the user created inside `[start, end)`.
+/// Spent units: supporter rows the user created inside `[start, end)`.
+/// A request whose status is `declined` refunds its unit to every
+/// supporter; reopening it charges them again.
 pub async fn usage_on(
     client: &impl PgQuery,
     user_id: &str,
@@ -603,7 +681,7 @@ pub async fn create_on(
     user_id: &str,
     target: &RequestTarget,
     allowance: Allowance,
-    month: (u64, u64),
+    _month: (u64, u64),
     now: u64,
     new_id: &str,
 ) -> Result<CreateOutcome, StoreError> {
@@ -764,15 +842,13 @@ pub async fn create_on(
             .await
             .map_err(|_| StoreError)?;
         let limit = match feature {
-            Some(row) if get::<bool>(&row, "enabled")? => {
-                get::<Option<i32>>(&row, "monthly_quota")?
-                    .map(|q| u32::try_from(q).map_err(|_| StoreError))
-                    .transpose()?
-                    .unwrap_or(0)
-            }
+            Some(row) if get::<bool>(&row, "enabled")? => limit_of(get(&row, "monthly_quota")?),
             _ => return Ok(CreateOutcome::NotEligible),
         };
-        let used = usage_on(&tx, user_id, month).await?;
+        // The billing window is read under the billing lock, so a reconcile
+        // cannot move it mid-spend; the caller's `_month` is not used.
+        let window = quota_window_on(&tx, user_id, now).await?;
+        let used = usage_on(&tx, user_id, window).await?;
         if used >= limit {
             return Ok(CreateOutcome::QuotaExhausted { used, limit });
         }
@@ -1071,7 +1147,7 @@ pub async fn admin_set_plan_feature_on(
     plan_id: &str,
     expected_revision: u64,
     enabled: bool,
-    monthly_quota: Option<u32>,
+    monthly_quota: Option<i32>,
     source_ip: &str,
     now: u64,
 ) -> Result<PlanFeatureOutcome, StoreError> {
@@ -1113,15 +1189,11 @@ pub async fn admin_set_plan_feature_on(
     let previous = match previous {
         Some(row) => Some((
             get::<bool>(&row, "enabled")?,
-            get::<Option<i32>>(&row, "monthly_quota")?
-                .map(|q| u32::try_from(q).map_err(|_| StoreError))
-                .transpose()?,
+            get::<Option<i32>>(&row, "monthly_quota")?,
         )),
         None => None,
     };
-    let quota = monthly_quota
-        .map(|q| i32::try_from(q).map_err(|_| StoreError))
-        .transpose()?;
+    let quota = monthly_quota;
     tx.execute_typed(
         "INSERT INTO plan_features (plan_id, feature, enabled, monthly_quota, updated_at, \
            updated_by, revision) \
@@ -1367,6 +1439,20 @@ mod tests {
         );
         // A plan with no feature row is disabled.
         assert_eq!(allowance(false, &plan(PlanId::Plus, true), &[]), None);
+        // Only -1 is unlimited.
+        let mut unlimited = rows;
+        unlimited[0].monthly_quota = Some(UNLIMITED_QUOTA);
+        assert_eq!(
+            allowance(false, &plan(PlanId::Plus, true), &unlimited),
+            Some(Allowance::Monthly {
+                plan_id: "plus",
+                limit: UNLIMITED
+            })
+        );
+        assert_eq!(
+            [Some(-2), None, Some(0), Some(7)].map(limit_of),
+            [0, 0, 0, 7]
+        );
     }
 
     #[test]
@@ -1380,6 +1466,32 @@ mod tests {
         let (start, next) = month_window(1_834_185_600);
         assert_eq!(next - start, 29 * 86_400);
         assert_eq!(month_window(0), (0, 31 * 86_400));
+    }
+
+    #[test]
+    fn quota_window_follows_the_billing_period_through_renewal_gaps() {
+        let (now, day) = (1_796_212_800, 86_400);
+        let month = month_window(now);
+        let paid = (now - 5 * day, now + 25 * day);
+        assert_eq!(quota_window(now, Some(paid), None, None), paid);
+        // A proration billed on the renewal starts after the previous end.
+        let merged = Some((now - 40 * day, now + 25 * day));
+        let prev = Some(now - 5 * day);
+        assert_eq!(quota_window(now, merged, prev, None), paid);
+        // Renewal gap or grace: the ended period's end to the next end.
+        let next = Some(now + 26 * day);
+        assert_eq!(
+            quota_window(now, None, prev, next),
+            (now - 5 * day, now + 26 * day)
+        );
+        // No next period yet: the gap's end. A lapse or no paid period: the month.
+        let gap_end = now - 5 * day + RENEWAL_GAP_SECS;
+        assert_eq!(
+            quota_window(now, None, prev, None),
+            (now - 5 * day, gap_end)
+        );
+        assert_eq!(quota_window(now, None, Some(now - 8 * day), next), month);
+        assert_eq!(quota_window(now, None, None, next), month);
     }
 
     #[test]

@@ -8069,7 +8069,7 @@ impl Store for PgStore {
         plan_id: &str,
         expected_revision: u64,
         enabled: bool,
-        monthly_quota: Option<u32>,
+        monthly_quota: Option<i32>,
         source_ip: &str,
         now: u64,
     ) -> Result<crate::track_requests::PlanFeatureOutcome, StoreError> {
@@ -8087,6 +8087,21 @@ impl Store for PgStore {
                     now,
                 )
                 .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn track_request_window(
+        &self,
+        user_id: &str,
+        now: u64,
+    ) -> Result<(u64, u64), StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::quota_window_on(&client, user_id, now).await
             },
             TOTAL_TIMEOUT_MS,
         )
