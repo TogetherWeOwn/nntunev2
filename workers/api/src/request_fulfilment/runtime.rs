@@ -13,6 +13,7 @@ use crate::{
     },
 };
 
+use super::fair_share::{SourceBudget, CONCURRENT_VAR, HOURLY_VAR};
 use super::{
     enqueue_request,
     queue::make_source_job_due,
@@ -169,31 +170,38 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         .map_err(|_| "fulfilment_database_unavailable")?;
     let mirror = PgMirror::new(mirror);
     let now = i64::try_from(clock()).map_err(|_| "fulfilment_clock_unavailable")?;
-    let requests = app
-        .query_typed(
-            "SELECT r.id, r.target_kind, r.target_mbid FROM public.track_requests r
-         JOIN public.track_request_supporters s ON s.request_id = r.id AND s.user_id = $1
-         JOIN public.users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL
-         WHERE r.status = 'open' AND NOT EXISTS
-             (SELECT FROM public.fulfilment_job_requests m WHERE m.request_id = r.id)
-           AND NOT EXISTS (SELECT FROM public.track_request_supporters other
-                           WHERE other.request_id = r.id AND other.user_id <> $1)
-         ORDER BY r.created_at, r.id LIMIT 16",
-            &[(&owner.as_str(), Type::TEXT)],
+    let var = |name: &str| env.var(name).ok().map(|value| value.to_string());
+    let flag = |name: &str| var(name).as_deref() == Some("1");
+    let paid_members = flag("REQUEST_FULFILMENT_PAID_MEMBERS");
+    let budget =
+        SourceBudget::from_vars(var(CONCURRENT_VAR).as_deref(), var(HOURLY_VAR).as_deref());
+    let (requester, admissions) = if paid_members {
+        let admitted = super::postgres::member_admissions(&app, budget, now).await;
+        (
+            Requester::Member,
+            admitted.map_err(|_| "fulfilment_queue_unavailable")?,
         )
-        .await
-        .map_err(|_| "fulfilment_queue_unavailable")?;
+    } else {
+        (
+            Requester::SuperAdmin,
+            owner_admissions(&app, owner.as_str()).await?,
+        )
+    };
     let deps = Dependencies {
         settings: FulfilmentSettings {
             enabled: true,
-            fetch_full_album: env
-                .var("REQUEST_FULFILMENT_FULL_ALBUM")
-                .ok()
-                .is_some_and(|flag| flag.to_string() == "1"),
+            fetch_full_album: flag("REQUEST_FULFILMENT_FULL_ALBUM"),
+            paid_member_requests: paid_members,
+            max_simultaneous: budget.max_concurrent,
             ..FulfilmentSettings::default()
         },
         source: Source::new(source.clone(), WorkerTransport),
-        store: PgFulfilmentStore::for_owner(app, owner.to_string()),
+        // Member mode serves every supporter's requests, the owner's too.
+        store: if paid_members {
+            PgFulfilmentStore::new(app)
+        } else {
+            PgFulfilmentStore::for_owner(app, owner.to_string())
+        },
         callback_url,
         ingest: SourceHandoff {
             download: LIVE_DOWNLOAD,
@@ -206,18 +214,8 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
             },
         },
     };
-    for row in requests {
-        let id: &str = row.get(0);
-        let kind = match row.get::<_, &str>(1) {
-            "recording" => TargetKind::Recording,
-            "release" => TargetKind::Release,
-            _ => return Err("fulfilment_queue_invalid"),
-        };
-        let target = Target {
-            kind,
-            mbid: row.get(2),
-        };
-        enqueue_request(&deps, id, target, Requester::SuperAdmin, now)
+    for (id, target) in admissions {
+        enqueue_request(&deps, &id, target, requester, now)
             .await
             .map_err(|_| "fulfilment_queue_unavailable")?;
     }
@@ -228,6 +226,38 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
         .await
         .map(|_| ())
         .map_err(|_| "fulfilment_tick_failed")
+}
+
+/// The configured admin owner's open requests that no one else supports.
+async fn owner_admissions(
+    app: &PgClient,
+    owner: &str,
+) -> Result<Vec<(String, Target)>, &'static str> {
+    let requests = app
+        .query_typed(
+            "SELECT r.id, r.target_kind, r.target_mbid FROM public.track_requests r
+         JOIN public.track_request_supporters s ON s.request_id = r.id AND s.user_id = $1
+         JOIN public.users u ON u.id = s.user_id AND u.role = 'admin' AND u.deleting_at IS NULL
+         WHERE r.status = 'open' AND NOT EXISTS
+             (SELECT FROM public.fulfilment_job_requests m WHERE m.request_id = r.id)
+           AND NOT EXISTS (SELECT FROM public.track_request_supporters other
+                           WHERE other.request_id = r.id AND other.user_id <> $1)
+         ORDER BY r.created_at, r.id LIMIT 16",
+            &[(&owner, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| "fulfilment_queue_unavailable")?;
+    let mut admissions = Vec::with_capacity(requests.len());
+    for row in requests {
+        let kind = match row.get::<_, &str>(1) {
+            "recording" => TargetKind::Recording,
+            "release" => TargetKind::Release,
+            _ => return Err("fulfilment_queue_invalid"),
+        };
+        let mbid = row.get(2);
+        admissions.push((row.get(0), Target { kind, mbid }));
+    }
+    Ok(admissions)
 }
 
 struct MirrorIngest<'a> {
