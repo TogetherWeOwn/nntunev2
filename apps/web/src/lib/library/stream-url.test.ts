@@ -39,7 +39,7 @@ describe('resolveStreamUrl', () => {
 // Builder-owned exact pins for the library player wiring, via the same Vite
 // raw-glob seam as the other route-markup pins. The exact binding and the
 // helper derivation are pinned here.
-const sources = import.meta.glob(['../../routes/+layout.svelte', '../../routes/library/+page.svelte', '../player/AppPlayer.svelte', '../player/NativeAudio.svelte', '../player/NativePlayer.svelte'], {
+const sources = import.meta.glob(['../../routes/+layout.svelte', '../../routes/library/+page.svelte', '../player/AppPlayer.svelte', '../player/NativeAudio.svelte', '../player/NativePlayer.svelte', '../player/controller.svelte.ts'], {
 	query: '?raw',
 	import: 'default',
 	eager: true
@@ -51,23 +51,23 @@ describe('library player wiring', () => {
 	const host = sources['../player/NativeAudio.svelte'];
 
 	it('derives the stream URL from the player source authority', () => {
-		expect(source).toMatch(/player\.streamFor\(currentTrack\)/);
+		expect(sources['../player/controller.svelte.ts']).toMatch(/const streamUrl = streamFor\(track\)/);
+		expect(source).toMatch(/const \{ track: currentTrack, streamUrl, canPlay \} = \$derived\(player\.selection\)/);
 	});
 
 	it('renders audio only when a stream URL exists', () => {
-		expect(player).toMatch(/\{#if streamUrl\}<NativeAudio\b[^>]*\/>\{\/if\}/);
-		expect(source).toMatch(/const showPlayer = \$derived\(Boolean\(streamUrl \|\| \(currentTrack && player\.privateListening\)\)\)/);
-		expect(source).toMatch(/\{#if showPlayer\}[\s\S]*?<NativePlayer\b[^>]*playbackStatus=\{streamUrl \? \$playbackStatus : 'paused'\}/);
+		expect(source).toMatch(/\{#if canPlay\}[\s\S]*?<NativePlayer\b[^>]*>[\s\S]*?\{#snippet decoder\(\)\}\s*\{#if streamUrl\}<NativeAudio\b[^>]*\/>\{\/if\}/);
+		expect(player).toContain('{@render decoder()}');
+		expect(player).not.toContain('<NativeAudio');
 		expect(source).toMatch(/\{:else if \$sleepTimer\.armed\}\s*<button\b[^>]*onclick=\{sleepTimer\.cancel\}/);
 		expect(player).toMatch(/<section aria-label="Player">/);
 		expect(sources['../../routes/library/+page.svelte']).not.toContain('<NativePlayer');
-		expect(sources['../../routes/+layout.svelte']).toMatch(/\{#if page\.route\.id === null \|\| !AppPlayer\}\s*\{@render appBody\(\)\}\s*\{:else\}\s*<AppPlayer\b/);
+		expect(sources['../../routes/+layout.svelte']).toMatch(/\{#if page\.route\.id === null \|\| !AppPlayer\}\s*\{@render appBody\(false\)\}\s*\{:else\}\s*<AppPlayer\b/);
 		expect(source + player).not.toMatch(/<audio\b/);
 	});
 
 	it('binds the audio src to exactly the derived stream URL', () => {
-		expect(source).toMatch(/<NativePlayer\b[^>]*\s\{streamUrl\}/);
-		expect(player).toMatch(/<NativeAudio\b[^>]*\s\{streamUrl\}/);
+		expect(source).toMatch(/<NativeAudio\b[^>]*\s\{streamUrl\}/);
 		expect(host).toMatch(/<audio[^>]*\ssrc=\{streamUrl\}/);
 		// Any other binding expression must fail — not just a literal.
 		expect(host).not.toMatch(/<audio[^>]*\ssrc=\{(?!streamUrl\})/);

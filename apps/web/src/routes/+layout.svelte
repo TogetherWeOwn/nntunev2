@@ -16,11 +16,6 @@
 	} from '#lib/auth-transition.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		clearMiniPlayerHint,
-		onMiniPlayerHint,
-		type MiniPlayerHint
-	} from '#lib/shell/mini-player.js';
-	import {
 		clearToasts,
 		dismissToast,
 		onToasts,
@@ -366,15 +361,11 @@
 	// Shell display state, bridged from the shell stores into renderable
 	// $state. Subscriptions live for the layout's lifetime.
 	let toasts = $state<Toast[]>([]);
-	let miniHint = $state<MiniPlayerHint | null>(null);
 	let rightSnippet: Snippet | null = $state(null);
 
-	// Shell display state is device-local, but Undo closures and the
-	// mini-player hint capture the previous account's metadata. Any auth
-	// boundary — this tab (security page, account menu) or another tab's
-	// storage event — drops both so the next account starts clean.
+	// Undo closures and paywalls can belong to the previous account.
+	// Drop them on auth transitions in this tab or another tab.
 	function clearShellAtAuthBoundary(): void {
-		clearMiniPlayerHint();
 		clearToasts();
 		closePaywall();
 	}
@@ -382,9 +373,6 @@
 	$effect(() => {
 		const offToasts = onToasts((list) => {
 			toasts = [...list];
-		});
-		const offHint = onMiniPlayerHint((hint) => {
-			miniHint = hint;
 		});
 		const offPanel = onRightPanel((panel) => {
 			rightSnippet = panel;
@@ -397,7 +385,6 @@
 		window.addEventListener('storage', onStorage);
 		return () => {
 			offToasts();
-			offHint();
 			offPanel();
 			offAuth();
 			window.removeEventListener('storage', onStorage);
@@ -436,7 +423,6 @@
 			signingOut = false;
 			return;
 		}
-		clearMiniPlayerHint();
 		clearToasts();
 		const purge = invalidateLibraryCache();
 		clearSignedInEmail();
@@ -541,7 +527,7 @@
 		</div>
 	</header>
 	{/if}
-	{#snippet appBody()}
+	{#snippet appBody(hasTrack: boolean)}
 	<div class="nt-body" class:nt-body-focused={focusedPlayer}>
 		{#if !focusedPlayer}
 		<div class="nt-rail" data-testid="shell-rail">
@@ -553,7 +539,7 @@
 				<a href="/library/liked"><Icon name="heart" size={17} /><span>Favorites</span></a>
 				<a href="/library/recent"><Icon name="clock" size={17} /><span>Recent listens</span></a>
 			</div>
-			{#if miniHint && page.route.id !== '/now-playing'}
+			{#if hasTrack}
 				<a class="nt-rail-player" href="/now-playing" bind:this={desktopNowPlayingLink} onclick={openNowPlaying}>
 					<Icon name="disc-3" size={17} /><span>Now Playing</span>
 				</a>
@@ -569,7 +555,7 @@
 	</div>
 	{/snippet}
 	{#if page.route.id === null || !AppPlayer}
-		{@render appBody()}
+		{@render appBody(false)}
 	{:else}
 		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />

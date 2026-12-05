@@ -1,21 +1,18 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import Icon from '../design/Icon.svelte';
-	import type { PlaybackStatus } from './mediaController.js';
+	import { getAppPlayer } from './appPlayerContext.js';
 
-	let { playbackStatus, playCurrent, pauseCurrent, retryCurrent, compact = false, large = false, previous, next, hasNext, before, after }: {
-		playbackStatus: PlaybackStatus;
-		playCurrent: () => Promise<void>;
-		pauseCurrent: () => void;
-		retryCurrent: () => Promise<void>;
+	let { compact = false, large = false, before, after }: {
 		compact?: boolean;
 		large?: boolean;
-		previous: () => void;
-		next: () => void;
-		hasNext: boolean;
 		before?: Snippet;
 		after?: Snippet;
 	} = $props();
+	const player = getAppPlayer();
+	const { queue, media } = player;
+	const playbackStatus = $derived(player.transportStatus);
+	const hasNext = $derived($queue.currentIndex < $queue.tracks.length - 1);
 	const canPause = $derived(playbackStatus === 'playing' || playbackStatus === 'starting');
 	const playLabel = $derived(playbackStatus === 'error' || playbackStatus === 'retrying' ? 'Retry playback' : canPause ? 'Pause' : 'Play');
 </script>
@@ -24,7 +21,7 @@
 	{@render before?.()}
 	{#if compact}
 		<button class="nt-player-icon" type="button" aria-label="Previous track" title="Previous track"
-			onclick={previous}><Icon name="skip-back" size={18} /></button>
+			onclick={media.previousFromTransport}><Icon name="skip-back" size={18} /></button>
 	{/if}
 	<button class="nt-button play-pause" class:nt-player-icon={compact} type="button"
 		data-testid="player-play-pause" title={playLabel}
@@ -32,9 +29,9 @@
 		aria-disabled={playbackStatus === 'retrying' ? 'true' : undefined}
 		onclick={() => {
 			if (playbackStatus === 'retrying') return;
-			if (playbackStatus === 'error') void retryCurrent();
-			else if (canPause) pauseCurrent();
-			else void playCurrent();
+			if (playbackStatus === 'error') void media.retryCurrent();
+			else if (canPause) media.pauseCurrent();
+			else void media.playCurrent();
 		}}>
 		{#if compact}<Icon name={canPause ? 'pause' : playbackStatus === 'error' ? 'refresh-cw' : 'play'} size={18} />{/if}
 		<span class:nt-visually-hidden={compact}>{playLabel}</span>
@@ -42,7 +39,7 @@
 	{#if compact}
 		<button class="nt-player-icon" type="button" aria-label="Next track" title="Next track"
 			disabled={!hasNext}
-			onclick={next}><Icon name="skip-forward" size={18} /></button>
+			onclick={() => media.nextFromQueue('system')}><Icon name="skip-forward" size={18} /></button>
 	{/if}
 	{@render after?.()}
 </div>
