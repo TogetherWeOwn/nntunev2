@@ -436,3 +436,13 @@ jobs:
           if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
             echo '::warning::Staging CWV collection failed or timed out.'
           fi
+
+  production-public-smoke:
+    name: Production public homepage and sign-in smoke
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: node bin/production-public-smoke.mjs
