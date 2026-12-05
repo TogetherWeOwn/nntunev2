@@ -86,7 +86,7 @@ test('public UI signup succeeds even when the test-account seam is configured', 
 
 test('signup rejects an unknown invite code before the emailed-code step', async ({ page }) => {
   const baseURL = stagingBaseUrl('skip', 'invite-rejection');
-  if (!baseURL) return;
+  if (!baseURL) throw new Error('STAGING_BASE_URL is empty after normalization.');
   await applyAccountToPage(page, null, baseURL);
   await page.goto(`${baseURL}/signup`);
   await waitForHydration(page, 'invite-rejection');

@@ -3832,10 +3832,9 @@ where
     }
     // Invite pre-check (spec §6.3): when the signup page presents a
     // code, validate it — never consume it — before any signup row is
-    // minted, so a bad code fails at the code step with the one
-    // generic error and leaves no account behind. The per-client and
-    // per-email redemption budgets are spent here exactly as at
-    // finish, so this check is no cheaper an oracle than finishing.
+    // minted, so a bad code returns invalid_invite and leaves no
+    // account behind. Both stages reserve per-client and per-email
+    // redemption budgets before looking up the invite.
     // Consumption still happens only inside `complete_registration`;
     // a valid pre-check leaves the code redeemable.
     if let Some(code) = &body.invite_code {

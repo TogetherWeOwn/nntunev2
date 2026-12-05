@@ -33,7 +33,7 @@ class Helpers(unittest.TestCase):
         s = smoke.pg_settings(ENV)
         cfg = tomllib.loads(smoke.wrangler_toml(smoke.conn_string(s, "nntune_smoke_ab"), SHA))
         self.assertIn("p%40ss%2Fw", cfg["hyperdrive"][0]["localConnectionString"])
-        self.assertEqual(cfg["vars"]["INVITES_REQUIRED"], "1")
+        self.assertNotIn("INVITES_REQUIRED", cfg["vars"])
         self.assertNotIn("build", cfg)
 
     def test_measurement_config_uses_its_own_bundle(self):
