@@ -11,6 +11,7 @@ import signal
 import sys
 import time
 import uuid
+from contextlib import closing
 from urllib.parse import quote, urlencode, urlsplit
 from xml.etree import ElementTree as ET
 
@@ -149,27 +150,35 @@ class Probe:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         name = OBJECTS[1]
-        _, data, _ = self.call("POST", 200, name, query={"uploads": ""}, headers={"Content-Type": CONTENT_TYPE})
+        _, data, _ = self.call("POST", 200, name, query={"uploads": ""},
+                               headers={"Content-Type": CONTENT_TYPE, "x-amz-checksum-algorithm": "SHA256"})
         upload_id = ET.fromstring(data).findtext("{*}UploadId")
         require(upload_id, "Multipart initiation did not return an upload ID")
         manifest = ET.Element("CompleteMultipartUpload")
         cipher = AESGCM(AESGCM.generate_key(bit_length=256))
-        parts = []
+        parts, digests = [], bytearray()
         for number, payload in enumerate((self.audio[:PART_SIZE], self.audio[PART_SIZE:]), 1):
             nonce = os.urandom(12)
             encrypted = nonce + cipher.encrypt(nonce, payload, number.to_bytes(4, "big"))
             parts.append(encrypted)
-            checksum = base64.b64encode(hashlib.sha256(encrypted).digest()).decode("ascii")
+            digest = hashlib.sha256(encrypted).digest()
+            digests.extend(digest)
+            checksum = base64.b64encode(digest).decode("ascii")
             headers, _, _ = self.call("PUT", 200, name, query={"partNumber": number, "uploadId": upload_id},
                                       body=encrypted, headers={"x-amz-checksum-sha256": checksum})
-            require(headers.get("ETag"), "Multipart part did not return an ETag")
+            require(headers.get("ETag") and headers.get("x-amz-checksum-sha256", checksum) == checksum,
+                    "Multipart part receipt differs")
             part = ET.SubElement(manifest, "Part")
             ET.SubElement(part, "PartNumber").text = str(number)
             ET.SubElement(part, "ETag").text = headers["ETag"]
+            ET.SubElement(part, "ChecksumSHA256").text = checksum
         _, data, _ = self.call("POST", 200, name, query={"uploadId": upload_id}, body=ET.tostring(manifest),
-                               headers={"Content-Type": "application/xml"})
-        require(ET.fromstring(data).tag.split("}")[-1] == "CompleteMultipartUploadResult",
-                "Multipart completion did not return a success document")
+                               headers={"Content-Type": "application/xml", "x-amz-checksum-type": "COMPOSITE",
+                                        "If-None-Match": "*"})
+        result, checksum = ET.fromstring(data), base64.b64encode(hashlib.sha256(digests).digest()).decode()
+        require(result.tag.split("}")[-1] == "CompleteMultipartUploadResult"
+                and result.findtext("{*}ChecksumSHA256") == f"{checksum}-{len(parts)}",
+                "Multipart completion did not confirm the composite SHA-256")
         return cipher, parts
 
     def get(self, name, expected, presigned=False):
@@ -177,9 +186,9 @@ class Probe:
         require(headers.get("Content-Length") == str(len(expected)) and body == expected,
                 "Full GET differs from the fixture")
 
-    def head(self, name, content_type, size):
+    def head(self, name, size):
         headers, body, _ = self.call("HEAD", 200, name, role="RO")
-        require(headers.get("Content-Length") == str(size) and headers.get("Content-Type") == content_type
+        require(headers.get("Content-Length") == str(size) and headers.get("Content-Type") == CONTENT_TYPE
                 and not body, "HEAD metadata differs")
 
     def ranged(self, name, expected, start, end, value, presigned=False):
@@ -214,18 +223,16 @@ class Probe:
              role="RO", error="AccessDenied")
         cipher, parts = step("AES-256-GCM multipart with per-part SHA-256", self.multipart)
         encrypted = b"".join(parts)
-        before, after = PART_SIZE - 32768, PART_SIZE + 32767
-        fixtures = ((single, CONTENT_TYPE, self.audio), (multi, CONTENT_TYPE, encrypted))
         checks, timings = [], {}
-        for name, content_type, expected in fixtures:
-            ranges = [(0, 1, "bytes=0-1"), (before, after, f"bytes={before}-{after}"),
-                      (len(expected) - 4096, len(expected) - 1, "bytes=-4096")]
-            step(f"RO HEAD {name}", self.head, name, content_type, len(expected))
+        before, after = PART_SIZE - 32768, PART_SIZE + 32767
+        for name, expected in ((single, self.audio), (multi, encrypted)):
+            step(f"RO HEAD {name}", self.head, name, len(expected))
             step(f"RO full GET {name}", self.get, name, expected)
-            for selection in ranges:
-                step(f"RO GET 206 {name} {selection[2]}", self.ranged, name, expected, *selection)
-                checks.append((name, expected, selection))
-                timings[f"{name} {selection[2]}"] = []
+            for start, end, value in ((0, 1, "bytes=0-1"), (before, after, f"bytes={before}-{after}"),
+                                      (len(expected) - 4096, len(expected) - 1, "bytes=-4096")):
+                step(f"RO GET 206 {name} {value}", self.ranged, name, expected, start, end, value)
+                checks.append((name, expected, (start, end, value)))
+                timings[f"{name} {value}"] = []
         step("Authenticated multipart ranged decrypt", self.decrypt, multi, cipher, parts, encrypted)
         step("Presigned full GET", self.get, single, self.audio, presigned=True)
         step("Presigned GET 206", self.ranged, single, self.audio, 0, 1, "bytes=0-1", presigned=True)
@@ -261,10 +268,8 @@ def main():
           f"\n\nSynthetic fixture prefix `{prefix}`\n\n| Check | Status | Elapsed ms |"
           "\n| --- | --- | ---: |", flush=True)
     probe = Probe(pairs, prefix, random.Random(912).randbytes(11 * 1024 * 1024))
-    try:
+    with closing(probe.connection):
         timings = measure(probe)
-    finally:
-        probe.connection.close()
     print("\nWarm time through the first response byte from the GitHub Actions runner.")
     print_timings(timings)
 

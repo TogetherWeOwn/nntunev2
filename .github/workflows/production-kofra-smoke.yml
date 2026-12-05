@@ -1,13 +1,8 @@
 name: production-kofra-smoke
-
 on:
   workflow_dispatch:
     inputs:
-      sha:
-        description: Full protected main SHA to run
-        required: true
-        type: string
-
+      sha: {description: Full protected main SHA to run, required: true, type: string}
 permissions:
   contents: read
 
@@ -50,7 +45,7 @@ jobs:
           ACCEPTED_SHA: ${{ vars.PRODUCTION_KOFRA_SMOKE_SHA }}
         run: |
           set -euo pipefail
-          [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$ACCEPTED_SHA" == "$GITHUB_SHA" ]]
           python3 -m venv "$RUNNER_TEMP/kofra"
           "$RUNNER_TEMP/kofra/bin/python" -I -m pip --isolated install --require-hashes --no-deps \
             --only-binary=:all: -r ci/production-kofra-smoke-requirements.lock
