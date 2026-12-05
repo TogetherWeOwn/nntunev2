@@ -44,10 +44,15 @@ If the dedicated DNS record is unavailable, set `PRODUCTION_ART_PUBLIC_ORIGIN`
 to `https://stream.nntune.com` before the API deploy and route phase. That
 phase also verifies the Stream custom domain and preserves the playback path.
 
-Run `art-unroute` with the same origin to withdraw the public route or clear
-a route left by an interrupted `art-route` run. Clear
-`ART_PRODUCTION_ENABLED` and redeploy the API in its current ingest and
-playback phase to withdraw `ART_MB`. Keep the admitted `MB_DB` pin if
+Keep the API deploy and `art-route` in the same release window. The API can
+advertise links as soon as the deploy completes. Confirm the anonymous route
+before handing back the release. If publication fails, run `art-unroute`,
+then restore the prior API artwork state if the route cannot be confirmed.
+
+Run `art-unroute` first when withdrawing artwork or clearing a route left by
+an interrupted `art-route` run. It removes the API's exact artwork routes on
+both allowed hosts. Then clear `ART_PRODUCTION_ENABLED` and redeploy the API
+in its current ingest and playback phase to withdraw `ART_MB`. Keep the admitted `MB_DB` pin if
 catalogue reads should continue. Route reconciliation preserves the apex and
 playback routes.
 
