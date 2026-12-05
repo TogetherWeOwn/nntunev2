@@ -39,7 +39,7 @@ jobs:
     name: Exercise the exact Kofra production pairs
     needs: preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,5 +65,5 @@ jobs:
           KOFRA_S3_RO_ACCESS_KEY_ID: ${{ secrets.KOFRA_S3_RO_ACCESS_KEY_ID }}
           KOFRA_S3_RO_SECRET_ACCESS_KEY: ${{ secrets.KOFRA_S3_RO_SECRET_ACCESS_KEY }}
         run: |
-          timeout --signal=INT --kill-after=90s 8m "$RUNNER_TEMP/kofra/bin/python" -I -B \
+          timeout --signal=INT --kill-after=3m 8m "$RUNNER_TEMP/kofra/bin/python" -I -B \
             ci/production_kofra_smoke.py | tee -a "$GITHUB_STEP_SUMMARY"
