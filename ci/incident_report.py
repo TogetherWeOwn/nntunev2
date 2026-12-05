@@ -140,19 +140,19 @@ class API:
         run_id, attempt, sha = run["id"], run["run_attempt"], run["head_sha"]
         endpoint = f"/actions/runs/{run_id}/attempts/{attempt}/jobs"
         key = f"{sha}:{endpoint}"
+        gates = GATES[run["path"].rsplit("/", 1)[-1]]
         if key in self.cache:
             self.readback["job_cache_hits"] += 1
             jobs = self.cache[key]
         else:
             jobs = []
-            gates = tuple(GATES[run["path"].rsplit("/", 1)[-1]])
             for job in self.pages(endpoint, "jobs"):
                 if job.get("name") not in gates:
                     continue
                 steps = [{key: step.get(key) for key in ("name", "number", "conclusion")}
                          for step in job_steps(job)]
                 jobs.append({"name": job["name"], "conclusion": job.get("conclusion"), "steps": steps})
-        if self.cache_enabled and all(job.get("conclusion") is not None for job in jobs):
+        if self.cache_enabled and cacheable_jobs(jobs, gates):
             self.next_cache[key] = jobs
         return jobs
 
@@ -324,6 +324,23 @@ def evidence_step(steps, name):
     return selected[0] if selected else {}
 
 
+def cacheable_jobs(jobs, gates):
+    by_name = {job["name"]: job for job in jobs}
+    if len(by_name) != len(jobs):
+        return False
+    if POST_DEPLOY_JOURNEY in by_name:
+        by_name.setdefault(POST_DEPLOY_SMOKE, by_name[POST_DEPLOY_JOURNEY])
+    for name, evidence in gates.items():
+        job = by_name.get(name)
+        if job is None or job["conclusion"] not in OUTCOMES:
+            return False
+        if evidence and job["conclusion"] not in {"skipped", "neutral", "stale"}:
+            steps = [step for step in job_steps(job) if step.get("name") == evidence]
+            if len(steps) != 1 or steps[0]["conclusion"] not in OUTCOMES:
+                return False
+    return True
+
+
 def gate_result(jobs, name, evidence):
     if any(not isinstance(job, dict) for job in jobs):
         raise ReportError("GitHub gate jobs malformed")
@@ -463,8 +480,6 @@ def _ensure_comment(api, issue, key, occurrence, kind, dry_run):
         return True
     marker = f"<!-- incident-occurrence: {key} {occurrence[0]}:{occurrence[1]} {kind} -->"
     if api.cache_enabled and state["cursor"] is None and state.get("page_size", 100) == 100:
-        # A complete small thread needs no cursor. Large or oversized threads
-        # use the existing bounded GraphQL scan and durable progress.
         try:
             rows = api.request("GET", f"/issues/{issue['number']}/comments?per_page=100&page=1")
         except ResponseTooLarge:
@@ -527,6 +542,18 @@ def _reconcile_pending(api, issues, dry_run):
     return actions
 
 
+def current_attempt(api, run):
+    current = api.request("GET", f"/actions/runs/{run['id']}")
+    if not isinstance(current, dict) or any(current.get(key) != run[key] for key in
+            ("id", "head_sha", "path", "event", "head_branch")):
+        raise ReportError("Untrusted gate run recheck")
+    if current.get("run_attempt") != run["run_attempt"] or current.get("status") != "completed":
+        return False
+    if not trusted(current):
+        raise ReportError("Untrusted gate run recheck")
+    return True
+
+
 def recent(api, dry_run=False):
     # Overlap scans for delayed schedules; source markers make replay idempotent.
     # Read the whole bounded snapshot before writes, then process in source order
@@ -561,8 +588,9 @@ def recent(api, dry_run=False):
     # before any writes, but keep ordered transitions among this scan's candidates.
     evidence = {workflow: {} for workflow in WORKFLOWS}
     for run in outside:
-        workflow = run["path"].rsplit("/", 1)[-1]
-        evidence[workflow][(run["id"], run["run_attempt"])] = api.completed_jobs(run)
+        if current_attempt(api, run):
+            workflow = run["path"].rsplit("/", 1)[-1]
+            evidence[workflow][(run["id"], run["run_attempt"])] = api.completed_jobs(run)
     # Pending deliveries outlive the moving run window. Drain them even when
     # no new source run is eligible, and allow unrelated gates to continue.
     issues = api.pages("/issues?state=all&labels=incident")
@@ -571,15 +599,9 @@ def recent(api, dry_run=False):
     actions = _reconcile_pending(api, issues, dry_run)
     for run in sorted(runs, key=lambda r: (r["id"], r["run_attempt"])):
         workflow = run["path"].rsplit("/", 1)[-1]
-        current = api.request("GET", f"/actions/runs/{run['id']}")
-        if not isinstance(current, dict) or any(current.get(key) != run[key] for key in
-                ("id", "head_sha", "path", "event", "head_branch")):
-            raise ReportError("Untrusted gate run recheck")
-        if current.get("run_attempt") != run["run_attempt"] or current.get("status") != "completed":
+        if not current_attempt(api, run):
             actions.append("superseded")
             continue
-        if not trusted(current):
-            raise ReportError("Untrusted gate run recheck")
         actions.extend(report_gates(api, run, api.completed_jobs(run), issues,
                                     evidence[workflow], dry_run))
     return actions
@@ -735,7 +757,10 @@ def save_read_cache(path, api):
     raw = json.dumps(api.next_cache, separators=(",", ":")).encode()
     if len(raw) > MAX_CACHE_BYTES:
         return
-    path.write_bytes(raw)
+    try:
+        path.write_bytes(raw)
+    except OSError:
+        print("Incident read cache could not be saved", file=sys.stderr)
 
 
 def main():

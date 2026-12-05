@@ -731,7 +731,7 @@ class RecentTests(unittest.TestCase):
 
     def test_newer_rerun_success_outside_window_supersedes_older_attempt_failure(self):
         rerun = make_run(72, attempt=2, created_at=ago(150), updated_at=ago(120))
-        api = StatefulAPI(runs=[recent_run(72), rerun],
+        api = StatefulAPI(runs=[rerun, recent_run(72)],
                           jobs={(72, 1): [smoke("failure")], (72, 2): [smoke("success")]})
         ir.recent(api)
         self.assertEqual(api.writes, [])
@@ -1242,26 +1242,17 @@ class SerializedHTTP:
 
 
 class ReadCacheTests(unittest.TestCase):
-    def test_completed_run_does_not_cache_jobs_with_an_unfinished_conclusion(self):
+    def test_completed_run_refreshes_incomplete_jobs(self):
         run = recent_run(20)
-        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke(None)]})
-        with SerializedHTTP(backend).mocked():
-            cold = ir.API("token", {})
-            self.assertEqual(ir.recent(cold), [])
-            backend.jobs[(20, 1)] = [smoke("failure", step="failure")]
-            warm = ir.API("token", cold.next_cache)
-            self.assertEqual(ir.recent(warm, dry_run=True), [f"opened: {SMOKE}"])
-            self.assertEqual(warm.readback["job_cache_hits"], 0)
-
-    def test_existing_receipt_in_small_thread_avoids_graphql_and_duplicate_write(self):
-        run = recent_run(20)
-        backend = StatefulAPI(runs=[run], jobs={(20, 1): [smoke("success")]},
-                              issues=[issue(7)], comments={7: [{"body": occurrence(20, kind="recovery")}]})
-        with SerializedHTTP(backend).mocked():
-            api = ir.API("token", {})
-            self.assertEqual(ir.recent(api), [f"recovered #7: {SMOKE}"])
-            self.assertEqual(api.readback["graphql"], 0)
-            self.assertEqual([write[:2] for write in backend.writes], [("PATCH", "/issues/7")] * 2)
+        for jobs in ([], [smoke(None)], [dict(smoke("success"), steps=[])]):
+            with self.subTest(jobs=jobs):
+                backend = StatefulAPI(runs=[run], jobs={(20, 1): jobs})
+                with SerializedHTTP(backend).mocked():
+                    cold = ir.API("token", {})
+                    self.assertEqual(ir.recent(cold), [])
+                    backend.jobs[(20, 1)] = [smoke("failure", step="failure")]
+                    warm = ir.API("token", cold.next_cache)
+                    self.assertEqual(ir.recent(warm, dry_run=True), [f"opened: {SMOKE}"])
 
     def test_small_thread_rest_reconciles_a_lost_comment_response(self):
         run = recent_run(20)
@@ -1287,8 +1278,7 @@ class ReadCacheTests(unittest.TestCase):
             self.assertEqual(dict(cold.readback), {"rest": 8})
             with tempfile.TemporaryDirectory() as directory:
                 path = ir.Path(directory) / "read-cache.json"
-                with patch.dict(os.environ, {}, clear=True):
-                    ir.save_read_cache(path, cold)
+                ir.save_read_cache(path, cold)
                 warm = ir.API("token", ir.load_read_cache(path))
             self.assertEqual(ir.recent(warm), [])
             self.assertEqual(dict(warm.readback), {"rest": 6, "rest_304": 5, "job_cache_hits": 2})
@@ -1300,6 +1290,7 @@ class ReadCacheTests(unittest.TestCase):
 
         def request(method, path, body=None):
             if path == "/actions/runs/20":
+                self.assertEqual(method, "GET")
                 return dict(run, run_attempt=2, status="in_progress")
             return original(method, path, body)
 
@@ -1309,6 +1300,11 @@ class ReadCacheTests(unittest.TestCase):
             self.assertEqual(ir.recent(api), ["superseded"])
             self.assertEqual(dict(api.readback), {"rest": 5})
             self.assertEqual(backend.writes, [])
+
+            backend.runs = [recent_run(19), recent_run(20, 130, updated=120)]
+            backend.jobs[(19, 1)] = [smoke("failure")]
+            api = ir.API("token", {f"{SHA}:/actions/runs/20/attempts/1/jobs": [smoke("success")]})
+            self.assertEqual(ir.recent(api, dry_run=True), [f"opened: {SMOKE}"])
 
 
 class ByteBoundDeliveryTests(unittest.TestCase):

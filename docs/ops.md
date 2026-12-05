@@ -1342,24 +1342,21 @@ an incident. Ordering is per gate: a newer run that skips the gate cannot
 erase its earlier failure or recovery. Each keyed issue records its last
 source run/attempt, including after closure; issue activity time is not a
 proxy for failure time. Older evidence cannot close/reopen a newer episode.
-The scheduled scan batches its issue listing and reads each candidate's live
-run identity once. It reuses completed job conclusions by SHA, run and
-attempt and revalidates workflow listings and live run identities with ETags.
-The cache uses a one-day metadata artifact from the previous successful
-scheduled run of the same workflow on main, with the same reporter source
-and workflow content. A missing or unreadable cache triggers live reads.
-The `GitHub readback` line records reporter REST and GraphQL requests,
-REST 304 responses and completed job cache hits. Artifact lookup and
-transfer happen separately.
+The scheduled scan batches the issue listing, uses ETags for run listings and
+live identity checks, and caches complete job evidence by SHA, run and attempt.
+It restores one-day metadata from its prior successful scheduled run on main
+with matching reporter and workflow content. Cache misses use live reads.
+`GitHub readback` counts reporter REST, GraphQL, REST 304s and job cache hits.
 Recurrence reopens the existing keyed issue. Repeat and recovery comments carry
 an occurrence identity: retries reconcile delivery before skipping a recorded
 source, including when a write succeeded but its response was lost. Initial
 issue creation is the opening notification, not an additional repeat comment.
 Delivery intent, occurrence and progress cursor are persisted on the issue
 before posting. The scheduled scan first checks a complete single REST
-comment page when the issue has no saved cursor. Longer histories use the
-read-only GraphQL comments connection, with at most ten GraphQL requests per reconciliation, **including failed
-oversize reads**. Pages start at at most 100 complete bodies; the hard HTTP
+comment page when the issue has no saved cursor. Longer histories, saved
+cursors, and oversized REST pages use read-only GraphQL, with at most ten
+requests per reconciliation, **including failed oversize reads**.
+Pages start at at most 100 complete bodies; the hard HTTP
 response limit remains 2,097,152 bytes (the reader requests one extra byte to
 detect overflow). A byte-saturated read halves the page size, down to one,
 without moving the cursor. Bodies and receipt markers are never truncated.
@@ -1385,8 +1382,8 @@ after delivery is confirmed. Keep existing gate keys stable.
 The existing MB/ingest job names are observed only; reporting does not
 enable those lanes or change their retirement/qualification holds.
 
-This observer reads job/step conclusions only, never logs, artifacts or
-triggering-run code. Issues carry the source SHA, attempt URL, fixed gate
+The observer uses job and step conclusions as evidence and leaves the
+observed runs' logs, artifacts and code untouched. Issues carry the source SHA, attempt URL, fixed gate
 name, failing step numbers and expected-versus-observed job conclusion.
 Numeric journey counts remain in the linked gate summary; absence from the
 jobs API is not a fabricated measurement. A manual promotion's source SHA

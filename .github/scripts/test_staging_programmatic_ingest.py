@@ -70,7 +70,7 @@ class ProgrammaticConfigTest(unittest.TestCase):
         workflow = Path(__file__).parents[1] / "workflows/deploy.yml"
         step = workflow.read_text().split("        id: programmatic\n", 1)[1].split("\n      - ", 1)[0]
         script = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        stub = 'timeout() { printf "%s\\trefs/heads/main\\n" "$CURRENT_MAIN"; }\nexport -f timeout\n'
+        stub = 'timeout() { echo live-ref >> "$GITHUB_OUTPUT.calls"; printf "%s\\trefs/heads/main\\n" "$CURRENT_MAIN"; }\nexport -f timeout\n'
         sha = "a" * 40
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
@@ -93,6 +93,8 @@ class ProgrammaticConfigTest(unittest.TestCase):
                     expected = "mode=arm\n" if not override else "mode=disarm\n" if override == {"MODE": "disarm"} else ""
                     self.assertEqual(result.returncode, 0 if expected else 1, result.stderr.decode())
                     self.assertEqual(output.read_text(), expected)
+                    if not override:
+                        self.assertEqual(output.with_suffix(".calls").read_text(), "live-ref\n")
 
 
 class ProgrammaticOverlayTargetTest(unittest.TestCase):
