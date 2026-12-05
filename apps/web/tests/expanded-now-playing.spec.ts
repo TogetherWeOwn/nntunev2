@@ -275,11 +275,14 @@ async function prepareLogout(actor: Page) {
 }
 
 test('a logout in another tab drops identity and stops the decoder while expanded', async ({ page }) => {
+	await page.addInitScript(() => sessionStorage.setItem('nntune.library.auth-context.v1', 'expanded-logout-fixture'));
 	await page.setViewportSize({ width: 390, height: 844 });
 	const decoder = await startPlayback(page);
 	await miniLink(page).click();
 	await expectExpanded(page);
 	await expect(enterFullscreen(page)).toBeVisible();
+	const favorite = page.getByRole('button', { name: `Favorite ${track.title}`, exact: true });
+	await expect(favorite).toBeVisible();
 
 	const actor = await page.context().newPage();
 	try {
@@ -293,6 +296,7 @@ test('a logout in another tab drops identity and stops the decoder while expande
 	await expect(page).toHaveURL(/\/now-playing$/);
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
 	await expect(enterFullscreen(page)).toHaveCount(0);
+	await expect(favorite).toHaveCount(0);
 	await expect(page.getByText(track.title, { exact: false })).toHaveCount(0);
 	await expect(page.getByText(track.artist, { exact: false })).toHaveCount(0);
 	await expect(page.getByTestId('mini-player')).toHaveCount(0);
