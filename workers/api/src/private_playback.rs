@@ -373,7 +373,12 @@ impl PrivatePlayback<'_> {
             )
             .await;
             timeout.map_err(|_| StoreError)?;
-            let (Some(resolved), Some(found)) = (resolved?, found?) else {
+            // Custody first, as on main, where a custody miss returned before
+            // the final authority check ran.
+            let Some(resolved) = resolved? else {
+                return Ok(None);
+            };
+            let Some(found) = found? else {
                 return Ok(None);
             };
             tx.commit().await.map_err(|_| StoreError)?;
