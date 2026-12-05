@@ -450,23 +450,10 @@ where
     } else {
         allowance
     };
-    let Ok(window) = ctx
-        .store
-        .track_request_window(&claims.user_id, ctx.now)
-        .await
-    else {
-        return internal();
-    };
+    let month = tr::month_window(ctx.now);
     let outcome = match ctx
         .store
-        .create_track_request(
-            &claims.user_id,
-            &target,
-            allowance,
-            window,
-            ctx.now,
-            &new_id,
-        )
+        .create_track_request(&claims.user_id, &target, allowance, month, ctx.now, &new_id)
         .await
     {
         Ok(outcome) => outcome,

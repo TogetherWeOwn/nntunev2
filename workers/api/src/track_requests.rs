@@ -175,13 +175,14 @@ pub fn allowance(
 /// latest subscription period end after `now`. [`quota_window`] combines them.
 pub const QUOTA_WINDOW_SQL: &str = "SELECT c.start_unix, c.end_unix, \
        (SELECT EXTRACT(EPOCH FROM MAX(period_end))::BIGINT FROM paid_invoice_history \
-         WHERE user_id = $1 AND period_end <= to_timestamp($2::bigint)) AS prev_end, \
+         WHERE user_id = $1 AND period_end <= to_timestamp($2::bigint) \
+           AND (c.sub IS NULL OR stripe_subscription_id = c.sub)) AS prev_end, \
        (SELECT EXTRACT(EPOCH FROM MAX(current_period_end))::BIGINT FROM subscriptions \
          WHERE user_id = $1 AND current_period_end > to_timestamp($2::bigint)) AS next_end \
      FROM (SELECT 1) AS one LEFT JOIN LATERAL ( \
        SELECT EXTRACT(EPOCH FROM period_start)::BIGINT AS start_unix, \
-         EXTRACT(EPOCH FROM period_end)::BIGINT AS end_unix FROM paid_invoice_history \
-       WHERE user_id = $1 AND period_start <= to_timestamp($2::bigint) \
+         EXTRACT(EPOCH FROM period_end)::BIGINT AS end_unix, stripe_subscription_id AS sub \
+       FROM paid_invoice_history WHERE user_id = $1 AND period_start <= to_timestamp($2::bigint) \
          AND period_end > to_timestamp($2::bigint) \
        ORDER BY period_start ASC, period_end DESC LIMIT 1) AS c ON TRUE";
 
@@ -190,9 +191,10 @@ pub const QUOTA_WINDOW_SQL: &str = "SELECT c.start_unix, c.end_unix, \
 pub const RENEWAL_GAP_SECS: u64 = 8 * 86_400;
 
 /// `[start, end)` of the quota window holding `now`: the paid period, not
-/// before the previous paid end (a proration billed on the renewal stays
-/// behind); in a renewal gap or grace up to [`RENEWAL_GAP_SECS`], the last
-/// paid end to the subscription's next end; else the UTC calendar month.
+/// before its subscription's previous paid end (a proration billed on the
+/// renewal stays behind); in a renewal gap or grace under
+/// [`RENEWAL_GAP_SECS`], the last paid end to the subscription's next end
+/// (else to the gap's end); otherwise the UTC calendar month.
 pub fn quota_window(
     now: u64,
     current: Option<(u64, u64)>,
@@ -201,10 +203,8 @@ pub fn quota_window(
 ) -> (u64, u64) {
     match (current, prev_end, next_end) {
         (Some((start, end)), prev, _) => (prev.map_or(start, |p| p.max(start)), end),
-        (None, Some(prev), Some(end))
-            if now.saturating_sub(prev) <= RENEWAL_GAP_SECS && end > now =>
-        {
-            (prev, end)
+        (None, Some(prev), next) if now.saturating_sub(prev) < RENEWAL_GAP_SECS => {
+            (prev, next.unwrap_or(prev + RENEWAL_GAP_SECS))
         }
         _ => month_window(now),
     }
@@ -633,7 +633,7 @@ pub async fn create_on(
     user_id: &str,
     target: &RequestTarget,
     allowance: Allowance,
-    month: (u64, u64),
+    _month: (u64, u64),
     now: u64,
     new_id: &str,
 ) -> Result<CreateOutcome, StoreError> {
@@ -788,7 +788,10 @@ pub async fn create_on(
             Some(row) if get::<bool>(&row, "enabled")? => limit_of(get(&row, "monthly_quota")?),
             _ => return Ok(CreateOutcome::NotEligible),
         };
-        let used = usage_on(&tx, user_id, month).await?;
+        // The billing window is read under the billing lock, so a reconcile
+        // cannot move it mid-spend; the caller's `_month` is not used.
+        let window = quota_window_on(&tx, user_id, now).await?;
+        let used = usage_on(&tx, user_id, window).await?;
         if used >= limit {
             return Ok(CreateOutcome::QuotaExhausted { used, limit });
         }
@@ -1424,9 +1427,13 @@ mod tests {
             quota_window(now, None, prev, next),
             (now - 5 * day, now + 26 * day)
         );
-        // A lapse beyond grace, no next period, or no paid period: the month.
-        assert_eq!(quota_window(now, None, Some(now - 9 * day), next), month);
-        assert_eq!(quota_window(now, None, prev, None), month);
+        // No next period yet: the gap's end. A lapse or no paid period: the month.
+        let gap_end = now - 5 * day + RENEWAL_GAP_SECS;
+        assert_eq!(
+            quota_window(now, None, prev, None),
+            (now - 5 * day, gap_end)
+        );
+        assert_eq!(quota_window(now, None, Some(now - 8 * day), next), month);
         assert_eq!(quota_window(now, None, None, next), month);
     }
 

@@ -1202,6 +1202,8 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
     // The request made before the period starts is not counted.
     assert_eq!(usage_on(&client, Q, window).await.unwrap(), 0);
 
+    // `create_on` re-reads the billing window itself under the lock.
+    const STALE: (u64, u64) = (0, 1);
     let pro = Allowance::Monthly {
         plan_id: "pro",
         limit: 1,
@@ -1212,7 +1214,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         (Y, "rq-y", spent),
     ] {
         let wanted = target(TargetKind::Recording, mbid);
-        let made = create_on(&mut client, Q, &wanted, pro, window, NOW, id).await;
+        let made = create_on(&mut client, Q, &wanted, pro, STALE, NOW, id).await;
         assert_eq!(made.unwrap(), outcome);
     }
     let created = "rq-x";
@@ -1225,7 +1227,7 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
     client.batch_execute(&decline).await.unwrap();
     assert_eq!(usage_on(&client, Q, window).await.unwrap(), 0);
     let wanted = target(TargetKind::Recording, W);
-    let retry = create_on(&mut client, Q, &wanted, pro, window, NOW, "rq-w").await;
+    let retry = create_on(&mut client, Q, &wanted, pro, STALE, NOW, "rq-w").await;
     assert_eq!(retry.unwrap(), CreateOutcome::Created("rq-w".into()));
 
     // -1 is unlimited: the spent member may request again.
@@ -1234,14 +1236,11 @@ async fn quota_follows_billing_period_refunds_declines_and_serializes() {
         .await
         .unwrap();
     let rows = plan_features_on(&client).await.unwrap();
-    let pro_quota = rows
+    assert!(rows
         .iter()
-        .find(|row| row.plan_id == "pro")
-        .unwrap()
-        .monthly_quota;
-    assert_eq!(pro_quota, Some(-1));
+        .any(|row| row.plan_id == "pro" && row.monthly_quota == Some(-1)));
     let wanted = target(TargetKind::Recording, X);
-    let open = create_on(&mut client, Q, &wanted, pro, window, NOW, "rq-x2").await;
+    let open = create_on(&mut client, Q, &wanted, pro, STALE, NOW, "rq-x2").await;
     assert_eq!(open.unwrap(), CreateOutcome::Created("rq-x2".into()));
     assert_eq!(usage_on(&client, Q, window).await.unwrap(), 2);
     // The CHECK admits -1 to 10000 only.
