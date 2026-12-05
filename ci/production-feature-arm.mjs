@@ -354,30 +354,32 @@ export async function checkFeatureApi(api, env, armed) {
   return live;
 }
 
-// Through the Access service token: health at the exact build, and the create route's arm state.
+// Through the Access service token: health at the exact build and, when armed, ingest authority.
 export async function smokeApex(env, armed, request = fetch, wait = delay) {
   const base = 'https://' + DOMAIN;
+  const healthPath = '/healthz';
+  const ingestPath = '/v1/ingest/sessions';
   const { id, secret } = productionSmokeAccess(env);
   const headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      await verifyProductionAccessDenial(base, '/v1/ingest/sessions');
-      const health = await request(base + '/healthz', { headers, redirect: 'manual', cache: 'no-store',
+      await verifyProductionAccessDenial(base, armed ? ingestPath : healthPath);
+      const health = await request(base + healthPath, { headers, redirect: 'manual', cache: 'no-store',
         signal: AbortSignal.timeout(5000) });
       const body = health.ok ? await health.json() : null;
       requireMatch(body?.ok === true && body.build_sha === env.DEPLOY_SHA, 'Production API build differs');
-      const create = await request(base + '/v1/ingest/sessions', { method: 'POST', redirect: 'manual',
-        cache: 'no-store', signal: AbortSignal.timeout(5000), headers: { ...headers, 'content-type': 'application/json' },
-        body: '{}' });
-      const reply = await create.json().catch(() => null);
-      requireMatch(armed ? create.status === 401 && reply?.error === 'unauthenticated'
-        : create.status === 404 && reply?.error === 'not_found', 'Production ingest route state differs');
+      // The workflow checks the disarmed flag and bindings on the serving version before smoke.
       if (armed) {
+        const create = await request(base + ingestPath, { method: 'POST', redirect: 'manual',
+          cache: 'no-store', signal: AbortSignal.timeout(5000), headers: { ...headers, 'content-type': 'application/json' },
+          body: '{}' });
+        const reply = await create.json().catch(() => null);
+        requireMatch(create.status === 401 && reply?.error === 'unauthenticated', 'Production ingest route state differs');
         // The admitted credential authenticates through both logins and the policy, then a
         // library outside the policy is refused before any session or storage write.
         const bearer = env.PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER;
         requireMatch(/^ntk_[A-Za-z0-9]{43}$/.test(bearer ?? ''), 'Production ingest smoke bearer missing');
-        const scoped = await request(base + '/v1/ingest/sessions', { method: 'POST', redirect: 'manual',
+        const scoped = await request(base + ingestPath, { method: 'POST', redirect: 'manual',
           cache: 'no-store', signal: AbortSignal.timeout(10_000), headers: { ...headers,
             authorization: 'Bearer ' + bearer, 'content-type': 'application/json',
             'idempotency-key': 'feature-arm-smoke' },
@@ -386,7 +388,7 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         const refused = await scoped.json().catch(() => null);
         requireMatch(scoped.status === 403 && refused?.error === 'forbidden', 'Production ingest authority differs');
         // A fresh session ID passes scope authorization and reaches the writer's status lookup.
-        const status = await request(base + '/v1/ingest/sessions/' + randomUUID(), { method: 'GET', redirect: 'manual',
+        const status = await request(base + ingestPath + '/' + randomUUID(), { method: 'GET', redirect: 'manual',
           cache: 'no-store', signal: AbortSignal.timeout(10_000),
           headers: { ...headers, authorization: 'Bearer ' + bearer } });
         const missing = await status.json().catch(() => null);
