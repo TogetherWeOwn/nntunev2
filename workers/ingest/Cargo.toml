@@ -54,3 +54,14 @@ tokio-postgres = { version = "0.7", features = ["runtime"] }
 
 # Standalone even when this checkout is nested under a managed worktree.
 [workspace]
+
+# These settings apply when building Ingest as a Worker. Cargo uses the
+# API's own profile when the API links Ingest as a library.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[package.metadata.wasm-pack.profile.release]
+# Use Binaryen's size passes without retaining the Wasm function names.
+wasm-opt = ["-Oz"]
