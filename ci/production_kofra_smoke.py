@@ -34,6 +34,16 @@ def require(condition, label):
         raise ProofError(label)
 
 
+def step(label, check, *args, **kwargs):
+    started, status = time.monotonic(), "FAIL"
+    try:
+        result = check(*args, **kwargs)
+        status = "PASS"
+        return result
+    finally:
+        print(f"| {label} | {status} | {(time.monotonic() - started) * 1000:.1f} |", flush=True)
+
+
 def credentials(env):
     require(tuple(env.get(f"KOFRA_S3_{part}") for part in ("ENDPOINT", "BUCKET", "REGION"))
             == (ORIGIN, BUCKET, REGION), "Kofra production target differs")
@@ -126,6 +136,7 @@ class Probe:
             self.call("DELETE", 204, OBJECTS[1], query={"uploadId": upload_id})
 
     def cleanup(self):
+        self.connection.close()
         failed = False
         try:
             self.abort_uploads()
@@ -173,6 +184,11 @@ class Probe:
         require(headers.get("Content-Length") == str(len(expected)) and body == expected,
                 "Full GET differs from the fixture")
 
+    def head(self, name, content_type, size):
+        headers, body, _ = self.call("HEAD", 200, name, role="RO")
+        require(headers.get("Content-Length") == str(size) and headers.get("Content-Type") == content_type
+                and not body, "HEAD metadata differs")
+
     def ranged(self, name, expected, start, end, value, presigned=False):
         headers, body, elapsed = self.call("GET", 206, name, headers={"Range": value},
                                            role="RO", presigned=presigned)
@@ -182,43 +198,41 @@ class Probe:
                 "Ranged GET headers or bytes differ from the fixture")
         return body, elapsed
 
-    def exercise(self):
-        single, multi, denied = OBJECTS
-        conditional = {"Content-Type": CONTENT_TYPE, "If-None-Match": "*"}
-        self.call("PUT", 200, single, body=self.audio, headers=conditional)
-        self.call("PUT", 412, single, body=b"conflict", headers=conditional, error="PreconditionFailed")
-        self.call("PUT", 403, denied, body=b"read-only write must fail", headers=conditional,
-                  role="RO", error="AccessDenied")
-        self.call("HEAD", 404, denied)
-        cipher, parts = self.multipart()
-        before, after = PART_SIZE - 32768, PART_SIZE + 32767
-        fixtures = ((single, CONTENT_TYPE, self.audio), (multi, "application/octet-stream", b"".join(parts)))
-        checks = []
-        timings = {}
-        for name, content_type, expected in fixtures:
-            ranges = [(0, 1, "bytes=0-1"), (before, after, f"bytes={before}-{after}"),
-                      (len(expected) - 4096, len(expected) - 1, "bytes=-4096")]
-            headers, body, _ = self.call("HEAD", 200, name, role="RO")
-            require(headers.get("Content-Length") == str(len(expected))
-                    and headers.get("Content-Type") == content_type and not body, "HEAD metadata differs")
-            self.get(name, expected)
-            for selection in ranges:
-                self.ranged(name, expected, *selection)
-                checks.append((name, expected, selection))
-                timings[f"{name} {selection[2]}"] = []
-
-        encrypted = fixtures[1][2]
-        offset = 0
-        plaintext = bytearray()
+    def decrypt(self, name, cipher, parts, encrypted):
+        offset, plaintext = 0, bytearray()
         for number, part in enumerate(parts, 1):
             end = offset + len(part) - 1
-            body, _ = self.ranged(multi, encrypted, offset, end, f"bytes={offset}-{end}")
+            body, _ = self.ranged(name, encrypted, offset, end, f"bytes={offset}-{end}")
             plaintext.extend(cipher.decrypt(body[:12], body[12:], number.to_bytes(4, "big")))
             offset = end + 1
         require(plaintext == self.audio, "Ranged AES-GCM multipart plaintext differs")
 
-        self.get(single, self.audio, presigned=True)
-        self.ranged(single, self.audio, 0, 1, "bytes=0-1", presigned=True)
+    def exercise(self):
+        single, multi, denied = OBJECTS
+        conditional = {"Content-Type": CONTENT_TYPE, "If-None-Match": "*"}
+        step("RW PUT 200", self.call, "PUT", 200, single, body=self.audio, headers=conditional)
+        step("RW PUT 412 PreconditionFailed", self.call, "PUT", 412, single,
+             body=b"conflict", headers=conditional, error="PreconditionFailed")
+        step("RO PUT 403 AccessDenied", self.call, "PUT", 403, denied,
+             body=b"read-only write must fail", headers=conditional, role="RO", error="AccessDenied")
+        step("HEAD 404 for the denied write", self.call, "HEAD", 404, denied)
+        cipher, parts = step("AES-256-GCM multipart with per-part SHA-256", self.multipart)
+        encrypted = b"".join(parts)
+        before, after = PART_SIZE - 32768, PART_SIZE + 32767
+        fixtures = ((single, CONTENT_TYPE, self.audio), (multi, "application/octet-stream", encrypted))
+        checks, timings = [], {}
+        for name, content_type, expected in fixtures:
+            ranges = [(0, 1, "bytes=0-1"), (before, after, f"bytes={before}-{after}"),
+                      (len(expected) - 4096, len(expected) - 1, "bytes=-4096")]
+            step(f"RO HEAD {name}", self.head, name, content_type, len(expected))
+            step(f"RO full GET {name}", self.get, name, expected)
+            for selection in ranges:
+                step(f"RO GET 206 {name} {selection[2]}", self.ranged, name, expected, *selection)
+                checks.append((name, expected, selection))
+                timings[f"{name} {selection[2]}"] = []
+        step("Authenticated multipart ranged decrypt", self.decrypt, multi, cipher, parts, encrypted)
+        step("Presigned full GET", self.get, single, self.audio, presigned=True)
+        step("Presigned GET 206", self.ranged, single, self.audio, 0, 1, "bytes=0-1", presigned=True)
         for _ in range(SAMPLES):
             for name, expected, selection in checks:
                 _, elapsed = self.ranged(name, expected, *selection)
@@ -231,7 +245,7 @@ def measure(probe):
     try:
         return probe.exercise()
     finally:
-        probe.cleanup()
+        step("Delete fixtures and verify empty object and upload listings", probe.cleanup)
 
 
 def print_timings(timings):
@@ -252,16 +266,13 @@ def main():
     pairs = credentials(os.environ)
     prefix = f"lanes/nntunesmoke{uuid.uuid4().hex}/outside-cloudflare/"
     print(f"## Production Kofra smoke\n\n`{ORIGIN}/{BUCKET}` · path-style SigV4 · `{REGION}`"
-          f"\n\nSynthetic fixture prefix `{prefix}`", flush=True)
+          f"\n\nSynthetic fixture prefix `{prefix}`\n\n| Check | Status | Elapsed ms |"
+          "\n| --- | --- | ---: |", flush=True)
     probe = Probe(pairs, prefix, fixture())
     try:
         timings = measure(probe)
     finally:
         probe.connection.close()
-    print("\nPassed RW PUT, conditional 412, checksummed AES-256-GCM multipart and ranged decrypt, "
-          "RO HEAD and byte-exact full GET, "
-          "byte-exact 206 ranges, presigned full and ranged GET, and RO write denial. "
-          "Verified HEAD 404 for all fixtures and empty scoped object and multipart listings.")
     print("\nWarm time through the first response byte from the GitHub Actions runner.")
     print_timings(timings)
 

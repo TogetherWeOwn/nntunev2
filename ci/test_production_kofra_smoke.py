@@ -16,17 +16,19 @@ class ProductionKofraSmokeTest(unittest.TestCase):
                 credentials(env | {f"KOFRA_S3_{key}": value})
 
     def test_proof_preserves_occupied_prefix_and_cleans_failed_mutation(self):
-        probe = Mock()
-        probe.empty.return_value = False
+        probe = Probe({}, "lanes/synthetic/", b"abcd")
+        probe.empty, probe.exercise, probe.call = Mock(return_value=False), Mock(), Mock()
+        probe.connection, probe.abort_uploads = Mock(), Mock()
         with self.assertRaises(ProofError):
             measure(probe)
         probe.exercise.assert_not_called()
-        probe.cleanup.assert_not_called()
+        probe.abort_uploads.assert_not_called()
         probe.empty.return_value = True
-        probe.exercise.side_effect = ProofError("injected post-write failure")
-        with self.assertRaisesRegex(ProofError, "post-write failure"):
+        probe.exercise.side_effect = KeyboardInterrupt
+        probe.abort_uploads.side_effect = probe.connection.close.assert_called_once_with
+        with self.assertRaises(KeyboardInterrupt):
             measure(probe)
-        probe.cleanup.assert_called_once_with()
+        probe.abort_uploads.assert_called_once_with()
 
     def test_signed_range_refuses_same_length_wrong_bytes(self):
         probe = Probe({}, "lanes/synthetic/", b"abcd")

@@ -49,7 +49,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/kofra"
           "$RUNNER_TEMP/kofra/bin/python" -I -m pip --isolated install --require-hashes --no-deps \
-            --only-binary=:all: -r ci/production-kofra-smoke-requirements.txt
+            --only-binary=:all: -r ci/production-kofra-smoke-requirements.lock
       - name: Verify storage, record first-byte timings and confirm cleanup
         shell: bash
         env:
