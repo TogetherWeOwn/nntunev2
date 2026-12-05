@@ -195,12 +195,14 @@ def run_owner_invitation_case(env):
         backup_at = int(time.time()) + 400 if backup_at is None else backup_at
         production_migrate.set_bootstrap_owner_role(env, digest, deadline, backup_at, restore=restore)
 
-    def expect_bootstrap_refused(**kwargs):
-        before = scalar(env, "SELECT count(*) FROM public.audit_log;")
+    def expect_bootstrap_refused(*, expected_error=ValueError, **kwargs):
+        audit_count = scalar(env, "SELECT count(*) FROM public.audit_log;")
+        owner_role = scalar(env, "SELECT role FROM public.users WHERE id = 'owner';")
         try:
             bootstrap(**kwargs)
-        except ValueError:
-            assert scalar(env, "SELECT count(*) FROM public.audit_log;") == before
+        except expected_error:
+            assert scalar(env, "SELECT count(*) FROM public.audit_log;") == audit_count
+            assert scalar(env, "SELECT role FROM public.users WHERE id = 'owner';") == owner_role
         else:
             raise AssertionError("an ineligible owner role change succeeded")
 
@@ -210,7 +212,8 @@ def run_owner_invitation_case(env):
         VALUES ('test-credential', 'owner', decode('00', 'hex'), 0, 2);
     """)
     expect_bootstrap_refused(digest="0" * 64)
-    expect_bootstrap_refused(deadline=1)
+    # The final SQL window guard aborts the transaction and psql reports the failure.
+    expect_bootstrap_refused(expected_error=apply_migration.ApplyError, deadline=1)
     run_psql(env, "INSERT INTO public.users (id, email, created_at, role) VALUES ('other', 'other@example.test', 1, 'admin');")
     expect_bootstrap_refused()
     run_psql(env, "DELETE FROM public.users WHERE id = 'other';")
