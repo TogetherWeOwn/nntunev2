@@ -751,6 +751,21 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("check_worker_upload.py --wrangler", section)
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
+    def test_rebalanced_fixtures_use_separate_outputs_and_keep_bundle_checks(self):
+        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
+        items = {step.splitlines()[0].removeprefix("      - name: "): step for step in steps(ci)}
+        exclusion = items["Exclude owned transport test entry points from release Wasm"]
+        self.assertIn("if: matrix.leg == 'bundles'", exclusion)
+        self.assertIn("workers/api/build/index_bg.wasm", exclusion)
+        self.assertIn('test "$?" -eq 1', exclusion)
+        owned = items["Exercise owned transport in a separate test Worker"]
+        self.assertIn("if: matrix.leg == 'trial'", owned)
+        self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned)
+        self.assertIn('OWNED_TEST_BUNDLE="$bundle"', owned)
+        self.assertNotIn("workers/api/build", owned)
+        self.assertIn("if: matrix.leg == 'boundary'",
+                      items["Exercise fresh ledger build through sealed consumer (compatibility only)"])
+
     def test_first_launch_smoke_builds_use_matching_profiles(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
         items = steps(job(workflow, "production"))

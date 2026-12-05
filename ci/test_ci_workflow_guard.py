@@ -162,15 +162,17 @@ class TrustedPRRunnerTests(unittest.TestCase):
         )
         latest = guard + " || 'ubuntu-latest'"
         pinned = guard + " || 'ubuntu-24.04'"
+        pr_arm = f"{self.non_pr} || {guard} || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm')"
         expected = {
             "ci": dict.fromkeys((
                 "nzb-guard", "rust-wasm", "cargo-deny", "public-text",
                 "migrations-gate", "mb-import-etl", "rust-mb", "parity-checks",
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
                 "web-build", "history-fixture", "web-a11y", "tail-projection",
-                "changed-lines-mutation", "ci-ok",
+                "changed-lines-mutation",
             ), f"{self.non_pr} || {latest}") | {
-                "ci-commits": f"{self.non_pr} || {pinned}",
+                "ci-commits": pr_arm + " || 'ubuntu-24.04'",
+                "ci-ok": pr_arm + " || 'ubuntu-latest'",
                 "worker-wasm-budget": (
                     f"{self.non_pr} || github.event_name == 'pull_request'"
                     " && github.event.pull_request.head.repo.full_name == github.repository"
@@ -323,6 +325,24 @@ class RequiredLintTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=10,
                 )
                 self.assertEqual(code, result.returncode, result.stdout + result.stderr)
+
+
+class MigrationMatrixTests(unittest.TestCase):
+    def test_migration_regressions_run_once_and_all_legs_apply_migrations(self):
+        jobs = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        migration = jobs["api-migrations"]
+        self.assertIn("api-migrations", jobs["ci-ok"]["needs"])
+        self.assertEqual(migration["strategy"]["matrix"]["leg"], ["schema", "retry", "mutants", "mutation"])
+        steps = {step["name"]: step for step in migration["steps"] if "name" in step}
+        regression = steps["Run migration tests and verify the scoped reservation fixture"]
+        self.assertEqual(regression["if"], "matrix.leg == 'schema'")
+        self.assertIn("grep -Fxq 'test (hosted): ingest_session_reserve passed'", regression["run"])
+        apply = steps["Apply migrations for native acceptance and mutation tests"]
+        self.assertEqual(apply["if"], "matrix.leg != 'schema'")
+        self.assertEqual(apply["run"], "bash workers/api/tests/run_migration_tests.sh --migrate-only")
+        for step in (regression, apply):
+            self.assertEqual(step["env"]["DATABASE_URL"], "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci")
+            self.assertLess(migration["steps"].index(step), migration["steps"].index(steps["Install Rust stable"]))
 
 
 if __name__ == "__main__":

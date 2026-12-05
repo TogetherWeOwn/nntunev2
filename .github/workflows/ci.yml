@@ -35,10 +35,11 @@ jobs:
   # Match Boat's public-repository allowlist before assigning work.
   # Merge groups have no PR head-repository context, so they stay hosted.
   # Trusted same-repo PRs can use Blacksmith on the first attempt.
+  # Other PR planners and verdicts use the hosted ARM queue.
   # The switch's ubuntu-latest value restores this job's pinned hosted image.
   ci-commits:
     name: ci-commits
-    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
+    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       actions: read # Find an earlier passing run of this commit for the nightly.
@@ -855,7 +856,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'api-migrations') }}
     # Parallel legs share one job id (ci-ok's needs) and each gets its own
-    # disposable PostgreSQL; every leg first applies the migrations.
+    # disposable PostgreSQL; only schema repeats the SQL regression suite.
     name: api-migrations (${{ matrix.leg }})
     strategy:
       fail-fast: false
@@ -906,18 +907,28 @@ jobs:
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Check reservation fixture target admission offline
+        if: matrix.leg == 'schema'
         run: bash workers/api/tests/test_storage_digest_target.sh
       - name: Check scratch migration runner offline
+        if: matrix.leg == 'schema'
         run: bash workers/api/tests/test_migration_runner.sh
       - name: Exercise first-launch catalog preflight on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_database_bootstrap_preflight_postgres.py
       - name: Exercise read-only invoice history preflight on disposable PostgreSQL
+        if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_billing_history_preflight_postgres.py
       - name: Run migration tests and verify the scoped reservation fixture
+        if: matrix.leg == 'schema'
         run: |
           set -euo pipefail
           bash workers/api/tests/run_migration_tests.sh | tee "$RUNNER_TEMP/migration-tests.log"
           grep -Fxq 'test (hosted): ingest_session_reserve passed' "$RUNNER_TEMP/migration-tests.log"
+        env:
+          DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
+      - name: Apply migrations for native acceptance and mutation tests
+        if: matrix.leg != 'schema'
+        run: bash workers/api/tests/run_migration_tests.sh --migrate-only
         env:
           DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise hosted reservation race fixture
@@ -2549,7 +2560,7 @@ jobs:
           python3 -I .github/scripts/test_worker_sealed_bindgen.py
           python3 -I .github/scripts/check_worker_sealed_bindgen.py "$RUNNER_TEMP/ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm" "$RUNNER_TEMP/sealed-ledger-js"
       - name: Exercise fresh ledger build through sealed consumer (compatibility only)
-        if: matrix.leg == 'ledger'
+        if: matrix.leg == 'boundary'
         run: |
           python3 -I .github/scripts/test_worker_build_sealed.py
           python3 -I .github/scripts/check_worker_build_sealed.py "$RUNNER_TEMP/fresh-sealed-ledger-js"
@@ -2754,20 +2765,24 @@ jobs:
             --measurement-bundle "$experiment/worker/shim.mjs"
         env:
           NNTUNE_SMOKE_PG_PASSWORD: ci-throwaway
-      - name: Exercise owned transport in a separate test Worker
+      - name: Exclude owned transport test entry points from release Wasm
         if: matrix.leg == 'bundles'
         run: |
-          set -euo pipefail
           if grep -aEq 'owned-drive-ok:|owned-empty-guard-ok|billing-ack-ok:|/billing-webhook-(ack|retry)-proof|billing-restricted-history-|/billing-raw-update-proof|/billing-(raw-(insert|replace)|worker-first-insert)-(commit|rollback)-proof|billing-worker-first-insert-ok|/billing-(parent|row-update)-cycle-proof|/billing-parent-(first-)?delete-(commit|rollback)-proof' workers/api/build/index_bg.wasm; then
             printf '%s\n' 'test entry marker found in release WASM' >&2
             exit 1
+          else
+            test "$?" -eq 1
           fi
-          mv workers/api/build "$RUNNER_TEMP/api-release-build"
-          (cd workers/api && worker-build --release -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
+      - name: Exercise owned transport in a separate test Worker
+        if: matrix.leg == 'trial'
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/api-owned-test-build"
+          (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
-          mv workers/api/build "$RUNNER_TEMP/api-owned-test-build"
-          mv "$RUNNER_TEMP/api-release-build" workers/api/build
-          OWNED_TEST_BUNDLE="$RUNNER_TEMP/api-owned-test-build" python3 -I workers/api/tests/owned_socket_worker_smoke.py
+          git diff --exit-code -- workers/api/Cargo.lock
+          OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       # Real workerd (pinned Wrangler, loopback, no credentials): concurrent
       # Worker 0.9 Rust span identity/restoration plus a must-fail control.
       # Builds the test feature into isolated output after the release checks.
@@ -2906,7 +2921,7 @@ jobs:
       pull-requests: read # Live draft state.
     needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
-    runs-on: *trusted-pr-runner
+    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - run: |
