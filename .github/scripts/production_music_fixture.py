@@ -145,6 +145,7 @@ def render_library(tracks, admission_sql, issuer, recipient, invite, environment
         if str(UUID(track)) != track:
             raise ValueError("Invalid catalogue track identity")
         checks.append(f"""
+    BEGIN
     SELECT s.source_job_id, w.plaintext_sha256 INTO STRICT job, digest
     FROM public.catalogue_s3_sources s
     JOIN public.ingest_jobs j ON (j.id, j.accepted_seq) = (s.source_job_id, s.accepted_seq)
@@ -164,6 +165,9 @@ def render_library(tracks, admission_sql, issuer, recipient, invite, environment
       AND i.provider_configuration_version_id = '{config}' AND w.root_version_id = '{root_version}'
       AND l.s3_bucket = 'nntune-prod' AND inventory.media_version = l.s3_version_id
     FOR SHARE OF s, j, t, w;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+        RAISE EXCEPTION 'Published library track unavailable';
+    END;
     EXECUTE $admit${admission_sql}$admit$ INTO admitted USING
         {recipient}, {issuer}, {invite}::bigint, '{track}', job,
         '{environment}', '{library}', digest, {deadline}::bigint;

@@ -134,8 +134,9 @@ library, run `music-fixture-admit` with `PRODUCTION_MUSIC_P1_ADMISSION` set to
 catalogue track IDs. Each track must have a completed ingest job owned by the
 issuer and a validated winner on the pinned configuration, root version and
 `nntune-prod` locator. Its job ID and digest come from that publication. One
-transaction admits every listed track, or none. A replay leaves existing rows
-unchanged. This step only adds admissions; it never removes music, catalogue
+transaction admits every listed track, or none. A replay adds no rows; an
+existing admission only moves forward to a newer publication of the same
+track. This step only adds admissions; it never removes music, catalogue
 rows or stored objects.
 
 To roll back fixture access, revoke the issued key if present and run

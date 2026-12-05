@@ -156,15 +156,20 @@ class ProductionMusicFixture(unittest.TestCase):
             job = f"fulfilment-{uid(99)}"
             published = seed_publication(db, 3, "ef" * 32, job=job)
             library = {"issuer": OWNER, "recipient": BOT, "invite_id": invite, "library_tracks": [published["track"]]}
-            for label, tracks in (("unpublished", [uid(98)]), ("duplicate", [published["track"]] * 2),
+            quarantined = seed_publication(db, 4, "cd" * 32, job=f"fulfilment-{uid(97)}")
+            psql(db, f"UPDATE public.storage_validated_digest_winners SET quarantined = true WHERE object_id = '{quarantined['object']}';")
+            for label, tracks in (("unpublished", [uid(98)]), ("mixed", [published["track"], uid(98)]),
+                                  ("quarantined", [quarantined["track"]]), ("duplicate", [published["track"]] * 2),
                                   ("empty", []), ("not uuid", ["track"])):
                 with self.subTest(label):
                     with self.assertRaises((ApplyError, ValueError)):
                         fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**library, "library_tracks": tracks})})
-            psql(db, f"UPDATE public.ingest_jobs SET status = 'failed' WHERE id = '{job}';")
-            with self.assertRaises(ApplyError):
-                fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
-            psql(db, f"UPDATE public.ingest_jobs SET status = 'done' WHERE id = '{job}';")
+            for column, refused, restored in (("status", "failed", "done"), ("user_id", OTHER_MEMBER, OWNER)):
+                with self.subTest(column):
+                    psql(db, f"UPDATE public.ingest_jobs SET {column} = '{refused}' WHERE id = '{job}';")
+                    with self.assertRaises(ApplyError):
+                        fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
+                    psql(db, f"UPDATE public.ingest_jobs SET {column} = '{restored}' WHERE id = '{job}';")
             self.assertEqual(psql(db, "SELECT count(*) FROM public.private_library_admissions;").strip(), "2")
             fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
             fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
