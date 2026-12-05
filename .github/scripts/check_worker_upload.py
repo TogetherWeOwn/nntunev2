@@ -122,7 +122,9 @@ def workflow_commands(text, worker, sha):
     deploy = step_text(job, f"Deploy {worker} to staging")
     m = re.search(r"^          command: (deploy .*)$", deploy, re.M)
     check(m, f"missing upload command for {worker}")
-    command = m.group(1).replace("${{ github.sha }}", sha)
+    # The dry run builds the CI commit without a staging release hold.
+    sha_source = "${{ needs.gate.outputs.release_sha || github.sha }}" if worker == "api" else "${{ github.sha }}"
+    command = m.group(1).replace(f"BUILD_SHA:{sha_source}", f"BUILD_SHA:{sha}")
     # The credential-free fixtures omit both optional staging secret files.
     # Do not evaluate any other expression.
     if suffix := {"api": API_SECRET_SUFFIX, "stream": STREAM_SECRET_SUFFIX}.get(worker):
