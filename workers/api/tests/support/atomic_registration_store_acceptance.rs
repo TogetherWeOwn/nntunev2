@@ -3638,11 +3638,14 @@ fn postgres_owner_invite_creates_first_admin_atomically() {
         assert_eq!(owner_invite.issued_by, None);
         assert_eq!(owner_invite.email.as_ref(), Some(&fixture.magic.email));
         assert!(!owner_invite.used);
-        fixture.invite.issued_by = None;
+        let existing_admin = fixture
+            .invite
+            .issued_by
+            .take()
+            .expect("seeded invite issuer");
         fixture.invite.email = owner_invite.email;
         fixture.invite.owner_bootstrap = true;
 
-        let (existing_admin, _) = seed_admin_test_users(&client).await;
         assert!(
             finish_with_invite(&mut client, &fixture).await.is_err(),
             "an existing administrator blocks owner invite enrollment"
