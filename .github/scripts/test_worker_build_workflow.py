@@ -752,11 +752,13 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
     def test_rebalanced_fixtures_use_separate_outputs_and_keep_bundle_checks(self):
-        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
-        items = {step.splitlines()[0].removeprefix("      - name: "): step for step in steps(ci)}
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        workflow_steps = workflow["jobs"]["worker-release-builds"]["steps"]
+        items = {step.get("name"): step for step in workflow_steps}
         exclusion = items["Exclude owned transport test entry points from release Wasm"]
-        self.assertIn("if: matrix.leg == 'bundles'", exclusion)
-        command = dedent(exclusion.split("        run: |\n", 1)[1])
+        self.assertEqual("matrix.leg == 'bundles'", exclusion["if"])
         for contents, expected in ((b"\x00asm", 0), (b"\x00asm\x00owned-drive-ok:5", 1), (None, 1)):
             with self.subTest(contents=contents), tempfile.TemporaryDirectory() as root:
                 bundle = Path(root) / "workers/api/build/index_bg.wasm"
@@ -764,16 +766,19 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                     bundle.parent.mkdir(parents=True)
                     bundle.write_bytes(contents)
                 result = subprocess.run(
-                    ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True, timeout=5,
+                    ["bash", "-e", "-c", exclusion["run"]], cwd=root, capture_output=True, text=True, timeout=5,
                 )
                 self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
         owned = items["Exercise owned transport in a separate test Worker"]
-        self.assertIn("if: matrix.leg == 'trial'", owned)
-        self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned)
-        self.assertIn('OWNED_TEST_BUNDLE="$bundle"', owned)
-        self.assertNotIn("workers/api/build", owned)
-        self.assertIn("if: matrix.leg == 'boundary'",
-                      items["Exercise fresh ledger build through sealed consumer (compatibility only)"])
+        relay = items["Exercise the Subsonic playback relay through the release Worker"]
+        self.assertEqual("matrix.leg == 's3'", relay["if"])
+        self.assertEqual("matrix.leg == 's3'", owned["if"])
+        self.assertLess(workflow_steps.index(relay), workflow_steps.index(owned))
+        self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned["run"])
+        self.assertIn('OWNED_TEST_BUNDLE="$bundle"', owned["run"])
+        self.assertNotIn("workers/api/build", owned["run"])
+        sealed = items["Exercise fresh ledger build through sealed consumer (compatibility only)"]
+        self.assertEqual("matrix.leg == 'boundary'", sealed["if"])
 
     def test_first_launch_smoke_builds_use_matching_profiles(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()

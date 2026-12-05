@@ -2741,6 +2741,16 @@ jobs:
           (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-api-relay.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api-relay.log"
           node --test workers/ingest/tests/fixtures/subsonic_playback_fetch.cjs
+      # Reuse the relay's release dependencies while trial cleanup runs in parallel.
+      - name: Exercise owned transport in a separate test Worker
+        if: matrix.leg == 's3'
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/api-owned-test-build"
+          (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
+          git diff --exit-code -- workers/api/Cargo.lock
+          OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       - name: Check the private trial cleanup report with synthetic receipts
         if: matrix.leg == 'trial'
         run: node --test workers/api/tests/fixtures/private_trial_cleanup_report.cjs .github/scripts/test_staging_trial_cleanup_transport.cjs
@@ -2814,15 +2824,6 @@ jobs:
           else
             test "$?" -eq 1
           fi
-      - name: Exercise owned transport in a separate test Worker
-        if: matrix.leg == 'trial'
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/api-owned-test-build"
-          (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
-          git diff --exit-code -- workers/api/Cargo.lock
-          OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       # Real workerd (pinned Wrangler, loopback, no credentials): concurrent
       # Worker 0.9 Rust span identity/restoration plus a must-fail control.
       # Builds the test feature into isolated output after the release checks.
