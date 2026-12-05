@@ -24,6 +24,7 @@ STUBS = {
 echo "$*" >> "$STUB/wrangler.calls"
 case "$2" in
   deploy) [[ "$SCENARIO" == late-activation ]] || echo {NEW} > "$STUB/serving"
+          [[ "$SCENARIO" == partial-rollout ]] && echo mixed > "$STUB/serving"
           [[ "$SCENARIO" == wrangler-timeout || "$SCENARIO" == late-activation ]] && exit 124
           exit 0 ;;
   rollback) echo "$3" > "$STUB/serving" ;;
@@ -42,11 +43,12 @@ echo '{}'
     # In late-activation, the second serving read observes the version Wrangler activated late.
     "bin/node": f"""#!/bin/bash
 case "$2" in
-  readback:*) [[ "$SCENARIO" != readback-fail ]] ;;
+  readback:*|mb-readback:*) [[ "$SCENARIO" != readback-fail && "$SCENARIO" != partial-rollout ]] ;;
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
   custody:*) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
   restore-fulfilment-cron) [[ "$PRIOR_VERSION" == "$(cat "$STUB/serving")" ]] ;;
+  prior-mb) echo "MB_VERSION=$(cat "$STUB/serving")" ;;
   prior) n=$(( $(cat "$STUB/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/reads"
          [[ "$SCENARIO" == late-activation && "$n" == 2 ]] && echo {NEW} > "$STUB/serving"
          echo "API_VERSION=$(cat "$STUB/serving")" ;;
@@ -64,9 +66,9 @@ exec /bin/rm "$@"
 }
 
 
-def deploy_script():
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["production"]["steps"]
-    (step,) = [s for s in steps if s.get("name", "").startswith("Deploy the API arm state")]
+def deploy_script(prefix="Deploy the API arm state", job="production"):
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"][job]["steps"]
+    (step,) = [s for s in steps if s.get("name", "").startswith(prefix)]
     assert "${{" not in step["run"]
     return step["run"]
 
@@ -91,22 +93,26 @@ class FeatureArmCredentialScopeTest(unittest.TestCase):
 
 
 class FeatureArmReconciliationTest(unittest.TestCase):
-    def run_step(self, scenario, remaining=5400, *, fulfilment=False):
+    def run_step(self, scenario, remaining=5400, *, worker="api", prior=PRIOR, recover=False, fulfilment=False):
         with tempfile.TemporaryDirectory() as tmp:
             work, stub, runner = Path(tmp, "repo"), Path(tmp, "stub"), Path(tmp, "runner")
-            for path in (work / "workers/api", stub, runner):
+            for path in (work / "workers" / worker, stub, runner):
                 path.mkdir(parents=True)
             for name, body in STUBS.items():
                 target = (work if name.startswith("ci/") else Path(tmp)) / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(body)
                 target.chmod(0o755)
-            (stub / "serving").write_text(PRIOR + "\n")
+            (stub / "serving").write_text((NEW if recover else PRIOR) + "\n")
+            if worker == "mb":
+                (work / "ci/production-restore-prior.sh").symlink_to(ROOT / "ci/production-restore-prior.sh")
             env = {
                 "PATH": f"{tmp}/bin:/usr/bin:/bin", "HOME": tmp, "STUB": str(stub), "SCENARIO": scenario,
                 "RUNNER_TEMP": str(runner), "GITHUB_STEP_SUMMARY": str(runner / "summary"),
                 "GITHUB_RUN_ID": "1", "JOB_DEADLINE": str(int(time.time()) + remaining),
-                "STATE": "arm", "PRIOR_VERSION": PRIOR, "DEPLOY_SHA": "a" * 40, "API_TOKEN": "deploy-token",
+                "STATE": "arm", "PRIOR_VERSION": prior, "DEPLOY_SHA": "a" * 40, "API_TOKEN": "deploy-token",
+                "API_PRIOR": "", "MB_PRIOR": prior if recover else "", "STREAM_PRIOR": "",
+                "DEPLOY_TOKEN": "deploy-token", "PHASE": "mb-deploy",
                 "PRODUCTION_SUBSONIC_ENABLED": "false", "PRODUCTION_MB_HYPERDRIVE_ID": "",
                 "PRIVATE_PLAYBACK_PRODUCTION_ENABLED": "", "PRODUCTION_API_HYPERDRIVE_ID": "h",
                 "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": "a", "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": "w",
@@ -115,7 +121,9 @@ class FeatureArmReconciliationTest(unittest.TestCase):
             if fulfilment:
                 env.update(REQUEST_FULFILMENT_PRODUCTION_ENABLED="true", PRODUCTION_MB_HYPERDRIVE_ID="b" * 32,
                            PRODUCTION_REQUEST_FULFILMENT_DB_ID="f" * 32)
-            result = subprocess.run(["bash", "-c", deploy_script()], cwd=work, env=env,
+            prefix = "Deploy the private MusicBrainz Worker" if worker == "mb" else "Deploy the API arm state"
+            script = (deploy_script("Restore and confirm", "recover") if recover else deploy_script(prefix))
+            result = subprocess.run(["bash", "-c", script], cwd=work, env=env,
                                     capture_output=True, text=True, timeout=60)
             if fulfilment and result.returncode == 0:
                 args = (stub / "renderer.args").read_text()
@@ -134,6 +142,27 @@ class FeatureArmReconciliationTest(unittest.TestCase):
         code, serving, calls, leftover, _ = self.run_step("ok", fulfilment=True)
         self.assertEqual((code, serving, leftover), (0, NEW, False))
         self.assertIn("wrangler deploy", calls)
+
+    def test_mb_unconfirmed_activation_restores_prior(self):
+        for scenario in ("readback-fail", "wrangler-timeout", "partial-rollout"):
+            with self.subTest(scenario=scenario):
+                code, serving, calls, _, _ = self.run_step(scenario, worker="mb")
+                self.assertNotEqual(code, 0)
+                self.assertEqual(serving, PRIOR)
+                self.assertIn(f"rollback {PRIOR} --name nntune-mb-production", calls)
+
+    def test_first_mb_deploy_has_no_prior_version_and_reserves_recovery_time(self):
+        code, _, calls, _, _ = self.run_step("readback-fail", worker="mb", prior="absent")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("rollback", calls)
+        code, _, calls, _, _ = self.run_step("ok", remaining=1500, worker="mb")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(calls, "")
+
+    def test_cancelled_mb_deploy_restores_the_mb_worker(self):
+        code, serving, calls, _, _ = self.run_step("ok", worker="mb", recover=True)
+        self.assertEqual((code, serving), (0, PRIOR))
+        self.assertIn(f"rollback {PRIOR} --name nntune-mb-production", calls)
 
     def test_every_unconfirmed_activation_restores_the_prior_version(self):
         for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation",

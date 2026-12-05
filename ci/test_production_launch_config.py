@@ -272,6 +272,29 @@ class ProductionLaunchConfig(unittest.TestCase):
             {"binding": "HYPERDRIVE", "id": APP_DB}, {"binding": "MB_DB", "id": MB_DB},
         ])
 
+    def test_mb_worker_uses_the_verified_production_mirror_and_private_cache(self):
+        env = BASE | {"PHASE": "mb-deploy", "PRODUCTION_MB_HYPERDRIVE_ID": MB_DB}
+        config = launch.mb_config(env, verified_hyperdrive_ids=[MB_DB])
+        self.assertEqual(config["name"], "nntune-mb-production")
+        self.assertFalse(config["workers_dev"])
+        self.assertFalse(config["preview_urls"])
+        self.assertNotIn("routes", config)
+        self.assertEqual(config["vars"], {"BUILD_SHA": BASE["DEPLOY_SHA"], "ENVIRONMENT": "production",
+                                          "ART_ENABLED": "1"})
+        self.assertEqual(config["hyperdrive"], [{"binding": "MB_DB", "id": MB_DB}])
+        self.assertEqual(config["r2_buckets"], [{"binding": "ART_CACHE", "bucket_name": "nntunev2-art-prod"}])
+        for invalid in (APP_DB, "f446a99b2ae147549049d6d02298eb48", "1c6460d5112448888031973c87f671bc"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "distinct verified Hyperdrive"):
+                launch.mb_config(env | {"PRODUCTION_MB_HYPERDRIVE_ID": invalid}, verified_hyperdrive_ids=[invalid])
+        with self.assertRaisesRegex(ValueError, "distinct verified Hyperdrive"):
+            launch.mb_config(env, verified_hyperdrive_ids=[])
+
+    def test_mb_worker_disarm_removes_every_runtime_binding(self):
+        config = launch.mb_config(BASE | {"PHASE": "mb-disarm"}, verified_hyperdrive_ids=[])
+        self.assertEqual(config["vars"]["MB_STAGING_DISABLED"], "1")
+        self.assertNotIn("ART_ENABLED", config["vars"])
+        self.assertTrue({"hyperdrive", "kv_namespaces", "r2_buckets", "routes"}.isdisjoint(config))
+
     def test_kofra_connection_is_path_style_and_independent_of_playback(self):
         for region in ("auto", "us-east-1"):
             env = KOFRA | {"KOFRA_S3_REGION": region}

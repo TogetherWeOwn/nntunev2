@@ -13,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [app-migrate, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm]
+        options: [app-migrate, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -65,6 +65,7 @@ jobs:
     outputs:
       api_prior: ${{ steps.prior.outputs.version }}
       stream_prior: ${{ steps.stream-prior.outputs.version }}
+      mb_prior: ${{ steps.mb-prior.outputs.version }}
     env:
       DEPLOY_SHA: ${{ inputs.sha }}
       PHASE: ${{ inputs.phase }}
@@ -465,12 +466,87 @@ jobs:
           DEPLOY_TOKEN="$deploy_token" ci/production-stream-deploy.sh "$STATE" "$config" "${deploy[@]}"
           echo "Production Stream playback $STATE confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Install pinned Worker Rust for MusicBrainz
+        if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
+        run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - name: Build MusicBrainz with canonical tools
+        if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/worker_tools.py install
+          (cd workers/mb && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-mb.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-mb.log"
+          git diff --exit-code -- workers/mb/Cargo.lock
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
+        with:
+          version: 10.34.7
+      - name: Install locked Wrangler for MusicBrainz
+        if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: Verify the MusicBrainz boundary and record its serving version
+        id: mb-prior
+        if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
+          PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
+          PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
+          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
+          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
+          STATE: ${{ inputs.phase == 'mb-deploy' && 'arm' || 'off' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$DEPLOY_SHA"
+          node ci/production-feature-arm.mjs "mb-verify:$STATE" | grep -E '^MB_VERSION=([a-f0-9-]{36}|absent)$' |
+            sed 's/^MB_VERSION=/version=/' >> "$GITHUB_OUTPUT"
+      - name: Deploy the private MusicBrainz Worker and verify its version
+        if: inputs.phase == 'mb-deploy' || inputs.phase == 'mb-disarm'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          API_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          PRIOR_VERSION: ${{ steps.mb-prior.outputs.version }}
+          STATE: ${{ inputs.phase == 'mb-deploy' && 'arm' || 'off' }}
+        run: |
+          set -euo pipefail
+          deploy_token="$API_TOKEN"
+          unset API_TOKEN
+          umask 077
+          config="$PWD/workers/mb/production.generated.json"
+          trap 'rm -- "$config"' EXIT
+          verified=()
+          if [[ "$STATE" == arm ]]; then verified=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID"); fi
+          python3 -I ci/production-launch-config.py mb "${verified[@]}" > "$config"
+          if (( JOB_DEADLINE - $(date +%s) < 3000 )); then
+            echo '::error::Too little job time remains to deploy MusicBrainz and still recover.'
+            exit 1
+          fi
+          export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-mb-wrangler.log"
+          if CLOUDFLARE_API_TOKEN="$deploy_token" timeout 600 ci/locked-wrangler/npx wrangler deploy --config "$config" \
+                > "$RUNNER_TEMP/production-mb-wrangler-output" 2>&1 &&
+             timeout 180 node ci/production-feature-arm.mjs "mb-readback:$STATE" >> "$GITHUB_STEP_SUMMARY"; then
+            echo "Production MusicBrainz $STATE confirmed at $DEPLOY_SHA. Prior version: $PRIOR_VERSION." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A first deploy starts with a private Worker. Later deployments have a serving version to restore.
+          if [[ "$PRIOR_VERSION" != absent ]]; then
+            DEPLOY_TOKEN="$deploy_token" ci/production-restore-prior.sh nntune-mb-production
+          fi
+          echo '::error::MusicBrainz deployment was not confirmed.'
+          exit 1
+
   recover:
     # GitHub force-stops a cancelled job's steps after about five minutes and a timed-out job at once, so
     # recovery runs as its own job, after the production job exits, still under the deploy-production lock.
     name: Restore the recorded prior version after an unfinished phase
     needs: production
-    if: always() && needs.production.result != 'success' && (needs.production.outputs.api_prior != '' || needs.production.outputs.stream_prior != '')
+    if: always() && needs.production.result != 'success' && (needs.production.outputs.api_prior != '' || needs.production.outputs.stream_prior != '' || needs.production.outputs.mb_prior != '')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     environment: production
@@ -502,11 +578,18 @@ jobs:
           DEPLOY_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
           API_PRIOR: ${{ needs.production.outputs.api_prior }}
           STREAM_PRIOR: ${{ needs.production.outputs.stream_prior }}
+          MB_PRIOR: ${{ needs.production.outputs.mb_prior }}
         run: |
           set -euo pipefail
-          if [[ -n "$API_PRIOR" ]]; then worker=nntune-api PRIOR_VERSION="$API_PRIOR"; else worker=nntune-stream PRIOR_VERSION="$STREAM_PRIOR"; fi
+          if [[ -n "$API_PRIOR" ]]; then
+            worker=nntune-api PRIOR_VERSION="$API_PRIOR"
+          elif [[ -n "$MB_PRIOR" ]]; then
+            worker=nntune-mb-production PRIOR_VERSION="$MB_PRIOR"
+          else
+            worker=nntune-stream PRIOR_VERSION="$STREAM_PRIOR"
+          fi
           if [[ "$PRIOR_VERSION" == absent ]]; then
-            echo '::error::Stream had no prior version and no API playback routes to it. Rerun stream-arm or stream-disarm.'
+            echo "::error::$worker had no prior version. Inspect the provider outcome and use its protected disarm phase if needed."
             exit 1
           fi
           export PRIOR_VERSION

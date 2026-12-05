@@ -25,6 +25,8 @@ const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMAT
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
 const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED'];
 const STREAM = 'nntune-stream';
+const MB = 'nntune-mb-production';
+const LEGACY_MB_HYPERDRIVES = ['f446a99b2ae147549049d6d02298eb48', '1c6460d5112448888031973c87f671bc'];
 const KOFRA = { bucket: 'nntune-prod', endpoint: 'https://s3.kofra.app', regions: ['auto', 'us-east-1'] };
 // Shared custody both Workers need while playback is armed. Stream alone holds the read-only pair.
 const PLAYBACK_SECRETS = ['PRIVATE_PLAYBACK_ROOT_KEY', 'PRIVATE_PLAYBACK_CUSTODY_SECRET', 'PLAY_GRANT_SECRET',
@@ -110,6 +112,50 @@ async function fulfilmentCron(api, path) {
   return schedules.length === 1;
 }
 
+async function mbPrior(api, account, recovering = false) {
+  const path = `/accounts/${account}/workers/scripts/${MB}/deployments`;
+  const inventory = await api(path, 'GET', undefined, true);
+  if (!inventory) return { version: 'absent' };
+  const active = inventory.result?.deployments?.[0];
+  // A known split rollout triggers recovery but cannot count as a confirmed serving version.
+  if (recovering && UUID.test(active?.id) && active.strategy === 'percentage' &&
+    Array.isArray(active.versions) && active.versions.length > 1 &&
+    active.versions.every(row => UUID.test(row?.version_id) && Number.isFinite(row.percentage) &&
+      row.percentage > 0 && row.percentage < 100)) {
+    return { version: 'mixed' };
+  }
+  return serving(api, account, MB);
+}
+
+const approvedMirrorId = (id, env) => HEX.test(id ?? '') && id === env.PRODUCTION_MB_HYPERDRIVE_ID &&
+  ![env.PRODUCTION_API_HYPERDRIVE_ID, env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID,
+    env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID, ...LEGACY_MB_HYPERDRIVES].includes(id);
+
+async function checkMusicBrainzBoundary(api, account, zone) {
+  const [routes, domains] = await Promise.all([
+    listing(api, `/zones/${zone}/workers/routes`),
+    listing(api, `/accounts/${account}/workers/domains`),
+  ]);
+  requireMatch(!routes.some(route => route.script === MB) &&
+    !domains.some(domain => domain.service === MB), 'Production MusicBrainz is publicly routed');
+}
+
+async function checkMusicBrainzWorker(api, env, armed) {
+  const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_ZONE_ID: zone } = env;
+  await checkMusicBrainzBoundary(api, account, zone);
+  const { live, byName } = await versionBindings(api, account, MB);
+  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && !byName.has('MB_BACKEND') && (armed
+    ? text(byName, { ART_ENABLED: '1' }) && !byName.has('MB_STAGING_DISABLED') &&
+      byName.get('MB_DB')?.type === 'hyperdrive' && byName.get('MB_DB').id === env.PRODUCTION_MB_HYPERDRIVE_ID &&
+      byName.get('MB_CACHE')?.type === 'kv_namespace' &&
+      byName.get('MB_CACHE').namespace_id === '9664ceed71464521bb6baae2d9374006' &&
+      byName.get('ART_CACHE')?.type === 'r2_bucket' && byName.get('ART_CACHE').bucket_name === 'nntunev2-art-prod'
+    : text(byName, { MB_STAGING_DISABLED: '1' }) &&
+      ['ART_ENABLED', 'MB_DB', 'MB_CACHE', 'ART_CACHE'].every(name => !byName.has(name))),
+  'Production MusicBrainz version or bindings differ');
+  return live;
+}
+
 // Read back the serving Stream version for the exact build and playback state.
 export async function checkFeatureStream(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha } = env;
@@ -164,10 +210,7 @@ export async function checkMusicBrainzHyperdrive(api, env) {
     PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_DB_NAME: database,
     PRODUCTION_MB_BRANCH_ID: readerBranch } = env;
   const appBranch = env.PRODUCTION_DB_RUNTIME_LOGIN?.split('.').at(-1);
-  requireMatch(HEX.test(hyperdrive ?? '') &&
-    ![env.PRODUCTION_API_HYPERDRIVE_ID, env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID,
-      env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID, 'f446a99b2ae147549049d6d02298eb48',
-      '1c6460d5112448888031973c87f671bc'].includes(hyperdrive) &&
+  requireMatch(approvedMirrorId(hyperdrive, env) &&
     /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') && host !== env.PRODUCTION_DB_HOST &&
     /^[a-z0-9]{10,12}$/.test(readerBranch ?? '') && user === `nntune_mb_production_reader.${readerBranch}` &&
     appBranch && readerBranch !== appBranch && database === 'postgres',
@@ -394,6 +437,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     await checkMusicBrainzHyperdrive(api, env);
     return null;
   }
+  if (mode === 'prior-mb') return mbPrior(api, account, true);
   // A first launch admitted on a staging receipt never seeded Stream: no rollback target exists, and
   // nothing routes to it until an API playback arm reads it back armed.
   if (mode === 'prior-stream') {
@@ -403,7 +447,31 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   }
   const [check, state] = mode.split(':');
   requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort',
-    'stream-domain', 'drop-music-fixture'].includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+    'stream-domain', 'drop-music-fixture', 'mb-verify', 'mb-readback'].includes(check)
+    && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+  if (check === 'mb-readback') return checkMusicBrainzWorker(api, env, state === 'arm');
+  if (check === 'mb-verify') {
+    await checkMusicBrainzBoundary(api, account, zone);
+    if (state === 'arm') {
+      await checkHyperdriveCa(api, account, hyperdriveTlsPolicy(env).ca_certificate_id);
+      await checkMusicBrainzHyperdrive(api, env);
+    } else {
+      const { byName } = await versionBindings(api, account, API);
+      const ingestPath = `/accounts/${account}/workers/scripts/nntune-ingest/deployments`;
+      const ingest = await api(ingestPath, 'GET', undefined, true) && await versionBindings(api, account, 'nntune-ingest');
+      requireMatch(!byName.has('ART_MB') && ingest?.byName.get('MB_API')?.service !== MB,
+        'Disarm API and ingest MusicBrainz consumers first');
+    }
+    const prior = await mbPrior(api, account);
+    if (prior.version !== 'absent') {
+      const { live, byName } = await versionBindings(api, account, MB);
+      const db = byName.get('MB_DB');
+      requireMatch(live.version === prior.version && (!db || db.type === 'hyperdrive' && approvedMirrorId(db.id, env)),
+        'Prior MusicBrainz version changed or binds an unapproved Hyperdrive');
+      requireMatch(!byName.has('MB_BACKEND'), 'Prior MusicBrainz version binds a snapshot selector');
+    }
+    return prior;
+  }
   // Immediately before an armed headless deploy: the stream host is still the production Stream's alone.
   if (check === 'stream-domain') {
     requireMatch(state === 'arm' && headless(env, true), 'Production headless playback is not enabled');
@@ -481,6 +549,8 @@ if (import.meta.main) {
       console.log(`API_VERSION=${result.version}`);
     } else if (process.argv[2] === 'prior-stream' || process.argv[2]?.startsWith('stream-readback:')) {
       console.log(`STREAM_VERSION=${result.version}`);
+    } else if (process.argv[2] === 'prior-mb' || /^mb-(verify|readback):/.test(process.argv[2] ?? '')) {
+      console.log(`MB_VERSION=${result.version}`);
     }
     console.log('Protected feature-arm check passed');
   } catch {
