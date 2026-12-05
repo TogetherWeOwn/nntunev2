@@ -385,6 +385,12 @@ impl VerifiedSession {
         &self.claims.session_id
     }
 
+    /// Scope a database read to the signed caller. The caller still needs
+    /// `check_record` before using any result from that read.
+    pub(crate) fn signed_user_id(&self) -> &str {
+        &self.claims.user_id
+    }
+
     pub(crate) fn check_record(
         self,
         record: &SessionRecord,

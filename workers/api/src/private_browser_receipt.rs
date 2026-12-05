@@ -6,8 +6,8 @@ use crate::{
     storage_digest_read::DigestReadTarget,
     worker_entry::{
         acquire_chosen_lease_slot, acquire_sole_playback_lease_with_expiry, classify_play_privacy,
-        lock_playback_account, mark_private_play, playback_privacy_mark, query_playback_lease_row,
-        query_playback_lease_slots, seal_lapsed_leases,
+        lock_playback_account, mark_private_play, playback_lease_from_row, playback_privacy_mark,
+        query_playback_lease_row, query_playback_lease_slots, seal_lapsed_leases,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,31 @@ async fn current(
     };
     let raw: Option<&str> = row.try_get(0).map_err(|_| StoreError)?;
     matching_pins(lease, raw)
+}
+
+/// Read slot zero and its pins from one snapshot when Stream has already
+/// verified the grant and knows the exact play. Keep the final lease reread
+/// in `load_for_stream` after the publication and access checks.
+async fn current_stream_receipt(
+    db: &impl PgQuery,
+    user: &str,
+    play: &str,
+) -> Result<Option<(LeaseRow, ReceiptPins)>, StoreError> {
+    let row = db
+        .query_typed_opt(
+            "SELECT session_id, track_id, play_id, epoch, expires_at, \
+                    COALESCE(CASE WHEN continuation_epoch = epoch THEN continuation_deadline END, \
+                             expires_at) AS continuation_deadline, browser_receipt::text AS receipt \
+             FROM public.playback_leases WHERE user_id = $1 AND play_id = $2",
+            &[(&user, Type::TEXT), (&play, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let raw = row.try_get("receipt").map_err(|_| StoreError)?;
+    matching_pins(playback_lease_from_row(&row)?, raw)
 }
 
 /// The receipt only when its play, holder, epoch and expiry match the lease.
@@ -383,8 +408,8 @@ impl PrivatePlayback<'_> {
             return Ok(None);
         };
         // Slot 0 first, exactly as before; an extra slot only when headless.
-        let (found, extra_slot) = match current(db, &user).await? {
-            Some(found) if found.0.play_id == play => (Some(found), false),
+        let (found, extra_slot) = match current_stream_receipt(db, &user, &play).await? {
+            Some(found) => (Some(found), false),
             _ if headless_enabled => (current_slot(db, &user, &play).await?, true),
             _ => (None, false),
         };

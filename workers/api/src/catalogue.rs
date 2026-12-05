@@ -24,9 +24,8 @@
 //!   0001/0016). The app database and the mirror live on separate clusters
 //!   (ADR 0002 §1), so no single SQL statement can join them: the store
 //!   reads one app-side page ([`library_page_statement`], migration 0035)
-//!   plus three bounded mirror probes ([`library_recordings_statement`],
-//!   [`library_tracks_statement`], [`library_releases_statement`]) and joins
-//!   them in [`assemble_library_rows`]. A stored MBID that is malformed,
+//!   plus one batched mirror query ([`library_enrichment_statement`]) and
+//!   joins the results in [`assemble_library_rows`]. A stored MBID that is malformed,
 //!   uppercase, or absent from the mirror degrades that row's enrichment to
 //!   NULL — never the listing, never an error, and never a fill from tenant
 //!   file tags. The page statement carries no `text::uuid` cast at all (a
@@ -574,30 +573,28 @@ pub fn library_page_statement() -> &'static str {
     include_str!("library_page.sql").trim_end()
 }
 
-/// Mirror recording enrichment for one library page: titles and durations
-/// for the page's recording MBIDs. Mirror-database only (`mb_recording` is
-/// mirror-target, migrations 0001/0016): runs on the mirror connection.
-/// Parameters: the page's well-formed recording MBIDs ($1, `text[]` cast to
-/// `uuid[]` — the store pre-filters every element through
-/// [`is_catalogue_mbid`], so the cast cannot fail; the probe hits the
-/// primary-key index either way).
-pub fn library_recordings_statement() -> &'static str {
-    "SELECT mbid::text AS recording_mbid, title AS recording_title, duration_ms \
-     FROM mb_recording WHERE mbid = ANY($1::uuid[])"
-}
-
-/// Mirror occurrence enrichment for one library page: medium/track numbers
-/// for the page's (release, recording) pairs. Mirror-database only
-/// (`mb_track` is mirror-target, migration 0016). Parameters: the page's
-/// well-formed release MBIDs ($1) and recording MBIDs ($2), same cast and
-/// pre-filter as above. The two `ANY` probes are independent, so the result
-/// is a SUPERSET of the page's exact pairs (a recording that appears on
-/// two releases returns both rows); [`assemble_library_rows`] matches exact
-/// pairs only, so a track from another release never enriches this row.
-pub fn library_tracks_statement() -> &'static str {
-    "SELECT release_mbid::text AS release_mbid, recording_mbid::text AS recording_mbid, \
-     medium_no, track_no FROM mb_track \
-     WHERE release_mbid = ANY($1::uuid[]) AND recording_mbid = ANY($2::uuid[])"
+/// Batch the recording, occurrence and release probes in one mirror request.
+/// The caller binds validated release MBIDs ($1) and recording MBIDs ($2).
+/// Each arm returns independent hits so missing rows in one arm don't erase
+/// another arm's enrichment. Assembly still matches exact occurrence pairs.
+pub fn library_enrichment_statement() -> &'static str {
+    concat!(
+        "WITH releases AS (",
+        include_str!("library_release_enrichment.sql"),
+        ")\n",
+        "SELECT 'recording' AS kind, mbid::text AS recording_mbid,\n",
+        "       title AS recording_title, duration_ms, NULL::text AS release_mbid,\n",
+        "       NULL::smallint AS medium_no, NULL::smallint AS track_no,\n",
+        "       NULL::text AS release_title, NULL::text AS artist_mbid, NULL::text AS artist_name\n",
+        "FROM mb_recording WHERE mbid = ANY($2::uuid[])\n",
+        "UNION ALL\n",
+        "SELECT 'track', recording_mbid::text, NULL, NULL, release_mbid::text,\n",
+        "       medium_no, track_no, NULL, NULL, NULL\n",
+        "FROM mb_track WHERE release_mbid = ANY($1::uuid[]) AND recording_mbid = ANY($2::uuid[])\n",
+        "UNION ALL\n",
+        "SELECT 'release', NULL, NULL, NULL, release_mbid, NULL, NULL,\n",
+        "       release_title, artist_mbid, artist_name FROM releases",
+    )
 }
 
 /// Mirror release enrichment for one library page: titles with artists for
@@ -607,10 +604,7 @@ pub fn library_tracks_statement() -> &'static str {
 /// above). Both page branches carry release MBIDs, so an unmatched upload
 /// that names a release still enriches here.
 pub fn library_releases_statement() -> &'static str {
-    "SELECT r.mbid::text AS release_mbid, r.title AS release_title, \
-     r.artist_mbid::text AS artist_mbid, a.name AS artist_name \
-     FROM mb_release r LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
-     WHERE r.mbid = ANY($1::uuid[])"
+    include_str!("library_release_enrichment.sql")
 }
 
 /// One app-side ledger row's release for the membership gate: the distinct
@@ -1347,8 +1341,8 @@ mod tests {
         // response bound.
         assert!(tracks_list_statement().contains("unnest($1::uuid[], $2::uuid[])"));
         assert!(!tracks_list_statement().contains("ANY("));
-        assert!(library_recordings_statement().contains("ANY($1::uuid[])"));
-        assert!(library_tracks_statement().contains("ANY($2::uuid[])"));
+        assert!(library_enrichment_statement().contains("ANY($1::uuid[])"));
+        assert!(library_enrichment_statement().contains("ANY($2::uuid[])"));
         assert!(library_releases_statement().contains("ANY($1::uuid[])"));
         assert!(release_tracks_statement().ends_with("LIMIT $3"));
         assert!(release_tracks_statement().contains("ANY($2::uuid[])"));
@@ -1371,8 +1365,7 @@ mod tests {
             tracks_list_statement(),
             release_read_statement(),
             release_tracks_statement(),
-            library_recordings_statement(),
-            library_tracks_statement(),
+            library_enrichment_statement(),
             library_releases_statement(),
         ] {
             assert!(
@@ -1396,8 +1389,7 @@ mod tests {
         // database. Art URLs are built in Rust from our own origin.
         for statement in [
             library_page_statement(),
-            library_recordings_statement(),
-            library_tracks_statement(),
+            library_enrichment_statement(),
             library_releases_statement(),
             artists_list_statement(),
             releases_list_statement(),
@@ -1465,14 +1457,9 @@ mod tests {
         // `is_catalogue_mbid`, so the cast cannot fail. Pin the cast shape
         // so a future edit cannot widen the probes to raw stored values.
         assert_eq!(
-            library_recordings_statement().matches("::uuid[]").count(),
-            1,
-            "recordings probe must cast exactly its MBID array"
-        );
-        assert_eq!(
-            library_tracks_statement().matches("::uuid[]").count(),
-            2,
-            "tracks probe must cast exactly its release and recording arrays"
+            library_enrichment_statement().matches("::uuid[]").count(),
+            4,
+            "enrichment must cast only its release and recording arrays"
         );
         assert_eq!(
             library_releases_statement().matches("::uuid[]").count(),
