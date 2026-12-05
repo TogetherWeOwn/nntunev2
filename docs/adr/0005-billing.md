@@ -123,7 +123,7 @@ $8/$15/$25 USD monthly prices → `plus`/`pro`/`max`. The reserved `free` row
 has no price mapping and is never selectable. The reviewed environment-specific seed
 (`.github/scripts/plan_prices_seed.py`, offline, off unless
 `NNTUNE_PLAN_PRICES_SEED=1`, staging/test mode only for now) verifies
-operator-captured evidence for the configured Stripe account, `livemode`,
+operator-captured evidence for the operator-asserted Stripe account, `livemode`,
 currency, amount, interval and usage type;
 it does not invent ids or copy test ids into live. A missing mapping disables
 that purchase option. KV, a client parameter and Stripe metadata are not mapping

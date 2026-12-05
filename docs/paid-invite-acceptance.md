@@ -151,8 +151,8 @@ at the handoff.
    Verify `plan_prices` against the provider account, currency, amount, interval
    and usage type: capture `GET /v1/account` and each `GET /v1/prices/{id}` with
    the staging test key, then apply the output of
-   `NNTUNE_PLAN_PRICES_SEED=1 python3 .github/scripts/plan_prices_seed.py`
-   with `psql -X -f` (it refuses repoints, a second selectable price and
+   `NNTUNE_PLAN_PRICES_SEED=1 python3 .github/scripts/plan_prices_seed.py < evidence.json > seed.sql`
+   with `psql -X -f seed.sql` (it refuses repoints, a second selectable price and
    plan drift, and rolls back on any refusal). Admit only `POST /v1/billing/webhook` via the Access exception.
    Use a `2024-12-18.acacia` test destination for the three events below.
    Check invalid signatures and checkout refusal without a portal.

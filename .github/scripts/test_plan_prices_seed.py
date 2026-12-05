@@ -91,6 +91,8 @@ class Offline(unittest.TestCase):
                 with self.subTest(code, key=key, value=value):
                     self.refused(lambda d: d["prices"][1]["recurring"].update({key: value}), code)
         self.refused(lambda d: d["prices"][2].update(unit_amount=2500.0), "price_amount")
+        self.refused(lambda d: d["prices"][0].update(transform_quantity={"divide_by": 2}), "price_amount")
+        self.refused(lambda d: d["prices"][0]["recurring"].update(trial_period_days=7), "price_amount")
 
     def test_evidence_refusals(self):
         self.refused(lambda d: d.update(environment="production"), "environment_not_admitted")
@@ -171,8 +173,10 @@ class Postgres(unittest.TestCase):
         self.assertEqual(sql("SELECT count(*) FROM plan_prices"), "3\n")
 
     def test_existing_mapping_is_never_repointed(self):
-        sql("INSERT INTO plan_prices VALUES ('price_1Plus', 'pro', 'usd', 1500, 'month', FALSE, FALSE)")
-        self.refuses(render(evidence()), "never repoint a price")
+        for row in ("'pro', 'usd', 1500", "'plus', 'eur', 800"):
+            sql(f"INSERT INTO plan_prices VALUES ('price_1Plus', {row}, 'month', FALSE, FALSE)")
+            self.refuses(render(evidence()), "never repoint a price")
+            sql("DELETE FROM plan_prices")
 
     def test_second_selectable_price_is_refused(self):
         sql("INSERT INTO plan_prices VALUES ('price_1OldPlus', 'plus', 'usd', 800, 'month', FALSE, TRUE)")

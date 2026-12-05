@@ -21,6 +21,7 @@ PLAN_CENTS = {"plus": 800, "pro": 1500, "max": 2500}
 ENVIRONMENT_LIVEMODE = {"staging": False}
 ACCOUNT_ID = r"acct_[A-Za-z0-9]{1,64}"
 PRICE_ID = r"price_[A-Za-z0-9]{1,64}"
+AMOUNT_MODIFIERS = ("transform_quantity", "custom_unit_amount", "currency_options", "tiers")
 
 
 class Refused(Exception):
@@ -72,6 +73,8 @@ def verify_price(price, plan, price_id, livemode):
         (type(recurring.get("interval_count")) is int and recurring["interval_count"] == 1,
          "price_interval"),
         (recurring.get("usage_type") == "licensed", "price_usage_type"),
+        (all(price.get(key) is None for key in AMOUNT_MODIFIERS)
+         and recurring.get("trial_period_days") is None, "price_amount"),
     )
     for ok, code in checks:
         require(ok, code)
