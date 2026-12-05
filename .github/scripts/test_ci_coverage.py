@@ -193,7 +193,7 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"'{job}'", job_level_field(jobs[job], "if"))
                 needs = set(re.findall(r"[\w-]+", job_level_field(jobs[job], "needs")))
-                self.assertEqual(needs, {"ci-commits", "public-text", "nzb-guard"} | NEEDS.get(job, set()))
+                self.assertEqual(needs, {"ci-commits", "public-text"} | NEEDS.get(job, set()))
         # A heavy suite starts only after its fast gate passed: its `if` keeps the
         # implicit success() and never overrides it with a status function.
         self.assertEqual(set().union(*FAST_GATED.values()) & set(FAST_GATED), set())
@@ -251,14 +251,13 @@ class CoverageTests(unittest.TestCase):
 
         skipped = {job: "skipped" for job in SELECTABLE | {"public-pr-security"}}
         self.assertEqual(verdict("schedule", "redundant", skipped), 0)
-        self.assertEqual(verdict("schedule", "redundant", {**skipped, "nzb-guard": "failure"}), 1)
+        self.assertEqual(verdict("schedule", "redundant", {**skipped, "public-text": "failure"}), 1)
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "api": "success"}), 1)
         self.assertEqual(verdict("schedule", "redundant", {**skipped, "release-checks": "skipped"}), 1)
         self.assertEqual(verdict("push", "redundant", skipped), 1)
         self.assertEqual(verdict("pull_request", "draft", skipped), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, draft="true", skip=[]), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, skip=[]), 0)
-        self.assertEqual(verdict("pull_request", "pr", {"nzb-guard": "failure"}, skip=[]), 1)
         self.assertEqual(verdict("pull_request", "pr", {"public-text": "failure"}, skip=[]), 1)
         self.assertEqual(verdict("pull_request", "pr", {"ci-commits": "failure"}, skip=[]), 1)
         self.assertEqual(verdict("push", "full", {"billing-pool-fixture": "skipped"},

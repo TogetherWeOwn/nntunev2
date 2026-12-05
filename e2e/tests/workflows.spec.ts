@@ -3770,14 +3770,10 @@ test.describe('staging real-NZB leg retired (static pin)', () => {
     // The match is case-insensitive: an uppercase `.NZB` spelling bypasses a
     // lowercase-only `git ls-files '*.nzb'` pathspec, so the guard must filter
     // every tracked path instead.
-    const guardAt = ciWorkflow.indexOf('  nzb-guard:\n');
-    expect(guardAt, 'ci.yml must carry the nzb-guard job').toBeGreaterThan(-1);
-    const guard = ciWorkflow.slice(guardAt, guardAt + 2000);
+    const guard = jobSection(ciWorkflow, 'public-text');
     expect(guard).toContain("grep -i '\\.nzb$'");
     expect(guard).not.toContain("git ls-files '*.nzb'");
-    const ciOkAt = ciWorkflow.indexOf('  ci-ok:\n');
-    expect(ciOkAt, 'ci.yml must carry the ci-ok aggregate').toBeGreaterThan(-1);
-    expect(ciWorkflow.slice(ciOkAt, ciOkAt + 1500)).toContain('nzb-guard');
+    expect(jobSection(ciWorkflow, 'ci-ok')).toMatch(/^    needs: .*\bpublic-text\b/m);
   });
 });
 

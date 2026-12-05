@@ -50,7 +50,7 @@ FULL = {
     ".github/scripts/ci_main_reuse.py", ".github/scripts/test_ci_main_reuse.py",
 }
 # Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
-CONTROL = {"ci-commits", "nzb-guard", "public-text", "ci-ok"}
+CONTROL = {"ci-commits", "public-text", "ci-ok"}
 # Suites whose own tests read ci.yml. test_ci_coverage.py pins this set.
 CI_READERS = {"rust-test", "worker-release-builds"}
 # Support files read by web jobs in ci.yml. test_ci_coverage.py pins this list

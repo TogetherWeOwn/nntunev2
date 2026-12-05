@@ -178,10 +178,10 @@ class TrustedPRRunnerTests(unittest.TestCase):
         pr_arm = f"{self.non_pr} || {guard} || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm')"
         expected = {
             "ci": dict.fromkeys((
-                "nzb-guard", "rust-wasm", "cargo-deny", "public-text",
-                "migrations-gate", "mb-import-etl", "rust-mb", "parity-checks",
+                "rust-wasm", "cargo-deny", "public-text",
+                "migrations-gate", "mb-import-etl", "rust-mb",
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
-                "web-build", "history-fixture", "web-a11y", "tail-projection",
+                "web-build", "history-fixture", "web-a11y",
                 "changed-lines-mutation",
             ), f"{self.non_pr} || {latest}") | {
                 "ci-commits": pr_arm + " || 'ubuntu-24.04'",
@@ -276,6 +276,46 @@ class TrustedPRRunnerTests(unittest.TestCase):
                             self.assertNotIn("cache", inputs)
                         elif action == "pnpm/action-setup":
                             self.assertEqual("false", inputs.get("cache", "false"))
+
+
+class SharedGuardTests(unittest.TestCase):
+    def test_shared_guards_and_runtime_rehearsals_remain_required(self):
+        jobs = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        guards = {
+            "public-text": ("Fail on any tracked NZB fixture", "Validate golden fixtures and exercise synthetic DNS"),
+            "migrations-gate": ("Check staging/prod parity against schema", "Check Dependabot covers every manifest directory"),
+            "release-checks": ("Assert frozen staging alert runtime bytes", "Run Tail projection acceptance tests"),
+        }
+        for job_id, step_names in guards.items():
+            with self.subTest(job=job_id):
+                self.assertIn(job_id, jobs["ci-ok"]["needs"])
+                job = jobs[job_id]
+                self.assertNotIn("if", job)
+                self.assertNotIn("continue-on-error", job)
+                for name in step_names:
+                    step = next(step for step in job["steps"] if step.get("name") == name)
+                    self.assertNotIn("if", step)
+                    self.assertNotIn("continue-on-error", step)
+
+        self.assertIn("database-bootstrap-fixture", jobs["ci-ok"]["needs"])
+        fixtures = jobs["database-bootstrap-fixture"]
+        self.assertNotIn("if", fixtures)
+        self.assertNotIn("continue-on-error", fixtures)
+        rehearsal = "python3 -I scripts/test-subsonic-actions-cleanup.py"
+        steps = [step for step in fixtures["steps"] if rehearsal in step.get("run", "")]
+        self.assertEqual(5, len(steps))
+        self.assertEqual(f"{rehearsal} rehearse-process-loss", steps[4]["run"])
+        self.assertEqual("1", steps[2]["timeout-minutes"])
+        for index, reason in ((0, "failure"), (2, "timeout")):
+            arm, finalizer = steps[index:index + 2]
+            receipt = f'"$RUNNER_TEMP/subsonic-{reason}.json"'
+            self.assertEqual(f"exec {rehearsal} arm {reason} {receipt}", arm["run"])
+            self.assertEqual(f'{rehearsal} finalize {reason} {receipt} --outcome "$STEP_OUTCOME"', finalizer["run"])
+            self.assertEqual(f"subsonic_{reason}", arm["id"])
+            self.assertEqual("true", arm["continue-on-error"])
+            self.assertEqual("${{ always() }}", finalizer["if"])
+            self.assertEqual("${{ steps.subsonic_" + reason + ".outcome }}", finalizer["env"]["STEP_OUTCOME"])
+            self.assertNotIn("continue-on-error", finalizer)
 
 
 class RequiredLintTests(unittest.TestCase):

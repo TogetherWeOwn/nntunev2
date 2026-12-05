@@ -138,7 +138,7 @@ jobs:
     uses: TogetherWeOwn/.github/.github/workflows/public-pr-security.yml@13256cfbe1ce67607c28e5c5bb7b1133f2b16a71 # v0.14.1
 
   rust-test:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-test') }}
     name: rust test (native)
     runs-on: >-
@@ -187,47 +187,11 @@ jobs:
       - run: cargo clippy -p nntune-test-nntp --all-targets -- -D warnings
       - run: cargo fmt -p nntune-test-nntp -- --check
 
-  # Validate fixture shape separately; byte-exact handler comparison runs
-  # in the nntune-subsonic tests in rust-test.
-  # Fixture shape and the NZB guard share a runner before the selected suites.
-  nzb-guard:
-    name: nzb-guard
-    runs-on: &trusted-pr-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate golden fixtures and exercise synthetic DNS
-        run: python3 scripts/check-subsonic-fixtures.py && python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
-  # No checked-in NZB fixtures anywhere (TWO-1169), and no journey NZB at
-  # all since the secret-held staging leg retired under the CC0-only
-  # fixture rule (docs/fixture-audio-licences.md). Owner rule (public
-  # repo): no NZB bytes, message-IDs, subjects, file names or segment lists
-  # in the repo. Fail closed on any tracked *.nzb.
-      - name: Fail on any tracked NZB fixture
-        run: |
-          set -euo pipefail
-          # Case-insensitive: an uppercase `.NZB`/`.Nzb` spelling bypasses a
-          # lowercase-only pathspec, so enumerate every tracked path and
-          # filter instead of matching `*.nzb` directly.
-          tracked="$(git ls-files | grep -i '\.nzb$' || true)"
-          if [ -n "$tracked" ]; then
-            echo "::error::tracked *.nzb fixtures are forbidden (TWO-1169):"
-            printf '%s\n' "$tracked"
-            exit 1
-          fi
-          echo "no tracked *.nzb files — clean"
-      # Merged guards share one checkout: fail if any step moved HEAD off the
-      # tested commit or changed tracked files under a later guard.
-      - name: Require the tested tree to stay unmodified
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
-
   rust-wasm:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-wasm') }}
     name: rust check (wasm32)
-    runs-on: *trusted-pr-runner
+    runs-on: &trusted-pr-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -329,7 +293,7 @@ jobs:
   # The budget step also publishes the raw/gzip size report from this build.
   # Keep this job id in ci-ok's needs.
   worker-wasm-budget:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-wasm-budget') }}
     name: worker wasm budget (enforcing)
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
@@ -368,6 +332,31 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      # Byte-exact handler comparison still runs in rust-test.
+      - name: Validate golden fixtures and exercise synthetic DNS
+        run: python3 scripts/check-subsonic-fixtures.py && python3 -B ops/staging-s3-boundary/test_dns_convergence.py -v
+  # No checked-in NZB fixtures anywhere (TWO-1169), and no journey NZB at
+  # all since the secret-held staging leg retired under the CC0-only
+  # fixture rule (docs/fixture-audio-licences.md). Owner rule (public
+  # repo): no NZB bytes, message-IDs, subjects, file names or segment lists
+  # in the repo. Fail closed on any tracked *.nzb.
+      - name: Fail on any tracked NZB fixture
+        run: |
+          set -euo pipefail
+          # Case-insensitive: an uppercase `.NZB`/`.Nzb` spelling bypasses a
+          # lowercase-only pathspec, so enumerate every tracked path and
+          # filter instead of matching `*.nzb` directly.
+          tracked="$(git ls-files | grep -i '\.nzb$' || true)"
+          if [ -n "$tracked" ]; then
+            echo "::error::tracked *.nzb fixtures are forbidden (TWO-1169):"
+            printf '%s\n' "$tracked"
+            exit 1
+          fi
+          echo "no tracked *.nzb files — clean"
+      # Merged guards share one checkout: fail if any step moved HEAD off the
+      # tested commit or changed tracked files under a later guard.
+      - name: Require the tested tree to stay unmodified
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
       - name: Lint public text for internal identifiers
         run: python3 .github/scripts/public_text_lint.py
       - name: Verify the local pre-push hook is executable and dispatches checks
@@ -419,29 +408,6 @@ jobs:
         run: python3 scripts/test_genre_root_coverage.py
       - name: Test bounded process-group cleanup
         run: python3 workers/api/tests/test_process_group.py
-      # No staging environment or network. exec lets Actions signal the
-      # actual fixture process, not a shell waiting for its child.
-      - name: Fail an armed synthetic Subsonic step
-        id: subsonic_failure
-        continue-on-error: true
-        run: exec python3 -I scripts/test-subsonic-actions-cleanup.py arm failure "$RUNNER_TEMP/subsonic-failure.json"
-      - name: Verify Subsonic finalization after step failure
-        if: ${{ always() }}
-        env:
-          STEP_OUTCOME: ${{ steps.subsonic_failure.outcome }}
-        run: python3 -I scripts/test-subsonic-actions-cleanup.py finalize failure "$RUNNER_TEMP/subsonic-failure.json" --outcome "$STEP_OUTCOME"
-      - name: Time out an armed synthetic Subsonic step
-        id: subsonic_timeout
-        continue-on-error: true
-        timeout-minutes: 1
-        run: exec python3 -I scripts/test-subsonic-actions-cleanup.py arm timeout "$RUNNER_TEMP/subsonic-timeout.json"
-      - name: Verify Subsonic finalization after native step timeout
-        if: ${{ always() }}
-        env:
-          STEP_OUTCOME: ${{ steps.subsonic_timeout.outcome }}
-        run: python3 -I scripts/test-subsonic-actions-cleanup.py finalize timeout "$RUNNER_TEMP/subsonic-timeout.json" --outcome "$STEP_OUTCOME"
-      - name: Rehearse synthetic Subsonic recovery after process loss
-        run: python3 -I scripts/test-subsonic-actions-cleanup.py rehearse-process-loss
 
   # The migration gate and the offline pool and binding guards share one
   # runner, so checkout and per-job minute rounding are paid once. Keep this
@@ -539,6 +505,29 @@ jobs:
             fi
             echo "binding-parity: $fixture fixture correctly failed"
           done
+      - name: Check staging/prod parity against schema
+        run: python3 .github/scripts/config_parity_check.py --schema config/schema.json --staging config/staging.json --prod config/prod.json
+      - name: Parity checker self-tests (matching + drifted fixtures)
+        run: python3 .github/scripts/test_config_parity_check.py
+      - name: Parity checker duplicate-member tests
+        run: python3 .github/scripts/test_config_duplicate_members.py
+      - name: Parity checker empty-schema-keys tests
+        run: python3 .github/scripts/test_config_empty_schema_keys.py
+      - name: Parity checker diagnostic-truncation tests
+        run: python3 .github/scripts/test_config_diagnostic_truncation.py
+      - name: Parity checker environment-IO tests
+        run: python3 .github/scripts/test_config_parity_environment_io.py
+  # Dependabot coverage: every manifest directory (cargo standalone
+  # crates, Dockerfiles, package.json dirs, Actions) must have a matching
+  # entry in .github/dependabot.yml, and the lockfile header must name
+  # every tracked Cargo.lock. Keeps the repair omission from recurring
+  # silently for the next worker or container.
+      - name: Check Dependabot covers every manifest directory
+        run: python3 .github/scripts/check_dependabot_coverage.py --root .
+      - name: Coverage-checker self-tests (match + drifted fixtures)
+        run: python3 .github/scripts/test_check_dependabot_coverage.py
+      - name: Require the tested tree to stay unmodified
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
       - name: Test migration comparison selection and workflow wiring
         run: python3 .github/scripts/test_migrations_base.py
       - name: Test migration comparison workflow
@@ -565,7 +554,7 @@ jobs:
 
   billing-pool-fixture:
     name: billing-pool-fixture
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'billing-pool-fixture') }}
     permissions: {}
     # The pinned PgBouncer packages run against the Ubuntu 26.04 host ABI.
@@ -698,7 +687,7 @@ jobs:
           case "$first" in fixture:[0-9]*) ;; *) exit 1 ;; esac
 
   api:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'api') }}
     name: api
     runs-on: &boat-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-latest' }}
@@ -781,7 +770,7 @@ jobs:
         run: python3 .github/scripts/worker_span_runtime.py --self-test
 
   mb-import-etl:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'mb-import-etl') }}
     name: mb-import-etl
     runs-on: *trusted-pr-runner
@@ -854,7 +843,7 @@ jobs:
   database-bootstrap-fixture:
     name: database-bootstrap-fixture
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -874,13 +863,36 @@ jobs:
         run: exec python3 -B .github/scripts/test_database_bootstrap_inherited_select.py
       - name: Test offline private-trial setup recovery decisions
         run: python3 -I .github/scripts/test_private_trial_setup_recovery.py
+      # No staging environment or network. exec lets Actions signal the
+      # actual fixture process, not a shell waiting for its child.
+      - name: Fail an armed synthetic Subsonic step
+        id: subsonic_failure
+        continue-on-error: true
+        run: exec python3 -I scripts/test-subsonic-actions-cleanup.py arm failure "$RUNNER_TEMP/subsonic-failure.json"
+      - name: Verify Subsonic finalization after step failure
+        if: ${{ always() }}
+        env:
+          STEP_OUTCOME: ${{ steps.subsonic_failure.outcome }}
+        run: python3 -I scripts/test-subsonic-actions-cleanup.py finalize failure "$RUNNER_TEMP/subsonic-failure.json" --outcome "$STEP_OUTCOME"
+      - name: Time out an armed synthetic Subsonic step
+        id: subsonic_timeout
+        continue-on-error: true
+        timeout-minutes: 1
+        run: exec python3 -I scripts/test-subsonic-actions-cleanup.py arm timeout "$RUNNER_TEMP/subsonic-timeout.json"
+      - name: Verify Subsonic finalization after native step timeout
+        if: ${{ always() }}
+        env:
+          STEP_OUTCOME: ${{ steps.subsonic_timeout.outcome }}
+        run: python3 -I scripts/test-subsonic-actions-cleanup.py finalize timeout "$RUNNER_TEMP/subsonic-timeout.json" --outcome "$STEP_OUTCOME"
+      - name: Rehearse synthetic Subsonic recovery after process loss
+        run: python3 -I scripts/test-subsonic-actions-cleanup.py rehearse-process-loss
 
   # Real-Postgres migration tests: applies every migrations/*.sql, in order,
   # to an empty throwaway database (twice, to prove idempotency) and runs
   # workers/api/tests/sql/*.sql against it. The database is an ephemeral
   # service container; its password is a throwaway, not a secret.
   api-migrations:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'api-migrations') }}
     # Parallel legs share one job id (ci-ok's needs) and each gets its own
     # disposable PostgreSQL; only schema repeats the SQL regression suite.
@@ -1354,7 +1366,7 @@ jobs:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
 
   rust-mb:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-mb') }}
     name: rust (workers/mb)
     runs-on: *trusted-pr-runner
@@ -1378,45 +1390,8 @@ jobs:
       # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
 
-  # Config parity and Dependabot coverage share one runner.
-  # KV config staging/prod parity: both env fixtures must validate against
-  # config/schema.json with identical key sets (values may differ). Also runs
-  # the checker's self-tests over matching + drifted fixtures. Keep this job
-  # id in ci-ok's needs.
-  parity-checks:
-    name: parity-checks
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check staging/prod parity against schema
-        run: python3 .github/scripts/config_parity_check.py --schema config/schema.json --staging config/staging.json --prod config/prod.json
-      - name: Parity checker self-tests (matching + drifted fixtures)
-        run: python3 .github/scripts/test_config_parity_check.py
-      - name: Parity checker duplicate-member tests
-        run: python3 .github/scripts/test_config_duplicate_members.py
-      - name: Parity checker empty-schema-keys tests
-        run: python3 .github/scripts/test_config_empty_schema_keys.py
-      - name: Parity checker diagnostic-truncation tests
-        run: python3 .github/scripts/test_config_diagnostic_truncation.py
-      - name: Parity checker environment-IO tests
-        run: python3 .github/scripts/test_config_parity_environment_io.py
-  # Dependabot coverage: every manifest directory (cargo standalone
-  # crates, Dockerfiles, package.json dirs, Actions) must have a matching
-  # entry in .github/dependabot.yml, and the lockfile header must name
-  # every tracked Cargo.lock. Keeps the repair omission from recurring
-  # silently for the next worker or container.
-      - name: Check Dependabot covers every manifest directory
-        run: python3 .github/scripts/check_dependabot_coverage.py --root .
-      - name: Coverage-checker self-tests (match + drifted fixtures)
-        run: python3 .github/scripts/test_check_dependabot_coverage.py
-      - name: Require the tested tree to stay unmodified
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
-
   rust-ingest:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-ingest') }}
     name: rust (workers/ingest)
     environment:
@@ -1468,7 +1443,7 @@ jobs:
       - run: cargo check --locked --manifest-path workers/ingest/Cargo.toml --target wasm32-unknown-unknown
 
   rust-repair:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-repair') }}
     name: rust (workers/repair)
     runs-on: *trusted-pr-runner
@@ -1502,7 +1477,7 @@ jobs:
   # shipped image (pinned par2cmdline-turbo build + server) builds from a
   # clean checkout. Keep this job id in ci-ok's needs.
   repair-container:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'repair-container') }}
     name: repair-container image
     runs-on: *boat-runner
@@ -1535,7 +1510,7 @@ jobs:
           python3 containers/repair/tests/test_image_repair.py repair-smoke
 
   rust-transcode:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-transcode') }}
     name: rust (workers/transcode)
     runs-on: *trusted-pr-runner
@@ -1566,7 +1541,7 @@ jobs:
   # carries libopus, and encodes deterministically. Keep this job id in
   # ci-ok's needs.
   transcode-container:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'transcode-container') }}
     name: transcode-container image
     runs-on: *boat-runner
@@ -1609,7 +1584,7 @@ jobs:
   # refusal guards) against an ephemeral postgres service. Trust auth keeps
   # passwords out of the workflow file. Keep this job id in ci-ok's needs.
   mb-import:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'mb-import') }}
     name: mb-import integration
     # The import fixtures use the hosted image's PostgreSQL client tools.
@@ -1695,7 +1670,7 @@ jobs:
     name: release-checks
     needs: ci-commits
     runs-on: *trusted-pr-runner
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       DOCS_LINKS_BASE_REF: ${{ needs.ci-commits.outputs.base_sha }}
     steps:
@@ -1882,6 +1857,42 @@ jobs:
             printf '%s\n' "$output" | sed 's/^/| /'
             echo "docs-citations: $fixture fixture correctly failed"
           done
+      # The Tail harness supplies synthetic Cloudflare, storage, time and delivery.
+      - name: Test staging deploy guards with offline fixtures
+        run: python3 .github/scripts/test_alerts_staging.py
+      - name: Test production 5xx alert attachment and rollback
+        run: python3 .github/scripts/test_worker_5xx_alerts.py
+      - name: Assert frozen staging alert runtime bytes
+        run: python3 .github/scripts/alerts_staging.py freeze
+      - name: Observability scripts parse clean
+        run: |
+          node --check workers/observability/project-tail-event.mjs
+          node --check workers/observability/tests/project-tail-event.test.mjs
+          node --check workers/observability/evaluate-error-window.mjs
+          node --check workers/observability/tests/evaluate-error-window.test.mjs
+          node --check workers/observability/render-verdict-alert.mjs
+          node --check workers/observability/tests/render-verdict-alert.test.mjs
+          node --check workers/observability/evaluate-health-window.mjs
+          node --check workers/observability/tests/evaluate-health-window.test.mjs
+          node --check workers/observability/render-health-alert.mjs
+          node --check workers/observability/tests/render-health-alert.test.mjs
+          node --check workers/observability/runtime.mjs
+          node --check workers/observability/tests/runtime-harness.mjs
+          node --check workers/observability/tests/runtime.test.mjs
+      - name: Run Worker HTTP 5xx burst tests
+        run: node --test workers/observability/tests/worker-5xx.test.mjs
+      - name: Run durable Tail alert runtime acceptance tests
+        run: node --experimental-vm-modules --test workers/observability/tests/runtime.test.mjs
+      - name: Run Tail projection acceptance tests
+        run: node --experimental-vm-modules --test workers/observability/tests/project-tail-event.test.mjs
+      - name: Run error-window acceptance tests
+        run: node --experimental-vm-modules --test workers/observability/tests/evaluate-error-window.test.mjs
+      - name: Run verdict-alert acceptance tests
+        run: node --experimental-vm-modules --test workers/observability/tests/render-verdict-alert.test.mjs
+      - name: Run health-window acceptance tests
+        run: node --experimental-vm-modules --test workers/observability/tests/evaluate-health-window.test.mjs
+      - name: Run health-alert acceptance tests
+        run: node --experimental-vm-modules --test workers/observability/tests/render-health-alert.test.mjs
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -1987,7 +1998,7 @@ jobs:
           python3 .github/scripts/test_check_traceability_drift_strings.py
 
   web-checks:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-checks') }}
     name: web-checks
     runs-on: *trusted-pr-runner
@@ -2029,7 +2040,7 @@ jobs:
         run: pnpm test
 
   web-build:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-build') }}
     name: web-build
     runs-on: *trusted-pr-runner
@@ -2148,7 +2159,7 @@ jobs:
           pnpm exec wrangler deploy --env staging --dry-run --outdir "$RUNNER_TEMP/staging-web-dry-run"
 
   web-e2e:
-    needs: [ci-commits, public-text, nzb-guard, web-build, web-checks]
+    needs: [ci-commits, public-text, web-build, web-checks]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-e2e') }}
     name: web-e2e (${{ matrix.shard }}/8)
     strategy:
@@ -2307,7 +2318,7 @@ jobs:
   # also runs inside the full web-e2e suite. Keep this job id in ci-ok's
   # needs; re-pin the container with the web lock.
   history-fixture:
-    needs: [ci-commits, public-text, nzb-guard, web-checks]
+    needs: [ci-commits, public-text, web-checks]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'history-fixture') }}
     name: history-fixture
     runs-on: *trusted-pr-runner
@@ -2355,7 +2366,7 @@ jobs:
           if-no-files-found: error
 
   web-a11y:
-    needs: [ci-commits, public-text, nzb-guard, web-checks]
+    needs: [ci-commits, public-text, web-checks]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-a11y') }}
     name: web-a11y
     runs-on: *trusted-pr-runner
@@ -2394,62 +2405,11 @@ jobs:
           path: apps/web/test-results/
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
 
-  # Privacy-safe Tail helpers and integrated durable alert runtime. The Node
-  # VM acceptance harness fakes Cloudflare, storage, time and all delivery:
-  # no Cloudflare API, network, or deploy. Keep this job id in ci-ok's needs.
-  tail-projection:
-    name: tail-projection
-    runs-on: *trusted-pr-runner
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Test staging deploy guards with offline fixtures
-        run: python3 .github/scripts/test_alerts_staging.py
-      - name: Test production 5xx alert attachment and rollback
-        run: python3 .github/scripts/test_worker_5xx_alerts.py
-      - name: Assert frozen staging alert runtime bytes
-        run: python3 .github/scripts/alerts_staging.py freeze
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - name: Observability scripts parse clean
-        run: |
-          node --check workers/observability/project-tail-event.mjs
-          node --check workers/observability/tests/project-tail-event.test.mjs
-          node --check workers/observability/evaluate-error-window.mjs
-          node --check workers/observability/tests/evaluate-error-window.test.mjs
-          node --check workers/observability/render-verdict-alert.mjs
-          node --check workers/observability/tests/render-verdict-alert.test.mjs
-          node --check workers/observability/evaluate-health-window.mjs
-          node --check workers/observability/tests/evaluate-health-window.test.mjs
-          node --check workers/observability/render-health-alert.mjs
-          node --check workers/observability/tests/render-health-alert.test.mjs
-          node --check workers/observability/runtime.mjs
-          node --check workers/observability/tests/runtime-harness.mjs
-          node --check workers/observability/tests/runtime.test.mjs
-      - name: Run Worker HTTP 5xx burst tests
-        run: node --test workers/observability/tests/worker-5xx.test.mjs
-      - name: Run durable Tail alert runtime acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/runtime.test.mjs
-      - name: Run Tail projection acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/project-tail-event.test.mjs
-      - name: Run error-window acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/evaluate-error-window.test.mjs
-      - name: Run verdict-alert acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/render-verdict-alert.test.mjs
-      - name: Run health-window acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/evaluate-health-window.test.mjs
-      - name: Run health-alert acceptance tests
-        run: node --experimental-vm-modules --test workers/observability/tests/render-health-alert.test.mjs
-
   # Independent legs run in parallel under one job id, so ci-ok's needs still
   # cover every leg. The bundles leg keeps the bare name that
   # ci/staging_api_candidate.py reads.
   worker-release-builds:
-    needs: [ci-commits, public-text, nzb-guard]
+    needs: [ci-commits, public-text]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-release-builds') }}
     name: worker release builds${{ matrix.leg != 'bundles' && format(' ({0})', matrix.leg) || '' }}
     strategy:
@@ -2964,7 +2924,7 @@ jobs:
       contents: read
       id-token: write # GitHub-signed workflow and checkout identity.
       pull-requests: read # Live draft state.
-    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
     timeout-minutes: 5
