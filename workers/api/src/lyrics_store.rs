@@ -2,9 +2,11 @@
 
 use tokio_postgres::types::Type;
 
+#[cfg(target_arch = "wasm32")]
+use crate::postgres::PgConnect;
 use crate::{
     handlers::StoreError,
-    lyrics::{Lookup, Lyrics, Takedown},
+    lyrics::*,
     postgres::{PgQuery, PgTransaction},
 };
 
@@ -153,6 +155,75 @@ async fn finish(db: &impl PgQuery, lease: &str, delay_ms: i64) -> Result<(), Sto
         &[(&lease, Type::TEXT), (&delay_ms, Type::INT8)],
     ).await.map_err(|_| StoreError)?;
     Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) async fn fill(
+    db: &mut impl PgConnect,
+    id: &str,
+    key: &str,
+    signature: &Signature<'_>,
+) -> Result<Lookup, StoreError> {
+    let Some(lease) = reserve(db).await? else {
+        return read(db, id, key).await?.ok_or(StoreError);
+    };
+    let current = read(db, id, key).await;
+    if !matches!(current, Ok(None)) {
+        finish(db, &lease, 0).await?;
+        return current?.ok_or(StoreError);
+    }
+    let lyrics = match lookup(signature).await {
+        Ok(lyrics) => lyrics,
+        Err(backoff_ms) => {
+            finish(db, &lease, backoff_ms).await?;
+            return Err(StoreError);
+        }
+    };
+    // Release upstream admission after the cache is visible to other callers.
+    let saved = async {
+        let tx = db.read_committed().await.map_err(|_| StoreError)?;
+        save(&tx, id, key, lyrics.as_ref()).await?;
+        tx.commit().await.map_err(|_| StoreError)
+    }
+    .await;
+    finish(db, &lease, 750).await?;
+    saved?;
+    read(db, id, key).await?.ok_or(StoreError)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn lookup(signature: &Signature<'_>) -> Result<Option<Lyrics>, i64> {
+    use crate::music_source_runtime::WorkerTransport;
+    use nntune_music_source::HttpTransport;
+
+    const FAILURE_BACKOFF_MS: i64 = 5000;
+    let response = WorkerTransport
+        .send(signature.request(false), 1500)
+        .await
+        .map_err(|_| FAILURE_BACKOFF_MS)?;
+    match response.status {
+        200 if response.body.len() <= nntune_music_source::client::MAX_RESPONSE_BYTES => signature
+            .decode(false, &response.body)
+            .map_err(|_| FAILURE_BACKOFF_MS),
+        404 => Ok(None),
+        429 | 503 => {
+            let delay = response
+                .header("Retry-After")
+                .map(str::trim)
+                .and_then(|value| {
+                    if let Ok(seconds) = value.parse::<u32>() {
+                        return Some(f64::from(seconds) * 1000.0);
+                    }
+                    let date = worker::js_sys::Date::parse(value);
+                    date.is_finite().then(|| date - worker::js_sys::Date::now())
+                })
+                .unwrap_or(60_000.0)
+                .clamp(750.0, 31_536_000_000.0);
+            let jitter = worker::js_sys::Math::random() * 3000.0;
+            Err((delay + jitter) as i64)
+        }
+        _ => Err(FAILURE_BACKOFF_MS),
+    }
 }
 
 #[cfg(all(test, feature = "postgres-tests", not(target_arch = "wasm32")))]

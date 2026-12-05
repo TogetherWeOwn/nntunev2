@@ -196,7 +196,7 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
     ] {
         assert!(!stage_admission(&tx, config, attempt).await.unwrap());
     }
-    assert!(page(&tx, RECIPIENT, policy, None)
+    assert!(page(&tx, RECIPIENT, policy, None, None)
         .await
         .unwrap()
         .is_some_and(|entries| entries.is_empty()));
@@ -458,7 +458,10 @@ async fn publishes_and_admits_only_the_fresh_canonical_track() {
         Some(BrowserPlayAccess::Denied)
     );
     assert!(art_releases(&writer, RECIPIENT, policy).await.unwrap().is_empty());
-    assert!(page(&writer, RECIPIENT, policy, None).await.unwrap().is_none());
+    assert!(page(&writer, RECIPIENT, policy, None, None)
+        .await
+        .unwrap()
+        .is_none());
     playlist_membership::assert_denied(
         private_playlists::route(
             &ctx,
