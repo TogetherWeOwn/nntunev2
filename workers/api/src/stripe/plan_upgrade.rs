@@ -5,6 +5,14 @@
 //! unexpected shape is `None`, so the caller keeps the operation unresolved
 //! and reconciles. It never falls back to `default_incomplete` or a second
 //! subscription.
+//!
+//! Caller contract. Refuse the upgrade before calling when the subscription
+//! is not `active` or has a scheduled cancellation: the classifier cannot
+//! resolve either response. `Applied` is not proof of payment, and neither
+//! outcome moves `plan_id`; only the paid invoice does (ADR 0005). Stripe
+//! creates a pending update only when the change produces an invoice, so
+//! before wiring, test mode must show these parameters yield `Pending`, not
+//! an unpaid `Applied`.
 
 use serde_json::Value;
 
@@ -68,7 +76,7 @@ pub(crate) enum UpgradeOutcome {
 }
 
 /// Classify a subscription response to the upgrade call. The response must
-/// be the same live-mode `active` subscription with exactly one item, the
+/// be the same `active` subscription in the expected mode with exactly one item, the
 /// expected item id, and no scheduled cancellation. Applied and pending are
 /// the only accepted states; anything else, including a silently ignored
 /// update, is `None`.
@@ -176,6 +184,7 @@ mod tests {
 
     #[test]
     fn request_refuses_malformed_ids() {
+        assert!(upgrade_subscription_request(&"o".repeat(64), SUB, ITEM, NEW).is_some());
         for (op, sub, item, price) in [
             ("", SUB, ITEM, NEW),
             ("op 1", SUB, ITEM, NEW),
@@ -290,7 +299,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_needs_an_open_invoice_and_an_unchanged_applied_price() {
+    fn pending_needs_an_invoice_reference_and_an_unchanged_applied_price() {
         for latest in [
             json!(null),
             json!("pi_1Abc"),
