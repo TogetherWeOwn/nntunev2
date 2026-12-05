@@ -33958,6 +33958,7 @@ pub(crate) mod tests {
             "NOT EXISTS (SELECT 1 FROM auth_challenges",
             "AND NOT users.legacy_vault_established",
             "NOT EXISTS (SELECT 1 FROM sessions",
+            "NOT EXISTS (SELECT 1 FROM public.library WHERE library.user_id = users.id)",
             "NOT EXISTS (SELECT 1 FROM magic_link_tokens",
         ] {
             assert!(sql.contains(predicate), "reap must include `{predicate}`");
