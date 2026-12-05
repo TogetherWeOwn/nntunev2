@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
 import { PRIVATE_MUSIC } from '../../../e2e/helpers/private-music-journey.js';
 import { fixtureCookie, hasFixtureSession, observeMediaSources, test } from './helpers/private-music-fixture.js';
@@ -69,9 +70,10 @@ test('a signed-in invitee can open Library directly and queue a track without pl
 test('Library reserves the toolbar and rows while cold assets load', async ({ page, origin }) => {
 	const binding = 'A'.repeat(43);
 	const listing = Promise.withResolvers<void>();
-	const rowStyles = Promise.withResolvers<void>();
+	const rowChunk = Promise.withResolvers<void>();
 	const menuStyles = Promise.withResolvers<void>();
-	const rowAsset = '**/_app/immutable/assets/TrackRows.*.css';
+	const manifest = JSON.parse(readFileSync(new URL('../.svelte-kit/output/client/.vite/manifest.json', import.meta.url), 'utf8'));
+	const rowAsset = `${origin}/${manifest['src/routes/library/TrackRows.svelte'].file}`;
 	const menuAsset = '**/_app/immutable/assets/ContextMenu.*.css';
 	const track = { id: '00000000-0000-4000-8000-000000000001', title: 'Synthetic Prelude' };
 	await page.route(`${origin}/v1/me/likes/session`, (route) => route.fulfill({ json: { session_binding: binding } }));
@@ -80,7 +82,7 @@ test('Library reserves the toolbar and rows while cold assets load', async ({ pa
 		await listing.promise;
 		await route.fulfill({ headers: { 'x-nntune-session-binding': binding }, json: [track] });
 	});
-	await page.route(rowAsset, async (route) => { await rowStyles.promise; await route.continue(); });
+	await page.route(rowAsset, async (route) => { await rowChunk.promise; await route.continue(); });
 	await page.route(menuAsset, async (route) => { await menuStyles.promise; await route.continue(); });
 
 	await page.goto(`${origin}/library`);
@@ -98,7 +100,7 @@ test('Library reserves the toolbar and rows while cold assets load', async ({ pa
 	const placeholder = page.locator('.nt-track-list-placeholder');
 	await expect(placeholder).toBeVisible();
 	const reserved = (await placeholder.boundingBox())!;
-	rowStyles.resolve();
+	rowChunk.resolve();
 	const row = page.getByTestId(PRIVATE_MUSIC.library.item);
 	await expect(row).toBeVisible();
 	const filled = (await row.boundingBox())!;
