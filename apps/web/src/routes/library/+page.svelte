@@ -5,15 +5,13 @@
 	import { page } from '$app/state';
 	import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { createQueueShare } from '#lib/player/queueShare.js';
-	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import type { FavoriteWrite } from '#lib/player/currentTrackFavorite.svelte.js';
 	import { createFavoritesExport } from './favoritesExport.js';
 	import { projectInteractionIds, survivingInteractionIds } from './interactionSelection.js';
 	import { selectedRowRecoveryIds } from './selectedRowRecovery.js';
 	import TrackRows from './TrackRows.svelte';
-	import CollectionBrowser from '#lib/library/CollectionBrowser.svelte';
 	import { memberAlbums } from '#lib/library/member-albums.js';
-	import AlbumWorkbench from './AlbumWorkbench.svelte';
 	import Icon from '#lib/design/Icon.svelte';
 	import type { CollectionFilter } from '#lib/library/collections.js';
 	import {
@@ -75,7 +73,6 @@
 	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
 	import { startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
-	import SelectionExport from '#lib/library/SelectionExport.svelte';
 	import QueueExport from '#lib/player/QueueExport.svelte';
 	import {
 		addTrack,
@@ -1768,13 +1765,22 @@
 		</section>
 	{/if}
 	{#if memberAlbumView}
-		<AlbumWorkbench {albums} favorites={favoriteTracks} {density} bind:query={albumQuery}
-			onchangeDensity={onDensityChange} showTracks={() => { collectionFilter = 'tracks'; }}
-			play={(tracks) => void playLibraryItems(tracks)} add={appendInteractionIds} like={(ids) => favoriteInteractionIds(ids, false, false)} />
+		{#await import('./AlbumWorkbench.svelte') then { default: AlbumWorkbench }}
+			<AlbumWorkbench {albums} favorites={favoriteTracks} {density} bind:query={albumQuery}
+				onchangeDensity={onDensityChange} showTracks={() => { collectionFilter = 'tracks'; }}
+				play={(tracks) => void playLibraryItems(tracks)} add={appendInteractionIds} like={(ids) => favoriteInteractionIds(ids, false, false)} />
+		{:catch}
+			<p role="alert">Could not load your albums.</p>
+			<button class="nt-button" type="button" onclick={() => { collectionFilter = 'tracks'; }}>Show tracks</button>
+		{/await}
 		<p class="nt-visually-hidden" aria-live="polite">{favoritesAnnouncement}</p>
 	{:else if collectionFilter !== 'tracks' && collectionFilter !== 'saved-albums' && (collectionReceipt || requiresSignIn)}
-		<CollectionBrowser filter={collectionFilter} {requiresSignIn}
-			runIfCurrent={collectionReceipt} accountSession={collectionAccount} reverify={refreshFromButton} />
+		{#await import('#lib/library/CollectionBrowser.svelte') then { default: CollectionBrowser }}
+			<CollectionBrowser filter={collectionFilter} {requiresSignIn}
+				runIfCurrent={collectionReceipt} accountSession={collectionAccount} reverify={refreshFromButton} />
+		{:catch}
+			<p role="alert">Could not load your collections.</p>
+		{/await}
 	{:else if !showingTracks && (loading ? items.length > 0 : libraryUnavailable || staleAt)}
 		{#if loading}
 			<p role="status">Loading your library…</p>
@@ -2164,7 +2170,11 @@
 				>
 					Append selected
 				</button>
-				<SelectionExport {items} {selectedIds} />
+				{#await import('#lib/library/SelectionExport.svelte') then { default: SelectionExport }}
+					<SelectionExport {items} {selectedIds} />
+				{:catch}
+					<p role="alert">Could not load selection export.</p>
+				{/await}
 				<p aria-live="polite" aria-atomic="true" role={appendFeedback ? 'status' : undefined}
 					data-testid={appendFeedback ? 'append-result' : undefined}
 					class:nt-visually-hidden={!appendFeedback}>{appendFeedback}</p>

@@ -1,4 +1,4 @@
-import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
 import { createCurrentTrackFavorite } from '#lib/player/currentTrackFavorite.svelte.js';
 import type { TrackLyrics } from '#lib/player/LyricsPanel.svelte';
@@ -11,7 +11,7 @@ import NowPlaying from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { state: {} } }));
-vi.mock('#lib/player/AppPlayer.svelte', () => ({ getAppPlayer: vi.fn() }));
+vi.mock('#lib/player/appPlayerContext.js', () => ({ getAppPlayer: vi.fn() }));
 
 // These tracks deliberately share display metadata: only the selected ID counts.
 const tracks: Track[] = ['first', 'second'].map((id) => ({
