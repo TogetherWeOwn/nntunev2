@@ -1413,6 +1413,24 @@ plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
 
+### Paid billing staging (Stripe test mode)
+
+Set the repository variables `PAID_BILLING_STAGING_ENABLED=true` and
+`STRIPE_PORTAL_CONFIGURATION_STAGING=bpc_...` to arm the
+[paid-invite journey](paid-invite-acceptance.md) on staging. The next protected
+`deploy.yml` push deploys the staging API with `INVITES_REQUIRED = "true"`,
+`PAID_INVITE_BILLING = "1"` and that test portal configuration. An empty or
+`false` arm leaves all three unset; any other arm value, or an arm without a
+`bpc_` id, fails the job before a config is written. Nothing here selects live
+mode: the Worker accepts only `sk_test_` keys and refuses live objects.
+
+The operator puts `STRIPE_SECRET_KEY` (test mode) and `STRIPE_WEBHOOK_SECRET`
+in the staging API Worker's secret custody; the deploy never writes them, and
+without them every paid path refuses. Seed `plan_prices` first. Arming makes
+signup invite-only on the shared staging API. To disarm, unset the arm variable
+and push. `deploy-production.yml` never sets these; production billing needs
+its own reviewed live-mode slice.
+
 ### LRCLIB lyrics takedown
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
