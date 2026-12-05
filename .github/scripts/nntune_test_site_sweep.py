@@ -56,8 +56,9 @@ class Databases:
             if comment is None:
                 # Recover databases created just before a deployment stopped.
                 comment = MARKER + now.isoformat()
-                self.guarded(oid, name, f"""COMMENT ON DATABASE "{name}" IS '{comment}'""",
-                             "AND shobj_description(oid, 'pg_database') IS NULL")
+                ddl = self.database_ddl(oid, name, f"""COMMENT ON DATABASE "{name}" IS '{comment}'""",
+                                        "AND shobj_description(oid, 'pg_database') IS NULL")
+                self.locked(name, ddl)
             if not comment.startswith(MARKER):
                 continue
             try:
@@ -68,29 +69,31 @@ class Databases:
                 yield {"kind": "postgres", "name": name, "id": oid,
                        "created": created, "modified": None}
 
-    def guarded(self, oid, name, ddl, condition=""):
-        # \gexec executes each selected statement outside a transaction. The
-        # same psql session holds the site lock through the catalog change.
+    @staticmethod
+    def database_ddl(oid, name, ddl, condition=""):
+        # \gexec lets DROP DATABASE run outside a transaction after the identity check.
         if not DATABASE.fullmatch(name) or type(oid) is not int or oid <= 0:
             raise ValueError("unsafe test-site database identity")
-        self.query(f"""
-            SELECT pg_advisory_lock(hashtextextended('{name}', 0));
+        return f"""
             SELECT $test_site${ddl}$test_site$ FROM pg_database
             WHERE oid = {oid} AND datname = '{name}' AND pg_get_userbyid(datdba) = current_user {condition}
             \\gexec
-        """)
+        """
+
+    def locked(self, name, sql):
+        if not DATABASE.fullmatch(name):
+            raise ValueError("unsafe test-site database identity")
+        return self.query(f"SELECT pg_advisory_lock(hashtextextended('{name}', 0));\n{sql}")
 
     def remove(self, item):
         oid, name = item["id"], item["name"]
-        if not DATABASE.fullmatch(name):
-            raise ValueError("unsafe test-site database identity")
         runtime = name.removesuffix('-db') + '-runtime'
         try:
-            # Keep the absence check and role drop under the site's provisioning lock.
+            database_drop = ""
             if oid is not None:
-                self.guarded(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
-            absent = self.query(f"""
-                SELECT pg_advisory_lock(hashtextextended('{name}', 0));
+                database_drop = self.database_ddl(oid, name, f'DROP DATABASE "{name}" WITH (FORCE)')
+            # Keep both drops and the final readback in one locked psql session.
+            absent = self.locked(name, f"""{database_drop}
                 SELECT 'DROP ROLE "{runtime}"' FROM pg_roles
                 WHERE rolname = '{runtime}' AND shobj_description(oid, 'pg_authid') LIKE '{MARKER}%'
                 AND NOT EXISTS (SELECT FROM pg_database WHERE datname = '{name}')
