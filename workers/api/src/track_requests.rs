@@ -501,6 +501,70 @@ pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
     }
 }
 
+/// A request a member backed has closed and they have not dismissed the
+/// notice: `ready` (playable now) or `not_found` (declined; the quota ledger refunds declined requests).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RequestNotice {
+    pub request_id: String,
+    pub kind: String,
+    pub mbid: String,
+    pub title: String,
+    pub artist_name: Option<String>,
+    pub outcome: &'static str,
+    pub created_at: u64,
+}
+
+const NOTICES_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
+     r.status, n.created_at FROM track_request_notices n \
+     JOIN track_requests r ON r.id = n.request_id \
+     WHERE n.user_id = $1 AND r.status IN ('fulfilled', 'declined') \
+     ORDER BY n.created_at DESC, r.id ASC LIMIT $2";
+
+pub async fn member_notices_on(
+    client: &impl PgQuery,
+    user_id: &str,
+) -> Result<Vec<RequestNotice>, StoreError> {
+    let rows = client
+        .query_typed(
+            NOTICES_SQL,
+            &[(&user_id, Type::TEXT), (&MEMBER_LIST_MAX, Type::INT8)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            Ok(RequestNotice {
+                request_id: get(row, "id")?,
+                kind: get(row, "target_kind")?,
+                mbid: get(row, "target_mbid")?,
+                title: get(row, "title")?,
+                artist_name: get(row, "artist_name")?,
+                outcome: match get::<String>(row, "status")?.as_str() {
+                    "fulfilled" => "ready",
+                    _ => "not_found",
+                },
+                created_at: u64_of(get(row, "created_at")?)?,
+            })
+        })
+        .collect()
+}
+
+/// Remove the caller's own notice; `false` when it was already gone.
+pub async fn dismiss_notice_on(
+    client: &impl PgQuery,
+    user_id: &str,
+    request_id: &str,
+) -> Result<bool, StoreError> {
+    let deleted = client
+        .execute_typed(
+            "DELETE FROM track_request_notices WHERE request_id = $1 AND user_id = $2",
+            &[(&request_id, Type::TEXT), (&user_id, Type::TEXT)],
+        )
+        .await
+        .map_err(|_| StoreError)?;
+    Ok(deleted == 1)
+}
+
 const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
      r.status, r.created_at, r.resolved_at, r.revision, count(s.user_id) AS supporters \
      FROM track_requests r LEFT JOIN track_request_supporters s ON s.request_id = r.id \

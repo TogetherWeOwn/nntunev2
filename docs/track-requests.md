@@ -81,10 +81,16 @@ sweep. Member rows carry no `revision`.
 
 | Route | Purpose |
 |---|---|
-| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
+| `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests, unseen `notices` (`outcome` `ready` or `not_found`, none for a lapsed plan) and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
 | `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
 | `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
+| `POST /v1/track-requests/notices/dismiss` `{id}` | Clear the caller's own notice for one request; `{dismissed}` says whether one was removed |
+
+When a paid member's fulfilment job fails for good the request becomes `declined`, so the
+monthly quota refunds it, and each supporter gets a `not_found` notice. A job that becomes
+playable fulfils the request and gives each supporter a `ready` notice. The owner's own
+requests stay open for retry.
 
 Request outcomes:
 

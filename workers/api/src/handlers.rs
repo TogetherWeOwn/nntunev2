@@ -1669,6 +1669,20 @@ pub trait Store {
     ) -> impl Future<Output = Result<Vec<crate::track_requests::TrackRequestRow>, StoreError>> {
         async { Err(StoreError) }
     }
+    /// The user's unseen request notices, newest first.
+    fn member_request_notices(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<Vec<crate::track_requests::RequestNotice>, StoreError>> {
+        async { Ok(Vec::new()) }
+    }
+    fn dismiss_request_notice(
+        &self,
+        _user_id: &str,
+        _request_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
     fn owner_request_progress(
         &self,
         _owner: &str,
@@ -10468,7 +10482,8 @@ where
             | requests::CREATE_PATH
             | requests::SEARCH_PATH
             | requests::RELEASE_PATH
-            | requests::RETRY_PATH,
+            | requests::RETRY_PATH
+            | requests::NOTICE_DISMISS_PATH,
         ) if ctx.cfg.track_requests => preflight_response(),
         ("GET", requests::ME_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::me(ctx, req, expected_session_binding)).await
@@ -10484,6 +10499,9 @@ where
         }
         ("POST", requests::RETRY_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::retry(ctx, req, expected_session_binding)).await
+        }
+        ("POST", requests::NOTICE_DISMISS_PATH) if ctx.cfg.track_requests => {
+            heap_route(|| requests::dismiss_notice(ctx, req, expected_session_binding)).await
         }
         ("GET", requests::ADMIN_PATH) if ctx.cfg.track_requests => {
             heap_route(|| requests::admin_list(ctx, req, expected_session_binding)).await
@@ -10842,6 +10860,8 @@ pub(crate) mod tests {
         track_supporters: RefCell<Vec<(String, String, u64)>>,
         /// Fulfilment job state by request id.
         track_job_states: RefCell<HashMap<String, String>>,
+        /// Unseen request notices by owning user.
+        track_notices: RefCell<Vec<(String, crate::track_requests::RequestNotice)>>,
         track_shared_audio: RefCell<HashSet<String>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
@@ -13516,6 +13536,27 @@ pub(crate) mod tests {
                 .filter(|(id, _)| supporters.iter().any(|s| &s.0 == *id && s.1 == user_id))
                 .map(|(id, state)| (id.clone(), state.clone()))
                 .collect())
+        }
+        async fn member_request_notices(
+            &self,
+            user_id: &str,
+        ) -> Result<Vec<crate::track_requests::RequestNotice>, StoreError> {
+            let notices = self.track_notices.borrow();
+            Ok(notices
+                .iter()
+                .filter(|(user, _)| user == user_id)
+                .map(|(_, n)| n.clone())
+                .collect())
+        }
+        async fn dismiss_request_notice(
+            &self,
+            user_id: &str,
+            request_id: &str,
+        ) -> Result<bool, StoreError> {
+            let mut notices = self.track_notices.borrow_mut();
+            let before = notices.len();
+            notices.retain(|(user, n)| user != user_id || n.request_id != request_id);
+            Ok(notices.len() < before)
         }
         async fn create_track_request(
             &self,

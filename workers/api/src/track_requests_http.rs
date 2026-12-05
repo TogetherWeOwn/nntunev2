@@ -17,6 +17,7 @@ pub(super) const ME_PATH: &str = "/v1/me/track-requests";
 pub(super) const CREATE_PATH: &str = "/v1/track-requests";
 pub(super) const SEARCH_PATH: &str = "/v1/track-requests/search";
 pub(super) const RETRY_PATH: &str = "/v1/track-requests/retry";
+pub(super) const NOTICE_DISMISS_PATH: &str = "/v1/track-requests/notices/dismiss";
 pub(super) const RELEASE_PATH: &str = "/v1/track-requests/release";
 pub(super) const ADMIN_PATH: &str = "/v1/admin/track-requests";
 pub(super) const ADMIN_ITEM_PREFIX: &str = "/v1/admin/track-requests/";
@@ -261,12 +262,19 @@ where
             row["fulfilment"] = item;
         }
     }
+    // Only a member who can dismiss them sees notices, and a failed read
+    // never hides the list.
+    let notices = match allowance {
+        Some(_) => ctx.store.member_request_notices(&claims.user_id).await,
+        None => Ok(Vec::new()),
+    };
     json_response(
         200,
         serde_json::json!({
             "eligible": allowance.is_some(),
             "quota": quota,
             "requests": requests,
+            "notices": notices.unwrap_or_default(),
             "session_binding": session_binding(&claims),
         }),
     )
@@ -521,6 +529,44 @@ pub(super) async fn retry<S: Store + SingleUseStore, M: Mailer, D: Dialer, N: As
     {
         Ok(true) => json_response(200, serde_json::json!({"state": "queued"})),
         Ok(false) => coded("conflict", "this request has changed or cannot be retried"),
+        Err(_) => internal(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DismissBody {
+    id: String,
+}
+
+/// `POST /v1/track-requests/notices/dismiss` — clear the caller's own notice
+/// for one request. Repeating it is harmless.
+pub(super) async fn dismiss_notice<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    expected: Option<&str>,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let scope = "track_requests.dismiss";
+    let (claims, _, body): (_, _, DismissBody) =
+        match eligible_post(ctx, req, scope, CREATES_PER_MINUTE, expected).await {
+            Ok(parts) => parts,
+            Err(resp) => return resp,
+        };
+    if !valid_request_id(&body.id) {
+        return validation_failed("invalid request");
+    }
+    match ctx
+        .store
+        .dismiss_request_notice(&claims.user_id, &body.id)
+        .await
+    {
+        Ok(dismissed) => json_response(200, serde_json::json!({ "dismissed": dismissed })),
         Err(_) => internal(),
     }
 }

@@ -169,6 +169,32 @@ async fn store_admits_joins_and_fulfils_open_requests() {
                    ORDER BY user_id) FROM track_request_notices WHERE request_id LIKE 'req-%'";
     let got = text(&observer, notices).await;
     assert_eq!(got, format!("req-a:rf-a:{0},req-a:rf-c:{0}", NOW + 5));
+    // The member's notice reads as ready, and dismissing it is theirs alone.
+    let ready = crate::track_requests::member_notices_on(&observer, "rf-a")
+        .await
+        .unwrap();
+    let [first] = ready.as_slice() else {
+        panic!("one notice")
+    };
+    assert_eq!(
+        (
+            first.request_id.as_str(),
+            first.outcome,
+            first.title.as_str()
+        ),
+        ("req-a", "ready", "Song")
+    );
+    assert_eq!(
+        (first.kind.as_str(), first.created_at),
+        ("recording", (NOW + 5) as u64)
+    );
+    let dismiss = |user| crate::track_requests::dismiss_notice_on(&observer, user, "req-a");
+    assert!(!dismiss("rf-b").await.unwrap());
+    assert!(dismiss("rf-a").await.unwrap() && !dismiss("rf-a").await.unwrap());
+    let left = crate::track_requests::member_notices_on(&observer, "rf-c")
+        .await
+        .unwrap();
+    assert_eq!(left.len(), 1);
     // Once the job finished, a human request starts a fresh job.
     assert!(admit(&store, "req-c", REC, Origin::Human).await);
     assert_eq!(store.get("req-c").await.unwrap().unwrap().version, 0);
@@ -390,6 +416,24 @@ async fn owner_tick_ignores_member_and_feed_jobs() {
     let mut complete = scoped.get(&only.request_id).await.unwrap().unwrap();
     complete.state = State::Playable;
     assert!(scoped.save(&complete, complete.version).await.unwrap());
+    // A member's failed job is final: the request is declined (the quota
+    // ledger refunds it) and the supporter gets a not-found notice.
+    let mut failed = all.get("rf-member-request").await.unwrap().unwrap();
+    failed.state = State::Failed {
+        reason: "source_job_failed".into(),
+    };
+    failed.updated_at = NOW + 9;
+    assert!(all.save(&failed, failed.version).await.unwrap());
+    let status = "SELECT status FROM track_requests WHERE id = 'rf-member-request'";
+    assert_eq!(text(&observer, status).await, "declined");
+    let notices = crate::track_requests::member_notices_on(&observer, "rf-private-member")
+        .await
+        .unwrap();
+    let outcomes: Vec<_> = notices
+        .iter()
+        .map(|n| (n.request_id.as_str(), n.outcome))
+        .collect();
+    assert_eq!(outcomes, [("rf-member-request", "not_found")]);
     let counts =
         "SELECT count(*) FROM track_request_notices WHERE request_id = 'rf-private-request'";
     let count: i64 = observer.query_one(counts, &[]).await.unwrap().get(0);

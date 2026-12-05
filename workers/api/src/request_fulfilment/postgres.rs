@@ -257,19 +257,25 @@ const JOIN_SQL: &str = "UPDATE fulfilment_jobs SET job = job \
         THEN '{\"state\": {\"state\": \"matching\"}}'::jsonb ELSE '{}'::jsonb END \
      WHERE request_id = $1";
 
-/// Fulfils the job's still-open joined requests on its own target; its own
-/// statement, so the notices below see supporters committed meanwhile.
-const FULFIL_SQL: &str = "UPDATE track_requests r SET status = 'fulfilled', resolved_at = $2, \
-       resolved_by = NULL, revision = r.revision + 1 \
-     FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
-     WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
-       AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
-       AND ($3::text IS NULL OR (EXISTS (SELECT FROM track_request_supporters s \
-           WHERE s.request_id = r.id AND s.user_id = $3) AND NOT EXISTS (SELECT \
-           FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
-     RETURNING r.id";
+/// Closes the job's still-open joined requests on its own target as
+/// `fulfilled` (it became playable) or `declined` (it failed for good; the
+/// quota ledger refunds a declined request). Its own statement, so the
+/// notices below see supporters committed meanwhile.
+fn close_sql(status: &str) -> String {
+    format!(
+        "UPDATE track_requests r SET status = '{status}', resolved_at = $2, \
+           resolved_by = NULL, revision = r.revision + 1 \
+         FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+         WHERE m.job_id = $1 AND r.id = m.request_id AND r.status = 'open' \
+           AND r.target_kind = j.target_kind AND r.target_mbid = lower(j.target_mbid) \
+           AND ($3::text IS NULL OR (EXISTS (SELECT FROM track_request_supporters s \
+               WHERE s.request_id = r.id AND s.user_id = $3) AND NOT EXISTS (SELECT \
+               FROM track_request_supporters s WHERE s.request_id = r.id AND s.user_id <> $3))) \
+         RETURNING r.id"
+    )
+}
 
-/// One notice per supporter of each request just marked, skipping members
+/// One notice per supporter of each request just closed, skipping members
 /// scheduled for deletion (ADR 0002) and any a concurrent erasure deletes.
 const NOTICE_SQL: &str = "INSERT INTO track_request_notices (request_id, user_id, created_at) \
      SELECT s.request_id, s.user_id, $2 FROM track_request_supporters s \
@@ -415,13 +421,24 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
         if write(&tx, &saved, true).await? != 1 {
             return Err(StoreError);
         }
-        if job.state == State::Playable && current.state != State::Playable {
+        // A member's failed fetch is final (only the owner retries), so the
+        // request is declined and its unit refunded; the owner's stays open.
+        let closing = match job.state {
+            State::Playable if current.state != State::Playable => Some("fulfilled"),
+            State::Failed { .. }
+                if !matches!(current.state, State::Failed { .. }) && self.owner.is_none() =>
+            {
+                Some("declined")
+            }
+            _ => None,
+        };
+        if let Some(status) = closing {
             let params: [Param<'_>; 3] = [
                 (&job.request_id, Type::TEXT),
                 (&job.updated_at, Type::INT8),
                 (&self.owner, Type::TEXT),
             ];
-            let rows = db(tx.query_typed(FULFIL_SQL, &params).await)?;
+            let rows = db(tx.query_typed(&close_sql(status), &params).await)?;
             let marked: Vec<String> = rows
                 .iter()
                 .map(|r| db(r.try_get(0)))

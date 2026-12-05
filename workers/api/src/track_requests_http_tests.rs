@@ -26,6 +26,11 @@ fn routes() -> Vec<(&'static str, String, Option<String>)> {
             "/v1/track-requests/release".into(),
             Some(json!({"mbid": RELEASE}).to_string()),
         ),
+        (
+            "POST",
+            "/v1/track-requests/notices/dismiss".into(),
+            Some(json!({"id": "req"}).to_string()),
+        ),
         ("GET", "/v1/admin/track-requests".into(), None),
         (
             "PUT",
@@ -929,4 +934,52 @@ fn members_see_four_plain_progress_stages() {
     assert_eq!(member_stage("open", Some("failed")), "not_found");
     assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");
+}
+
+fn notice(id: &str, outcome: &'static str) -> crate::track_requests::RequestNotice {
+    crate::track_requests::RequestNotice {
+        request_id: id.into(),
+        kind: "recording".into(),
+        mbid: SONG_A.into(),
+        title: "Song A".into(),
+        artist_name: None,
+        outcome,
+        created_at: NOW,
+    }
+}
+
+#[test]
+fn a_member_sees_and_dismisses_only_their_own_notices() {
+    let h = enabled();
+    for (id, email) in [("plus1", "plus@example.com"), ("plus2", "other@example.com")] {
+        seed_user(&h, id, email);
+        paid(&h, id, "plus");
+    }
+    let (plus, other) = (magic_login(&h, "plus@example.com"), magic_login(&h, "other@example.com"));
+    *h.store.track_notices.borrow_mut() = vec![
+        ("plus1".into(), notice("r1", "ready")),
+        ("plus1".into(), notice("r2", "not_found")),
+        ("plus2".into(), notice("r1", "ready")),
+    ];
+    let notices = |cookie: &str| body(&send(&h, "GET", "/v1/me/track-requests", None, cookie))["notices"].clone();
+    assert_eq!(notices(&plus), json!([
+        {"request_id": "r1", "kind": "recording", "mbid": SONG_A, "title": "Song A",
+         "artist_name": null, "outcome": "ready", "created_at": NOW},
+        {"request_id": "r2", "kind": "recording", "mbid": SONG_A, "title": "Song A",
+         "artist_name": null, "outcome": "not_found", "created_at": NOW},
+    ]));
+    let dismiss = |cookie: &str, id: &str| {
+        let resp = send(&h, "POST", "/v1/track-requests/notices/dismiss", Some(json!({"id": id})), cookie);
+        assert_eq!(resp.status, 200, "{}", resp.body);
+        body(&resp)["dismissed"].clone()
+    };
+    assert_eq!(dismiss(&plus, "r1"), json!(true));
+    assert_eq!(dismiss(&plus, "r1"), json!(false));
+    assert_eq!(notices(&plus)[0]["request_id"], "r2");
+    assert_eq!(notices(&other)[0]["request_id"], "r1");
+    // A member whose plan lapsed sees none, since they could not clear them.
+    h.store.playback_subscriptions.borrow_mut().remove("plus1");
+    assert_eq!(notices(&plus), json!([]));
+    let bad = send(&h, "POST", "/v1/track-requests/notices/dismiss", Some(json!({"id": "a b"})), &other);
+    assert_eq!(bad.status, 422, "{}", bad.body);
 }

@@ -8122,6 +8122,35 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_request_notices(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<crate::track_requests::RequestNotice>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::member_notices_on(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn dismiss_request_notice(
+        &self,
+        user_id: &str,
+        request_id: &str,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::dismiss_notice_on(&client, user_id, request_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn owner_request_progress(
         &self,
         owner: &str,
