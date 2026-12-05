@@ -249,11 +249,11 @@ export function createPlayerController(
 		if (replaceQueue(result.queue)) return { added: result.added, skipped: result.skipped };
 	}
 
-	function queueTracksNext(tracks: readonly Track[], unavailable = ''): boolean {
+	function queueTracksNext(tracks: readonly Track[], unavailable = '', announce = true): boolean {
 		const state = queue.snapshot;
 		const next = insertTracksNext(state, tracks);
 		if (next === state || !replaceQueue(next)) return false;
-		announceQueue('Tracks placed next in the queue.' + unavailable, true);
+		if (announce) announceQueue('Tracks placed next in the queue.' + unavailable, true);
 		return true;
 	}
 
@@ -271,7 +271,7 @@ export function createPlayerController(
 
 	function playQueuedTrackNext(index: number): boolean {
 		const track = queue.snapshot.tracks[index];
-		return track !== undefined && queueTracksNext([track]);
+		return track !== undefined && queueTracksNext([track], '', false); // Row action: the replace commit clears stale feedback.
 	}
 
 	function reorderQueuedTracks(ids: readonly string[], beforeId: string | null): boolean {
@@ -285,9 +285,7 @@ export function createPlayerController(
 	function removeQueuedTracks(ids: readonly string[]): boolean {
 		const state = queue.snapshot;
 		let next = state;
-		for (const id of ids) {
-			next = removeTrack(next, next.tracks.findIndex((track) => track.id === id));
-		}
+		for (const id of ids) next = removeTrack(next, next.tracks.findIndex((track) => track.id === id));
 		if (next === state || !replaceQueue(next)) return false;
 		const removed = state.tracks.length - next.tracks.length;
 		announceQueue(`${removed} selected ${removed === 1 ? 'track removed' : 'tracks removed'} from queue.`, true);

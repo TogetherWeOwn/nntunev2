@@ -74,8 +74,10 @@ test('Library add and Play next share the session with queued Play next, reorder
 		// The queue selection is authoritative even when the Library view has been replaced.
 		expect(player.playQueuedTracksNext([second.id, 'stale', third.id])).toBe(true);
 		expect(ids()).toEqual(['first', 'second', 'third', 'fourth']);
+		player.announceQueue('Earlier feedback', true);
 		expect(player.playQueuedTrackNext(3)).toBe(true);
 		expect(ids()).toEqual(['first', 'fourth', 'second', 'third']);
+		expect(player.queueAnnouncement.text).toBe('');
 		expect(player.reorderQueuedTracks([third.id, 'stale'], first.id)).toBe(true);
 		expect(ids()).toEqual(['third', 'first', 'fourth', 'second']);
 		expect(player.removeQueuedTracks([third.id, second.id, 'stale'])).toBe(true);
