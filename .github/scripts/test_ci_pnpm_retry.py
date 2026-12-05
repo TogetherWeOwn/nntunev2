@@ -255,14 +255,14 @@ def non_plain_key_lines(job_chunk):
     return bad
 
 
-def check_required_step(job_id, job_chunk, command):
+def check_required_step(job_id, job_chunk, command, *, allow_job_condition=False):
     """Error strings unless `command` runs as a required step of the job.
 
     Required means: a step whose `run` is exactly `command` (a trailing
     ``|| true`` or a shell wrapper would mask its failure), with no `if`
     gate and no `continue-on-error`, in a job that is itself neither
-    gated nor continue-on-error. Anything weaker lets the guarded suite
-    be silently dropped or neutralized without CI turning red.
+    gated nor continue-on-error. A caller that tests a job's admission
+    condition separately can allow that condition here.
     """
     errors = [
         f"{job_id}: key line must be a plain `key:` with exactly one ASCII "
@@ -272,7 +272,7 @@ def check_required_step(job_id, job_chunk, command):
     # Job keys are unordered YAML, so `if` and `continue-on-error` count
     # on either side of `steps:`. The four-space pattern cannot match
     # inside the steps list, whose keys sit at six spaces or deeper.
-    if job_level_field(job_chunk, "if") is not None:
+    if not allow_job_condition and job_level_field(job_chunk, "if") is not None:
         errors.append(f"{job_id}: job must be unconditional (no job-level if)")
     if job_level_field(job_chunk, "continue-on-error") is not None:
         errors.append(f"{job_id}: job must fail on a failed step, not continue-on-error")

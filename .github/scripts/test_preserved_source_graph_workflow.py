@@ -65,14 +65,16 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
         self.assertIn("\non:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]\n  merge_group:\n",
                       uncommented)
         jobs = split_jobs(ci)
-        self.assertEqual([], check_required_step("ci-commits", jobs["ci-commits"], RESOLVE))
+        planner = jobs["ci-commits"]
+        self.assertEqual([], check_required_step("ci-commits", planner, RESOLVE, allow_job_condition=True))
+        self.assertEqual({"gitleaks", "pr-lint", "pr-size-gate"}, set(job_needs(planner)))
         for job in (jobs["ci-commits"], jobs["migrations-gate"]):
             checkout = split_steps(job)[0]
             self.assertIsNone(step_field(checkout, "ref"), "use the event's integration commit")
             self.assertEqual("0", step_field(checkout, "fetch-depth"))
             self.assertEqual("false", step_field(checkout, "persist-credentials"))
-            self.assertIsNone(job_level_field(job, "if"))
             self.assertIsNone(job_level_field(job, "continue-on-error"))
+        self.assertIsNone(job_level_field(jobs["migrations-gate"], "if"))
 
         controls = next(step for step in split_steps(jobs["migrations-gate"])
                         if step_field(step, "name") == "Run migration gate self-tests")

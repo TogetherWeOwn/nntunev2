@@ -10,9 +10,9 @@ name: pr-size
 # guards: required:pr-size-gate / gate
 
 on:
-  # Applying or withdrawing an exception must re-evaluate the gate.
+  # ci.yml handles new code. Applying or withdrawing an exception rechecks size.
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [labeled, unlabeled]
   # Submission and dismissal can change whether an exception applies.
   pull_request_review:
     types: [submitted, dismissed]
