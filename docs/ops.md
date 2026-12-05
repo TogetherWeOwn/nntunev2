@@ -192,7 +192,7 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Use `recover-public-edge` with the accepted SHA to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
+- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;

@@ -437,7 +437,7 @@ jobs:
 
   production-public-smoke:
     name: Production public homepage and sign-in smoke
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' && vars.PRODUCTION_PUBLIC_EDGE_OPEN == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
