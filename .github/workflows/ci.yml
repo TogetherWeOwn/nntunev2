@@ -747,6 +747,8 @@ jobs:
         run: python3 -I .github/scripts/test_staging_music_source_secret.py
       - name: Test the production ingest database step without database access
         run: python3 -I .github/scripts/test_production_ingest_database.py
+      - name: Test the staging signup fixture step without database access
+        run: python3 -I .github/scripts/test_staging_signup_invites.py
       - name: Test span observation evaluator (offline)
         run: python3 workers/api/tests/test_span_result.py
       - name: Test Worker span runtime evaluator (offline)
