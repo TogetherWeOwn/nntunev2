@@ -66,7 +66,8 @@ and CI gates do not run locally.
 - Node 24 for `apps/web` (the CI `NODE_VERSION`) and pnpm 10 (the frontend
   pins its lockfile for pnpm); the `e2e` harness uses Node 26, kept in sync
   with `@types/node` in `e2e/package.json` (as in the CI `e2e-lint` job).
-- Python 3.11+ (repo lint scripts).
+- Python 3.11+ with PyYAML for workflow policy checks.
+- Gitleaks 8.30.1 for the pre-push secret scan.
 - No secrets are needed for any local test. Secret *names* are listed under
   [Secrets](#secrets-never-committed); values live in GitHub Actions secrets
   or shell exports, never in this repo.
@@ -74,6 +75,8 @@ and CI gates do not run locally.
 ### Setup
 
 ```sh
+# Install the pre-push checks once per clone. Linked T3 worktrees inherit them.
+scripts/setup
 # Web frontend
 cd apps/web && pnpm install --frozen-lockfile && cd ../..
 # E2E harness (Playwright; chromium needed for browser-level self-tests)
@@ -86,6 +89,11 @@ On Linux without system browser dependencies, use
 If `NODE_ENV=production` is exported in your shell, npm silently omits the
 dev dependencies the harness needs — install it with
 `npm ci --include=dev` instead (same caveat as in `e2e/README.md`).
+
+Commit or stash local edits before pushing. The hook checks the outgoing
+commit against its merge base with `origin/main`. Run `scripts/prepush`
+to check the current commit without pushing. Rust checks use the bounded
+Cargo pool. Review the hook output for the checks selected by the diff.
 
 ### Test
 

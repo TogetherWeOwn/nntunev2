@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+# Git's common directory and repository config are shared by linked worktrees,
+# including new T3 worktrees. It also lets pre-rollout branches keep pushing.
+hooks="$(git rev-parse --path-format=absolute --git-common-dir)/nntune-hooks"
+mkdir -p "$hooks/tools"
+exec 9>"$hooks/setup.lock"
+flock 9
+cache=$(mktemp "$hooks/pr-size.XXXXXX")
+trap 'rm -- "$cache"' EXIT
+pin=649943c1ed8a1af8f8760e075f3923237dd72e50
+curl --fail --silent --show-error --location --max-time 30 \
+    "https://raw.githubusercontent.com/TogetherWeOwn/.github/$pin/.github/scripts/pr_size.py" > "$cache"
+printf '%s  %s\n' 0325f46e76f948b66d1a4e78e14824138251f06b5da80bddf28efc0ddccd242d "$cache" | sha256sum --check
+if ! cmp -s scripts/prepush-tools/package-lock.json "$hooks/tools/installed-lock.json"; then
+    cp scripts/prepush-tools/package.json scripts/prepush-tools/package-lock.json "$hooks/tools/"
+    npm ci --prefix "$hooks/tools" --ignore-scripts --no-audit --no-fund
+    cp scripts/prepush-tools/package-lock.json "$hooks/tools/installed-lock.json"
+fi
+
+previous=$(git config --path --get core.hooksPath || git rev-parse --git-path hooks)
+if [[ "$previous" != "$hooks" ]]; then
+    previous=$(realpath -m -- "$previous")
+    git config --local nntune.previousHooksPath "$previous"
+    for hook in "$previous/"*; do
+        if [[ -x "$hook" && -f "$hook" && ${hook##*/} != pre-push ]]; then
+            ln -sfn -- "$hook" "$hooks/${hook##*/}"
+        fi
+    done
+fi
+cp -- "$cache" "$hooks/pr-size.py"
+install -m 755 .githooks/pre-push "$hooks/pre-push.new"
+mv -- "$hooks/pre-push.new" "$hooks/pre-push"
+git config --local core.hooksPath "$hooks"

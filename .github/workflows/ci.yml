@@ -346,6 +346,8 @@ jobs:
           persist-credentials: false
       - name: Lint public text for internal identifiers
         run: python3 .github/scripts/public_text_lint.py
+      - name: Verify the local pre-push hook is executable and dispatches checks
+        run: python3 .github/scripts/test_prepush.py
       - name: Lint tracked files for clean-room guardrail shapes
         run: python3 .github/scripts/clean_room_lint.py
       - name: Unit-test the clean-room lint

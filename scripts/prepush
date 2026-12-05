@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Check the committed changes about to be pushed, using the local merge base."""
+
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import subprocess
+import sys
+import tempfile
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def run(*args, cwd=None, stdout=None):
+    print("pre-push:", shlex.join(map(str, args)), flush=True)
+    subprocess.run(args, cwd=cwd, stdout=stdout, check=True)
+
+
+def check_size(base, head, hooks):
+    script = hooks / "pr-size.py"
+    if not script.is_file():
+        raise ValueError("run scripts/setup to install the pinned PR size checker")
+    policy = runpy.run_path(str(script))
+    stats = git("diff", "--no-ext-diff", "--no-textconv", "--find-renames",
+                "--numstat", "-z", base, head, "--")
+    files = policy["parse_landed_numstat"](stats)
+    if not policy["gate_landed"](files, []):
+        raise ValueError("split the changes to fit the PR-size limits")
+
+
+def scan_secrets(base, head):
+    with tempfile.TemporaryDirectory(prefix="nntune-prepush-") as tmp:
+        config = Path(tmp) / "gitleaks.toml"
+        config.write_bytes(git("show", f"{base}:.gitleaks.toml"))
+        run("gitleaks", "git", ".", "--config", config, "--redact",
+            "--ignore-gitleaks-allow", f"--log-opts=--text --diff-merges=first-parent {base}..{head}")
+
+
+def check_migrations(base, head, paths):
+    changed = git("log", "--full-history", "--format=%H", "-1", f"{base}..{head}",
+                  "--", "migrations/")
+    if changed or any(path.startswith("migrations/") for path in paths):
+        sys.path.insert(0, str(Path(".github/scripts").resolve()))
+        from migration_history import verify
+
+        run("python3", ".github/scripts/migrations_gate.py", "--base-ref", base)
+        manifest = git("show", f"{head}:migrations/manifest.toml").decode()
+        verify(Path.cwd(), base, head, manifest)
+
+
+def check_rust(paths):
+    manifests = {
+        Path(*Path(path).parts[:2]) / "Cargo.toml" for path in paths
+        if path.startswith(("crates/", "workers/", "containers/")) and not path.endswith(".md")
+    }
+    if any(p in {"Cargo.toml", "Cargo.lock"} or p.startswith((".cargo/", "rust-toolchain"))
+           for p in paths):
+        run("cargo", "fmt", "--all", "--", "--check")
+        run("cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version",
+            "1", stdout=subprocess.DEVNULL)
+    cargo = ("python3", "scripts/cargo_cache.py", "run", "--")
+    for manifest in sorted(p for p in manifests if p.is_file()):
+        package = ("--manifest-path", str(manifest))
+        run("cargo", "fmt", *package, "--", "--check")
+        target = ("--target", "wasm32-unknown-unknown") if manifest.parent.name in {
+            "stream", "youtube",
+        } and manifest.parts[0] == "workers" else ("--all-targets",)
+        run(*cargo, "clippy", *package, *target, "--", "-D", "warnings")
+        run(*cargo, "test", *package, "--lib")
+        if manifest == Path("workers/api/Cargo.toml"):
+            run(*cargo, "test", *package, "--test", "hyperdrive_statement_deadline_wiring")
+
+
+def check_javascript(base, paths, hooks):
+    source = [p for p in paths if Path(p).suffix in {".ts", ".js", ".mjs", ".svelte", ".css"}
+              and Path(p).is_file()]
+    if source:
+        run("node", "scripts/prepush-tools/check.mjs", hooks / "tools", base, *source)
+    if any(p.startswith("apps/web/") for p in paths):
+        web = Path("apps/web")
+        if not (web / "node_modules/.bin/svelte-check").is_file():
+            raise ValueError("install web dependencies with pnpm --dir apps/web install --frozen-lockfile")
+        package = json.loads((web / "package.json").read_text())
+        version = re.search(r"(?m)^  PNPM_VERSION: ['\"]?([^'\"\s]+)",
+                            Path(".github/workflows/ci.yml").read_text())
+        manager = package.get("packageManager", "")
+        if manager.startswith("pnpm@") and (not version or manager != "pnpm@" + version[1]):
+            raise ValueError("apps/web packageManager conflicts with the explicit CI pnpm version")
+        if {"apps/web/package.json", "apps/web/pnpm-lock.yaml",
+            "apps/web/pnpm-workspace.yaml"}.intersection(paths):
+            run("pnpm", "install", "--offline", "--frozen-lockfile", cwd=web)
+        run("pnpm", "check", cwd=web)
+        related = [str(Path(p).relative_to(web)) for p in source
+                   if p.startswith("apps/web/src/") and Path(p).suffix != ".css"]
+        if related:
+            run("pnpm", "exec", "vitest", "related", *related, "--run",
+                "--passWithNoTests", cwd=web)
+        run("pnpm", "build", cwd=web)
+        run("python3", ".github/scripts/check_web_bundle_budget.py")
+    if any(p.startswith("e2e/") for p in paths):
+        run("npm", "--prefix", "e2e", "run", "typecheck")
+        if any(p.startswith(("e2e/helpers/", "e2e/fixtures/")) for p in paths):
+            run("npm", "--prefix", "e2e", "run", "test:unit")
+            return
+        package = json.loads(Path("e2e/package.json").read_text())
+        unit_files = shlex.split(package["scripts"]["test:unit"].split("&&", 1)[0])
+        specs = ["^" + re.escape(str(Path(p).resolve())) + "$"
+                 for p in source if p.removeprefix("e2e/") in unit_files]
+        if specs:
+            run("npm", "exec", "--no", "--", "playwright", "test", *specs, cwd="e2e")
+
+
+def main():
+    os.chdir(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
+    head = git("rev-parse", "HEAD").decode().strip()
+    if sys.argv[1:] == ["--hook"]:
+        updates = {line.split()[1] for line in sys.stdin if line.strip()}
+        tips = {git("rev-parse", "--verify", f"{oid}^{{commit}}").decode().strip()
+                for oid in updates if oid.strip("0")}
+        if not tips:
+            return
+        if tips != {head}:
+            raise ValueError("check out each outgoing commit and push it separately")
+    elif sys.argv[1:]:
+        raise ValueError("usage: scripts/prepush")
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        raise ValueError("commit or stash local changes before running the pre-push checks")
+    base = git("merge-base", "origin/main", head).decode().strip()
+    hooks = Path(os.fsdecode(git("rev-parse", "--path-format=absolute",
+                                "--git-common-dir").rstrip(b"\n"))) / "nntune-hooks"
+    check_size(base, head, hooks)
+    scan_secrets(base, head)
+    paths = [os.fsdecode(p) for p in git("diff", "--no-renames", "--name-only",
+                                        "-z", base, head, "--").split(b"\0") if p]
+    if any(p.startswith(".github/workflows/") or p == "ci/ci_workflow_guard.py" for p in paths):
+        run("python3", "-I", "ci/ci_workflow_guard.py", ".")
+    if {".github/workflows/production-feature-arm.yml",
+        "ci/test_production_feature_arm_workflow.py"}.intersection(paths):
+        run("python3", "-I", "-B", "ci/test_production_feature_arm_workflow.py")
+    check_migrations(base, head, paths)
+    check_rust(paths)
+    check_javascript(base, [p for p in paths if p.startswith(("apps/web/", "e2e/"))], hooks)
+    print("pre-push: passed")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        sys.exit(f"pre-push: {error}")
