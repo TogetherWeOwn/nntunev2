@@ -24,7 +24,6 @@ on:
         type: string
       staging_release_run_id:
         description: Protected staging release dispatch run ID for the held SHA
-        required: false
         type: string
 
 permissions:
