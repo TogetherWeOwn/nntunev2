@@ -3,26 +3,23 @@ set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
 updates=$(cat)
-if [[ "$0" -ef "$root/.githooks/pre-push" ]]; then
-    # Some prior hooks already forward to the tracked hook. The installed
-    # dispatcher checks this push once, after those prior hooks finish.
-    if [[ "${NNTUNE_PREPUSH_DISPATCH_ROOT:-}" == "$root" ]]; then
-        exit 0
-    fi
-else
-    previous=$(git config --path --get nntune.previousHooksPath || :)
-    if [[ -n "$previous" && -x "$previous/pre-push" ]]; then
-        NNTUNE_PREPUSH_DISPATCH_ROOT="$root" "$previous/pre-push" "$@" <<<"$updates"
-    fi
+if [[ "${NNTUNE_PREPUSH_DISPATCH_ROOT:-}" == "$root" &&
+      ! "$0" -ef "$(git rev-parse --git-path hooks)/pre-push" ]]; then
+    exit 0
 fi
 
 if [[ -x "$root/.githooks/pre-push" && -x "$root/scripts/prepush" ]]; then
-    exec "$root/scripts/prepush" --hook <<<"$updates"
-fi
-# Worktrees still based on main before the hook landed retain their old hook.
-if git cat-file -e HEAD:.githooks/pre-push 2>/dev/null ||
-   git cat-file -e HEAD:scripts/prepush 2>/dev/null ||
-   { base=$(git merge-base origin/main HEAD) && git cat-file -e "$base:.githooks/pre-push" 2>/dev/null; }; then
+    "$root/scripts/prepush" --hook <<<"$updates"
+elif git cat-file -e HEAD:.githooks/pre-push 2>/dev/null ||
+     git cat-file -e HEAD:scripts/prepush 2>/dev/null ||
+     { base=$(git merge-base origin/main HEAD) && git cat-file -e "$base:.githooks/pre-push" 2>/dev/null; }; then
     echo "pre-push: restore .githooks/pre-push and scripts/prepush." >&2
     exit 1
+fi
+
+if [[ ! "$0" -ef "$root/.githooks/pre-push" ]]; then
+    previous=$(git config --path --get nntune.previousHooksPath || :)
+    if [[ -n "$previous" && -x "$previous/pre-push" && ! "$0" -ef "$previous/pre-push" ]]; then
+        NNTUNE_PREPUSH_DISPATCH_ROOT="$root" "$previous/pre-push" "$@" <<<"$updates"
+    fi
 fi

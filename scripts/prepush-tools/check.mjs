@@ -1,9 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
-const [tools, base, ...files] = process.argv.slice(2);
+const [tools, base, head, ...files] = process.argv.slice(2);
 const require = createRequire(join(tools, 'package.json'));
 const { ESLint } = require('eslint');
 const ts = require('@typescript-eslint/parser');
@@ -26,19 +25,19 @@ const eslint = new ESLint({
 
 const added = new Set(
   execFileSync('git', ['diff', '--name-only', '--no-renames', '--diff-filter=A',
-    '-z', base, 'HEAD', '--', ...files], { encoding: 'utf8' }).split('\0'),
+    '-z', base, head, '--', ...files], { encoding: 'utf8' }).split('\0'),
 );
 const results = [];
 for (const file of files) {
-  const contents = await readFile(file, 'utf8');
+  const contents = execFileSync('git', ['show', `${head}:${file}`], { encoding: 'utf8' });
   if (!file.endsWith('.css')) results.push(...await eslint.lintText(contents, { filePath: file }));
+  const web = file.startsWith('apps/web/');
   const options = {
-    filepath: file, useTabs: true, singleQuote: true, printWidth: 100,
-    trailingComma: 'none', plugins: [require.resolve('prettier-plugin-svelte')],
+    filepath: file, useTabs: web, tabWidth: 2, singleQuote: true, printWidth: 100,
+    trailingComma: web ? 'none' : 'all', plugins: [require.resolve('prettier-plugin-svelte')],
   };
   if (await prettier.check(contents, options)) continue;
-  // Existing files may predate Prettier. Preserve their current style while
-  // requiring new files and previously formatted files to pass the check.
+  // Enforce formatting for new files and files already formatted at the base.
   if (added.has(file) || await prettier.check(
     execFileSync('git', ['show', `${base}:${file}`], { encoding: 'utf8' }), options,
   )) {

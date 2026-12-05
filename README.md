@@ -52,7 +52,7 @@ apps/web/            # SvelteKit frontend (adapter-cloudflare)
 
 Set up for focused development, push a PR branch for GitHub Actions
 verification, then read the runbooks before touching staging. Full suites
-and CI gates do not run locally.
+and required CI results come from GitHub Actions.
 
 ### Prerequisites
 
@@ -90,10 +90,9 @@ If `NODE_ENV=production` is exported in your shell, npm silently omits the
 dev dependencies the harness needs — install it with
 `npm ci --include=dev` instead (same caveat as in `e2e/README.md`).
 
-Commit or stash local edits before pushing. The hook checks the outgoing
-commit against its merge base with `origin/main`. Run `scripts/prepush`
-to check the current commit without pushing. Rust checks use the bounded
-Cargo pool. Review the hook output for the checks selected by the diff.
+With a clean checkout, run `scripts/prepush` or push to check the diff against
+the merge base with `origin/main`. Fetch `origin main` if the base is stale.
+For clone rollback, restore the previous `core.hooksPath` in its config scope.
 
 ### Test
 

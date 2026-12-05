@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the committed changes about to be pushed, using the local merge base."""
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,9 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def run(*args, cwd=None, stdout=None):
+def run(*args, cwd=None, env=None, stdout=None):
     print("pre-push:", shlex.join(map(str, args)), flush=True)
-    subprocess.run(args, cwd=cwd, stdout=stdout, check=True)
+    subprocess.run(args, cwd=cwd, env=env, stdout=stdout, check=True)
 
 
 def check_size(base, head, hooks):
@@ -34,11 +35,19 @@ def check_size(base, head, hooks):
 
 
 def scan_secrets(base, head):
+    if subprocess.check_output(["gitleaks", "version"]).strip() != b"8.30.1":
+        raise ValueError("install Gitleaks 8.30.1")
     with tempfile.TemporaryDirectory(prefix="nntune-prepush-") as tmp:
         config = Path(tmp) / "gitleaks.toml"
         config.write_bytes(git("show", f"{base}:.gitleaks.toml"))
-        run("gitleaks", "git", ".", "--config", config, "--redact",
-            "--ignore-gitleaks-allow", f"--log-opts=--text --diff-merges=first-parent {base}..{head}")
+        ignore = Path(tmp) / ".gitleaksignore"
+        tracked = git("ls-tree", base, "--", ".gitleaksignore")
+        ignore.write_bytes(git("show", f"{base}:.gitleaksignore") if tracked else b"")
+        env = {**os.environ, "GIT_WORK_TREE": tmp, "GIT_NO_REPLACE_OBJECTS": "1",
+               "GIT_DIR": git("rev-parse", "--absolute-git-dir").decode().strip()}
+        run("gitleaks", "git", tmp, "--config", config, "--gitleaks-ignore-path", ignore,
+            "--redact", "--ignore-gitleaks-allow",
+            f"--log-opts=--text --diff-merges=first-parent {base}..{head}", env=env)
 
 
 def check_migrations(base, head, paths):
@@ -67,20 +76,21 @@ def check_rust(paths):
     for manifest in sorted(p for p in manifests if p.is_file()):
         package = ("--manifest-path", str(manifest))
         run("cargo", "fmt", *package, "--", "--check")
-        target = ("--target", "wasm32-unknown-unknown") if manifest.parent.name in {
-            "stream", "youtube",
-        } and manifest.parts[0] == "workers" else ("--all-targets",)
-        run(*cargo, "clippy", *package, *target, "--", "-D", "warnings")
+        wasm = manifest.parent in {Path("workers/stream"), Path("workers/youtube")}
+        target = ("--target", "wasm32-unknown-unknown") if wasm else ()
+        run(*cargo, "clippy", *package, *target, "--lib", "--", "-D", "warnings")
         run(*cargo, "test", *package, "--lib")
         if manifest == Path("workers/api/Cargo.toml"):
             run(*cargo, "test", *package, "--test", "hyperdrive_statement_deadline_wiring")
 
 
-def check_javascript(base, paths, hooks):
+def check_javascript(base, head, paths, hooks):
     source = [p for p in paths if Path(p).suffix in {".ts", ".js", ".mjs", ".svelte", ".css"}
               and Path(p).is_file()]
     if source:
-        run("node", "scripts/prepush-tools/check.mjs", hooks / "tools", base, *source)
+        with (hooks / "setup.lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            run("node", "scripts/prepush-tools/check.mjs", hooks / "tools", base, head, *source)
     if any(p.startswith("apps/web/") for p in paths):
         web = Path("apps/web")
         if not (web / "node_modules/.bin/svelte-check").is_file():
@@ -103,14 +113,14 @@ def check_javascript(base, paths, hooks):
         run("pnpm", "build", cwd=web)
         run("python3", ".github/scripts/check_web_bundle_budget.py")
     if any(p.startswith("e2e/") for p in paths):
+        if {"e2e/package.json", "e2e/package-lock.json"}.intersection(paths):
+            run("npm", "--prefix", "e2e", "ci", "--offline", "--ignore-scripts")
         run("npm", "--prefix", "e2e", "run", "typecheck")
+        unit = json.loads(Path("e2e/package.json").read_text())["scripts"]["test:unit"]
+        selected = {p for p in source if p.removeprefix("e2e/") in shlex.split(unit.split("&&")[0])}
         if any(p.startswith(("e2e/helpers/", "e2e/fixtures/")) for p in paths):
-            run("npm", "--prefix", "e2e", "run", "test:unit")
-            return
-        package = json.loads(Path("e2e/package.json").read_text())
-        unit_files = shlex.split(package["scripts"]["test:unit"].split("&&", 1)[0])
-        specs = ["^" + re.escape(str(Path(p).resolve())) + "$"
-                 for p in source if p.removeprefix("e2e/") in unit_files]
+            selected.add("e2e/tests/helpers.spec.ts")
+        specs = ["^" + re.escape(str(Path(p).resolve())) + "$" for p in sorted(selected)]
         if specs:
             run("npm", "exec", "--no", "--", "playwright", "test", *specs, cwd="e2e")
 
@@ -127,13 +137,18 @@ def main():
         if tips != {head}:
             raise ValueError("check out each outgoing commit and push it separately")
     elif sys.argv[1:]:
-        raise ValueError("usage: scripts/prepush")
+        sys.exit("usage: scripts/prepush")
     if git("status", "--porcelain", "--untracked-files=normal"):
         raise ValueError("commit or stash local changes before running the pre-push checks")
     base = git("merge-base", "origin/main", head).decode().strip()
+    print(f"pre-push: checking {base[:12]}..{head[:12]} against origin/main", flush=True)
     hooks = Path(os.fsdecode(git("rev-parse", "--path-format=absolute",
-                                "--git-common-dir").rstrip(b"\n"))) / "nntune-hooks"
-    check_size(base, head, hooks)
+                                "--git-path", "hooks").rstrip(b"\n")))
+    if not (hooks / "setup.lock").is_file():
+        raise ValueError("run scripts/setup to install the local checks")
+    with (hooks / "setup.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        check_size(base, head, hooks)
     scan_secrets(base, head)
     paths = [os.fsdecode(p) for p in git("diff", "--no-renames", "--name-only",
                                         "-z", base, head, "--").split(b"\0") if p]
@@ -144,7 +159,9 @@ def main():
         run("python3", "-I", "-B", "ci/test_production_feature_arm_workflow.py")
     check_migrations(base, head, paths)
     check_rust(paths)
-    check_javascript(base, [p for p in paths if p.startswith(("apps/web/", "e2e/"))], hooks)
+    check_javascript(base, head, [p for p in paths if p.startswith(("apps/web/", "e2e/"))], hooks)
+    if git("rev-parse", "HEAD").decode().strip() != head or git("status", "--porcelain"):
+        raise ValueError("the checkout changed during the pre-push checks")
     print("pre-push: passed")
 
 
