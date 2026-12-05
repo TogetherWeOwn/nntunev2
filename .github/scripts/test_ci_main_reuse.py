@@ -63,7 +63,8 @@ class MainReuseTests(unittest.TestCase):
 
         def verify(number, head, tree):
             self.assertEqual((number, head, tree), (7, self.head, self.tree))
-            return [{"verificationResult": {"signature": {"certificate": {"extensions": item}}}}
+            # gh serializes the signed certificate extensions as flat fields.
+            return [{"verificationResult": {"signature": {"certificate": item}}}
                     for item in certs]
 
         return lookup(REPO, main, self.before, answers.__getitem__, verify, self.git,

@@ -18,7 +18,7 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 def passing_run(repo, head, tree, number, before, read, verify, git_read):
     # Only GitHub-signed certificate fields bind the deployed workflow and run.
     for proof in verify(number, head, tree):
-        cert = proof["verificationResult"]["signature"]["certificate"]["extensions"]
+        cert = proof["verificationResult"]["signature"]["certificate"]
         tested = event_sha(cert["sourceRepositoryDigest"], "PR checkout SHA")
         invocation = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/actions/runs/([1-9][0-9]*)/attempts/1",
                                   cert["runInvocationURI"])
