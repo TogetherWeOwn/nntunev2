@@ -13,8 +13,8 @@ on:
       lane_reset: {description: Sweep the named site before rebuilding, default: false, type: boolean}
 permissions: {contents: read} # Build PR code with read-only permissions.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-ts-{0}', inputs.lane) || format('deploy-ts-ci-{0}', github.ref) }}
-  cancel-in-progress: false
+  group: deploy-test-site-${{ github.event.pull_request.number || format('lane-{0}', inputs.lane) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   tests:
     name: Test the deployment and smoke

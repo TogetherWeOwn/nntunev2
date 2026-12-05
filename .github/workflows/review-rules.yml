@@ -23,8 +23,8 @@ on:
   merge_group:
 permissions: {}
 concurrency:
-  group: review-rules-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: review-rules-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   review-rules:
     permissions:

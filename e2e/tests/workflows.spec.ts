@@ -3884,7 +3884,8 @@ test.describe('mb-import postgres parity (static pin)', () => {
 // those steps. No other test reads these lines, so a revert to the
 // unbounded forms would stay green without these pins. Each pin slices its
 // own step section, so an identical curl added elsewhere cannot satisfy it.
-const gitleaksWorkflow = readFileSync(new URL('gitleaks.yml', workflowDir), 'utf8');
+const [gitleaksInstall = ''] = readFileSync(new URL('../scripts/gitleaks_history.sh', workflowDir), 'utf8')
+  .split('# Scan the full history', 1);
 
 function stepSection(workflow: string, stepName: string): string {
   const marker = `- name: ${stepName}\n`;
@@ -3915,7 +3916,7 @@ test.describe('bounded CI downloads (static pin)', () => {
   });
 
   test('gitleaks download stays within 10/30/3', () => {
-    assertGitleaksDownloadBounded(stepSection(gitleaksWorkflow, 'Install gitleaks'));
+    assertGitleaksDownloadBounded(gitleaksInstall);
   });
 
   test('cargo-deny flag-removal and value mutants fail the pin', () => {
@@ -3942,7 +3943,7 @@ test.describe('bounded CI downloads (static pin)', () => {
   });
 
   test('gitleaks flag-removal and value mutants fail the pin', () => {
-    const section = stepSection(gitleaksWorkflow, 'Install gitleaks');
+    const section = gitleaksInstall;
     const mutants = [
       // Exact base revert: unbounded download without timeouts or retry.
       section.replace(
