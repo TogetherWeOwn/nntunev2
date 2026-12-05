@@ -193,6 +193,19 @@ async fn serve(
     let reply = super::with_deadline(
         async {
             let mut db = store.connect().await?;
+            if req.path == LEASE_PATH {
+                let live = playback
+                    .stream_lease_live(
+                        &db,
+                        bearer,
+                        scope,
+                        now,
+                        subsonic_enabled,
+                        cfg.headless_playback,
+                    )
+                    .await?;
+                return Ok(live.then_some(None));
+            }
             let Some(receipt) = playback
                 .load_for_stream(
                     &db,
@@ -206,9 +219,6 @@ async fn serve(
             else {
                 return Ok(None);
             };
-            if req.path == LEASE_PATH {
-                return Ok(Some(None));
-            }
             let root = PlaybackRoot {
                 version: settings.root_version,
                 secret: &root,
