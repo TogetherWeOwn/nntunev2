@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Icon from '#lib/design/Icon.svelte';
+	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 </script>
 
 <svelte:head>
@@ -10,7 +11,7 @@
 	/>
 </svelte:head>
 
-<main class="nt-public-container nt-public-page" data-testid="app-root">
+<main class="nt-public-container nt-public-page nt-public-stack" data-testid="app-root">
 	<section class="landing-hero nt-public-card" aria-labelledby="landing-title">
 		<div class="landing-copy nt-public-stack">
 			<h1 id="landing-title">NNTune</h1>
@@ -25,6 +26,11 @@
 		<div class="landing-art" aria-hidden="true">
 			<div class="landing-record"><Icon name="mark" size="32%" /></div>
 		</div>
+	</section>
+	<section class="nt-public-card nt-public-stack" id="lyrics-terms" aria-labelledby="lyrics-terms-heading">
+		<h2 id="lyrics-terms-heading">Lyrics terms</h2>
+		<LyricsRemovalNotice />
+		<p>Include the track title and artist so we can identify the lyrics. TWO Gaming LLC may remove the lyrics or block access to them.</p>
 	</section>
 </main>
 

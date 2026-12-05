@@ -7,6 +7,7 @@
 	} from '#lib/attributions/index.js';
 	import { APP_VERSION } from '#lib/version.js';
 	import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
+	import LyricsRemovalNotice from '#lib/shell/LyricsRemovalNotice.svelte';
 
 	// Attribution rendering is a pure function of the shipped inventory:
 	// no fetch, loading skeleton or router state. The only failure mode is a
@@ -73,6 +74,8 @@
 	<section aria-labelledby="settings-about-heading" id="about-nntune">
 		<h2 class="nt-workbench-heading" id="settings-about-heading">About NNTune</h2>
 		<p>Version {APP_VERSION}{isBuildShaKnown(BUILD_SHA) ? ` · build ${BUILD_SHA.slice(0, 7)}` : ''}</p>
+		<LyricsRemovalNotice />
+		<p><a href="/#lyrics-terms">Lyrics terms</a></p>
 
 		{#if validationErrors.length > 0}
 			<p role="alert">Attribution data is unavailable.</p>
