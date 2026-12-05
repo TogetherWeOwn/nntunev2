@@ -67,7 +67,8 @@ impl Lyrics {
 }
 
 pub(crate) fn etag(body: &str) -> String {
-    format!("\"{:x}\"", Sha256::digest(body.as_bytes()))
+    let digest = Sha256::digest(body.as_bytes());
+    format!("\"{}\"", crate::native_rest::lowercase_hex(&digest))
 }
 
 pub(crate) fn matches_etag(tags: &str, etag: &str) -> bool {
