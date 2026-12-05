@@ -90,7 +90,9 @@ bypass the wrapper, use `--keep`, or forward host secrets.
 
 Boat fallback does **not** authorize a full suite, CI mirror or heavy
 raw-host run. A small focused Rust fallback still uses the pool. Pool exit
-75 means refused: retry the focused reproduction later or defer to Actions;
+75 means refused: retry the focused reproduction later or defer to Actions
+(`run --wait SECONDS` queues while both slots are busy; the pre-push hook does
+this by default, and other refusals never wait);
 a missing pool never permits bare compiling Cargo, a per-worktree `target/`
 or a manual `CARGO_TARGET_DIR`. If no permitted focused path is available,
 use Actions or route the actual prerequisite instead of bypassing controls.

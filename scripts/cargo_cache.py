@@ -14,6 +14,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -41,6 +42,18 @@ WS_DIR_RE = re.compile(r'ws-[0-9a-f]{32}')
 
 class Refusal(Exception):
     pass
+
+
+class PoolBusy(Refusal):
+    """Every usable slot is held by a live run: transient, so waiting can help.
+
+    Other refusals (bad pool, over-budget slot, interrupted lease, low
+    filesystem headroom) need the Operator and are never waited out.
+    """
+
+
+class PoolWaitTimeout(PoolBusy):
+    """A bounded --wait elapsed with the pool still fully held."""
 
 
 def real_directory(path):
@@ -223,6 +236,7 @@ def warn_provisioning_mismatch(pool, policy):
 
 def acquire(pool, policy, workspace):
     ws_name = workspace_subdir_name(workspace)
+    busy = False
     for number in range(policy['slots']):
         slot = real_directory(pool / f'slot-{number}')
         if {p.name for p in slot.iterdir()} - {'lock', 'target', 'scratch', 'lease.json'}:
@@ -234,6 +248,7 @@ def acquire(pool, policy, workspace):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             os.close(fd)
+            busy = True
             continue
         try:
             try:
@@ -285,7 +300,39 @@ def acquire(pool, policy, workspace):
         except Exception:
             os.close(fd)
             raise
-    raise Refusal('no idle, below-budget slot; no per-worktree fallback')
+    message = 'no idle, below-budget slot; no per-worktree fallback'
+    raise PoolBusy(message) if busy else Refusal(message)
+
+
+def acquire_waiting(pool, policy, workspace, wait=0, poll=2.0,
+                    sleep=time.sleep, monotonic=time.monotonic, log=None):
+    """acquire(), queueing for up to `wait` seconds while every slot is busy.
+
+    The wait is bounded and loud: the first and every ~30 s afterwards it
+    reports on stderr, and expiry raises PoolWaitTimeout (exit 75) naming the
+    wait. Only PoolBusy is retried. wait=0 is the immediate-refusal contract.
+    """
+    if log is None:
+        def log(text):
+            print(text, file=sys.stderr, flush=True)
+    start = monotonic()
+    announced = None
+    while True:
+        try:
+            return acquire(pool, policy, workspace)
+        except PoolBusy as busy:
+            elapsed = monotonic() - start
+            if wait <= 0:
+                raise busy
+            if elapsed >= wait:
+                raise PoolWaitTimeout(
+                    f'{busy}; waited {int(elapsed)}s of the {int(wait)}s --wait limit '
+                    'with every slot still held; retry later') from None
+            if announced is None or elapsed - announced >= 30:
+                log(f'cargo_cache: every pool slot is busy; waiting up to '
+                    f'{int(wait - elapsed)}s for one to free up')
+                announced = elapsed
+            sleep(min(poll, wait - elapsed))
 
 
 def validate_cargo_args(args, workspace):
@@ -343,7 +390,7 @@ def stop_group(child):
     child.wait()
 
 
-def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None):
+def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
     # _before_stop is a deterministic transition seam for the offline suite:
     # it runs inside cleanup after cancellation starts but before termination
     # handlers are ignored, reproducing the exact window a second signal can
@@ -360,7 +407,7 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None):
     warn_provisioning_mismatch(pool, policy)
     if available(pool) < policy['min_available_bytes']:
         raise Refusal('backing filesystem has insufficient user-available bytes')
-    slot, target, fd = acquire(pool, policy, workspace)
+    slot, target, fd = acquire_waiting(pool, policy, workspace, wait=wait)
     ws_name = workspace_subdir_name(workspace)
     scratch_dir = real_directory(slot / 'scratch' / ws_name)
     child = None
@@ -1446,6 +1493,9 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     run = commands.add_parser('run')
     run.add_argument('--pool', type=Path, default=DEFAULT_POOL)
+    run.add_argument('--wait', type=float, default=0, metavar='SECONDS',
+                     help='queue up to SECONDS while every slot is busy (default 0: '
+                          'refuse immediately with exit 75); other refusals never wait')
     run.add_argument('cargo_args', nargs=argparse.REMAINDER)
     audit = commands.add_parser('audit')
     audit.add_argument('--worktrees', type=Path, required=True)
@@ -1467,7 +1517,9 @@ def main():
             cargo_args = args.cargo_args
             if cargo_args[:1] == ['--']:
                 cargo_args = cargo_args[1:]
-            return run_cargo(args.pool, cargo_args)
+            if not math.isfinite(args.wait) or args.wait < 0:
+                raise Refusal('--wait must be a finite, non-negative number of seconds')
+            return run_cargo(args.pool, cargo_args, wait=args.wait)
         if args.command == 'audit':
             result = retention_audit(args.worktrees, json.loads(args.inventory.read_text()))
         elif args.command == 'retain':

@@ -92,6 +92,11 @@ dev dependencies the harness needs — install it with
 
 Run `scripts/prepush` or push from a clean checkout to check changes since the
 merge base with `origin/main`. Restore your prior `core.hooksPath` to roll back.
+The hook's Rust clippy and unit-test steps queue for a free slot in the bounded
+local Cargo pool (up to 30 minutes, announced on stderr) instead of failing
+while both slots are busy. Set `NNTUNE_PREPUSH_POOL_WAIT_SECONDS` (1–86400) to
+change the limit. If the wait expires the push fails with the reason; it is
+never silently skipped.
 
 ### Test
 

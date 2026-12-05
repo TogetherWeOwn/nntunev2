@@ -1,16 +1,64 @@
 """Exercise Git's hook dispatch in a disposable repository."""
 
+import importlib.machinery
+import importlib.util
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def load_prepush():
+    loader = importlib.machinery.SourceFileLoader("nntune_prepush", str(ROOT / "scripts/prepush"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
 class PrePushTests(unittest.TestCase):
+    def test_cargo_pool_is_queued_not_refused(self):
+        prepush = load_prepush()
+        env = prepush.POOL_WAIT_ENV
+        self.assertEqual(prepush.pool_wait_seconds({}), prepush.POOL_WAIT_DEFAULT)
+        self.assertEqual(prepush.pool_wait_seconds({env: "90"}), 90)
+        for bad in ("0", "-5", "abc", "1.5", "86401"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                prepush.pool_wait_seconds({env: bad})
+        calls = []
+        with patch.object(prepush, "run", side_effect=lambda *a, **k: calls.append(a)), \
+                patch.dict(os.environ, {env: "45"}):
+            prepush.run_pooled("clippy", "--lib", "--", "-D", "warnings")
+        self.assertEqual(calls, [("python3", "scripts/cargo_cache.py", "run", "--wait", "45", "--",
+                                  "clippy", "--lib", "--", "-D", "warnings")])
+        refused = subprocess.CalledProcessError(75, ["cargo_cache.py"])
+        with patch.object(prepush, "run", side_effect=refused), patch.dict(os.environ, {env: "45"}):
+            with self.assertRaisesRegex(RuntimeError, "busy pool is waited on for up to 45s"):
+                prepush.run_pooled("clippy")
+        other = subprocess.CalledProcessError(101, ["cargo_cache.py"])
+        with patch.object(prepush, "run", side_effect=other):
+            with self.assertRaises(subprocess.CalledProcessError):
+                prepush.run_pooled("clippy")
+
+    def test_check_rust_routes_clippy_and_tests_through_the_waiting_pool(self):
+        prepush = load_prepush()
+        pooled, direct = [], []
+        cwd = os.getcwd()
+        os.chdir(ROOT)
+        try:
+            with patch.object(prepush, "run_pooled", side_effect=lambda *a: pooled.append(a)), \
+                    patch.object(prepush, "run", side_effect=lambda *a, **k: direct.append(a)):
+                prepush.check_rust(["workers/api/src/lib.rs"])
+        finally:
+            os.chdir(cwd)
+        self.assertEqual([a[0] for a in pooled], ["clippy", "test"])
+        self.assertFalse([a for a in direct if "cargo_cache.py" in a])
+
     def test_tracked_executables_and_dispatch(self):
         for file in (".githooks/install", ".githooks/pre-push", "scripts/prepush", "scripts/setup"):
             mode = subprocess.check_output(["git", "ls-files", "-s", "--", file], cwd=ROOT)
