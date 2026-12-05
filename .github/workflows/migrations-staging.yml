@@ -31,6 +31,8 @@ concurrency:
 jobs:
   migrations-staging:
     name: migrations-staging
+    outputs:
+      review_rules: ${{ steps.review-paths.outputs.required }}
     runs-on: >-
       ${{ github.event_name == 'pull_request'
       && github.run_attempt == 1
@@ -76,6 +78,23 @@ jobs:
           git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" cat-file blob \
             "$GITHUB_SHA^1:.github/scripts/migrations_base.py" |
             python3 -I - --root "$GITHUB_WORKSPACE/pr-data" >> "$GITHUB_OUTPUT"
+      - name: Select advisory review paths
+        id: review-paths
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ runner.temp }}
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          BASE_SHA: ${{ steps.commits.outputs.base_sha }}
+        # Select the scanner on a diff error as well as a matching path.
+        run: |
+          if git --no-replace-objects -C "$GITHUB_WORKSPACE/pr-data" diff --quiet --no-ext-diff \
+            "$BASE_SHA" "$GITHUB_SHA" -- \
+            ':(glob)**/*.rs' ':(glob)**/*.py' ':(glob)**/*.ts' ':(glob)**/*.tsx' \
+            ':(glob)**/*.js' ':(glob)**/*.jsx' ':(glob)**/*.mjs' ':(glob)**/*.cjs' \
+            ':(glob)**/*.svelte' ':(glob)**/*.sh' ':(glob)**/*.bash' ':(glob)**/*.toml' \
+            '*.sql' ':(glob)**/*.yml' ':(glob)**/*.yaml'; then
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Check out trusted checker
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
@@ -144,3 +163,16 @@ jobs:
             ${{ runner.temp }}/pr-metadata.json
             ${{ runner.temp }}/pr-files.json
             ${{ runner.temp }}/pr-validation.json
+
+  # Shadow scanner. Keep its verdict independent of the required lineage job.
+  review-rules:
+    needs: migrations-staging
+    if: >-
+      !cancelled() && (github.event_name == 'merge_group' ||
+        needs.migrations-staging.outputs.review_rules != 'false')
+    permissions:
+      contents: read
+    uses: TogetherWeOwn/.github/.github/workflows/review-rules.yml@bfdaf1532e1605281d366186e4ed9e8cfa0113fc # v0.13.0
+    with:
+      packs: rust,ts,security
+      mode: warn
