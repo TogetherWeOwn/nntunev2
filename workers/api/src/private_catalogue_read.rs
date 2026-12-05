@@ -52,9 +52,14 @@ pub async fn resolve(
     }
 
     let tx = client.read_only_snapshot().await.map_err(|_| StoreError)?;
-    // The receipt's own slot: extra slots hold service-key plays.
-    let Some(lease) = query_play_lease_row(&tx, &receipt.user_id, &expected_lease.play_id).await?
-    else {
+    // Both reads use the same snapshot. Polling them together lets the driver
+    // pipeline the publication query while the receipt's own slot is checked.
+    let (lease, publication) = futures_util::future::join(
+        query_play_lease_row(&tx, &receipt.user_id, &expected_lease.play_id),
+        lookup(&tx, track, pins, Some(&receipt.artifact_sha256)),
+    )
+    .await;
+    let Some(lease) = lease? else {
         return Ok(None);
     };
     let lease_authorizes = || {
@@ -73,8 +78,7 @@ pub async fn resolve(
     if !lease_authorizes() {
         return Ok(None);
     }
-    let Some((mut resolved, _)) = lookup(&tx, track, pins, Some(&receipt.artifact_sha256)).await?
-    else {
+    let Some((mut resolved, _)) = publication? else {
         return Ok(None);
     };
     resolved.grant_deadline = UNIX_EPOCH

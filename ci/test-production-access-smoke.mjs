@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { verifyInviteRequired, verifyPublicHomes } from '../bin/production-public-smoke.mjs';
 import { productionSmokeAccess, smoke, verifyProductionAccessDenial } from '../bin/smoke.mjs';
 
 const apex = 'https://nntune.com';
@@ -68,4 +69,28 @@ test('missing credentials, malformed credentials and other origins fail before a
   await assert.rejects(smoke(apex, { productionAccess: { ...access, secret: 'synthetic\n' } }), /Missing or invalid/);
   await assert.rejects(smoke('https://staging.nntune.com', { productionAccess: access }), /require the production apex/);
   assert.equal(requests, 0);
+});
+
+test('both homes require direct anonymous HTTP 200 responses', async () => {
+  const urls = [];
+  await verifyPublicHomes(async (url, init) => {
+    urls.push(url);
+    assert.deepEqual([init.method, init.redirect, init.headers], ['HEAD', 'manual', undefined]);
+    return new Response(null);
+  });
+  assert.deepEqual(urls, ['https://nntune.com/', 'https://www.nntune.com/']);
+  for (const status of [204, 301, 302, 503]) {
+    await assert.rejects(verifyPublicHomes(async (url) => new Response(null, {
+      status: url === urls[1] ? status : 200,
+      headers: { location: 'https://fixture.cloudflareaccess.com/login?private=redact' },
+    })), error => error.message.endsWith('got ' + status) && !error.message.includes('private='));
+  }
+});
+
+test('missing invite requires the app denial code', async () => {
+  await verifyInviteRequired({ request: async (_url, init) => {
+    assert.deepEqual(Object.keys(JSON.parse(init.body)), ['email']);
+    return Response.json({ code: 'invalid_invite' }, { status: 401 });
+  } });
+  await assert.rejects(verifyInviteRequired({ request: async () => Response.json({}, { status: 401 }) }), /invalid_invite/);
 });

@@ -72,7 +72,7 @@ function pageScript(search: string, tick = () => Promise.resolve()) {
 		browserStorage: () => null,
 		invalidateLibraryCache: () => {},
 		onMount: () => {},
-		$effect: { pre: () => {} },
+		$effect: Object.assign(() => {}, { pre: () => {} }),
 		afterNavigate: (callback: typeof afterNavigation) => { afterNavigation = callback; },
 		finishNavigation: () => afterNavigation(),
 		shortTitle,

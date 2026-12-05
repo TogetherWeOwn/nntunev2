@@ -33,6 +33,7 @@ EXPECTED = {
         "postgres_reap_bounded_batch_drains_cap_plus_one",
         "postgres_reap_preserves_explicit_protected_user_and_dependents",
         "postgres_reap_preserves_admin_stub_accounts",
+        "postgres_reap_skips_users_with_library_rows",
         "postgres_magic_issuance_skips_locked_expired_proof_and_retries",
         "postgres_reap_holds_selected_parent_lock_through_delete",
         "postgres_admin_role_change_audits_each_replaced_value",

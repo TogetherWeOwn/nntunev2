@@ -178,10 +178,10 @@ class TrustedPRRunnerTests(unittest.TestCase):
         pr_arm = f"{self.non_pr} || {guard} || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm')"
         expected = {
             "ci": dict.fromkeys((
-                "nzb-guard", "rust-wasm", "cargo-deny", "public-text",
-                "migrations-gate", "mb-import-etl", "rust-mb", "parity-checks",
+                "rust-wasm", "cargo-deny", "public-text",
+                "migrations-gate", "mb-import-etl", "rust-mb",
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
-                "web-build", "history-fixture", "web-a11y", "tail-projection",
+                "web-build", "history-fixture", "web-a11y",
                 "changed-lines-mutation",
             ), f"{self.non_pr} || {latest}") | {
                 "ci-commits": pr_arm + " || 'ubuntu-24.04'",
@@ -278,6 +278,46 @@ class TrustedPRRunnerTests(unittest.TestCase):
                             self.assertEqual("false", inputs.get("cache", "false"))
 
 
+class SharedGuardTests(unittest.TestCase):
+    def test_shared_guards_and_runtime_rehearsals_remain_required(self):
+        jobs = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        guards = {
+            "public-text": ("Fail on any tracked NZB fixture", "Validate golden fixtures and exercise synthetic DNS"),
+            "migrations-gate": ("Check staging/prod parity against schema", "Check Dependabot covers every manifest directory"),
+            "release-checks": ("Assert frozen staging alert runtime bytes", "Run Tail projection acceptance tests"),
+        }
+        for job_id, step_names in guards.items():
+            with self.subTest(job=job_id):
+                self.assertIn(job_id, jobs["ci-ok"]["needs"])
+                job = jobs[job_id]
+                self.assertNotIn("if", job)
+                self.assertNotIn("continue-on-error", job)
+                for name in step_names:
+                    step = next(step for step in job["steps"] if step.get("name") == name)
+                    self.assertNotIn("if", step)
+                    self.assertNotIn("continue-on-error", step)
+
+        self.assertIn("database-bootstrap-fixture", jobs["ci-ok"]["needs"])
+        fixtures = jobs["database-bootstrap-fixture"]
+        self.assertNotIn("if", fixtures)
+        self.assertNotIn("continue-on-error", fixtures)
+        rehearsal = "python3 -I scripts/test-subsonic-actions-cleanup.py"
+        steps = [step for step in fixtures["steps"] if rehearsal in step.get("run", "")]
+        self.assertEqual(5, len(steps))
+        self.assertEqual(f"{rehearsal} rehearse-process-loss", steps[4]["run"])
+        self.assertEqual("1", steps[2]["timeout-minutes"])
+        for index, reason in ((0, "failure"), (2, "timeout")):
+            arm, finalizer = steps[index:index + 2]
+            receipt = f'"$RUNNER_TEMP/subsonic-{reason}.json"'
+            self.assertEqual(f"exec {rehearsal} arm {reason} {receipt}", arm["run"])
+            self.assertEqual(f'{rehearsal} finalize {reason} {receipt} --outcome "$STEP_OUTCOME"', finalizer["run"])
+            self.assertEqual(f"subsonic_{reason}", arm["id"])
+            self.assertEqual("true", arm["continue-on-error"])
+            self.assertEqual("${{ always() }}", finalizer["if"])
+            self.assertEqual("${{ steps.subsonic_" + reason + ".outcome }}", finalizer["env"]["STEP_OUTCOME"])
+            self.assertNotIn("continue-on-error", finalizer)
+
+
 class RequiredLintTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -370,6 +410,76 @@ class MigrationMatrixTests(unittest.TestCase):
         for step in (regression, apply):
             self.assertEqual(step["env"]["DATABASE_URL"], "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci")
             self.assertLess(migration["steps"].index(step), migration["steps"].index(steps["Install Rust stable"]))
+
+
+class ConsolidatedPreflightTests(unittest.TestCase):
+    def test_advisory_scanner_runs_for_code_or_unavailable_diff(self):
+        source = (ACTIONS / "migrations-staging.yml").read_text()
+        jobs = yaml.load(source, Loader=WorkflowLoader)["jobs"]
+        migration, advisory = jobs["migrations-staging"], jobs["review-rules"]
+        self.assertEqual("migrations-staging", migration["name"])
+        self.assertNotIn("if", migration)
+        self.assertEqual("${{ steps.review-paths.outputs.required }}", migration["outputs"]["review_rules"])
+        self.assertEqual("migrations-staging", advisory["needs"])
+        self.assertIn("needs.migrations-staging.outputs.review_rules != 'false'", advisory["if"])
+        self.assertIn("github.event_name == 'merge_group'", advisory["if"])
+        self.assertEqual({"contents": "read"}, advisory["permissions"])
+        selector = next(step["run"] for step in migration["steps"] if step.get("id") == "review-paths")
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            data = fixture / "pr-data"
+            data.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", data, *args], text=True).strip()
+
+            git("init", "--quiet")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Fixture")
+            git("commit", "--quiet", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            cases = [("missing", base, "missing", "")]
+            for name, expected in (
+                ("README.md", "required=false\n"),
+                ("example.rs", ""),
+                ("root.sql", ""),
+                ("nested/path/change.sql", ""),
+            ):
+                path = data / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+                git("add", name)
+                git("commit", "--quiet", "-m", name)
+                head = git("rev-parse", "HEAD")
+                cases.append((name, base, head, expected))
+                base = head
+            output = fixture / "output"
+            for name, base, head, expected in cases:
+                with self.subTest(path=name):
+                    output.write_text("")
+                    subprocess.run(["bash", "-euo", "pipefail", "-c", selector],
+                                   env={**os.environ, "GITHUB_WORKSPACE": str(fixture), "BASE_SHA": base,
+                                        "GITHUB_SHA": head, "GITHUB_OUTPUT": str(output)},
+                                   check=True, capture_output=True)
+                    self.assertEqual(expected, output.read_text())
+
+    def test_site_checks_remain_required_when_unlabeled_pr_skips_site_runner(self):
+        ci = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        self.assertIn("release-checks", ci["ci-ok"]["needs"])
+        release = ci["release-checks"]
+        self.assertNotIn("if", release)
+        step = next(step for step in release["steps"]
+                    if step.get("name") == "Test isolated test-site configuration and smoke")
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        site = yaml.load((ACTIONS / "deploy-test-site.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        checks = [step["run"] for step in site["tests"]["steps"] if "run" in step]
+        for check in checks[1:]:
+            for command in check.replace("'test_deploy_test_site.py'", "test_deploy_test_site.py").split(" && "):
+                self.assertIn(command, step["run"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", site["tests"]["if"])
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'test-site-build')", site["tests"]["if"])
+        self.assertEqual("tests", site["build"]["needs"])
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ echo '{}'
 case "$2" in
   readback:*|mb-readback:*) [[ "$SCENARIO" != readback-fail && "$SCENARIO" != partial-rollout ]] ;;
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
-  custody:*) ;;
+  custody:*|subsonic-off) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
   drop-music-fixture:*) [[ "$SCENARIO" != drop-music-fixture-fail ]] ;;
   restore-fulfilment-cron) [[ "$PRIOR_VERSION" == "$(cat "$STUB/serving")" ]] ;;

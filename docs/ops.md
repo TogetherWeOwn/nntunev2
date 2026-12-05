@@ -192,11 +192,7 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- Prod hostname `nntune.com` (decided 2026-10-21, repo variable
-  `PRODUCTION_DOMAIN`; no record yet): the apex attaches to the web
-  prod Worker after the staging end-to-end run passes on the new
-  hostname, with `www` redirecting to the apex (see the production
-  seed precondition).
+- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;
@@ -1000,7 +996,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | Repair service (ingest `REPAIR_CONTAINER` target) | `nntune-repair-staging` | `nntune-repair` |
 | Transcode service (ingest `TRANSCODE_CONTAINER` target) | `nntune-transcode-staging` | `nntune-transcode` |
 | MB service (ingest `MB_API` target; per-env `name` committed in `workers/mb/wrangler.toml:24,:61,:80`) | `nntune-mb-staging` | `nntune-mb-production` |
-| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` (decided 2026-10-21; apex attach after staging E2E PASS, `www` redirects to apex) |
+| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` and `www.nntune.com` serve the public home after the public edge cutover. Other `www` page requests use the apex. |
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
@@ -1640,6 +1636,19 @@ route proof. If `main` moved, qualify the new commit first. Use the replacement
 run's approval check in step 3 and record verified seed readback on completion.
 The release outcome stays pending until the existing release procedure has
 complete evidence. See the [first private release handoff](#first-private-release-handoff).
+
+### Maintenance page releases after first launch
+
+Rehearsals use the pinned first-launch `worker.mjs` until the styled `ci/production-maintenance/release-worker.mjs` lands.
+Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
+Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
+verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
+Exclude other Worker and route writers through readback. In the production Environment, pin
+`PRODUCTION_MAINTENANCE_RELEASE_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
+`PRODUCTION_MAINTENANCE_BASE_DEPLOYMENT` (the current deployment ID).
+Record the resulting deployment ID. To roll back, retain the SHA and baseline, set the mode to
+`rollback` and pin that deployed ID in `PRODUCTION_MAINTENANCE_LIVE_DEPLOYMENT`.
+Verify restored health and clear the pins before app promotion. Reconcile ambiguous writes against provider history.
 
 ### Production Worker secret-shape gate
 

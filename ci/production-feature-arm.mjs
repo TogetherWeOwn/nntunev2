@@ -23,7 +23,8 @@ const FULFILMENT_SECRETS = ['REQUEST_FULFILMENT_OWNER_ID',
   'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'];
 const INGEST_VARS = { PROGRAMMATIC_INGEST_PRODUCTION_ENABLED: 'true', PROGRAMMATIC_INGEST_S3_BUCKET: 'nntune-prod',
   PROGRAMMATIC_INGEST_S3_ORIGIN: 'https://s3.kofra.app' };
-const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED'];
+const SUBSONIC = ['SUBSONIC_REST_ENABLED', 'SUBSONIC_INDEX_PEPPER'];
+const NEVER = ['INGEST_STAGING_ENABLED', 'SUBSONIC_MEASUREMENT_STAGE', 'PRIVATE_TRIAL_UPLOAD_ENABLED', ...SUBSONIC];
 const STREAM = 'nntune-stream';
 const MB = 'nntune-mb-production';
 const LEGACY_MB_HYPERDRIVES = ['f446a99b2ae147549049d6d02298eb48', '1c6460d5112448888031973c87f671bc'];
@@ -354,30 +355,31 @@ export async function checkFeatureApi(api, env, armed) {
   return live;
 }
 
-// Through the Access service token: health at the exact build, and the create route's arm state.
+// Through the Access service token while Access guards the apex: health at the exact build and, when armed, ingest authority.
 export async function smokeApex(env, armed, request = fetch, wait = delay) {
   const base = 'https://' + DOMAIN;
-  const { id, secret } = productionSmokeAccess(env);
-  const headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
+  const healthPath = '/healthz';
+  const ingestPath = '/v1/ingest/sessions';
+  const access = await verifyProductionAccessDenial(base, armed ? ingestPath : healthPath).then(() => productionSmokeAccess(env), () => null);
+  const headers = access ? { 'CF-Access-Client-Id': access.id, 'CF-Access-Client-Secret': access.secret } : {};
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      await verifyProductionAccessDenial(base, '/v1/ingest/sessions');
-      const health = await request(base + '/healthz', { headers, redirect: 'manual', cache: 'no-store',
+      const health = await request(base + healthPath, { headers, redirect: 'manual', cache: 'no-store',
         signal: AbortSignal.timeout(5000) });
       const body = health.ok ? await health.json() : null;
       requireMatch(body?.ok === true && body.build_sha === env.DEPLOY_SHA, 'Production API build differs');
-      const create = await request(base + '/v1/ingest/sessions', { method: 'POST', redirect: 'manual',
-        cache: 'no-store', signal: AbortSignal.timeout(5000), headers: { ...headers, 'content-type': 'application/json' },
-        body: '{}' });
-      const reply = await create.json().catch(() => null);
-      requireMatch(armed ? create.status === 401 && reply?.error === 'unauthenticated'
-        : create.status === 404 && reply?.error === 'not_found', 'Production ingest route state differs');
+      // The workflow checks the disarmed flag and bindings on the serving version before smoke.
       if (armed) {
+        const create = await request(base + ingestPath, { method: 'POST', redirect: 'manual',
+          cache: 'no-store', signal: AbortSignal.timeout(5000), headers: { ...headers, 'content-type': 'application/json' },
+          body: '{}' });
+        const reply = await create.json().catch(() => null);
+        requireMatch(create.status === 401 && reply?.error === 'unauthenticated', 'Production ingest route state differs');
         // The admitted credential authenticates through both logins and the policy, then a
         // library outside the policy is refused before any session or storage write.
         const bearer = env.PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER;
         requireMatch(/^ntk_[A-Za-z0-9]{43}$/.test(bearer ?? ''), 'Production ingest smoke bearer missing');
-        const scoped = await request(base + '/v1/ingest/sessions', { method: 'POST', redirect: 'manual',
+        const scoped = await request(base + ingestPath, { method: 'POST', redirect: 'manual',
           cache: 'no-store', signal: AbortSignal.timeout(10_000), headers: { ...headers,
             authorization: 'Bearer ' + bearer, 'content-type': 'application/json',
             'idempotency-key': 'feature-arm-smoke' },
@@ -386,7 +388,7 @@ export async function smokeApex(env, armed, request = fetch, wait = delay) {
         const refused = await scoped.json().catch(() => null);
         requireMatch(scoped.status === 403 && refused?.error === 'forbidden', 'Production ingest authority differs');
         // A fresh session ID passes scope authorization and reaches the writer's status lookup.
-        const status = await request(base + '/v1/ingest/sessions/' + randomUUID(), { method: 'GET', redirect: 'manual',
+        const status = await request(base + ingestPath + '/' + randomUUID(), { method: 'GET', redirect: 'manual',
           cache: 'no-store', signal: AbortSignal.timeout(10_000),
           headers: { ...headers, authorization: 'Bearer ' + bearer } });
         const missing = await status.json().catch(() => null);
@@ -415,6 +417,20 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   const { result } = await api('/zones/' + zone);
   requireMatch(result?.id === zone && result.name === DOMAIN && result.account?.id === account &&
     result.status === 'active', 'Production zone or account differs');
+  if (mode === 'subsonic-off' && ['api-arm', 'api-disarm'].includes(env.PHASE)) {
+    const [{ result: routes }, { live, byName }] = await Promise.all([
+      api('/zones/' + zone + '/workers/routes'), versionBindings(api, account, API),
+    ]);
+    const { result: recent } = await api(live.path + '/versions?deployable=true');
+    const latest = recent?.items?.sort((a, b) => b.metadata.created_on.localeCompare(a.metadata.created_on))[0]?.id;
+    requireMatch(UUID.test(latest), 'Latest deployable API version is unavailable');
+    const { result: upload } = await api(live.path + '/versions/' + latest);
+    requireMatch(Array.isArray(routes) && !routes.some(route => route.pattern === DOMAIN + '/rest/*') &&
+      upload?.id === latest && Array.isArray(upload.resources?.bindings) &&
+      SUBSONIC.every(name => !byName.has(name) && !upload.resources.bindings.some(row => row.name === name)),
+    'Run the protected Subsonic rollback before replacing the API');
+    return null;
+  }
   if (mode === 'restore-fulfilment-cron') {
     const { live, byName } = await versionBindings(api, account, API);
     requireMatch(live.version === env.PRIOR_VERSION, 'The rollback version is not serving');

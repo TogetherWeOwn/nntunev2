@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
 vi.mock('$app/env/private', () => ({
+	SESSION_API: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
 	}
@@ -67,6 +68,14 @@ describe('handle RUM beacon', () => {
 			expect(response.headers.get('location')).toBe('/login');
 			expect(response.headers.get('cache-control')).toBe('private, no-store');
 		}
+	});
+
+	it('serves the www home and directs sign-in to the apex', async () => {
+		const home = await renderRequest('https://www.nntune.com/');
+		expect(home.status).toBe(200);
+		const login = await renderRequest('https://www.nntune.com/login?next=%2Flibrary', '/login');
+		expect(login.status).toBe(308);
+		expect(login.headers.get('location')).toBe('https://nntune.com/login?next=%2Flibrary');
 	});
 });
 

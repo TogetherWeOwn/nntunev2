@@ -2806,6 +2806,16 @@ fn taste_row_from_row(
     })
 }
 
+fn like_row_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::LikeRow, StoreError> {
+    Ok(crate::preference_rows::LikeRow {
+        created_at: row.try_get(0).map_err(|_| StoreError)?,
+        kind: row.try_get(1).map_err(|_| StoreError)?,
+        target_id: row.try_get(2).map_err(|_| StoreError)?,
+    })
+}
+
 fn user_from_row(row: &tokio_postgres::Row) -> Result<UserRecord, StoreError> {
     Ok(UserRecord {
         id: row.try_get("id").map_err(|_| StoreError)?,
@@ -4940,7 +4950,7 @@ impl Store for PgStore {
     async fn likes_list(
         &self,
         user_id: &str,
-    ) -> Result<Vec<crate::preference_rows::TasteDbRow>, StoreError> {
+    ) -> Result<Vec<crate::preference_rows::LikeRow>, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -4951,7 +4961,7 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.likes_list"))?;
-                rows.iter().map(taste_row_from_row).collect()
+                rows.iter().map(like_row_from_row).collect()
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8656,6 +8666,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+        .map_err(|_| self.statement_failed("api.db.statement_failed.reap_unverified_users"))
     }
 }
 
@@ -11399,7 +11410,7 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 25] = [
+    const DB_FAILURE_EVENTS: [&str; 26] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -11413,6 +11424,7 @@ mod tests {
         "api.db.connect_failed.mirror_set_timeout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
+        "api.db.statement_failed.reap_unverified_users",
         "api.db.statement_failed.insert_session",
         "api.db.statement_failed.claim_webhook_event",
         "api.db.statement_failed.release_webhook_event",

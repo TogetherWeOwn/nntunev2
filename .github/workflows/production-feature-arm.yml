@@ -361,6 +361,7 @@ jobs:
           if [[ "$STATE" == arm && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then playback=true; fi
           # Refuse before any traffic moves if the serving Stream holds different custody.
           if [[ "$playback" == true ]]; then timeout 120 node ci/production-feature-arm.mjs custody:arm; fi
+          timeout 120 node ci/production-feature-arm.mjs subsonic-off
           # Recheck the stream host's mapping and route state as late as possible before activation.
           if [[ "$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true ]]; then
             timeout 120 node ci/production-feature-arm.mjs stream-domain:arm
