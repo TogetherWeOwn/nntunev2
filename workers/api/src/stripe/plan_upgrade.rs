@@ -7,12 +7,14 @@
 //! subscription.
 //!
 //! Caller contract. Refuse the upgrade before calling when the subscription
-//! is not `active` or has a scheduled cancellation: the classifier cannot
-//! resolve either response. `Applied` is not proof of payment, and neither
+//! is not `active` or has a scheduled cancellation or paused collection: the
+//! classifier cannot resolve those responses. `Applied` is not proof of payment, and neither
 //! outcome moves `plan_id`; only the paid invoice does (ADR 0005). Stripe
 //! creates a pending update only when the change produces an invoice, so
 //! before wiring, test mode must show these parameters yield `Pending`, not
-//! an unpaid `Applied`.
+//! an unpaid `Applied`. After `Applied`, `latest_invoice` is an earlier
+//! invoice, not the upgrade's. Stripe may forget an idempotency key after 24
+//! hours, so a retry past that point must reconcile, never resend.
 
 use serde_json::Value;
 
@@ -77,7 +79,7 @@ pub(crate) enum UpgradeOutcome {
 
 /// Classify a subscription response to the upgrade call. The response must
 /// be the same `active` subscription in the expected mode with exactly one item, the
-/// expected item id, and no scheduled cancellation. Applied and pending are
+/// expected item id, and no scheduled cancellation or paused collection. Applied and pending are
 /// the only accepted states; anything else, including a silently ignored
 /// update, is `None`.
 pub(crate) fn classify_upgrade_response(
@@ -93,6 +95,10 @@ pub(crate) fn classify_upgrade_response(
         || subscription.get("livemode")?.as_bool()? != livemode
         || subscription.get("status")?.as_str()? != "active"
         || subscription.get("cancel_at_period_end")?.as_bool()?
+        || !subscription.get("cancel_at").is_none_or(Value::is_null)
+        || !subscription
+            .get("pause_collection")
+            .is_none_or(Value::is_null)
     {
         return None;
     }
@@ -232,6 +238,8 @@ mod tests {
             ("status", json!("past_due")),
             ("status", json!("incomplete")),
             ("cancel_at_period_end", json!(true)),
+            ("cancel_at", json!(NOW + 86_400)),
+            ("pause_collection", json!({"behavior": "void"})),
         ] {
             for mut base in [applied(), pending()] {
                 base[path] = value.clone();
