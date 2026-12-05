@@ -312,6 +312,7 @@
 		await run(owner, (client, signal) => client.dismissTrackRequestNotice(id, signal), () => {
 			if (summary) summary = { ...summary, notices: summary.notices.filter((item) => item.request_id !== id) };
 		}, (cause) => inlineFailure(cause, 'Couldn’t clear this update.'));
+		if (actionError) await recheck(owner);
 		if (document.activeElement === document.body) document.getElementById('mine-heading')?.focus();
 	}
 </script>
@@ -416,6 +417,7 @@
 	{#if summary?.notices.length && !error}
 		<section aria-labelledby="updates-heading">
 			<h2 class="nt-workbench-heading" id="updates-heading">Updates</h2>
+			{#if actionError && !summary.eligible}<p role="alert">{actionError}</p>{/if}
 			<ul class="nt-signed-list" role="list">
 				{#each summary.notices as item (item.request_id)}
 					<li class="row">
