@@ -1,6 +1,29 @@
 import { expect, onTestFinished, test, vi } from 'vitest';
 import { captureSystemActions, expireInsideRequestWindow, grantReply, initial, refusedContinuations, setup, setupToggleCase } from './fixtures/browserPlayback.js';
 import { get } from 'svelte/store';
+
+test('player controls follow the granted source and clear on session retirement', async () => {
+	const { player, media, lifetime, fetchFn } = setup();
+	expect(player.selection).toEqual({ track: initial.tracks[0], streamUrl: '', canPlay: true });
+	expect(player.transportStatus).toBe('paused');
+	expect(media.audio).toBeUndefined();
+	expect(fetchFn).not.toHaveBeenCalled();
+
+	await media.playCurrent();
+	expect(player.selection).toEqual({
+		track: initial.tracks[0],
+		streamUrl: expect.stringMatching(/^\/v1\/plays\/media\/first\/[^/]+\/play-1$/),
+		canPlay: true
+	});
+	media.audio!.dispatchEvent(new Event('playing'));
+	expect(player.transportStatus).toBe('playing');
+	expect(fetchFn).toHaveBeenCalledTimes(1);
+
+	lifetime.abort();
+	expect(player.selection).toEqual({ track: null, streamUrl: '', canPlay: false });
+	expect(media.audio).toBeUndefined();
+});
+
 test('new plays use the acknowledged mode in the same tab and continuations keep the established source', async () => {
 	const system = captureSystemActions();
 	const { player, media, queue, fetchFn, starts, refresh, src, attach, delayGrant, toggleDuringFirstPlay, requests } = setup();

@@ -161,8 +161,8 @@ describe('library repeat hooks are declared in the library markup', () => {
 	});
 
 	it('LIBREP-U03 wires the native ended event on the library audio', () => {
-		expect(sources[OWNER]).toMatch(/<NativePlayer\b[^>]*\s\{attachNativeAudio\}/);
-		expect(sources[PLAYER]).toMatch(/<NativeAudio\b[^>]*\s\{attachNativeAudio\}/);
+		expect(sources[OWNER]).toMatch(/<NativeAudio\b[^>]*\s\{attachNativeAudio\}/);
+		expect(sources[PLAYER]).toContain('{@render decoder()}');
 		const audio = sources[HOST].match(/<audio\b[^>]*\sdata-testid="audio-player"(?=\s|>)[^>]*>/)?.[0];
 		expect(
 			audio ?? '',

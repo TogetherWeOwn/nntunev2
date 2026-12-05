@@ -11,7 +11,7 @@
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
-	import { currentTrack, shuffleUpcoming } from '#lib/player/queue.js';
+	import { shuffleUpcoming } from '#lib/player/queue.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
 
 	// A loader can supply verified local cues for the current queue entry.
@@ -20,17 +20,15 @@
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
 	const { queue, media } = player;
-	const { absoluteSeek, playbackStatus, repeat, speed, sleepTimer } = media;
+	const { absoluteSeek, repeat, speed, sleepTimer } = media;
 	const speedState = speed.state;
-	const track = $derived(currentTrack($queue));
-	const streamUrl = $derived(player.streamFor(track));
-	const hasPlaybackControls = $derived(Boolean(track && (streamUrl || player.privateListening)));
+	const { track, streamUrl, canPlay } = $derived(player.selection);
 	const lossless = $derived(sourceIsFlac(streamUrl));
 	const artist = $derived(track ? displayArtist(track) : null);
 	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
 	let controlsUnavailable = $state(false);
 	$effect(() => {
-		if (!hasPlaybackControls || controls) return;
+		if (!canPlay || controls) return;
 		controlsUnavailable = false;
 		let active = true;
 		void import('#lib/player/appPlayerControls.js').then(
@@ -163,17 +161,14 @@
 								{#if artist}<strong>{artist}</strong>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
 							</p>
 						{/if}
-						{#if hasPlaybackControls && controls}
+						{#if canPlay && controls}
 							<div class="favorite"><controls.ExpandedTrackFavorite /></div>
 						{/if}
 					</div>
-					{#if hasPlaybackControls}
+					{#if canPlay}
 						<div class="expanded-controls" data-testid="expanded-controls">
 							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
-							<PlayerTransport playbackStatus={streamUrl ? $playbackStatus : 'paused'}
-								playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent} retryCurrent={media.retryCurrent}
-								previous={media.previousFromTransport} next={() => media.nextFromQueue('system')}
-								hasNext={$queue.currentIndex < $queue.tracks.length - 1} compact large>
+							<PlayerTransport compact large>
 								{#snippet before()}
 									<button class="nt-player-icon" type="button" aria-label="Shuffle upcoming" title="Shuffle upcoming"
 										disabled={$queue.tracks.length - $queue.currentIndex < 3}
