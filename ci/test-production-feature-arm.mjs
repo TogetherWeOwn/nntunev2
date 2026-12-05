@@ -212,6 +212,21 @@ test('artwork reconciles only its public path and removes a new route when smoke
   await assert.rejects(setArtworkRoute(bad.api, artEnv, true, async () => new Response(null, { status: 404 }),
     async () => {}), /smoke failed/);
   assert.deepEqual(bad.calls.map(call => call.method), ['POST', 'DELETE']);
+  for (const failure of ['lost POST response', 'missing route ID', 'failed inventory']) {
+    const retry = artworkProvider({ apiBindings });
+    const api = async (path, method, ...rest) => {
+      if (failure === 'failed inventory' && retry.calls.at(-1)?.method === 'POST' && path.includes('?per_page=')) {
+        throw new Error(failure);
+      }
+      const result = await retry.api(path, method, ...rest);
+      if (method === 'POST' && failure === 'lost POST response') throw new Error(failure);
+      if (method === 'POST' && failure === 'missing route ID') return { result: {} };
+      return result;
+    };
+    await assert.rejects(setArtworkRoute(api, artEnv, true, smoke),
+      failure === 'missing route ID' ? /creation was not confirmed/ : new RegExp(failure));
+    assert.deepEqual(retry.calls.map(call => call.method), ['POST', 'DELETE'], failure);
+  }
   const collision = artworkProvider({ apiBindings, zoneRoutes: [{ pattern: 'art.nntune.com/v1/*', script: 'nntune-web' }] });
   await assert.rejects(setArtworkRoute(collision.api, artEnv, true, smoke), /conflicts/);
   assert.equal(collision.calls.length, 0);
@@ -219,7 +234,7 @@ test('artwork reconciles only its public path and removes a new route when smoke
   await assert.rejects(setArtworkRoute(mapped.api, artEnv, true, smoke), /already maps to a Worker/);
   assert.equal(mapped.calls.length, 0);
   await assert.rejects(setArtworkRoute(fixture.api, { ...artEnv, PRODUCTION_ART_PUBLIC_ORIGIN: 'https://nntune.com' },
-    false), /Invalid production artwork origin/);
+    true), /Invalid production artwork origin/);
 });
 
 test('artwork Stream fallback validates the serving origin and preserves playback', async () => {
@@ -235,7 +250,7 @@ test('artwork Stream fallback validates the serving origin and preserves playbac
     return new Response(null, { headers: { 'content-type': 'image/png' } });
   });
   assert.deepEqual(fixture.calls, [{ method: 'POST', body: { pattern: 'stream.nntune.com/v1/art/*', script: 'nntune-api' } }]);
-  await setArtworkRoute(fixture.api, artEnv, false);
+  await setArtworkRoute(fixture.api, { ...artEnv, PRODUCTION_ART_PUBLIC_ORIGIN: 'https://art.nntune.com' }, false);
   assert.deepEqual(zoneRoutes, apexRoutes);
 });
 
@@ -276,6 +291,11 @@ test('API predeploy verification refuses an unapproved artwork Worker build', as
   await assert.rejects(featureArm('verify:arm', { ...phase, PRODUCTION_MB_WORKER_SHA: '9'.repeat(40) }, { api }),
     /MusicBrainz version or bindings differ/);
   await featureArm('verify:arm', { ...phase, PRODUCTION_MB_WORKER_SHA: sha }, { api });
+  await featureArm('verify:arm', { ...phase, PRODUCTION_MB_WORKER_SHA: sha,
+    PRODUCTION_ART_PUBLIC_ORIGIN: 'https://art.nntune.com' }, { api: (path, ...args) => {
+    assert.ok(!path.includes('workers/domains?hostname=stream.nntune.com'));
+    return api(path, ...args);
+  } });
 });
 
 // `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.

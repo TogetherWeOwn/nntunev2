@@ -191,6 +191,16 @@ async function checkArtworkWorker(api, env) {
 export async function setArtworkRoute(api, env, armed, request = fetch, wait = delay) {
   const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone, DEPLOY_SHA: sha } = env;
   const routesPath = `/zones/${zone}/workers/routes`;
+  if (!armed) {
+    const patterns = [ART_ORIGIN, STREAM_ORIGIN].map(origin => new URL(origin).hostname + '/v1/art/*');
+    const owned = async () => (await listing(api, routesPath)).filter(row =>
+      patterns.includes(row?.pattern) && row.script === API);
+    const routes = await owned();
+    requireMatch(routes.every(row => HEX.test(row.id ?? '')), 'Production artwork route ID unavailable');
+    for (const route of routes) await api(routesPath + '/' + route.id, 'DELETE');
+    requireMatch(!(await owned()).length, 'Production artwork route still serves');
+    return;
+  }
   const origin = artworkOrigin(env);
   const host = new URL(origin).hostname;
   const pattern = host + '/v1/art/*';
@@ -202,11 +212,6 @@ export async function setArtworkRoute(api, env, armed, request = fetch, wait = d
     return matches[0];
   };
   const prior = await find();
-  if (!armed) {
-    if (prior) await api(routesPath + '/' + prior.id, 'DELETE');
-    requireMatch(!await find(), 'Production artwork route still serves');
-    return;
-  }
   requireMatch(artworkRequested(env), 'Production artwork is not enabled');
   const { byName } = await versionBindings(api, account, API);
   requireMatch(text(byName, { BUILD_SHA: sha }), 'Production artwork API version differs');
@@ -222,8 +227,8 @@ export async function setArtworkRoute(api, env, armed, request = fetch, wait = d
   try {
     if (!prior) {
       const { result } = await api(routesPath, 'POST', { pattern, script: API });
-      created = result?.id;
-      requireMatch(HEX.test(created ?? ''), 'Production artwork route creation was not confirmed');
+      requireMatch(HEX.test(result?.id ?? ''), 'Production artwork route creation was not confirmed');
+      created = result.id;
     }
     requireMatch((await find())?.id === (prior?.id ?? created), 'Production artwork route readback differs');
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -235,9 +240,15 @@ export async function setArtworkRoute(api, env, armed, request = fetch, wait = d
     }
     throw new Error('Production public artwork smoke failed');
   } catch (error) {
-    if (created && (await find())?.id === created) {
-      await api(routesPath + '/' + created, 'DELETE');
-      requireMatch(!await find(), 'Production artwork route rollback was not confirmed');
+    if (!prior) {
+      try {
+        // The serialized phase confirmed absence before POST. Recover a lost response by exact ownership.
+        const id = created ?? (await find())?.id;
+        if (id) await api(routesPath + '/' + id, 'DELETE', undefined, true);
+        requireMatch(!await find(), 'Production artwork route still serves');
+      } catch {
+        throw new Error('Production artwork route rollback was not confirmed. Run art-unroute.', { cause: error });
+      }
     }
     throw error;
   }
@@ -610,7 +621,9 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     if (env.PRODUCTION_MB_HYPERDRIVE_ID) await checkMusicBrainzHyperdrive(api, env);
     if (['api-arm', 'api-disarm'].includes(env.PHASE) && artworkRequested(env)) {
       await checkArtworkWorker(api, env);
-      await checkStreamDomain(api, account, zone);
+      if (artworkOrigin(env) === STREAM_ORIGIN && !headless(env, state === 'arm')) {
+        await checkStreamDomain(api, account, zone);
+      }
     }
     if (state === 'arm') {
       for (const binding of Object.keys(INGEST)) {
