@@ -3,32 +3,18 @@ name: production-subsonic
 on:
   workflow_dispatch:
     inputs:
-      phase:
-        description: Protected phase identified in the release approval
-        type: choice
-        options: [snapshot, activate, rollback]
-        default: snapshot
-      sha:
-        description: Full protected main commit containing the reviewed dispatcher
-        type: string
-        required: true
+      phase: {description: 'Protected phase identified in the release approval', type: choice, options: [dry-run, activate, rollback], default: dry-run}
+      sha: {description: 'Full protected main commit containing the reviewed dispatcher', type: string, required: true}
 
-permissions:
-  contents: read
-  actions: read
-
-concurrency:
-  group: deploy-production
-  cancel-in-progress: false
-
+permissions: {contents: read, actions: read}
+concurrency: {group: deploy-production, cancel-in-progress: false}
 jobs:
   preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: {name: production-custody-check, deployment: false}
     steps:
-      - name: Require CI-green protected main and environment-scoped custody
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DISPATCH_SHA: ${{ inputs.sha }}
@@ -47,37 +33,27 @@ jobs:
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DISPATCH_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DISPATCH_SHA"
-
   production:
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
+    if: inputs.phase != 'dry-run'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {ref: '${{ inputs.sha }}', persist-credentials: false}
-      - name: Apply the sealed Subsonic phase
-        env:
+      - env:
           SUBSONIC_PHASE: ${{ inputs.phase }}
           SUBSONIC_DISPATCH_SHA: ${{ inputs.sha }}
           PRODUCTION_SUBSONIC_MODE: ${{ vars.PRODUCTION_SUBSONIC_MODE }}
           PRODUCTION_SUBSONIC_PLAN: ${{ vars.PRODUCTION_SUBSONIC_PLAN }}
           PRODUCTION_SUBSONIC_PLAN_SHA256: ${{ vars.PRODUCTION_SUBSONIC_PLAN_SHA256 }}
           PRODUCTION_SUBSONIC_WORKFLOW_SHA: ${{ vars.PRODUCTION_SUBSONIC_WORKFLOW_SHA }}
-          PRODUCTION_SUBSONIC_SESSION: ${{ inputs.phase != 'snapshot' && secrets.PRODUCTION_SUBSONIC_SESSION || '' }}
+          PRODUCTION_SUBSONIC_SESSION: ${{ secrets.PRODUCTION_SUBSONIC_SESSION }}
           PRODUCTION_SUBSONIC_INDEX_PEPPER: ${{ inputs.phase == 'activate' && secrets.PRODUCTION_SUBSONIC_INDEX_PEPPER || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
-          PRODUCTION_API_DEPLOY_TOKEN: ${{ inputs.phase != 'snapshot' && secrets.PRODUCTION_API_DEPLOY_TOKEN || '' }}
+          PRODUCTION_API_DEPLOY_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
           PRODUCTION_EDGE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
           PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
-        run: |
-          set -euo pipefail
-          node ci/production-subsonic.mjs | tee -a "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/subsonic-journal.jsonl"
-      - name: Save redacted phase receipt
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: production-subsonic-receipt-${{ github.run_id }}
-          path: ${{ runner.temp }}/subsonic-journal.jsonl
-          if-no-files-found: ignore
-          retention-days: 7
+        shell: bash
+        run: node ci/production-subsonic.mjs | tee -a "$GITHUB_STEP_SUMMARY"
