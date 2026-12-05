@@ -20,7 +20,9 @@ setting = subprocess.run(["git", "config", "--show-scope", "--get", "core.hooksP
 if setting.startswith("worktree\t"):
     scope, common = "--worktree", "--git-dir"
 hooks = Path(git("rev-parse", "--path-format=absolute", common)) / "nntune-hooks"
-tools = hooks / "tools"
+lockfile = Path("scripts/prepush-tools/package-lock.json")
+lock_bytes = lockfile.read_bytes()
+tools = hooks / "tools" / hashlib.sha256(lock_bytes).hexdigest()
 tools.mkdir(parents=True, exist_ok=True)
 
 with (hooks / "setup.lock").open("wb") as lock:
@@ -32,15 +34,14 @@ with (hooks / "setup.lock").open("wb") as lock:
     if hashlib.sha256(script).hexdigest() != "0325f46e76f948b66d1a4e78e14824138251f06b5da80bddf28efc0ddccd242d":
         raise SystemExit("setup: PR size checker digest mismatch")
 
-    lockfile = Path("scripts/prepush-tools/package-lock.json")
     installed = tools / "installed-lock.json"
-    if not installed.is_file() or installed.read_bytes() != lockfile.read_bytes():
+    if not installed.is_file() or installed.read_bytes() != lock_bytes:
         installed.unlink(missing_ok=True)
-        for file in (lockfile, lockfile.with_name("package.json")):
-            shutil.copyfile(file, tools / file.name)
+        (tools / lockfile.name).write_bytes(lock_bytes)
+        shutil.copyfile(lockfile.with_name("package.json"), tools / "package.json")
         subprocess.run(["npm", "ci", "--prefix", tools, "--ignore-scripts", "--no-audit",
                         "--no-fund"], check=True)
-        shutil.copyfile(lockfile, installed)
+        installed.write_bytes(lock_bytes)
 
     previous = Path(git("rev-parse", *([] if setting else ["--path-format=absolute"]),
                         "--git-path", "hooks"))

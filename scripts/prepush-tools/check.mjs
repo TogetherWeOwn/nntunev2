@@ -5,9 +5,13 @@ import { join } from 'node:path';
 const [tools, base, head, ...files] = process.argv.slice(2);
 const require = createRequire(join(tools, 'package.json'));
 const { ESLint } = require('eslint');
-const ts = require('@typescript-eslint/parser');
+const ts = require('@babel/eslint-parser');
 const svelte = require('svelte-eslint-parser');
 const prettier = require('prettier');
+const tsOptions = {
+  requireConfigFile: false,
+  babelOptions: { babelrc: false, configFile: false, parserOpts: { plugins: ['typescript'] } },
+};
 const eslint = new ESLint({
   overrideConfigFile: true,
   overrideConfig: [
@@ -15,10 +19,13 @@ const eslint = new ESLint({
       files: ['**/*.{js,mjs,ts,svelte}'],
       rules: { 'no-debugger': 'error', 'no-dupe-keys': 'error', 'no-unreachable': 'error' },
     },
-    { files: ['**/*.ts'], languageOptions: { parser: ts } },
+    { files: ['**/*.ts'], languageOptions: { parser: ts, parserOptions: tsOptions } },
     {
       files: ['**/*.svelte'],
-      languageOptions: { parser: svelte, parserOptions: { parser: ts } },
+      languageOptions: {
+        parser: svelte,
+        parserOptions: { ...tsOptions, parser: require.resolve('@babel/eslint-parser') },
+      },
     },
   ],
 });

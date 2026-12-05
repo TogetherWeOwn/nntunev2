@@ -75,7 +75,7 @@ and CI gates do not run locally.
 ### Setup
 
 ```sh
-# Install the pre-push checks once per clone. Linked T3 worktrees inherit them.
+# Install the pre-push checks. Rerun after scripts/prepush-tools/package-lock.json changes.
 scripts/setup
 # Web frontend
 cd apps/web && pnpm install --frozen-lockfile && cd ../..
