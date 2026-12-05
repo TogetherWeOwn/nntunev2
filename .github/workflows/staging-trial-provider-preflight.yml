@@ -54,11 +54,6 @@ jobs:
           package-manager-cache: false
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
-      - name: Restore Worker tool build cache saved by main CI
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - name: Install pinned Worker tools
         run: python3 -I .github/scripts/worker_tools.py install
       - name: Build the standalone probe

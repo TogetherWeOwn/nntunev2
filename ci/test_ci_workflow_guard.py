@@ -74,6 +74,13 @@ class GuardFixtures(unittest.TestCase):
 
 
 class TrustedPRRunnerTests(unittest.TestCase):
+    boat_accounts = """fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]')"""
+    boat_events = """contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)"""
+    boat_actors = f"contains({boat_accounts}, github.actor) && contains({boat_accounts}, github.triggering_actor)"
+    boat_guard = f"{boat_events} && {boat_actors}"
+    boat_switch = "vars.CI_HEAVY_RUNNER == 'boat' && 'boat'"
+    non_pr = f"{boat_guard} && {boat_switch}"
+
     def test_runner_selection_stays_scoped_to_trusted_prs(self):
         accounts = "fromJSON('[\"Rick7C2\", \"togetherweown[bot]\"]')"
         guard = (
@@ -94,7 +101,14 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
                 "web-build", "history-fixture", "web-a11y", "tail-projection",
                 "changed-lines-mutation", "ci-ok",
-            ), latest) | {"ci-commits": pinned},
+            ), f"{self.non_pr} || {latest}") | {
+                "ci-commits": f"{self.non_pr} || {pinned}",
+                "worker-wasm-budget": (
+                    f"{self.non_pr} || github.event_name == 'pull_request'"
+                    " && github.event.pull_request.head.repo.full_name == github.repository"
+                    " && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest'"
+                ),
+            },
             "gitleaks": {"gitleaks": latest},
             "migrations-staging": {"migrations-staging": latest},
             "pr-lint": {"pr-lint": pinned},
@@ -105,13 +119,80 @@ class TrustedPRRunnerTests(unittest.TestCase):
             selectors = {}
             for job_id, job in doc["jobs"].items():
                 runner = job.get("runs-on", job.get("with", {}).get("runs-on", ""))
-                # The existing WASM budget route has its own policy.
-                if job_id != "worker-wasm-budget" and "CI_BLACKSMITH_2VCPU" in runner:
+                if "CI_BLACKSMITH_2VCPU" in runner:
                     selectors[job_id] = runner
             with self.subTest(workflow=workflow):
                 self.assertEqual(selectors, {
                     job_id: "${{ " + expression + " }}" for job_id, expression in jobs.items()
                 })
+
+    def test_ci_uses_boat_for_trusted_events_without_exposing_fixture_secrets(self):
+        source = (ACTIONS / "ci.yml").read_text()
+        self.assertEqual(
+            {"pull_request", "push", "merge_group", "schedule", "workflow_dispatch"},
+            set(workflows(source)),
+        )
+        self.assertEqual(["main"], workflows(source)["push"]["branches"])
+        jobs = yaml.load(source, Loader=WorkflowLoader)["jobs"]
+        native = (
+            f"({self.boat_events} || (github.event_name == 'pull_request'"
+            " && github.event.pull_request.head.repo.full_name == github.repository"
+            f" && contains({self.boat_accounts}, github.event.pull_request.user.login)))"
+            f" && {self.boat_actors}"
+            f" && {self.boat_switch} || 'ubuntu-latest'"
+        )
+        for job_id, job in jobs.items():
+            with self.subTest(job=job_id):
+                if job_id == "public-pr-security":
+                    self.assertIn("uses", job)
+                    self.assertTrue(job["if"].startswith("github.event_name == 'pull_request' && "))
+                    continue
+                runner = job["runs-on"]
+                if self.boat_switch in runner:
+                    self.assertNotIn("environment", job)
+                    self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
+                if job_id == "billing-pool-fixture":
+                    self.assertEqual("ubuntu-26.04", runner)
+                elif "environment" in job or job_id in {
+                    "api-migrations", "mb-import", "worker-release-builds",
+                }:
+                    self.assertEqual("ubuntu-latest", runner)
+                elif job_id == "rust-test":
+                    self.assertEqual("${{ " + native + " }}", runner)
+                elif job_id == "database-bootstrap-fixture":
+                    self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-24.04' }}", runner)
+                elif "CI_BLACKSMITH_2VCPU" not in runner:
+                    self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", runner)
+
+    def test_protected_deploy_and_release_chains_stay_on_hosted_runners(self):
+        for workflow in ("deploy", "deploy-production", "e2e-staging", "release"):
+            source = (ACTIONS / f"{workflow}.yml").read_text()
+            for job_id, job in yaml.load(source, Loader=WorkflowLoader)["jobs"].items():
+                if "uses" in job:
+                    continue
+                with self.subTest(workflow=workflow, job=job_id):
+                    self.assertNotIn("CI_HEAVY_RUNNER", job["runs-on"])
+                    self.assertNotIn("boat", job["runs-on"])
+
+    def test_deploy_and_fixture_jobs_use_no_shared_build_caches(self):
+        workflows_to_check = ("ci", "deploy", "deploy-production", "staging-trial-provider-preflight", "release")
+        for workflow in workflows_to_check:
+            jobs = yaml.load((ACTIONS / f"{workflow}.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+            for job_id, job in jobs.items():
+                if workflow == "ci" and "environment" not in job:
+                    continue
+                for step in job.get("steps", []):
+                    action = step.get("uses", "").split("@", 1)[0].lower()
+                    inputs = step.get("with", {})
+                    with self.subTest(workflow=workflow, job=job_id, step=action or step.get("name")):
+                        self.assertNotIn(action, {
+                            "actions/cache", "actions/cache/restore", "actions/cache/save", "swatinem/rust-cache",
+                        })
+                        if action == "actions/setup-node":
+                            self.assertEqual("false", inputs.get("package-manager-cache"))
+                            self.assertNotIn("cache", inputs)
+                        elif action == "pnpm/action-setup":
+                            self.assertEqual("false", inputs.get("cache", "false"))
 
 
 class RequiredLintTests(unittest.TestCase):
