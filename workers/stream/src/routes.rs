@@ -2,9 +2,8 @@
 //!
 //! Portable core (no `worker` dependency) so native `cargo test` pins the
 //! exact statuses the wasm32-only [`crate::runtime`] adapter renders: the
-//! Worker's public fetch serves only the play route
-//! ([`decide_public_route`]; the grant-gated core is
-//! [`crate::play_route`]) and stays `404` for everything else, and the pool
+//! Worker's public fetch serves playback and forwards the source callback
+//! ([`decide_public_route`]) and stays `404` for everything else. The pool
 //! routes answer `404` off-route, `400` without an owner-named instance,
 //! and retryable `503` until provider configuration is wired. A status
 //! change here (including the `503` → `200` mutant) turns the native suite
@@ -39,6 +38,8 @@ pub const PLAY_METHOD: &str = "GET";
 /// Play route: path prefix the public Worker fetch serves; the remainder
 /// is the track id (`/play/<track_id>`).
 pub const PLAY_PATH_PREFIX: &str = "/play/";
+/// Exact public path forwarded to the API's signed source callback handler.
+pub const SOURCE_CALLBACK_PATH: &str = "/v1/internal/request-fulfilment/source-callback";
 
 /// Public Worker fetch decision for every non-play request.
 pub const PUBLIC_FETCH_STATUS: u16 = 404;
@@ -181,6 +182,8 @@ pub enum PublicRoute {
     /// The play route for this track (`GET /play/<track_id>`); grant
     /// verification and serving are `crate::play_route`'s.
     Play { track_id: String },
+    /// The API verifies this notice and updates its owner request queue.
+    SourceCallback,
     /// Everything else: the [`decide_public_fetch`] `404`.
     NotFound,
 }
@@ -194,10 +197,12 @@ pub fn parse_play_path(path: &str) -> Option<String> {
     crate::meter::is_valid_key_field(track_id, 512).then(|| track_id.to_string())
 }
 
-/// Decide what one public Worker fetch request runs: the play route, or
-/// the `404`. Exact `GET` + play path only — the Durable Object routes
-/// are never public, and no other method serves audio.
+/// Decide what one public Worker fetch request runs. Playback accepts GET,
+/// the source callback accepts POST, and the Durable Object routes stay private.
 pub fn decide_public_route(method: &str, path: &str) -> PublicRoute {
+    if method == "POST" && path == SOURCE_CALLBACK_PATH {
+        return PublicRoute::SourceCallback;
+    }
     if method != PLAY_METHOD {
         return PublicRoute::NotFound;
     }
@@ -243,6 +248,26 @@ mod tests {
     #[test]
     fn public_fetch_stays_not_found() {
         assert_eq!(decide_public_fetch(), (404, "not found"));
+    }
+
+    #[test]
+    fn public_callback_route_requires_exact_post_path() {
+        assert_eq!(
+            decide_public_route("POST", SOURCE_CALLBACK_PATH),
+            PublicRoute::SourceCallback
+        );
+        for (method, path) in [
+            ("GET", SOURCE_CALLBACK_PATH),
+            ("HEAD", SOURCE_CALLBACK_PATH),
+            ("POST", "/v1/internal/request-fulfilment/source-callback/"),
+            (
+                "POST",
+                "/v1/internal/request-fulfilment/source-callback-extra",
+            ),
+            ("POST", "/v1/track-requests"),
+        ] {
+            assert_eq!(decide_public_route(method, path), PublicRoute::NotFound);
+        }
     }
 
     #[test]
