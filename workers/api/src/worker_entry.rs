@@ -8656,6 +8656,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+        .map_err(|_| self.statement_failed("api.db.statement_failed.reap_unverified_users"))
     }
 }
 
