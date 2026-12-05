@@ -30,6 +30,8 @@ mod mirror_postgres_tests;
 mod mirror_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+pub(crate) mod music_fixture;
 mod postgres;
 #[cfg(all(test, feature = "postgres-tests"))]
 mod postgres_tests;

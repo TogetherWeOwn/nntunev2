@@ -10291,6 +10291,27 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     } else {
         None
     };
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    use crate::request_fulfilment::music_fixture;
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let music_fixture = if path == music_fixture::PATH {
+        let production_origin = req
+            .url()
+            .ok()
+            .is_some_and(|url| url.origin().ascii_serialization() == "https://nntune.com");
+        let plan = (req.method() == Method::Post && production_origin)
+            .then(|| music_fixture::Plan::load(&env, &config, now_millis() / 1000))
+            .flatten();
+        let Some(plan) = plan else {
+            return finish_early(
+                render(&handlers::not_found(), &[], &trace_id),
+                "music_fixture",
+            );
+        };
+        Some(plan)
+    } else {
+        None
+    };
     // Classify the body source from the actual runtime request, then
     // collect through the tested seam: a legitimate bodyless request
     // (`inner().body()` is `None`; `stream()` would error for it too) is
@@ -10307,6 +10328,12 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let body_cap = trial
         .as_ref()
         .map_or(body_cap, |selection| selection.target().fixture.bytes());
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    let body_cap = if music_fixture.is_some() {
+        music_fixture::BODY_CAP
+    } else {
+        body_cap
+    };
     let collected = collect_worker_body(&mut req, body_cap).await;
     let mut headers_map = read_dispatch_headers(req.headers());
     // Header-only bearer transports (ADR 0010 native keys, the QA seam
@@ -10426,6 +10453,16 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
         collected,
         request,
         async |collected_request| {
+            #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+            if let Some(plan) = music_fixture.as_ref() {
+                return boxed(handlers::publish_music_fixture(
+                    &ctx,
+                    collected_request,
+                    &env,
+                    plan,
+                ))
+                .await;
+            }
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
             if let Some(selection) = trial.as_ref() {
                 return boxed(handlers::private_trial::upload(

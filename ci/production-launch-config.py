@@ -147,6 +147,10 @@ def api_config(env, *, verified_hyperdrive_ids):
         if not (ingest_arm and variables["PRIVATE_PLAYBACK_ENABLED"] == "true"):
             raise ValueError("Headless playback needs the ingest and playback arms")
         variables.update(HEADLESS_PLAYBACK="1", STREAM_PUBLIC_ORIGIN=STREAM_ORIGIN)
+    if fixture_arm:
+        if "HEADLESS_PLAYBACK" in variables:
+            raise ValueError("MUSIC-P1 fixture needs headless playback off")
+        variables["MUSIC_P1_FIXTURE_ENABLED"] = "1"
     if switch(env, "PRODUCTION_SUBSONIC_ENABLED"):
         variables["SUBSONIC_REST_ENABLED"] = "1"
     if fulfilment_arm or fixture_arm:
@@ -336,6 +340,22 @@ def coarmed_storage(env, secrets):
         raise ValueError("Co-armed ingest and playback require distinct libraries")
 
 
+def music_fixture_plan(env, cohort):
+    raw = env.get("PRODUCTION_MUSIC_P1_FIXTURE_PLAN", "")
+    try:
+        plan = json.loads(raw) if len(raw.encode()) <= 4096 else None
+    except (UnicodeError, ValueError):
+        plan = None
+    now = int(time.time())
+    if not (isinstance(plan, dict) and set(plan) == {"owner", "expires_at", "tracks"}
+            and plan["owner"] == cohort["owner_user_id"]
+            and type(plan["expires_at"]) is int and now < plan["expires_at"] <= now + 1800
+            and plan["expires_at"] <= cohort["expires_at"]
+            and isinstance(plan["tracks"], list) and len(plan["tracks"]) == 2):
+        raise ValueError("MUSIC-P1 fixture plan is invalid")
+    return raw
+
+
 def kofra_secrets(env, worker, config):
     fields = {"ACCESS_KEY_ID": r"[a-zA-Z0-9]{1,128}", "SECRET_ACCESS_KEY": r"[!-~]{1,256}"}
     variables = config["vars"]
@@ -350,6 +370,8 @@ def kofra_secrets(env, worker, config):
         secrets.update(playback_secrets(env))
     if worker == "api" and variables.get("PRIVATE_PLAYBACK_ENABLED") == "true":
         secrets["PRIVATE_LISTENING_COHORT"] = listening_cohort(env)
+        if variables.get("MUSIC_P1_FIXTURE_ENABLED") == "1":
+            secrets["MUSIC_P1_FIXTURE_PLAN"] = music_fixture_plan(env, json.loads(secrets["PRIVATE_LISTENING_COHORT"]))
         if "PROGRAMMATIC_INGEST_POLICY" in secrets:
             coarmed_storage(env, secrets)
     if not secrets:
