@@ -146,9 +146,11 @@ const GLOBAL_SCOPE_KEY: &str = "global";
 /// `worker_entry`) and the statement-shape test below. The purpose literal must stay
 /// `PURPOSE_REGISTER` (`'register'`): reaping on `'login'` would delete
 /// never-completed signups on the wrong ceremony. Exemptions (credentials,
-/// unexpired register challenges, legacy vault marker, sessions, unexpired magic links)
-/// must stay in sync with the `FakeStore` mirror. Accounts with a
-/// scheduled deletion (`deleting_at IS NOT NULL`) are also exempt: they
+/// unexpired register challenges, legacy vault marker, sessions, unexpired
+/// magic links and library rows) must stay in sync with the `FakeStore`
+/// mirror. The library FK (migration 0035) prevents deleting accounts that
+/// own library rows. Accounts with a scheduled deletion
+/// (`deleting_at IS NOT NULL`) are also exempt: they
 /// are owned by the deletion executor, and their `delete_operations`
 /// row's `ON DELETE RESTRICT` FK would otherwise abort the whole reap
 /// (`FakeStore` mirrors this through `deleting_users`). Admin accounts
@@ -172,6 +174,8 @@ fn unverified_user_filter() -> String {
          AND NOT users.legacy_vault_established \
          AND NOT EXISTS (SELECT 1 FROM sessions \
                          WHERE sessions.user_id = users.id) \
+         AND NOT EXISTS (SELECT 1 FROM public.library \
+                         WHERE library.user_id = users.id) \
          AND NOT EXISTS (SELECT 1 FROM magic_link_tokens \
                          WHERE magic_link_tokens.user_id = users.id \
                            AND magic_link_tokens.expires_at > $3)",
@@ -4048,19 +4052,16 @@ where
     // precisely because it is resuming). The post-insert revalidation
     // below heals that race by recreating the user under the same id, so
     // a resumed signup survives concurrent cleanup (client retries also
-    // recreate it; see migration 0006 FK note).
-    if ctx
+    // recreate it; see migration 0006 FK note). Reaping is housekeeping:
+    // the store logs a failed batch and signup can still proceed.
+    let _ = ctx
         .store
         .reap_unverified_users(
             ctx.now,
             UNVERIFIED_USER_TTL_SECS,
             existing.as_ref().map(|user| user.id.as_str()),
         )
-        .await
-        .is_err()
-    {
-        return internal();
-    }
+        .await;
     if ctx.store.prune_expired_challenges(ctx.now).await.is_err() {
         return internal();
     }
@@ -10694,6 +10695,7 @@ pub(crate) mod tests {
         /// fenced writers refuse them, mirroring the production SQL.
         deleting_users: RefCell<std::collections::HashSet<String>>,
         fail_deleting_probe: RefCell<bool>,
+        fail_unverified_user_reap: std::cell::Cell<bool>,
         mark_deleting_after_next_probe: std::cell::Cell<bool>,
         /// Mirror of the daily ingest-job count, keyed by
         /// `(user_id, UTC epoch day)`: the epoch-day key matches the
@@ -12356,6 +12358,9 @@ pub(crate) mod tests {
             ttl_secs: u64,
             protected_user_id: Option<&str>,
         ) -> Result<(), StoreError> {
+            if self.fail_unverified_user_reap.get() {
+                return Err(StoreError);
+            }
             // Mirror `reap_unverified_users_sql`: a prior session or legacy
             // vault marker protects the account even without a passkey.
             let cutoff = now.saturating_sub(ttl_secs);
@@ -12394,6 +12399,7 @@ pub(crate) mod tests {
                 .map(|(id, _)| id.clone())
                 .collect();
             let deleting_users = self.deleting_users.borrow();
+            let library = self.catalogue_library.borrow();
             self.users.borrow_mut().retain(|_, user| {
                 user.created_at > cutoff
                     || deleting_users.contains(&user.id)
@@ -12403,6 +12409,7 @@ pub(crate) mod tests {
                     || marked_users.contains(&user.id)
                     || session_owners.contains(&user.id)
                     || magic_owners.contains(&user.id)
+                    || library.get(&user.id).is_some_and(|rows| !rows.is_empty())
                     || protected_user_id == Some(user.id.as_str())
             });
             Ok(())
@@ -33831,6 +33838,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn register_start_stores_challenge_when_unverified_user_reap_fails() {
+        let h = harness();
+        h.store.fail_unverified_user_reap.set(true);
+
+        let response = h.call(
+            "POST",
+            "/v1/auth/passkey/register/start",
+            serde_json::json!({"email": "fresh@example.com"}),
+        );
+
+        assert_eq!(response.status, 200, "{}", response.body);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let challenge_id = body["challenge"].as_str().unwrap();
+        let challenge = block_on(h.store.challenge_by_id(challenge_id))
+            .unwrap()
+            .unwrap();
+        let user = block_on(h.store.user_by_email("fresh@example.com"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(challenge.user_id.as_deref(), Some(user.id.as_str()));
+        assert_eq!(challenge.purpose, PURPOSE_REGISTER);
+    }
+
+    #[test]
     fn register_start_reaper_preserves_resumed_and_active_signups() {
         let h = harness();
         let stale_at = NOW.saturating_sub(UNVERIFIED_USER_TTL_SECS + 1);
@@ -33927,6 +33958,7 @@ pub(crate) mod tests {
             "NOT EXISTS (SELECT 1 FROM auth_challenges",
             "AND NOT users.legacy_vault_established",
             "NOT EXISTS (SELECT 1 FROM sessions",
+            "NOT EXISTS (SELECT 1 FROM public.library WHERE library.user_id = users.id)",
             "NOT EXISTS (SELECT 1 FROM magic_link_tokens",
         ] {
             assert!(sql.contains(predicate), "reap must include `{predicate}`");

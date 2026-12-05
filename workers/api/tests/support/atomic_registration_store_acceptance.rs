@@ -1853,6 +1853,53 @@ fn postgres_reap_preserves_admin_stub_accounts() {
 
 #[test]
 #[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_reap_skips_users_with_library_rows() {
+    run_test(async {
+        let mut reaper = connect().await;
+        let mut other_rows = connect().await;
+        let isolation = other_rows
+            .transaction()
+            .await
+            .expect("isolate prior fixtures");
+        isolation
+            .query("SELECT id FROM users FOR UPDATE SKIP LOCKED", &[])
+            .await
+            .expect("protect prior disposable fixtures from this case");
+
+        let prefix = format!("reap-library-{:016x}", rand::random::<u64>());
+        let library_owner = format!("{prefix}-owner");
+        let abandoned = format!("{prefix}-abandoned");
+        for id in [&library_owner, &abandoned] {
+            reaper
+                .execute(
+                    "INSERT INTO users (id, email, created_at) VALUES ($1, $2, $3)",
+                    &[
+                        id,
+                        &format!("{id}@example.com"),
+                        &((NOW - 2 * REAP_TTL) as i64),
+                    ],
+                )
+                .await
+                .expect("seed aged stub user");
+        }
+        reaper
+            .execute(
+                "INSERT INTO public.library (idempotency_key, job_id, user_id) VALUES ($1, $1, $2)",
+                &[&prefix, &library_owner],
+            )
+            .await
+            .expect("seed the row with the restrictive foreign key from migration 0035");
+
+        reap_unverified_users_on(&mut reaper, REAP_NOW, REAP_TTL, None)
+            .await
+            .expect("the library foreign key must not abort the reaper batch");
+        assert_eq!(user_count(&reaper, &library_owner).await, 1);
+        assert_eq!(user_count(&reaper, &abandoned).await, 0);
+    });
+}
+
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
 fn postgres_admin_role_change_on_a_deleting_subject_writes_nothing() {
     run_test(async {
         let mut client = connect().await;
