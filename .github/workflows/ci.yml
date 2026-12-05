@@ -252,6 +252,8 @@ jobs:
         run: python3 .github/scripts/test_check_advisory_expiry.py
       - name: Enforce advisory expiry
         run: python3 .github/scripts/check_advisory_expiry.py
+      - name: Test the scheduled main cargo-deny workflow matches this job
+        run: python3 .github/scripts/test_cargo_deny_main_workflow.py
       - name: Install Rust stable
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -361,6 +363,8 @@ jobs:
         run: python3 .github/scripts/public_text_lint.py
       - name: Verify the local pre-push hook is executable and dispatches checks
         run: python3 .github/scripts/test_prepush.py
+      - name: Verify the pre-push rebase hint for lockfiles changed on main
+        run: python3 .github/scripts/test_prepush_lockfile_hint.py
       - name: Lint tracked files for clean-room guardrail shapes
         run: python3 .github/scripts/clean_room_lint.py
       - name: Unit-test the clean-room lint

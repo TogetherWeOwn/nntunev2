@@ -55,6 +55,23 @@ def scan_secrets(base, head):
             raise ValueError(f"Gitleaks did not confirm scanning {count} commits")
 
 
+def lockfiles_changed_on_main(base, main="origin/main"):
+    """Return Cargo.lock paths that main changed after the branch's merge base."""
+    names = git("diff", "--no-renames", "--name-only", "-z", base, main, "--", ":(glob)**/Cargo.lock")
+    return [os.fsdecode(name) for name in names.split(b"\0") if name]
+
+
+def hint_rebase_for_lockfiles(base, main="origin/main"):
+    """Tell the agent to rebase when main moved a lockfile (advisory, yanked-crate fixes)."""
+    changed = lockfiles_changed_on_main(base, main)
+    if changed:
+        print(f"pre-push: hint: rebase on {main} (git fetch origin main && git rebase {main}). "
+              f"It changed {', '.join(changed)} after this branch's base, so cargo-deny and "
+              "lockfile checks here may fail on a dependency problem that main already fixed.",
+              file=sys.stderr, flush=True)
+    return changed
+
+
 def check_migrations(base, head, paths):
     changed = git("log", "--full-history", "--format=%H", "-1", f"{base}..{head}",
                   "--", "migrations/")
@@ -146,6 +163,7 @@ def main():
         raise ValueError("commit or stash local changes before running the pre-push checks")
     base = git("merge-base", "origin/main", head).decode().strip()
     print(f"pre-push: checking {base[:12]}..{head[:12]} against origin/main", flush=True)
+    hint_rebase_for_lockfiles(base)
     hooks = Path(os.fsdecode(git("rev-parse", "--path-format=absolute",
                                 "--git-path", "hooks").rstrip(b"\n")))
     if not (hooks / "setup.lock").is_file():
