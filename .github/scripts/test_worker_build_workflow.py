@@ -756,8 +756,17 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         items = {step.splitlines()[0].removeprefix("      - name: "): step for step in steps(ci)}
         exclusion = items["Exclude owned transport test entry points from release Wasm"]
         self.assertIn("if: matrix.leg == 'bundles'", exclusion)
-        self.assertIn("workers/api/build/index_bg.wasm", exclusion)
-        self.assertIn('test "$?" -eq 1', exclusion)
+        command = dedent(exclusion.split("        run: |\n", 1)[1])
+        for contents, expected in ((b"\x00asm", 0), (b"\x00asm\x00owned-drive-ok:5", 1), (None, 1)):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as root:
+                bundle = Path(root) / "workers/api/build/index_bg.wasm"
+                if contents is not None:
+                    bundle.parent.mkdir(parents=True)
+                    bundle.write_bytes(contents)
+                result = subprocess.run(
+                    ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
         owned = items["Exercise owned transport in a separate test Worker"]
         self.assertIn("if: matrix.leg == 'trial'", owned)
         self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned)

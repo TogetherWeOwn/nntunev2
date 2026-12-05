@@ -349,7 +349,21 @@ class MigrationMatrixTests(unittest.TestCase):
         steps = {step["name"]: step for step in migration["steps"] if "name" in step}
         regression = steps["Run migration tests and verify the scoped reservation fixture"]
         self.assertEqual(regression["if"], "matrix.leg == 'schema'")
-        self.assertIn("grep -Fxq 'test (hosted): ingest_session_reserve passed'", regression["run"])
+        reservation_passed = "test (hosted): ingest_session_reserve passed"
+        for output, status, expected in (
+            (reservation_passed, 0, 0),
+            ("migration tests passed", 0, 1),
+            (reservation_passed, 2, 2),
+        ):
+            with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as root:
+                fixture = Path(root) / "workers/api/tests/run_migration_tests.sh"
+                fixture.parent.mkdir(parents=True)
+                fixture.write_text(f"printf '%s\\n' '{output}'\nexit {status}\n", encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-e", "-c", regression["run"]], cwd=root,
+                    env={**os.environ, "RUNNER_TEMP": root}, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
         apply = steps["Apply migrations for native acceptance and mutation tests"]
         self.assertEqual(apply["if"], "matrix.leg != 'schema'")
         self.assertEqual(apply["run"], "bash workers/api/tests/run_migration_tests.sh --migrate-only")
