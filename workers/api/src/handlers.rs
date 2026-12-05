@@ -10783,6 +10783,8 @@ pub(crate) mod tests {
         track_plan_features: RefCell<Vec<crate::track_requests::PlanFeatureRow>>,
         track_requests: RefCell<Vec<crate::track_requests::TrackRequestRow>>,
         track_supporters: RefCell<Vec<(String, String, u64)>>,
+        /// Fulfilment job state by request id.
+        track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
@@ -13433,6 +13435,19 @@ pub(crate) mod tests {
                     supporters: supporters.iter().filter(|s| s.0 == row.id).count() as u32,
                     ..row.clone()
                 })
+                .collect())
+        }
+        async fn member_request_job_states(
+            &self,
+            user_id: &str,
+        ) -> Result<HashMap<String, String>, StoreError> {
+            let supporters = self.track_supporters.borrow();
+            Ok(self
+                .track_job_states
+                .borrow()
+                .iter()
+                .filter(|(id, _)| supporters.iter().any(|s| &s.0 == *id && s.1 == user_id))
+                .map(|(id, state)| (id.clone(), state.clone()))
                 .collect())
         }
         async fn create_track_request(

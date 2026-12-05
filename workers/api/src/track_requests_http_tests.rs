@@ -877,6 +877,34 @@ fn paid_mode_opens_requests_to_paid_members_and_counts_them_down() {
 }
 
 #[test]
+fn paid_mode_keeps_admin_routes_and_owner_limits_with_the_owner() {
+    let mut h = enabled();
+    h.config.track_requests_owner = Some("owner".into());
+    h.config.track_requests_paid = true;
+    seed_user(&h, "plus", "paid@example.test");
+    paid(&h, "plus", "plus");
+    let member = magic_login(&h, "paid@example.test");
+    let other = seed_admin(&h, "other", "other@example.test");
+    for (method, path, payload) in routes() {
+        assert_eq!(send(&h, method, &path, payload_of(payload), &other).status, 404, "{path}");
+    }
+    let owner = seed_admin(&h, "owner", "owner@example.test");
+    let tier = json!({"enabled": true, "monthly_quota": 5, "expected_revision": 0});
+    let set = put(&h, "/v1/admin/plan-features/max/track_requests", Some(tier), &owner);
+    assert_eq!(set.status, 200, "{}", set.body);
+    // A member's open request is not the owner's to join.
+    assert_eq!(ask(&h, &member, "recording", SONG_A).status, 201);
+    let shared = ask(&h, &owner, "recording", SONG_A);
+    assert_eq!((shared.status, body(&shared)["code"].clone()), (409, json!("conflict")));
+    // Member progress follows the request's fulfilment job.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
+    let id = me["requests"][0]["id"].as_str().unwrap().to_string();
+    h.store.track_job_states.borrow_mut().insert(id, "pulling".into());
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
+    assert_eq!(me["requests"][0]["progress"], "fetching");
+}
+
+#[test]
 fn members_see_four_plain_progress_stages() {
     use crate::track_requests::member_stage;
     assert_eq!(member_stage("open", None), "queued");

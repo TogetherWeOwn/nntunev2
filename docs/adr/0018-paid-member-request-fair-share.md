@@ -55,5 +55,9 @@ the cap at the source is then a variable change and a redeploy.
 - Admission, not the tick order, carries fairness: the tick keeps its
   priority-then-age order, and the pipeline it sees stays short.
 - The auto-popular feed keeps its own cap and lower priority.
+- Admin routes, unlimited requests and retry stay with the configured
+  owner; other admins get the member's 404. The owner cannot join a
+  request a member already holds, so the owner's progress view and retry
+  never cover member requests.
 - In member mode, the source's completion callback cannot see non-owner
   jobs, so those jobs rely on the normal poll.

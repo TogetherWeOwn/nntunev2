@@ -84,7 +84,8 @@ fn object_body<T: for<'de> Deserialize<'de>>(req: &Request) -> Option<T> {
 }
 
 fn owner_matches(config: &Config, user_id: &str, admin: bool) -> bool {
-    if config.track_requests_paid {
+    // Paid mode opens requests to members only; admin routes stay owner-only.
+    if config.track_requests_paid && !admin {
         return true;
     }
     // The native handler harness also exercises the dormant legacy policies.

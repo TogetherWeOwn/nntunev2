@@ -398,8 +398,7 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .ok()
         .map(|value| value.to_string());
     config.track_requests_owner = track_requests_owner(enabled, owner);
-    config.track_requests_paid =
-        enabled && env_string(env, "REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1");
+    config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
     config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
@@ -413,6 +412,10 @@ fn track_requests_owner(enabled: bool, owner: Option<String>) -> Option<String> 
 fn track_requests_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup("TRACK_REQUESTS_ENABLED").as_deref() == Some("1")
         || lookup(crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
+}
+
+fn track_requests_paid(enabled: bool, lookup: impl Fn(&str) -> Option<String>) -> bool {
+    enabled && lookup("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
 }
 
 fn apply_paid_billing_config(
@@ -13169,6 +13172,14 @@ mod tests {
             for owner in [None, Some(""), Some(" "), Some("owner")] {
                 let configured = track_requests_owner(enabled, owner.map(str::to_owned));
                 assert_eq!(configured.is_some(), expected && owner == Some("owner"));
+            }
+            for switched_on in [true, false] {
+                let paid = track_requests_paid(switched_on, |name| {
+                    (name == "REQUEST_FULFILMENT_PAID_MEMBERS")
+                        .then(|| value.map(str::to_owned))
+                        .flatten()
+                });
+                assert_eq!(paid, switched_on && expected, "paid {value:?}");
             }
         }
         assert!(track_requests_enabled(|name| {
