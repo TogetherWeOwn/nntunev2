@@ -12,7 +12,7 @@
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import PlaybackSpeedControl from '#lib/player/PlaybackSpeedControl.svelte';
 	import SleepTimerControls from '#lib/player/SleepTimerControls.svelte';
-	import CurrentTrackFavorite from '#lib/player/CurrentTrackFavorite.svelte';
+	import ExpandedTrackFavorite from '#lib/player/ExpandedTrackFavorite.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
 	import { currentTrack, shuffleUpcoming } from '#lib/player/queue.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
@@ -22,7 +22,7 @@
 
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
-	const { queue, media, currentFavorite } = player;
+	const { queue, media } = player;
 	const { absoluteSeek, playbackStatus, repeat, speed, sleepTimer } = media;
 	const speedState = speed.state;
 	const track = $derived(currentTrack($queue));
@@ -154,7 +154,7 @@
 							</p>
 						{/if}
 						{#if streamUrl || player.privateListening}
-							<div class="favorite"><CurrentTrackFavorite {currentFavorite} snapshot={$queue} compact /></div>
+							<div class="favorite"><ExpandedTrackFavorite /></div>
 						{/if}
 					</div>
 					{#if streamUrl || player.privateListening}
