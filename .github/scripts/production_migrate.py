@@ -279,6 +279,13 @@ def set_bootstrap_owner_role(connection, invite_hash, deadline, backup_at, *, re
                jsonb_build_object('old', '{old_role}', 'new', '{new_role}', 'via', 'protected-owner-bootstrap',
                                   'invite_id', invite_id)
         FROM changed RETURNING 'ok';
+        DO $owner_window$
+        BEGIN
+            IF extract(epoch FROM clock_timestamp()) >= {deadline} THEN
+                RAISE EXCEPTION 'Protected owner bootstrap window ended';
+            END IF;
+        END
+        $owner_window$;
     """, single_transaction=True)
     if changed.strip() != "ok":
         raise ValueError("Protected owner bootstrap preconditions refused")

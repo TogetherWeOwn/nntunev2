@@ -46,7 +46,7 @@ def render_scope(environment, library):
     END IF;"""
 
 
-def render_admissions(root, env, environment, library, deadline):
+def render_admissions(root, env, environment, library, deadline, now):
     raw = env["PRODUCTION_MUSIC_P1_ADMISSION"]
     if len(raw) > 8192:
         raise ValueError("Fixture admission is too large")
@@ -57,6 +57,24 @@ def render_admissions(root, env, environment, library, deadline):
     invite = plan["invite_id"]
     if type(invite) is not int or not 1 <= invite < 2**63 or set(plan["tracks"]) != TONES.keys():
         raise ValueError("Fixture invite or tracks refused")
+    raw_cohort = env["PRODUCTION_PRIVATE_LISTENING_COHORT"]
+    if len(raw_cohort.encode()) > 1024:
+        raise ValueError("Fixture cohort is too large")
+    cohort = json.loads(raw_cohort, object_pairs_hook=unique_fields)
+    if not isinstance(cohort, dict) or set(cohort) != {"owner_user_id", "invite_ids", "expires_at", "library_scope"}:
+        raise ValueError("Invalid fixture cohort fields")
+    allowed_invites, expires_at = cohort["invite_ids"], cohort["expires_at"]
+    if (
+        cohort["owner_user_id"] != plan["issuer"]
+        or cohort["library_scope"] != {"environment_id": environment, "library_id": library}
+        or not isinstance(allowed_invites, list)
+        or not 1 <= len(allowed_invites) <= 8
+        or any(type(value) is not int or not 1 <= value < 2**63 for value in allowed_invites)
+        or invite not in allowed_invites
+        or type(expires_at) is not int or not now < expires_at < 2**63
+    ):
+        raise ValueError("Protected listening cohort does not admit the fixture recipient")
+    deadline = min(deadline, expires_at)
     config = pin(env["PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION"])
     root_version = pin(env["PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION"])
     admission_sql = (root / "workers/api/src/private_library_admit.sql").read_text()
@@ -76,7 +94,7 @@ def render_admissions(root, env, environment, library, deadline):
         checks.append(f"""
     IF NOT EXISTS (
         SELECT FROM public.catalogue_s3_sources s
-        JOIN public.ingest_jobs j ON j.id = s.source_job_id
+        JOIN public.ingest_jobs j ON (j.id, j.accepted_seq) = (s.source_job_id, s.accepted_seq)
         JOIN public.tracks t ON t.id = s.track_id
         JOIN public.storage_validated_digest_winners w USING (object_id)
         JOIN public.storage_validated_digest_references r
@@ -93,7 +111,7 @@ def render_admissions(root, env, environment, library, deadline):
           AND i.provider_configuration_version_id = '{config}' AND w.root_version_id = '{root_version}'
           AND l.s3_bucket = 'nntune-prod' AND l.s3_version_id = {version}
           AND inventory.media_version = l.s3_version_id AND w.plaintext_sha256 = decode('{digest}', 'hex')
-        FOR SHARE OF s
+        FOR SHARE OF s, j, t, w
     ) THEN
         RAISE EXCEPTION 'Pinned music fixture publication unavailable';
     END IF;
@@ -122,7 +140,7 @@ def render_admissions(root, env, environment, library, deadline):
         WHERE user_id = {recipient} AND max_concurrent_streams = 3 FOR SHARE
     ) THEN
         RAISE EXCEPTION 'Existing service plan differs';
-    END IF;"""
+    END IF;""", deadline
 
 
 def apply(root, env, *, now=time.time, query=psql):
@@ -138,7 +156,7 @@ def apply(root, env, *, now=time.time, query=psql):
             raise ValueError("Fixture admission secret must be absent during scope setup")
         mutation = render_scope(environment, library)
     elif phase == "music-fixture-admit":
-        mutation = render_admissions(root, env, environment, library, deadline)
+        mutation, deadline = render_admissions(root, env, environment, library, deadline, int(now()))
     else:
         raise ValueError("Unknown fixture phase")
     database_oid = int(env["PRODUCTION_DATABASE_OID"])

@@ -77,17 +77,19 @@ def run_owner_invitation_rotation_case(env, previous, row):
         INSERT INTO public.users (id, email, created_at) VALUES ('member', 'member@example.test', 1);
     """)
 
-    def rotate(phase, *, receipt_phase=None, replacement=digest):
+    def rotate(phase, *, receipt_phase=None, replacement=digest, pending_migration=False):
         authorization = {
             "PHASE": phase,
             "PRODUCTION_DATABASE_OID": oid,
             "PRODUCTION_OWNER_INVITE_ROTATION_SHA256": f"{previous}:{replacement}",
         }
         target = (None, {"phase": receipt_phase or phase}, None, env, int(time.time()) + 60)
+        ledger_error = ValueError("Migration ledger incomplete") if pending_migration else None
         with patch.object(production_migrate, "DATABASE", TEST_DB), \
                 patch.object(production_migrate, "successor_target", return_value=target), \
-                patch.object(production_migrate, "ledger_prefix"):
+                patch.object(production_migrate, "ledger_prefix", side_effect=ledger_error) as ledger:
             production_migrate.rotate_bootstrap_invite(authorization)
+            ledger.assert_called_once_with(None, env, apply_migration.psql, complete=True)
 
     def expect_refused(phase, **options):
         before = row()
@@ -100,6 +102,7 @@ def run_owner_invitation_rotation_case(env, previous, row):
 
     reissue, revoke = "owner-invite-reissue", "owner-invite-revoke"
     expect_refused(reissue, receipt_phase=revoke)
+    expect_refused(reissue, pending_migration=True)
     expect_refused(revoke, replacement=competing)
     rotate(reissue)
     issued = row()

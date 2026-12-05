@@ -207,8 +207,10 @@ class Workflow(unittest.TestCase):
         self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}\n"
                       "          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
         self.assertIn("HAS_MUSIC_ADMISSION: ${{ secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' }}", block)
-        self.assertIn("secrets.PRODUCTION_MUSIC_P1_ADMISSION != ''",
-                      step("Require no repository or organization database custody"))
+        probe = step("Require no repository or organization release custody")
+        for secret in ("PRODUCTION_MUSIC_P1_ADMISSION", "PRODUCTION_MUSIC_P1_FIXTURE_PLAN",
+                       "PRODUCTION_PRIVATE_LISTENING_COHORT"):
+            self.assertIn(f"secrets.{secret} != ''", probe)
         base = {"ACCEPTED_SHA": SHA, "DEPLOY_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ENV": os.devnull}
         cases = (
             ("app-migrate", "true", "true", "false", True),
@@ -237,20 +239,28 @@ class Workflow(unittest.TestCase):
                    "HAS_MUSIC_ADMISSION": str(music).lower(), "HAS_INVITE_ROTATION": str(rotation).lower()}
             with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
+                if ok:
+                    wrong_invite = {**env, "HAS_OWNER_INVITE": "false" if invite == "true" else "true"}
+                    self.assertNotEqual(run_script(block, wrong_invite, tmp).returncode, 0)
                 self.assertNotEqual(run_script(block, env | {"HAS_MUSIC_ADMISSION": str(not music).lower()}, tmp).returncode, 0)
                 self.assertNotEqual(run_script(block, env | {"HAS_INVITE_ROTATION": str(not rotation).lower()}, tmp).returncode, 0)
 
     def test_database_change_runs_only_the_admitted_operation(self):
         block = step("Apply the authorized app database change inside the reviewed backup window")
-        for phase, command in (("app-migrate", "production_migrate.py successor"),
-                               ("owner-bootstrap", "production_migrate.py owner-bootstrap"),
-                               ("owner-bootstrap-restore", "production_migrate.py owner-bootstrap-restore"),
-                               ("owner-invite-reissue", "production_migrate.py owner-invite"),
-                               ("owner-invite-revoke", "production_migrate.py owner-invite"),
-                               ("music-fixture-scope", "production_music_fixture.py"),
-                               ("music-fixture-admit", "production_music_fixture.py")):
+        commands = {
+            "app-migrate": "production_migrate.py successor",
+            "owner-bootstrap": "production_migrate.py owner-bootstrap",
+            "owner-bootstrap-restore": "production_migrate.py owner-bootstrap-restore",
+            "owner-invite-reissue": "production_migrate.py owner-invite",
+            "owner-invite-revoke": "production_migrate.py owner-invite",
+            "music-fixture-scope": "production_music_fixture.py",
+            "music-fixture-admit": "production_music_fixture.py",
+        }
+        condition = block.splitlines()[0].strip()
+        self.assertTrue(condition.startswith("if: contains(fromJSON('") and condition.endswith("'), inputs.phase)"))
+        self.assertCountEqual(json.loads(condition.split("'", 2)[1]), commands)
+        for phase, command in commands.items():
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
-                self.assertIn(f'"{phase}"', block.split("env:", 1)[0])
                 (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
                 self.assertEqual(run_script(block, {"PHASE": phase}, tmp).returncode, 0)
                 self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"

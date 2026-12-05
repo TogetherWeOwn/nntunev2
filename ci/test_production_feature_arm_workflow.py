@@ -231,14 +231,20 @@ class HeadlessFlagWiringTest(unittest.TestCase):
 
     def test_production_needs_the_custody_scope_probe(self):
         probe = self.jobs["secret-scope"]
-        self.assertEqual(probe["environment"], {"name": "secret-scope-probe", "deployment": False})
+        self.assertNotIn("environment", probe)
         self.assertIn("secret-scope", self.jobs["production"]["needs"])
         (step,) = probe["steps"]
-        self.assertEqual(step["env"], {"FALLBACK_CUSTODY":
-                                       "${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || "
-                                       "secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || "
-                                       "secrets.PRODUCTION_DATABASE_ADMISSION != '' || "
-            "secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' }}"})
+        protected_secrets = (
+            "PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256",
+            "PRODUCTION_OWNER_INVITE_ROTATION_SHA256",
+            "PRODUCTION_DATABASE_ADMISSION",
+            "PRODUCTION_MIGRATOR_URL",
+            "PRODUCTION_MUSIC_P1_ADMISSION",
+            "PRODUCTION_MUSIC_P1_FIXTURE_PLAN",
+            "PRODUCTION_PRIVATE_LISTENING_COHORT",
+        )
+        expected = " || ".join(f"secrets.{name} != ''" for name in protected_secrets)
+        self.assertEqual(step["env"], {"FALLBACK_CUSTODY": "${{ " + expected + " }}"})
         for present, ok in (("true", False), ("false", True)):
             result = subprocess.run(["bash", "-c", step["run"]], env={"FALLBACK_CUSTODY": present},
                                     capture_output=True, timeout=30)

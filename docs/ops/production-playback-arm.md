@@ -114,6 +114,9 @@ fresh admin session, POST each committed CC0 FLAC to `/v1/admin/music-fixture/up
 Read back each job's `track`, `recording`, `object` and `media_version`. Set
 `PRODUCTION_MUSIC_P1_ADMISSION` with those pins keyed by fixture filename under
 `tracks`, plus `issuer`, `recipient` and `invite_id` for the redeemed invite.
+Keep the same production Environment `PRODUCTION_PRIVATE_LISTENING_COHORT`
+used for the fixture API arm. The admission checks its owner, invite list,
+library scope and expiry before it writes either track.
 Run `music-fixture-admit` to verify and admit both tracks atomically, then
 withdraw database and fixture-admission custody.
 
@@ -122,6 +125,12 @@ account. Remove the fixture selector and plan before the final headless
 `api-arm`, then confirm both fixture bindings are absent. With the new key,
 list tracks, read the fixture by recording MBID and start a fixed-window play.
 Match a `206` range from its `stream_url` against the known fixture bytes.
+
+To roll back fixture access, revoke the issued key if present and run
+`api-disarm`. Wait for any issued play grants to expire before closing the
+rollback. The ownerless library, fixture admission rows and service-account
+row persist. If the rows must be undone, use the reviewed PlanetScale backup
+and rehearsed production restore path after accounting for later writes.
 
 The apex stays behind Access. A machine client needs both its `ntk_` key and a
 Cloudflare Access service token included by its own `non_identity` policy on

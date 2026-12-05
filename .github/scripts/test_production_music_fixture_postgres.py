@@ -94,10 +94,12 @@ class ProductionMusicFixture(unittest.TestCase):
         receipt = {"phase": "app-migrate"}
         target = (ROOT, receipt, "", db, int(time.time()) + 600)
         with patch.object(fixture, "successor_target", return_value=target), \
-                patch.object(fixture, "ledger_prefix"):
+                patch.object(fixture, "ledger_prefix") as ledger:
             with self.assertRaisesRegex(ValueError, "not for this music fixture phase"):
                 fixture.apply(ROOT, env)
             receipt["phase"] = env["PHASE"]
+            with self.assertRaisesRegex(ValueError, "admission secret must be absent"):
+                fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": "{}"})
             fixture.apply(ROOT, env)
             fixture.apply(ROOT, env)
             self.assertEqual(psql(db, "SELECT count(*) FROM public.storage_library_namespaces "
@@ -111,16 +113,40 @@ class ProductionMusicFixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not for this music fixture phase"):
                 fixture.apply(ROOT, env)
             receipt["phase"] = env["PHASE"]
-            second = tracks["tone-b.flac"]
-            original = second["media_version"]
-            second["media_version"] = "incorrect"
+            cohort = {"owner_user_id": OWNER, "invite_ids": [], "expires_at": int(time.time()) + 600,
+                      "library_scope": {"environment_id": ENVIRONMENT, "library_id": LIBRARY}}
             env["PRODUCTION_MUSIC_P1_ADMISSION"] = json.dumps(plan)
+            env["PRODUCTION_PRIVATE_LISTENING_COHORT"] = json.dumps(cohort)
+            with self.assertRaisesRegex(ValueError, "cohort does not admit"):
+                fixture.apply(ROOT, env)
+            cohort["invite_ids"] = [invite]
+            env["PRODUCTION_PRIVATE_LISTENING_COHORT"] = json.dumps(cohort)
+            ledger.side_effect = ValueError("Migration ledger incomplete")
+            with self.assertRaisesRegex(ValueError, "Migration ledger incomplete"):
+                fixture.apply(ROOT, env)
+            ledger.assert_called_with(ROOT, db, psql, complete=True)
+            ledger.side_effect = None
+            second = tracks["tone-b.flac"]
+            wrong_version = {**tracks, "tone-b.flac": {**second, "media_version": "incorrect"}}
+            for label, overrides in (
+                ("provider version", {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**plan, "tracks": wrong_version})}),
+                ("provider configuration", {"PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION": uid(90)}),
+                ("root version", {"PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION": uid(91)}),
+                ("issuer", {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**plan, "issuer": BOT}),
+                            "PRODUCTION_PRIVATE_LISTENING_COHORT": json.dumps({**cohort, "owner_user_id": BOT})}),
+            ):
+                with self.subTest(label):
+                    with self.assertRaises(ApplyError):
+                        fixture.apply(ROOT, env | overrides)
+                    self.assertEqual(psql(db, "SELECT count(*) FROM public.private_library_admissions;").strip(), "0")
+                    self.assertEqual(psql(db, "SELECT count(*) FROM public.service_accounts;").strip(), "0")
+            psql(db, "UPDATE public.catalogue_s3_sources SET accepted_seq = accepted_seq + 1 "
+                     f"WHERE track_id = '{second['track']}';")
             with self.assertRaises(ApplyError):
                 fixture.apply(ROOT, env)
             self.assertEqual(psql(db, "SELECT count(*) FROM public.private_library_admissions;").strip(), "0")
-            self.assertEqual(psql(db, "SELECT count(*) FROM public.service_accounts;").strip(), "0")
-            second["media_version"] = original
-            env["PRODUCTION_MUSIC_P1_ADMISSION"] = json.dumps(plan)
+            psql(db, "UPDATE public.catalogue_s3_sources SET accepted_seq = accepted_seq - 1 "
+                     f"WHERE track_id = '{second['track']}';")
             fixture.apply(ROOT, env)
             fixture.apply(ROOT, env)
             self.assertEqual(psql(db, f"SELECT count(*) FROM public.private_library_admissions WHERE recipient_id = '{BOT}';").strip(), "2")
