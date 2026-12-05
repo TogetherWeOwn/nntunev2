@@ -415,6 +415,14 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   const { result } = await api('/zones/' + zone);
   requireMatch(result?.id === zone && result.name === DOMAIN && result.account?.id === account &&
     result.status === 'active', 'Production zone or account differs');
+  if (mode === 'prior' && ['api-arm', 'api-disarm'].includes(env.PHASE)) {
+    const [{ result: routes }, { live, byName }] = await Promise.all([
+      api('/zones/' + zone + '/workers/routes'), versionBindings(api, account, API),
+    ]);
+    requireMatch(Array.isArray(routes) && !routes.some(route => route.pattern === DOMAIN + '/rest/*') &&
+      !byName.has('SUBSONIC_REST_ENABLED'), 'Run the protected Subsonic rollback before replacing the API');
+    return live;
+  }
   if (mode === 'restore-fulfilment-cron') {
     const { live, byName } = await versionBindings(api, account, API);
     requireMatch(live.version === env.PRIOR_VERSION, 'The rollback version is not serving');
