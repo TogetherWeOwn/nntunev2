@@ -7230,56 +7230,60 @@ impl Store for PgStore {
             lyrics::{Lookup, Signature},
             lyrics_store,
         };
-        let mut db = self.connect().await?;
-        let private = match policy.filter(|policy| policy.library_scope.is_some()) {
-            Some(policy) => {
-                let Some(rows) = Self::bounded(
-                    crate::private_library::page(&*db, user_id, policy, None, Some(id)),
-                    TOTAL_TIMEOUT_MS,
-                )
-                .await?
-                else {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let private = if let Some(policy) = policy.filter(|p| p.library_scope.is_some()) {
+                    let Some(rows) =
+                        crate::private_library::page(&*db, user_id, policy, None, Some(id)).await?
+                    else {
+                        return Ok(Lookup::Missing);
+                    };
+                    rows.into_iter().next()
+                } else {
+                    None
+                };
+                let track = if let Some(entry) = private {
+                    let pair = entry
+                        .release_mbid
+                        .zip(entry.recording_mbids.into_iter().next());
+                    match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                        Some(pair) => self
+                            .mirror_track_page(&[pair], None, 1)
+                            .await?
+                            .rows
+                            .into_iter()
+                            .next()
+                            .map(|mut row| {
+                                row.duration_ms = entry.duration_ms;
+                                row
+                            }),
+                        None => None,
+                    }
+                } else {
+                    let Some(track) = self.catalogue_track(user_id, id).await? else {
+                        return Ok(Lookup::Missing);
+                    };
+                    Some(track)
+                };
+                let signature = track.as_ref().and_then(Signature::new);
+                let key = signature.as_ref().map(Signature::key).unwrap_or_default();
+                if let Some(cached) = lyrics_store::read(&*db, id, &key).await? {
+                    return Ok(cached);
+                }
+                let Some(signature) = signature else {
                     return Ok(Lookup::Missing);
                 };
-                rows.into_iter().next()
-            }
-            None => None,
-        };
-        let track = if let Some(entry) = private {
-            let pair = entry
-                .release_mbid
-                .zip(entry.recording_mbids.into_iter().next());
-            match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
-                Some(pair) => {
-                    Self::bounded(self.mirror_track_page(&[pair], None, 1), TOTAL_TIMEOUT_MS)
-                        .await?
-                        .rows
-                        .into_iter()
-                        .next()
-                        .map(|mut row| {
-                            row.duration_ms = entry.duration_ms;
-                            row
-                        })
-                }
-                None => None,
-            }
-        } else {
-            let Some(track) = self.catalogue_track(user_id, id).await? else {
-                return Ok(Lookup::Missing);
-            };
-            Some(track)
-        };
-        let signature = track.as_ref().and_then(Signature::new);
-        let key = signature.as_ref().map(Signature::key).unwrap_or_default();
-        if let Some(cached) =
-            Self::bounded(lyrics_store::read(&*db, id, &key), TOTAL_TIMEOUT_MS).await?
-        {
-            return Ok(cached);
-        }
-        let Some(signature) = signature else {
-            return Ok(Lookup::Missing);
-        };
-        Self::bounded(lyrics_store::fill(&mut *db, id, &key, &signature), 5500).await
+                with_deadline(
+                    lyrics_store::fill(&mut *db, id, &key, &signature),
+                    5_500,
+                    StoreError,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -12231,16 +12235,14 @@ mod tests {
 
     #[test]
     fn render_preserves_lyrics_cache_policy_and_exposes_etag_to_the_allowed_origin() {
+        let policy = "private, no-cache, no-transform";
         let response = handlers::Response {
             status: 200,
             body: "{}".into(),
             set_cookie: None,
             retry_after: None,
             extra_headers: vec![
-                (
-                    "cache-control".into(),
-                    "private, no-cache, no-transform".into(),
-                ),
+                ("cache-control".into(), policy.into()),
                 ("etag".into(), "\"lyrics-version\"".into()),
             ],
         };
@@ -12249,9 +12251,7 @@ mod tests {
             let cors = cors_headers(response.status, origin, allowed);
             let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
             let cache = headers.iter().filter(|(name, _)| name == "cache-control");
-            assert!(cache
-                .map(|(_, value)| value.as_str())
-                .eq(["private, no-cache, no-transform"]));
+            assert!(cache.map(|(_, value)| value.as_str()).eq([policy]));
             assert_eq!(
                 headers.contains(&("access-control-expose-headers".into(), "etag".into())),
                 origin == Some(allowed)
