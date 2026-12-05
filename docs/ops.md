@@ -1330,6 +1330,26 @@ plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
 
+### LRCLIB lyrics takedown
+
+The API ships with lyrics disabled. A reauthenticated administrator can set
+`PUT /v1/admin/settings/lyrics_enabled` with `{"value":0}` to turn lyrics off
+without deploying. Use `{"value":1}` only after the release check passes.
+Verify that a previously cached track returns 404, including on revalidation.
+
+On a removal request, block the track first. Reauthenticate as an administrator
+and send a `PUT` to
+`/v1/admin/tracks/{track_id}/lyrics/takedown` from the same-origin browser session.
+Send `{"requesting_org":"Example Rights Holder","requested_at_ms":1796426880000}`
+with the request date in Unix milliseconds. Include `lrclib_id` as a positive
+integer when known. Record only the organisation name. The API records when
+it acted, blocks any matching cached provider IDs and purges their lyrics.
+Keep the track ID and request reference, then verify `404 lyrics_removed`
+as a member while lyrics are enabled.
+
+Reply within two business days. Route formal legal letters, litigation threats
+and licensing demands to MausBot after blocking the track.
+
 ### Gate incident reporting
 
 `gate-incidents.yml` scans completed main-branch `deploy`, `e2e-staging`

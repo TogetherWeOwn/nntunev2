@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 pub(crate) const NOT_FOUND: &str = r#"{"error":"lyrics_not_found"}"#;
 pub(crate) const REMOVED: &str = r#"{"error":"lyrics_removed"}"#;
 
-#[cfg(test)]
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const USER_AGENT: &str = "NNTune (https://nntune.com)";
 
 pub(crate) fn read_track_id(path: &str) -> Option<String> {
@@ -86,7 +86,10 @@ struct Line {
     text: String,
 }
 
-#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
+pub(crate) use provider::Signature;
+
+#[cfg(any(test, target_arch = "wasm32"))]
 mod provider {
     use super::*;
     use nntune_music_source::transport::{HttpRequest, Method};

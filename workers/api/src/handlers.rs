@@ -28205,6 +28205,7 @@ pub(crate) mod tests {
         assert_eq!(body["settings"]["invite_default_expiry_days"], 7);
         assert_eq!(body["settings"]["invite_member_min_paid_months"], 3);
         assert_eq!(body["settings"]["invite_member_per_window"], 2);
+        assert_eq!(body["settings"]["lyrics_enabled"], 0);
     }
 
     #[test]

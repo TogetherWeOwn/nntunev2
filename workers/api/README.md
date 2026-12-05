@@ -653,3 +653,22 @@ exercise synthetic DNS” step of `nzb-guard`. `fmt` resolves no dependencies.
 [CI workflow](../../.github/workflows/ci.yml)
 
 Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
+
+## Track lyrics
+
+`GET /v1/tracks/{track_id}/lyrics` accepts a playback UUID or recording MBID in
+the caller’s library. Use a session or an `ntk_` bearer with `library:read`
+(300 requests per key per minute).
+
+```json
+{"trackId":"11111111-2222-4333-8444-555555555555","source":"lrclib","synced":true,"instrumental":false,"lines":[{"tMs":1500,"text":"Synthetic example"}],"plain":"Synthetic example"}
+```
+
+`synced` indicates timed cues. `plain` is nullable. Use `source` internally.
+Revalidate the strong `ETag` with `If-None-Match` for a bodyless 304.
+The cache policy is `private, no-cache, no-transform`. Misses and takedowns return
+404 with `error` set to `lyrics_not_found` or `lyrics_removed`, respectively.
+Treat 429 and 5xx as temporary and honor `Retry-After` on 429. [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)
+
+Lyrics are for listener display. The dedicated track route is the only lyrics
+read. Catalogue data APIs and exports exclude lyrics.

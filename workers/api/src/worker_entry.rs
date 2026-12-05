@@ -1759,9 +1759,10 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
-        let Some(mut entries) = crate::private_library::page(db, user_id, policy, max_title_bytes)
-            .await
-            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+        let Some(mut entries) =
+            crate::private_library::page(db, user_id, policy, max_title_bytes, None)
+                .await
+                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
         else {
             return Ok(None);
         };
@@ -7057,6 +7058,89 @@ impl Store for PgStore {
                 let pairs = crate::catalogue::member_pair_arrays(&member);
                 let page = self.mirror_track_page(&pairs, None, 1).await?;
                 Ok(page.rows.into_iter().next())
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn track_lyrics(
+        &self,
+        user_id: &str,
+        id: &str,
+        policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> Result<crate::lyrics::Lookup, StoreError> {
+        use crate::{
+            lyrics::{Lookup, Signature},
+            lyrics_store,
+        };
+        let mut db = self.connect().await?;
+        let private = match policy.filter(|policy| policy.library_scope.is_some()) {
+            Some(policy) => {
+                let Some(rows) = Self::bounded(
+                    crate::private_library::page(&*db, user_id, policy, None, Some(id)),
+                    TOTAL_TIMEOUT_MS,
+                )
+                .await?
+                else {
+                    return Ok(Lookup::Missing);
+                };
+                rows.into_iter().next()
+            }
+            None => None,
+        };
+        let track = if let Some(entry) = private {
+            let pair = entry
+                .release_mbid
+                .zip(entry.recording_mbids.into_iter().next());
+            match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                Some(pair) => {
+                    Self::bounded(self.mirror_track_page(&[pair], None, 1), TOTAL_TIMEOUT_MS)
+                        .await?
+                        .rows
+                        .into_iter()
+                        .next()
+                        .map(|mut row| {
+                            row.duration_ms = entry.duration_ms;
+                            row
+                        })
+                }
+                None => None,
+            }
+        } else {
+            let Some(track) = self.catalogue_track(user_id, id).await? else {
+                return Ok(Lookup::Missing);
+            };
+            Some(track)
+        };
+        let signature = track.as_ref().and_then(Signature::new);
+        let key = signature.as_ref().map(Signature::key).unwrap_or_default();
+        if let Some(cached) =
+            Self::bounded(lyrics_store::read(&*db, id, &key), TOTAL_TIMEOUT_MS).await?
+        {
+            return Ok(cached);
+        }
+        let Some(signature) = signature else {
+            return Ok(Lookup::Missing);
+        };
+        Self::bounded(lyrics_store::fill(&mut *db, id, &key, &signature), 5500).await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn remove_lyrics(
+        &self,
+        id: &str,
+        actor: &str,
+        takedown: &crate::lyrics::Takedown,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                let removed = crate::lyrics_store::remove(&tx, id, actor, takedown).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(removed)
             },
             TOTAL_TIMEOUT_MS,
         )
