@@ -158,6 +158,68 @@ test('expanded shuffle reorders only upcoming tracks and repeat persists', async
 		rows.map((row) => row.getAttribute('data-track-id')))).toEqual([track.id, lastTrack.id, nextTrack.id]);
 });
 
+test('open lyrics revalidate and discard the previous track’s response', async ({ page }) => {
+	const first = { ...track, id: '11111111-2222-4333-8444-555555555555' };
+	const second = { ...nextTrack, id: '11111111-2222-4333-8444-555555555556', streamUrl: track.streamUrl };
+	const url = (id: string) => `**/v1/tracks/${id}/lyrics`;
+	const plain = { trackId: first.id, source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'Plain line' };
+	const responses = [
+		{ json: { ...plain, synced: true, lines: [{ tMs: 0, text: 'Timed line' }] } },
+		{ json: plain },
+		{ json: { ...plain, instrumental: true, plain: null } },
+		{ status: 404, json: { error: 'lyrics_not_found' } },
+		{ status: 503, json: { error: 'unavailable' } }
+	];
+	const delayed = Promise.withResolvers<void>();
+	let requests = 0;
+	let newTrackRequests = 0;
+	await page.clock.install();
+	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
+	await page.route(url(first.id), async (route) => {
+		const response = responses[requests++];
+		if (response) return route.fulfill(response);
+		await delayed.promise;
+		return route.fulfill({ json: { ...plain, plain: 'Stale line' } });
+	});
+	await page.route(url(second.id), (route) => {
+		newTrackRequests++;
+		return route.fulfill({ json: { ...plain, trackId: second.id, plain: 'New track line' } });
+	});
+	await page.goto('/library');
+	await page.getByRole('button', { name: 'Play displayed from the top' }).click();
+	await miniLink(page).press('Enter');
+	const controls = page.getByTestId('expanded-controls');
+	await controls.getByRole('button', { name: 'Pause', exact: true }).click();
+	const summary = page.getByText('Lyrics', { exact: true });
+	await expect(summary).toBeVisible();
+	const interval = 90_000;
+	await page.clock.fastForward(interval);
+	expect(requests).toBe(0);
+
+	await summary.click();
+	await expect(page.getByText('Timed line', { exact: true })).toBeVisible();
+	for (const text of ['Plain line', 'Instrumental', 'No lyrics available.', 'Lyrics are unavailable right now.']) {
+		await page.clock.fastForward(interval);
+		await expect(page.getByText(text, { exact: true })).toBeVisible();
+	}
+
+	const stale = page.waitForRequest(url(first.id));
+	await page.clock.fastForward(interval);
+	await stale;
+	const aborted = page.waitForEvent('requestfailed', (request) => request.url().endsWith(`/tracks/${first.id}/lyrics`));
+	try {
+		await controls.getByRole('button', { name: 'Next track' }).click();
+		await expect(page.getByRole('heading', { name: second.title })).toBeVisible();
+	} finally {
+		delayed.resolve();
+	}
+	await expect(page.getByText('Stale line', { exact: true })).toHaveCount(0);
+
+	await summary.click();
+	await page.clock.fastForward(interval);
+	expect(newTrackRequests).toBe(1);
+});
+
 test('a track without a stream keeps its mobile Now Playing link', async ({ page }) => {
 	await page.setViewportSize({ width: 320, height: 844 });
 	await serveLibrary(page);

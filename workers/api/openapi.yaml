@@ -11,6 +11,7 @@ paths:
       parameters:
         - in: path
           name: track_id
+          description: Publication UUID for a private library entry or recording MBID for a catalogue entry.
           required: true
           schema: { type: string, format: uuid }
         - in: header
@@ -49,10 +50,8 @@ paths:
         '304':
           description: The authorized, available lyrics match If-None-Match.
           headers: *cacheHeaders
-        '401':
-          description: A browser session is required for a session-authenticated request.
-        '403':
-          description: The caller or bearer scope cannot access this route.
+        '401': { description: A browser session is required for a session-authenticated request. }
+        '403': { description: The caller or bearer scope cannot access this route. }
         '404':
           description: Lyrics are unavailable or have been removed. Native bearer authentication can also return the standard API not-found error.
           content:
@@ -75,8 +74,7 @@ paths:
           headers:
             Retry-After:
               schema: { type: integer, minimum: 1 }
-        '5XX':
-          description: Temporarily unavailable.
+        '5XX': { description: Temporarily unavailable. }
 components:
   securitySchemes:
     nativeBearer: { type: http, scheme: bearer }

@@ -12230,6 +12230,36 @@ mod tests {
     }
 
     #[test]
+    fn render_preserves_lyrics_cache_policy_and_exposes_etag_to_the_allowed_origin() {
+        let response = handlers::Response {
+            status: 200,
+            body: "{}".into(),
+            set_cookie: None,
+            retry_after: None,
+            extra_headers: vec![
+                (
+                    "cache-control".into(),
+                    "private, no-cache, no-transform".into(),
+                ),
+                ("etag".into(), "\"lyrics-version\"".into()),
+            ],
+        };
+        let allowed = "https://app.example";
+        for origin in [None, Some(allowed), Some("https://other.example")] {
+            let cors = cors_headers(response.status, origin, allowed);
+            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
+            let cache = headers.iter().filter(|(name, _)| name == "cache-control");
+            assert!(cache
+                .map(|(_, value)| value.as_str())
+                .eq(["private, no-cache, no-transform"]));
+            assert_eq!(
+                headers.contains(&("access-control-expose-headers".into(), "etag".into())),
+                origin == Some(allowed)
+            );
+        }
+    }
+
+    #[test]
     fn render_exposes_plan_limit_headers_only_to_the_allowed_origin() {
         let limit = (
             crate::plan_limits::LIMIT_HEADER.to_string(),
