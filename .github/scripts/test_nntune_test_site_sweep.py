@@ -11,6 +11,21 @@ NAME = "ts-nntunev2-pr27-db"
 
 
 class PlanetScaleSweep(unittest.TestCase):
+    def test_absence_proof_refuses_existing_lane_worker_or_data(self):
+        name = "ts-nntunev2-r159test"
+        cloud = Mock()
+        db = Mock()
+        cloud.get_all.side_effect = lambda path: [{"id": name + "-stream"}] if path == "workers/scripts" else []
+        with self.assertRaisesRegex(RuntimeError, "Cloudflare site is still present"):
+            site.assert_absent(name, cloud, db)
+        db.query.assert_not_called()
+        cloud.get_all.side_effect = lambda path: []
+        db.query.return_value = "f\n"
+        with self.assertRaisesRegex(RuntimeError, "disposable site is still present"):
+            site.assert_absent(name, cloud, db)
+        db.query.return_value = "t\n"
+        site.assert_absent(name, cloud, db)
+
     def test_inventory_accepts_only_owned_named_databases(self):
         marker = site.MARKER + NOW.isoformat()
         query = Mock(return_value="\n".join(json.dumps(row) for row in [

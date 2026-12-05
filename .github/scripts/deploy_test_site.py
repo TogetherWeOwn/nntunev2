@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+from http.client import HTTPException
 from pathlib import Path
 from urllib import error, request
 
@@ -209,5 +210,5 @@ def smoke(url, key, sha):
 if __name__ == '__main__':
     try:
         deploy(*sys.argv[1:])
-    except (ApplyError, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+    except (ApplyError, HTTPException, KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         sys.exit('test-site deploy or smoke failed; provider details redacted')

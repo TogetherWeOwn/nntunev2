@@ -109,10 +109,10 @@ class Trial:
         publish(config, api_secrets)
         publish({**common, 'name': f'{site}-stream', 'workers_dev': False,
                  'main': str(self.artifact / 'stream/worker/shim.mjs'),
-                 'compatibility_flags': ['enable_request_signal'],
+                 'compatibility_flags': ['enable_request_signal', 'global_fetch_strictly_public'],
                  'vars': {**playback, 'PRIVATE_PLAYBACK_S3_ENDPOINT': f'https://{origin_host}',
                           'PRIVATE_PLAYBACK_S3_REGION': 'auto'},
-                 'services': [{'binding': 'API', 'service': config['name']}],
+                 'services': [{'binding': 'API', 'service': config['name'], 'entrypoint': 'SiteApi'}],
                  'durable_objects': {'bindings': [{'name': 'NNTP_POOL', 'class_name': 'NntpPool'}]},
                  'migrations': [{'tag': 'v1', 'new_sqlite_classes': ['NntpPool']}],
                  'r2_buckets': [{'binding': 'AUDIO_CACHE', 'bucket_name': bucket}]},
@@ -122,7 +122,7 @@ class Trial:
         config['hyperdrive'].append({'binding': 'MB_DB', 'id': config['hyperdrive'][0]['id']})
         config['services'] = [{'binding': 'STREAM', 'service': f'{site}-stream'},
                               {'binding': 'ART_MB', 'service': f'{site}-origin'}]
-        # These are API feature pins. The artwork request uses only the lane's ART_MB service.
+        # Native artwork links use the configured origin. The Subsonic image uses the lane's ART_MB service.
         config['vars'].update(playback, SUBSONIC_REST_ENABLED='1', ART_ENABLED='1',
                               ART_PUBLIC_ORIGIN='https://stream-staging.nntune.com',
                               PRIVATE_PLAYBACK_ENVIRONMENT=str(self.identities['env']),
