@@ -1,13 +1,6 @@
-"""Offline plan_prices seed for one environment (ADR 0005, price identity).
-
-Reads operator-captured Stripe evidence as JSON on stdin and prints one
-guarded SQL transaction. It never calls Stripe or a database. Stays off
-unless NNTUNE_PLAN_PRICES_SEED=1. Only staging (Stripe test mode) is
-admitted until live-mode admission lands. Evidence shape:
-
-  {"environment": "staging", "expected_account": "acct_...",
-   "account": <GET /v1/account>, "plans": {"plus": "price_...", ...},
-   "prices": [<GET /v1/prices/{id}>, ...]}
+"""Offline plan_prices seed (ADR 0005): Stripe evidence JSON on stdin -> one guarded SQL
+transaction. No network; off unless NNTUNE_PLAN_PRICES_SEED=1; staging test mode only.
+Evidence: environment, expected_account, account, plans {plan: price_id}, prices [Price].
 """
 
 import json
@@ -18,10 +11,10 @@ import sys
 
 MAX_BYTES = 64 * 1024
 PLAN_CENTS = {"plus": 800, "pro": 1500, "max": 2500}
-ENVIRONMENT_LIVEMODE = {"staging": False}
+ENVIRONMENTS = {"staging": (False, "nntunev2_staging")}
 ACCOUNT_ID = r"acct_[A-Za-z0-9]{1,64}"
 PRICE_ID = r"price_[A-Za-z0-9]{1,64}"
-AMOUNT_MODIFIERS = ("transform_quantity", "custom_unit_amount", "currency_options", "tiers")
+AMOUNT_MODIFIERS = ("transform_quantity", "custom_unit_amount", "tiers")
 
 
 class Refused(Exception):
@@ -47,7 +40,7 @@ def parse(raw):
     require(len(raw) <= MAX_BYTES, "too_large")
     try:
         evidence = json.loads(raw, object_pairs_hook=unique_object)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         raise Refused("invalid_json") from None
     require(isinstance(evidence, dict), "invalid_json")
     require(set(evidence) == {"environment", "expected_account", "account", "plans", "prices"},
@@ -75,6 +68,8 @@ def verify_price(price, plan, price_id, livemode):
         (recurring.get("usage_type") == "licensed", "price_usage_type"),
         (all(price.get(key) is None for key in AMOUNT_MODIFIERS)
          and recurring.get("trial_period_days") is None, "price_amount"),
+        (isinstance(price.get("currency_options"), dict)
+         and price["currency_options"].keys() == {"usd"}, "price_currency"),
     )
     for ok, code in checks:
         require(ok, code)
@@ -82,8 +77,8 @@ def verify_price(price, plan, price_id, livemode):
 
 def verify(evidence):
     environment = evidence["environment"]
-    require(environment in ENVIRONMENT_LIVEMODE, "environment_not_admitted")
-    livemode = ENVIRONMENT_LIVEMODE[environment]
+    require(environment in ENVIRONMENTS, "environment_not_admitted")
+    livemode, database = ENVIRONMENTS[environment]
     expected = evidence["expected_account"]
     account = evidence["account"]
     require(matches(expected, ACCOUNT_ID), "expected_account")
@@ -101,16 +96,19 @@ def verify(evidence):
     require(len(by_id) == len(prices) and set(by_id) == set(plans.values()), "price_set")
     for plan, price_id in plans.items():
         verify_price(by_id[price_id], plan, price_id, livemode)
-    return [(plans[plan], plan, PLAN_CENTS[plan], livemode) for plan in PLAN_CENTS]
+    return database, [(plans[plan], plan, PLAN_CENTS[plan], livemode) for plan in PLAN_CENTS]
 
 
-def render(rows):
+def render(target):
+    database, rows = target
     values = ",\n    ".join(
         f"('{price_id}', '{plan}', 'usd', {cents}, 'month', {str(livemode).upper()})"
         for price_id, plan, cents, livemode in rows
     )
     return f"""\\set ON_ERROR_STOP on
 BEGIN;
+DO $db$ BEGIN IF current_database() <> '{database}' THEN
+    RAISE EXCEPTION 'plan_prices_seed: connected to the wrong database'; END IF; END $db$;
 LOCK TABLE plan_prices IN SHARE ROW EXCLUSIVE MODE;
 CREATE TEMP TABLE plan_prices_seed (
     stripe_price_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL, currency TEXT NOT NULL,

@@ -1,8 +1,4 @@
-"""plan_prices_seed: offline refusals, then the SQL on disposable PostgreSQL.
-
-The PostgreSQL half runs only with NNTUNE_PLAN_PRICES_SEED_PG=1 (the
-api-migrations schema leg); it creates and drops its own database.
-"""
+"""plan_prices_seed refusals; the SQL half needs NNTUNE_PLAN_PRICES_SEED_PG=1 (api-migrations)."""
 
 import copy
 import io
@@ -24,7 +20,7 @@ def price(plan):
     return {
         "id": IDS[plan], "object": "price", "active": True, "livemode": False,
         "type": "recurring", "billing_scheme": "per_unit", "currency": "usd",
-        "unit_amount": CENTS[plan], "metadata": {"plan": "ignored"},
+        "unit_amount": CENTS[plan], "metadata": {"plan": "ignored"}, "currency_options": {"usd": {}},
         "recurring": {"interval": "month", "interval_count": 1, "usage_type": "licensed"},
     }
 
@@ -93,6 +89,8 @@ class Offline(unittest.TestCase):
         self.refused(lambda d: d["prices"][2].update(unit_amount=2500.0), "price_amount")
         self.refused(lambda d: d["prices"][0].update(transform_quantity={"divide_by": 2}), "price_amount")
         self.refused(lambda d: d["prices"][0]["recurring"].update(trial_period_days=7), "price_amount")
+        for options in (None, {"usd": {}, "eur": {}}):
+            self.refused(lambda d: d["prices"][1].update(currency_options=options), "price_currency")
 
     def test_evidence_refusals(self):
         self.refused(lambda d: d.update(environment="production"), "environment_not_admitted")
@@ -119,7 +117,7 @@ ADMIN = {
     "PGDATABASE": "postgres", "PGUSER": "postgres", "PGPASSWORD": "ci-throwaway",
     "PGPASSFILE": "/dev/null", "PGSSLMODE": "disable", "PGCONNECT_TIMEOUT": "3",
 }
-DATABASE = "plan_prices_seed_fixture"
+DATABASE = "nntunev2_staging"
 MIGRATIONS = ("0002_auth_vault.sql", "0021_billing_schema.sql", "0026_plan_reseed_no_trial.sql")
 # The runtime's own selectability read (billing_reconcile.rs).
 RUNTIME = (
@@ -189,6 +187,11 @@ class Postgres(unittest.TestCase):
     def test_live_mapping_in_test_environment_is_refused(self):
         sql("INSERT INTO plan_prices VALUES ('price_1Live', 'plus', 'usd', 800, 'month', TRUE, FALSE)")
         self.refuses(render(evidence()), "other Stripe mode")
+
+    def test_wrong_database_is_refused(self):
+        result = psql(render(evidence()), "postgres")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("connected to the wrong database", result.stderr)
 
     def test_plans_row_drift_is_refused(self):
         sql("UPDATE plans SET price_cents = 900 WHERE id = 'plus'")
