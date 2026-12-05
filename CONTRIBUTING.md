@@ -12,7 +12,7 @@
 
 The PR title **is** the squash-commit header, so it must be a valid
 Conventional Commits header: `type(scope): summary`, <= 100 chars, no
-trailing period. The `pr-lint` job (`.github/workflows/ci.yml`)
+trailing period. The `pr-lint` job (`.github/workflows/pr-lint.yml`)
 enforces the shape, the 12-type list, the 100-char limit and the
 no-trailing-period rule.
 
@@ -130,10 +130,10 @@ numeric `?pr=` suffix copied from the PR Checks tab.
 Before merging, open the linked runs, verify the current head and base, and
 confirm the required checks and the reviewers' decisions at their sources.
 GitHub reports body edits and base retargets as the same `edited` activity.
-The required `migrations-staging` PR trigger targets `main`.
+The required `migrations-staging` and `pr-lint` PR triggers target `main`.
 Stacked PRs still run `ci-ok`, including its migration gate. Push an updated
-PR head after retargeting a stacked PR to `main` to refresh both required
-checks against the new base. For stacks that already received either check against another base,
+PR head after retargeting a stacked PR to `main` so it gets both required
+checks. For stacks that already received either check against another base,
 verify both runs were created after the retarget and the migration snapshot
 records `main` at the new head before merging.
 For substantive title, description or Attestation corrections at the same
@@ -165,7 +165,7 @@ plan or one line in its body:
 Size justification: <why this change cannot land in smaller pieces>
 ```
 
-The limit is enforced: the `pr-size-gate` job in CI is a
+The limit is enforced: the `pr-size-gate` job in the same workflow is a
 required check on `main` (`protect-main` ruleset, context
 `pr-size-gate / gate`) and fails PRs that exceed it without exception
 evidence. Thresholds are the org values (warn from 200, fail over 400
@@ -173,8 +173,7 @@ lines / 20 files, hard stop 1000) and are never raised per repo.
 
 ## Pull-request size labels (advisory)
 
-The size gate in `.github/workflows/ci.yml` and its exception rechecks in
-`.github/workflows/pr-size.yml` label each pull request `size/S` (up to 100
+`.github/workflows/pr-size.yml` labels every pull request `size/S` (up to 100
 counted lines), `size/M` (up to 400), `size/L` (up to 1000) or `size/XL`
 (thresholds fixed centrally in the org script; the caller keeps no copy),
 and keeps one advisory comment on pull requests over the 400-line threshold.
@@ -188,8 +187,6 @@ and fixture/test data). The required `pr-size-gate` job opts in to advisory
 labelling. Every gate run attempts to refresh the size label before evaluating
 the diff, including the last run in a PR's concurrency group. The advisory step
 handles its own failures and the gate decides the check result.
-If an exception clears a failed size check, re-run the failed jobs in the
-original CI run so the builds can start on that same commit.
 A Monday run of the same workflow
 (`17 7 * * 1`) prints the weekly tally of merged pull requests per size; the
 labels are the durable record behind it.
@@ -267,7 +264,7 @@ coverage without changing the PR or merging it.
   apply is recorded in the job summary. A PR that renames a migration must
   keep its bytes identical and carry its `renamed_from` manifest history
   (`migrations-staging` enforces it).
-- Never commit secrets. The `gitleaks` gate (`.github/workflows/ci.yml`,
+- Never commit secrets. The `gitleaks` gate (`.github/workflows/gitleaks.yml`,
   full-history scan) and push protection (secret scanning + push protection
   enabled) enforce this.
 

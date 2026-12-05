@@ -33,95 +33,12 @@ env:
   PNPM_VERSION: 10.34.7
 
 jobs:
-  gitleaks:
-    name: gitleaks
-    if: >-
-      github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'merge_group'
-    runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    outputs:
-      pr_lint: ${{ steps.lint.outcome }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: checkout
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0 # Include secrets removed in later commits.
-          persist-credentials: false
-      - name: Scan and self-test Git history
-        shell: bash
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            git show "refs/remotes/origin/${GITHUB_BASE_REF}:.github/scripts/gitleaks_history.sh" > "$RUNNER_TEMP/gitleaks_history.sh"
-            bash "$RUNNER_TEMP/gitleaks_history.sh"
-          else
-            bash .github/scripts/gitleaks_history.sh
-          fi
-      # Keep the independent title/policy verdict even when the scan fails.
-      - name: Check title and workflow policy
-        id: lint
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        continue-on-error: true
-        env:
-          REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_TITLE: ${{ github.event.pull_request.title }}
-          EVENT_COMMITS: ${{ toJSON(github.event.commits) }}
-        run: bash .github/scripts/pr_lint.sh
-
-  pr-lint:
-    name: pr-lint
-    needs: gitleaks
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'pull_request' ||
-      github.event_name == 'push' || github.event_name == 'merge_group') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require title and workflow policy checks
-        env:
-          LINT_OUTCOME: ${{ needs.gitleaks.outputs.pr_lint }}
-        run: |
-          if [ "$LINT_OUTCOME" != success ]; then
-            echo "::error::Title or workflow policy check failed. See the gitleaks job for details."
-            exit 1
-          fi
-
-  pr-size-gate:
-    name: pr-size-gate
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read # The reusable checks out the trusted size script.
-      issues: write # Size comments and repository labels.
-      pull-requests: write # PR size labels.
-    uses: TogetherWeOwn/.github/.github/workflows/pr-size-gate.yml@649943c1ed8a1af8f8760e075f3923237dd72e50 # v0.14.0
-    with:
-      runs-on: >-
-        ${{ toJSON(github.event_name == 'pull_request'
-        && github.run_attempt == 1
-        && github.event.pull_request.head.repo.full_name == github.repository
-        && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor)
-        && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor)
-        && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login)
-        && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404'
-        && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest') }}
-      exclude-extra: ""
-      advisory-label: true
-
   # Match Boat's public-repository allowlist before assigning work.
   # Merge groups have no PR head-repository context, so they stay hosted.
   # Trusted same-repo PRs can use Blacksmith on the first attempt.
   # Other PR planners and verdicts use the hosted ARM queue.
   # The switch's ubuntu-latest value restores this job's pinned hosted image.
   ci-commits:
-    needs: [gitleaks, pr-lint, pr-size-gate]
-    if: >-
-      ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (needs.gitleaks.result == 'success' && needs.pr-lint.result == 'success' &&
-      (github.event_name != 'pull_request' || needs.pr-size-gate.result == 'success'))) }}
     name: ci-commits
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -209,7 +126,6 @@ jobs:
   # PR-only public security caller; never scan push/queue/dispatch events.
   # Keep this in the ci-ok dependency graph rather than waiting across workflows.
   public-pr-security:
-    needs: ci-commits
     # Drafts defer it with the heavy lanes; marking the PR ready runs it.
     if: github.event_name == 'pull_request' && github.event.repository.private == false && !github.event.pull_request.draft
     # The nested OSV reusable requires this exact permission ceiling: actions
@@ -275,7 +191,6 @@ jobs:
   # in the nntune-subsonic tests in rust-test.
   # Fixture shape and the NZB guard share a runner before the selected suites.
   nzb-guard:
-    needs: ci-commits
     name: nzb-guard
     runs-on: &trusted-pr-runner ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 5
@@ -362,7 +277,6 @@ jobs:
   # workers/mb). Findings are fixed by updating the dependency, never by
   # weakening the policy. Keep this job id in ci-ok's needs.
   cargo-deny:
-    needs: ci-commits
     name: cargo-deny
     runs-on: *trusted-pr-runner
     timeout-minutes: 20
@@ -446,7 +360,6 @@ jobs:
   # host evidence paths (the pre-existing youtube extraction spike is
   # allow-listed in the script until it is retired).
   public-text:
-    needs: ci-commits
     name: public-text
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
@@ -939,7 +852,6 @@ jobs:
         run: python3 -I workers/mb/bench/test_search_bench.py
 
   database-bootstrap-fixture:
-    needs: ci-commits
     name: database-bootstrap-fixture
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || 'ubuntu-24.04' }}
     timeout-minutes: 8
@@ -1472,7 +1384,6 @@ jobs:
   # the checker's self-tests over matching + drifted fixtures. Keep this job
   # id in ci-ok's needs.
   parity-checks:
-    needs: ci-commits
     name: parity-checks
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
@@ -1978,7 +1889,6 @@ jobs:
   # needed, so every PR proves the harness still compiles. The live suite
   # runs in e2e-staging.yml (post-deploy). Keep this job id in ci-ok's needs.
   e2e-lint:
-    needs: ci-commits
     name: e2e-lint
     runs-on: *boat-runner
     # Preinstalled browsers + OS libraries avoid per-job apt mirror stalls.
@@ -2488,7 +2398,6 @@ jobs:
   # VM acceptance harness fakes Cloudflare, storage, time and all delivery:
   # no Cloudflare API, network, or deploy. Keep this job id in ci-ok's needs.
   tail-projection:
-    needs: ci-commits
     name: tail-projection
     runs-on: *trusted-pr-runner
     timeout-minutes: 5

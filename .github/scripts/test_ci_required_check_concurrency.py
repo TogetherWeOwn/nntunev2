@@ -14,6 +14,7 @@ SELF_COMMAND = "python3 .github/scripts/test_ci_required_check_concurrency.py"
 PR_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
 RETRY_GROUP = "${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}"
 REQUIRED_CHECK_WORKFLOWS = {
+    "pr-lint.yml": "pr-lint-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}",
     "migrations-staging.yml": "migrations-staging-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}",
 }
 
@@ -36,7 +37,7 @@ def concurrency_errors(text, label, group):
 
 class TestRequiredCheckConcurrency(unittest.TestCase):
     def setUp(self):
-        """Load CI and the workflows using PR-number cancellation."""
+        """Load ci.yml and both guarded workflows for every test."""
         with open(CI_PATH, encoding="utf-8") as handle:
             self.ci = handle.read()
         self.workflows = {}
@@ -113,9 +114,7 @@ class TestRequiredCheckConcurrency(unittest.TestCase):
     def test_dependabot_metadata_edit_does_not_restart_required_checks(self):
         for name, text in self.workflows.items():
             with self.subTest(workflow=name):
-                activities = re.search(r"^  pull_request:\n    types: \[([^]]+)\]", text, re.M)
-                self.assertIsNotNone(activities)
-                self.assertNotIn("edited", activities[1].split(", "))
+                self.assertIn("  pull_request:\n    types: [opened, synchronize, reopened]\n", text)
 
     def test_public_security_suite_stays_required(self):
         jobs = split_jobs(self.ci)
