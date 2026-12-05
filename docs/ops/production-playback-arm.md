@@ -129,12 +129,13 @@ list tracks, read the fixture by recording MBID and start a fixed-window play.
 Match a `206` range from its `stream_url` against the known fixture bytes.
 
 To roll back fixture access, revoke the issued key if present and run
-`api-disarm`. If the custody probe refuses the run, remove the repository or
-organization fallback secret before retrying. Wait for any issued play grants
-to expire before closing the rollback. The ownerless library, fixture admission
-rows and service-account row persist. If the rows must be undone, use the
-reviewed PlanetScale backup and rehearsed production restore path after
-accounting for later writes.
+`api-disarm`. Keep the `production-custody-check` Environment free of secrets.
+If the custody probe refuses the run, remove any matching repository,
+organization or custody-check Environment secret before retrying. Wait for any
+issued play grants to expire before closing the rollback. The ownerless library,
+fixture admission rows and service-account row persist. If the rows must be
+undone, use the reviewed PlanetScale backup and rehearsed production restore
+path after accounting for later writes.
 
 The apex stays behind Access. A machine client needs both its `ntk_` key and a
 Cloudflare Access service token included by its own `non_identity` policy on

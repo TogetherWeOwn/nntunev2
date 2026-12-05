@@ -54,12 +54,17 @@ jobs:
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
-  # With no Environment, the probe sees the repository and organization secrets
-  # that GitHub could otherwise supply as fallbacks to the production job.
+  # This dedicated Environment holds no secrets. The expression sees any
+  # repository or organization fallbacks and passes only a boolean to the runner.
   secret-scope:
     name: Refuse release custody outside the production Environment
+    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions: {}
+    environment:
+      name: production-custody-check
+      deployment: false
     steps:
       - name: Require no repository or organization release custody
         env:
