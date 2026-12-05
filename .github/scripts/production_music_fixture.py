@@ -1,4 +1,7 @@
-"""Seed the ownerless music scope or admit the two known CC0 publications."""
+"""Seed the ownerless music scope, or add published tracks to one bot invite.
+
+Admission is add-only: no phase here withdraws, deletes or expires loaded music.
+"""
 
 import json
 import os
@@ -51,11 +54,13 @@ def render_admissions(root, env, environment, library, deadline, now):
     if len(raw) > 8192:
         raise ValueError("Fixture admission is too large")
     plan = json.loads(raw, object_pairs_hook=unique_fields)
-    if set(plan) != {"issuer", "recipient", "invite_id", "tracks"} or plan["issuer"] == plan["recipient"]:
+    if not isinstance(plan, dict) or plan.get("issuer") == plan.get("recipient") or set(plan) not in (
+            {"issuer", "recipient", "invite_id", "tracks"}, {"issuer", "recipient", "invite_id", "library_tracks"}):
         raise ValueError("Fixture admission fields refused")
     issuer, recipient = account(plan["issuer"]), account(plan["recipient"])
     invite = plan["invite_id"]
-    if type(invite) is not int or not 1 <= invite < 2**63 or set(plan["tracks"]) != TONES.keys():
+    if type(invite) is not int or not 1 <= invite < 2**63 or (
+            "tracks" in plan and (not isinstance(plan["tracks"], dict) or set(plan["tracks"]) != TONES.keys())):
         raise ValueError("Fixture invite or tracks refused")
     raw_cohort = env["PRODUCTION_PRIVATE_LISTENING_COHORT"]
     if len(raw_cohort.encode()) > 1024:
@@ -78,6 +83,10 @@ def render_admissions(root, env, environment, library, deadline, now):
     config = pin(env["PRIVATE_PLAYBACK_PRODUCTION_S3_CONFIGURATION"])
     root_version = pin(env["PRIVATE_PLAYBACK_PRODUCTION_ROOT_VERSION"])
     admission_sql = (root / "workers/api/src/private_library_admit.sql").read_text()
+    if "library_tracks" in plan:
+        checks = render_library(plan["library_tracks"], admission_sql, issuer, recipient, invite,
+                                environment, library, config, root_version, deadline)
+        return wrap_admissions(recipient, "\n".join(checks)), deadline
     checks = []
     tracks = set()
     for name, digest in TONES.items():
@@ -123,7 +132,52 @@ def render_admissions(root, env, environment, library, deadline, now):
     END IF;""")
     if len(tracks) != len(TONES):
         raise ValueError("Two distinct fixture tracks are required")
-    statements = "\n".join(checks)
+    return wrap_admissions(recipient, "\n".join(checks)), deadline
+
+
+def render_library(tracks, admission_sql, issuer, recipient, invite, environment, library, config, root_version, deadline):
+    """Admit already-published library tracks, found by catalogue track id, to one invite."""
+    if (not isinstance(tracks, list) or not 1 <= len(tracks) <= 64
+            or any(not isinstance(track, str) for track in tracks) or len(set(tracks)) != len(tracks)):
+        raise ValueError("Library tracks refused")
+    checks = []
+    for track in tracks:
+        if str(UUID(track)) != track:
+            raise ValueError("Invalid catalogue track identity")
+        checks.append(f"""
+    BEGIN
+    SELECT s.source_job_id, w.plaintext_sha256 INTO STRICT job, digest
+    FROM public.catalogue_s3_sources s
+    JOIN public.ingest_jobs j ON (j.id, j.accepted_seq) = (s.source_job_id, s.accepted_seq)
+    JOIN public.tracks t ON t.id = s.track_id
+    JOIN public.storage_validated_digest_winners w USING (object_id)
+    JOIN public.storage_validated_digest_references r
+      ON (r.environment_id, r.library_id, r.reference_id, r.object_id) =
+         (w.environment_id, w.library_id, s.track_id, s.object_id)
+    JOIN public.storage_object_intents i ON i.object_id = w.object_id
+    JOIN public.storage_s3_locator_intents l
+      ON (l.object_id, l.root_version_id) = (w.object_id, w.root_version_id)
+    JOIN public.storage_digest_map_intents m ON m.object_id = w.object_id
+    JOIN public.storage_digest_inventory_intents inventory ON inventory.map_id = m.map_id
+    WHERE s.track_id = '{track}' AND t.mbid IS NOT NULL
+      AND j.user_id = {issuer} AND j.status = 'done'
+      AND (w.environment_id, w.library_id) = ('{environment}', '{library}')
+      AND i.provider_configuration_version_id = '{config}' AND w.root_version_id = '{root_version}'
+      AND l.s3_bucket = 'nntune-prod' AND inventory.media_version = l.s3_version_id
+    FOR SHARE OF s, j, t, w;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+        RAISE EXCEPTION 'Published library track unavailable';
+    END;
+    EXECUTE $admit${admission_sql}$admit$ INTO admitted USING
+        {recipient}, {issuer}, {invite}::bigint, '{track}', job,
+        '{environment}', '{library}', digest, {deadline}::bigint;
+    IF admitted IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'Published library track admission refused';
+    END IF;""")
+    return checks
+
+
+def wrap_admissions(recipient, statements):
     return f"""
     IF NOT EXISTS (
         SELECT FROM public.users WHERE id = {recipient} AND role = 'member'
@@ -140,7 +194,7 @@ def render_admissions(root, env, environment, library, deadline, now):
         WHERE user_id = {recipient} AND max_concurrent_streams = 3 FOR SHARE
     ) THEN
         RAISE EXCEPTION 'Existing service plan differs';
-    END IF;""", deadline
+    END IF;"""
 
 
 def apply(root, env, *, now=time.time, query=psql):
@@ -167,6 +221,8 @@ def apply(root, env, *, now=time.time, query=psql):
         DO $music_p1$
         DECLARE
             admitted boolean;
+            job text;
+            digest bytea;
         BEGIN
             IF current_database() <> '{DATABASE}'
                OR NOT EXISTS (SELECT FROM pg_database WHERE datname = current_database() AND oid = {database_oid})
