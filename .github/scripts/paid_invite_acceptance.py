@@ -32,7 +32,10 @@ def load_seed():
     return module
 
 
-SEED = load_seed()
+try:
+    SEED = load_seed()
+except OSError:
+    SEED = None  # main() refuses with the JSON contract
 
 
 class Refused(Exception):
@@ -154,7 +157,8 @@ def verify_staging(evidence, sha, phase, env):
         require(
             session.get("object") == "checkout.session" and session.get("id") == session_id
             and session.get("mode") == "subscription" and session.get("status") == "complete"
-            and session.get("payment_status") == "paid" and type(amount) is int and amount > 0,
+            and session.get("payment_status") == "paid" and session.get("currency") == "usd"
+            and type(amount) is int and amount > 0,
             "payment_unverified",
         )
         subscription_id = session.get("subscription")
@@ -172,7 +176,8 @@ def verify_subscription_price(subscription, plan_prices, amount):
     # The paid subscription must carry exactly one mapped price, charged at that plan's amount.
     items = subscription.get("items")
     data = items.get("data") if isinstance(items, dict) else None
-    require(isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict), "price_unverified")
+    require(isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict)
+            and data[0].get("quantity") == 1, "price_unverified")
     price = data[0].get("price")
     price_id = price.get("id") if isinstance(price, dict) else None
     plans = [plan for plan, mapped in plan_prices.items() if mapped == price_id]
@@ -182,6 +187,7 @@ def verify_subscription_price(subscription, plan_prices, amount):
 def main(argv, env, source):
     try:
         require(env.get("NNTUNE_PAID_INVITE_ACCEPTANCE") == "1", "disabled")
+        require(SEED is not None, "unreadable_evidence")
         require(argv in (["admit"], ["finish"]), "invalid_phase")
         phase = argv[0]
         sha = env.get("EXPECTED_BUILD_SHA")

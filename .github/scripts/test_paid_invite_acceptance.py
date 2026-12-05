@@ -61,11 +61,11 @@ class AcceptanceTest(unittest.TestCase):
             f"/v1/checkout/sessions/{SESSION}": {
                 "object": "checkout.session", "id": SESSION, "livemode": False,
                 "mode": "subscription", "status": "complete", "payment_status": "paid",
-                "amount_total": 1500, "subscription": SUBSCRIPTION,
+                "amount_total": 1500, "currency": "usd", "subscription": SUBSCRIPTION,
             },
             SUBSCRIPTION_PATH: {
                 "object": "subscription", "id": SUBSCRIPTION, "livemode": False, "status": "canceled",
-                "items": {"data": [{"price": {"id": PRICES["pro"]}}]},
+                "items": {"data": [{"quantity": 1, "price": {"id": PRICES["pro"]}}]},
             },
         }
         self.env = ENV.copy()
@@ -240,6 +240,7 @@ class AcceptanceTest(unittest.TestCase):
             ("/v1/account", "stripe_account", {"id": "acct_other"}),
             (f"/v1/checkout/sessions/{SESSION}", "stripe_mode", {"livemode": True}),
             (f"/v1/checkout/sessions/{SESSION}", "payment_unverified", {"payment_status": "unpaid"}),
+            (f"/v1/checkout/sessions/{SESSION}", "payment_unverified", {"currency": "eur"}),
             (SUBSCRIPTION_PATH, "teardown_unverified", {"status": "active"}),
         ):
             with self.subTest(code=code), patch.dict(self.routes[path], override):
@@ -256,12 +257,17 @@ class AcceptanceTest(unittest.TestCase):
         ):
             with self.subTest(path=path, override=override), patch.dict(self.routes[path], override):
                 self.run_case("price_unverified", "admit")
-        for prices in ({**PRICES, "free": "price_privateFree"}, {**PRICES, "pro": PRICES["plus"]},
+        for prices in ({"plus": PRICES["plus"], "pro": PRICES["pro"]}, {**PRICES, "free": "price_privateFree"}, {**PRICES, "pro": PRICES["plus"]},
                        {**PRICES, "max": "price_x/../../v1/account"}, None):
             with self.subTest(prices=prices), patch.dict(self.evidence, plan_prices=prices):
                 self.requests.clear()
                 self.run_case("price_unverified", "admit")
                 self.assertEqual(self.requests, [])
+
+    def test_missing_seed_module_keeps_the_json_contract(self):
+        with patch.object(runner, "SEED", None):
+            self.run_case("unreadable_evidence")
+        self.assertEqual(self.connected, [])
 
     def test_finish_binds_the_subscription_price_to_the_paid_amount(self):
         items = self.routes[SUBSCRIPTION_PATH]
@@ -270,6 +276,9 @@ class AcceptanceTest(unittest.TestCase):
             {"items": {"data": [{"price": {"id": PRICES["max"]}}]}},
             {"items": {"data": [{"price": {"id": PRICES["pro"]}}] * 2}},
             {"items": None},
+            {"items": {"data": [None]}},
+            {"items": {"data": [{"price": {"id": PRICES["pro"]}}]}},
+            {"items": {"data": [{"quantity": 2, "price": {"id": PRICES["pro"]}}]}},
         ):
             with self.subTest(override=override), patch.dict(items, override):
                 self.run_case("price_unverified")
