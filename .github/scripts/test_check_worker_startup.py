@@ -26,6 +26,14 @@ class WorkerStartupTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(commands), 1)
                 self.assertNotIn("--report-only", commands[0])
+                if name == "deploy.yml":
+                    self.assertIn(
+                        "github.job == 'staging-web' && steps.deploy.outcome == 'success'"
+                        " && '--allow-omitted'",
+                        commands[0],
+                    )
+                else:
+                    self.assertNotIn("--allow-omitted", commands[0])
 
     def run_gate(
         self, log: str | None, *options: str
@@ -93,6 +101,30 @@ class WorkerStartupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("Expected one Wrangler measurement in milliseconds", summary)
                 self.assertNotIn("Synthetic diagnostic payload", summary + result.stdout + result.stderr)
+
+    def test_allows_only_an_omitted_timing_after_a_confirmed_upload(self):
+        version_id = "01234567-89ab-cdef-0123-456789abcdef"
+        receipt = log_entry(f"Current Version ID: {version_id}")
+        diagnostic = log_entry("Synthetic diagnostic payload", "debug")
+        valid = log_entry("Worker Startup Time: 50 ms")
+        cases = (
+            (diagnostic + receipt, 0, "::warning::", "Wrangler omitted the startup time for this upload"),
+            (valid + receipt, 0, "", "50 ms (budget: 50 ms)"),
+            (log_entry("Worker Startup Time: 51 ms") + receipt, 1, "::error::", "over budget"),
+            (log_entry("Worker Startup Time: unknown") + receipt, 1, "::error::", "Expected one"),
+            (valid + valid + receipt, 1, "::error::", "Expected one"),
+            (receipt + receipt, 1, "::error::", "Expected one"),
+            (diagnostic, 1, "::error::", "Expected one"),
+            (None, 1, "::error::", "Expected one"),
+        )
+        for log, exit_code, annotation, report in cases:
+            with self.subTest(log=log):
+                result, summary = self.run_gate(log, "--allow-omitted")
+                self.assertEqual(result.returncode, exit_code, result.stderr)
+                self.assertTrue(result.stdout.startswith(f"{annotation}staging-api Worker startup:"))
+                self.assertIn(report, summary)
+                for private_input in (version_id, "Synthetic diagnostic payload"):
+                    self.assertNotIn(private_input, summary + result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
