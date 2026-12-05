@@ -257,18 +257,10 @@ impl PrivatePlayback<'_> {
         scope: BrowserScope<'_>,
         now: u64,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let exp = lease.expires_at;
-        let Some(policy) = self.policy.filter(|policy| exp <= policy.expires_at) else {
+        let Some(policy) = self.receipt_policy(caller, user, &lease, pins, now) else {
             return Ok(None);
         };
-        if !caller.compatible_with(user, pins)
-            || exp <= now
-            || exp - now > crate::play_grant::MAX_GRANT_TTL
-            || pins.renew_until.is_some_and(|until| exp > until)
-            || exp > lease.continuation_deadline.min(caller.expires_at())
-            || self.grant_secret.len() < MIN_SECRET_BYTES
-            || !caller.authorized(db, policy, user, &lease.track_id).await?
-        {
+        if !caller.authorized(db, policy, user, &lease.track_id).await? {
             return Ok(None);
         }
         let key = derive_play_idempotency_key(user, &lease.track_id, &lease.play_id)
@@ -286,6 +278,46 @@ impl PrivatePlayback<'_> {
             ),
         )
         .await;
+        self.finish_receipt(caller, user, lease, pins, scope, private, publication)
+    }
+
+    /// The bounds a receipt must meet before caller authorization.
+    fn receipt_policy(
+        &self,
+        caller: &PlaybackCaller,
+        user: &str,
+        lease: &LeaseRow,
+        pins: &ReceiptPins,
+        now: u64,
+    ) -> Option<&PrivateListening> {
+        let exp = lease.expires_at;
+        let policy = self.policy.filter(|policy| exp <= policy.expires_at)?;
+        if !caller.compatible_with(user, pins)
+            || exp <= now
+            || exp - now > crate::play_grant::MAX_GRANT_TTL
+            || pins.renew_until.is_some_and(|until| exp > until)
+            || exp > lease.continuation_deadline.min(caller.expires_at())
+            || self.grant_secret.len() < MIN_SECRET_BYTES
+        {
+            return None;
+        }
+        Some(policy)
+    }
+
+    /// Match an authorized receipt's privacy mark and pinned publication,
+    /// then mint its grant.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_receipt(
+        &self,
+        caller: &PlaybackCaller,
+        user: &str,
+        lease: LeaseRow,
+        pins: &ReceiptPins,
+        scope: BrowserScope<'_>,
+        private: Result<bool, StoreError>,
+        publication: Result<Option<(ResolvedMusic, tokio_postgres::Row)>, StoreError>,
+    ) -> Result<Option<PrivateReceipt>, StoreError> {
+        let exp = lease.expires_at;
         if private? != pins.private {
             return Ok(None);
         }
@@ -374,7 +406,7 @@ impl PrivatePlayback<'_> {
         subsonic_enabled: bool,
         headless_enabled: bool,
     ) -> Result<Option<PrivateReceipt>, StoreError> {
-        let Some((user, play)) = stream_grant_user(self.grant_secret, bearer, seconds(now())?)
+        let Some((user, _, play)) = stream_grant_user(self.grant_secret, bearer, seconds(now())?)
         else {
             return Ok(None);
         };
@@ -440,12 +472,21 @@ impl PrivatePlayback<'_> {
         ).await.map_err(|_| StoreError)? else {
             return Ok(None);
         };
+        Self::browser_caller(&row, user, session).map(Some)
+    }
+
+    /// A browser caller from its live `public.sessions` row.
+    fn browser_caller(
+        row: &tokio_postgres::Row,
+        user: &str,
+        session: &str,
+    ) -> Result<PlaybackCaller, StoreError> {
         let time = |col| {
             let seconds: i64 = row.try_get(col).map_err(|_| StoreError)?;
             u64::try_from(seconds).map_err(|_| StoreError)
         };
         let created_at = time("created_at")?;
-        Ok(Some(PlaybackCaller::Browser(SessionClaims {
+        Ok(PlaybackCaller::Browser(SessionClaims {
             session_id: session.into(),
             user_id: user.into(),
             created_at,
@@ -456,7 +497,7 @@ impl PrivatePlayback<'_> {
                     .map_err(|_| StoreError)?,
             )
             .map_err(|_| StoreError)?,
-        })))
+        }))
     }
 
     pub(crate) fn catalogue_reference(receipt: &PrivateReceipt) -> [u8; 16] {
@@ -834,7 +875,8 @@ impl PrivatePlayback<'_> {
 }
 
 /// The signed `(user, play)` of a live v4 browser-shaped grant.
-fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, String)> {
+/// The verified grant's user, track and browser play.
+fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, String, String)> {
     if bearer.len() > 1800 {
         return None;
     }
@@ -866,8 +908,11 @@ fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, S
     {
         return None;
     }
-    Some((user.into(), play.into()))
+    Some((user.into(), track.into(), play.into()))
 }
+
+#[path = "private_stream_lease.rs"]
+mod stream_lease;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../tests/support/private_playback_offline_client.rs"]
@@ -887,7 +932,7 @@ mod tests {
         let grant = mint_grant(&key, "member", "track", &play, 1, 120, &digest).unwrap();
         assert_eq!(
             stream_grant_user(&key, &grant.token, 119),
-            Some(("member".into(), play.clone()))
+            Some(("member".into(), "track".into(), play.clone()))
         );
         assert!(stream_grant_user(&key, &grant.token, 120).is_none());
         assert!(stream_grant_user(&[17; 32], &grant.token, 119).is_none());
