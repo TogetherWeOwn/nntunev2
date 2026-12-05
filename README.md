@@ -91,8 +91,7 @@ dev dependencies the harness needs — install it with
 `npm ci --include=dev` instead (same caveat as in `e2e/README.md`).
 
 With a clean checkout, run `scripts/prepush` or push to check the diff against
-the merge base with `origin/main`. Fetch `origin main` if the base is stale.
-For clone rollback, restore the previous `core.hooksPath` in its config scope.
+the merge base with `origin/main`. Restore the prior `core.hooksPath` to roll back.
 
 ### Test
 

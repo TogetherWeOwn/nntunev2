@@ -105,9 +105,8 @@ defines focused reproduction, guarded Boat use and exact-head Actions
 run/job evidence for reviewers and the owner. Local transcripts
 are not CI evidence; required checks and review/release gates stay intact.
 
-The pre-push hook checks changed packages and uses the bounded Cargo pool.
-Outside the hook, reproduce one failing test or crate. Heavy focused work
-uses the guarded `boat` PATH
+Outside the scoped pre-push hook, local tests reproduce one failing test or
+crate. Heavy focused work uses the guarded `boat` PATH
 wrapper with sizing/budget/security controls, `--no-env`, a source-only
 export and verified cleanup. Boat fallback never permits a full suite,
 CI mirror or heavy raw-host build; defer to Actions if a permitted

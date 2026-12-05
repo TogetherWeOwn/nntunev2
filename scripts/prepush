@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Check the committed changes about to be pushed, using the local merge base."""
-
 import fcntl
 import json
 import os
@@ -17,16 +15,15 @@ def git(*args):
     return subprocess.check_output(["git", *args])
 
 
-def run(*args, cwd=None, env=None, stdout=None):
+def run(*args, **options):
     print("pre-push:", shlex.join(map(str, args)), flush=True)
-    subprocess.run(args, cwd=cwd, env=env, stdout=stdout, check=True)
+    env = {k: v for k, v in os.environ.items() if k not in
+           {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}}
+    subprocess.run(args, env=env, check=True, **options)
 
 
 def check_size(base, head, hooks):
-    script = hooks / "pr-size.py"
-    if not script.is_file():
-        raise ValueError("run scripts/setup to install the pinned PR size checker")
-    policy = runpy.run_path(str(script))
+    policy = runpy.run_path(str(hooks / "pr-size.py"))
     stats = git("diff", "--no-ext-diff", "--no-textconv", "--find-renames",
                 "--numstat", "-z", base, head, "--")
     files = policy["parse_landed_numstat"](stats)
@@ -45,9 +42,16 @@ def scan_secrets(base, head):
         ignore.write_bytes(git("show", f"{base}:.gitleaksignore") if tracked else b"")
         env = {**os.environ, "GIT_WORK_TREE": tmp, "GIT_NO_REPLACE_OBJECTS": "1",
                "GIT_DIR": git("rev-parse", "--absolute-git-dir").decode().strip()}
-        run("gitleaks", "git", tmp, "--config", config, "--gitleaks-ignore-path", ignore,
-            "--redact", "--ignore-gitleaks-allow",
-            f"--log-opts=--text --diff-merges=first-parent {base}..{head}", env=env)
+        history = f"{base}..{head}"
+        count = int(git("--no-replace-objects", "rev-list", "--count", history))
+        opts = f"--no-color --no-textconv --no-ext-diff --text --diff-merges=first-parent {history}"
+        scan = subprocess.run(["gitleaks", "git", tmp, "--config", config, "--gitleaks-ignore-path",
+                               ignore, "--redact", "--ignore-gitleaks-allow", "--no-banner",
+                               "--no-color", f"--log-opts={opts}"], env=env, stderr=subprocess.PIPE, text=True)
+        print(scan.stderr, end="", file=sys.stderr)
+        scan.check_returncode()
+        if not re.search(rf"\bINF {count} commits? scanned\.", scan.stderr):
+            raise ValueError(f"Gitleaks did not confirm scanning {count} commits")
 
 
 def check_migrations(base, head, paths):
@@ -79,9 +83,8 @@ def check_rust(paths):
         wasm = manifest.parent in {Path("workers/stream"), Path("workers/youtube")}
         target = ("--target", "wasm32-unknown-unknown") if wasm else ()
         run(*cargo, "clippy", *package, *target, "--lib", "--", "-D", "warnings")
-        run(*cargo, "test", *package, "--lib")
-        if manifest == Path("workers/api/Cargo.toml"):
-            run(*cargo, "test", *package, "--test", "hyperdrive_statement_deadline_wiring")
+        tests = ("--test", "hyperdrive_statement_deadline_wiring") if manifest == Path("workers/api/Cargo.toml") else ()
+        run(*cargo, "test", *package, "--lib", *tests)
 
 
 def check_javascript(base, head, paths, hooks):

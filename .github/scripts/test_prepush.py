@@ -42,8 +42,7 @@ class PrePushTests(unittest.TestCase):
                 "commit", "--quiet", "--allow-empty", "-m", "fixture")
             oid = git("rev-parse", "HEAD").stdout.strip()
             ref = f"refs/heads/topic {oid} refs/heads/topic {'0' * len(oid)}\n"
-            args = ("push", "./remote.git", "topic")
-            self.assertIn(ref + "prior\n", git(*args).stdout)
+            self.assertIn(ref + "prior\n", git("push", "./remote.git", "topic").stdout)
             entry.write_text("#!/bin/sh\nexit 42\n")
             self.assertNotEqual(git("push", "./remote.git", "topic:blocked", check=False).returncode, 0)
             self.assertEqual(git("--git-dir=remote.git", "for-each-ref", "--format=%(refname)").stdout,
