@@ -443,7 +443,10 @@ pub enum InviteProblem {
 }
 
 /// Pure invite validation/preparation, NOT a database single-use claim.
-/// Signup callers must use
+/// Every refusal is the same [`AuthError::Invalid`] — unknown, expired,
+/// revoked, spent, email-mismatched and self-invite codes are one
+/// indistinguishable class, so the check is never an oracle for which
+/// predicate fired. Signup callers must use
 /// [`consume_invite_atomically`] inside their signup transaction; two
 /// in-memory snapshots are not a uniqueness boundary. The prepared
 /// record carries the spend stamps the conditional claim binds.

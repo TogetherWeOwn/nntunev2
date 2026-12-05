@@ -3979,6 +3979,10 @@ where
             Ok(false) => return invalid_invite(INVITE_UNKNOWN),
             Err(_) => return internal(),
         }
+        // No user row exists yet: validate against a sentinel id that
+        // can never equal an issuer, so the hash/spend/revoked/expiry/
+        // email-bind/self-invite (by email) predicates all run; the
+        // prepared record is discarded.
         let issuer_email = invite.issuer_email.clone();
         let redemption = auth::InviteRedemption {
             user_id: "",
