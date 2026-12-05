@@ -7,7 +7,7 @@
 	import Artwork from '#lib/player/Artwork.svelte';
 	import FormatBadge, { sourceIsFlac } from '#lib/player/FormatBadge.svelte';
 	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
-	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
 	import PlaybackSpeedControl from '#lib/player/PlaybackSpeedControl.svelte';

@@ -10,6 +10,7 @@ const TARGETS = { lcpMs: 1_000, inpMs: 100, cls: 0.02, jsRaw: 150_000, jsGzip: 6
 const ROUTES = [['/', 'NNTune', null], ['/login', 'Sign in', null], ['/pricing', 'Plans and pricing', null],
 	['/home', 'Home', 'Alpha'], ['/library', 'Library', 'Alpha']] as const;
 const rows = ['Alpha', 'Bravo', 'Charlie'].map((title, i) => ({ id: `recording-${i}`, title, artist: 'Example Artist' }));
+const libraryBinding = 'A'.repeat(43);
 
 type Vitals = { supported: boolean; lcp: number | null; cls: number; inp: number | null; shifted: string[] };
 
@@ -78,7 +79,17 @@ test.describe('Web Vitals and initial JS (advisory targets)', () => {
 
 	for (const [path, heading, content] of ROUTES) {
 		test(`measures ${path}`, async ({ page }: { page: Page }) => {
-			await page.route('**/api/library', (route) => route.fulfill({ json: rows }));
+			const signedInLibrary = path === '/library';
+			await page.route('**/api/library', (route) => route.fulfill({
+				json: rows,
+				headers: signedInLibrary ? { 'x-nntune-session-binding': libraryBinding } : undefined
+			}));
+			if (signedInLibrary) {
+				await page.route('**/v1/me/likes/session', (route) => route.fulfill({ json: { session_binding: libraryBinding } }));
+				for (const preferencePath of ['/v1/me/likes', '/v1/me/taste/session']) {
+					await page.route(`**${preferencePath}`, (route) => route.fulfill({ json: { session_binding: libraryBinding, items: [] } }));
+				}
+			}
 			const scripts = new Map<string, Promise<Buffer>>();
 			const origin = new URL(test.info().project.use.baseURL!).origin;
 			page.on('response', (response) => {
@@ -89,13 +100,20 @@ test.describe('Web Vitals and initial JS (advisory targets)', () => {
 				}
 			});
 			await page.addInitScript(observeVitals);
-			const response = await page.goto(path);
+			const [response] = await Promise.all([
+				page.goto(path),
+				signedInLibrary && page.waitForResponse((response) =>
+					response.ok() && new URL(response.url()).pathname === '/v1/me/taste/session')
+			]);
 			expect(response?.ok(), `${path} loaded`).toBe(true);
 			await expect(page.locator('html[data-hydrated]')).toHaveCount(1);
 			await expect(page.locator('main').first()).toBeVisible();
 			const marker = page.locator('main h1').filter({ hasText: new RegExp(`^\\s*${heading}\\s*$`) });
 			await expect(marker).toBeVisible();
 			if (content) await expect(page.locator('main').getByText(content).first()).toBeVisible();
+			if (signedInLibrary && process.env['PUBLIC_BROWSER_PLAYBACK'] === '1') {
+				await expect(page.getByRole('button', { name: 'Private listening' })).toBeVisible();
+			}
 			// LCP stops at the first input: let the page settle and paint before clicking.
 			await page.waitForLoadState('networkidle');
 			await page.waitForFunction(() => (window as unknown as { __vitals: { lcp: number | null } }).__vitals.lcp !== null);

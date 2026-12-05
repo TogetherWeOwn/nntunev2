@@ -1,0 +1,5 @@
+export { default as CurrentTrackFavorite } from './CurrentTrackFavorite.svelte';
+export { default as PlaybackSpeedControl } from './PlaybackSpeedControl.svelte';
+export { default as ShortcutHelp } from './ShortcutHelp.svelte';
+export { default as SleepTimerControls } from './SleepTimerControls.svelte';
+export { default as VolumeControls } from './VolumeControls.svelte';
