@@ -805,6 +805,16 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn(BUILD, items[stream_build])
         self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', items[stream_build])
 
+    def test_feature_arm_stream_build_uses_the_stream_profile(self):
+        workflow = (ROOT / ".github/workflows/production-feature-arm.yml").read_text()
+        items = steps(job(workflow, "production"))
+        install, = [step for step in items if "Prepare pinned Stream tools" in step]
+        build, = [step for step in items if "Build Stream with canonical tools" in step]
+        self.assertIn("worker_tools.py install stream\n", install)
+        self.assertIn('check-build "$RUNNER_TEMP/worker-stream.log" stream', build)
+        for step in (install, build):
+            self.assertIn("if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'\n", step)
+
     def test_first_launch_smoke_recovery_has_separate_authority(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
         preflight = job(workflow, "preflight")
