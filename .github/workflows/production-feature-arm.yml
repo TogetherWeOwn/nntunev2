@@ -625,8 +625,8 @@ jobs:
   release:
     needs: release-receipt
     permissions:
-      actions: read
-      contents: write
+      actions: read # Read only this repository's production feature evidence.
+      contents: write # Create the tag and its GitHub Release.
     uses: $/.github/workflows/release.yml
     with:
       sha: ${{ inputs.sha }}
