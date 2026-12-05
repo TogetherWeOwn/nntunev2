@@ -115,9 +115,9 @@ display the text is a separate prerequisite.
 
 ### LRCLIB lookup and rights decision
 
-The API sends only verified title, artist, album and duration. It tries
-`/api/get` before `/api/search` and skips lookup when the duration is outside the
-upstream range of 1–3,600 seconds. Require matching metadata, at most two
+The API sends only verified title, artist, album and duration to the exact
+lookup at `/api/get`. It skips lookup when the duration is outside the upstream
+range of 1–3,600 seconds. Require matching metadata, at most two
 seconds of duration difference. Treat unresolved
 or ambiguous editions as absent. The API caches confirmed results in Postgres
 for one hour and confirmed absence for five minutes. It checks the global
