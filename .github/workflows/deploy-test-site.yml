@@ -113,7 +113,7 @@ jobs:
       - *node
       - run: pnpm --dir apps/web install --frozen-lockfile --ignore-scripts
       - env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TEST_SITE_CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
           TEST_SITE_KEY_SEED: ${{ secrets.TEST_SITE_KEY_SEED }}

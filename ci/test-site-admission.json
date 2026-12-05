@@ -2,10 +2,10 @@
   "approvals": [
     {
       "pr": 2787,
-      "sha": "2d7dd6071184e5b29b20b394bf5ff8d08dd17b61",
+      "sha": "d561d9960e24380fe70dc65363f69da543fe6017",
       "lane": "pr2787",
-      "build_run": "47469431453",
-      "review": "https://github.com/TogetherWeOwn/nntunev2/pull/2787#issuecomment-7430542524"
+      "build_run": "47474905154",
+      "review": "https://github.com/TogetherWeOwn/nntunev2/pull/2787#issuecomment-7431368974"
     }
   ]
 }

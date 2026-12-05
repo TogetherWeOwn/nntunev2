@@ -1218,6 +1218,12 @@ removal log. The hourly sweep also cleans up closed, merged, idle or expired
 sites. Each NNTune site has a disposable PlanetScale database and runtime
 login, Hyperdrive, R2, a queue, KV and Worker-local secrets.
 
+Both workflows use the staging environment's
+`TEST_SITE_CLOUDFLARE_API_TOKEN` for the Cloudflare account with the test
+subdomain. It can manage Worker scripts, R2, Queues, KV and Hyperdrive, and
+explicitly has KV read permission for the sweep inventory. The workflows
+publish with empty routes and use workers.dev for the site hostname.
+
 ## Staging promotion checklist
 
 Promotion is `main` HEAD → staging. Production promotion is a later gated
