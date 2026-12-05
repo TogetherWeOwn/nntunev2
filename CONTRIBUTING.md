@@ -140,8 +140,7 @@ For substantive title, description or Attestation corrections at the same
 head, close and reopen the PR to re-run the title, PR standards and migration
 checks with the current metadata. For same-head graph evidence, reopening also
 refreshes the graph controls in the required `migrations-gate` job. Post ordinary
-evidence updates as comments. If an approved size exception clears a failed
-size check, rerun the failed CI jobs to start the suites held by that check.
+evidence updates as comments.
 
 ### Changed-lines mutation gate
 
