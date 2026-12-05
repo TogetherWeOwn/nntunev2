@@ -171,6 +171,19 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         self.assertNotIn("run: pnpm build", web)
         self.assertIn("command: deploy --env staging", web)
 
+    def test_staging_web_artifact_includes_the_adapter_server(self):
+        deploy = (WORKFLOWS / "deploy.yml").read_text()
+        build = job(deploy, "staging-web-build")
+        web = job(deploy, "staging-web")
+        self.assertIn(
+            'tar -C .svelte-kit -cf "$RUNNER_TEMP/staging-web.tar" cloudflare cloudflare-tmp output/server',
+            build,
+        )
+        unpack = web.index('tar -xf "$RUNNER_TEMP/staging-web/staging-web.tar" -C .svelte-kit')
+        deploy_step = web.index("command: deploy --env staging")
+        for entry in ("cloudflare-tmp/server.js", "output/server/index.js"):
+            self.assertIn(f"test -s .svelte-kit/{entry}", web[unpack:deploy_step])
+
     def test_protected_staging_tip_read_retries_without_repinning(self):
         helper = WORKFLOWS.parent / "scripts/check_staging_main.sh"
         shim = r"""

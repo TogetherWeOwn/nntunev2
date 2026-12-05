@@ -257,6 +257,12 @@ export async function checkFeatureApi(api, env, armed) {
   }
   requireMatch(headless(env, armed) ? Boolean(pins) && text(byName, HEADLESS)
     : Object.keys(HEADLESS).every(name => !byName.has(name)), 'Production headless playback state differs');
+  const musicFixture = armed && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true';
+  requireMatch(musicFixture
+    ? Boolean(pins) && !headless(env, armed) && byName.get('MUSIC_P1_FIXTURE_ENABLED')?.text === '1' &&
+      byName.get('MUSIC_P1_FIXTURE_PLAN')?.type === 'secret_text'
+    : !byName.has('MUSIC_P1_FIXTURE_ENABLED') && !byName.has('MUSIC_P1_FIXTURE_PLAN'),
+  'Production MUSIC-P1 fixture state differs');
   if (headless(env, armed)) await checkStreamDomain(api, account, env.PRODUCTION_ZONE_ID);
   const queue = armed && env.REQUEST_FULFILMENT_PRODUCTION_ENABLED === 'true';
   const catalogueWriter = queue || (armed && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED === 'true');
@@ -363,7 +369,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
   }
   const [check, state] = mode.split(':');
   requireMatch(['verify', 'readback', 'smoke', 'stream-verify', 'stream-readback', 'custody', 'drop-cohort',
-    'stream-domain'].includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
+    'stream-domain', 'drop-music-fixture'].includes(check) && ['arm', 'off'].includes(state), 'Unsupported feature mode');
   // Immediately before an armed headless deploy: the stream host is still the production Stream's alone.
   if (check === 'stream-domain') {
     requireMatch(state === 'arm' && headless(env, true), 'Production headless playback is not enabled');
@@ -376,6 +382,15 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     return checkFeatureStream(api, env, true);
   }
   // After an API deploy without playback: remove an inherited cohort. The delete deploys a new version.
+  if (check === 'drop-music-fixture') {
+    requireMatch(state === 'off' && env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED !== 'true', 'Unsupported feature mode');
+    const { live, byName } = await versionBindings(api, account, API);
+    requireMatch(!byName.has('MUSIC_P1_FIXTURE_ENABLED'), 'Production MUSIC-P1 fixture is still armed');
+    if (byName.has('MUSIC_P1_FIXTURE_PLAN')) {
+      await cloudflare(env.DEPLOY_API_TOKEN, request)(live.path + '/secrets/MUSIC_P1_FIXTURE_PLAN', 'DELETE');
+    }
+    return null;
+  }
   if (check === 'drop-cohort') {
     requireMatch(state === 'off', 'Unsupported feature mode');
     const { live, byName } = await versionBindings(api, account, API);
