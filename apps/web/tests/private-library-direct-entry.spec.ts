@@ -65,3 +65,54 @@ test('a signed-in invitee can open Library directly and queue a track without pl
 	expect(await mediaSources.evaluate((sources) => [...sources].filter(Boolean))).toEqual([]);
 	expect(playbackRequests).toEqual([]);
 });
+
+test('Library reserves the toolbar and rows while cold assets load', async ({ page, origin }) => {
+	const binding = 'A'.repeat(43);
+	const listing = Promise.withResolvers<void>();
+	const rowStyles = Promise.withResolvers<void>();
+	const menuStyles = Promise.withResolvers<void>();
+	const rowAsset = '**/_app/immutable/assets/TrackRows.*.css';
+	const menuAsset = '**/_app/immutable/assets/ContextMenu.*.css';
+	const track = { id: '00000000-0000-4000-8000-000000000001', title: 'Synthetic Prelude' };
+	await page.route(`${origin}/v1/me/likes/session`, (route) => route.fulfill({ json: { session_binding: binding } }));
+	await page.route(`${origin}/v1/me/likes`, (route) => route.fulfill({ status: 503 }));
+	await page.route(`${origin}/api/library`, async (route) => {
+		await listing.promise;
+		await route.fulfill({ headers: { 'x-nntune-session-binding': binding }, json: [track] });
+	});
+	await page.route(rowAsset, async (route) => { await rowStyles.promise; await route.continue(); });
+	await page.route(menuAsset, async (route) => { await menuStyles.promise; await route.continue(); });
+
+	await page.goto(`${origin}/library`);
+	await expect(page.getByText('Loading your library…', { exact: true })).toBeVisible();
+	await page.evaluate(() => document.fonts.ready);
+	const toolbar = page.getByRole('group', { name: 'Library type' });
+	const before = await toolbar.boundingBox();
+	const listening = page.getByRole('button', { name: 'Private listening' });
+	await expect(listening).toBeHidden();
+	listing.resolve();
+	await expect(listening).toBeVisible();
+	await expect(page.getByText('Account likes are unavailable. Refresh the library to try again.')).toBeVisible();
+	expect((await toolbar.boundingBox())!.y).toBeCloseTo(before!.y);
+
+	const placeholder = page.locator('.nt-track-list-placeholder');
+	await expect(placeholder).toBeVisible();
+	const reserved = (await placeholder.boundingBox())!;
+	rowStyles.resolve();
+	const row = page.getByTestId(PRIVATE_MUSIC.library.item);
+	await expect(row).toBeVisible();
+	const filled = (await row.boundingBox())!;
+	expect(filled.y).toBeCloseTo(reserved.y);
+	expect(filled.height).toBeCloseTo(reserved.height);
+
+	const actions = row.getByRole('button', { name: `More actions for ${track.title}` });
+	const menuRequest = page.waitForRequest(menuAsset);
+	await actions.press('Enter');
+	await menuRequest;
+	await page.keyboard.press('Escape');
+	menuStyles.resolve();
+	await expect(page.getByRole('menu')).toBeHidden();
+	await expect(actions).toBeFocused();
+	await actions.press('Enter');
+	await expect(page.getByRole('menuitem', { name: 'Add to queue' })).toBeVisible();
+});
