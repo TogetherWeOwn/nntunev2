@@ -19,7 +19,7 @@
 
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
-	const { queue, media, currentFavorite } = player;
+	const { queue, media } = player;
 	const { absoluteSeek, playbackStatus, repeat, speed, sleepTimer } = media;
 	const speedState = speed.state;
 	const track = $derived(currentTrack($queue));
@@ -164,7 +164,7 @@
 							</p>
 						{/if}
 						{#if hasPlaybackControls && controls}
-							<div class="favorite"><controls.CurrentTrackFavorite {currentFavorite} snapshot={$queue} compact /></div>
+							<div class="favorite"><controls.ExpandedTrackFavorite /></div>
 						{/if}
 					</div>
 					{#if hasPlaybackControls}
