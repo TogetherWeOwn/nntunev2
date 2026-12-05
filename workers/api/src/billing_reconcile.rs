@@ -39,7 +39,9 @@
 //!   slot released by the status itself. `trialing` and every other status
 //!   are unknown: recorded verbatim with no advance, an alert, and new
 //!   purchases disabled for the account.
-//! - Test-mode only: any `livemode` remote object fails closed. Customer
+//! - Single mode: any remote object whose `livemode` is not the input's
+//!   expected mode (test unless the worker is explicitly live) fails
+//!   closed. Customer
 //!   binding is exact once the account holds a customer (a fresh account
 //!   adopts the retrieved one); the subscription item must be exactly one
 //!   with a price.
@@ -86,8 +88,8 @@ use crate::stripe::{Invoice, Subscription};
 pub const RENEWAL_GRACE_SECS: i64 = 7 * 24 * 3_600;
 
 /// One `plan_prices` mapping row: exact Stripe price id → plan, with the
-/// row's own currency/interval checks left to the seed card. Only
-/// test-mode rows (`livemode == false`) ever resolve here.
+/// row's own currency/interval checks left to the seed card. Only rows
+/// whose `livemode` equals the expected mode ever resolve here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PriceBinding {
     pub price_id: String,
@@ -124,6 +126,19 @@ pub struct ReconcileInput {
     pub stripe_customer_id: Option<String>,
     pub live: Option<LiveRow>,
     pub bindings: Vec<PriceBinding>,
+    /// The Stripe mode this pass admits (`false` = test, the default).
+    /// Remote objects and price mappings of the other mode fail closed.
+    pub livemode: bool,
+}
+
+impl ReconcileInput {
+    /// The same input admitting `livemode` objects. The store loaders
+    /// return test mode (`false`); the config-aware caller stamps the
+    /// worker's Stripe mode before the pass reads any remote object.
+    pub fn in_mode(mut self, livemode: bool) -> Self {
+        self.livemode = livemode;
+        self
+    }
 }
 
 /// The remote side: a retrieved subscription plus its paid invoices with
@@ -139,14 +154,14 @@ pub struct RemoteSubscription {
 /// advances, new purchases disable, and the caller raises the alert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailClosedReason {
-    /// A remote object (or the event) is live-mode on a test-mode worker.
+    /// A remote object (or the event) is not in the worker's Stripe mode.
     WrongLivemode,
     /// The remote customer does not match the bound account customer.
     CustomerMismatch,
     /// The subscription carries zero or several items, or an item without
     /// a price: unresolvable, never first-picked.
     AmbiguousItems,
-    /// The applied item price has no test-mode `plan_prices` mapping.
+    /// The applied item price has no `plan_prices` mapping in this mode.
     UnknownPrice,
     /// The remote status is not a known Checkout-shape state — including
     /// `trialing`, which the reseed card owns elsewhere.
@@ -252,13 +267,13 @@ fn is_advancing_status(status: &str) -> bool {
 }
 
 /// Resolve an applied price through the bindings: exact price id plus
-/// test-mode row. Selectability gates the purchase path, not
+/// a row in the expected mode. Selectability gates the purchase path, not
 /// reconciliation — historical nonselectable rows still reconcile old
 /// invoices and subscriptions.
-fn resolve_plan(bindings: &[PriceBinding], price_id: &str) -> Option<String> {
+fn resolve_plan(bindings: &[PriceBinding], livemode: bool, price_id: &str) -> Option<String> {
     bindings
         .iter()
-        .find(|binding| !binding.livemode && binding.price_id == price_id)
+        .find(|binding| binding.livemode == livemode && binding.price_id == price_id)
         .map(|binding| binding.plan_id.clone())
 }
 
@@ -278,6 +293,7 @@ struct QualifiedLine {
 
 fn qualify_line(
     bindings: &[PriceBinding],
+    livemode: bool,
     line_price: Option<&str>,
     amount: i64,
     period: Option<&crate::stripe::InvoiceLinePeriod>,
@@ -286,7 +302,7 @@ fn qualify_line(
         return None;
     }
     let price_id = line_price?;
-    let plan = resolve_plan(bindings, price_id)?;
+    let plan = resolve_plan(bindings, livemode, price_id)?;
     if plan == "free" {
         return None;
     }
@@ -334,9 +350,9 @@ pub fn reconcile_subscription(
     let _ = now_unix;
     let sub = &remote.subscription;
 
-    // Test-mode only: a live remote object on this worker fails closed
-    // before any binding is trusted.
-    if sub.livemode {
+    // A remote object in the other Stripe mode fails closed before any
+    // binding is trusted.
+    if sub.livemode != local.livemode {
         return fail_closed(local, sub, None, None, FailClosedReason::WrongLivemode);
     }
     // Customer binding: exact once the account holds one; a fresh account
@@ -350,7 +366,7 @@ pub fn reconcile_subscription(
         }
     }
     let bound_paid = |invoice: &Invoice| {
-        !invoice.livemode
+        invoice.livemode == local.livemode
             && invoice.status == "paid"
             && invoice.customer.as_deref() == Some(remote_customer.as_str())
             && invoice.subscription.as_deref() == Some(sub.id.as_str())
@@ -406,7 +422,7 @@ pub fn reconcile_subscription(
     };
     // The applied price must resolve through plan_prices: a missing
     // mapping disables the purchase, it never mints a guess.
-    let Some(item_plan) = resolve_plan(&local.bindings, &price_id) else {
+    let Some(item_plan) = resolve_plan(&local.bindings, local.livemode, &price_id) else {
         return fail_closed(
             local,
             sub,
@@ -503,7 +519,7 @@ pub fn reconcile_subscription(
     let mut anchor_invoice: Option<String> = None;
     let mut anchor_paid_at: Option<i64> = None;
     for invoice in &remote.invoices {
-        if invoice.livemode {
+        if invoice.livemode != local.livemode {
             return fail_closed(
                 local,
                 sub,
@@ -535,6 +551,7 @@ pub fn reconcile_subscription(
         for line in &lines.data {
             let Some(qualified) = qualify_line(
                 &local.bindings,
+                local.livemode,
                 line.price.as_deref(),
                 line.amount,
                 line.period.as_ref(),
@@ -1200,6 +1217,7 @@ mod tests {
 
     fn local(plan: &str, paid_through: Option<i64>, grace: Option<i64>) -> ReconcileInput {
         ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some("cus_123".to_string()),
             live: Some(LiveRow {
                 stripe_subscription_id: "sub_123".to_string(),
@@ -1226,6 +1244,7 @@ mod tests {
 
     fn fresh() -> ReconcileInput {
         ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some("cus_123".to_string()),
             live: None,
             bindings: bindings(),
@@ -2100,6 +2119,68 @@ mod tests {
         assert_eq!(outcome.fail_closed, Some(FailClosedReason::AmbiguousItems));
     }
 
+    fn live_bindings() -> Vec<PriceBinding> {
+        bindings()
+            .into_iter()
+            .map(|binding| PriceBinding {
+                livemode: true,
+                ..binding
+            })
+            .collect()
+    }
+
+    fn live_remote() -> RemoteSubscription {
+        let mut remote = RemoteSubscription {
+            subscription: subscription("active", PRICE_PLUS),
+            invoices: vec![paid_invoice("in_1", PRICE_PLUS, NOW - 1, NOW + 1, NOW)],
+        };
+        remote.subscription.livemode = true;
+        remote.invoices[0].livemode = true;
+        remote
+    }
+
+    #[test]
+    fn live_input_admits_only_live_objects_and_live_bindings() {
+        let mut live = fresh();
+        live.livemode = true;
+        live.bindings = live_bindings();
+
+        let outcome = reconcile_subscription(&live, &live_remote(), NOW);
+        assert_eq!(outcome.fail_closed, None);
+        assert_eq!(outcome.row.plan_id, "plus");
+        assert_eq!(outcome.row.paid_through_unix, Some(NOW + 1));
+        assert_eq!(outcome.history.len(), 1);
+
+        // A test-mode subscription or invoice on a live pass fails closed.
+        let mut remote = live_remote();
+        remote.subscription.livemode = false;
+        let outcome = reconcile_subscription(&live, &remote, NOW);
+        assert_eq!(outcome.fail_closed, Some(FailClosedReason::WrongLivemode));
+        let mut remote = live_remote();
+        remote.invoices[0].livemode = false;
+        let outcome = reconcile_subscription(&live, &remote, NOW);
+        assert_eq!(outcome.fail_closed, Some(FailClosedReason::WrongLivemode));
+        assert!(outcome.disable_new_purchases() && outcome.history.is_empty());
+    }
+
+    #[test]
+    fn price_bindings_of_the_other_mode_never_resolve() {
+        // Live objects with only test-mode bindings: the price is unknown.
+        let mut live = fresh();
+        live.livemode = true;
+        let outcome = reconcile_subscription(&live, &live_remote(), NOW);
+        assert_eq!(outcome.fail_closed, Some(FailClosedReason::UnknownPrice));
+
+        // The default (test) pass ignores live-mode bindings the same way.
+        let mut test = fresh();
+        test.bindings = live_bindings();
+        let mut remote = live_remote();
+        remote.subscription.livemode = false;
+        remote.invoices[0].livemode = false;
+        let outcome = reconcile_subscription(&test, &remote, NOW);
+        assert_eq!(outcome.fail_closed, Some(FailClosedReason::UnknownPrice));
+    }
+
     #[test]
     fn live_invoice_and_mismatched_invoice_customer_fail_closed() {
         let seeded = anchored("plus", NOW + 100, "in_seed");
@@ -2547,6 +2628,7 @@ mod tests {
 
         // Duplicate event: same stored grace, never extended.
         let input = ReconcileInput {
+            livemode: false,
             stripe_customer_id: Some("cus_123".to_string()),
             live: Some(LiveRow {
                 stripe_subscription_id: "sub_123".to_string(),

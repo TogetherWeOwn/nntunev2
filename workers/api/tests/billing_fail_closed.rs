@@ -15,6 +15,7 @@ const NOW: i64 = 1_800_000_000;
 
 fn local(live: Option<LiveRow>) -> ReconcileInput {
     ReconcileInput {
+        livemode: false,
         stripe_customer_id: Some("cus_fixture".into()),
         bindings: vec![PriceBinding {
             price_id: "price_fixture".into(),

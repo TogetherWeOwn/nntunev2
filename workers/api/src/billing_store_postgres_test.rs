@@ -595,6 +595,7 @@ async fn check_legacy_mixed_plan_history(observer: &Client, mut seed: ReconcileO
         reconcile_exact_target(
             TARGET,
             ReconcileInput {
+                livemode: false,
                 stripe_customer_id: Some(CUSTOMER.into()),
                 live: Some(live),
                 bindings: [(PLUS, "plus"), (PRO, "pro")]
