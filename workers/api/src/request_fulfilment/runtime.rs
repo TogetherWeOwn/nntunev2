@@ -156,7 +156,13 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
     };
     let owner =
         secret(env, "REQUEST_FULFILMENT_OWNER_ID").ok_or("fulfilment_owner_unconfigured")?;
-    let callback_url = callback_settings(env)?.map(|(url, _)| url);
+    let callback_url = match callback_settings(env) {
+        Ok(callback) => callback.map(|(url, _)| url),
+        Err(code) => {
+            worker::console_warn!("request fulfilment polling without callback: {}", code);
+            None
+        }
+    };
     let sink = ProgrammaticSink::connect(env, &owner).await?;
     let (app, mirror) = connect_fulfilment(env)
         .await
