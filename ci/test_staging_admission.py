@@ -2067,6 +2067,8 @@ esac
             if held_dispatch:
                 world.use_held_dispatch(trusted)
                 world.add_other("skipped")
+                world.runs.append(dict(world.runs[-1], id=102, conclusion="cancelled"))
+                world.others[102] = []
             actions = FakeActions(world.routes(), hook=actions_hook)
         env = make_env(GITHUB_SHA=trusted, DEPLOY_SHA=candidate, GITHUB_EVENT_NAME="workflow_dispatch",
                        GITHUB_REPOSITORY_ID=str(REPO_ID), GITHUB_TOKEN="synthetic-token", DEPLOY_MODE=mode,

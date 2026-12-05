@@ -986,6 +986,8 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         # Include ALL attempts: a failed latest rerun must not hide a mutation
         # from an earlier attempt after the candidate journey started.
         other_jobs = actions.jobs(f"runs/{other_id}/jobs?filter=all")
+        if release_run and other.get("event") == "push" and other.get("conclusion") == "cancelled" and not other_jobs:
+            continue  # Superseded before any job could write staging.
         # A finished diagnostic dispatch can have no staging deploy jobs. A
         # pending dispatch may still start them, even when no job is listed yet.
         if other.get("event") == "push" or other["status"] != "completed":
@@ -1107,8 +1109,6 @@ def main():
         return records
     def producer_source_ok(source):
         if release_run:
-            # The protected dispatch selects the checkout for deploy and journey.
-            # Later application changes cannot change that checkout or its evidence.
             git("merge-base", "--is-ancestor", sha, source)
             git("merge-base", "--is-ancestor", source, main_tip)
             for name in RELEASE_PRODUCER_FILES:

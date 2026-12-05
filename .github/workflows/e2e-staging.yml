@@ -232,7 +232,7 @@ jobs:
           # production): at most 2 connections per run, 8+ stay free.
           # Legs read it via e2e/helpers/provider-budget.ts (hard max 10).
           E2E_NNTP_MAX_CONNECTIONS: '2'
-          # Promotion SHA supplied by deploy.yml as inputs.expected_sha. The
+          # The expected SHA comes from the deploy caller. The
           # build-identity spec fails closed when it is absent or malformed.
           EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
