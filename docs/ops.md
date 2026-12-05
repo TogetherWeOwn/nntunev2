@@ -1801,6 +1801,10 @@ temporary production Environment authority that is withdrawn afterwards.
    deploy run whose Web and API deploy steps, journey and evidence gate passed in
    order. No other staging writer may finish after those deploys start, and
    staging must still serve the SHA, so promote before the next main push.
+   A release also accepts a push deploy run that failed only at the journey
+   job's `Enforce staging cold-load CWV` step, after the journey and its
+   evidence gate passed, with every other job successful or skipped. Any other
+   failure refuses.
    The admission gate accepts `staging_restoration_run_id` when a comparison
    failed to restore itself. Use the same-SHA protected `restore` dispatch
    that completed after the comparison, then rerun all jobs on the staging

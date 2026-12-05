@@ -3308,6 +3308,48 @@ class ReleaseVerifyTests(Base):
         self.assertWorldRefused(world, "release staging journey must follow protected restoration", routes=routes,
                                 restoration_run="101")
 
+    @staticmethod
+    def cwv_failed(world):
+        journey = world.jobs[-1]
+        journey["conclusion"] = "failure"
+        journey["steps"].append(world.step(sa.CWV_STEP, 3, "failure"))
+        world.run["conclusion"] = "failure"
+        return journey
+
+    def test_release_accepts_only_the_cold_load_budget_failure(self):
+        world = ReleaseWorld()
+        self.cwv_failed(world)
+        self.assertIsNone(world.verify())
+        # A skipped sibling job (for example the private journey) stays acceptable.
+        world.jobs.append(world.job("post-deploy private music journey", 5, steps=[]))
+        world.jobs[-1]["conclusion"] = "skipped"
+        self.assertIsNone(world.verify())
+
+    def test_cold_load_budget_waiver_is_release_only_and_exact(self):
+        cases = {
+            "wrong, superseded or unsuccessful": [
+                lambda w, j: j["steps"].append(w.step("Upload evidence", 4, "failure")),
+                lambda w, j: j["steps"].pop(0) and j["steps"].insert(0, w.step("Run full journey", 1, "failure")),
+                lambda w, j: j["steps"].remove(j["steps"][-1]),
+                lambda w, j: w.jobs.append(w.job("extra", 5)) or w.jobs[-1].update(conclusion="failure"),
+                lambda w, j: w.run.update(conclusion="cancelled"),
+                lambda w, j: j.update(conclusion="cancelled"),
+            ],
+        }
+        for reason, mutations in cases.items():
+            for index, mutate in enumerate(mutations):
+                with self.subTest(reason=reason, case=index):
+                    world = ReleaseWorld()
+                    journey = self.cwv_failed(world)
+                    mutate(world, journey)
+                    self.assertWorldRefused(world, "wrong, superseded or unsuccessful|required job did not pass|journey and evidence gate")
+        # Outside a release, a failed run is never admitted.
+        world = World()
+        world.run["conclusion"] = "failure"
+        world.jobs[-1]["conclusion"] = "failure"
+        world.jobs[-1]["steps"].append(world.step(sa.CWV_STEP, 5, "failure"))
+        self.assertWorldRefused(world, "wrong, superseded or unsuccessful")
+
     def test_refusals(self):
         cases = {
             "required staging deploy step": lambda w: w.jobs[1]["steps"][0].update(conclusion="skipped"),
