@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ADMIN_INVITE_LIMIT, ApiClient, ApiError, INVITE_STATUSES, isInviteIssuerId, type AdminInvite, type AdminInviteFilter } from '#lib/api/client.js';
@@ -112,12 +113,16 @@
 	onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Invite ledger</title></svelte:head>
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Invite ledger</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Invite ledger</h1>
 	{#if error}<p role="alert">{error}</p>
 	{:else if !owner}<p role="status">Loading invites…</p>
 	{:else}
-		<p><a href="/admin/invite-windows">Invite windows</a> · <a href="/admin/invites/issue">Create an invite</a> · <a href="/admin/invites/tree">Invite tree</a></p>
+		<nav class="nt-signed-tabs" aria-label="Invite administration">
+			<a href="/admin/invite-windows">Invite windows</a>
+			<a href="/admin/invites/issue">Create an invite</a>
+			<a href="/admin/invites/tree">Invite tree</a>
+		</nav>
 		<p>Up to {ADMIN_INVITE_LIMIT} matching invites, newest first. This is not a complete history.</p>
 		<form onsubmit={filterInvites}>
 			<label for="invite-filter">Filter by</label>
@@ -139,10 +144,10 @@
 			{#if notice}<p>{notice}</p>{/if}
 			{#if writing}<p>{rows.length ? 'Revoking invite…' : 'Refreshing invites…'}</p>
 			{:else if request}<p>Loading invites…</p>
-			{:else if !rows.length}<p>No invites match this filter.</p>{/if}
+			{:else if !rows.length}<p class="nt-signed-empty">No invites match this filter.</p>{/if}
 		</div>
 		{#if rows.length}
-			<ul aria-label="Invite results">
+			<ul class="nt-signed-list" role="list" aria-label="Invite results">
 				{#each rows as row (row.id)}
 					{@const expiry = new Date(row.expires_at * 1000)}
 					<li>
