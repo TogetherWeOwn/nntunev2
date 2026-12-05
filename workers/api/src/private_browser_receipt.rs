@@ -566,7 +566,7 @@ impl PrivatePlayback<'_> {
                 crate::private_library::ServiceTrackQuery {
                     recording: Some(&requested),
                     cursor: None,
-                    limit: 1,
+                    limit: Some(1),
                 },
             )
             .await?

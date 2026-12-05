@@ -5599,7 +5599,7 @@ where
     }
 }
 
-/// `GET /v1/tracks`: the bare first-page array, or keyset pages with
+/// `GET /v1/tracks`: the bare array, or keyset pages with
 /// `cursor`/`limit` (README; 422 when malformed, after authentication).
 async fn catalogue_tracks<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
@@ -5621,35 +5621,33 @@ where
         |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
             rows.iter().map(crate::catalogue::track_response).collect()
         };
-    let parsed = if query.is_empty() {
-        crate::catalogue::TracksQuery {
-            cursor: None,
-            limit: crate::catalogue::CATALOGUE_MAX_PAGE_SIZE,
-        }
+    let (cursor, limit) = if query.is_empty() {
+        (None, None)
     } else if let Some(parsed) = crate::catalogue::parse_tracks_query(query) {
-        parsed
+        (parsed.cursor, Some(parsed.limit))
     } else {
         return validation_failed("invalid tracks query");
     };
     let service_query = crate::private_library::ServiceTrackQuery {
         recording: None,
-        cursor: parsed.cursor.as_ref(),
-        limit: parsed.limit,
+        cursor: cursor.as_ref(),
+        limit,
     };
-    let Ok(service) = catalogue_service_query(ctx, bearer, service_query).await else {
+    let Ok(service) = catalogue_service_query(ctx.store, ctx.cfg, bearer, service_query).await
+    else {
         return unavailable();
     };
-    let page = match (service, query.is_empty()) {
+    let page = match (service, limit) {
         (Some(page), _) => page,
-        (None, false) => match ctx
+        (None, Some(limit)) => match ctx
             .store
-            .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
+            .catalogue_tracks_page(&user_id, cursor.as_ref(), limit)
             .await
         {
             Ok(page) => page,
             Err(_) => return unavailable(),
         },
-        (None, true) => {
+        (None, None) => {
             return match ctx.store.catalogue_tracks(&user_id).await {
                 Ok(rows) => catalogue_response(&track_items(&rows)),
                 Err(_) => unavailable(),
@@ -5657,7 +5655,7 @@ where
         }
     };
     let items = track_items(&page.rows);
-    if query.is_empty() {
+    if limit.is_none() {
         return catalogue_response(&items);
     }
     catalogue_response(&serde_json::json!({
@@ -5693,9 +5691,9 @@ where
     let query = crate::private_library::ServiceTrackQuery {
         recording: Some(mbid),
         cursor: None,
-        limit: 1,
+        limit: Some(1),
     };
-    let row = match catalogue_service_query(ctx, bearer, query).await {
+    let row = match catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await {
         Ok(Some(page)) => Ok(page.rows.into_iter().next()),
         Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
         Err(err) => Err(err),
@@ -5707,24 +5705,19 @@ where
     }
 }
 
-async fn catalogue_service_query<S, M, D, N>(
-    ctx: &Ctx<'_, S, M, D, N>,
+async fn catalogue_service_query(
+    store: &impl Store,
+    cfg: &Config,
     bearer: Option<(&str, &str)>,
     query: crate::private_library::ServiceTrackQuery<'_>,
-) -> Result<Option<crate::catalogue::TrackPage>, StoreError>
-where
-    S: Store + SingleUseStore,
-    M: Mailer,
-    D: Dialer,
-    N: AsyncDns,
-{
+) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
     let Some(((user, credential), policy)) = bearer
-        .zip(ctx.cfg.private_listening.as_ref())
-        .filter(|_| ctx.cfg.headless_playback)
+        .zip(cfg.private_listening.as_ref())
+        .filter(|_| cfg.headless_playback)
     else {
         return Ok(None);
     };
-    ctx.store
+    store
         .service_catalogue_tracks(user, credential, policy, query)
         .await
 }
@@ -10889,6 +10882,7 @@ pub(crate) mod tests {
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
         catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
+        service_catalogue: ServiceCatalogueFixture,
         lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
         catalogue_release_tracks:
             RefCell<HashMap<String, Vec<crate::catalogue::ReleaseTrackDbRow>>>,
@@ -13279,6 +13273,15 @@ pub(crate) mod tests {
                 })
                 .cloned()
                 .collect())
+        }
+        async fn service_catalogue_tracks(
+            &self,
+            user: &str,
+            credential: &str,
+            _: &crate::private_listening::PrivateListening,
+            query: crate::private_library::ServiceTrackQuery<'_>,
+        ) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+            self.service_catalogue.fetch(user, credential, query)
         }
         async fn catalogue_release(
             &self,
@@ -23905,6 +23908,7 @@ pub(crate) mod tests {
 
     include!("../tests/fixtures/private_media_relay.rs");
     include!("../tests/fixtures/service_key_playback.rs");
+    include!("../tests/fixtures/service_key_catalogue.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

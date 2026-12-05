@@ -188,7 +188,7 @@ pub(crate) async fn service_key_access(
 pub struct ServiceTrackQuery<'a> {
     pub recording: Option<&'a str>,
     pub cursor: Option<&'a TrackCursor>,
-    pub limit: usize,
+    pub limit: Option<usize>,
 }
 
 pub(crate) async fn service_tracks(
@@ -203,13 +203,14 @@ pub(crate) async fn service_tracks(
         return Ok(Vec::new());
     };
     let publication = scope.publication;
+    let limit = query.limit.map(i64::try_from).transpose();
     let rows = db
         .query_typed(
             concat!(
                 "WITH access(allowed) AS (",
                 include_str!("private_listening_access.sql"),
                 ") SELECT t.id::text, t.mbid::text, t.release_id::text, t.title, t.duration_ms, ",
-                "t.medium_no, t.track_no ",
+                "t.medium_no::int2, t.track_no::int2 ",
                 include_str!("private_library_page.sql"),
                 " AND (",
                 include_str!("private_library_service_key.sql"),
@@ -233,10 +234,7 @@ pub(crate) async fn service_tracks(
                 (&query.cursor.map(|c| c.release_mbid.as_str()), Type::TEXT),
                 (&query.cursor.map(|c| c.medium_no), Type::INT2),
                 (&query.cursor.map(|c| c.track_no), Type::INT2),
-                (
-                    &i64::try_from(query.limit).map_err(|_| StoreError)?,
-                    Type::INT8,
-                ),
+                (&limit.map_err(|_| StoreError)?, Type::INT8),
                 (&uuid_text(publication.provider_configuration), Type::TEXT),
                 (&publication.bucket, Type::TEXT),
                 (&uuid_text(scope.root_version), Type::TEXT),
@@ -255,14 +253,8 @@ pub(crate) async fn service_tracks(
                     release_mbid: row.try_get(2).map_err(|_| StoreError)?,
                     title: row.try_get(3).map_err(|_| StoreError)?,
                     duration_ms: row.try_get(4).map_err(|_| StoreError)?,
-                    medium_no: Some(
-                        i16::try_from(row.try_get::<_, i32>(5).map_err(|_| StoreError)?)
-                            .map_err(|_| StoreError)?,
-                    ),
-                    track_no: Some(
-                        i16::try_from(row.try_get::<_, i32>(6).map_err(|_| StoreError)?)
-                            .map_err(|_| StoreError)?,
-                    ),
+                    medium_no: row.try_get(5).map_err(|_| StoreError)?,
+                    track_no: row.try_get(6).map_err(|_| StoreError)?,
                     release_title: String::new(),
                     artist_mbid: None,
                     artist_name: None,

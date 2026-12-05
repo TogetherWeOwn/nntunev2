@@ -7240,7 +7240,6 @@ impl Store for PgStore {
                         next: None,
                     }));
                 };
-                let limit = query.limit;
                 let mut rows: Vec<_> = private_library::service_tracks(
                     &db,
                     user_id,
@@ -7248,7 +7247,7 @@ impl Store for PgStore {
                     policy,
                     settings.scope(),
                     private_library::ServiceTrackQuery {
-                        limit: limit + 1,
+                        limit: query.limit.map(|limit| limit + 1),
                         ..query
                     },
                 )
@@ -7274,7 +7273,8 @@ impl Store for PgStore {
                         }
                     }
                 }
-                catalogue::cut_track_page(rows, limit)
+                let page_size = query.limit.unwrap_or(rows.len());
+                catalogue::cut_track_page(rows, page_size)
                     .map(Some)
                     .ok_or(StoreError)
             },
