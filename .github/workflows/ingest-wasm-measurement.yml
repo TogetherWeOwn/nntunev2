@@ -1,0 +1,64 @@
+# guards: paths
+name: Ingest and MB Wasm measurement
+
+on:
+  push:
+    branches: [perf/ceil-ingest-wasm-measurement]
+    paths: [.github/workflows/ingest-wasm-measurement.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.worker }} ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        worker: [ingest, mb]
+        variant: [baseline, size]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
+      - run: python3 -I .github/scripts/worker_tools.py install
+      - name: Build and measure deployable Wasm
+        env:
+          WORKER: ${{ matrix.worker }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          if [[ "$VARIANT" == size ]]; then
+            cat >> "workers/$WORKER/Cargo.toml" <<'TOML'
+
+          [profile.release]
+          opt-level = "z"
+          lto = "fat"
+          codegen-units = 1
+
+          [package.metadata.wasm-pack.profile.release]
+          wasm-opt = ["-Oz"]
+          TOML
+          fi
+          (cd "workers/$WORKER" && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-$WORKER.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$WORKER.log"
+          wasm="workers/$WORKER/build/index_bg.wasm"
+          raw=$(wc -c < "$wasm")
+          compressed=$(gzip -9nc "$wasm" | wc -c)
+          digest=$(sha256sum "$wasm")
+          printf '%s %s Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
+            "$WORKER" "$VARIANT" "$raw" "$compressed" "${digest%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.worker }}-wasm-${{ matrix.variant }}
+          path: workers/${{ matrix.worker }}/build/
+          if-no-files-found: error
+          retention-days: 2
