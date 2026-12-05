@@ -40,7 +40,7 @@ jobs:
           [[ "$ci_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci_id/jobs?per_page=100" --jq \
             '.jobs[] | select(.name == "ci-ok" and .conclusion == "success") | .head_sha' | grep -Fx "$SHA"
-          [[ "$PHASE" == arm ]] || exit 0
+          [[ "$PHASE" == arm || "$PHASE" == canary-arm ]] || exit 0
           runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/production-worker-5xx-alert.yml/runs?branch=main&event=workflow_dispatch&head_sha=$SHA&status=success" --jq '.workflow_runs[].id')"
           for run in $runs; do
             if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq \
@@ -81,7 +81,7 @@ jobs:
         run: python3 .github/scripts/worker_5xx_alerts.py proof
 
   production:
-    name: Change production alerts
+    name: Change production 5xx alert attachments
     needs: preflight
     if: inputs.phase != 'proof'
     environment: production
@@ -98,11 +98,12 @@ jobs:
       - name: Recheck production approval under the deploy lock
         if: inputs.phase == 'arm' || inputs.phase == 'canary-arm'
         env:
-          ACCEPTED: ${{ inputs.phase == 'arm' && vars.PRODUCTION_5XX_ALERT_SHA || inputs.phase == 'canary-arm' && vars.PRODUCTION_MUSIC_CANARY_SHA || '' }}
+          ACCEPTED: ${{ vars.PRODUCTION_5XX_ALERT_SHA }}
+          CANARY_APPROVED: ${{ inputs.phase != 'canary-arm' || vars.PRODUCTION_MUSIC_CANARY_SHA == github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$ACCEPTED" == "$GITHUB_SHA" ]]
+          [[ "$ACCEPTED" == "$GITHUB_SHA" && "$CANARY_APPROVED" == true ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
       - name: Apply and verify the selected alert settings
         env:

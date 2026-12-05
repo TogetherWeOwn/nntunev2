@@ -3,12 +3,26 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import worker_5xx_alerts as alerts
+import music_canary_deploy as canary
 
 
 OWNED = {"bindings": [{"name": alerts.OWNER_VAR, "text": "true"}]}
 
 
 class AttachmentsTest(unittest.TestCase):
+    def test_canary_failed_readback_rolls_back_without_redeploying(self):
+        schedules = {"schedules": []}
+        with (patch.object(canary, "configuration", return_value="test"),
+              patch.object(canary, "consumer") as deploy,
+              patch.object(canary, "api", side_effect=[OWNED, schedules, OWNED, schedules,
+                                                      None, None, schedules, OWNED]) as client):
+            with self.assertRaisesRegex(RuntimeError, "schedule readback"):
+                canary.production(None, "canary-arm", "a" * 40)
+        deploy.assert_called_once()
+        writes = [call.args for call in client.call_args_list if call.args[0] != "GET"]
+        self.assertEqual(writes, [("PUT", f"scripts/{alerts.CONSUMER}/schedules", []),
+                                  ("DELETE", f"scripts/{alerts.CONSUMER}/secrets/{canary.CONFIG}")])
+
     def test_round_trip_preserves_other_consumers(self):
         other = {"service": "other", "environment": "production"}
         settings = {"tail_consumers": [other]}

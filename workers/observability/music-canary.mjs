@@ -32,8 +32,7 @@ function config(env) {
 }
 
 async function readBounded(response, limit, onFirstByte = () => {}) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('missing body');
+  const reader = response.body.getReader();
   const bytes = new Uint8Array(limit);
   let length = 0;
   try {
@@ -47,7 +46,6 @@ async function readBounded(response, limit, onFirstByte = () => {}) {
       length += value.byteLength;
     }
   } finally {
-    // Cancel oversized responses without making their cleanup part of the deadline.
     void reader.cancel().catch(() => {});
   }
 }
@@ -117,17 +115,14 @@ function verdict(history) {
 export class MusicCanary extends DurableObject {
   async run(slot) {
     return this.ctx.blockConcurrencyWhile(async () => {
-      const history = (await this.ctx.storage.get('readings')) ?? [];
+      const { history = [], alerted = {} } = (await this.ctx.storage.get('window')) ?? {};
       if (history.at(-1)?.slot >= slot) return null;
       const reading = { slot, ...await probe(this.env) };
       const next = [...history, reading].slice(-WINDOW);
-      const after = verdict(next);
-      const before = history.length ? verdict(history) : {};
-      await this.ctx.storage.put('readings', next);
-
+      const { broken, slow, p95Ms } = verdict(next);
       const reasons = [];
-      if (after.broken && !before.broken) reasons.push(`two consecutive failures (latest: ${reading.failure})`);
-      if (after.slow && !before.slow) reasons.push(`30-minute first-byte p95 ${after.p95Ms} ms`);
+      if (broken && !alerted.broken) reasons.push(`two consecutive failures (latest: ${reading.failure})`);
+      if (slow && !alerted.slow) reasons.push(`30-minute first-byte p95 ${p95Ms} ms`);
       let delivered = null;
       if (reasons.length) {
         const endpoint = webhookEndpoint(this.env.OPS_ALERT_WEBHOOK_URL);
@@ -137,13 +132,17 @@ export class MusicCanary extends DurableObject {
           allowed_mentions: { parse: [] },
         });
       }
-      return { ...reading, p95Ms: after.p95Ms, delivered };
+      await this.ctx.storage.put('window', { history: next, alerted: {
+        broken: broken && (alerted.broken || delivered === true),
+        slow: slow && (alerted.slow || delivered === true),
+      } });
+      return { ...reading, p95Ms, delivered };
     });
   }
 }
 
 export async function scheduledCanary(event, env) {
-  if (env.MUSIC_CANARY_ENABLED !== 'true' || event.cron !== CRON) return;
+  if (env.MUSIC_CANARY_ENABLED !== 'true' || !env.MUSIC_CANARY_CONFIG || event.cron !== CRON) return;
   try {
     const result = await env.MUSIC_CANARY_STATE.getByName('playback').run(event.scheduledTime);
     if (result !== null) console.log({ event: 'music-playback-canary', sha: env.MUSIC_CANARY_BUILD_SHA, ...result });

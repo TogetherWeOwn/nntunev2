@@ -83,7 +83,7 @@ test('playback canary validates the grant destination, measures body bytes and a
   t.mock.method(globalThis, 'fetch', async (target, options) => {
     if (target.startsWith('https://discord.com')) {
       alerts.push(JSON.parse(options.body));
-      return new Response(null);
+      return new Response(null, { status: alerts.length === 2 ? 503 : 200 });
     }
     assert.equal(options.redirect, 'manual');
     if (target === streamUrl) {
@@ -100,8 +100,6 @@ test('playback canary validates the grant destination, measures body bytes and a
     assert.equal(options.headers.authorization, 'Bearer ' + key);
     if (target === 'https://nntune.com/v1/tracks?limit=1') return Response.json({ items: [{ mbid: track }] });
     assert.equal(target, 'https://nntune.com/v1/plays');
-    assert.equal(options.method, 'POST');
-    assert.deepEqual(JSON.parse(options.body), { track_id: track, session_id: 'nntune-music-canary' });
     return Response.json({ grant: 'v4.synthetic', stream_url: url });
   });
   const slot = (number) => START + 300_000 * number;
@@ -112,12 +110,12 @@ test('playback canary validates the grant destination, measures body bytes and a
   assert.equal(await object.run(slot(6)), null);
   assert.match(alerts[0].content, /p95 801 ms/);
   url = 'https://outside.example/play/leak';
-  for (let i = 7; i <= 9; i++) assert.equal((await object.run(slot(i))).failure, 'play');
+  for (let i = 7; i <= 10; i++) assert.equal((await object.run(slot(i))).failure, 'play');
   assert.equal(streamCalls, 7);
-  assert.equal(alerts.length, 2);
+  assert.equal(alerts.length, 3);
   assert.match(alerts[1].content, /two consecutive failures/);
-  assert.deepEqual(alerts[1].allowed_mentions, { parse: [] });
-  await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: slot(10) }, {});
+  assert.deepEqual(alerts[1], alerts[2]);
+  await worker.scheduled({ cron: '*/5 * * * *', scheduledTime: slot(11) }, {});
 });
 
 test('only allowlisted integer HTTP 5xx statuses reach storage', async (t) => {

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Deploy the playback canary to a disposable site or the owned alerts Worker."""
 
-import json
 import os
 from pathlib import Path
 import re
@@ -16,22 +15,10 @@ CRON = "*/5 * * * *"
 
 
 def configuration():
-    fields = {
-        "key": r"ntk_[A-Za-z0-9]{43}",
-        "track": r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",
-        "accessId": r"[A-Za-z0-9._-]{1,256}",
-        "accessSecret": r"[A-Za-z0-9._-]{1,256}",
-    }
-    try:
-        value = json.loads(os.environ.get(CONFIG, ""))
-    except ValueError:
-        value = None
-    if not isinstance(value, dict) or set(value) != set(fields) or any(
-        not isinstance(value[key], str) or not re.fullmatch(pattern, value[key])
-        for key, pattern in fields.items()
-    ):
+    value = os.environ.get(CONFIG, "")
+    if not 0 < len(value) <= 2048:
         raise RuntimeError("Missing or invalid dedicated canary configuration")
-    return json.dumps(value)
+    return value
 
 
 def settings(name):
@@ -45,22 +32,24 @@ def schedules(name):
     return [item["cron"] for item in api("GET", f"scripts/{name}/schedules")["schedules"]]
 
 
-def verify(name, sha, enabled):
+def verify(name, sha):
     value = settings(name)
-    if value is None or canary_enabled(value) != enabled or schedules(name) != ([CRON] if enabled else []):
-        raise RuntimeError("Canary flag or schedule readback disagrees with deployment")
+    if value is None or schedules(name) != [CRON]:
+        raise RuntimeError("Canary schedule readback disagrees with deployment")
     bindings = {binding["name"]: binding for binding in value["bindings"]}
     if (bindings.get("MUSIC_CANARY_BUILD_SHA", {}).get("text") != sha
-            or bindings.get(CONFIG, {}).get("type") != ("secret_text" if enabled else None)):
-        raise RuntimeError("Canary build or secret readback disagrees with deployment")
-    print(f"{name}: verified {'enabled' if enabled else 'disabled'} on {sha}")
+            or bindings.get("MUSIC_CANARY_ENABLED", {}).get("text") != "true"
+            or bindings.get(CONFIG, {}).get("type") != "secret_text"):
+        raise RuntimeError("Canary build, flag or secret readback disagrees with deployment")
+    print(f"{name}: verified enabled on {sha}")
 
 
-def disarm(directory, sha):
-    consumer(directory, CONSUMER, "production", sha=sha)
-    # Wrangler preserves secrets by default. Remove only the canary binding.
+def disarm():
+    api("PUT", f"scripts/{CONSUMER}/schedules", [])
     api("DELETE", f"scripts/{CONSUMER}/secrets/{CONFIG}", missing=True)
-    verify(CONSUMER, sha, False)
+    if schedules(CONSUMER) or canary_enabled(settings(CONSUMER)):
+        raise RuntimeError("Canary disarm did not clear the schedule and credential")
+    print(f"{CONSUMER}: verified disabled")
 
 
 def production(directory, phase, sha):
@@ -70,16 +59,16 @@ def production(directory, phase, sha):
     if schedules(CONSUMER) not in ([], [CRON]):
         raise RuntimeError("Unexpected schedules on the production alerts Worker")
     if phase == "canary-disarm":
-        disarm(directory, sha)
+        disarm()
         return
     if canary_enabled(value):
         raise RuntimeError("Canary is already enabled. Disarm before replacing its configuration.")
     value = configuration()
     try:
         consumer(directory, CONSUMER, "production", canary=value, sha=sha)
-        verify(CONSUMER, sha, True)
+        verify(CONSUMER, sha)
     except Exception:
-        disarm(directory, sha)
+        disarm()
         raise
 
 
@@ -95,7 +84,7 @@ def staging(directory, sha):
     value = configuration()
     try:
         consumer(directory, STAGE, "test", canary=value, sha=sha)
-        verify(STAGE, sha, True)
+        verify(STAGE, sha)
     except Exception:
         clean_stage()
         raise

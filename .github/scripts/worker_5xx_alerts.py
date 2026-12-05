@@ -126,8 +126,7 @@ def owned(settings):
 
 
 def canary_enabled(settings):
-    return any(binding.get("name") == "MUSIC_CANARY_ENABLED" and binding.get("text") == "true"
-               for binding in (settings.get("bindings") or []))
+    return any(binding.get("name") == "MUSIC_CANARY_CONFIG" for binding in settings["bindings"])
 
 
 def delete_proof_worker(name):
