@@ -41,7 +41,8 @@ jobs:
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
-      actions: read # Read the source CI run and its jobs.
+      actions: read # Read the source CI attempt.
+      attestations: read
       contents: read
       pull-requests: read # Bind a landed squash to its merged PR.
     outputs:
@@ -2898,7 +2899,9 @@ jobs:
   ci-ok:
     name: ci-ok
     permissions:
+      attestations: write # Publish full PR CI proof.
       contents: read
+      id-token: write # GitHub-signed workflow and checkout identity.
       pull-requests: read # Live draft state.
     needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, nzb-guard, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, parity-checks, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, tail-projection, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
@@ -2977,6 +2980,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_COVERAGE_COMPLETE: ${{ needs.ci-commits.outputs.coverage_complete }}
           CI_SKIP: ${{ needs.ci-commits.outputs.skip }}
-      - name: "Full PR CI for #${{ github.event.pull_request.number }} tree ${{ needs.ci-commits.outputs.tested_tree }}"
-        if: github.event_name == 'pull_request' && github.run_attempt == 1 && needs.ci-commits.outputs.skip == '[]' && needs.ci-commits.outputs.tested_tree != ''
-        run: echo 'Full required CI passed on the recorded PR checkout tree.'
+      - name: Prepare full PR CI proof
+        id: pr-proof
+        if: >-
+          github.event_name == 'pull_request' && github.base_ref == 'main' && github.run_attempt == 1
+          && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+          && needs.ci-commits.outputs.skip == '[]' && needs.ci-commits.outputs.tested_tree != ''
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ needs.ci-commits.outputs.head_sha }}
+          TESTED_TREE: ${{ needs.ci-commits.outputs.tested_tree }}
+        run: printf '%s %s %s\n' "$PR_NUMBER" "$PR_HEAD" "$TESTED_TREE" > "$RUNNER_TEMP/pr-ci.txt"
+      - name: Sign full PR CI proof
+        if: steps.pr-proof.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/pr-ci.txt

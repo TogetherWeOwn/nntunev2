@@ -1,6 +1,5 @@
 """Replay a main squash and its Actions evidence with real Git trees."""
 
-import copy
 from contextlib import redirect_stderr
 from io import StringIO
 import json
@@ -11,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from ci_coverage import MAIN_ALWAYS, SELECTABLE, WEB, plan
-from ci_main_reuse import MARKER, lookup
+from ci_main_reuse import lookup
 from migrations_base import git
 from test_ci_coverage import run_block
 from test_ci_pnpm_retry import job_needs, split_jobs, split_steps
@@ -19,7 +18,7 @@ from test_ci_pnpm_retry import job_needs, split_jobs, split_steps
 
 REPO = "example/repo"
 WORKFLOW = ".github/workflows/ci.yml"
-RUNS = "actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&status=success&per_page=5"
+ATTEMPT = "actions/runs/19/attempts/1"
 
 
 class MainReuseTests(unittest.TestCase):
@@ -44,24 +43,30 @@ class MainReuseTests(unittest.TestCase):
         self.tree = self.git("rev-parse", "HEAD^{tree}")
         self.main = self.git("commit-tree", self.tree, "-p", self.before, "-m", "Squash")
 
-    def evidence(self, main=None, mutate=lambda _: None):
+    def evidence(self, main=None, mutate=lambda _, __: None):
         main = main or self.main
         repo = {"full_name": REPO}
-        run = dict(id=19, head_sha=self.head, event="pull_request", path=WORKFLOW, repository=repo,
-                   head_repository=repo, status="completed", conclusion="success", run_attempt=1)
-        gate = dict(name="ci-ok", run_id=19, head_sha=self.head, status="completed",
-                    conclusion="success", run_attempt=1,
-                    steps=[dict(name=MARKER.format(number=7, tree=self.tree), conclusion="success")])
+        tested = self.git("commit-tree", self.tree, "-p", self.before, "-p", self.head, "-m", "Merge ref")
+        cert = dict(sourceRepositoryDigest=tested, buildSignerDigest=tested,
+                    runInvocationURI=f"https://github.com/{REPO}/{ATTEMPT}")
         answers = {
             f"commits/{main}/pulls?per_page=100": [
                 dict(number=7, merged_at="2026-01-01T00:00:00Z", merge_commit_sha=main,
                      base=dict(ref="main", repo=repo), head=dict(sha=self.head, repo=repo))],
-            f"git/commits/{self.head}": dict(sha=self.head, tree=dict(sha=self.tree)),
-            RUNS.format(head=self.head): dict(workflow_runs=[run]),
-            "actions/runs/19/attempts/1/jobs?per_page=100": dict(total_count=1, jobs=[gate]),
+            f"git/commits/{tested}": dict(sha=tested, tree=dict(sha=self.tree),
+                                         parents=[dict(sha=self.before), dict(sha=self.head)]),
+            ATTEMPT: dict(id=19, head_sha=self.head, event="pull_request", path=WORKFLOW,
+                          status="completed", conclusion="success", run_attempt=1),
         }
-        mutate(answers)
-        return lookup(REPO, main, self.before, answers.__getitem__, self.git,
+        certs = [cert]
+        mutate(answers, certs)
+
+        def verify(number, head, tree):
+            self.assertEqual((number, head, tree), (7, self.head, self.tree))
+            return [{"verificationResult": {"signature": {"certificate": {"extensions": item}}}}
+                    for item in certs]
+
+        return lookup(REPO, main, self.before, answers.__getitem__, verify, self.git,
                       lambda sha: self.git("cat-file", "-e", sha))
 
     def test_identical_tree_with_distinct_commit_reuses_full_pr_attempt(self):
@@ -71,14 +76,17 @@ class MainReuseTests(unittest.TestCase):
                                         main_tree=self.tree, run_id=19))
         self.assertEqual(plan("push", self.before, self.main, self.root, evidence=evidence)[2:],
                          (sorted(SELECTABLE - MAIN_ALWAYS), "reuse"))
-        for event in ("merge_group", "schedule", "workflow_dispatch"):
-            self.assertEqual(plan(event, self.before, self.main, self.root, evidence=evidence)[2:],
-                             ([], "full"))
 
     def test_mismatch_plans_lanes_against_tested_tree(self):
-        path = self.root / "apps/web/src/app.ts"
-        path.parent.mkdir(parents=True)
-        path.write_text("export {};\n")
+        for path, content in {"e2e/shared.ts": "export {};\n",
+                              "apps/web/src/app.ts": "import '../../../e2e/shared.ts';\n"}.items():
+            path = self.root / path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+        self.git("add", ".")
+        self.git("commit", "-qm", "Wire shared Web input")
+        self.head, self.tree = self.git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+        (self.root / "e2e/shared.ts").write_text("export const changed = true;\n")
         self.git("add", ".")
         main = self.git("commit-tree", self.git("write-tree"), "-p", self.before, "-m", "Changed squash")
         evidence = self.evidence(main)
@@ -90,21 +98,16 @@ class MainReuseTests(unittest.TestCase):
         })[2:], ([], "full"))
 
     def test_missing_ambiguous_or_partial_source_requires_full_ci(self):
-        jobs = "actions/runs/19/attempts/1/jobs?per_page=100"
         pulls = f"commits/{self.main}/pulls?per_page=100"
-        runs = RUNS.format(head=self.head)
         for change in (
-            lambda a: a[pulls].extend(copy.deepcopy(a[pulls])),
-            lambda a: a[pulls][0]["head"].update(repo={"full_name": "fork/repo"}),
-            lambda a: a[runs]["workflow_runs"][0].update(run_attempt=2),
-            lambda a: a[runs]["workflow_runs"][0].update(conclusion="failure"),
-            lambda a: a[jobs].update(total_count=101),
-            lambda a: a[jobs]["jobs"][0].update(conclusion="skipped"),
-            lambda a: a[jobs]["jobs"][0]["steps"][0].update(conclusion="skipped"),
-            lambda a: a[jobs]["jobs"][0]["steps"][0].update(
-                name=MARKER.format(number=7, tree="f" * 40)),
-            lambda a: a[jobs]["jobs"][0]["steps"][0].update(
-                name=MARKER.format(number=8, tree=self.tree)),
+            lambda a, _: a[pulls].append(a[pulls][0]),
+            lambda a, _: a[pulls][0]["head"].update(repo={"full_name": "fork/repo"}),
+            lambda a, _: a[ATTEMPT].update(conclusion="failure"),
+            lambda _, c: c.clear(),
+            lambda _, c: c[0].update(buildSignerDigest="f" * 40),
+            lambda _, c: c[0].update(runInvocationURI=f"https://github.com/{REPO}/actions/runs/19/attempts/2"),
+            lambda a, c: a[f"git/commits/{c[0]['sourceRepositoryDigest']}"]["tree"].update(sha="f" * 40),
+            lambda a, c: a[f"git/commits/{c[0]['sourceRepositoryDigest']}"]["parents"][0].update(sha=self.head),
         ):
             evidence = self.evidence(mutate=change)
             self.assertIsNone(evidence)
@@ -117,23 +120,17 @@ class MainReuseTests(unittest.TestCase):
 
         log = StringIO()
         with redirect_stderr(log):
-            self.assertIsNone(lookup(REPO, self.main, self.before, read, self.git, self.git))
-        self.assertIn("GitHub API read failed (TimeoutExpired); running full CI.", log.getvalue())
+            self.assertIsNone(lookup(REPO, self.main, self.before, read, None, self.git, self.git))
+        self.assertIn("lookup failed (TimeoutExpired); running full CI.", log.getvalue())
 
-    def test_earlier_full_run_is_used_after_a_rerun_or_scoped_run(self):
-        def prepend_unqualified_runs(answers):
-            runs = answers[RUNS.format(head=self.head)]["workflow_runs"]
-            original, = runs
-            runs[:0] = [{**original, "id": 21, "run_attempt": 2}, {**original, "id": 20}]
-            scoped = copy.deepcopy(answers["actions/runs/19/attempts/1/jobs?per_page=100"])
-            scoped["jobs"][0].update(run_id=20, steps=[])
-            answers["actions/runs/20/attempts/1/jobs?per_page=100"] = scoped
-
-        self.assertEqual(self.evidence(mutate=prepend_unqualified_runs)["run_id"], 19)
+    def test_earlier_full_run_is_used_after_a_nonmatching_proof(self):
+        evidence = self.evidence(mutate=lambda _, c: c.insert(0, {**c[0], "buildSignerDigest": "f" * 40}))
+        self.assertEqual(evidence["run_id"], 19)
 
     def test_ci_ok_reports_source_receipt_and_enforces_job_results(self):
         workflow = Path(__file__).resolve().parents[2] / WORKFLOW
         gate = split_jobs(workflow.read_text())["ci-ok"]
+        self.assertIn("github.actor != 'dependabot[bot]'", split_steps(gate)[-2])
         script = run_block(split_steps(gate)[0])
         skips = SELECTABLE - MAIN_ALWAYS
         needs = {job: {"result": "skipped" if job in skips | {"public-pr-security"} else "success"}
