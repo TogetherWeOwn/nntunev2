@@ -7,7 +7,7 @@ test('default dry run makes no requests', () => run({}, {
 }));
 const rollbackFaults = ['remove', 'restore', 'scrub', 'access-close'];
 for (const fault of ['none', 'clone', 'module', 'allocate', 'mint', 'publish', 'stream', 'revoke',
-  'access-app', 'access-policy', 'neighbor-leak', ...rollbackFaults]) test('Subsonic recovery: ' + fault, async () => {
+  'access-app', 'access-policy', 'policy-drift', 'neighbor-leak', ...rollbackFaults]) test('Subsonic recovery: ' + fault, async () => {
   const { phase, ordinaryApi, writes, evidence, isOff, isRedacted } = fixture(fault);
   if (fault === 'none' || rollbackFaults.includes(fault)) {
     await phase('activate');
@@ -28,6 +28,7 @@ for (const fault of ['none', 'clone', 'module', 'allocate', 'mint', 'publish', '
   }
 });
 for (const [fault, mode, reason] of [['drift', 'activate', /build differs/], ['off-leak', 'activate', /off probe/],
+  ['normalization-off', 'activate', /normalization is off/],
   ['foreign-upload', 'activate', /approved version/], ['foreign-scrub', 'rollback', /not owned/]]) {
   test('refuses writes on ' + fault, async () => {
     const { phase, writes } = fixture(fault);

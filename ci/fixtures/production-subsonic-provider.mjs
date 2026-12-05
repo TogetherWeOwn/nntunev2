@@ -79,6 +79,10 @@ export function fixture(fault, publicEdge = false) {
       assert.equal(options.headers.Authorization, 'Bearer ' +
         (['PATCH'].includes(method) || method === 'POST' && p.endsWith('/deployments') ? 'deploy-test' : 'edge-test'));
       if (p.endsWith('/zones/' + zone)) return wrap({ id: zone, name: DOMAIN, status: 'active', account: { id: account } });
+      if (p.endsWith('/zones/' + zone + '/url_normalization')) {
+        assert.equal(method, 'GET');
+        return wrap({ scope: fault === 'normalization-off' ? 'none' : 'incoming', type: 'rfc3986' });
+      }
       if (p.endsWith('/routes')) {
         if (method === 'POST') {
           assert.deepEqual(JSON.parse(body), { pattern: DOMAIN + '/rest/*', script: 'nntune-api' });
@@ -146,7 +150,7 @@ export function fixture(fault, publicEdge = false) {
           fail('access-policy');
           return wrap(restPolicy);
         }
-        return wrap(restPolicy ? [restPolicy] : []);
+        return wrap(restPolicy ? [{ ...restPolicy, reusable: fault === 'policy-drift' ? undefined : restPolicy.reusable }] : []);
       }
       if (p.endsWith('/policies')) return wrap(publicEdge ? [policy] : []);
       if (p.endsWith('/workers/workers')) return wrap([{ name: 'nntune-api', id: 'b'.repeat(32) }]);

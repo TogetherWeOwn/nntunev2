@@ -4,7 +4,6 @@ import { pathToFileURL } from 'node:url';
 import { productionSmokeAccess } from '../bin/smoke.mjs';
 import { API, DOMAIN, HEX, SHA, UUID, cloudflare, listing, serving, requireMatch as require } from './production-first-launch-provider.mjs';
 
-const STREAM = 'nntune-stream';
 const ROUTE = DOMAIN + '/rest/*';
 const FLAG = 'SUBSONIC_REST_ENABLED';
 const PEPPER = 'SUBSONIC_INDEX_PEPPER';
@@ -44,8 +43,7 @@ function productionHttp(request, session, access, log) {
   }
   function rest(label, apiKey, track, access = {}) {
     if (!apiKey) return send(label, '/rest/ping.view?v=1.16.1&c=nntune-rank159&f=json');
-    const body = new URLSearchParams({ v: '1.16.1', c: 'nntune-rank159', f: 'json' });
-    body.set('apiKey', apiKey);
+    const body = new URLSearchParams({ v: '1.16.1', c: 'nntune-rank159', f: 'json', apiKey });
     if (!track) return send(label, '/rest/ping.view', { method: 'POST', headers: access, body });
     body.set('id', track);
     return send(label, '/rest/stream.view', { method: 'POST', headers: { Range: 'bytes=0-4095' }, body, limit: 4096 });
@@ -93,23 +91,23 @@ export async function run(env, { request = fetch, log = console.log } = {}) {
     return reply.status === 302 && target?.protocol === 'https:' &&
       target.hostname.endsWith('.cloudflareaccess.com') && target.pathname.startsWith('/cdn-cgi/access/login/');
   };
+  function ownedRest(apps) {
+    const owned = apps.filter(app => app.name === tag);
+    require(owned.length <= 1 && owned.every(app => UUID.test(app.id) && exactScope(app, ROUTE)), 'Unexpected REST Access scope');
+    return owned[0];
+  }
   async function accessState() {
     const apps = await listing(edge, appPath);
-    const apex = apps.filter(app => app.name === 'NNTune personal production');
-    const owned = apps.filter(app => app.name === tag);
-    require(apex.length === 1 && UUID.test(apex[0].id) && exactScope(apex[0], DOMAIN) &&
-      owned.length <= 1 && owned.every(app => UUID.test(app.id) && exactScope(app, ROUTE)), 'Unexpected Access scope');
-    const [rest] = owned;
+    const [apex, ...duplicate] = apps.filter(app => app.name === 'NNTune personal production');
+    require(apex && !duplicate.length && UUID.test(apex.id) && exactScope(apex, DOMAIN), 'Unexpected apex Access scope');
+    const rest = ownedRest(apps);
     const restPolicies = rest ? await policiesFor(rest) : [];
     require(restPolicies.length <= 1 && restPolicies.every(row => row.reusable === false &&
       Object.entries(bypass).every(([key, value]) => equal(row[key], value))),
       'Unexpected REST Access policy');
-    return { app: apex[0], policies: await policiesFor(apex[0]), rest, restPolicies };
+    return { app: apex, policies: await policiesFor(apex), rest, restPolicies };
   }
-  const live = async name => {
-    const { id, version } = await serving(edge, account, name);
-    return { id, version };
-  };
+  const live = name => serving(edge, account, name).then(({ id, version }) => ({ id, version }));
   const version = async id => {
     require(UUID.test(id), 'Worker version identity missing');
     const details = await result(script + '/versions/' + id);
@@ -151,11 +149,13 @@ export async function run(env, { request = fetch, log = console.log } = {}) {
   }
 
   async function ordinaryEdge() {
-    const [state, { ordinary, rest }] = await Promise.all([accessState(), routes()]);
+    const [state, { ordinary, rest }, normalization] = await Promise.all([accessState(), routes(),
+      result('/zones/' + zone + '/url_normalization')]);
+    require(['incoming', 'both'].includes(normalization?.scope), 'Incoming URL normalization is off');
     const protectedPaths = ['/', COLLECTION, '/rest', '/restless', '/REST/ping.view', '/rest%2Fping.view'];
     require((await Promise.all(protectedPaths.map(path => http.send('access-control', path)))).every(denied),
       'Neighboring routes left the Access wall');
-    return { ...state, route: rest, digest: hash(JSON.stringify([ordinary, state.app, state.policies])) };
+    return { ...state, route: rest, digest: hash(JSON.stringify([ordinary, state.app, state.policies, normalization])) };
   }
   async function assertOff(activating) {
     const allocation = await live(API);
@@ -188,7 +188,7 @@ export async function run(env, { request = fetch, log = console.log } = {}) {
     return listed.document.credentials.filter(row => row.label === tag && row.revoked_at == null);
   }
   async function rollback() {
-    const { rest } = await accessState();
+    const rest = ownedRest(await listing(edge, appPath));
     if (rest) await edge(appPath + '/' + rest.id, 'DELETE');
     const current = await live(API);
     const route = await routes();
@@ -212,12 +212,11 @@ export async function run(env, { request = fetch, log = console.log } = {}) {
     await assertOff(false);
     log({ phase: 'rolled-back', tag, version: plan.api_off.version });
   }
-
   if (phase === 'rollback') return rollback();
   const offAllocation = await assertOff(true);
   const { digest: edgeDigest } = await ordinaryEdge();
   const health = await http.send('api-build', '/healthz', { headers: access });
-  require(equal(await live(STREAM), plan.stream) && (await result(script + '/settings')).observability?.redact_query_string === true &&
+  require(equal(await live('nntune-stream'), plan.stream) && (await result(script + '/settings')).observability?.redact_query_string === true &&
     health.document?.ok === true && health.document.build_sha === plan.build && health.status === 200, 'Serving playback build differs');
   const pepper = env.PRODUCTION_SUBSONIC_INDEX_PEPPER;
   const upload = await latest();
