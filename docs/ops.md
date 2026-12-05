@@ -1660,7 +1660,8 @@ complete evidence. See the [first private release handoff](#first-private-releas
 
 ### Maintenance page releases after first launch
 
-Rehearsals use the pinned first-launch `worker.mjs` until the styled `ci/production-maintenance/release-worker.mjs` lands.
+The styled candidate is `ci/production-maintenance/release-worker.mjs`.
+Rehearsals of older commits without that module use the pinned first-launch `worker.mjs`.
 Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
 Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
 verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
