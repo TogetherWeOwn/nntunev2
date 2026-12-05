@@ -598,6 +598,11 @@ impl Config {
 #[derive(Debug, Clone, Copy)]
 pub struct StoreError;
 
+pub struct PrivateAccessSession {
+    pub record: SessionRecord,
+    pub allowed: Result<bool, StoreError>,
+}
+
 pub(crate) const ADMIN_INVITE_BATCH_MAX: usize = 50;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1489,6 +1494,33 @@ pub trait Store {
         &self,
         id: &str,
     ) -> impl Future<Output = Result<Option<SessionRecord>, StoreError>>;
+
+    /// Fetch session and cohort state together when the store supports it.
+    /// Authentication takes precedence over any error from the cohort read.
+    fn session_with_private_access(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> impl Future<Output = Result<Option<PrivateAccessSession>, StoreError>> {
+        async move {
+            let Some(record) = self.session_by_id(id).await? else {
+                return Ok(None);
+            };
+            let allowed = if record.revoked || record.user_id != signed_user_id {
+                Ok(false)
+            } else {
+                self.private_listening_access(
+                    signed_user_id,
+                    &policy.owner_user_id,
+                    &policy.invite_ids,
+                )
+                .await
+            };
+            Ok(Some(PrivateAccessSession { record, allowed }))
+        }
+    }
+
     /// Conditional `UPDATE ... WHERE id AND rotation_counter = expected
     /// AND revoked = FALSE`: true iff exactly one row rotated.
     fn rotate_session_row(
@@ -5311,6 +5343,29 @@ where
     D: Dialer,
     N: AsyncDns,
 {
+    if let Some(policy) = ctx
+        .cfg
+        .private_listening
+        .as_ref()
+        .filter(|policy| ctx.now < policy.expires_at && bearer.is_none_or(str::is_empty))
+    {
+        let token = session_cookie_value(req).ok_or_else(generic_auth)?;
+        let verified = session::VerifiedSession::verify(&ctx.cfg.session_keys(), &token, ctx.now)
+            .map_err(session_error_response)?;
+        let access = ctx
+            .store
+            .session_with_private_access(verified.session_id(), verified.signed_user_id(), policy)
+            .await
+            .map_err(|_| internal())?
+            .ok_or_else(generic_auth)?;
+        let claims = verified
+            .check_record(&access.record)
+            .map_err(session_error_response)?;
+        if !access.allowed.map_err(|_| internal())? {
+            return Err(private_listening_required());
+        }
+        return Ok(claims.user_id);
+    }
     let user_id = catalogue_identity(ctx, req, bearer).await?;
     ctx.private_listening_deadline(&user_id).await?;
     Ok(user_id)
@@ -27703,7 +27758,7 @@ pub(crate) mod tests {
         seed_library(&h, &friend_id);
         let library =
             |path: &str, cookie: Option<String>| h.call_full("GET", path, None, cookie, None);
-        for path in ["/api/library", "/v1/library"] {
+        for path in ["/api/library", "/v1/library", "/v1/tracks?limit=1"] {
             assert_eq!(library(path, None).status, 401);
             assert_eq!(library(path, Some(outsider.clone())).status, 403);
             assert_eq!(library(path, Some(owner.clone())).status, 200);

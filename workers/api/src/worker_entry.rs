@@ -900,17 +900,7 @@ pub(crate) async fn query_playback_lease_slots(
             let slot: i32 = row.try_get("slot").map_err(|_| StoreError)?;
             Ok((
                 u32::try_from(slot).map_err(|_| StoreError)?,
-                crate::playback::LeaseRow {
-                    session_id: row.try_get("session_id").map_err(|_| StoreError)?,
-                    track_id: row.try_get("track_id").map_err(|_| StoreError)?,
-                    play_id: row.try_get("play_id").map_err(|_| StoreError)?,
-                    epoch: u64_of(row.try_get("epoch").map_err(|_| StoreError)?)?,
-                    expires_at: u64_of(row.try_get("expires_at").map_err(|_| StoreError)?)?,
-                    continuation_deadline: u64_of(
-                        row.try_get("continuation_deadline")
-                            .map_err(|_| StoreError)?,
-                    )?,
-                },
+                playback_lease_from_row(row)?,
             ))
         })
         .collect()
@@ -3041,6 +3031,18 @@ fn catalogue_library_release_from_row(
         title: row.try_get("release_title").map_err(|_| StoreError)?,
         artist_mbid: row.try_get("artist_mbid").map_err(|_| StoreError)?,
         artist_name: row.try_get("artist_name").map_err(|_| StoreError)?,
+    })
+}
+
+fn session_record_from_row(row: &tokio_postgres::Row) -> Result<SessionRecord, StoreError> {
+    let counter: i32 = row.try_get("rotation_counter").map_err(|_| StoreError)?;
+    Ok(SessionRecord {
+        id: row.try_get("id").map_err(|_| StoreError)?,
+        user_id: row.try_get("user_id").map_err(|_| StoreError)?,
+        created_at: u64_of(row.try_get("created_at").map_err(|_| StoreError)?)?,
+        expires_at: u64_of(row.try_get("expires_at").map_err(|_| StoreError)?)?,
+        rotation_counter: u32::try_from(counter).map_err(|_| StoreError)?,
+        revoked: row.try_get("revoked").map_err(|_| StoreError)?,
     })
 }
 
@@ -6502,16 +6504,47 @@ impl Store for PgStore {
                 if rows.len() > 1 {
                     return Err(StoreError);
                 }
-                rows.first()
-                    .map(|r| {
-                        let counter: i32 = r.try_get("rotation_counter").map_err(|_| StoreError)?;
-                        Ok(SessionRecord {
-                            id: r.try_get("id").map_err(|_| StoreError)?,
-                            user_id: r.try_get("user_id").map_err(|_| StoreError)?,
-                            created_at: u64_of(r.try_get("created_at").map_err(|_| StoreError)?)?,
-                            expires_at: u64_of(r.try_get("expires_at").map_err(|_| StoreError)?)?,
-                            rotation_counter: u32::try_from(counter).map_err(|_| StoreError)?,
-                            revoked: r.try_get("revoked").map_err(|_| StoreError)?,
+                rows.first().map(session_record_from_row).transpose()
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn session_with_private_access(
+        &self,
+        id: &str,
+        signed_user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Result<Option<handlers::PrivateAccessSession>, StoreError> {
+        const SQL: &str = concat!(
+            "SELECT id, user_id, created_at, expires_at, rotation_counter, revoked, ",
+            "CASE WHEN user_id = $1 AND NOT revoked THEN (",
+            include_str!("private_listening_access.sql"),
+            ") ELSE false END AS allowed FROM public.sessions WHERE id = $4",
+        );
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_opt(
+                        SQL,
+                        &[
+                            (&signed_user_id, Type::TEXT),
+                            (&policy.owner_user_id, Type::TEXT),
+                            (&policy.invite_ids, Type::INT8_ARRAY),
+                            (&id, Type::TEXT),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.private_listening")
+                    })?;
+                row.as_ref()
+                    .map(|row| {
+                        Ok(handlers::PrivateAccessSession {
+                            record: session_record_from_row(row)?,
+                            allowed: row.try_get("allowed").map_err(|_| StoreError),
                         })
                     })
                     .transpose()
@@ -6965,44 +6998,29 @@ impl Store for PgStore {
                 release_mbids.sort();
                 release_mbids.dedup();
                 let mirror = self.connect_mirror().await?;
-                let statement_failed =
-                    || self.statement_failed("api.db.statement_failed.catalogue_library");
                 let rows = mirror
                     .query_typed(
-                        crate::catalogue::library_recordings_statement(),
-                        &[(&recording_mbids, Type::TEXT_ARRAY)],
-                    )
-                    .await
-                    .map_err(|_| statement_failed())?;
-                let recordings = rows
-                    .iter()
-                    .map(catalogue_library_recording_from_row)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let rows = mirror
-                    .query_typed(
-                        crate::catalogue::library_tracks_statement(),
+                        crate::catalogue::library_enrichment_statement(),
                         &[
                             (&release_mbids, Type::TEXT_ARRAY),
                             (&recording_mbids, Type::TEXT_ARRAY),
                         ],
                     )
                     .await
-                    .map_err(|_| statement_failed())?;
-                let tracks = rows
-                    .iter()
-                    .map(catalogue_library_track_from_row)
-                    .collect::<Result<Vec<_>, _>>()?;
-                let rows = mirror
-                    .query_typed(
-                        crate::catalogue::library_releases_statement(),
-                        &[(&release_mbids, Type::TEXT_ARRAY)],
-                    )
-                    .await
-                    .map_err(|_| statement_failed())?;
-                let releases = rows
-                    .iter()
-                    .map(catalogue_library_release_from_row)
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.catalogue_library")
+                    })?;
+                let mut recordings = Vec::new();
+                let mut tracks = Vec::new();
+                let mut releases = Vec::new();
+                for row in &rows {
+                    match row.try_get("kind").map_err(|_| StoreError)? {
+                        "recording" => recordings.push(catalogue_library_recording_from_row(row)?),
+                        "track" => tracks.push(catalogue_library_track_from_row(row)?),
+                        "release" => releases.push(catalogue_library_release_from_row(row)?),
+                        _ => return Err(StoreError),
+                    }
+                }
                 Ok(crate::catalogue::assemble_library_rows(
                     &page,
                     &recordings,
