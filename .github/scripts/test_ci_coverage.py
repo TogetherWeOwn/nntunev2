@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from unittest import mock
 
-from ci_coverage import BACKEND, CI_READERS, FAST_GATED, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
+from ci_coverage import FAST_GATED, NEEDS, PR_ONLY_GATES, SELECTABLE, WEB, consumers, plan
 from test_ci_pnpm_retry import job_level_field, split_jobs, split_steps, step_field
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,26 +19,6 @@ def run_block(step):
     """The literal `run: |` script of one step."""
     body = re.search(r"^(?:      - |        )run: \|\n((?:(?: {10}[^\n]*)?\n)*)", step + "\n", re.MULTILINE)
     return textwrap.dedent(body.group(1))
-
-
-SYNTHETIC_CI = """name: ci
-on: pull_request
-jobs:
-  ci-commits:
-    runs-on: ubuntu-latest
-  nzb-guard:
-    runs-on: &runner ubuntu-latest
-  web-build:
-    runs-on: *runner
-  web-e2e:
-    needs: [ci-commits, nzb-guard, web-build]
-  billing-pool-fixture:
-    runs-on: ubuntu-latest
-  static-checks:
-    runs-on: *runner
-  ci-ok:
-    needs: [ci-commits, web-e2e]
-"""
 
 
 class CoverageTests(unittest.TestCase):
@@ -79,66 +59,59 @@ class CoverageTests(unittest.TestCase):
             write("e2e/data/index.ts")
             write("e2e/one/item1.json")
             write("workers/api/tests/fixtures/contract.json")
-            write(".github/workflows/ci.yml", SYNTHETIC_CI)
             git("add", ".")
             git("commit", "-qm", "Base")
             base = git("rev-parse", "HEAD")
-            ci = SYNTHETIC_CI.replace
-            # Any ci.yml change also runs the suites whose tests read ci.yml.
-            READ = CI_READERS
-            for files, includes, excludes, *change in (
-                (["docs/safe.md", "LICENSE"], [], SELECTABLE),
-                (["workers/stream/src/api_error.rs"], ["rust-wasm", "rust-test", "rust-mb"], WEB),
-                (["workers/repair/src/runtime.rs"], ["rust-repair", "rust-ingest", "api-migrations"], WEB),
-                (["workers/youtube/src/lib.rs"], ["worker-wasm-budget", "rust-wasm"], WEB),
+            cases = (
+                (["docs/safe.md", "LICENSE"], set()),
+                (["docs/m1-exit-traceability.md"], {"e2e-lint"}),
                 (["workers/api/src/api_error.rs", "workers/api/tests/cross_worker.rs"],
-                 {"api", "api-migrations", "rust-test", "rust-wasm", "rust-mb", "rust-ingest",
-                  "worker-release-builds", "worker-wasm-budget"},
-                 WEB | {"billing-pool-fixture", "mb-import", "mb-import-etl",
-                        "repair-container", "rust-repair", "transcode-container", "rust-transcode"}),
-                (["apps/web/tests/new.spec.ts", "apps/web/src/routes/(app)/[id]/+page.svelte"], WEB, BACKEND),
-                (["apps/web/package.json", "apps/web/pnpm-lock.yaml"], WEB | {"worker-release-builds"},
-                 (BACKEND - {"worker-release-builds"}) | {"billing-pool-fixture"}),
-                (["migrations/9999_synthetic.sql"], ["api-migrations", "mb-import", "worker-release-builds"], WEB),
+                 {"api", "api-migrations", "rust-test", "rust-mb", "rust-ingest",
+                  "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/ingest/src/new.rs", "apps/web/src/new.ts"],
-                 ["api", "api-migrations", "rust-ingest", "rust-test", "rust-mb", "web-checks"], []),
-                *[([path], BACKEND, WEB) for path in
-                  (".github/workflows/new.yml", ".github/scripts/new.py", "Cargo.lock", "ops/new.sh",
-                   "workers/api/Cargo.toml", "crates/shared/src/lib.rs", "config/new.json")],
-                ([".github/scripts/check_web_bundle_budget.py"], WEB | BACKEND, {"billing-pool-fixture"}),
-                (["e2e/tests/staging.spec.ts"], [], SELECTABLE),
-                *[([path], WEB, BACKEND) for path in
-                  ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json", "e2e/data/set/a.json",
-                   "e2e/one/item1.json", "e2e/helpers/journey.jsx")],
-                (["workers/api/tests/fixtures/contract.json"], WEB | BACKEND, {"billing-pool-fixture"}),
-                # A selected heavy suite also selects its fast gate (FAST_GATED).
-                ([".github/workflows/ci.yml"], {"web-e2e", "web-build", "web-checks"} | READ,
-                 SELECTABLE - {"web-e2e", "web-build", "web-checks"} - READ,
-                 ci("needs: [ci-commits, nzb-guard, web-build]", "needs: [web-build, ci-commits, nzb-guard]")),
-                ([".github/workflows/ci.yml"], READ, SELECTABLE - READ,
-                 ci("  static-checks:\n", "  static-checks:\n    if: true\n")),
-                ([".github/workflows/ci.yml"], {"web-build"} | READ, SELECTABLE - {"web-build"} - READ,
-                 ci("  web-build:\n    runs-on: *runner", "  web-build: # build\n    runs-on: *runner\n    timeout-minutes: 5")),
-                ([".github/workflows/ci.yml"], {"billing-pool-fixture"} | READ,
-                 SELECTABLE - {"billing-pool-fixture"} - READ,
-                 ci("ubuntu-latest\n  static-checks:", "ubuntu-26.04\n  static-checks:")),
-                *[([path], SELECTABLE, []) for path in
-                  ("apps/web/pnpm-workspace.yaml", "docs/synthetic.json", "fixtures/synthetic.sql",
-                   "docs/nested/pnpm-lock.yaml", "new-area/code.ts", ".github/scripts/ci_coverage.py",
-                   *input_docs)],
-                *[([".github/workflows/ci.yml"], SELECTABLE, [], change) for change in (
-                    ci("on: pull_request", "on: [pull_request]"),
-                    ci("  ci-ok:\n    needs: [ci-commits, web-e2e]", "  ci-ok:\n    needs: [web-e2e]"),
-                    ci("    runs-on: &runner ubuntu-latest", "    runs-on: &runner ubuntu-24.04"),
-                    ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: &own x"),
-                    ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: *runner\n    env: {A: [&x 1]}"),
-                    ci("  static-checks:\n    runs-on: *runner", "  static-checks:\n    runs-on: &-shared x"),
+                 WEB | {"api", "api-migrations", "rust-ingest", "rust-test", "rust-mb",
+                        "worker-release-builds", "worker-wasm-budget"}),
+                (["workers/stream/src/api_error.rs"],
+                 {"rust-wasm", "rust-test", "rust-mb", "worker-release-builds", "worker-wasm-budget"}),
+                (["workers/repair/src/runtime.rs"],
+                 {"rust-repair", "rust-ingest", "rust-mb", "repair-container",
+                  "worker-release-builds", "worker-wasm-budget"}),
+                (["workers/transcode/src/lib.rs"],
+                 {"rust-transcode", "transcode-container", "worker-release-builds", "worker-wasm-budget"}),
+                (["workers/youtube/src/lib.rs"], {"rust-test", "rust-wasm", "worker-wasm-budget"}),
+                (["workers/transcode/Cargo.toml"],
+                 {"cargo-deny", "rust-transcode", "transcode-container",
+                  "worker-release-builds", "worker-wasm-budget"}),
+                (["workers/mb/src/lib.rs"],
+                 {"rust-mb", "rust-test", "mb-import", "mb-import-etl",
+                  "worker-release-builds", "worker-wasm-budget"}),
+                (["workers/observability/runtime.mjs"], {"tail-projection"}),
+                (["containers/mb-import/etl.py"], {"mb-import", "mb-import-etl", "rust-test", "rust-mb"}),
+                (["containers/genre-extract/extract.py"], {"mb-import-etl"}),
+                (["apps/web/tests/new.spec.ts", "apps/web/src/routes/(app)/[id]/+page.svelte"], WEB),
+                (["apps/web/package.json"], WEB | {"worker-release-builds"}),
+                (["e2e/tests/staging.spec.ts"], {"e2e-lint"}),
+                *[([path], WEB | {"e2e-lint"}) for path in
+                  ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json",
+                   "e2e/data/set/a.json", "e2e/one/item1.json", "e2e/helpers/journey.jsx")],
+                (["workers/api/tests/fixtures/contract.json"],
+                 WEB | {"api", "api-migrations", "rust-test", "rust-mb", "rust-ingest",
+                        "worker-release-builds", "worker-wasm-budget"}),
+                *[([path], SELECTABLE) for path in (
+                    ".github/workflows/ci.yml", ".github/workflows/new.yml",
+                    ".github/scripts/check_web_bundle_budget.py", ".github/CODEOWNERS",
+                    "Cargo.lock", "apps/web/pnpm-lock.yaml", "workers/api/Cargo.lock",
+                    "e2e/package-lock.json", "migrations/9999_synthetic.sql",
+                    "migrations/manifest.toml", "new-root.toml", "crates/shared/src/lib.rs",
+                    "ops/new.sh", "config/new.json", "docs/synthetic.json", "fixtures/synthetic.sql",
+                    "new-area/code.ts", *input_docs,
                 )],
-            ):
-                with self.subTest(files=files, includes=includes):
+            )
+            for files, selected in cases:
+                with self.subTest(files=files):
                     git("reset", "--hard", base)
                     for path in files:
-                        write(path, change[0] if change else "changed\n")
+                        write(path, "changed\n")
                     git("add", ".")
                     git("commit", "-qm", "Test path")
                     tested = git("rev-parse", "HEAD")
@@ -147,16 +120,16 @@ class CoverageTests(unittest.TestCase):
                     complete, _, skip, mode = plan("pull_request", base, tested, root)
                     (root / "uncommitted").unlink()
                     self.assertEqual((complete, mode), (True, "pr"))
-                    self.assertTrue(set(includes).isdisjoint(skip), skip)
-                    self.assertTrue(set(excludes) <= set(skip), skip)
-                    self.assertEqual(plan("schedule", base, tested, root), (True, {"full"}, [], "full"))
+                    self.assertEqual(set(skip), SELECTABLE - selected)
+                    for event in ("schedule", "push", "merge_group", "workflow_dispatch"):
+                        self.assertEqual(plan(event, base, tested, root), (True, {"full"}, [], "full"))
 
             # Deleting a helper the web tree still imports must run the web suites.
             git("reset", "--hard", base)
             git("rm", "-q", "e2e/helpers/shared.ts")
             git("commit", "-qm", "Delete reached helper")
             skip = plan("pull_request", base, git("rev-parse", "HEAD"), root)[2]
-            self.assertTrue(WEB.isdisjoint(skip) and BACKEND <= set(skip), skip)
+            self.assertEqual(set(skip), SELECTABLE - WEB - {"e2e-lint"})
             git("reset", "--hard", base)
             (root / "docs").mkdir(exist_ok=True)
             git("mv", "workers/api/src/old.rs", "docs/moved.md")
@@ -168,16 +141,12 @@ class CoverageTests(unittest.TestCase):
             self.assertNotIn("rust-test", skip)
             self.assertEqual(plan("pull_request", "a" * 40, base, root),
                              (False, {"incomplete (full coverage required)"}, [], "pr"))
-            # Drafts defer every suite; a nightly skips only after a recent pass.
+            # Drafts defer the suites; scheduled reuse requires a recent pass.
             self.assertEqual(plan("pull_request", base, moved, root, draft=True)[2:],
                              (sorted(SELECTABLE), "draft"))
             self.assertEqual(plan("schedule", base, moved, root, main_green=True)[2:],
-                             (sorted(SELECTABLE), "redundant"))
+                             (sorted(SELECTABLE - PR_ONLY_GATES), "redundant"))
             self.assertEqual(plan("push", base, moved, root, main_green=True)[2:], ([], "full"))
-            for workflow in ("name: ci\njobs:\n  bad\n", SYNTHETIC_CI + "defaults:\n  run:\n    shell: sh\n"):
-                write(".github/workflows/ci.yml", workflow)
-                git("commit", "-qam", "Unreadable or workflow-wide change")
-                self.assertFalse(plan("pull_request", base, git("rev-parse", "HEAD"), root)[0])
             write("docs/tool.md")
             git("add", "--chmod=+x", "docs/tool.md")
             git("commit", "-qm", "Add executable docs path")
@@ -193,7 +162,10 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"'{job}'", job_level_field(jobs[job], "if"))
                 needs = set(re.findall(r"[\w-]+", job_level_field(jobs[job], "needs")))
-                self.assertEqual(needs, {"ci-commits", "public-text", "nzb-guard"} | NEEDS.get(job, set()))
+                expected = {"ci-commits"}
+                if job not in PR_ONLY_GATES:
+                    expected |= {"public-text", "nzb-guard"} | NEEDS.get(job, set())
+                self.assertEqual(needs, expected)
         # A heavy suite starts only after its fast gate passed: its `if` keeps the
         # implicit success() and never overrides it with a status function.
         self.assertEqual(set().union(*FAST_GATED.values()) & set(FAST_GATED), set())
@@ -205,22 +177,8 @@ class CoverageTests(unittest.TestCase):
                     self.assertNotRegex(job_level_field(jobs[job], "if"),
                                         r"(?i)\b(always|cancelled|failure|success)\s*\(")
 
-    def test_ci_readers_cover_suites_that_read_ci_yml(self):
-        jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))
-        tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
-        reads = re.compile(r"workflows/ci\.yml|[\"']ci\.yml[\"']")
-        readers = {path for path in tracked if path.endswith((".py", ".rs", ".mjs", ".cjs", ".ts"))
-                   and reads.search((ROOT / path).read_text(encoding="utf-8", errors="replace"))}
-        expected = {"rust-test"} if any(p.endswith(".rs") for p in readers) else set()
-        for job in SELECTABLE:
-            body = re.sub(r"(?m)^\s*#.*$", "", jobs[job])
-            if any(Path(p).name in body for p in readers if not p.endswith(".rs")):
-                expected.add(job)
-        self.assertEqual(expected, CI_READERS)
-
     def test_web_jobs_name_only_web_inputs(self):
-        # Every repository path a web job names is web input, a full-coverage
-        # area, or listed in WEB_SUPPORT so changes to it select the web suites.
+        # Every repository path a web job names must select those suites.
         jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))
         tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).split()
         paths = set(tracked) | {str(parent) + "/" for path in tracked for parent in Path(path).parents}
@@ -234,9 +192,9 @@ class CoverageTests(unittest.TestCase):
                         named.add(candidate)
         outside = {p for p in named if not (p + "/").startswith(("apps/web/", "fixtures/"))}
         self.assertTrue(outside)
-        self.assertEqual({p for p in outside if not (p + "/").startswith(WEB_SUPPORT)}, set())
+        self.assertEqual({p for p in outside if not WEB <= consumers(p)[1]}, set())
 
-    def test_aggregate_draft_and_redundant_nightly(self):
+    def test_aggregate_for_changed_areas_and_other_events(self):
         aggregate = split_jobs(WORKFLOW.read_text(encoding="utf-8"))["ci-ok"]
         script = run_block(split_steps(aggregate)[0])
         needs = re.findall(r"[\w-]+", job_level_field(aggregate, "needs"))
@@ -249,13 +207,23 @@ class CoverageTests(unittest.TestCase):
             return subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env,
                                   capture_output=True, text=True, timeout=10).returncode
 
-        skipped = {job: "skipped" for job in SELECTABLE | {"public-pr-security"}}
-        self.assertEqual(verdict("schedule", "redundant", skipped), 0)
-        self.assertEqual(verdict("schedule", "redundant", {**skipped, "nzb-guard": "failure"}), 1)
-        self.assertEqual(verdict("schedule", "redundant", {**skipped, "api": "success"}), 1)
-        self.assertEqual(verdict("schedule", "redundant", {**skipped, "release-checks": "skipped"}), 1)
-        self.assertEqual(verdict("push", "redundant", skipped), 1)
-        self.assertEqual(verdict("pull_request", "draft", skipped), 1)
+        docs_only = dict.fromkeys(SELECTABLE, "skipped")
+        self.assertEqual(verdict("pull_request", "pr", docs_only), 0)
+        code_skips = sorted(SELECTABLE - WEB)
+        web_only = dict.fromkeys(code_skips, "skipped")
+        self.assertEqual(verdict("pull_request", "pr", web_only, skip=code_skips), 0)
+        for job, result in (("web-checks", "skipped"), ("web-build", "failure"), ("api", "cancelled")):
+            self.assertEqual(verdict("pull_request", "pr", {**web_only, job: result}, skip=code_skips), 1)
+        for event in ("push", "merge_group", "workflow_dispatch"):
+            self.assertEqual(verdict(event, "full", {"public-pr-security": "skipped"}, skip=[]), 0)
+            self.assertEqual(verdict(event, "full", web_only, skip=code_skips), 1)
+        redundant = sorted(SELECTABLE - PR_ONLY_GATES)
+        scheduled = dict.fromkeys([*redundant, "public-pr-security"], "skipped")
+        self.assertEqual(verdict("schedule", "redundant", scheduled, skip=redundant), 0)
+        for job, result in (("nzb-guard", "failure"), ("api", "success"), ("release-checks", "skipped")):
+            self.assertEqual(verdict("schedule", "redundant", {**scheduled, job: result}, skip=redundant), 1)
+        self.assertEqual(verdict("push", "redundant", scheduled, skip=redundant), 1)
+        self.assertEqual(verdict("pull_request", "draft", docs_only), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, draft="true", skip=[]), 1)
         self.assertEqual(verdict("pull_request", "pr", {}, skip=[]), 0)
         self.assertEqual(verdict("pull_request", "pr", {"nzb-guard": "failure"}, skip=[]), 1)

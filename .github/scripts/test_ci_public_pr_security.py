@@ -83,6 +83,7 @@ class PublicPrSecurityTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^  ([\w_]+):", events, re.MULTILINE),
                          ["pull_request", "merge_group", "push", "schedule", "workflow_dispatch"])
         self.assertIn("branches: [main]", events)
+        self.assertIn("  schedule:\n    - cron: '37 3 * * 0'\n  workflow_dispatch:\n", events)
         for text in (self.text, WORKFLOW.with_name("codeql.yml").read_text(encoding="utf-8")):
             self.assertIn("group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}", text)
             self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)

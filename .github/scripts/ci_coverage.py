@@ -10,24 +10,30 @@ import sys
 
 WEB = {"web-checks", "web-build", "web-e2e", "web-a11y", "history-fixture"}
 RELEASE = {"worker-wasm-budget", "worker-release-builds"}
-WORKERS = {"api", "ingest", "mb", "repair", "stream", "transcode", "youtube"}
-# Worker suites share Cargo path dependencies, source and SQL fixtures, and
-# wire contracts. Keep the backend together for shared or unknown inputs.
-BACKEND = {
-    "api", "api-migrations", "mb-import", "mb-import-etl", "repair-container",
-    "rust-ingest", "rust-mb", "rust-repair", "rust-test", "rust-transcode",
-    "rust-wasm", "transcode-container",
-} | RELEASE
-# API implementation and test files do not build into the isolated NNTP,
-# repair, transcode or mirror import suites. Keep the workspace, MB and ingest
-# lanes for cross-Worker contracts, and keep the PostgreSQL and release suites.
-API_LOCAL = BACKEND - {
-    "rust-repair", "repair-container", "rust-transcode",
-    "transcode-container", "mb-import", "mb-import-etl",
+API = {"api", "api-migrations", "rust-ingest", "rust-mb", "rust-test"} | RELEASE
+MIRROR = {"mb-import", "mb-import-etl", "rust-mb", "rust-test"}
+# Keep the suites that read another Worker's sources or run a shared contract.
+# API and Ingest compile together and share SQL; MB and the workspace read
+# their wire contracts. Ingest also reads the Repair deadline implementation.
+AREAS = {
+    "workers/api": API,
+    "workers/ingest": API,
+    "workers/mb": MIRROR | RELEASE,
+    "workers/repair": {"repair-container", "rust-repair", "rust-ingest", "rust-mb"} | RELEASE,
+    "workers/stream": {"rust-test", "rust-wasm", "rust-mb"} | RELEASE,
+    "workers/transcode": {"rust-transcode", "transcode-container"} | RELEASE,
+    "workers/youtube": {"rust-test", "rust-wasm", "worker-wasm-budget"},
+    "workers/observability": {"tail-projection"},
+    "containers/repair": {"repair-container", "rust-test", "rust-repair"} | RELEASE,
+    "containers/transcode": {"transcode-container", "rust-test", "rust-transcode"} | RELEASE,
+    "containers/mb-import": MIRROR,
+    "containers/genre-extract": {"mb-import-etl"},
+    "containers/genre-mirror": {"mb-import-etl"},
+    "e2e": {"e2e-lint"},
 }
-# The pooler smoke test has no checkout and consumes only its workflow block
-# and pinned external inputs. Main still rehearses it on the actual runner.
-SELECTABLE = WEB | BACKEND | {"billing-pool-fixture"}
+# These jobs join PR selection while retaining their scheduled coverage.
+PR_ONLY_GATES = {"cargo-deny", "database-bootstrap-fixture", "e2e-lint", "tail-projection"}
+SELECTABLE = WEB | {"billing-pool-fixture"} | PR_ONLY_GATES | set().union(*AREAS.values())
 # A selected suite also needs the suites it waits on, or Actions skips it.
 # Browser suites wait on web-checks (~1.5 min), so a failing fast suite or a
 # superseding push stops them before they start. Backend suites start at once:
@@ -39,26 +45,6 @@ NEEDS = {"web-e2e": {"web-build"}}
 for _gate, _heavy in FAST_GATED.items():
     for _job in _heavy:
         NEEDS.setdefault(_job, set()).add(_gate)
-WORKFLOW = ".github/workflows/ci.yml"
-# The planner itself always selects full coverage. ci.yml changes are planned
-# per job by workflow_jobs.
-FULL = {
-    ".github/scripts/ci_coverage.py", ".github/scripts/test_ci_coverage.py",
-    ".github/scripts/migrations_base.py",
-}
-# Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
-CONTROL = {"ci-commits", "nzb-guard", "public-text", "ci-ok"}
-# Suites whose own tests read ci.yml. test_ci_coverage.py pins this set.
-CI_READERS = {"rust-test", "worker-release-builds"}
-# Support files read by web jobs in ci.yml. test_ci_coverage.py pins this list
-# against every repository path those jobs name.
-WEB_SUPPORT = (
-    "ci/production-maintenance/", "ci/locked-wrangler/",
-    ".github/scripts/check_web_bundle_budget.py",
-    ".github/scripts/test_check_web_bundle_budget.py",
-    ".github/scripts/check_web_initial_js.py",
-    ".github/scripts/test_check_web_initial_js.py",
-)
 COMPONENT = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 PATH = rf"(?:{COMPONENT}/)*{COMPONENT}"
 SHA = re.compile(r"(?!0{40}$)[0-9a-f]{40}")
@@ -71,41 +57,24 @@ LITERAL = re.compile(
 
 def consumers(path):
     """Return the area and the suites that consume one changed path."""
+    if path == "docs/m1-exit-traceability.md":
+        return "e2e", AREAS["e2e"]
     if path in {"LICENSE", "README.md", "ROADMAP.md"} or re.fullmatch(
-        rf"docs/{PATH}\.(md|rst)", path
+        rf"docs/{PATH}\.(md|rst)", path, flags=re.IGNORECASE
     ):
         return "documentation/metadata", set()
-    if path in FULL:
-        return "full", SELECTABLE
+    name = path.rsplit("/", 1)[-1]
+    if re.fullmatch(r".+\.lock|pnpm-lock\.yaml|(?:package-lock|npm-shrinkwrap)\.json|bun\.lockb", name):
+        return "lockfile", SELECTABLE
     # SvelteKit route segments use +, [], () and @ in file and directory names.
     if re.fullmatch(r"apps/web/(src|tests|static)/(?:[^/]+/)*[^/]+", path):
         return "apps/web", WEB
-    if path in {"apps/web/package.json", "apps/web/pnpm-lock.yaml"}:
+    if path == "apps/web/package.json":
         return "web dependencies and Worker upload tooling", WEB | {"worker-release-builds"}
-    # The staging harness is linted by e2e-lint on every run. Web suites add
-    # the helpers apps/web reaches through web_inputs.
-    if re.fullmatch(rf"e2e/{PATH}", path):
-        return "e2e", set()
-    if re.fullmatch(rf"workers/api/(src|tests)/{PATH}\.(rs|cjs|py)", path):
-        return "API implementation and tests", API_LOCAL
-    worker = re.fullmatch(rf"workers/([a-z]+)/{PATH}", path)
-    if worker and worker[1] in WORKERS:
-        return f"workers/{worker[1]}", BACKEND
-    if re.fullmatch(rf"(crates|containers)/{PATH}", path) or path in {
-        "Cargo.toml", "Cargo.lock", "deny.toml",
-    }:
-        return "rust", BACKEND
-    if path == "migrations/manifest.toml" or re.fullmatch(r"migrations/[0-9]+_[a-z0-9_]+\.sql", path):
-        return "migrations", BACKEND
-    # Workflow scripts, fixtures and release tooling. Web jobs name theirs.
-    if re.fullmatch(
-        rf"(\.github/(scripts|fixtures|workflows)|ci|scripts|bin|ops|config|workers/observability)/{PATH}"
-        rf"|\.github/{COMPONENT}\.(yml|json)",
-        path,
-    ):
-        web = WEB if path.startswith(WEB_SUPPORT) else set()
-        return "support", BACKEND | web
-    # Includes fixtures, web package files and locks, root tooling and new areas.
+    area = "e2e" if path.startswith("e2e/") else "/".join(path.split("/")[:2])
+    if path.startswith(area + "/") and area in AREAS and re.fullmatch(PATH, path):
+        return area, AREAS[area] | ({"cargo-deny"} if name == "Cargo.toml" else set())
+    # Shared root inputs, crates, migrations, .github and unclassified paths.
     return "full", SELECTABLE
 
 
@@ -236,59 +205,10 @@ def reaches(path, reach):
         path.startswith(d) for d in reach if d.endswith("/")))
 
 
-def workflow_blocks(text):
-    """Split ci.yml into its header and one text block per top-level job."""
-    header, marker, body = text.partition("\njobs:\n")
-    if not marker:
-        raise ValueError("ci.yml has no jobs mapping")
-    blocks, name = {"": header}, None
-    for line in body.splitlines(keepends=True):
-        job = re.fullmatch(r"  ([A-Za-z0-9_-]+):[ \t]*(?:#[^\n]*)?\n?", line)
-        # Only job keys and comments may sit at or below two spaces after jobs:.
-        if not job and line.strip() and not line.lstrip().startswith("#") and not line.startswith("   "):
-            raise ValueError("unexpected ci.yml jobs content")
-        if job:
-            name = job[1]
-            if name in blocks:
-                raise ValueError("duplicate ci.yml job")
-            blocks[name] = ""
-        elif name is None:
-            if line.strip() and not line.lstrip().startswith("#"):
-                raise ValueError("unexpected ci.yml jobs content")
-            blocks[""] += line
-            continue
-        blocks[name] += line
-    return blocks
-
-
-def workflow_jobs(base, tested, root):
-    """Suites to run for a ci.yml change, compared job by job."""
-    texts = []
-    for commit in (base, tested):
-        shown = subprocess.run(
-            ["git", "--no-replace-objects", "show", f"{commit}:{WORKFLOW}"],
-            capture_output=True, timeout=30, cwd=root,
-        )
-        texts.append(workflow_blocks(shown.stdout.decode("utf-8")) if shown.returncode == 0 else None)
-    if None in texts:
-        return SELECTABLE
-    before, after = texts
-    changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
-    # Anchors defined in one job reach other jobs through aliases. Shell
-    # operators such as && and 2>&1 are not anchors.
-    anchors = re.compile(r"(?<![&\w>])&[^\s,\[\]{}&>|;)\"']")
-    if "" in changed or changed & CONTROL or any(
-        anchors.search(blocks.get(name, "")) for name in changed for blocks in texts
-    ):
-        return SELECTABLE
-    # Jobs outside SELECTABLE run on every ready pull request already.
-    return changed & SELECTABLE | CI_READERS
-
-
 def plan(event, base, tested, root=None, draft=False, main_green=False):
     """Return (complete, areas, skip, mode) for one run."""
     if event == "schedule" and main_green:
-        return True, {"redundant nightly (HEAD already passed ci-ok)"}, sorted(SELECTABLE), "redundant"
+        return True, {"scheduled commit already passed ci-ok"}, sorted(SELECTABLE - PR_ONLY_GATES), "redundant"
     # Push, queue, dispatch and scheduled main runs always cover the full tree.
     if event != "pull_request":
         return True, {"full"}, [], "full"
@@ -302,10 +222,10 @@ def plan(event, base, tested, root=None, draft=False, main_green=False):
         reach = None
         for path in paths:
             area, applies = consumers(path)
-            if path == WORKFLOW:
-                area, applies = "workflow", workflow_jobs(base, tested, root)
             areas.add(area)
             jobs.update(applies)
+            if jobs == SELECTABLE:
+                return True, areas, [], "pr"
             if area == "documentation/metadata":
                 prose.append(path)
             if not WEB <= jobs and area != "documentation/metadata":

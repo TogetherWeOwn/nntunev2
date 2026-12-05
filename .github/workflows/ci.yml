@@ -14,14 +14,14 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '37 3 * * *'
+    - cron: '37 3 * * 0'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Separate PR replacement from queue validation, main pushes and nightly runs.
+  # Separate PR replacement from queue validation, main pushes and scheduled runs.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -38,7 +38,7 @@ jobs:
     runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
-      actions: read # Find an earlier passing run of this commit for the nightly.
+      actions: read # Find an earlier passing run of this commit for the scheduled run.
       contents: read
     outputs:
       merge_sha: ${{ steps.commits.outputs.merge_sha }}
@@ -55,8 +55,8 @@ jobs:
       - name: Resolve tested commit and comparison range
         id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
-      # Skip the nightly when a push or dispatch run passed for this commit
-      # within the last day. Earlier nightlies never count, so skips cannot chain.
+      # Skip the scheduled suites when a push or dispatch run passed for this commit
+      # within the last day. Earlier scheduled runs never count, so skips cannot chain.
       - name: Find a recent passing run of this commit
         id: nightly
         if: github.event_name == 'schedule'
@@ -248,6 +248,8 @@ jobs:
   # workers/mb). Findings are fixed by updating the dependency, never by
   # weakening the policy. Keep this job id in ci-ok's needs.
   cargo-deny:
+    needs: ci-commits
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'cargo-deny') }}
     name: cargo-deny
     runs-on: *trusted-pr-runner
     timeout-minutes: 20
@@ -816,6 +818,8 @@ jobs:
         run: python3 -I workers/mb/bench/test_search_bench.py
 
   database-bootstrap-fixture:
+    needs: ci-commits
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'database-bootstrap-fixture') }}
     name: database-bootstrap-fixture
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -1826,9 +1830,11 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
   # E2E harness static checks: typecheck + spec discovery with no staging
-  # needed, so every PR proves the harness still compiles. The live suite
+  # needed, so harness changes prove it still compiles. The live suite
   # runs in e2e-staging.yml (post-deploy). Keep this job id in ci-ok's needs.
   e2e-lint:
+    needs: ci-commits
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'e2e-lint') }}
     name: e2e-lint
     runs-on: ubuntu-latest
     # Preinstalled browsers + OS libraries avoid per-job apt mirror stalls.
@@ -2297,6 +2303,8 @@ jobs:
   # VM acceptance harness fakes Cloudflare, storage, time and all delivery:
   # no Cloudflare API, network, or deploy. Keep this job id in ci-ok's needs.
   tail-projection:
+    needs: ci-commits
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'tail-projection') }}
     name: tail-projection
     runs-on: *trusted-pr-runner
     timeout-minutes: 5
@@ -2829,7 +2837,7 @@ jobs:
         if: github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
         run: echo 'Mutation skipped because this run has no pull request diff.' | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Aggregate required check: every dependency must succeed, including
+  # Aggregate required check: every dependency must succeed
   # except for skips explicitly selected by the coverage plan. GitHub's needs
   # names job IDs, not matrix legs: the web-e2e entry covers both shards.
   ci-ok:
@@ -2844,30 +2852,30 @@ jobs:
     steps:
       - run: |
           # A draft never passes: its lanes were deferred, and marking it ready
-          # for review starts the full run on the same head.
+          # for review starts the selected checks on the same head.
           if [[ "$CI_EVENT_NAME" == pull_request && ( "${CI_PR_DRAFT:-}" == true || "${CI_MODE:-}" == draft ) ]]; then
-            echo "ci-ok: draft pull request; lanes are deferred. Mark it ready for review to run the full gate."
+            echo "ci-ok: draft pull request; lanes are deferred. Mark it ready for review to run the selected checks."
             exit 1
           fi
           # The event is a snapshot (re-runs replay it), so read the live draft state.
           if [[ "$CI_EVENT_NAME" == pull_request && -n "${CI_PR_NUMBER:-}" ]]; then
             live=$(timeout 20s gh api "repos/$GITHUB_REPOSITORY/pulls/$CI_PR_NUMBER" --jq .draft) || live=unknown
             if [[ "$live" != false ]]; then
-              echo "ci-ok: pull request is now a draft or unreadable ($live); mark it ready for a full run."
+              echo "ci-ok: pull request is now a draft or unreadable ($live); mark it ready to run the selected checks."
               exit 1
             fi
           fi
-          # A nightly for a commit that already passed skips every planned suite.
+          # A scheduled run can reuse recent coverage only for the same commit.
           if [[ "${CI_MODE:-}" == redundant ]]; then
             if [[ "$CI_EVENT_NAME" == schedule && "$CI_COVERAGE_COMPLETE" == true ]] && jq -e --argjson skip "$CI_SKIP" '
               .["ci-commits"].result == "success" and ($skip | length > 0) and
               all(to_entries[]; .key as $job | .value.result ==
                 (if ($skip + ["public-pr-security"] | index($job)) != null then "skipped" else "success" end))
             ' <<< "$NEEDS_JSON" > /dev/null; then
-              echo "ci-ok: nightly skipped; this commit already passed ci-ok within the last day"
+              echo "ci-ok: scheduled suites skipped; this commit already passed ci-ok within the last day"
               exit 0
             fi
-            echo "ci-ok: unexpected job result for a redundant nightly"
+            echo "ci-ok: unexpected job result for a redundant scheduled run"
             exit 1
           fi
           # A private PR still fails without the required public security scan.

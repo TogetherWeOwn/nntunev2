@@ -43,16 +43,19 @@ Keep every existing required check, security control and review gate.
 
 A draft PR runs only the planner and the static guards. Its test suites are
 deferred and `ci-ok` fails with a draft notice. Marking the PR ready for
-review runs the full gate on the same head. On a ready PR, `ci-commits`
+review runs the selected suites on the same head. On a ready PR, `ci-commits`
 (`.github/scripts/ci_coverage.py`) selects suites from the tested diff:
-web paths and files `apps/web` reaches select the web suites; Rust, worker,
-migration and workflow-script paths select the backend, release and
-migration suites; unknown paths select everything. The browser suites wait
+web paths and files `apps/web` reaches select the web suites. Worker,
+container and E2E changes select their own suites and any cross-area
+tests that consume those inputs. Shared root files, lockfiles, workflows,
+shared crates, migrations and unclassified paths select every suite.
+Prose-only changes run the static guards. Documentation used as a test
+input also selects its consumers. The browser suites wait
 for `web-checks` (`FAST_GATED`): its failure, or a push that supersedes the
 run while it waits, stops them before they start. The backend suites start at
-once, split into parallel legs, so no single job sets the run's wall time; a
-later push still cancels any suite mid-run. The nightly run is skipped when
-the same `main` commit passed a push run within the last day.
+once across parallel legs. Pushes to `main` and merge-queue runs use the
+full suite. The Sunday run can reuse coverage if the same `main` commit
+passed a push or dispatch run within the last day.
 
 ### Focused reproduction only
 
