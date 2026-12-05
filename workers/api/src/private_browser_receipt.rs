@@ -269,15 +269,16 @@ impl PrivatePlayback<'_> {
             || pins.renew_until.is_some_and(|until| exp > until)
             || exp > lease.continuation_deadline.min(caller.expires_at())
             || self.grant_secret.len() < MIN_SECRET_BYTES
-            || !caller.authorized(db, policy, user, &lease.track_id).await?
         {
             return Ok(None);
         }
         let key = derive_play_idempotency_key(user, &lease.track_id, &lease.play_id)
             .map_err(|_| StoreError)?;
-        // After caller authorization, the privacy mark and pinned publication
-        // are independent reads on the same connection.
-        let (private, publication) = futures_util::future::join(
+        // Caller authorization, the privacy mark and the pinned publication
+        // are independent reads, pipelined on the same connection. The
+        // receipt needs all three, and authorization is checked first.
+        let (authorized, private, publication) = futures_util::future::join3(
+            caller.authorized(db, policy, user, &lease.track_id),
             playback_privacy_mark(db, user, &key),
             lookup_scoped(
                 db,
@@ -288,7 +289,7 @@ impl PrivatePlayback<'_> {
             ),
         )
         .await;
-        if private? != pins.private {
+        if !authorized? || private? != pins.private {
             return Ok(None);
         }
         let Some((mut music, row)) = publication? else {
