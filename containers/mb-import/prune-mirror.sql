@@ -288,6 +288,229 @@ WITH placement AS (
 )
 SELECT page, titles, recording_ends, recording_ids FROM labels JOIN postings USING (page);
 
+CREATE TEMP TABLE title_trigram_parts (
+    kind smallint NOT NULL,
+    gram text NOT NULL,
+    ids public.roaringbitmap NOT NULL
+);
+CREATE TEMP TABLE title_length_parts (
+    kind smallint NOT NULL,
+    grams integer NOT NULL,
+    ids public.roaringbitmap NOT NULL
+);
+
+-- Search recordings by dense dictionary ordinal. Artist and release hits
+-- use a slot-major ID, with the bucket in the low bits. Adjacent buckets
+-- at each slot share a bitmap container without duplicating their labels.
+CREATE TEMP VIEW indexed_labels AS
+SELECT 0::smallint AS kind, page / 256 AS chunk, (page * 256 + slot - 1)::integer AS id, label
+FROM mb_pruned.mb_recording_title_pages
+CROSS JOIN LATERAL unnest(titles) WITH ORDINALITY AS t(label, slot)
+UNION ALL
+SELECT 1::smallint, bucket / 1024, ((slot - 1)::integer << 16) | bucket, label
+FROM mb_pruned.mb_artist_pages CROSS JOIN LATERAL unnest(names) WITH ORDINALITY AS a(label, slot)
+UNION ALL
+SELECT 2::smallint, bucket / 1024, ((slot - 1)::integer << 16) | bucket, label
+FROM mb_pruned.mb_release_pages CROSS JOIN LATERAL unnest(titles) WITH ORDINALITY AS r(label, slot);
+
+SELECT format($index$
+    WITH labels AS MATERIALIZED (
+        SELECT id, public.show_trgm(label) AS grams
+        FROM indexed_labels WHERE kind = %s AND chunk = %s
+    ), trigrams AS (
+        INSERT INTO title_trigram_parts
+        SELECT %s, gram, public.rb_runoptimize(public.rb_build_agg(id))
+        FROM labels CROSS JOIN LATERAL unnest(grams) AS g(gram) GROUP BY gram
+    )
+    INSERT INTO title_length_parts
+    SELECT %s, cardinality(grams), public.rb_runoptimize(public.rb_build_agg(id))
+    FROM labels GROUP BY 2;
+$index$, kind, chunk, kind, kind)
+FROM (
+    SELECT 0 AS kind, generate_series(0, (SELECT max(page) / 256 FROM mb_pruned.mb_recording_title_pages)) AS chunk
+    UNION ALL SELECT 1, generate_series(0, 63)
+    UNION ALL SELECT 2, generate_series(0, 63)
+) bounds
+\gexec
+
+CREATE TABLE mb_pruned.mb_title_trigrams (
+    kind smallint NOT NULL,
+    gram text NOT NULL,
+    ids public.roaringbitmap COMPRESSION lz4 NOT NULL,
+    PRIMARY KEY (kind, gram)
+);
+CREATE TABLE mb_pruned.mb_title_lengths (
+    kind smallint NOT NULL,
+    grams integer NOT NULL,
+    ids public.roaringbitmap COMPRESSION lz4 NOT NULL,
+    PRIMARY KEY (kind, grams)
+);
+
+INSERT INTO mb_pruned.mb_title_trigrams
+SELECT kind, gram, public.rb_runoptimize(public.rb_or_agg(ids)) FROM title_trigram_parts GROUP BY kind, gram;
+INSERT INTO mb_pruned.mb_title_lengths
+SELECT kind, grams, public.rb_runoptimize(public.rb_or_agg(ids)) FROM title_length_parts GROUP BY kind, grams;
+DROP TABLE title_trigram_parts, title_length_parts;
+DROP VIEW indexed_labels;
+
+-- A literal ASCII alphanumeric run in the pattern contributes only its interior
+-- trigrams. Strip the word-boundary trigrams pg_trgm adds to each window.
+-- Ignoring wildcard, escape and punctuation boundaries gives a superset,
+-- which the caller rechecks with ILIKE. NULL means no usable trigram.
+CREATE FUNCTION mb_pruned.mb_substring_candidates(label_kind smallint, pattern text)
+RETURNS public.roaringbitmap
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    WITH words AS (
+        SELECT matches[1] AS word FROM regexp_matches(pattern COLLATE "C", '[0-9A-Za-z]{3,}', 'g') AS matches
+    ), windows AS (
+        SELECT DISTINCT substr(word, i, 3) AS part
+        FROM words CROSS JOIN LATERAL generate_series(1, char_length(word) - 2) AS i
+    ), grams AS (
+        SELECT DISTINCT g.gram
+        FROM windows CROSS JOIN LATERAL (
+            SELECT unnest(public.show_trgm(part)) AS gram
+            EXCEPT
+            SELECT unnest(public.show_trgm(left(part, 2)) || public.show_trgm(right(part, 2)))
+        ) g
+    )
+    SELECT public.rb_and_agg(coalesce(t.ids, '{}'::public.roaringbitmap))
+    FROM grams LEFT JOIN mb_pruned.mb_title_trigrams t ON t.kind = label_kind AND t.gram = grams.gram
+$$;
+
+CREATE FUNCTION mb_pruned.mb_artist_like(pattern text)
+RETURNS TABLE (mbid uuid, name text)
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(1::smallint, pattern) AS ids)
+    SELECT p.mbids[(m.id >> 16) + 1], p.names[(m.id >> 16) + 1]
+    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    JOIN mb_pruned.mb_artist_pages p ON p.bucket = m.id & 65535
+    WHERE p.names[(m.id >> 16) + 1] ILIKE pattern
+    UNION ALL
+    SELECT a.mbid, a.name
+    FROM candidates CROSS JOIN mb_pruned.mb_artist_pages p
+    CROSS JOIN LATERAL unnest(p.mbids, p.names) AS a(mbid, name)
+    WHERE candidates.ids IS NULL AND a.name ILIKE pattern
+$$;
+
+CREATE FUNCTION mb_pruned.mb_release_like(pattern text)
+RETURNS SETOF uuid
+LANGUAGE sql STABLE PARALLEL SAFE
+AS $$
+    WITH candidates AS MATERIALIZED (SELECT mb_pruned.mb_substring_candidates(2::smallint, pattern) AS ids)
+    SELECT p.mbids[(m.id >> 16) + 1]
+    FROM candidates CROSS JOIN LATERAL public.rb_iterate(ids) AS m(id)
+    JOIN mb_pruned.mb_release_pages p ON p.bucket = m.id & 65535
+    WHERE p.titles[(m.id >> 16) + 1] ILIKE pattern
+    UNION ALL
+    SELECT r.mbid
+    FROM candidates CROSS JOIN mb_pruned.mb_release_pages p
+    CROSS JOIN LATERAL unnest(p.mbids, p.titles) AS r(mbid, title)
+    WHERE candidates.ids IS NULL AND r.title ILIKE pattern
+$$;
+
+CREATE FUNCTION mb_pruned.mb_title_matches(label_kind integer, wanted text, threshold real)
+RETURNS TABLE (title_id integer, score real)
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+    all_matches public.roaringbitmap := '{}';
+    bits public.roaringbitmap[] := '{}';
+    trigram_matches public.roaringbitmap;
+    carry public.roaringbitmap;
+    next_carry public.roaringbitmap;
+    shared public.roaringbitmap;
+    bit_at integer;
+    overlap integer;
+    query_trigrams text[] := public.show_trgm(wanted);
+    query_size integer := cardinality(query_trigrams);
+BEGIN
+    -- Bitwise addition counts exactly how many distinct query trigrams each title shares.
+    FOR trigram_matches IN
+        SELECT t.ids FROM mb_pruned.mb_title_trigrams t WHERE t.kind = label_kind AND t.gram = ANY(query_trigrams)
+    LOOP
+        all_matches := all_matches | trigram_matches;
+        carry := trigram_matches;
+        bit_at := 1;
+        WHILE NOT rb_is_empty(carry) LOOP
+            IF bits[bit_at] IS NULL THEN
+                bits[bit_at] := carry;
+                EXIT;
+            END IF;
+            next_carry := bits[bit_at] & carry;
+            bits[bit_at] := bits[bit_at] # carry;
+            carry := next_carry;
+            bit_at := bit_at + 1;
+        END LOOP;
+    END LOOP;
+
+    -- The pg_trgm similarity is intersection size divided by union size.
+    FOR overlap IN 1..least(query_size, (1 << cardinality(bits)) - 1) LOOP
+        shared := all_matches;
+        FOR bit_at IN 1..cardinality(bits) LOOP
+            IF ((overlap >> (bit_at - 1)) & 1) = 1 THEN
+                shared := shared & bits[bit_at];
+            ELSE
+                shared := shared - bits[bit_at];
+            END IF;
+        END LOOP;
+        IF rb_is_empty(shared) THEN
+            CONTINUE;
+        END IF;
+        RETURN QUERY
+        SELECT rb_iterate(shared & l.ids), overlap::real / (query_size + l.grams - overlap)::real
+        FROM mb_pruned.mb_title_lengths l
+        WHERE l.kind = label_kind AND l.grams >= overlap AND overlap::real / (query_size + l.grams - overlap)::real >= threshold;
+    END LOOP;
+END
+$$;
+
+CREATE FUNCTION mb_pruned.mb_ranked_label_matches(
+    label_kind integer, wanted text, page_limit integer, page_offset integer
+)
+RETURNS TABLE (title_id integer, score real)
+LANGUAGE sql STABLE
+AS $$
+    WITH matches AS MATERIALIZED (
+        SELECT * FROM mb_pruned.mb_title_matches(
+            label_kind, wanted, coalesce(nullif(current_setting('pg_trgm.similarity_threshold', true), '')::real, 0.3::real)
+        )
+    ), cutoff AS (
+        SELECT m.score FROM matches m ORDER BY m.score DESC
+        LIMIT 1 OFFSET greatest(0, page_limit::bigint + page_offset - 1)
+    )
+    SELECT m.* FROM matches m WHERE m.score >= coalesce((SELECT c.score FROM cutoff c), 0)
+$$;
+
+CREATE FUNCTION mb_pruned.mb_artist_search(wanted text, page_limit integer, page_offset integer)
+RETURNS TABLE (mbid uuid, label text, score real)
+LANGUAGE sql STABLE
+AS $$
+    SELECT p.mbids[(m.title_id >> 16) + 1], p.names[(m.title_id >> 16) + 1], m.score
+    FROM mb_pruned.mb_ranked_label_matches(1, wanted, page_limit, page_offset) m
+    JOIN mb_pruned.mb_artist_pages p ON p.bucket = m.title_id & 65535
+    ORDER BY 3 DESC, 2, 1 LIMIT page_limit OFFSET page_offset
+$$;
+
+CREATE FUNCTION mb_pruned.mb_release_search(wanted text, page_limit integer, page_offset integer)
+RETURNS TABLE (mbid uuid, label text, score real, artist_mbid uuid, artist_name text)
+LANGUAGE sql STABLE
+AS $$
+    WITH hits AS MATERIALIZED (
+        SELECT p.mbids[(m.title_id >> 16) + 1] AS mbid, p.titles[(m.title_id >> 16) + 1] AS title,
+               m.score, p.artist_mbids[(m.title_id >> 16) + 1] AS artist
+        FROM mb_pruned.mb_ranked_label_matches(2, wanted, page_limit, page_offset) m
+        JOIN mb_pruned.mb_release_pages p ON p.bucket = m.title_id & 65535
+        ORDER BY 3 DESC, 2, 1 LIMIT page_limit OFFSET page_offset
+    )
+    SELECT h.mbid, h.title, h.score, h.artist, a.name
+    FROM hits h
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[h.artist]) a ON true
+    ORDER BY 3 DESC, 2, 1
+$$;
+
 CREATE TABLE mb_pruned.mb_url_pages AS
 SELECT mb_pruned.mb_bucket(mbid) AS bucket,
        array_agg(mbid ORDER BY mbid) AS mbids,
