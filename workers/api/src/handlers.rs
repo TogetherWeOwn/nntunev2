@@ -10069,6 +10069,15 @@ where
         }
         _ => {}
     }
+    if cfg!(feature = "browser-playback-worker") {
+        return if req.method == "OPTIONS"
+            && options_preflight_served(&req.path, ctx.cfg.headless_playback)
+        {
+            preflight_response()
+        } else {
+            not_found()
+        };
+    }
     use listen_history_controls as listens;
     use track_requests_http as requests;
     if let ("GET", Some(user_id)) = (
