@@ -902,13 +902,23 @@ fn paid_mode_keeps_admin_routes_and_owner_limits_with_the_owner() {
     h.store.track_job_states.borrow_mut().insert(id, "pulling".into());
     let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
     assert_eq!(me["requests"][0]["progress"], "fetching");
+    // Once that fetch fails, a later member is refused without paying.
+    let id = me["requests"][0]["id"].as_str().unwrap().to_string();
+    h.store.track_job_states.borrow_mut().insert(id, "failed".into());
+    seed_user(&h, "plus2", "paid2@example.test");
+    paid(&h, "plus2", "plus");
+    let later = magic_login(&h, "paid2@example.test");
+    let refused = ask(&h, &later, "recording", SONG_A);
+    assert_eq!((refused.status, body(&refused)["message"].clone()), (409, json!("could not find this one")));
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &later));
+    assert_eq!(me["quota"]["used"], 0);
 }
 
 #[test]
 fn members_see_four_plain_progress_stages() {
     use crate::track_requests::member_stage;
     assert_eq!(member_stage("open", None), "queued");
-    for state in ["queued", "matching", "needs_review"] {
+    for state in ["queued", "matching"] {
         assert_eq!(member_stage("open", Some(state)), "queued", "{state}");
     }
     for state in ["fetching", "pulling", "ingesting"] {
@@ -917,5 +927,6 @@ fn members_see_four_plain_progress_stages() {
     assert_eq!(member_stage("open", Some("playable")), "ready");
     assert_eq!(member_stage("fulfilled", None), "ready");
     assert_eq!(member_stage("open", Some("failed")), "not_found");
+    assert_eq!(member_stage("open", Some("needs_review")), "not_found");
     assert_eq!(member_stage("declined", Some("fetching")), "not_found");
 }

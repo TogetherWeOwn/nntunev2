@@ -276,7 +276,8 @@
 					return void (actionError = spentText);
 				}
 				if (cause.status === 409 && cause.code === 'conflict') return void (actionError = cause.message === 'an earlier shared request is still open'
-					? 'An earlier shared request is still open.' : `“${title}” is already available to play.`);
+					? 'An earlier shared request is still open.' : cause.message === 'could not find this one'
+					? `Couldn’t find “${title}”. No request was used.` : `“${title}” is already available to play.`);
 				if (cause.status === 404) return void (actionError = 'That item is no longer in the catalogue.');
 			}
 			inlineFailure(cause, 'The request wasn’t confirmed. Check “Your requests” before trying again.');

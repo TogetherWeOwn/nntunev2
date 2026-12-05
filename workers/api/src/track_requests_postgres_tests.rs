@@ -204,6 +204,24 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap();
     assert_eq!(created, CreateOutcome::Created("req-a".into()));
+    // A failed fetch is not joined or charged; once it is gone, joining works.
+    let failed = serde_json::json!({
+        "request_id": "req-a", "target": {"kind": "recording", "mbid": SONG_A},
+        "origin": "human", "priority": 100, "state": {"state": "failed", "reason": "x"},
+        "attempts": 1, "due_at": NOW, "created_at": NOW, "updated_at": NOW, "version": 0,
+        "last_error": null,
+    });
+    let stuck = format!(
+        "INSERT INTO fulfilment_jobs (request_id, job, holds_slot) VALUES ('req-a', '{failed}', FALSE);
+         INSERT INTO fulfilment_job_requests (request_id, job_id) VALUES ('req-a', 'req-a');"
+    );
+    client.batch_execute(&stuck).await.unwrap();
+    let refused = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x").await;
+    assert_eq!(refused.unwrap(), CreateOutcome::NotFindable);
+    assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 0);
+    let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';
+                   DELETE FROM fulfilment_jobs WHERE request_id = 'req-a';";
+    client.batch_execute(unstick).await.unwrap();
     let joined = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x")
         .await
         .unwrap();

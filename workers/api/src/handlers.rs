@@ -13489,6 +13489,10 @@ pub(crate) mod tests {
                 if mine {
                     return Ok(CreateOutcome::AlreadySupporting(id.clone()));
                 }
+                let state = self.track_job_states.borrow().get(id).cloned();
+                if matches!(state.as_deref(), Some("failed" | "needs_review")) {
+                    return Ok(CreateOutcome::NotFindable);
+                }
             }
             if self.track_shared_audio.borrow().contains(&target.mbid)
                 || self

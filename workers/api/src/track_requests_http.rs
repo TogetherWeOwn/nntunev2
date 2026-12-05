@@ -460,6 +460,7 @@ where
         CreateOutcome::SharedRequest => {
             return coded("conflict", "an earlier shared request is still open")
         }
+        CreateOutcome::NotFindable => return coded("conflict", "could not find this one"),
         CreateOutcome::QuotaExhausted { limit, .. } => {
             return plan_limit_refusal(crate::plan_limits::deny_track_requests_month(limit));
         }
