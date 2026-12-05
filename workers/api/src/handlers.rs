@@ -2186,7 +2186,7 @@ pub trait Store {
     fn likes_list(
         &self,
         _user_id: &str,
-    ) -> impl Future<Output = Result<Vec<crate::preference_rows::TasteDbRow>, StoreError>> {
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::LikeRow>, StoreError>> {
         async { Err(StoreError) }
     }
     /// Write a resolved identity using server-supplied owner and time. Missing or
@@ -2691,6 +2691,22 @@ where
     }
 }
 
+fn likes_response(items: &[crate::preference_rows::LikeRow], session_binding: &str) -> Response {
+    #[derive(serde::Serialize)]
+    struct Likes<'a> {
+        items: &'a [crate::preference_rows::LikeRow],
+        session_binding: &'a str,
+    }
+
+    match serde_json::to_string(&Likes {
+        items,
+        session_binding,
+    }) {
+        Ok(body) => serialized_json_response(200, body),
+        Err(_) => internal(),
+    }
+}
+
 // Adapted from the preference collection handler in PR #982.
 async fn me_likes_list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
@@ -2704,22 +2720,7 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.likes_list(&claims.user_id).await {
-        Ok(rows) => {
-            let items: Vec<_> = rows
-                .iter()
-                .map(|row| {
-                    serde_json::json!({
-                        "kind": row.kind,
-                        "target_id": row.target_id,
-                        "created_at": row.created_at,
-                    })
-                })
-                .collect();
-            json_response(
-                200,
-                serde_json::json!({"items": items, "session_binding": session_binding(&claims)}),
-            )
-        }
+        Ok(rows) => likes_response(&rows, &session_binding(&claims)),
         Err(_) => unavailable(),
     }
 }
@@ -13007,7 +13008,7 @@ pub(crate) mod tests {
         async fn likes_list(
             &self,
             user_id: &str,
-        ) -> Result<Vec<crate::preference_rows::TasteDbRow>, StoreError> {
+        ) -> Result<Vec<crate::preference_rows::LikeRow>, StoreError> {
             if *self.fail_taste_read.borrow() {
                 return Err(StoreError);
             }
@@ -13016,7 +13017,11 @@ pub(crate) mod tests {
                 .borrow()
                 .iter()
                 .filter(|((owner, _, _), row)| owner == user_id && row.signal == "love")
-                .map(|(_, row)| row.clone())
+                .map(|(_, row)| crate::preference_rows::LikeRow {
+                    created_at: row.created_at,
+                    kind: row.kind.clone(),
+                    target_id: row.target_id.clone(),
+                })
                 .collect();
             rows.sort_by_key(|row| std::cmp::Reverse(row.created_at));
             rows.truncate(500);
@@ -21216,17 +21221,22 @@ pub(crate) mod tests {
             assert_eq!(resp.status, 200, "{}", resp.body);
             let cors = crate::worker_entry::cors_headers(resp.status, origin, ORIGIN);
             assert_eq!(cors.is_empty(), origin != Some(ORIGIN));
-            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+            resp.body
         };
         let expected: Vec<_> = (2..=501)
             .rev()
             .map(|i| serde_json::json!({"kind":"track", "target_id":format!("Job-{i}"), "created_at":i}))
             .collect();
         let allowed = read(alice.clone(), Some(ORIGIN));
-        assert_eq!(allowed["items"], serde_json::json!(expected));
+        let parsed: serde_json::Value = serde_json::from_str(&allowed).unwrap();
+        let binding = parsed["session_binding"].as_str().unwrap();
+        assert_eq!(
+            allowed,
+            serde_json::json!({"items": expected, "session_binding": binding}).to_string()
+        );
         assert_eq!(read(alice, Some("https://other.example")), allowed);
-        let other = read(bob, None);
-        assert_ne!(other["session_binding"], allowed["session_binding"]);
+        let other: serde_json::Value = serde_json::from_str(&read(bob, None)).unwrap();
+        assert_ne!(other["session_binding"], parsed["session_binding"]);
         assert_eq!(
             other["items"],
             serde_json::json!([{"kind":"track", "target_id":"foreign", "created_at":1000}])
@@ -34830,9 +34840,8 @@ pub(crate) mod tests {
         let likes = block_on(s.likes_list("u1")).unwrap();
         assert_eq!(likes.len(), 500);
         assert!(likes.windows(2).all(|r| r[0].created_at >= r[1].created_at));
-        assert!(likes
-            .iter()
-            .all(|r| r.signal == "love" && r.target_id != "private"));
+        assert_eq!(likes[0].created_at, 502);
+        assert_eq!(likes[499].created_at, 3);
         assert!(likes
             .iter()
             .any(|r| r.kind == "release" && r.target_id == "Job-501"));
