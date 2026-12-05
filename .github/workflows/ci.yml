@@ -1377,6 +1377,7 @@ jobs:
       # The Worker deploys to wasm32: the crate must check on that target
       # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
+      - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown --features snapshot-spike
 
   # Config parity and Dependabot coverage share one runner.
   # KV config staging/prod parity: both env fixtures must validate against
