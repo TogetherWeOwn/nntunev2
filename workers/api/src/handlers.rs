@@ -2312,6 +2312,24 @@ pub trait Store {
             ))
         }
     }
+    fn track_lyrics(
+        &self,
+        _user_id: &str,
+        _id: &str,
+        _policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> impl Future<Output = Result<crate::lyrics::Lookup, StoreError>> {
+        async { Ok(crate::lyrics::Lookup::Missing) }
+    }
+
+    fn remove_lyrics(
+        &self,
+        _id: &str,
+        _actor: &str,
+        _takedown: &crate::lyrics::Takedown,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     /// One release by MBID (`None` when unknown or non-member — the detail
     /// handler answers 404 for both, indistinguishably).
     fn catalogue_release(
@@ -5505,6 +5523,90 @@ where
     match ctx.store.catalogue_track(&user_id, mbid).await {
         Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
         Ok(None) => not_found(),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn track_lyrics<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Some((_, credential)) = bearer {
+        match ctx
+            .store
+            .reserve_rate_limit(
+                credential,
+                "native_rest.lyrics_credential_min",
+                BEARER_PLAYBACK_REQUESTS_PER_MIN,
+                ctx.now,
+                BEARER_PLAYBACK_WINDOW_SECS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
+            Err(_) => return unavailable(),
+        }
+    }
+    use crate::lyrics::{self, Lookup};
+    match ctx
+        .store
+        .track_lyrics(&user, id, ctx.cfg.private_listening.as_ref())
+        .await
+    {
+        Ok(Lookup::Found(lyrics)) => {
+            let mut response = json_response(200, lyrics.response(id));
+            response.extra_headers = vec![
+                ("etag".into(), lyrics::etag(&response.body)),
+                (
+                    "cache-control".into(),
+                    "private, no-cache, no-transform".into(),
+                ),
+                ("vary".into(), "authorization, cookie".into()),
+            ];
+            response
+        }
+        Ok(Lookup::Removed) => serialized_json_response(404, lyrics::REMOVED.into()),
+        Ok(Lookup::Missing) => serialized_json_response(404, lyrics::NOT_FOUND.into()),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn admin_remove_lyrics<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let admin = match ctx.authenticate_admin(req, true).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    let Some(takedown) =
+        parse_body::<crate::lyrics::Takedown>(req).filter(|body| body.valid(ctx.now))
+    else {
+        return validation_failed("invalid takedown record");
+    };
+    match ctx.store.remove_lyrics(id, &admin.user_id, &takedown).await {
+        Ok(true) => json_response(200, serde_json::json!({"track_id": id, "blocked": true})),
+        Ok(false) => not_found(),
         Err(_) => unavailable(),
     }
 }
@@ -9915,6 +10017,16 @@ where
     ) {
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
     }
+    if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
+        let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+        return heap_route(|| track_lyrics(ctx, req, bearer, &id)).await;
+    }
+    if let ("PUT", Some(id)) = (
+        req.method.as_str(),
+        crate::lyrics::admin_track_id(bare_path),
+    ) {
+        return heap_route(|| admin_remove_lyrics(ctx, req, &id)).await;
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET" | "POST", ADMIN_INVITE_WINDOWS_PATH) => {
             heap_route(|| admin_invite_windows(ctx, req)).await
@@ -10517,6 +10629,7 @@ pub(crate) mod tests {
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
         catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
+        lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
         catalogue_release_tracks:
             RefCell<HashMap<String, Vec<crate::catalogue::ReleaseTrackDbRow>>>,
         /// Catalogue store-error pin: when set, every catalogue read fails
@@ -12833,6 +12946,22 @@ pub(crate) mod tests {
                 .cloned()
                 .collect())
         }
+        async fn track_lyrics(
+            &self,
+            user: &str,
+            id: &str,
+            _: Option<&crate::private_listening::PrivateListening>,
+        ) -> Result<crate::lyrics::Lookup, StoreError> {
+            Ok(self
+                .lyrics_fixture
+                .borrow()
+                .as_ref()
+                .filter(|(owner, track, _)| owner == user && track == id)
+                .map_or(crate::lyrics::Lookup::Missing, |(_, _, lyrics)| {
+                    lyrics.clone()
+                }))
+        }
+
         async fn catalogue_tracks(
             &self,
             user_id: &str,
@@ -30735,6 +30864,82 @@ pub(crate) mod tests {
             Some(format!("Bearer {library_secret}")),
         );
         assert_eq!(ok.status, 404, "{}", ok.body);
+        let id = CAT_REC_A.to_owned();
+        let lyrics = format!("/v1/tracks/{id}/lyrics");
+        let takedown = format!("/v1/admin/tracks/{id}/lyrics/takedown");
+        let denied = h.call_full("PUT", &takedown, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(denied.status, 404);
+        assert_eq!(
+            h.call_bearer("GET", &lyrics, Some(format!("Bearer {stream_secret}")))
+                .status,
+            403
+        );
+        let request = Request {
+            method: "GET".into(),
+            path: lyrics,
+            cookie: None,
+            origin: None,
+            authorization: Some(format!("Bearer {library_secret}")),
+            stripe_signature: None,
+            body: vec![],
+        };
+        let call = |tags: &str| {
+            block_on(crate::worker_entry::handle_with_transport_headers(
+                &h.ctx(),
+                request.clone(),
+                &HashMap::from([("if-none-match".into(), tags.into())]),
+            ))
+        };
+        let set =
+            |value| *h.store.lyrics_fixture.borrow_mut() = Some(("u1".into(), id.clone(), value));
+        set(crate::lyrics::Lookup::Found(
+            serde_json::from_value(serde_json::json!({
+            "lrclib_id": 42, "instrumental": false, "lines": [{"tMs": 12340, "text": "Fixture"}], "plain": null
+            }))
+            .unwrap(),
+        ));
+        let found = call("\"old\"");
+        assert_eq!(found.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&found.body).unwrap(),
+            serde_json::json!({
+                "trackId": id, "source": "lrclib", "synced": true, "lines": [{"tMs": 12340, "text": "Fixture"}],
+                "plain": null, "instrumental": false
+            })
+        );
+        let (_, tag) = found.extra_headers.first().unwrap();
+        assert_eq!(found.extra_headers[0].0, "etag");
+        seed_catalogue(&h);
+        seed_library(&h, "u1");
+        let catalogue = h.call_bearer(
+            "GET",
+            "/v1/tracks",
+            Some(format!("Bearer {library_secret}")),
+        );
+        assert_eq!(catalogue.status, 200);
+        let data: serde_json::Value = serde_json::from_str(&catalogue.body).unwrap();
+        let tracks = data.as_array().unwrap();
+        assert!(!tracks.is_empty());
+        assert!(tracks
+            .iter()
+            .all(|track| ["lyrics", "plain", "synced", "lines", "lrclib_id"]
+                .into_iter()
+                .all(|field| track.get(field).is_none())));
+        let cached = call(&format!("W/{tag}"));
+        assert_eq!((cached.status, cached.body.as_str()), (304, ""));
+        assert_eq!(cached.extra_headers, found.extra_headers);
+        *h.store.lyrics_fixture.borrow_mut() = None;
+        let missing = call(tag);
+        assert_eq!(
+            (missing.status, missing.body.as_str()),
+            (404, r#"{"error":"lyrics_not_found"}"#)
+        );
+        set(crate::lyrics::Lookup::Removed);
+        let removed = call("*");
+        assert_eq!(
+            (removed.status, removed.body.as_str()),
+            (404, r#"{"error":"lyrics_removed"}"#)
+        );
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert!(
             rows.iter().any(|r| r.last_used_at == Some(NOW)),
