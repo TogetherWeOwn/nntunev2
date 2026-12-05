@@ -15,6 +15,18 @@ def log_entry(message: str, level: str = "log") -> str:
 
 
 class WorkerStartupTests(unittest.TestCase):
+    def test_staging_workflows_enable_budget_enforcement(self):
+        workflows = SCRIPT.parent.parent / "workflows"
+        for name in ("deploy.yml", "private-staging-comparison.yml"):
+            with self.subTest(workflow=name):
+                lines = (workflows / name).read_text(encoding="utf-8").splitlines()
+                commands = [
+                    line for line in lines
+                    if line.lstrip().startswith("run:") and SCRIPT.name in line
+                ]
+                self.assertEqual(len(commands), 1)
+                self.assertNotIn("--report-only", commands[0])
+
     def run_gate(
         self, log: str | None, *options: str
     ) -> tuple[subprocess.CompletedProcess[str], str]:

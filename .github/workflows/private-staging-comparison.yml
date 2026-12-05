@@ -145,7 +145,7 @@ jobs:
           command: deploy --env staging --var BUILD_SHA:${{ github.sha }} --var PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE:true
       - name: Record and check Worker startup time
         if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
-        run: python3 -I .github/scripts/check_worker_startup.py --report-only staging-stream "$RUNNER_TEMP/nntune-worker-startup.log"
+        run: python3 -I .github/scripts/check_worker_startup.py staging-stream "$RUNNER_TEMP/nntune-worker-startup.log"
       - name: Verify the pipelined serving pins
         env: *comparison-read
         run: node ci/staging-playback-comparison.mjs pipelined
