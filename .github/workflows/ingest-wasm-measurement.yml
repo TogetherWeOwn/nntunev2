@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        worker: [ingest, mb]
-        variant: [baseline, size]
+        worker: [mb]
+        variant: [snapshot-gated]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -36,18 +36,6 @@ jobs:
           VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          if [[ "$VARIANT" == size ]]; then
-            cat >> "workers/$WORKER/Cargo.toml" <<'TOML'
-
-          [profile.release]
-          opt-level = "z"
-          lto = "fat"
-          codegen-units = 1
-
-          [package.metadata.wasm-pack.profile.release]
-          wasm-opt = ["-Oz"]
-          TOML
-          fi
           (cd "workers/$WORKER" && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-$WORKER.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$WORKER.log"
           wasm="workers/$WORKER/build/index_bg.wasm"
