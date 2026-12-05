@@ -69,7 +69,7 @@ pub(crate) fn confirm_card_payment<'a>(
     })
 }
 
-fn reference<'a>(value: &'a Value, object: &str, prefix: &str) -> Option<&'a str> {
+pub(super) fn reference<'a>(value: &'a Value, object: &str, prefix: &str) -> Option<&'a str> {
     let id = match value.as_str() {
         Some(id) => id,
         None if value.get("object")?.as_str()? == object => value.get("id")?.as_str()?,
@@ -78,7 +78,7 @@ fn reference<'a>(value: &'a Value, object: &str, prefix: &str) -> Option<&'a str
     stripe_id(id, prefix)
 }
 
-fn stripe_id<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+pub(super) fn stripe_id<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
     opaque_token(value.strip_prefix(prefix)?).then_some(value)
 }
 
