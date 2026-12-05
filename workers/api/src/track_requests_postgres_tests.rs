@@ -219,14 +219,11 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let refused = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x").await;
     assert_eq!(refused.unwrap(), CreateOutcome::NotFindable);
     assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 0);
-    // Progress reads the job state for the caller's own requests only.
     let states = member_job_states_on(&client, MEMBER).await.unwrap();
     assert_eq!(states.get("req-a").map(String::as_str), Some("failed"));
     assert_eq!(states.len(), 1);
-    assert!(member_job_states_on(&client, OTHER)
-        .await
-        .unwrap()
-        .is_empty());
+    let others = member_job_states_on(&client, OTHER).await.unwrap();
+    assert!(others.is_empty(), "job states stay with their supporters");
     let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';
                    DELETE FROM fulfilment_jobs WHERE request_id = 'req-a';";
     client.batch_execute(unstick).await.unwrap();
