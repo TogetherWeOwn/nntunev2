@@ -45,6 +45,8 @@ struct ReceiptPins {
     subsonic_credential: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     service_credential: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recording_mbid: Option<String>,
     play: String,
     tab: String,
     epoch: u64,
@@ -217,7 +219,7 @@ impl<R> ServiceOpen<R> {
 /// `lock` (after the account fence, in the deletion lock order) the row stays
 /// share-locked until the admission commits, so a concurrent cap change
 /// waits rather than letting this start count against the old cap.
-async fn service_streams(
+pub(crate) async fn service_streams(
     db: &impl PgQuery,
     user: &str,
     lock: bool,
@@ -306,7 +308,7 @@ impl PrivatePlayback<'_> {
         let grant = mint_grant(
             self.grant_secret,
             user,
-            &lease.track_id,
+            pins.recording_mbid.as_deref().unwrap_or(&lease.track_id),
             &lease.play_id,
             lease.epoch,
             exp,
@@ -314,6 +316,7 @@ impl PrivatePlayback<'_> {
         )?;
         let relay = BrowserReceipt {
             user_id: user.into(),
+            recording_mbid: pins.recording_mbid.clone(),
             session_binding: match caller {
                 PlaybackCaller::Browser(claims) => session_binding(claims),
                 PlaybackCaller::Subsonic(_) | PlaybackCaller::ServiceKey(_) => {
@@ -548,10 +551,38 @@ impl PrivatePlayback<'_> {
             if start >= policy.expires_at
                 || !is_valid_key_field(session, 128)
                 || !lock_playback_account(&tx, user).await?
-                || !caller.authorized(&tx, policy, user, track).await?
             {
                 return Ok(ServiceOpen::Refused);
             }
+            let Some(requested) = crate::catalogue::enrichment_key(track) else {
+                return Ok(ServiceOpen::Refused);
+            };
+            let matching = crate::private_library::service_tracks(
+                &tx,
+                user,
+                credential,
+                policy,
+                scope,
+                crate::private_library::ServiceTrackQuery {
+                    recording: Some(&requested),
+                    cursor: None,
+                    limit: 1,
+                },
+            )
+            .await?
+            .into_iter()
+            .next();
+            let canonical_track = matching
+                .as_ref()
+                .map(|(track, _)| track.as_str())
+                .unwrap_or(&requested);
+            if !caller
+                .authorized(&tx, policy, user, canonical_track)
+                .await?
+            {
+                return Ok(ServiceOpen::Refused);
+            }
+            let track = canonical_track;
             let Some(max_streams) = service_streams(&tx, user, true).await? else {
                 return Ok(ServiceOpen::Refused);
             };
@@ -616,6 +647,7 @@ impl PrivatePlayback<'_> {
                 account_session: caller.account_session(user),
                 subsonic_credential: None,
                 service_credential: Some(credential.into()),
+                recording_mbid: matching.as_ref().map(|(_, row)| row.recording_mbid.clone()),
                 play: play.clone(),
                 tab: session.into(),
                 epoch,
@@ -762,6 +794,7 @@ impl PrivatePlayback<'_> {
                     account_session: caller.account_session(user),
                     subsonic_credential: caller.credential().map(str::to_owned),
                     service_credential: None,
+                    recording_mbid: None,
                     play,
                     tab: tab.clone(),
                     epoch: 0,

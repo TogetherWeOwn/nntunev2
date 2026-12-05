@@ -2339,6 +2339,17 @@ pub trait Store {
             ))
         }
     }
+    /// `None` selects the ordinary member catalogue. An empty service page
+    /// means the service key has no playable admissions for the query.
+    fn service_catalogue_tracks(
+        &self,
+        _user_id: &str,
+        _credential: &str,
+        _policy: &crate::private_listening::PrivateListening,
+        _query: crate::private_library::ServiceTrackQuery<'_>,
+    ) -> impl Future<Output = Result<Option<crate::catalogue::TrackPage>, StoreError>> {
+        async { Ok(None) }
+    }
     fn track_lyrics(
         &self,
         _user_id: &str,
@@ -5595,7 +5606,7 @@ where
 async fn catalogue_tracks<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    bearer: Option<&str>,
+    bearer: Option<(&str, &str)>,
     query: &str,
 ) -> Response
 where
@@ -5604,7 +5615,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
@@ -5612,24 +5623,42 @@ where
         |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
             rows.iter().map(crate::catalogue::track_response).collect()
         };
-    if query.is_empty() {
-        return match ctx.store.catalogue_tracks(&user_id).await {
-            Ok(rows) => catalogue_response(&track_items(&rows)),
-            Err(_) => unavailable(),
-        };
-    }
-    let Some(parsed) = crate::catalogue::parse_tracks_query(query) else {
+    let parsed = if query.is_empty() {
+        crate::catalogue::TracksQuery {
+            cursor: None,
+            limit: crate::catalogue::CATALOGUE_MAX_PAGE_SIZE,
+        }
+    } else if let Some(parsed) = crate::catalogue::parse_tracks_query(query) {
+        parsed
+    } else {
         return validation_failed("invalid tracks query");
     };
-    let page = match ctx
-        .store
-        .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
-        .await
-    {
+    let service = match catalogue_service_query(ctx, bearer, None, &parsed).await {
+        Ok(page) => page,
+        Err(_) => return unavailable(),
+    };
+    let page = match (service, query.is_empty()) {
+        (Some(page), _) => Ok(page),
+        (None, false) => {
+            ctx.store
+                .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
+                .await
+        }
+        (None, true) => {
+            return match ctx.store.catalogue_tracks(&user_id).await {
+                Ok(rows) => catalogue_response(&track_items(&rows)),
+                Err(_) => unavailable(),
+            }
+        }
+    };
+    let page = match page {
         Ok(page) => page,
         Err(_) => return unavailable(),
     };
     let items = track_items(&page.rows);
+    if query.is_empty() {
+        return catalogue_response(&items);
+    }
     catalogue_response(&serde_json::json!({
         "items": items,
         "next_cursor": page.next.as_ref().map(crate::catalogue::TrackCursor::encode),
@@ -5644,7 +5673,7 @@ where
 async fn catalogue_track<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    bearer: Option<&str>,
+    bearer: Option<(&str, &str)>,
     mbid: &str,
 ) -> Response
 where
@@ -5653,18 +5682,59 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
-    if !crate::catalogue::is_catalogue_mbid(mbid) {
+    let Some(recording) = crate::catalogue::enrichment_key(mbid) else {
         return not_found();
-    }
-    match ctx.store.catalogue_track(&user_id, mbid).await {
+    };
+    let query = crate::catalogue::TracksQuery {
+        cursor: None,
+        limit: 1,
+    };
+    let row = match catalogue_service_query(ctx, bearer, Some(&recording), &query).await {
+        Ok(Some(page)) => Ok(page.rows.into_iter().next()),
+        Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
+        Err(err) => Err(err),
+    };
+    match row {
         Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
         Ok(None) => not_found(),
         Err(_) => unavailable(),
     }
+}
+
+async fn catalogue_service_query<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    bearer: Option<(&str, &str)>,
+    recording: Option<&str>,
+    query: &crate::catalogue::TracksQuery,
+) -> Result<Option<crate::catalogue::TrackPage>, StoreError>
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let Some(((user, credential), policy)) = bearer
+        .zip(ctx.cfg.private_listening.as_ref())
+        .filter(|_| ctx.cfg.headless_playback)
+    else {
+        return Ok(None);
+    };
+    ctx.store
+        .service_catalogue_tracks(
+            user,
+            credential,
+            policy,
+            crate::private_library::ServiceTrackQuery {
+                recording,
+                cursor: query.cursor.as_ref(),
+                limit: query.limit,
+            },
+        )
+        .await
 }
 
 async fn track_lyrics<S, M, D, N>(
@@ -7627,7 +7697,7 @@ where
                     "expires_at": receipt.grant.exp_unix,
                     "lease_expires_at": receipt.lease.expires_at,
                     "heartbeat_interval_secs": null,
-                    "stream_url": ctx.cfg.stream_url(&receipt.lease.track_id),
+                    "stream_url": ctx.cfg.stream_url(receipt.public_track_id()),
                 }),
             );
             response
@@ -10219,7 +10289,8 @@ where
         }
         // The entry preserves this list's query string (cursor, limit).
         ("GET", _) if bare_path == "/v1/tracks" => {
-            return heap_route(|| catalogue_tracks(ctx, req, bearer_user.as_deref(), query)).await;
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_tracks(ctx, req, bearer, query)).await;
         }
         ("GET", path)
             if path
@@ -10227,7 +10298,8 @@ where
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
             let mbid = &path["/v1/tracks/".len()..];
-            return heap_route(|| catalogue_track(ctx, req, bearer_user.as_deref(), mbid)).await;
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)

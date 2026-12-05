@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_postgres::Client;
 
 use crate::private_catalogue_read::{lookup_scoped, resolve, PublicationPins};
+use crate::private_library::{service_tracks, ServiceTrackQuery};
 use crate::private_playback::{
     browser::{BrowserScope, ServiceOpen},
     PrivatePlayback,
@@ -19,7 +20,7 @@ pub(super) async fn exercise(
     service: &PrivatePlayback<'_>,
     scope: BrowserScope<'_>,
     (bot, other): (&str, &str),
-    (track, unadmitted): (&str, &str),
+    (track, recording): (&str, &str),
 ) {
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
     for (id, user) in [(BOT_KEY, bot), (OTHER_KEY, other), (NEXT_KEY, bot)] {
@@ -60,11 +61,34 @@ pub(super) async fn exercise(
         open(writer, bot, BOT_KEY, track, "guild-1", true).await,
         ServiceOpen::Renewal
     ));
+    let catalogue = async |db: &Client, user, key, recording| {
+        service_tracks(
+            db,
+            user,
+            key,
+            service.policy.unwrap(),
+            scope,
+            ServiceTrackQuery {
+                recording,
+                cursor: None,
+                limit: 2,
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let page = catalogue(writer, bot, BOT_KEY, None).await;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].0, track);
+    assert_eq!(page[0].1.recording_mbid, recording);
+    assert_eq!(catalogue(writer, bot, BOT_KEY, Some(recording)).await, page);
+    assert!(catalogue(writer, other, OTHER_KEY, None).await.is_empty());
+    assert!(catalogue(writer, bot, OTHER_KEY, None).await.is_empty());
     // Another member's grant, an unadmitted track and a borrowed key refuse.
     for (user, key, track) in [
-        (other, OTHER_KEY, track),
-        (bot, BOT_KEY, unadmitted),
-        (bot, OTHER_KEY, track),
+        (other, OTHER_KEY, recording),
+        (bot, BOT_KEY, "00000000-0000-4000-8000-000000000000"),
+        (bot, OTHER_KEY, recording),
     ] {
         assert!(matches!(
             open(writer, user, key, track, "guild-1", false).await,
@@ -73,7 +97,9 @@ pub(super) async fn exercise(
     }
     // Slot 0 still holds the live Subsonic play: two more fill the plan's 3.
     let first = opened(open(writer, bot, BOT_KEY, track, "guild-1", false).await);
-    let second = opened(open(writer, bot, BOT_KEY, track, "guild-2", false).await);
+    let second = opened(open(writer, bot, BOT_KEY, recording, "guild-2", false).await);
+    assert_eq!(second.relay().lease.track_id, track);
+    assert_eq!(second.relay().public_track_id(), recording);
     assert!(matches!(
         open(writer, bot, BOT_KEY, track, "guild-3", false).await,
         ServiceOpen::Held { max_streams: 3, .. }
@@ -117,6 +143,11 @@ pub(super) async fn exercise(
     };
     let resolved = resolve(writer, second.relay(), &pins, service.grant_secret, SystemTime::now);
     assert!(resolved.await.unwrap().is_some(), "an extra-slot grant resolves");
+    let aliased = load(writer, &second.relay().grant.token, true)
+        .await
+        .unwrap();
+    assert_eq!(aliased.relay().public_track_id(), recording);
+    assert_eq!(aliased.relay().lease.track_id, track);
     let grant = first.relay().grant.token.clone();
     assert!(load(writer, &grant, false).await.is_none(), "headless off");
     let loaded = load(writer, &grant, true).await.unwrap();
@@ -136,6 +167,7 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert!(load(writer, &grant, true).await.is_none());
+    assert!(catalogue(writer, bot, BOT_KEY, None).await.is_empty());
     // The revoked key's streams are freed for its replacement at once.
     for session in ["guild-3", "guild-4"] {
         opened(open(writer, bot, NEXT_KEY, track, session, false).await);

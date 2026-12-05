@@ -21,12 +21,20 @@ pub struct BrowserReceipt {
     pub user_id: String,
     pub session_binding: String,
     pub lease: LeaseRow,
+    /// Recording MBID used on the service wire. Storage keeps the lease UUID.
+    pub recording_mbid: Option<String>,
     pub artifact_sha256: String,
     pub duration_ms: NonZeroU64,
     pub grant: IssuedGrant,
 }
 
 impl BrowserReceipt {
+    pub(crate) fn public_track_id(&self) -> &str {
+        self.recording_mbid
+            .as_deref()
+            .unwrap_or(&self.lease.track_id)
+    }
+
     fn as_grant(&self) -> BrowserGrant<'_> {
         BrowserGrant {
             user_id: &self.user_id,
@@ -40,7 +48,13 @@ impl BrowserReceipt {
 
     pub(crate) fn valid_private_grant(&self, secret: &[u8], now: u64) -> bool {
         super::is_private_play_id(&self.lease.play_id)
-            && valid_grant(Some(secret), &self.as_grant(), now, "v4")
+            && valid_grant(
+                Some(secret),
+                &self.as_grant(),
+                self.public_track_id(),
+                now,
+                "v4",
+            )
     }
 }
 
@@ -126,7 +140,7 @@ where
     let secret = ctx.cfg.play_grant_secret.as_deref();
     if claims.user_id != grant.user_id
         || session_binding(&claims) != grant.session_binding
-        || !valid_grant(secret, &grant, ctx.now, version)
+        || !valid_grant(secret, &grant, track_id, ctx.now, version)
         || req.path != format!("{MEDIA_PREFIX}{track_id}/{session_id}/{play_id}")
     {
         return Err(not_found());
@@ -169,7 +183,13 @@ where
     .await)
 }
 
-fn valid_grant(secret: Option<&[u8]>, grant: &BrowserGrant<'_>, now: u64, version: &str) -> bool {
+fn valid_grant(
+    secret: Option<&[u8]>,
+    grant: &BrowserGrant<'_>,
+    public_track_id: &str,
+    now: u64,
+    version: &str,
+) -> bool {
     let exp = grant.grant.exp_unix;
     let LeaseRow {
         session_id,
@@ -194,7 +214,7 @@ fn valid_grant(secret: Option<&[u8]>, grant: &BrowserGrant<'_>, now: u64, versio
     };
     // Authenticate the exact receipt against the receiver's canonical signed wire format.
     let payload = format!(
-        "{}|{track_id}|{play_id}|{epoch}|{exp}|{}",
+        "{}|{public_track_id}|{play_id}|{epoch}|{exp}|{}",
         grant.user_id, grant.artifact_sha256
     );
     let expected = format!("{version}.{}", crate::b64::encode(payload.as_bytes()));

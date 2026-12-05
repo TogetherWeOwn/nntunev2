@@ -7213,6 +7213,76 @@ impl Store for PgStore {
         .await
     }
 
+    async fn service_catalogue_tracks(
+        &self,
+        user_id: &str,
+        credential: &str,
+        policy: &crate::private_listening::PrivateListening,
+        query: crate::private_library::ServiceTrackQuery<'_>,
+    ) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+        use crate::{catalogue, private_library};
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                if crate::private_playback::browser::service_streams(&db, user_id, false)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                let Some(settings) = self
+                    .env
+                    .as_ref()
+                    .and_then(private_browser_worker::Settings::load)
+                else {
+                    return Ok(Some(catalogue::TrackPage {
+                        rows: Vec::new(),
+                        next: None,
+                    }));
+                };
+                let limit = query.limit;
+                let mut rows: Vec<_> = private_library::service_tracks(
+                    &db,
+                    user_id,
+                    credential,
+                    policy,
+                    settings.scope(),
+                    private_library::ServiceTrackQuery {
+                        limit: limit + 1,
+                        ..query
+                    },
+                )
+                .await?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect();
+                if self.mirror_binding == MirrorBinding::Configured && !rows.is_empty() {
+                    let pairs = rows
+                        .iter()
+                        .map(|row| (row.release_mbid.clone(), row.recording_mbid.clone()))
+                        .collect::<Vec<_>>();
+                    if let Ok(metadata) = self.mirror_track_page(&pairs, None, rows.len()).await {
+                        for row in &mut rows {
+                            if let Some(found) = metadata.rows.iter().find(|found| {
+                                found.release_mbid == row.release_mbid
+                                    && found.recording_mbid == row.recording_mbid
+                            }) {
+                                row.release_title.clone_from(&found.release_title);
+                                row.artist_mbid.clone_from(&found.artist_mbid);
+                                row.artist_name.clone_from(&found.artist_name);
+                            }
+                        }
+                    }
+                }
+                catalogue::cut_track_page(rows, limit)
+                    .map(Some)
+                    .ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     #[cfg(target_arch = "wasm32")]
     async fn track_lyrics(
         &self,
