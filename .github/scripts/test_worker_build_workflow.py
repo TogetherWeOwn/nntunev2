@@ -751,6 +751,30 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("check_worker_upload.py --wrangler", section)
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
+    def test_rebalanced_fixtures_use_separate_outputs_and_keep_bundle_checks(self):
+        ci = job((ROOT / ".github/workflows/ci.yml").read_text(), "worker-release-builds")
+        items = {step.splitlines()[0].removeprefix("      - name: "): step for step in steps(ci)}
+        exclusion = items["Exclude owned transport test entry points from release Wasm"]
+        self.assertIn("if: matrix.leg == 'bundles'", exclusion)
+        command = dedent(exclusion.split("        run: |\n", 1)[1])
+        for contents, expected in ((b"\x00asm", 0), (b"\x00asm\x00owned-drive-ok:5", 1), (None, 1)):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as root:
+                bundle = Path(root) / "workers/api/build/index_bg.wasm"
+                if contents is not None:
+                    bundle.parent.mkdir(parents=True)
+                    bundle.write_bytes(contents)
+                result = subprocess.run(
+                    ["bash", "-e", "-c", command], cwd=root, capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+        owned = items["Exercise owned transport in a separate test Worker"]
+        self.assertIn("if: matrix.leg == 'trial'", owned)
+        self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned)
+        self.assertIn('OWNED_TEST_BUNDLE="$bundle"', owned)
+        self.assertNotIn("workers/api/build", owned)
+        self.assertIn("if: matrix.leg == 'boundary'",
+                      items["Exercise fresh ledger build through sealed consumer (compatibility only)"])
+
     def test_first_launch_smoke_builds_use_matching_profiles(self):
         workflow = (ROOT / ".github/workflows/production-first-launch.yml").read_text()
         items = steps(job(workflow, "production"))
