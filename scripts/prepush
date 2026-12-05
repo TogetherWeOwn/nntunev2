@@ -88,6 +88,45 @@ def check_rust(paths):
         run(*cargo, "test", *package, "--lib", *tests)
 
 
+ZIZMOR = ("zizmor", "--offline", "--no-config", "--no-ignores", "--strict-collection",
+          "--persona=auditor")
+CONTRACTS = (".github/", "ci/", "bin/")
+CITED = ("AGENTS.md", "docs/", ".github/scripts/docs_citation_lint.py",
+         ".github/scripts/fixtures/docs-citations/")
+
+
+def public_text_tests(workflow):
+    """The python3 test_*.py commands of the CI public-text job, which run offline."""
+    job = re.search(r"(?ms)^  public-text:\n(.*?)(?=^  [\w-]+:\n)", workflow)
+    tests = [tuple(shlex.split(part)) for line in re.findall(r"(?m)^ +run: (python3 .*)$", job[1] if job else "")
+             for part in line.split("&&") if re.search(r"(^|/)test[_-][\w-]+\.py\b", part)]
+    if not tests:
+        raise ValueError("no public-text tests found in .github/workflows/ci.yml")
+    return tests
+
+
+def offline_checks(paths, workflow, e2e_installed=True):
+    """Offline CI checks that a workflow, script, lockfile or doc change can break."""
+    checks = [("python3", ".github/scripts/check_wrangler_pins.py"),
+              ("python3", ".github/scripts/docs_citation_lint.py", "--root", "."),
+              ("python3", ".github/scripts/docs_link_lint.py", "--root", ".")]
+    if any(p.startswith(CITED) for p in paths):
+        checks.append(("python3", ".github/scripts/test_docs_citation_lint.py"))
+    if {"workers/api/Cargo.lock", ".github/worker-toolchain.json"}.intersection(paths):
+        checks.append(("python3", "-I", ".github/scripts/test_worker_rust_provenance.py",
+                       "RustPin.test_api_lock_identity_is_pinned"))
+    workflows = sorted(p for p in paths if p.startswith(".github/workflows/")
+                       and p.endswith((".yml", ".yaml")) and Path(p).is_file())
+    if workflows:
+        checks.append((*ZIZMOR, *workflows))
+    if any(p.startswith(CONTRACTS) for p in paths):
+        checks += public_text_tests(workflow)
+        if not e2e_installed:
+            checks.append(("npm", "--prefix", "e2e", "ci", "--offline", "--ignore-scripts"))
+        checks.append(("npm", "--prefix", "e2e", "run", "test:unit"))
+    return checks
+
+
 def check_javascript(base, head, paths, hooks):
     source = [p for p in paths if Path(p).suffix in {".ts", ".js", ".mjs", ".svelte", ".css"}
               and Path(p).is_file()]
@@ -161,6 +200,13 @@ def main():
     if {".github/workflows/production-feature-arm.yml",
         "ci/test_production_feature_arm_workflow.py"}.intersection(paths):
         run("python3", "-I", "-B", "ci/test_production_feature_arm_workflow.py")
+    checks = offline_checks(paths, Path(".github/workflows/ci.yml").read_text(),
+                            Path("e2e/node_modules").is_dir())
+    if any(check[0] == "zizmor" for check in checks) and \
+            subprocess.check_output(["zizmor", "--version"]).split()[-1:] != [b"1.32.0"]:
+        raise ValueError("install zizmor 1.32.0")
+    for check in checks:
+        run(*check)
     check_migrations(base, head, paths)
     check_rust(paths)
     check_javascript(base, head, [p for p in paths if p.startswith(("apps/web/", "e2e/"))], hooks)
