@@ -792,7 +792,9 @@ atomically inside signup completion only, so an abandoned signup
 leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
 Signup requires a valid invite and reports expired, used, revoked and inactive-issuer refusals.
-Members need current paid coverage to issue or sponsor invites. Admins can do both without a plan.
+Member-kind invites require current paid coverage at issuance and redemption,
+including when the issuing member later becomes an admin. Admin-kind invites
+from current admins are exempt from the paid-plan requirement.
 Signup refuses issuerless codes except for the protected owner
 invitation. Private first launch keeps `PRODUCTION_INVITES_REQUIRED=true`
 through owner enrollment. Verify that the live API requires invites
