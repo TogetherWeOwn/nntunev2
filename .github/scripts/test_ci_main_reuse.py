@@ -1,6 +1,8 @@
 """Replay a main squash and its Actions evidence with real Git trees."""
 
 import copy
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ from test_ci_pnpm_retry import job_needs, split_jobs, split_steps
 
 REPO = "example/repo"
 WORKFLOW = ".github/workflows/ci.yml"
+RUNS = "actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&status=success&per_page=5"
 
 
 class MainReuseTests(unittest.TestCase):
@@ -54,8 +57,7 @@ class MainReuseTests(unittest.TestCase):
                 dict(number=7, merged_at="2026-01-01T00:00:00Z", merge_commit_sha=main,
                      base=dict(ref="main", repo=repo), head=dict(sha=self.head, repo=repo))],
             f"git/commits/{self.head}": dict(sha=self.head, tree=dict(sha=self.tree)),
-            f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.head}&per_page=1":
-                dict(workflow_runs=[run]),
+            RUNS.format(head=self.head): dict(workflow_runs=[run]),
             "actions/runs/19/attempts/1/jobs?per_page=100": dict(total_count=1, jobs=[gate]),
         }
         mutate(answers)
@@ -90,9 +92,8 @@ class MainReuseTests(unittest.TestCase):
     def test_missing_ambiguous_or_partial_source_requires_full_ci(self):
         jobs = "actions/runs/19/attempts/1/jobs?per_page=100"
         pulls = f"commits/{self.main}/pulls?per_page=100"
-        runs = f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={self.head}&per_page=1"
+        runs = RUNS.format(head=self.head)
         for change in (
-            lambda a: a.clear(),
             lambda a: a[pulls].extend(copy.deepcopy(a[pulls])),
             lambda a: a[pulls][0]["head"].update(repo={"full_name": "fork/repo"}),
             lambda a: a[runs]["workflow_runs"][0].update(run_attempt=2),
@@ -109,6 +110,26 @@ class MainReuseTests(unittest.TestCase):
             self.assertIsNone(evidence)
             self.assertEqual(plan("push", self.before, self.main, self.root, evidence=evidence)[2:],
                              ([], "full"))
+
+    def test_api_error_reports_reason_and_returns_no_receipt(self):
+        def read(_):
+            raise subprocess.TimeoutExpired("synthetic API request", 12)
+
+        log = StringIO()
+        with redirect_stderr(log):
+            self.assertIsNone(lookup(REPO, self.main, self.before, read, self.git, self.git))
+        self.assertIn("GitHub API read failed (TimeoutExpired); running full CI.", log.getvalue())
+
+    def test_earlier_full_run_is_used_after_a_rerun_or_scoped_run(self):
+        def prepend_unqualified_runs(answers):
+            runs = answers[RUNS.format(head=self.head)]["workflow_runs"]
+            original, = runs
+            runs[:0] = [{**original, "id": 21, "run_attempt": 2}, {**original, "id": 20}]
+            scoped = copy.deepcopy(answers["actions/runs/19/attempts/1/jobs?per_page=100"])
+            scoped["jobs"][0].update(run_id=20, steps=[])
+            answers["actions/runs/20/attempts/1/jobs?per_page=100"] = scoped
+
+        self.assertEqual(self.evidence(mutate=prepend_unqualified_runs)["run_id"], 19)
 
     def test_ci_ok_reports_source_receipt_and_enforces_job_results(self):
         workflow = Path(__file__).resolve().parents[2] / WORKFLOW

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 from migrations_base import BaseError, event_sha, git
 
@@ -15,6 +16,29 @@ REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 def positive_id(value):
     return type(value) is int and value > 0
+
+
+def passing_run(repo, head, marker, read):
+    endpoint = "actions/workflows/ci.yml/runs"
+    query = f"event=pull_request&head_sha={head}&status=success&per_page=5"
+    for run in read(f"{endpoint}?{query}")["workflow_runs"]:
+        run_id = run["id"]
+        if (not positive_id(run_id) or run["head_sha"] != head or run["event"] != "pull_request"
+                or run["path"] != WORKFLOW or run["repository"]["full_name"] != repo
+                or run["head_repository"]["full_name"] != repo or run["status"] != "completed"
+                or run["conclusion"] != "success" or run["run_attempt"] != 1):
+            continue
+        listing = read(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+        jobs = listing["jobs"]
+        gates = [job for job in jobs if job["name"] == "ci-ok"]
+        if len(jobs) != listing["total_count"] or len(gates) != 1:
+            continue
+        gate, = gates
+        if (gate["run_id"] == run_id and gate["run_attempt"] == 1 and gate["head_sha"] == head
+                and gate["status"] == "completed" and gate["conclusion"] == "success"
+                and [step["conclusion"] for step in gate["steps"] if step["name"] == marker] == ["success"]):
+            return run_id
+    return None
 
 
 def find_evidence(repo, main, before, read, git_read, fetch):
@@ -40,30 +64,11 @@ def find_evidence(repo, main, before, read, git_read, fetch):
     if commit["sha"] != head:
         return None
     source_tree = event_sha(commit["tree"]["sha"], "PR head tree")
-    runs = read(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=1")["workflow_runs"]
-    if len(runs) != 1:
-        return None
-    run, = runs
-    run_id = run["id"]
-    if (not positive_id(run_id) or run["head_sha"] != head or run["event"] != "pull_request"
-            or run["path"] != WORKFLOW or run["repository"]["full_name"] != repo
-            or run["head_repository"]["full_name"] != repo or run["status"] != "completed"
-            or run["conclusion"] != "success" or run["run_attempt"] != 1):
-        return None
-
-    listing = read(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
-    jobs = listing["jobs"]
-    if len(jobs) != listing["total_count"]:
-        return None
-    gates = [job for job in jobs if job["name"] == "ci-ok"]
-    if len(gates) != 1:
-        return None
-    gate, = gates
+    # The marker is written from the actual PR checkout. Matching it to the
+    # final head tree proves the full suite covered the eligible source tree.
     marker = MARKER.format(number=number, tree=source_tree)
-    if (gate["run_id"] != run_id or gate["run_attempt"] != 1 or gate["head_sha"] != head
-            or gate["status"] != "completed" or gate["conclusion"] != "success"
-            or sum(step["name"] == marker and step["conclusion"] == "success"
-                   for step in gate["steps"]) != 1):
+    run_id = passing_run(repo, head, marker, read)
+    if run_id is None:
         return None
 
     mode = "reuse"
@@ -82,8 +87,14 @@ def find_evidence(repo, main, before, read, git_read, fetch):
 def lookup(repo, main, before, read, git_read, fetch):
     try:
         return find_evidence(repo, main, before, read, git_read, fetch)
-    except (BaseError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        return None
+    except BaseError:
+        reason = "Git comparison or SHA validation failed"
+    except (KeyError, TypeError, ValueError):
+        reason = "GitHub returned malformed evidence"
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = f"GitHub API read failed ({type(exc).__name__})"
+    print(f"main CI evidence: {reason}; running full CI.", file=sys.stderr)
+    return None
 
 
 def main():
