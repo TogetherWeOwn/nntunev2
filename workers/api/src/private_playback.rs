@@ -22,7 +22,7 @@ use crate::{
     private_listening::PrivateListening,
     session::{verify_session_dual, SessionClaims, SessionKeys},
     storage_digest_read::{
-        custody::{custody_in, PlaybackRoot, ResolvedPlayback, CUSTODY_TIMEOUT_MS},
+        custody::{custody_admits, custody_in, PlaybackRoot, ResolvedPlayback, CUSTODY_TIMEOUT_MS},
         protect_digest_read,
     },
     worker_entry::{acquire_sole_playback_lease_on, lock_playback_account, with_deadline},
@@ -338,6 +338,13 @@ impl PrivatePlayback<'_> {
             let live = |found: &private_catalogue_read::Current| {
                 found.authorizes(expected, &now) && now() < stored.grant_deadline
             };
+            // Check the grant before each snapshot so an expired or forged
+            // grant never reaches the database.
+            let grant_valid =
+                || private_catalogue_read::grant_valid(expected, self.grant_secret, &now);
+            if !grant_valid() {
+                return Ok(None);
+            }
             let tx = db.read_only_snapshot().await.map_err(|_| StoreError)?;
             let found = current(&tx).await?;
             tx.commit().await.map_err(|_| StoreError)?;
@@ -355,6 +362,9 @@ impl PrivatePlayback<'_> {
             };
             // Custody and the final authority check share one snapshot taken
             // after the read protection commits.
+            if !grant_valid() || !custody_admits(&read, &stored.locator, root, &now)? {
+                return Ok(None);
+            }
             let tx = db.read_only_snapshot().await.map_err(|_| StoreError)?;
             let (timeout, resolved, found) = futures_util::future::join3(
                 tx.set_local_statement_timeout(CUSTODY_TIMEOUT_MS),

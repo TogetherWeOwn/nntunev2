@@ -55,7 +55,7 @@ pub async fn resolve(
         .map(|current| current.music))
 }
 
-fn grant_valid(
+pub(crate) fn grant_valid(
     receipt: &BrowserReceipt,
     grant_secret: &[u8],
     now: &impl Fn() -> SystemTime,

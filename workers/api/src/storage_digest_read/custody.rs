@@ -60,7 +60,7 @@ pub async fn resolve_custody(
     with_deadline(operation, CUSTODY_TIMEOUT_MS, StoreError).await
 }
 
-fn custody_admits(
+pub(crate) fn custody_admits(
     read: &CommittedDigestRead,
     locator: &S3Locator,
     root: &PlaybackRoot<'_>,
