@@ -1551,9 +1551,14 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     // the same guard as the live workflow. A stale replacement cannot pass
     // just because another command already violates the policy.
     const replaceCommand = (command: string, replacement: string, workflow = ciCode): string => {
-      expect(workflow.split(command), `unique mutation target: ${command}`).toHaveLength(2);
+      const target = `run: ${command}`;
+      const lines = workflow.split('\n');
+      const matchesTarget = (line: string) => line.trim().replace(/^- /, '') === target;
+      expect(lines.filter(matchesTarget), `unique mutation target: ${command}`).toHaveLength(1);
       expect(replacement).not.toBe(command);
-      return workflow.replace(command, () => replacement);
+      return lines
+        .map((line) => matchesTarget(line) ? line.replace(target, () => `run: ${replacement}`) : line)
+        .join('\n');
     };
     // Wrappers must not hide an unlocked sibling while a plain locked
     // command still satisfies verb presence. Correctly locked wrappers
@@ -1600,21 +1605,26 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     for (const { job, crate } of LOCKED_JOBS) {
       assertJobLocked(ciCode, job, crate);
       const manifest = `--manifest-path workers/${crate}/Cargo.toml`;
-      const testCommand = `cargo test --locked ${manifest} --all-targets`;
+      const allTargets = `cargo test --locked ${manifest} --all-targets`;
+      const testCommand = jobCargoSteps(ciCode, job, 'test')
+        .map((step) => step.trim().replace(/^(?:- )?run: /, ''))
+        .find((command) => command === allTargets || command.startsWith(`${allTargets} -- `))!;
       const lockedCommand = `cargo test --locked ${manifest} --lib`;
       const unlockedCommand = `cargo test ${manifest} --doc`;
       const typedDoctests = `cargo test --locked ${manifest} --doc 'postgres::'`;
+      const wasmCheck = `cargo check --locked ${manifest} --target wasm32-unknown-unknown`;
       const singleTestWorkflow =
         crate === 'api' ? replaceCommand(typedDoctests, 'echo omit doctests in this control') : ciCode;
       const assertLocked = (workflow: string) => assertJobLocked(workflow, job, crate);
 
-      // Mutate every compiling invocation independently. In repair this
-      // includes BOTH clippy invocations, not just the first/native one.
+      // Mutate every compiling invocation independently, including Repair's
+      // second clippy invocation and MusicBrainz's snapshot feature check.
       const compilingCommands = [
         testCommand,
         ...(crate === 'api' ? [typedDoctests] : []),
         `cargo clippy --locked ${manifest} --all-targets -- -D warnings`,
-        `cargo check --locked ${manifest} --target wasm32-unknown-unknown`,
+        wasmCheck,
+        ...(crate === 'mb' ? [`${wasmCheck} --features snapshot-spike`] : []),
         ...(crate === 'repair'
           ? [`cargo clippy --locked ${manifest} --target wasm32-unknown-unknown -- -D warnings`]
           : []),
