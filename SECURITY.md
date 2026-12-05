@@ -18,7 +18,7 @@ acknowledge within 5 business days and keep you updated until resolution.
 
 - Secret scanning + push protection enabled (repo code-security settings).
 - `gitleaks` full-history scan is a required check on every PR
-  (`.github/workflows/gitleaks.yml` clones with `fetch-depth: 0` and scans
+  (`.github/workflows/ci.yml` clones with `fetch-depth: 0` and scans
   `HEAD` history; `gitleaks` is required on the default branch by the
   `protect-main` ruleset alongside `ci-ok`, `pr-lint`, `CodeRabbit` and
   `Devin Review`).

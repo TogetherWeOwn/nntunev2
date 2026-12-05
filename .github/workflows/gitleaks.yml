@@ -1,39 +1,23 @@
-# guards: release:staging promotion gitleaks
 name: gitleaks
 
 # Full-history secret scan; `gitleaks` is a required check on main. Uses the
 # gitleaks binary directly (the gitleaks-action wrapper needs a paid licence
-# for organizations), pinned by SHA-256. Keep the JOB name `gitleaks`.
+# for organizations), pinned by SHA-256. ci.yml runs the required check.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-  # Merge queue validation: `gitleaks` is a required check, so it
-  # must report on merge_group using the checked-out policy.
-  merge_group:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: gitleaks-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: gitleaks-manual-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   gitleaks:
     name: gitleaks
-    runs-on: >-
-      ${{ github.event_name == 'pull_request'
-      && github.run_attempt == 1
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login)
-      && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404'
-      && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
