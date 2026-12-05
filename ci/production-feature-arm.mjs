@@ -112,29 +112,24 @@ async function fulfilmentCron(api, path) {
   return schedules.length === 1;
 }
 
-async function mbPrior(api, account) {
+async function mbPrior(api, account, recovering = false) {
   const path = `/accounts/${account}/workers/scripts/${MB}/deployments`;
-  return await api(path, 'GET', undefined, true) ? serving(api, account, MB) : { version: 'absent' };
+  const inventory = await api(path, 'GET', undefined, true);
+  if (!inventory) return { version: 'absent' };
+  const active = inventory.result?.deployments?.[0];
+  // A known split rollout triggers recovery but cannot count as a confirmed serving version.
+  if (recovering && UUID.test(active?.id) && active.strategy === 'percentage' &&
+    Array.isArray(active.versions) && active.versions.length > 1 &&
+    active.versions.every(row => UUID.test(row?.version_id) && Number.isFinite(row.percentage) &&
+      row.percentage > 0 && row.percentage < 100)) {
+    return { version: 'mixed' };
+  }
+  return serving(api, account, MB);
 }
 
-export async function checkMusicBrainzHyperdrive(api, env) {
-  const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MB_HYPERDRIVE_ID: hyperdrive,
-    PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_DB_NAME: database,
-    PRODUCTION_MB_BRANCH_ID: readerBranch } = env;
-  const appBranch = env.PRODUCTION_DB_RUNTIME_LOGIN?.split('.').at(-1);
-  requireMatch(HEX.test(hyperdrive ?? '') &&
-    ![env.PRODUCTION_API_HYPERDRIVE_ID, env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID,
-      env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID, ...LEGACY_MB_HYPERDRIVES].includes(hyperdrive) &&
-    /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') && host !== env.PRODUCTION_DB_HOST &&
-    /^[a-z0-9]{10,12}$/.test(readerBranch ?? '') && user === `nntune_mb_production_reader.${readerBranch}` &&
-    appBranch && readerBranch !== appBranch && database === 'postgres',
-  'Production MusicBrainz reader pins differ');
-  const config = await checkHyperdrive(api, { account, hyperdrive, host, user, database }, env);
-  // The provisioning plan gives this role six connections, allowing one beyond the pool cap.
-  const reviewedCap = 5;
-  requireMatch(env.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT === String(reviewedCap) && config.origin_connection_limit === reviewedCap,
-    'Production MusicBrainz pool differs');
-}
+const approvedMirrorId = (id, env) => HEX.test(id ?? '') && id === env.PRODUCTION_MB_HYPERDRIVE_ID &&
+  ![env.PRODUCTION_API_HYPERDRIVE_ID, env.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID,
+    env.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID, ...LEGACY_MB_HYPERDRIVES].includes(id);
 
 async function checkMusicBrainzBoundary(api, account, zone) {
   const [routes, domains] = await Promise.all([
@@ -149,7 +144,7 @@ async function checkMusicBrainzWorker(api, env, armed) {
   const { CLOUDFLARE_ACCOUNT_ID: account, DEPLOY_SHA: sha, PRODUCTION_ZONE_ID: zone } = env;
   await checkMusicBrainzBoundary(api, account, zone);
   const { live, byName } = await versionBindings(api, account, MB);
-  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && (armed
+  requireMatch(text(byName, { BUILD_SHA: sha, ENVIRONMENT: 'production' }) && !byName.has('MB_BACKEND') && (armed
     ? text(byName, { ART_ENABLED: '1' }) && !byName.has('MB_STAGING_DISABLED') &&
       byName.get('MB_DB')?.type === 'hyperdrive' && byName.get('MB_DB').id === env.PRODUCTION_MB_HYPERDRIVE_ID &&
       byName.get('MB_CACHE')?.type === 'kv_namespace' &&
@@ -208,6 +203,23 @@ const MIN_POOL = 5;
 export function poolFitsRole(pool, roleLimit, headroom) {
   return [pool, roleLimit, headroom].every(Number.isSafeInteger) && pool >= MIN_POOL && headroom >= 1 &&
     pool + headroom <= roleLimit;
+}
+
+export async function checkMusicBrainzHyperdrive(api, env) {
+  const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_MB_HYPERDRIVE_ID: hyperdrive,
+    PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_DB_NAME: database,
+    PRODUCTION_MB_BRANCH_ID: readerBranch } = env;
+  const appBranch = env.PRODUCTION_DB_RUNTIME_LOGIN?.split('.').at(-1);
+  requireMatch(approvedMirrorId(hyperdrive, env) &&
+    /^[a-z0-9.-]+\.psdb\.cloud$/.test(host ?? '') && host !== env.PRODUCTION_DB_HOST &&
+    /^[a-z0-9]{10,12}$/.test(readerBranch ?? '') && user === `nntune_mb_production_reader.${readerBranch}` &&
+    appBranch && readerBranch !== appBranch && database === 'postgres',
+  'Production MusicBrainz reader pins differ');
+  const config = await checkHyperdrive(api, { account, hyperdrive, host, user, database }, env);
+  // The provisioning plan gives this role six connections, allowing one beyond the pool cap.
+  const reviewedCap = 5;
+  requireMatch(env.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT === String(reviewedCap) && config.origin_connection_limit === reviewedCap,
+    'Production MusicBrainz pool differs');
 }
 
 export function ingestConnectionPlan(kind, plan = JSON.parse(readFileSync(PLAN_PATH, 'utf8'))) {
@@ -425,7 +437,7 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     await checkMusicBrainzHyperdrive(api, env);
     return null;
   }
-  if (mode === 'prior-mb') return mbPrior(api, account);
+  if (mode === 'prior-mb') return mbPrior(api, account, true);
   // A first launch admitted on a staging receipt never seeded Stream: no rollback target exists, and
   // nothing routes to it until an API playback arm reads it back armed.
   if (mode === 'prior-stream') {
@@ -453,8 +465,10 @@ export async function featureArm(mode, env, { api = cloudflare(env.CLOUDFLARE_AP
     const prior = await mbPrior(api, account);
     if (prior.version !== 'absent') {
       const { live, byName } = await versionBindings(api, account, MB);
-      requireMatch(live.version === prior.version && !LEGACY_MB_HYPERDRIVES.includes(byName.get('MB_DB')?.id),
+      const db = byName.get('MB_DB');
+      requireMatch(live.version === prior.version && (!db || db.type === 'hyperdrive' && approvedMirrorId(db.id, env)),
         'Prior MusicBrainz version changed or binds an unapproved Hyperdrive');
+      requireMatch(!byName.has('MB_BACKEND'), 'Prior MusicBrainz version binds a snapshot selector');
     }
     return prior;
   }

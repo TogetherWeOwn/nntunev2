@@ -204,7 +204,7 @@ test('MusicBrainz readback and recoverable prior require a private worker', asyn
   const offMb = [...baseMb, plain('MB_STAGING_DISABLED', '1')];
   const mbEnv = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror, PRODUCTION_ZONE_ID: streamZone,
     ACCEPTED_SHA: sha, ACCEPTED_MODE: 'mb-disarm', PHASE: 'mb-disarm', GITHUB_RUN_ATTEMPT: '1' };
-  const fixture = ({ worker = armedMb, consumer = [], route = [], domain = [], subdomain = false, absent = false, ingest } = {}) => ({
+  const fixture = ({ worker = armedMb, consumer = [], route = [], domain = [], subdomain = false, absent = false, ingest, mixed = false } = {}) => ({
     api: async (path, method, _, allowAbsent) => {
       if (path === '/zones/' + streamZone) return { result: { id: streamZone, account: { id: account },
         name: 'nntune.com', status: 'active' } };
@@ -214,21 +214,30 @@ test('MusicBrainz readback and recoverable prior require a private worker', asyn
         return ingest ? provider(ingest)(path.replace('nntune-ingest', 'nntune-api'), method) : null;
       }
       if (allowAbsent && absent) return null;
+      if (mixed && path.endsWith(name + '/deployments')) return { result: { deployments: [{ id: version,
+        strategy: 'percentage', versions: [{ version_id: version, percentage: 50 }, { version_id: streamVersion, percentage: 50 }] }] } };
       if (path.endsWith(name + '/subdomain')) return { result: { enabled: subdomain, previews_enabled: false } };
       return path.includes('/' + name + '/') ? provider(worker)(path.replace(name, 'nntune-api'), method)
         : provider(consumer)(path, method);
     } });
   assert.equal((await featureArm('mb-verify:off', mbEnv, fixture({ absent: true }))).version, 'absent');
+  assert.equal((await featureArm('mb-verify:off', mbEnv, fixture())).version, version);
+  assert.equal((await featureArm('prior-mb', mbEnv, fixture({ mixed: true }))).version, 'mixed');
+  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ mixed: true })), /deployment or direct endpoint/);
   await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ consumer: [plain('ART_MB', '1')] })), /consumers first/);
   const ingest = [{ name: 'MB_API', type: 'service', service: name }];
   await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ ingest })), /consumers first/);
-  const retired = { ...armedMb[3], id: '1c6460d5112448888031973c87f671bc' };
-  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ worker: [...baseMb, retired] })), /unapproved Hyperdrive/);
+  for (const id of [app, auth, writer, '1c6460d5112448888031973c87f671bc', '1'.repeat(32)]) {
+    const worker = [...baseMb, { ...armedMb[3], id }];
+    await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ worker })), /unapproved Hyperdrive/);
+  }
+  const snapshot = secret('MB_BACKEND');
+  await assert.rejects(featureArm('mb-verify:off', mbEnv, fixture({ worker: [...armedMb, snapshot] })), /snapshot selector/);
   assert.equal((await featureArm('mb-readback:off', mbEnv, fixture({ worker: offMb }))).version, version);
   await assert.rejects(featureArm('mb-readback:off', mbEnv, fixture()), /bindings differ/);
   const deployEnv = { ...mbEnv, ACCEPTED_MODE: 'mb-deploy', PHASE: 'mb-deploy' };
   assert.equal((await featureArm('mb-readback:arm', deployEnv, fixture())).version, version);
-  for (const binding of [plain('BUILD_SHA', '0'.repeat(40)), plain('MB_STAGING_DISABLED', '1'),
+  for (const binding of [plain('BUILD_SHA', '0'.repeat(40)), plain('MB_STAGING_DISABLED', '1'), snapshot,
     { ...armedMb[4], namespace_id: 'wrong' }, { ...armedMb[5], bucket_name: 'wrong' }]) {
     const worker = [...armedMb.filter(value => value.name !== binding.name), binding];
     await assert.rejects(featureArm('mb-readback:arm', deployEnv, fixture({ worker })), /bindings differ/);

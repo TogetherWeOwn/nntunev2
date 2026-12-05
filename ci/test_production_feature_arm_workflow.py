@@ -24,6 +24,7 @@ STUBS = {
 echo "$*" >> "$STUB/wrangler.calls"
 case "$2" in
   deploy) [[ "$SCENARIO" == late-activation ]] || echo {NEW} > "$STUB/serving"
+          [[ "$SCENARIO" == partial-rollout ]] && echo mixed > "$STUB/serving"
           [[ "$SCENARIO" == wrangler-timeout || "$SCENARIO" == late-activation ]] && exit 124
           exit 0 ;;
   rollback) echo "$3" > "$STUB/serving" ;;
@@ -42,7 +43,7 @@ echo '{}'
     # In late-activation, the second serving read observes the version Wrangler activated late.
     "bin/node": f"""#!/bin/bash
 case "$2" in
-  readback:*|mb-readback:*) [[ "$SCENARIO" != readback-fail ]] ;;
+  readback:*|mb-readback:*) [[ "$SCENARIO" != readback-fail && "$SCENARIO" != partial-rollout ]] ;;
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
   custody:*) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
@@ -142,8 +143,8 @@ class FeatureArmReconciliationTest(unittest.TestCase):
         self.assertEqual((code, serving, leftover), (0, NEW, False))
         self.assertIn("wrangler deploy", calls)
 
-    def test_mb_failed_readback_or_upload_restores_prior(self):
-        for scenario in ("readback-fail", "wrangler-timeout"):
+    def test_mb_unconfirmed_activation_restores_prior(self):
+        for scenario in ("readback-fail", "wrangler-timeout", "partial-rollout"):
             with self.subTest(scenario=scenario):
                 code, serving, calls, _, _ = self.run_step(scenario, worker="mb")
                 self.assertNotEqual(code, 0)

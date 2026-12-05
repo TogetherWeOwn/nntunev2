@@ -18,7 +18,8 @@ production Environment supplies `PRODUCTION_MB_HYPERDRIVE_ID`,
 `PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT=5`, and the protected CA pin.
 Provide the verified origin and `nntune_mb_production_reader.<branch-id>` as
 `PRODUCTION_MB_DB_HOST` and `PRODUCTION_MB_DB_LOGIN`. The replay owner verifies
-the role's grants and connection budget before admission.
+the role's grants and connection budget before admission. Record successful
+catalogue and artist-link reads against that reader in the release evidence.
 
 The Worker serves privately with the production art bucket. The deploy checks
 the current Worker version and bindings at 100% and verifies that the Worker
@@ -27,7 +28,8 @@ workflow restores the prior version. For an unsuccessful first deployment with
 no prior version, read back its private boundary and dispatch `mb-disarm` if
 needed. Remove any API artwork or ingest MusicBrainz service binding before
 disarm. Disarm removes the Worker bindings and retains cached objects. It refuses
-an existing public route or a rollback version bound to a retired mirror.
+an existing public route, an unapproved rollback database, or an inherited
+snapshot selector. Reconcile those conditions before dispatching either phase.
 
 For takedown, write a zero-byte R2 object with `blocked=1` at each
 `art/v1/{release|release-group|artist}/{lowercase-mbid}/{size}` key, including linked copies and originals.
