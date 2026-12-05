@@ -44,7 +44,8 @@ If the dedicated DNS record is unavailable, set `PRODUCTION_ART_PUBLIC_ORIGIN`
 to `https://stream.nntune.com` before the API deploy and route phase. That
 phase also verifies the Stream custom domain and preserves the playback path.
 
-To roll back the public surface, run `art-unroute` with the same origin. Clear
+Run `art-unroute` with the same origin to withdraw the public route or clear
+a route left by an interrupted `art-route` run. Clear
 `ART_PRODUCTION_ENABLED` and redeploy the API in its current ingest and
 playback phase to withdraw `ART_MB`. Keep the admitted `MB_DB` pin if
 catalogue reads should continue. Route reconciliation preserves the apex and
