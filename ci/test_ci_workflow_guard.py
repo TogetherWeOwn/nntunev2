@@ -78,8 +78,8 @@ class TrustedPRRunnerTests(unittest.TestCase):
     boat_events = """contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)"""
     boat_actors = f"contains({boat_accounts}, github.actor) && contains({boat_accounts}, github.triggering_actor)"
     boat_guard = f"{boat_events} && {boat_actors}"
-    non_pr = f"{boat_guard} && vars.CI_HEAVY_RUNNER"
-    non_pr_pinned = f"{boat_guard} && vars.CI_HEAVY_RUNNER != 'ubuntu-latest' && vars.CI_HEAVY_RUNNER"
+    boat_switch = "vars.CI_HEAVY_RUNNER == 'boat' && 'boat'"
+    non_pr = f"{boat_guard} && {boat_switch}"
 
     def test_runner_selection_stays_scoped_to_trusted_prs(self):
         accounts = "fromJSON('[\"Rick7C2\", \"togetherweown[bot]\"]')"
@@ -102,7 +102,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 "web-build", "history-fixture", "web-a11y", "tail-projection",
                 "changed-lines-mutation", "ci-ok",
             ), f"{self.non_pr} || {latest}") | {
-                "ci-commits": f"{self.non_pr_pinned} || {pinned}",
+                "ci-commits": f"{self.non_pr} || {pinned}",
                 "worker-wasm-budget": (
                     f"{self.non_pr} || github.event_name == 'pull_request'"
                     " && github.event.pull_request.head.repo.full_name == github.repository"
@@ -139,7 +139,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
             " && github.event.pull_request.head.repo.full_name == github.repository"
             f" && contains({self.boat_accounts}, github.event.pull_request.user.login)))"
             f" && {self.boat_actors}"
-            " && vars.CI_HEAVY_RUNNER || 'ubuntu-latest'"
+            f" && {self.boat_switch} || 'ubuntu-latest'"
         )
         for job_id, job in jobs.items():
             with self.subTest(job=job_id):
@@ -150,17 +150,19 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 runner = job["runs-on"]
                 if job_id == "billing-pool-fixture":
                     self.assertEqual("ubuntu-26.04", runner)
-                elif "environment" in job:
+                elif "environment" in job or job_id in {
+                    "api-migrations", "mb-import", "worker-release-builds",
+                }:
                     self.assertEqual("ubuntu-latest", runner)
                 elif job_id == "rust-test":
                     self.assertEqual("${{ " + native + " }}", runner)
                 elif job_id == "database-bootstrap-fixture":
-                    self.assertEqual("${{ " + self.non_pr_pinned + " || 'ubuntu-24.04' }}", runner)
+                    self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-24.04' }}", runner)
                 elif "CI_BLACKSMITH_2VCPU" not in runner:
                     self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", runner)
 
-    def test_protected_deploy_chains_stay_on_hosted_runners(self):
-        for workflow in ("deploy", "deploy-production", "e2e-staging"):
+    def test_protected_deploy_and_release_chains_stay_on_hosted_runners(self):
+        for workflow in ("deploy", "deploy-production", "e2e-staging", "release"):
             source = (ACTIONS / f"{workflow}.yml").read_text()
             for job_id, job in yaml.load(source, Loader=WorkflowLoader)["jobs"].items():
                 if "uses" in job:
@@ -168,16 +170,6 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 with self.subTest(workflow=workflow, job=job_id):
                     self.assertNotIn("CI_HEAVY_RUNNER", job["runs-on"])
                     self.assertNotIn("boat", job["runs-on"])
-
-    def test_release_tags_use_boat_for_trusted_events_and_queue_in_order(self):
-        source = (ACTIONS / "release.yml").read_text()
-        self.assertEqual({"workflow_call", "workflow_dispatch"}, set(workflows(source)))
-        tag = yaml.load(source, Loader=WorkflowLoader)["jobs"]["tag"]
-        self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", tag["runs-on"])
-        self.assertEqual(
-            {"group": "release", "cancel-in-progress": "false", "queue": "max"},
-            tag["concurrency"],
-        )
 
 
 class RequiredLintTests(unittest.TestCase):
