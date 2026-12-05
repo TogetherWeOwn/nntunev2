@@ -236,24 +236,28 @@ attempt must pass, so prepare everything that can be prepared before the push.
    identity probes on the current `main` tip before arming.
 3. **Per-run rows and API secrets.** In the trial database, insert one
    unredeemed email-bound admin invite for a fresh `example.test` recipient
-   (`code_hash` is the SHA-256 of the code), one `done` ingest job and one
-   `ingest:submit` credential. Put `PRIVATE_TRIAL_UPLOAD_TARGET` (that invite
-   and job, fresh object, generation, map and session IDs, the tone A title
-   and a fresh release MBID), `PRIVATE_TRIAL_UPLOAD_BEARER`,
+   (`code_hash` is the SHA-256 hex of the code), one `done` ingest job and one
+   `ingest:submit` credential. Put `PRIVATE_TRIAL_UPLOAD_TARGET` (that invite,
+   job and credential IDs, fresh object, generation, map and session IDs, a
+   release title and a fresh release MBID), `PRIVATE_TRIAL_UPLOAD_BEARER`,
    `PRIVATE_TRIAL_UPLOAD_PEPPER`, `PRIVATE_TRIAL_UPLOAD_PEPPER_VERSION` and
-   `PRIVATE_TRIAL_MIRROR_EVIDENCE` (same release and title) on the API.
+   `PRIVATE_TRIAL_MIRROR_EVIDENCE` (same release MBID and title) on the API.
 4. **Arm and push.** Set the four arm variables, then merge the PR. Jobs run in
    this order: `gate`, `staging-api`, `staging-stream`, `staging-web`, then
    the journey job. A Worker secret write makes a new deployment, and the
    journey compares each Worker's serving version with the one its deploy job
    recorded at both ends. Write every Worker secret before the API deploy
    step, including `PRIVATE_LISTENING_COHORT`.
-5. **Cohort and fixture timing.** The fixture parser accepts `expiresAt` only
-   when it is later than the job's secret read and at most eight minutes
-   after the `Qualify private listening` step starts. Set the cohort's
-   `expires_at` while `staging-api` is building, aimed at the journey job
-   start plus about six minutes, using the `staging-stream` and `staging-web`
-   durations from the previous run. The `PRIVATE_MUSIC_STAGE_FIXTURE`
+5. **Cohort and fixture timing.** The fixture parser accepts `expiresAt` (Unix
+   seconds) only when it is later than the moment the journey test parses the
+   fixture, shortly after `Qualify private listening` starts, and no more than
+   eight minutes after that moment. The journey waits until `expiresAt` and
+   then expects refusal, so `PRIVATE_LISTENING_COHORT` must carry the same
+   value: write that secret (`owner_user_id` is the owner, `invite_ids` holds
+   the new invite, `expires_at` equals the fixture's `expiresAt`) while
+   `staging-api` is building, aimed at the journey job start plus about six
+   minutes, using the `staging-stream` and `staging-web` durations from the
+   previous run. The `PRIVATE_MUSIC_STAGE_FIXTURE`
    environment secret is read when the journey job starts, so write it while
    `staging-web` runs, with an owner session minted a minute or two earlier
    (the upload refuses a session older than the re-authentication window).
@@ -261,6 +265,9 @@ attempt must pass, so prepare everything that can be prepared before the push.
    recipient, admit the retained tone B track to the same recipient and
    invite. The journey waits up to 60 seconds for it.
 7. **Record and restore.** Record `invite_to_first_audio_ms` from the redacted
-   trace and the run, attempt and job links. Then follow section 6 steps 1–4;
-   the arm variables are cleared, so use a fresh ordinary push or the
-   `restore` dispatch, and keep the stock target for later runs.
+   trace and the run, attempt and job links. Then delete
+   `PRIVATE_MUSIC_STAGING_JOURNEY`, `PRIVATE_PLAYBACK_STAGING_ENABLED`,
+   `PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED` and `STREAM_STAGING_DEPLOY_ENABLED`,
+   and follow section 6 steps 1–4 with the `restore` dispatch (the
+   restoration-evidence job runs only there; an ordinary push would leave
+   Stream armed). Keep the stock target for later runs.
