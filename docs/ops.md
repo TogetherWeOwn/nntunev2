@@ -1305,12 +1305,15 @@ Prerequisites:
   custody, and `nntune-stream-staging` holds the same `PLAY_GRANT_SECRET`.
 - `stream-staging.nntune.com` is a Workers custom domain on
   `nntune-stream-staging`. The operator attaches it in Cloudflare because the
-  deploy token cannot write DNS; Stream deploys leave it attached. It has no
-  Access application: the Worker serves only grant-bearing
-  `GET /play/{track_id}` requests. When [artwork](artwork.md) is armed, an API
-  Worker route also serves anonymous cached art at `/v1/art/*` on this
-  hostname. After any Stream deploy, an unauthenticated `GET /play/x` must
-  answer 401.
+  deploy token cannot write DNS. Stream deploys leave it attached. The hostname
+  has no Access application. Stream verifies playback grants on
+  `GET /play/{track_id}` and forwards the exact Sonari completion `POST` to the
+  API for signature verification. When [artwork](artwork.md) is armed, an API
+  Worker route also serves anonymous cached art at `/v1/art/*` on this hostname.
+  After a Stream deploy, verify that `GET /play/x` without a grant and a
+  completion `POST` with both signature headers and an invalid tag return 401.
+  An unconfigured callback receiver returns 404 for the `POST`. `GET` on
+  `/v1/internal/request-fulfilment/source-callback` always returns 404.
 - `GET /v1/tracks` and `GET /v1/tracks/{id}` read the catalogue mirror, so
   they answer 503 until the [MB staging mirror](#operator-runbook-enabling-staging-mb--staging-ingest)
   is armed.
