@@ -21,8 +21,8 @@ permissions:
   pull-requests: read # Read the state of each test site's PR.
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('test-site-sweep-pr-{0}', github.ref) || 'test-site-sweep' }}
-  cancel-in-progress: false
+  group: test-site-sweep-${{ github.event.pull_request.number || 'protected' }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tests:

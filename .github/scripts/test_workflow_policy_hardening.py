@@ -53,13 +53,14 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
             for event in ("pull_request", "pull_request_review", "workflow_dispatch"):
                 dispatch = event == "workflow_dispatch"
                 context = {
-                    "github.workflow": "pr-size",
+                    "github.ref": "refs/heads/main",
                     "github.event_name": event,
                     "github.event.pull_request.number": None if dispatch else number,
                     "inputs.pr_number": str(number) if dispatch else None,
                 }
                 rendered = re.sub(
-                    r"\$\{\{(.*?)\}\}", lambda match: expand(match, context), group[1]
+                    r"\$\{\{(.*?)\}\}", lambda match: expand(match, context),
+                    group[1].split("${{ github.event_name == ", 1)[0],
                 )
                 groups[event, number] = rendered.casefold()
 
@@ -264,18 +265,19 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         deploy = (WORKFLOWS / "deploy.yml").read_text()
         self.assertEqual(deploy.count('./check_hyperdrive_cache.sh --config-id "$HYPERDRIVE_ID_STAGING"'), 2)
         self.assertNotIn('--config-id "${{ vars.', deploy)
-        leaks = (WORKFLOWS / "gitleaks.yml").read_text()
+        leaks = (ROOT / ".github/scripts/gitleaks_history.sh").read_text()
         self.assertIn('if [ "$GITHUB_EVENT_NAME" = pull_request ]; then', leaks)
         self.assertIn('base="refs/remotes/origin/${GITHUB_BASE_REF}"', leaks)
         self.assertNotIn('${{ github.base_ref }}', leaks)
 
     def test_gitleaks_history_scan_uses_the_fixture_options(self):
-        leaks = job((WORKFLOWS / "gitleaks.yml").read_text(), "gitleaks")
-        self.assertIn("GITLEAKS_LOG_OPTS: '--text --diff-merges=first-parent HEAD'", leaks)
-        scan_name = "- name: Scan the full history\n"
-        fixture_name = "- name: Self-test history scanning\n"
+        leaks = (ROOT / ".github/scripts/gitleaks_history.sh").read_text()
+        self.assertIn("run: bash .github/scripts/gitleaks_history.sh",
+                      job((WORKFLOWS / "gitleaks.yml").read_text(), "gitleaks"))
+        self.assertIn("GITLEAKS_LOG_OPTS='--text --diff-merges=first-parent HEAD'", leaks)
+        scan_name = "# Scan the full history\n"
+        fixture_name = "# Self-test history scanning\n"
         self.assertLess(leaks.index(scan_name), leaks.index(fixture_name))
-        self.assertNotIn(".github/scripts/", leaks)
         scan, fixture = leaks.split(scan_name, 1)[1].split(fixture_name, 1)
         for name, step in (("scan", scan), ("fixture", fixture)):
             with self.subTest(step=name):

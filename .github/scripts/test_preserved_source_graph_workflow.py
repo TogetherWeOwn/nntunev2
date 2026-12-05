@@ -39,8 +39,8 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
         )
         self.assertIn("permissions:\n  contents: read\n", text)
         self.assertIn("\nconcurrency:\n"
-                      "  group: preserved-source-graph-${{ github.event.pull_request.number }}\n"
-                      "  cancel-in-progress: true\n", text)
+                      "  group: preserved-source-graph-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}\n"
+                      "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", text)
         jobs = split_jobs(text)
         self.assertEqual({"synthetic-graph"}, set(jobs))
         job = jobs["synthetic-graph"]

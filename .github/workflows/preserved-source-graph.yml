@@ -22,8 +22,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: preserved-source-graph-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: preserved-source-graph-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   synthetic-graph:

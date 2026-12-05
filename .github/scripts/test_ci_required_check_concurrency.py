@@ -1,22 +1,4 @@
-"""Structural tests for the required-check workflows' concurrency blocks.
-
-`pr-lint` and `migrations-staging` are required checks on main. Both
-trigger on pull_request `opened` and `edited`, so Dependabot PR creation
-fires two events about a second apart for the same head SHA, and its
-label bookkeeping can add more. A per-PR group with cancel-in-progress
-cancelled the first run, leaving a permanent CANCELLED required check in
-the rollup beside its successful twin — five of the eight 2026-11-01
-Dependabot PRs read as stuck though every required check had passed.
-
-Policy: keep the per-PR group (runs stay serialized) but never cancel —
-`cancel-in-progress: false` so an in-flight run finishes, and
-`queue: max` so a third rapid event cannot cancel a still-pending run
-(the default queue keeps only the newest pending run per group).
-
-Reverting any of these settings leaves the workflows valid, so this
-suite is what turns CI red. Stdlib only, reusing the helpers in
-test_ci_pnpm_retry.
-"""
+"""Pin PR-only replacement and the Dependabot metadata-edit exclusion."""
 
 import os
 import re
@@ -29,11 +11,11 @@ CI_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")
 WORKFLOW_DIR = os.path.join(REPO_ROOT, ".github", "workflows")
 
 SELF_COMMAND = "python3 .github/scripts/test_ci_required_check_concurrency.py"
-FORMER_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
-# Workflow file -> the exact per-PR concurrency group it must keep.
+PR_CANCEL = "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+RETRY_GROUP = "${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}"
 REQUIRED_CHECK_WORKFLOWS = {
-    "pr-lint.yml": "${{ github.workflow }}-${{ github.event.pull_request.number || inputs.pr_number || github.sha }}",
-    "migrations-staging.yml": "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
+    "pr-lint.yml": "pr-lint-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}",
+    "migrations-staging.yml": "migrations-staging-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}",
 }
 
 
@@ -44,18 +26,16 @@ def concurrency_errors(text, label, group):
         return [f"{label}: missing top-level concurrency"]
     body = block.group(1)
     errors = []
-    if not re.search(rf"^  group: {re.escape(group)}\s*$", body, re.MULTILINE):
+    if not re.search(rf"^  group: {re.escape(group + RETRY_GROUP)}\s*$", body, re.MULTILINE):
         errors.append(f"{label}: concurrency must group by PR number")
-    if not re.search(r"^  cancel-in-progress: false\s*$", body, re.MULTILINE):
-        errors.append(f"{label}: must not cancel duplicate required-check runs")
-    if not re.search(r"^  queue: max\s*$", body, re.MULTILINE):
-        errors.append(f"{label}: must retain all pending runs (queue: max)")
+    if f"  {PR_CANCEL}" not in body.splitlines():
+        errors.append(f"{label}: must cancel only PR runs")
+    if "  queue:" in body:
+        errors.append(f"{label}: must use the default replaceable PR queue")
     return errors
 
 
 class TestRequiredCheckConcurrency(unittest.TestCase):
-    """Pin the no-cancel policy for the two required-check workflows."""
-
     def setUp(self):
         """Load ci.yml and both guarded workflows for every test."""
         with open(CI_PATH, encoding="utf-8") as handle:
@@ -66,32 +46,29 @@ class TestRequiredCheckConcurrency(unittest.TestCase):
                 self.workflows[name] = handle.read()
 
     def test_real_workflows_are_compliant(self):
-        """The committed workflows never cancel duplicate runs."""
         for name, group in REQUIRED_CHECK_WORKFLOWS.items():
             with self.subTest(workflow=name):
                 self.assertEqual(concurrency_errors(self.workflows[name], name, group), [])
 
-    def test_former_cancel_expression_fails(self):
-        """Reverting to cancelling pull_request runs is caught."""
+    def test_former_queue_policy_fails(self):
         for name, group in REQUIRED_CHECK_WORKFLOWS.items():
             with self.subTest(workflow=name):
                 mutated = self.workflows[name].replace(
-                    "cancel-in-progress: false", FORMER_CANCEL, 1
+                    PR_CANCEL, "cancel-in-progress: false", 1
                 )
                 self.assertNotEqual(mutated, self.workflows[name])
                 self.assertIn(
-                    f"{name}: must not cancel duplicate required-check runs",
+                    f"{name}: must cancel only PR runs",
                     concurrency_errors(mutated, name, group),
                 )
 
-    def test_dropped_queue_fails(self):
-        """Losing queue: max (a third event cancels the pending run) is caught."""
+    def test_restored_queue_fails(self):
         for name, group in REQUIRED_CHECK_WORKFLOWS.items():
             with self.subTest(workflow=name):
-                mutated = self.workflows[name].replace("  queue: max\n", "", 1)
+                mutated = self.workflows[name].replace(PR_CANCEL, f"{PR_CANCEL}\n  queue: max", 1)
                 self.assertNotEqual(mutated, self.workflows[name])
                 self.assertIn(
-                    f"{name}: must retain all pending runs (queue: max)",
+                    f"{name}: must use the default replaceable PR queue",
                     concurrency_errors(mutated, name, group),
                 )
 
@@ -120,6 +97,24 @@ class TestRequiredCheckConcurrency(unittest.TestCase):
                     concurrency_errors(removed, name, group),
                     [f"{name}: missing top-level concurrency"],
                 )
+
+    def test_every_pr_workflow_cancels_only_its_pr_group(self):
+        for name in sorted(os.listdir(WORKFLOW_DIR)):
+            if not name.endswith(".yml"):
+                continue
+            with open(os.path.join(WORKFLOW_DIR, name), encoding="utf-8") as handle:
+                text = handle.read()
+            if name == "ci.yml":  # SHA-scoped, never cancelled (#2800); T3 cancels superseded runs
+                continue
+            if re.search(r"^  pull_request:", text, re.MULTILINE):
+                with self.subTest(workflow=name):
+                    self.assertIn(f"  {PR_CANCEL}\n", text)
+                    self.assertRegex(text, rf"(?m)^  group: {name[:-4]}-.*github\.event\.pull_request\.number.*{re.escape(RETRY_GROUP)}$")
+
+    def test_dependabot_metadata_edit_does_not_restart_required_checks(self):
+        for name, text in self.workflows.items():
+            with self.subTest(workflow=name):
+                self.assertIn("  pull_request:\n    types: [opened, synchronize, reopened]\n", text)
 
     def test_public_security_suite_stays_required(self):
         jobs = split_jobs(self.ci)

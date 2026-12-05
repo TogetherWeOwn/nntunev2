@@ -93,7 +93,6 @@ class PublicPrSecurityTests(unittest.TestCase):
              "cancel-in-progress: false"],
         )
         codeql = WORKFLOW.with_name("codeql.yml").read_text(encoding="utf-8")
-        self.assertIn("group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}", codeql)
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", codeql)
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read\n")
 
