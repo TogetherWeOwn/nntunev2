@@ -15,8 +15,12 @@ on:
         type: choice
         options: [app-migrate, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
       sha:
-        description: Full protected main SHA
+        description: Full main commit SHA for the approved phase
         required: true
+        type: string
+      staging_restoration_run_id:
+        description: Same-SHA protected staging restoration before the fresh release journey, if restored
+        required: false
         type: string
 
 permissions:
@@ -38,10 +42,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.sha != github.sha
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Require an exact protected main dispatch with green CI
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
+          PHASE: ${{ inputs.phase }}
           UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
@@ -49,14 +59,51 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$UNPROTECTED_FULFILMENT" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$DEPLOY_SHA" != "$GITHUB_SHA" ]]; then
+            case "$PHASE" in
+              app-migrate|api-arm|api-disarm) ;;
+              *) echo '::error::This phase requires the dispatched main commit'; exit 1 ;;
+            esac
+            git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+            git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/production-feature-arm.yml
+          fi
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
 
+  staging-evidence:
+    name: Verify the selected release on staging
+    needs: preflight
+    if: inputs.sha != github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the same-SHA staging deployment, journey and live build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: python3 -I ci/staging_admission.py verify-release
+
   production:
     name: Apply the protected production phase
-    needs: preflight
+    needs: [preflight, staging-evidence]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (needs.staging-evidence.result == 'success' ||
+       (inputs.sha == github.sha && needs.staging-evidence.result == 'skipped'))
     runs-on: ubuntu-latest
     # The deploy step refuses to activate unless its full recovery reserve remains inside this limit.
     timeout-minutes: 90
@@ -112,6 +159,7 @@ jobs:
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -560,6 +608,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

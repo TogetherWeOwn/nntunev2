@@ -13,7 +13,7 @@ name: deploy-production
 # production migration or binding enablement happens here).
 #
 # Shape (modeled on the proven single-Worker production lane):
-# - workflow_dispatch with an explicit full 40-hex main SHA.
+# - workflow_dispatch on protected main with an explicit full 40-hex SHA.
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
 # - staging-evidence: application promotion after launch requires green
@@ -48,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: "Full 40-hex main commit to deploy or recover from"
+        description: "Full 40-hex main commit to promote, bootstrap, or recover from"
         required: false
         type: string
         default: ""
@@ -99,14 +99,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ inputs.production_smoke_run_id != '' && '0' || '1' }}
+          fetch-depth: ${{ inputs.mode == 'promote' && '0' || '1' }}
           persist-credentials: false
       - name: Resolve and validate the promotion target
         id: target
         env:
           INPUT_SHA: ${{ inputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
-          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           PRODUCTION_DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
@@ -145,14 +144,10 @@ jobs:
           elif [ "$DEPLOY_MODE" = promote ]; then
             [[ "${PRODUCTION_APP_PROMOTION_ENABLED:-}" == true && "$domain" == nntune.com ]] ||
               { echo '::error::Application promotion is disabled'; exit 1; }
-            test "$GITHUB_RUN_ATTEMPT" = 1
-            if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
-              test "$TRUSTED_MAIN" = true
-              git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
-              git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
-            else
-              test "$INPUT_SHA" = "$GITHUB_SHA"
-            fi
+            [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
+            # Sealed recovery authenticates the same workflow bytes on the rollout and candidate.
+            git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
           elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
               { echo '::error::Bootstrap SHA must match the dispatched main commit'; exit 1; }
@@ -173,8 +168,8 @@ jobs:
       name: staging
       deployment: false
     steps:
-      # Use the verified main ancestor for a first launch and the dispatch
-      # commit for ordinary staging admission.
+      # The first-launch smoke verifier uses the candidate checkout.
+      # Ordinary staging admission runs from the trusted dispatch checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.mode != 'recover-worker'
         with:

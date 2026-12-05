@@ -2008,6 +2008,75 @@ class SourceBindingTests(Base):
             args.extend(["-p", parent])
         return self.git(*args).decode().strip()
 
+    def test_web_promotion_preflight_accepts_a_protected_main_ancestor(self):
+        path = ".github/workflows/deploy-production.yml"
+        workflow = (HERE.parent / path).read_text()
+        script = workflow.split("        id: target\n", 1)[1].split(
+            "        run: |\n", 1)[1].split("\n\n  staging-evidence:", 1)[0]
+        candidate = self.commit({path: ("100644", workflow.encode())})
+        dispatch = self.commit({path: ("100644", workflow.encode())}, candidate)
+        changed = self.commit({path: ("100644", b"changed workflow")}, candidate)
+        foreign = self.commit({path: ("100644", b"unrelated branch")})
+        output = self.root / "output"
+        env = dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output), GITHUB_REF="refs/heads/main",
+                   GITHUB_SHA=dispatch, INPUT_SHA=candidate, DEPLOY_MODE="promote", TRUSTED_MAIN="true",
+                   PRODUCTION_DEPLOY_ENABLED="true", PRODUCTION_APP_PROMOTION_ENABLED="true",
+                   PRODUCTION_DOMAIN="nntune.com", PRODUCTION_DOMAIN_DEFAULT="example.invalid",
+                   UNPROTECTED_ACCEPTED_SHA="", GITHUB_RUN_ATTEMPT="1")
+        for overrides, approved in (
+            ({}, True),
+            ({"INPUT_SHA": dispatch}, True),
+            ({"INPUT_SHA": foreign}, False),
+            ({"GITHUB_SHA": changed}, False),
+            ({"TRUSTED_MAIN": "false"}, False),
+            ({"GITHUB_RUN_ATTEMPT": "2"}, False),
+            ({"DEPLOY_MODE": "bootstrap-maintenance"}, False),
+        ):
+            with self.subTest(overrides=overrides):
+                output.write_text("")
+                result = subprocess.run(["bash", "-c", textwrap.dedent(script)], cwd=self.root,
+                                        env=env | overrides, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode == 0, approved, result.stderr)
+                expected_sha = overrides.get("INPUT_SHA", candidate)
+                self.assertEqual(output.read_text(), f"sha={expected_sha}\ndomain=nntune.com\n" if approved else "")
+
+    def test_feature_arm_preflight_binds_ancestor_and_ci_to_the_release_sha(self):
+        path = ".github/workflows/production-feature-arm.yml"
+        workflow = (HERE.parent / path).read_text()
+        script = workflow.split("          GH_TOKEN: ${{ github.token }}\n        run: |\n", 1)[1].split(
+            "\n\n  ", 1)[0]
+        candidate = self.commit({path: ("100644", workflow.encode())})
+        dispatch = self.commit({path: ("100644", workflow.encode())}, candidate)
+        changed = self.commit({path: ("100644", b"changed workflow")}, candidate)
+        gh = self.root / "gh"
+        gh.write_text(f"""#!/bin/bash
+set -eu
+case "$2" in
+    "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={candidate}") echo 42 ;;
+    "repos/o/r/actions/runs/42/jobs?per_page=100") echo "$CI_JOB_SHA" ;;
+    *) exit 1 ;;
+esac
+""")
+        gh.chmod(0o755)
+        env = dict(PATH=f"{self.root}:{os.environ['PATH']}",
+                   GITHUB_REPOSITORY="o/r", GITHUB_SHA=dispatch, GITHUB_RUN_ATTEMPT="1", DEPLOY_SHA=candidate,
+                   PHASE="api-disarm", CI_JOB_SHA=candidate, ENABLED="true", TRUSTED_MAIN="true",
+                   UNPROTECTED_APPROVAL="false", UNPROTECTED_FULFILMENT="false")
+        for overrides, approved in (
+            ({}, True),
+            ({"PHASE": "app-migrate"}, True),
+            ({"PHASE": "api-arm"}, True),
+            ({"PHASE": "ingest-database"}, False),
+            ({"GITHUB_SHA": changed}, False),
+            ({"CI_JOB_SHA": dispatch}, False),
+            ({"GITHUB_SHA": candidate, "DEPLOY_SHA": dispatch}, False),
+            ({"GITHUB_SHA": candidate, "PHASE": "ingest-database"}, True),
+        ):
+            with self.subTest(overrides=overrides):
+                result = subprocess.run(["bash", "-c", textwrap.dedent(script)], cwd=self.root,
+                                        env=env | overrides, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode == 0, approved, result.stderr)
+
     def run_main(self, candidate_files=None, trusted_files=None, current_files=None, private=False,
                  mode="bootstrap-maintenance", world_factory=None, live_error=None, cli_refusal=None, actions_hook=None,
                  command="verify"):
@@ -2431,7 +2500,8 @@ class SourceBindingTests(Base):
 
     def test_verify_release_cli_requires_promote_and_the_live_identity(self):
         release = dict(command="verify-release", world_factory=ReleaseWorld)
-        _, lines = self.run_main(mode="promote", **release)
+        unrelated = dict(self.files, **{"docs/unrelated.md": ("100644", b"unrelated main change")})
+        _, lines = self.run_main(trusted_files=unrelated, mode="promote", **release)
         self.assertEqual(lines, ["release SHA staging deploy, journey and live identity verified "
                                  "(not operational acceptance)"])
         for surface in ("Web", "API"):
@@ -2865,6 +2935,8 @@ class WiringTests(Base):
         evidence = workflow.split("  staging-evidence:\n", 1)[1].split("\n  deploy-production:", 1)[0]
         self.assertIn("persist-credentials: false", evidence)
         self.assertIn("fetch-depth: 0", evidence)
+        self.assertIn("ref: ${{ inputs.production_smoke_run_id != '' && needs.preflight.outputs.sha || github.sha }}",
+                      evidence)
         verification = evidence.split("      - name: Verify candidate deployment and accepted journey receipt\n")[1]
         verification = verification.split("      - name:")[0]
         self.assertIn("        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''\n",

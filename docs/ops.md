@@ -1631,6 +1631,13 @@ Release one green main SHA, with a passed staging push deploy, in order. Each
 dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
 temporary production Environment authority that is withdrawn afterwards.
 
+Dispatch release phases from protected `main` with the full accepted SHA. The
+app migration, API and Web phases accept a candidate already on `main` when their
+workflow files match between the candidate and the dispatch commit. Each phase
+uses the selected commit. App migration and API phases dispatched for an older
+candidate also verify the same live staging evidence as Web promotion. Pass
+the same `staging_restoration_run_id` to those phases if restoration was needed.
+
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
    `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
@@ -1665,8 +1672,10 @@ temporary production Environment authority that is withdrawn afterwards.
    enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
    verify-release`) needs green exact-SHA CI and one attempt of the same-SHA push
    deploy run whose Web and API deploy steps, journey and evidence gate passed in
-   order. No other staging writer may finish after those deploys start, and
-   staging must still serve the SHA, so promote before the next main push.
+   order. Intervening staging writers invalidate the qualification. Keep Web
+   and API on the selected staging SHA through release admission. Unrelated
+   merges can advance `main` while the candidate serves staging. Changes to
+   trusted producer sources or the migration manifest require new evidence.
    The admission gate accepts `staging_restoration_run_id` when a comparison
    failed to restore itself. Use the same-SHA protected `restore` dispatch
    that completed after the comparison, then rerun all jobs on the staging
