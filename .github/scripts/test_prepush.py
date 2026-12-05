@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -149,6 +150,49 @@ class OfflineCheckTests(unittest.TestCase):
                 self.hook["require_zizmor"]([("python3", "x.py")])
             finally:
                 os.environ["PATH"] = path
+
+    def test_main_gates_and_runs_the_offline_checks(self):
+        scope = self.hook["main"].__globals__
+        with tempfile.TemporaryDirectory() as tmp:
+            root, bin_dir = Path(tmp) / "repo", Path(tmp) / "bin"
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/workflows/ci.yml").write_text(self.ci)
+            (root / "hooks").mkdir()
+            (root / "hooks/setup.lock").touch()
+            bin_dir.mkdir()
+            replies = {"--show-toplevel": root, "--git-path": root / "hooks"}
+
+            def git(*args):
+                if args[0] == "diff":
+                    return b".github/workflows/ci.yml\0"
+                return b"" if args[0] == "status" else (
+                    f"{next((v for k, v in replies.items() if k in args), 'abc')}\n".encode())
+            calls = []
+            stubs = {"git": git, "run": lambda *a, **_: calls.append(a),
+                     **{name: lambda *_: None for name in ("check_size", "scan_secrets",
+                        "check_migrations", "check_rust", "check_javascript")}}
+            saved = {k: scope[k] for k in stubs}
+            argv, path = sys.argv, os.environ["PATH"]
+            try:
+                scope.update(stubs)
+                sys.argv, os.environ["PATH"] = ["prepush"], f"{bin_dir}:{path}"
+                for version in ("1.31.0", "1.32.0"):
+                    calls.clear()
+                    (bin_dir / "zizmor").write_text(f"#!/bin/sh\necho zizmor {version}\n")
+                    (bin_dir / "zizmor").chmod(0o755)
+                    if version == "1.31.0":
+                        with self.assertRaisesRegex(ValueError, "install zizmor 1.32.0"):
+                            scope["main"]()
+                        self.assertFalse(any(c[0] in {"zizmor", "npm"} for c in calls))
+                    else:
+                        scope["main"]()
+                self.assertIn((*self.hook["ZIZMOR"], ".github/workflows/ci.yml"), calls)
+                self.assertIn(("npm", "--prefix", "e2e", "ci", "--offline", "--ignore-scripts"), calls)
+                self.assertEqual(calls[-1], ("npm", "--prefix", "e2e", "run", "test:unit"))
+            finally:
+                scope.update(saved)
+                sys.argv, os.environ["PATH"] = argv, path
+                os.chdir(ROOT)
 
     @unittest.skipUnless(shutil.which("zizmor"), "install zizmor 1.32.0 (README prerequisites)")
     def test_zizmor_refuses_undocumented_permissions(self):
