@@ -10,23 +10,25 @@ import sys
 
 WEB = {"web-checks", "web-build", "web-e2e", "web-a11y", "history-fixture"}
 RELEASE = {"worker-wasm-budget", "worker-release-builds"}
-API = {"api", "api-migrations", "rust-ingest", "rust-mb", "rust-test"} | RELEASE
+API = {"api", "api-migrations", "e2e-lint", "rust-ingest", "rust-mb", "rust-test"} | RELEASE
 MIRROR = {"mb-import", "mb-import-etl", "rust-mb", "rust-test"}
 # Keep the suites that read another Worker's sources or run a shared contract.
 # API and Ingest compile together and share SQL; MB and the workspace read
-# their wire contracts. Ingest also reads the Repair deadline implementation.
+# their wire contracts. Ingest reads Stream vectors and Repair deadlines.
+# The Stream Wasm test imports Ingest fixtures. Offline E2E tests check API,
+# Ingest and Stream contracts and the MB import image.
 AREAS = {
     "workers/api": API,
-    "workers/ingest": API,
+    "workers/ingest": API | {"rust-wasm"},
     "workers/mb": MIRROR | RELEASE,
     "workers/repair": {"repair-container", "rust-repair", "rust-ingest", "rust-mb"} | RELEASE,
-    "workers/stream": {"rust-test", "rust-wasm", "rust-mb"} | RELEASE,
+    "workers/stream": {"e2e-lint", "rust-ingest", "rust-mb", "rust-test", "rust-wasm"} | RELEASE,
     "workers/transcode": {"rust-transcode", "transcode-container"} | RELEASE,
     "workers/youtube": {"rust-test", "rust-wasm", "worker-wasm-budget"},
     "workers/observability": {"tail-projection"},
     "containers/repair": {"repair-container", "rust-test", "rust-repair"} | RELEASE,
     "containers/transcode": {"transcode-container", "rust-test", "rust-transcode"} | RELEASE,
-    "containers/mb-import": MIRROR,
+    "containers/mb-import": MIRROR | {"e2e-lint"},
     "containers/genre-extract": {"mb-import-etl"},
     "containers/genre-mirror": {"mb-import-etl"},
     "e2e": {"e2e-lint"},

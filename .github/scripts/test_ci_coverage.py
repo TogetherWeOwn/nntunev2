@@ -66,13 +66,14 @@ class CoverageTests(unittest.TestCase):
                 (["docs/safe.md", "LICENSE"], set()),
                 (["docs/m1-exit-traceability.md"], {"e2e-lint"}),
                 (["workers/api/src/api_error.rs", "workers/api/tests/cross_worker.rs"],
-                 {"api", "api-migrations", "rust-test", "rust-mb", "rust-ingest",
+                 {"api", "api-migrations", "e2e-lint", "rust-test", "rust-mb", "rust-ingest",
                   "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/ingest/src/new.rs", "apps/web/src/new.ts"],
-                 WEB | {"api", "api-migrations", "rust-ingest", "rust-test", "rust-mb",
+                 WEB | {"api", "api-migrations", "e2e-lint", "rust-ingest", "rust-test", "rust-mb", "rust-wasm",
                         "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/stream/src/api_error.rs"],
-                 {"rust-wasm", "rust-test", "rust-mb", "worker-release-builds", "worker-wasm-budget"}),
+                 {"e2e-lint", "rust-ingest", "rust-wasm", "rust-test", "rust-mb",
+                  "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/repair/src/runtime.rs"],
                  {"rust-repair", "rust-ingest", "rust-mb", "repair-container",
                   "worker-release-builds", "worker-wasm-budget"}),
@@ -86,7 +87,8 @@ class CoverageTests(unittest.TestCase):
                  {"rust-mb", "rust-test", "mb-import", "mb-import-etl",
                   "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/observability/runtime.mjs"], {"tail-projection"}),
-                (["containers/mb-import/etl.py"], {"mb-import", "mb-import-etl", "rust-test", "rust-mb"}),
+                (["containers/mb-import/etl.py"],
+                 {"e2e-lint", "mb-import", "mb-import-etl", "rust-test", "rust-mb"}),
                 (["containers/genre-extract/extract.py"], {"mb-import-etl"}),
                 (["apps/web/tests/new.spec.ts", "apps/web/src/routes/(app)/[id]/+page.svelte"], WEB),
                 (["apps/web/package.json"], WEB | {"worker-release-builds"}),
@@ -95,7 +97,7 @@ class CoverageTests(unittest.TestCase):
                   ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json",
                    "e2e/data/set/a.json", "e2e/one/item1.json", "e2e/helpers/journey.jsx")],
                 (["workers/api/tests/fixtures/contract.json"],
-                 WEB | {"api", "api-migrations", "rust-test", "rust-mb", "rust-ingest",
+                 WEB | {"api", "api-migrations", "e2e-lint", "rust-test", "rust-mb", "rust-ingest",
                         "worker-release-builds", "worker-wasm-budget"}),
                 *[([path], SELECTABLE) for path in (
                     ".github/workflows/ci.yml", ".github/workflows/new.yml",
@@ -176,6 +178,24 @@ class CoverageTests(unittest.TestCase):
                     # Actions matches status functions case-insensitively, with spaces before "(".
                     self.assertNotRegex(job_level_field(jobs[job], "if"),
                                         r"(?i)\b(always|cancelled|failure|success)\s*\(")
+
+    def test_cross_area_fixture_consumers(self):
+        cases = {
+            # The Stream Wasm transport fixture imports the Ingest test keys.
+            "workers/ingest/tests/fixtures/staging_s3_credentials.cjs": "rust-wasm",
+            # The Ingest acceptance test compiles the Stream identity vectors.
+            "workers/stream/tests/support/segment_identity_vectors.rs": "rust-ingest",
+            # The E2E offline contract tests read these files directly.
+            "workers/stream/src/grant.rs": "e2e-lint",
+            "workers/api/src/native_rest.rs": "e2e-lint",
+            "workers/api/wrangler.toml.example": "e2e-lint",
+            "workers/ingest/README.md": "e2e-lint",
+            "workers/ingest/scripts/search_rate_limit_burst.sh": "e2e-lint",
+            "containers/mb-import/Dockerfile": "e2e-lint",
+        }
+        for path, job in cases.items():
+            with self.subTest(path=path):
+                self.assertIn(job, consumers(path)[1])
 
     def test_web_jobs_name_only_web_inputs(self):
         # Every repository path a web job names must select those suites.
