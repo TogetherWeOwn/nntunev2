@@ -1425,11 +1425,14 @@ Set the repository variables `PAID_BILLING_STAGING_ENABLED=true` and
 mode: the Worker accepts only `sk_test_` keys and refuses live objects.
 
 The operator puts `STRIPE_SECRET_KEY` (test mode) and `STRIPE_WEBHOOK_SECRET`
-in the staging API Worker's secret custody; the deploy never writes them, and
-without them every paid path refuses. Seed `plan_prices` first. Arming makes
-signup invite-only on the shared staging API. To disarm, unset the arm variable
-and push. `deploy-production.yml` never sets these; production billing needs
-its own reviewed live-mode slice.
+in the staging API Worker's secret custody; the deploy never writes them. Put
+them in place and seed `plan_prices` before setting the arm: without the
+secrets, purchases refuse per request and the hourly reconcile logs
+`paid invite reconcile did not complete` each hour. Arming also turns on the
+paid plan list, the paid webhook handler and `canChangePlan: false` for staging
+accounts. Signup is already invite-only. To disarm, unset the arm variable and
+push. Production workflows never set these; production billing needs its own
+reviewed live-mode slice.
 
 ### LRCLIB lyrics takedown
 

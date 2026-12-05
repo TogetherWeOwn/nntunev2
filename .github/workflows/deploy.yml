@@ -860,7 +860,8 @@ jobs:
           paid_billing=""
           case "${PAID_BILLING_STAGING_ENABLED:-}" in
             true)
-              [[ "${STRIPE_PORTAL_CONFIGURATION_STAGING:-}" =~ ^bpc_[A-Za-z0-9]+$ ]] || {
+              # ASCII-only on every runner locale, matching the Worker's check.
+              (LC_ALL=C; [[ "${STRIPE_PORTAL_CONFIGURATION_STAGING:-}" =~ ^bpc_[A-Za-z0-9]+$ ]]) || {
                 echo '::error::PAID_BILLING_STAGING_ENABLED requires STRIPE_PORTAL_CONFIGURATION_STAGING (bpc_...)'; exit 1; }
               paid_billing='INVITES_REQUIRED = "true"
           PAID_INVITE_BILLING = "1"

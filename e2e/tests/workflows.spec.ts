@@ -1961,7 +1961,7 @@ ${mbMirror}`);
       expect(bad.output).toContain('PAID_BILLING_STAGING_ENABLED must be empty, false or true');
       expect(bad.toml, 'no config is written for an invalid arm').toBeUndefined();
     }
-    for (const id of [undefined, '', 'bpc_', 'bpc_a"b', 'bpc_a b', 'prtl_1Fixture', 'bpc_1\nX']) {
+    for (const id of [undefined, '', 'bpc_', 'bpc_a"b', 'bpc_a b', 'prtl_1Fixture', 'bpc_1\nX', 'bpc_é1']) {
       const refused = generateConfig({
         PAID_BILLING_STAGING_ENABLED: 'true',
         ...(id === undefined ? {} : { STRIPE_PORTAL_CONFIGURATION_STAGING: id }),
@@ -1970,10 +1970,13 @@ ${mbMirror}`);
       expect(refused.output).toContain('requires STRIPE_PORTAL_CONFIGURATION_STAGING');
       expect(refused.toml, 'no config is written without a test portal id').toBeUndefined();
     }
-    const production = readFileSync(
-      new URL('../../.github/workflows/deploy-production.yml', import.meta.url), 'utf8');
-    for (const key of [...paidKeys, 'PAID_BILLING_STAGING_ENABLED']) {
-      expect(production, `${key} is never set by the production deploy`).not.toContain(key);
+    for (const file of ['.github/workflows/deploy-production.yml', '.github/workflows/production-first-launch.yml',
+      '.github/workflows/production-feature-arm.yml', 'ci/production-launch-config.py']) {
+      const production = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+      // Production already sets INVITES_REQUIRED itself; only billing keys are barred.
+      for (const key of [...paidKeys.slice(1), 'PAID_BILLING_STAGING_ENABLED']) {
+        expect(production, `${key} is never set by ${file}`).not.toContain(key);
+      }
     }
   });
 
