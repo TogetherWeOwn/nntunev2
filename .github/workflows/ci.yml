@@ -957,6 +957,11 @@ jobs:
       - name: Exercise read-only invoice history preflight on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_billing_history_preflight_postgres.py
+      - name: Exercise the offline plan_prices seed on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        run: python3 -B .github/scripts/test_plan_prices_seed.py -v
+        env:
+          NNTUNE_PLAN_PRICES_SEED_PG: "1"
       - name: Run migration tests and verify the scoped reservation fixture
         if: matrix.leg == 'schema'
         run: |
