@@ -245,8 +245,7 @@ pub(crate) async fn run(env: &Env) -> Result<(), &'static str> {
 }
 
 fn paid_members(env: &Env) -> bool {
-    env.var("REQUEST_FULFILMENT_PAID_MEMBERS")
-        .is_ok_and(|flag| flag.to_string() == "1")
+    super::fair_share::paid_members(|name| env.var(name).ok().map(|v| v.to_string()))
 }
 
 /// Member mode serves every supporter's requests, the owner's too; the

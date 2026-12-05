@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::fair_share::{pick, SourceBudget, Waiting};
+use super::fair_share::{paid_members, pick, SourceBudget, Waiting};
 
 fn picked(waiting: &[(&str, &str, i64)], load: &[(&str, u32)], room: u32) -> Vec<String> {
     let waiting = waiting.iter().map(|&(id, member, at)| Waiting {
@@ -75,4 +75,8 @@ fn room_respects_both_caps_and_the_budget_comes_from_clamped_vars() {
     assert_eq!(pair(Some(" 3 "), Some("40")), (3, 40));
     assert_eq!(pair(Some("0"), Some("100000")), (1, 600));
     assert_eq!(pair(Some("99"), Some("many")), (8, 12));
+    for (flag, on) in [(None, false), (Some("true"), false), (Some("1"), true)] {
+        let var = |name: &str| flag.filter(|_| name == "REQUEST_FULFILMENT_PAID_MEMBERS");
+        assert_eq!(paid_members(|name| var(name).map(str::to_owned)), on);
+    }
 }

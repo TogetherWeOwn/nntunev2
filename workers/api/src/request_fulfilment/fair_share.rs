@@ -18,6 +18,12 @@ const CONCURRENT_VAR: &str = "MUSIC_SOURCE_MAX_CONCURRENT_JOBS";
 const HOURLY_VAR: &str = "MUSIC_SOURCE_MAX_JOBS_PER_HOUR";
 const DEFAULT_JOBS_PER_HOUR: u32 = 12;
 
+/// Member mode: the cron admits every supporter's requests by fair share,
+/// and the cron and completion callback share an unscoped store.
+pub fn paid_members(var: impl Fn(&str) -> Option<String>) -> bool {
+    var("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
+}
+
 /// An open request not yet in the queue, charged to its first supporter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
