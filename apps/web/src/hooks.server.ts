@@ -18,6 +18,23 @@ export const handleError: HandleServerError = ({ event }) => ({
 	request_id: event.locals.traceId?.slice(0, 16)
 });
 
+async function addErrorReference(response: Response, requestId: string): Promise<Response> {
+	const { body, status, statusText } = response;
+	// SvelteKit creates plain-text method errors without calling handleError.
+	const methodError = status === 405 && response.headers.has('allow') &&
+		response.headers.get('content-type')?.startsWith('text/plain');
+	if (body !== null && !methodError) return response;
+
+	const headers = new Headers(response.headers);
+	headers.delete('content-length');
+	const init = { headers, status, statusText };
+	if (body === null) {
+		headers.delete('content-type');
+		return Response.json({ request_id: requestId }, init);
+	}
+	return new Response(`${await response.text()} (reference ${requestId})`, init);
+}
+
 /**
  * Apply the security headers to every response — pages, `+server` endpoints
  * under `/api/*`, redirects, and SvelteKit's built-in error responses all
@@ -35,8 +52,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.traceId = request.traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
 	const denial = await memberPageDenial(event);
-	const response = denial ?? (beacon
+	let response = denial ?? (beacon
 		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
 		: await resolve(event));
+	if (response.status >= 400 && event.request.method !== 'HEAD') {
+		response = await addErrorReference(response, request.traceId.slice(0, 16));
+	}
 	return finishWebRequest(response, request, event.route.id ?? 'unknown', BUILD_SHA);
 };

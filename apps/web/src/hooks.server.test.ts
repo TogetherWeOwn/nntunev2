@@ -16,17 +16,22 @@ const PAGE = '<html><head><title>x</title></head><body></body></html>';
 type HandleInput = Parameters<typeof handle>[0];
 type ResolveOptions = Parameters<HandleInput['resolve']>[1];
 
-async function renderRequest(url = 'https://nntune.test/', route: string | null = '/'): Promise<Response> {
+async function renderRequest(
+	url = 'https://nntune.test/',
+	route: string | null = '/',
+	options: { response?: Response; method?: string; session?: string } = {}
+): Promise<Response> {
 	const event = {
 		url: new URL(url),
-		request: new Request(url),
+		request: new Request(url, { method: options.method }),
 		locals: {},
 		route: { id: route },
-		cookies: { get: () => undefined }
+		cookies: { get: () => options.session }
 	} as unknown as HandleInput['event'];
-	const resolve = (async (_event: unknown, options?: ResolveOptions) => {
-		const html = options?.transformPageChunk
-			? await options.transformPageChunk({ html: PAGE, done: true })
+	const resolve = (async (_event: unknown, resolveOptions?: ResolveOptions) => {
+		if (options.response) return options.response;
+		const html = resolveOptions?.transformPageChunk
+			? await resolveOptions.transformPageChunk({ html: PAGE, done: true })
 			: PAGE;
 		return new Response(html ?? '', { headers: { 'content-type': 'text/html' } });
 	}) as HandleInput['resolve'];
@@ -61,5 +66,56 @@ describe('handle RUM beacon', () => {
 			expect(response.headers.get('location')).toBe('/login');
 			expect(response.headers.get('cache-control')).toBe('private, no-store');
 		}
+	});
+});
+
+describe('handle error references', () => {
+	beforeEach(() => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		bindings.CF_WEB_ANALYTICS_TOKEN = undefined;
+	});
+
+	it('adds a matching JSON reference to an otherwise empty range error', async () => {
+		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+			response: new Response(null, {
+				status: 416,
+				headers: { 'content-type': 'audio/wav', 'content-length': '0', 'content-range': 'bytes */262144' }
+			})
+		});
+		const reference = response.headers.get('x-request-id');
+		expect(reference).toMatch(/^[a-f0-9]{16}$/);
+		expect(response.status).toBe(416);
+		expect(response.headers.get('content-type')).toBe('application/json');
+		expect(response.headers.get('content-length')).toBeNull();
+		expect(response.headers.get('content-range')).toBe('bytes */262144');
+		expect(await response.json()).toEqual({ request_id: reference });
+		expect(console.log).toHaveBeenLastCalledWith(expect.objectContaining({
+			fields: expect.objectContaining({ request_id: reference, status_code: 416 })
+		}));
+	});
+
+	it('adds a JSON reference when the member session check is unavailable', async () => {
+		const response = await renderRequest('https://nntune.com/library', '/library', { session: 'synthetic' });
+		expect(response.status).toBe(503);
+		expect(await response.json()).toEqual({ request_id: response.headers.get('x-request-id') });
+	});
+
+	it('adds a reference to a method error while preserving its Allow header', async () => {
+		const response = await renderRequest('https://nntune.com/api/ready', '/api/ready', {
+			method: 'POST',
+			response: new Response('POST method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } })
+		});
+		expect(response.status).toBe(405);
+		expect(response.headers.get('allow')).toBe('GET, HEAD');
+		expect(await response.text()).toContain(`POST method not allowed (reference ${response.headers.get('x-request-id')})`);
+	});
+
+	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {
+		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
+			method: 'HEAD', response: new Response(null, { status: 416 })
+		});
+		expect(response.status).toBe(416);
+		expect(response.headers.get('x-request-id')).toMatch(/^[a-f0-9]{16}$/);
+		expect(response.body).toBeNull();
 	});
 });
