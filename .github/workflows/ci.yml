@@ -1775,14 +1775,20 @@ jobs:
             apt-get download postgresql-18-roaringbitmap
             dpkg-deb -x postgresql-18-roaringbitmap_*.deb /
           '
-          if refusal=$(psql -X -v ON_ERROR_STOP=1 -d nntune_mb_import_ci -f containers/mb-import/prune-mirror.sql 2>&1); then
-            echo 'Compact mirror accepted an untagged database' >&2
-            exit 1
-          fi
-          printf '%s\n' "$refusal" | grep -F 'expected the rehearsal database or the exact live mirror checkpoint'
-          createdb --maintenance-db=postgres ts-nntunev2-ci-db
-          psql -X -v ON_ERROR_STOP=1 -d ts-nntunev2-ci-db -f containers/mb-import/tests/test_pruned_mirror.sql
-          dropdb --maintenance-db=postgres ts-nntunev2-ci-db
+          assert_refused() {
+            local refusal
+            if refusal=$(psql -X -v ON_ERROR_STOP=1 "$@" -f containers/mb-import/prune-mirror.sql 2>&1); then
+              echo 'Compact mirror accepted an unexpected destination or checkpoint' >&2
+              return 1
+            fi
+            printf '%s\n' "$refusal" | grep -F 'expected the rehearsal database or the exact live mirror checkpoint'
+          }
+          assert_refused -d nntune_mb_import_ci
+          snapshot_sha256=$(printf 'a%.0s' {1..64})
+          psql -X -v ON_ERROR_STOP=1 -d postgres -v compact_expected_checkpoint="100|31|$snapshot_sha256" -f containers/mb-import/tests/test_pruned_mirror.sql
+          psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP SCHEMA mb_pruned CASCADE'
+          assert_refused -d postgres
+          assert_refused -d postgres -v compact_expected_checkpoint="101|31|$snapshot_sha256"
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
