@@ -8,6 +8,7 @@ use tokio_postgres::{types::Type, Row};
 use crate::{
     handlers::{browser_playback_relay::BrowserReceipt, StoreError},
     meter_sink::is_uuid_shaped,
+    playback::LeaseRow,
     postgres::{PgConnect, PgQuery},
     storage_digest_read::{uuid_text, DigestReadTarget, ReadUuid},
     worker_entry::query_play_lease_row,
@@ -43,49 +44,98 @@ pub async fn resolve(
     grant_secret: &[u8],
     now: impl Fn() -> SystemTime,
 ) -> Result<Option<ResolvedMusic>, StoreError> {
-    let expected_lease = &receipt.lease;
-    let track = &expected_lease.track_id;
-    let exp = receipt.grant.exp_unix;
-    let now_secs = || now().duration_since(UNIX_EPOCH).map(|time| time.as_secs());
-    if !now_secs().is_ok_and(|time| receipt.valid_private_grant(grant_secret, time)) {
+    if !grant_valid(receipt, grant_secret, &now) {
         return Ok(None);
     }
-
     let tx = client.read_only_snapshot().await.map_err(|_| StoreError)?;
-    // Both reads use the same snapshot. Polling them together lets the driver
-    // pipeline the publication query while the receipt's own slot is checked.
+    let found = resolve_in(&tx, receipt, pins, grant_secret, &now).await?;
+    tx.commit().await.map_err(|_| StoreError)?;
+    Ok(found
+        .filter(|current| current.authorizes(receipt, &now))
+        .map(|current| current.music))
+}
+
+fn grant_valid(
+    receipt: &BrowserReceipt,
+    grant_secret: &[u8],
+    now: &impl Fn() -> SystemTime,
+) -> bool {
+    now_secs(now).is_some_and(|time| receipt.valid_private_grant(grant_secret, time))
+}
+
+fn now_secs(now: &impl Fn() -> SystemTime) -> Option<u64> {
+    now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|time| time.as_secs())
+}
+
+/// The receipt's publication with the lease row read beside it. Recheck
+/// [`Current::authorizes`] after the snapshot commits.
+pub struct Current {
+    pub music: ResolvedMusic,
+    lease: LeaseRow,
+}
+
+impl Current {
+    pub fn authorizes(&self, receipt: &BrowserReceipt, now: &impl Fn() -> SystemTime) -> bool {
+        lease_authorizes(&self.lease, receipt, now)
+    }
+}
+
+fn lease_authorizes(
+    lease: &LeaseRow,
+    receipt: &BrowserReceipt,
+    now: &impl Fn() -> SystemTime,
+) -> bool {
+    let expected = &receipt.lease;
+    let exp = receipt.grant.exp_unix;
+    lease.epoch == expected.epoch
+        && exp <= lease.expires_at.min(lease.continuation_deadline)
+        && now_secs(now).is_some_and(|time| {
+            time < exp
+                && lease.is_continuation(
+                    &expected.session_id,
+                    &expected.play_id,
+                    &expected.track_id,
+                    time,
+                )
+        })
+}
+
+/// The current-authority reads inside a caller's read-only snapshot. Both
+/// reads are sent before either reply is awaited, so the driver pipelines
+/// them behind any request the caller already queued in this snapshot.
+pub(crate) async fn resolve_in(
+    tx: &impl PgQuery,
+    receipt: &BrowserReceipt,
+    pins: &PublicationPins<'_>,
+    grant_secret: &[u8],
+    now: &impl Fn() -> SystemTime,
+) -> Result<Option<Current>, StoreError> {
+    if !grant_valid(receipt, grant_secret, now) {
+        return Ok(None);
+    }
     let (lease, publication) = futures_util::future::join(
-        query_play_lease_row(&tx, &receipt.user_id, &expected_lease.play_id),
-        lookup(&tx, track, pins, Some(&receipt.artifact_sha256)),
+        query_play_lease_row(tx, &receipt.user_id, &receipt.lease.play_id),
+        lookup(
+            tx,
+            &receipt.lease.track_id,
+            pins,
+            Some(&receipt.artifact_sha256),
+        ),
     )
     .await;
-    let Some(lease) = lease? else {
+    let Some(lease) = lease?.filter(|lease| lease_authorizes(lease, receipt, now)) else {
         return Ok(None);
     };
-    let lease_authorizes = || {
-        lease.epoch == expected_lease.epoch
-            && exp <= lease.expires_at.min(lease.continuation_deadline)
-            && now_secs().is_ok_and(|time| {
-                time < exp
-                    && lease.is_continuation(
-                        &expected_lease.session_id,
-                        &expected_lease.play_id,
-                        track,
-                        time,
-                    )
-            })
-    };
-    if !lease_authorizes() {
-        return Ok(None);
-    }
-    let Some((mut resolved, _)) = publication? else {
+    let Some((mut music, _)) = publication? else {
         return Ok(None);
     };
-    resolved.grant_deadline = UNIX_EPOCH
-        .checked_add(Duration::from_secs(exp))
+    music.grant_deadline = UNIX_EPOCH
+        .checked_add(Duration::from_secs(receipt.grant.exp_unix))
         .ok_or(StoreError)?;
-    tx.commit().await.map_err(|_| StoreError)?;
-    Ok(lease_authorizes().then_some(resolved))
+    Ok(Some(Current { music, lease }))
 }
 
 #[derive(Clone, Copy)]
