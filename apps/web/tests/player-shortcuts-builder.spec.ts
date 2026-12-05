@@ -184,7 +184,7 @@ for (const shiftKey of [false, true]) {
 	}
 }
 
-test('seek clamps at the media bounds instead of overshooting', async ({ page }) => {
+test('a cold seek button loads metadata and later seeks clamp at the media bounds', async ({ page }) => {
 	await page.addInitScript(() => {
 		sessionStorage.removeItem('nntune:demo-queue:v1');
 	});
@@ -198,14 +198,9 @@ test('seek clamps at the media bounds instead of overshooting', async ({ page })
 	await expect(audio).toHaveAttribute('preload', 'none');
 	await page.waitForLoadState('networkidle');
 	expect(mediaRequests).toEqual([]);
-	await audio.focus();
+	await page.getByRole('button', { name: 'Forward 10 seconds', exact: true }).click();
 	await expect(audio).toHaveAttribute('preload', 'metadata');
-	await audio.evaluate((el: HTMLAudioElement) => {
-		if (el.readyState >= 1) return;
-		return new Promise<void>((resolve) =>
-			el.addEventListener('loadedmetadata', () => resolve(), { once: true })
-		);
-	});
+	await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(10, 0);
 	const duration = await audio.evaluate((el: HTMLAudioElement) => el.duration);
 	expect(duration).toBeGreaterThan(13);
 	await audio.evaluate((el: HTMLAudioElement, target: number) => {

@@ -159,33 +159,18 @@ test('l and j seek the demo audio forward and back 10 seconds', async ({ page })
 	const audio = page.getByTestId('demo-audio');
 	await expect(audio).toHaveAttribute('src', '/api/demo/audio');
 	await expect(page.locator('html[data-hydrated]')).toHaveCount(1);
-	await audio.focus();
-	// Real fixture media must be seekable: wait for metadata, not a fixed sleep.
-	await audio.evaluate((el: HTMLAudioElement) => {
-		if (el.readyState >= 1) return;
-		return new Promise<void>((resolve) =>
-			el.addEventListener('loadedmetadata', () => resolve(), { once: true })
-		);
-	});
-	const duration = await audio.evaluate((el: HTMLAudioElement) => el.duration);
-	expect(duration).toBeGreaterThan(13);
-	await audio.evaluate((el: HTMLAudioElement) => {
-		el.currentTime = 3;
-	});
-	await expect
-		.poll(async () => audio.evaluate((el: HTMLAudioElement) => el.currentTime))
-		.toBeCloseTo(3, 0);
+	await expect(audio).toHaveAttribute('preload', 'none');
 	await focusBody(page);
 
 	await page.keyboard.press('l');
 	await expect
 		.poll(async () => audio.evaluate((el: HTMLAudioElement) => el.currentTime), { timeout: 5_000 })
-		.toBeCloseTo(13, 0);
+		.toBeCloseTo(10, 0);
 
 	await page.keyboard.press('j');
 	await expect
 		.poll(async () => audio.evaluate((el: HTMLAudioElement) => el.currentTime), { timeout: 5_000 })
-		.toBeCloseTo(3, 0);
+		.toBeCloseTo(0, 0);
 });
 
 test('m toggles mute on the demo audio', async ({ page }) => {
