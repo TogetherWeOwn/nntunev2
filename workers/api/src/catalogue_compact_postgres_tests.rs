@@ -29,19 +29,21 @@ async fn compact_statements_answer_from_the_packed_mirror() {
     let config: Config = url.parse().unwrap();
     assert_eq!(config.get_dbname(), Some("ts-nntunev2-ci-db"));
     assert!(matches!(config.get_hosts(), [Host::Tcp(host)] if host == "127.0.0.1"));
+    assert!(config.get_hostaddrs().is_empty());
     let (db, connection) = config.connect(NoTls).await.unwrap();
     tokio::spawn(async move { connection.await.unwrap() });
 
     let list = |v: &[&str]| v.iter().map(|id| id.to_string()).collect::<Vec<_>>();
     let (both, recs) = (list(&[R1, R2]), list(&[REC]));
-    let (pairs, pair_recs) = (list(&[R1, R2, R2]), list(&[REC; 3]));
+    let pair_recs = list(&[REC; 2]);
+    let search = tr::like_pattern("Reissue");
     let (ten, wide) = (10_i64, 200_i64);
     let (start, none): (Option<String>, Option<i16>) = (None, None);
     let (after, medium, track) = (Some(R1.to_string()), Some(1_i16), Some(0_i16));
     let (page, keyset) = (tracks(false), tracks(true));
     #[rustfmt::skip]
     macro_rules! keyed {
-        ($r:expr, $m:expr, $t:expr) => { vec![ids(&pairs), ids(&pair_recs), text($r), int2($m), int2($t), int8(&ten)] };
+        ($r:expr, $m:expr, $t:expr) => { vec![ids(&both), ids(&pair_recs), text($r), int2($m), int2($t), int8(&ten)] };
     }
     let cases: Vec<(&str, Vec<Param>, usize)> = vec![
         (LAYOUT, vec![], 1),
@@ -55,14 +57,14 @@ async fn compact_statements_answer_from_the_packed_mirror() {
         (RELEASE_TRACKS, vec![text(&R2), ids(&recs), int8(&ten)], 2),
         (
             page.as_str(),
-            vec![ids(&pairs), ids(&pair_recs), int8(&ten)],
+            vec![ids(&both), ids(&pair_recs), int8(&ten)],
             3,
         ),
         (keyset.as_str(), keyed!(&start, &none, &none), 3),
         (keyset.as_str(), keyed!(&after, &medium, &track), 2),
         (
             tr::COMPACT_SEARCH_SQL,
-            vec![text(&"Reissue"), int8(&ten), int8(&wide)],
+            vec![text(&search), int8(&ten), int8(&wide)],
             1,
         ),
         (
