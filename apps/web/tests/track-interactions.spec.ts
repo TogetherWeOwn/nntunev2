@@ -22,6 +22,8 @@ async function seed(page: Page, items: Array<{ id: string; title: string; artist
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
 	await page.goto('/library');
 	await expect(page.getByTestId(TESTIDS.libraryItem)).toHaveCount(items.length);
+	// A click on server-rendered rows is lost, so wait for the root layout's hydration marker.
+	await expect(page.locator('html')).toHaveAttribute('data-hydrated', '');
 }
 
 const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="library-item"][data-id="${id}"]`);
@@ -793,6 +795,8 @@ test('a stationary touch drag scrolls its queue pane and stops scrolling on drop
 	const items = [...ITEMS, ...Array.from({ length: 40 }, (_, i) => ({ id: `extra-${i}`, title: `Extra ${i}` }))];
 	await seed(page, items);
 	await page.getByRole('button', { name: 'Add displayed tracks to queue', exact: true }).click();
+	// The empty queue list is replaced by the populated one; style and measure only the final element.
+	await expect.poll(() => queueIds(page)).toEqual(items.map((item) => item.id));
 	const list = page.getByTestId(TESTIDS.queueDropTarget);
 	await list.evaluate((node) => { node.style.maxHeight = '320px'; node.style.overflowY = 'auto'; });
 	await list.scrollIntoViewIfNeeded();
