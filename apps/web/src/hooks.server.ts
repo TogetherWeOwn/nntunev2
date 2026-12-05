@@ -20,9 +20,10 @@ export const handleError: HandleServerError = ({ event }) => ({
 
 async function addErrorReference(response: Response, requestId: string): Promise<Response> {
 	const { body, status, statusText } = response;
-	// SvelteKit creates plain-text method errors without calling handleError.
+	// SvelteKit's method error bypasses handleError and can omit Content-Type.
+	const contentType = response.headers.get('content-type');
 	const methodError = status === 405 && response.headers.has('allow') &&
-		response.headers.get('content-type')?.startsWith('text/plain');
+		(contentType === null || contentType.startsWith('text/plain'));
 	if (body !== null && !methodError) return response;
 
 	const headers = new Headers(response.headers);

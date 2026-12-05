@@ -1,3 +1,4 @@
+import { text } from '@sveltejs/kit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
@@ -103,7 +104,7 @@ describe('handle error references', () => {
 	it('adds a reference to a method error while preserving its Allow header', async () => {
 		const response = await renderRequest('https://nntune.com/api/ready', '/api/ready', {
 			method: 'POST',
-			response: new Response('POST method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } })
+			response: text('POST method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } })
 		});
 		expect(response.status).toBe(405);
 		expect(response.headers.get('allow')).toBe('GET, HEAD');
