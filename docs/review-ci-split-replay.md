@@ -1,12 +1,13 @@
 # Review tiers with CI changes split out
 
-**FLOOR-P3b result. Zero of 47 feature PRs drop from T0 to T1.** The 26 PRs
-with both CI and feature paths keep their original feature review floor. Each
-split also creates a CI-only PR at T0.
+**FLOOR-P3b result. Splitting `.github/workflows/` and `ci/` lowers the
+review floor for zero of 47 feature PRs.** The 26 PRs with both CI and
+feature paths keep their original feature review floor. Each split also
+creates a CI-only PR at T0.
 
 The replay uses the same 50 squash merges as FLOOR-P3, ending at
-`6f7821b1e13af600985387af8627a3b34d3afafc`, and the approved tier map from
-`16da247935916a241e0d8c3d98396d98d7b02e83`. CI paths are tracked changes under
+`6f7821b1e13af600985387af8627a3b34d3afafc`, and the tier map from #2743, merged
+as `26aa793cdc74a8e8ae66a6bc25e9e8f2efad0178`. CI paths are tracked changes under
 `.github/workflows/` or `ci/`. Each original PR contributes at most one feature
 portion and one CI portion. The replay counts both sides of renames and uses the
 repository classifier on each portion and on the original PR.
@@ -23,24 +24,24 @@ repository classifier on each portion and on the original PR.
 | Additional T0 CI PRs from splitting | 26 |
 
 These are path floors. Content-based escalation still applies to each portion.
+Using `(".github/", "ci/")` for `ci_prefixes` gives one T0-to-T1 drop, for the
+documentation portion of #2719 after splitting out its bundle-budget scripts.
 
 ## Reproduce the replay
 
 Run from the repository root with PyYAML installed and both commits available
-locally. Fetch either pinned commit from `origin` if it is missing. Use a
-checkout with the same classifier as the approved policy commit.
+locally. Fetch `main` from `origin` if either pinned commit is missing.
 
 ```bash
 python3 -I -B - <<'PY'
 from collections import Counter
-from pathlib import Path
 import re
 import subprocess
 
 import yaml
 
 sample = "6f7821b1e13af600985387af8627a3b34d3afafc"
-policy_commit = "16da247935916a241e0d8c3d98396d98d7b02e83"
+policy_commit = "26aa793cdc74a8e8ae66a6bc25e9e8f2efad0178"
 ci_prefixes = (".github/workflows/", "ci/")
 
 
@@ -49,11 +50,8 @@ def git(*args):
 
 
 classifier = ".github/scripts/review_tier.py"
-source = Path(classifier).read_bytes()
-if source != git("show", f"{policy_commit}:{classifier}"):
-    raise SystemExit("Use the classifier from the approved policy commit")
-
-# Execute the checked bytes directly to bypass module resolution and bytecode caches.
+# Load the classifier directly from the pinned commit so local files cannot shadow it.
+source = git("show", f"{policy_commit}:{classifier}")
 module = {"__name__": "review_tier"}
 exec(compile(source, classifier, "exec"), module)
 classify = module["classify"]
