@@ -21,7 +21,7 @@ mod postgres_tests;
 /// Two rows tell a unique ISRC from an ambiguous one.
 const ISRC_SQL: &str = "SELECT DISTINCT recording_mbid::text FROM mb_recording_isrc \
      WHERE isrc = $1 ORDER BY 1 LIMIT 2";
-const COMPACT_ISRC_SQL: &str = "SELECT DISTINCT recording_mbid::text
+pub(crate) const COMPACT_ISRC_SQL: &str = "SELECT DISTINCT recording_mbid::text
      FROM mb_pruned.mb_isrc_recordings(ARRAY[$1::text]) ORDER BY 1 LIMIT 2";
 
 /// `$1` is a lowercase recording MBID. Ledger and job MBIDs compare

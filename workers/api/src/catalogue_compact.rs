@@ -93,3 +93,7 @@ pub(crate) fn tracks(paged: bool) -> String {
         ) {ENRICH_OCCURRENCES}"
     )
 }
+
+#[cfg(all(test, feature = "postgres-tests"))]
+#[path = "catalogue_compact_postgres_tests.rs"]
+mod postgres_tests;

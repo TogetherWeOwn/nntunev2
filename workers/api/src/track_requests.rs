@@ -1116,7 +1116,7 @@ const SEARCH_SQL: &str = "WITH hits AS (\
      FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
-const COMPACT_SEARCH_SQL: &str = "
+pub(crate) const COMPACT_SEARCH_SQL: &str = "
     WITH hits AS (
         (SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid) LIMIT $3)
         UNION
@@ -1172,7 +1172,7 @@ const RELEASE_TRACKS_SQL: &str = "SELECT t.recording_mbid::text AS recording_mbi
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      WHERE t.release_mbid = $1::text::uuid \
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2";
-const COMPACT_RELEASE_TRACKS_SQL: &str = "
+pub(crate) const COMPACT_RELEASE_TRACKS_SQL: &str = "
     WITH tracks AS MATERIALIZED (
         SELECT recording_mbid, medium_no, track_no
         FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
@@ -1227,7 +1227,7 @@ pub async fn release_on(
 const RECORDING_TARGET_SQL: &str = "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
      LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
-const COMPACT_RECORDING_TARGET_SQL: &str = "
+pub(crate) const COMPACT_RECORDING_TARGET_SQL: &str = "
     SELECT rec.title, a.name AS artist_name
     FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec
     LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true

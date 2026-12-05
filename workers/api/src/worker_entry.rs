@@ -11454,7 +11454,7 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 26] = [
+    const DB_FAILURE_EVENTS: [&str; 27] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -11466,6 +11466,7 @@ mod tests {
         "api.db.connect_failed.mirror_dial",
         "api.db.connect_failed.mirror_handshake",
         "api.db.connect_failed.mirror_set_timeout",
+        "api.db.connect_failed.mirror_layout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
         "api.db.statement_failed.reap_unverified_users",
