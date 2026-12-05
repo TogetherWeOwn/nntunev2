@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const bindings = vi.hoisted(() => ({ CF_WEB_ANALYTICS_TOKEN: undefined as string | undefined }));
 vi.mock('$app/env/private', () => ({
+	SESSION_API: undefined,
 	get CF_WEB_ANALYTICS_TOKEN() {
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
 	}
 }));
-vi.mock('#lib/server/worker-env.js', () => ({ env: {} }));
 
 import { handle } from './hooks.server.js';
 

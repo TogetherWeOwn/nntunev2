@@ -4,7 +4,11 @@ import { memberPageDenial } from '#lib/server/member-session.js';
 const { workerEnv } = vi.hoisted(() => ({
 	workerEnv: { SESSION_API: undefined as { fetch: typeof fetch } | undefined }
 }));
-vi.mock('#lib/server/worker-env.js', () => ({ env: workerEnv }));
+vi.mock('$app/env/private', () => ({
+	get SESSION_API() {
+		return workerEnv.SESSION_API;
+	}
+}));
 
 beforeEach(() => {
 	workerEnv.SESSION_API = undefined;
