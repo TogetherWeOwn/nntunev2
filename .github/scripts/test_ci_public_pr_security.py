@@ -83,9 +83,18 @@ class PublicPrSecurityTests(unittest.TestCase):
         self.assertEqual(re.findall(r"^  ([\w_]+):", events, re.MULTILINE),
                          ["pull_request", "merge_group", "push", "schedule", "workflow_dispatch"])
         self.assertIn("branches: [main]", events)
-        for text in (self.text, WORKFLOW.with_name("codeql.yml").read_text(encoding="utf-8")):
-            self.assertIn("group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}", text)
-            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", text)
+        concurrency = re.search(r"^concurrency:\n((?:  .+\n)+)", self.text, re.MULTILINE).group(1)
+        settings = [line.strip() for line in concurrency.splitlines() if not line.strip().startswith("#")]
+        self.assertEqual(
+            settings,
+            ["group: ${{ github.workflow }}-${{ github.event_name }}-"
+             "${{ github.event.pull_request.number || github.run_id }}-"
+             "${{ github.sha }}",
+             "cancel-in-progress: false"],
+        )
+        codeql = WORKFLOW.with_name("codeql.yml").read_text(encoding="utf-8")
+        self.assertIn("group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}", codeql)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", codeql)
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read\n")
 
     def test_required_repo_workflows_do_not_repeat_on_readiness(self):
