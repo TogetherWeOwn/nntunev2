@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read # Read the source CI attempt.
-      attestations: read
+      attestations: read # Verify the source PR CI attestation.
       contents: read
       pull-requests: read # Bind a landed squash to its merged PR.
     outputs:
@@ -2994,6 +2994,6 @@ jobs:
       - name: Sign full PR CI proof
         if: steps.pr-proof.outcome == 'success'
         continue-on-error: true
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/pr-ci.txt
