@@ -105,6 +105,24 @@ def attachments(script, target, enabled):
     return True
 
 
+def owned(settings):
+    return any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
+               for binding in (settings.get("bindings") or []))
+
+
+def delete_proof_worker(name):
+    path = f"scripts/{name}"
+    if name == PRODUCTION_PROOF:
+        settings = api("GET", f"{path}/settings", missing=True)
+        if settings is None:
+            return
+        if not owned(settings):
+            raise RuntimeError("The production proof Worker name is already in use")
+    api("DELETE", path, missing=True)
+    if api("GET", f"{path}/settings", missing=True) is not None:
+        raise RuntimeError(f"Proof Worker still exists: {name}")
+
+
 def disarm():
     failed = []
     for script in REQUIRED + OPTIONAL:
@@ -112,15 +130,21 @@ def disarm():
             print(f"{script}: {'detached' if attachments(script, CONSUMER, False) else 'absent'}")
         except Exception:
             failed.append(script)
+    try:
+        delete_proof_worker(PRODUCTION_PROOF)
+        print(f"{PRODUCTION_PROOF}: absent")
+    except Exception:
+        failed.append(PRODUCTION_PROOF)
     if failed:
-        raise RuntimeError(f"Detachment unverified: {', '.join(failed)}")
+        raise RuntimeError(f"Rollback unverified: {', '.join(failed)}")
 
 
 def arm(directory):
     existing = api("GET", f"scripts/{CONSUMER}/settings", missing=True)
-    if existing is not None and not any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
-                                        for binding in (existing.get("bindings") or [])):
+    if existing is not None and not owned(existing):
         raise RuntimeError("The production consumer name is already in use")
+    if api("GET", f"scripts/{PRODUCTION_PROOF}/settings", missing=True) is not None:
+        raise RuntimeError("A production proof Worker is still present. Run disarm before arming.")
     for script in REQUIRED + OPTIONAL:
         settings = api("GET", f"scripts/{script}/script-settings", missing=script in OPTIONAL)
         if settings and any(t["service"] == CONSUMER for t in (settings.get("tail_consumers") or [])):
@@ -182,6 +206,7 @@ def proof(directory, *, production=False):
         config = f"""
 [vars]
 PROBE_SCRIPT = "{script}"
+{OWNER_VAR} = "true"
 [[durable_objects.bindings]]
 name = "BURSTS"
 class_name = "Worker5xxBurst"
@@ -214,10 +239,7 @@ script_name = "{tail}"
         failed = []
         for name in disposable:
             try:
-                path = f"scripts/{name}"
-                api("DELETE", path, missing=True)
-                if api("GET", f"{path}/settings", missing=True) is not None:
-                    failed.append(name)
+                delete_proof_worker(name)
             except Exception:
                 failed.append(name)
         if failed:
