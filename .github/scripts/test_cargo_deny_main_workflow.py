@@ -51,6 +51,13 @@ class CargoDenyMainTests(unittest.TestCase):
         script = report["steps"][0]["run"]
         for command in ("gh issue create", "gh issue comment", "gh issue close"):
             self.assertIn(command, script)
+        # Anyone can open an issue with the same title: only the bot's own issue counts.
+        self.assertIn('--author "app/github-actions"', script)
+        self.assertNotIn("--search", script)
+
+    def test_audit_keeps_the_lockfile_freshness_check(self):
+        self.assertIn("cargo metadata --locked", self.audit_run)
+        self.assertIn("cargo-deny --manifest-path", self.audit_run)
 
     def test_every_action_is_pinned_to_a_commit(self):
         for ref in re.findall(r"uses:\s+[^\s@]+@([^\s#]+)", self.text):

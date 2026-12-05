@@ -89,7 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           title="cargo-deny failing on main"
-          number="$(gh issue list --state open --search "in:title \"$title\"" --json number,title \
+          # Only issues this workflow wrote count; anyone can open an issue with the same title.
+          number="$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title \
             --jq "[.[] | select(.title == \"$title\")][0].number // empty")"
           if [[ "$AUDIT_RESULT" == success ]]; then
             if [[ -n "$number" ]]; then
@@ -97,9 +98,14 @@ jobs:
             fi
             exit 0
           fi
-          body="The daily cargo-deny run on main failed at ${HEAD_SHA} for: ${FAILED:-unknown manifests}.
+          if [[ -n "$FAILED" ]]; then
+            detail="cargo-deny failed at ${HEAD_SHA} for: ${FAILED}.
           Branches opened before main's fix fail cargo-deny until they rebase on main.
-          Update the dependency; never weaken deny.toml. Run: ${RUN_URL}"
+          Update the dependency; never weaken deny.toml."
+          else
+            detail="The audit job failed at ${HEAD_SHA} before or outside the per-manifest check (advisory expiry, toolchain or download). Read the run log."
+          fi
+          body="The daily cargo-deny run on main failed. ${detail} Run: ${RUN_URL}"
           body="$(printf '%s\n' "$body" | sed 's/^ *//')"
           if [[ -n "$number" ]]; then
             gh issue comment "$number" --body "$body"
