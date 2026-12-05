@@ -1712,6 +1712,8 @@ jobs:
         run: python3 -I -B ci/test_production_launch_config.py
       - name: Rehearse feature-arm rollback reconciliation (offline)
         run: python3 -I -B ci/test_production_feature_arm_workflow.py
+      - name: Verify the Kofra smoke safety and byte checks (offline)
+        run: python3 -B ci/test_production_kofra_smoke.py
       - name: Rehearse protected first-launch edge cutover and recovery
         run: node --test ci/test-production-first-launch.mjs ci/test-production-private-smoke.mjs
       - name: Rehearse production Access smoke

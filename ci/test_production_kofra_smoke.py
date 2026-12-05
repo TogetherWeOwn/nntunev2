@@ -1,0 +1,44 @@
+import unittest
+from unittest.mock import Mock, patch
+
+from production_kofra_smoke import BUCKET, ORIGIN, REGION, Probe, ProofError, credentials, measure
+
+
+class ProductionKofraSmokeTest(unittest.TestCase):
+    def test_refuses_wrong_target_or_shared_credentials(self):
+        env = dict(KOFRA_S3_ENDPOINT=ORIGIN, KOFRA_S3_BUCKET=BUCKET, KOFRA_S3_REGION=REGION,
+                   KOFRA_S3_RW_ACCESS_KEY_ID="TestRW", KOFRA_S3_RW_SECRET_ACCESS_KEY="synthetic-writer",
+                   KOFRA_S3_RO_ACCESS_KEY_ID="TestRO", KOFRA_S3_RO_SECRET_ACCESS_KEY="synthetic-reader")
+        self.assertEqual(credentials(env)["RO"], ("TestRO", "synthetic-reader"))
+        for key, value in (("ENDPOINT", ORIGIN + ".invalid"), ("BUCKET", "nntune-staging"), ("REGION", "auto"),
+                           ("RO_ACCESS_KEY_ID", "TestRW"), ("RO_SECRET_ACCESS_KEY", "")):
+            with self.subTest(key=key), self.assertRaises(ProofError):
+                credentials(env | {f"KOFRA_S3_{key}": value})
+
+    def test_proof_preserves_occupied_prefix_and_cleans_failed_mutation(self):
+        probe = Mock()
+        probe.empty.return_value = False
+        with self.assertRaises(ProofError):
+            measure(probe)
+        probe.exercise.assert_not_called()
+        probe.cleanup.assert_not_called()
+        probe.empty.return_value = True
+        probe.exercise.side_effect = ProofError("injected post-write failure")
+        with self.assertRaisesRegex(ProofError, "post-write failure"):
+            measure(probe)
+        probe.cleanup.assert_called_once_with()
+
+    def test_signed_range_refuses_same_length_wrong_bytes(self):
+        probe = Probe({}, "lanes/synthetic/", b"abcd")
+        headers = {"Content-Range": "bytes 1-2/4", "Content-Length": "2", "Accept-Ranges": "bytes"}
+        with patch.object(probe, "call", return_value=(headers, b"bc", 1.5)) as call:
+            self.assertEqual(probe.ranged("single.wav", b"abcd", 1, 2, "bytes=1-2", presigned=True), (b"bc", 1.5))
+            call.assert_called_once_with("GET", 206, "single.wav", headers={"Range": "bytes=1-2"},
+                                         role="RO", presigned=True)
+            call.return_value = (headers, b"xy", 1.5)
+            with self.assertRaises(ProofError):
+                probe.ranged("single.wav", b"abcd", 1, 2, "bytes=1-2")
+
+
+if __name__ == "__main__":
+    unittest.main()

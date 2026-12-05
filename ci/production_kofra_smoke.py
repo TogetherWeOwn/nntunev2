@@ -1,0 +1,276 @@
+"""Direct HTTPS leg of Velmora's Kofra smoke, for NNTune's production Environment."""
+
+import base64
+import hashlib
+import http.client
+import io
+import math
+import os
+import random
+import re
+import signal
+import sys
+import time
+import uuid
+import wave
+from urllib.parse import quote, urlencode, urlsplit
+from xml.etree import ElementTree as ET
+
+HOST = "s3.kofra.app"
+ORIGIN = f"https://{HOST}"
+BUCKET, REGION = "nntune-prod", "us-east-1"
+PART_SIZE = 5 * 1024 * 1024
+OBJECTS = ("single.wav", "multi.wav.enc", "ro-write-denial")
+CONTENT_TYPE = "audio/wav"
+SAMPLES = 40
+
+
+class ProofError(Exception):
+    pass
+
+
+def require(condition, label):
+    if not condition:
+        raise ProofError(label)
+
+
+def credentials(env):
+    require(tuple(env.get(f"KOFRA_S3_{part}") for part in ("ENDPOINT", "BUCKET", "REGION"))
+            == (ORIGIN, BUCKET, REGION), "Kofra production target differs")
+    pairs = {
+        role: tuple(env.get(f"KOFRA_S3_{role}_{part}", "") for part in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY"))
+        for role in ("RW", "RO")
+    }
+    for key_id, secret in pairs.values():
+        require(re.fullmatch(r"[A-Za-z0-9]{1,128}", key_id) and re.fullmatch(r"[!-~]{1,256}", secret),
+                "A production S3 pair is missing or malformed")
+    require(all(a != b for a, b in zip(pairs["RW"], pairs["RO"])), "Production S3 pairs must be distinct")
+    return pairs
+
+
+def fixture():
+    output = io.BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setparams((2, 2, 96000, 0, "NONE", "not compressed"))
+        audio.writeframes(random.Random(912).randbytes(11 * 1024 * 1024))
+    return output.getvalue()
+
+
+def signed_request(method, url, body, headers, pair, presigned):
+    from botocore.auth import S3SigV4Auth, S3SigV4QueryAuth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+
+    creds = Credentials(*pair)
+    request = AWSRequest(method=method, url=url, data=body, headers=headers)
+    signer = (S3SigV4QueryAuth(creds, "s3", REGION, expires=60) if presigned
+              else S3SigV4Auth(creds, "s3", REGION))
+    signer.add_auth(request)
+    return request
+
+
+class Probe:
+    def __init__(self, pairs, prefix, audio):
+        self.pairs = pairs
+        self.prefix = prefix
+        self.audio = audio
+        self.connection = http.client.HTTPSConnection(HOST, timeout=15)
+
+    def call(self, method, status, name="", *, query=None, body=None, headers=None, role="RW",
+             presigned=False, error=None):
+        path = f"/{BUCKET}" + (f"/{self.prefix}{name}" if name else "")
+        url = ORIGIN + path + (f"?{urlencode(query, quote_via=quote)}" if query else "")
+        signed = signed_request(method, url, body, {"Accept-Encoding": "identity", **(headers or {})},
+                                self.pairs[role], presigned)
+        uri = urlsplit(signed.url)
+        target = uri.path + (f"?{uri.query}" if uri.query else "")
+        started = time.monotonic()
+        try:
+            self.connection.request(method, target, body=body, headers=dict(signed.headers))
+            with self.connection.getresponse() as response:
+                first = response.read(1)
+                elapsed = (time.monotonic() - started) * 1000
+                limit = 12 * 1024 * 1024 if method == "GET" and name else 256 * 1024
+                data = first + response.read(limit)
+                require(len(data) <= limit, "S3 response exceeded the probe size bound")
+                require(response.status == status, f"{role} {method} {name or 'listing'}: "
+                        f"expected HTTP {status}, received HTTP {response.status}")
+                if error:
+                    require(ET.fromstring(data).findtext("{*}Code") == error, f"Expected S3 error {error}")
+                return response.headers, data, elapsed
+        except (OSError, http.client.HTTPException):
+            self.connection.close()
+            raise ProofError(f"{role} {method} {name or 'listing'}: HTTPS request failed") from None
+
+    def listing(self, uploads=False):
+        query = {"uploads": ""} if uploads else {"list-type": "2"}
+        query["prefix"] = self.prefix
+        _, body, _ = self.call("GET", 200, query=query)
+        root = ET.fromstring(body)
+        item = "Upload" if uploads else "Contents"
+        expected = "ListMultipartUploadsResult" if uploads else "ListBucketResult"
+        require(root.tag.split("}")[-1] == expected and root.findtext("{*}IsTruncated") == "false"
+                and root.findtext("{*}Bucket" if uploads else "{*}Name") == BUCKET
+                and root.findtext("{*}Prefix") == self.prefix,
+                "Incomplete or unexpected S3 listing")
+        return root.findall(f"{{*}}{item}")
+
+    def empty(self):
+        objects, uploads = self.listing(), self.listing(uploads=True)
+        return not (objects or uploads)
+
+    def abort_uploads(self):
+        for upload in self.listing(uploads=True):
+            key, upload_id = upload.findtext("{*}Key"), upload.findtext("{*}UploadId")
+            require(key == self.prefix + OBJECTS[1] and upload_id, "Unexpected multipart upload under probe prefix")
+            self.call("DELETE", 204, OBJECTS[1], query={"uploadId": upload_id})
+
+    def cleanup(self):
+        failed = False
+        try:
+            self.abort_uploads()
+        except (ProofError, ET.ParseError):
+            failed = True
+        for name in OBJECTS:
+            try:
+                self.call("DELETE", 204, name)
+                self.call("HEAD", 404, name, role="RO")
+            except ProofError:
+                failed = True
+        empty = self.empty()
+        require(not failed and empty, "Cleanup could not verify zero fixtures and multipart uploads")
+
+    def multipart(self):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        name = OBJECTS[1]
+        _, data, _ = self.call("POST", 200, name, query={"uploads": ""},
+                               headers={"Content-Type": "application/octet-stream"})
+        upload_id = ET.fromstring(data).findtext("{*}UploadId")
+        require(upload_id, "Multipart initiation did not return an upload ID")
+        manifest = ET.Element("CompleteMultipartUpload")
+        cipher = AESGCM(AESGCM.generate_key(bit_length=256))
+        parts = []
+        for number, payload in enumerate((self.audio[:PART_SIZE], self.audio[PART_SIZE:]), 1):
+            nonce = os.urandom(12)
+            encrypted = nonce + cipher.encrypt(nonce, payload, number.to_bytes(4, "big"))
+            parts.append(encrypted)
+            checksum = base64.b64encode(hashlib.sha256(encrypted).digest()).decode("ascii")
+            headers, _, _ = self.call("PUT", 200, name, query={"partNumber": number, "uploadId": upload_id},
+                                      body=encrypted, headers={"x-amz-checksum-sha256": checksum})
+            require(headers.get("ETag"), "Multipart part did not return an ETag")
+            part = ET.SubElement(manifest, "Part")
+            ET.SubElement(part, "PartNumber").text = str(number)
+            ET.SubElement(part, "ETag").text = headers["ETag"]
+        _, data, _ = self.call("POST", 200, name, query={"uploadId": upload_id}, body=ET.tostring(manifest),
+                               headers={"Content-Type": "application/xml"})
+        require(ET.fromstring(data).tag.split("}")[-1] == "CompleteMultipartUploadResult",
+                "Multipart completion did not return a success document")
+        return cipher, parts
+
+    def get(self, name, expected, presigned=False):
+        headers, body, _ = self.call("GET", 200, name, role="RO", presigned=presigned)
+        require(headers.get("Content-Length") == str(len(expected)) and body == expected,
+                "Full GET differs from the fixture")
+
+    def ranged(self, name, expected, start, end, value, presigned=False):
+        headers, body, elapsed = self.call("GET", 206, name, headers={"Range": value},
+                                           role="RO", presigned=presigned)
+        require(headers.get("Content-Range") == f"bytes {start}-{end}/{len(expected)}"
+                and headers.get("Content-Length") == str(end - start + 1)
+                and headers.get("Accept-Ranges") == "bytes" and body == expected[start:end + 1],
+                "Ranged GET headers or bytes differ from the fixture")
+        return body, elapsed
+
+    def exercise(self):
+        single, multi, denied = OBJECTS
+        conditional = {"Content-Type": CONTENT_TYPE, "If-None-Match": "*"}
+        self.call("PUT", 200, single, body=self.audio, headers=conditional)
+        self.call("PUT", 412, single, body=b"conflict", headers=conditional, error="PreconditionFailed")
+        self.call("PUT", 403, denied, body=b"read-only write must fail", headers=conditional,
+                  role="RO", error="AccessDenied")
+        self.call("HEAD", 404, denied)
+        cipher, parts = self.multipart()
+        before, after = PART_SIZE - 32768, PART_SIZE + 32767
+        fixtures = ((single, CONTENT_TYPE, self.audio), (multi, "application/octet-stream", b"".join(parts)))
+        checks = []
+        timings = {}
+        for name, content_type, expected in fixtures:
+            ranges = [(0, 1, "bytes=0-1"), (before, after, f"bytes={before}-{after}"),
+                      (len(expected) - 4096, len(expected) - 1, "bytes=-4096")]
+            headers, body, _ = self.call("HEAD", 200, name, role="RO")
+            require(headers.get("Content-Length") == str(len(expected))
+                    and headers.get("Content-Type") == content_type and not body, "HEAD metadata differs")
+            self.get(name, expected)
+            for selection in ranges:
+                self.ranged(name, expected, *selection)
+                checks.append((name, expected, selection))
+                timings[f"{name} {selection[2]}"] = []
+
+        encrypted = fixtures[1][2]
+        offset = 0
+        plaintext = bytearray()
+        for number, part in enumerate(parts, 1):
+            end = offset + len(part) - 1
+            body, _ = self.ranged(multi, encrypted, offset, end, f"bytes={offset}-{end}")
+            plaintext.extend(cipher.decrypt(body[:12], body[12:], number.to_bytes(4, "big")))
+            offset = end + 1
+        require(plaintext == self.audio, "Ranged AES-GCM multipart plaintext differs")
+
+        self.get(single, self.audio, presigned=True)
+        self.ranged(single, self.audio, 0, 1, "bytes=0-1", presigned=True)
+        for _ in range(SAMPLES):
+            for name, expected, selection in checks:
+                _, elapsed = self.ranged(name, expected, *selection)
+                timings[f"{name} {selection[2]}"].append(elapsed)
+        return timings
+
+
+def measure(probe):
+    require(probe.empty(), "Probe prefix was not empty before mutation")
+    try:
+        return probe.exercise()
+    finally:
+        probe.cleanup()
+
+
+def print_timings(timings):
+    rows = timings | {"All": [ms for samples in timings.values() for ms in samples]}
+    print("\n| Warm range | Requests | p50 ms | p95 ms |\n| --- | ---: | ---: | ---: |")
+    for label, samples in rows.items():
+        ordered = sorted(samples)
+        p50, p95 = (ordered[math.ceil(p * len(ordered)) - 1] for p in (0.50, 0.95))
+        print(f"| {label} | {len(ordered)} | {p50:.1f} | {p95:.1f} |")
+
+
+def stop(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    signal.signal(signal.SIGTERM, stop)
+    pairs = credentials(os.environ)
+    prefix = f"lanes/nntunesmoke{uuid.uuid4().hex}/outside-cloudflare/"
+    print(f"## Production Kofra smoke\n\n`{ORIGIN}/{BUCKET}` · path-style SigV4 · `{REGION}`"
+          f"\n\nSynthetic fixture prefix `{prefix}`", flush=True)
+    probe = Probe(pairs, prefix, fixture())
+    try:
+        timings = measure(probe)
+    finally:
+        probe.connection.close()
+    print("\nPassed RW PUT, conditional 412, checksummed AES-256-GCM multipart and ranged decrypt, "
+          "RO HEAD and byte-exact full GET, "
+          "byte-exact 206 ranges, presigned full and ranged GET, and RO write denial. "
+          "Verified HEAD 404 for all fixtures and empty scoped object and multipart listings.")
+    print("\nWarm time through the first response byte from the GitHub Actions runner.")
+    print_timings(timings)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as failure:
+        # SDK, XML and transport exceptions may contain a signed URL or provider text.
+        heading = str(failure) if isinstance(failure, ProofError) else type(failure).__name__
+        print(f"\nProduction Kofra smoke failed ({heading}).")
+        sys.exit(1)
