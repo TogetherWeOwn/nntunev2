@@ -17,6 +17,7 @@ from alerts_staging import NoRedirect
 
 ROOT = Path(__file__).resolve().parents[2]
 PROOF = "ts-nntunev2-cx5xx"
+PRODUCTION_PROOF = "ts-nntunev2-cx5xxprod"
 CONSUMER = "nntune-alerts-production"
 OWNER_VAR = "NNTUNE_5XX_ALERT_OWNER"
 REQUIRED = ("nntune-api", "nntune-web", "nntune-stream", "nntune-dropbox-production", "nntune-mail-relay")
@@ -104,6 +105,24 @@ def attachments(script, target, enabled):
     return True
 
 
+def owned(settings):
+    return any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
+               for binding in (settings.get("bindings") or []))
+
+
+def delete_proof_worker(name):
+    path = f"scripts/{name}"
+    if name == PRODUCTION_PROOF:
+        settings = api("GET", f"{path}/settings", missing=True)
+        if settings is None:
+            return
+        if not owned(settings):
+            raise RuntimeError("The production proof Worker name is already in use")
+    api("DELETE", path, missing=True)
+    if api("GET", f"{path}/settings", missing=True) is not None:
+        raise RuntimeError(f"Proof Worker still exists: {name}")
+
+
 def disarm():
     failed = []
     for script in REQUIRED + OPTIONAL:
@@ -111,15 +130,21 @@ def disarm():
             print(f"{script}: {'detached' if attachments(script, CONSUMER, False) else 'absent'}")
         except Exception:
             failed.append(script)
+    try:
+        delete_proof_worker(PRODUCTION_PROOF)
+        print(f"{PRODUCTION_PROOF}: absent")
+    except Exception:
+        failed.append(PRODUCTION_PROOF)
     if failed:
-        raise RuntimeError(f"Detachment unverified: {', '.join(failed)}")
+        raise RuntimeError(f"Rollback unverified: {', '.join(failed)}")
 
 
 def arm(directory):
     existing = api("GET", f"scripts/{CONSUMER}/settings", missing=True)
-    if existing is not None and not any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
-                                        for binding in (existing.get("bindings") or [])):
+    if existing is not None and not owned(existing):
         raise RuntimeError("The production consumer name is already in use")
+    if api("GET", f"scripts/{PRODUCTION_PROOF}/settings", missing=True) is not None:
+        raise RuntimeError("A production proof Worker is still present. Run disarm before arming.")
     for script in REQUIRED + OPTIONAL:
         settings = api("GET", f"scripts/{script}/script-settings", missing=script in OPTIONAL)
         if settings and any(t["service"] == CONSUMER for t in (settings.get("tail_consumers") or [])):
@@ -131,6 +156,7 @@ def arm(directory):
             if not present and script in REQUIRED:
                 raise RuntimeError(f"Required Worker disappeared: {script}")
             print(f"{script}: {'attached' if present else 'absent'}")
+        proof(directory, production=True)
     except Exception:
         disarm()
         raise
@@ -162,57 +188,63 @@ def wait_for(check, seconds, failure):
     raise RuntimeError(failure)
 
 
-def proof(directory):
-    tail = f"{PROOF}-alerts"
+def proof(directory, *, production=False):
+    script = PRODUCTION_PROOF if production else PROOF
+    tail = CONSUMER if production else f"{PROOF}-alerts"
+    disposable = (script,) if production else (script, tail)
     subdomain = api("GET", "subdomain").get("subdomain", "")
     if not re.fullmatch(r"[a-z0-9-]+", subdomain):
         raise RuntimeError("No Workers.dev subdomain")
-    for name in (PROOF, tail):
+    for name in disposable:
         if api("GET", f"scripts/{name}/settings", missing=True) is not None:
             raise RuntimeError(f"Test site already exists: {name}")
-    origin = f"https://{PROOF}.{subdomain}.workers.dev"
+    origin = f"https://{script}.{subdomain}.workers.dev"
     key = secrets.token_urlsafe(32)
     try:
-        consumer(directory, tail, "test")
+        if not production:
+            consumer(directory, tail, "test")
         config = f"""
+[vars]
+PROBE_SCRIPT = "{script}"
+{OWNER_VAR} = "true"
 [[durable_objects.bindings]]
 name = "BURSTS"
 class_name = "Worker5xxBurst"
 script_name = "{tail}"
 """
-        producer = (directory, PROOF, "worker-5xx-proof.mjs", config, {"PROBE_KEY": key})
+        producer = (directory, script, "worker-5xx-proof.mjs", config, {"PROBE_KEY": key})
         deploy(*producer, public=True)
-        if not attachments(PROOF, tail, True):
+        if not attachments(script, tail, True):
             raise RuntimeError("Test producer missing before attachment")
-        deploy(*producer, public=True)
-        settings = api("GET", f"scripts/{PROOF}/script-settings")
-        if [item["service"] for item in (settings.get("tail_consumers") or [])] != [tail]:
-            raise RuntimeError("Producer redeploy changed its Tail attachment")
+        if not production:
+            deploy(*producer, public=True)
+            settings = api("GET", f"scripts/{script}/script-settings")
+            if [item["service"] for item in (settings.get("tail_consumers") or [])] != [tail]:
+                raise RuntimeError("Producer redeploy changed its Tail attachment")
         wait_for(lambda: probe(origin, key, "/")[0] == 204, 60, "Test site did not become ready")
-        if probe(origin, key, "/burst")[0] != 503 or probe(origin, key, "/receipt") != (200, b"null"):
-            raise RuntimeError("First 503 did not leave the receipt empty")
+        status, previous = probe(origin, key, "/receipt")
+        if status != 200 or not re.fullmatch(rb"null|[1-9][0-9]{12}", previous):
+            raise RuntimeError("Could not establish the synthetic delivery baseline")
         if probe(origin, key, "/burst")[0] != 503:
-            raise RuntimeError("Second synthetic response did not return 503")
+            raise RuntimeError("Synthetic response did not return 503")
 
         def accepted():
             status, body = probe(origin, key, "/receipt")
-            return status == 200 and re.fullmatch(rb"[1-9][0-9]{12}", body)
+            if status == 200 and body != previous and re.fullmatch(rb"[1-9][0-9]{12}", body):
+                return int(body)
 
-        wait_for(accepted, 120, "No confirmed Discord delivery after the two 503 responses")
-        print("Discord accepted the synthetic alert")
+        receipt = wait_for(accepted, 120, "No confirmed Discord delivery after one 503 response")
+        print(f"Discord accepted the {script} synthetic 503 alert (receipt {receipt} ms UTC)")
     finally:
         failed = []
-        for name in (PROOF, tail):
+        for name in disposable:
             try:
-                path = f"scripts/{name}"
-                api("DELETE", path, missing=True)
-                if api("GET", f"{path}/settings", missing=True) is not None:
-                    failed.append(name)
+                delete_proof_worker(name)
             except Exception:
                 failed.append(name)
         if failed:
             raise RuntimeError(f"Test site cleanup failed: {', '.join(failed)}")
-        print("Verified both test site Workers deleted")
+        print(f"Verified disposable Workers deleted: {', '.join(disposable)}")
 
 
 if __name__ == "__main__":

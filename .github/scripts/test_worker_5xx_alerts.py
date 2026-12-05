@@ -5,6 +5,9 @@ from urllib.error import HTTPError
 import worker_5xx_alerts as alerts
 
 
+OWNED = {"bindings": [{"name": alerts.OWNER_VAR, "text": "true"}]}
+
+
 class AttachmentsTest(unittest.TestCase):
     def test_round_trip_preserves_other_consumers(self):
         other = {"service": "other", "environment": "production"}
@@ -26,16 +29,16 @@ class AttachmentsTest(unittest.TestCase):
 
     def test_partial_arm_rolls_back_every_worker_even_if_detaching_one_fails(self):
         scripts = alerts.REQUIRED + alerts.OPTIONAL
-        owned = {"bindings": [{"name": alerts.OWNER_VAR, "text": "true"}]}
 
         def mutate_attachment(script, _, enabled):
             if (script, enabled) in {("nntune-stream", True), ("nntune-api", False)}:
                 raise RuntimeError()
             return script in alerts.REQUIRED
 
-        with (patch.object(alerts, "api", return_value=owned), patch.object(alerts, "consumer"),
+        with (patch.object(alerts, "api", side_effect=[OWNED, None, *([{}] * len(scripts)), None]),
+              patch.object(alerts, "consumer"),
               patch.object(alerts, "attachments", side_effect=mutate_attachment) as mutate):
-            with self.assertRaisesRegex(RuntimeError, "Detachment unverified: nntune-api"):
+            with self.assertRaisesRegex(RuntimeError, "Rollback unverified: nntune-api"):
                 alerts.arm(None)
         self.assertEqual([call.args for call in mutate.call_args_list],
                          [(script, alerts.CONSUMER, True) for script in scripts[:3]]
@@ -43,13 +46,69 @@ class AttachmentsTest(unittest.TestCase):
 
     def test_arm_requires_the_production_mail_relay(self):
         with patch.object(alerts, "api", return_value={}) as client:
-            client.side_effect = [None] + [{}] * (len(alerts.REQUIRED) - 1) + [RuntimeError("mail unavailable")]
+            client.side_effect = [None, None] + [{}] * (len(alerts.REQUIRED) - 1) + [RuntimeError("mail unavailable")]
             with patch.object(alerts, "consumer") as deploy:
                 with self.assertRaisesRegex(RuntimeError, "mail unavailable"):
                     alerts.arm(None)
             self.assertEqual(client.call_args.args, ("GET", "scripts/nntune-mail-relay/script-settings"))
             self.assertFalse(client.call_args.kwargs["missing"])
             deploy.assert_not_called()
+
+    def test_failed_production_proof_rolls_back_attachments(self):
+        settings = [None, None, *([{}] * len(alerts.REQUIRED + alerts.OPTIONAL))]
+        with (patch.object(alerts, "api", side_effect=settings), patch.object(alerts, "consumer"),
+              patch.object(alerts, "attachments", return_value=True),
+              patch.object(alerts, "proof", side_effect=RuntimeError("Delivery missing")) as proof,
+              patch.object(alerts, "disarm") as disarm):
+            with self.assertRaisesRegex(RuntimeError, "Delivery missing"):
+                alerts.arm(None)
+        proof.assert_called_once_with(None, production=True)
+        disarm.assert_called_once_with()
+
+    def test_production_proof_sends_one_503_and_cleans_up_only_the_producer(self):
+        script = alerts.PRODUCTION_PROOF
+        path = f"scripts/{script}"
+        old = b"1796445800000"
+        new = b"1796446100000"
+
+        def wait_for(check, _, failure):
+            for _ in range(2):
+                if receipt := check():
+                    return receipt
+            raise RuntimeError(failure)
+
+        with (patch.object(alerts, "api", side_effect=[{"subdomain": "test"}, None, OWNED, None, None]) as api,
+              patch.object(alerts, "deploy") as deploy,
+              patch.object(alerts, "attachments", return_value=True) as attach,
+              patch.object(alerts, "wait_for", side_effect=wait_for),
+              patch.object(alerts, "probe", side_effect=[
+                  (204, b""), (200, old), (503, b""), (200, old), (200, new),
+              ]) as probe, patch("builtins.print") as output):
+            alerts.proof(None, production=True)
+        deploy.assert_called_once()
+        attach.assert_called_once_with(script, alerts.CONSUMER, True)
+        self.assertEqual([call.args[-1] for call in probe.call_args_list],
+                         ["/", "/receipt", "/burst", "/receipt", "/receipt"])
+        self.assertEqual([call.args for call in api.call_args_list], [
+            ("GET", "subdomain"), ("GET", f"{path}/settings"),
+            ("GET", f"{path}/settings"), ("DELETE", path),
+            ("GET", f"{path}/settings"),
+        ])
+        self.assertIn(new.decode(), output.call_args_list[0].args[0])
+
+    def test_existing_production_probe_stops_arm_before_deploy(self):
+        with (patch.object(alerts, "api", side_effect=[None, OWNED]),
+              patch.object(alerts, "consumer") as consumer):
+            with self.assertRaisesRegex(RuntimeError, "Run disarm before arming"):
+                alerts.arm(None)
+        consumer.assert_not_called()
+
+    def test_disarm_refuses_to_delete_an_unowned_production_probe(self):
+        with (patch.object(alerts, "attachments", return_value=True),
+              patch.object(alerts, "api", return_value={}) as api):
+            with self.assertRaisesRegex(RuntimeError, rf"Rollback unverified: {alerts.PRODUCTION_PROOF}"):
+                alerts.disarm()
+        api.assert_called_once_with("GET", f"scripts/{alerts.PRODUCTION_PROOF}/settings", missing=True)
 
     def test_probe_uses_a_dedicated_user_agent(self):
         with patch.object(alerts, "OPEN") as open_url:
