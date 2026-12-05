@@ -88,7 +88,11 @@ jobs:
         run: |
           python3.12 -m venv "$RUNNER_TEMP/ci-python"
           "$RUNNER_TEMP/ci-python/bin/pip" --isolated install --no-deps --only-binary=:all: --require-hashes \
-            -r /dev/stdin <<<'PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc'
+            -r /dev/stdin <<'REQUIREMENTS'
+          PyYAML==6.0.3 \
+            --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc \
+            --hash=sha256:9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28
+          REQUIREMENTS
           echo "$RUNNER_TEMP/ci-python/bin" >> "$GITHUB_PATH"
       - name: Reject added direct PR SHA reads
         env:

@@ -149,6 +149,19 @@ class TrustedPRRunnerTests(unittest.TestCase):
     boat_switch = "vars.CI_HEAVY_RUNNER == 'boat' && 'boat'"
     non_pr = f"{boat_guard} && {boat_switch}"
 
+    def test_planner_pins_scanner_wheels_for_both_runner_architectures(self):
+        jobs = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        scanner = next(step["run"] for step in jobs["ci-commits"]["steps"]
+                       if step.get("name") == "Install the pinned workflow YAML scanner")
+        self.assertIn("--no-deps --only-binary=:all: --require-hashes", scanner)
+        self.assertIn("PyYAML==6.0.3", scanner)
+        for arch, digest in {
+            "x86_64": "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
+            "aarch64": "9149cad251584d5fb4981be1ecde53a1ca46c891a79788c0df828d2f166bda28",
+        }.items():
+            with self.subTest(arch=arch):
+                self.assertIn(f"--hash=sha256:{digest}", scanner)
+
     def test_runner_selection_stays_scoped_to_trusted_prs(self):
         accounts = "fromJSON('[\"Rick7C2\", \"togetherweown[bot]\"]')"
         guard = (
