@@ -14,7 +14,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const { validateReceipt, artifactName, verifyPromotion } = require("./release-promotion-proof.cjs");
+const { validateReceipt, artifactName, verifyPromotion, verifyFeature } = require("./release-promotion-proof.cjs");
 const { buildRequest } = require("./release-request.cjs");
 
 const REPO = "TogetherWeOwn/nntunev2";
@@ -139,6 +139,7 @@ describe("release retry and repair wiring", () => {
     path.join(root, ".github/workflows/deploy-production.yml"),
     "utf8",
   );
+  const featureArm = fs.readFileSync(path.join(root, ".github/workflows/production-feature-arm.yml"), "utf8");
 
   it("retries the CalVer plan before refusing to publish", () => {
     assert.match(release, /Plan the CalVer release \(retry\)/);
@@ -169,6 +170,20 @@ describe("release retry and repair wiring", () => {
 
   it("refuses to record a receipt whose version id is not a lowercase UUID", () => {
     assert.match(deployProduction, /Invalid production promotion receipt identity/);
+  });
+
+  it("isolates feature receipt and publication from production recovery", () => {
+    const [production, receipt, publisher, recovery] = featureArm.split(/^  (?:release-receipt|release|recover):\n/m);
+    assert.match(receipt, /needs: production/);
+    assert.deepEqual(JSON.parse(receipt.match(/fromJSON\('([^']+)'\)/)[1]), [
+      "app-migrate", "api-arm", "api-disarm", "stream-arm", "stream-disarm", "mb-deploy", "mb-disarm",
+    ]);
+    assert.match(receipt, /permissions: \{\}/);
+    assert.match(publisher, /needs: release-receipt/);
+    assert.match(publisher, /uses: \$\/\.github\/workflows\/release\.yml/);
+    assert.match(publisher, /feature_phase: \$\{\{ inputs\.phase \}\}/);
+    assert.match(recovery, /needs: production/);
+    assert.doesNotMatch(production, /needs: release/);
   });
 });
 
@@ -206,6 +221,12 @@ describe("verifyPromotion", () => {
     '        \"run_id\": os.environ[\"FAKE_RUN_ID\"],',
     '        \"run_attempt\": os.environ[\"FAKE_ATTEMPT\"],',
     "    }",
+    '    phase = os.environ.get("FAKE_PHASE")',
+    "    if phase:",
+    '        receipt.update(workflow=".github/workflows/production-feature-arm.yml",',
+    '            job="Apply the protected production phase",',
+    '            phase="api-arm" if os.environ["FAKE_SCENARIO"] == "wrong-phase" else phase)',
+    '        receipt.pop("promoted_version_id")',
     "    buf = io.BytesIO()",
     "    with zipfile.ZipFile(buf, \"w\") as archive:",
     "        # ZipInfo fixes the timestamp so listing and download use identical bytes.",
@@ -224,20 +245,23 @@ describe("verifyPromotion", () => {
     "        fail(\"unexpected route \" + route)",
     "    rest = route[len(prefix):]",
     "    scenario = os.environ.get(\"FAKE_SCENARIO\", \"ok\")",
+    '    phase = os.environ.get("FAKE_PHASE")',
+    '    filename = "production-feature-arm.yml" if phase else "deploy-production.yml"',
+    '    workflow = ".github/workflows/" + filename',
     "    head_sha = os.environ.get(\"FAKE_HEAD_SHA\", \"\")",
     "    run_id = os.environ.get(\"FAKE_RUN_ID\", \"\")",
     "    attempt = os.environ.get(\"FAKE_ATTEMPT\", \"\")",
     "    sha = os.environ.get(\"FAKE_SHA\", \"\")",
     "    repo_id = int(os.environ.get(\"FAKE_REPO_ID\", \"0\") or \"0\")",
-    "    if rest == \"workflows/deploy-production.yml\":",
+    '    if rest == "workflows/" + filename:',
     "        return respond({\"id\": 999001,",
-    '            \"path\": \".github/workflows/deploy-production.yml\",',
+    '            "path": workflow,',
     '            \"state\": \"active\"})',
     "    if rest == \"runs/\" + run_id + \"/attempts/\" + attempt:",
     "        event = \"push\" if scenario == \"wrong-event\" else \"workflow_dispatch\"",
     "        return respond({\"id\": int(run_id), \"run_attempt\": int(attempt),",
     "            \"workflow_id\": 999001,",
-    '            \"path\": \".github/workflows/deploy-production.yml\",',
+    '            "path": workflow,',
     "            \"repository\": {\"full_name\": repo, \"id\": repo_id},",
     "            \"head_repository\": {\"full_name\": repo, \"id\": repo_id},",
     '            \"head_branch\": \"main\", \"head_sha\": head_sha,',
@@ -265,18 +289,33 @@ describe("verifyPromotion", () => {
     '                    \"number\": number}',
     "                    for name, number in steps],",
     "            }]",
+    "        if phase:",
+    '            readback = os.environ["FAKE_FEATURE_READBACK"]',
+    '            jobs[0]["name"] = "Apply the protected production phase"',
+    '            jobs[0]["steps"] = [',
+    '                {"name": "Recheck protected authorization under the mutation lock",',
+    '                 "number": 2, "status": "completed", "conclusion": "success"},',
+    '                {"name": readback, "number": 12, "status": "completed",',
+    '                 "conclusion": "skipped" if scenario == "skipped-readback" else "success"},',
+    '            ]',
+    '            if scenario != "missing-receipt-job":',
+    '                jobs.append(dict(jobs[0], id=777002, name="Record the production feature release",',
+    '                    steps=[{"name": name, "number": number, "status": "completed", "conclusion": "success"}',
+    '                        for number, name in enumerate(["Record the verified production feature phase",',
+    '                            "Upload production feature release proof"], start=2)]))',
     "        return respond({\"total_count\": len(jobs), \"jobs\": jobs})",
     "    if rest == \"runs/\" + run_id + \"/artifacts\":",
     "        if scenario == \"no-artifact\":",
     "            return respond({\"total_count\": 0, \"artifacts\": []})",
     "        data = build_zip()",
     '        producer_sha = sha if scenario == "wrong-artifact-producer-sha" else head_sha',
+    '        prefix = "production-feature-" + phase if phase else "production-promotion"',
     "        return respond({\"total_count\": 1, \"artifacts\": [{",
     "            \"id\": 555001,",
-    "            \"name\": \"production-promotion-\" + sha + \"-\" + run_id + \"-\" + attempt,",
+    '            "name": prefix + "-" + sha + "-" + run_id + "-" + attempt,',
     "            \"expired\": False, \"size_in_bytes\": len(data),",
     '            \"expires_at\": \"2030-01-01T00:00:00Z\",',
-    '            "digest": "sha256:" + hashlib.sha256(data).hexdigest(),',
+    '            "digest": "sha256:" + ("0" * 64 if scenario == "wrong-digest" else hashlib.sha256(data).hexdigest()),',
     "            \"workflow_run\": {\"id\": int(run_id), \"repository_id\": repo_id,",
     "                \"head_repository_id\": repo_id,",
     '                \"head_branch\": \"main\", \"head_sha\": producer_sha},',
@@ -290,7 +329,7 @@ describe("verifyPromotion", () => {
     "",
   ].join("\n");
 
-  function withFakeGithub(scenario, fn) {
+  function withFakeGithub(scenario, fn, phase = "", readback = "") {
     const headSha = execSync("git rev-parse origin/main", { cwd: root, encoding: "utf8" }).trim();
     assert.match(headSha, /^[0-9a-f]{40}$/);
     assert.notEqual(headSha, SHA);
@@ -299,7 +338,7 @@ describe("verifyPromotion", () => {
     for (const name of ["PATH", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID",
       "PROMOTION_RUN_ID", "PROMOTION_RUN_ATTEMPT",
       "FAKE_REPO", "FAKE_REPO_ID", "FAKE_HEAD_SHA", "FAKE_RUN_ID",
-      "FAKE_ATTEMPT", "FAKE_SHA", "FAKE_VERSION_ID", "FAKE_SCENARIO"]) {
+      "FAKE_ATTEMPT", "FAKE_SHA", "FAKE_VERSION_ID", "FAKE_SCENARIO", "FAKE_PHASE", "FAKE_FEATURE_READBACK"]) {
       saved[name] = process.env[name];
     }
     try {
@@ -317,14 +356,16 @@ describe("verifyPromotion", () => {
         FAKE_HEAD_SHA: headSha,
         FAKE_RUN_ID: RUN_ID,
         FAKE_ATTEMPT: ATTEMPT,
-        FAKE_SHA: SHA,
+        FAKE_SHA: phase && scenario !== "wrong-head" ? headSha : SHA,
         FAKE_VERSION_ID: VERSION_ID,
         FAKE_SCENARIO: scenario,
+        FAKE_PHASE: phase,
+        FAKE_FEATURE_READBACK: readback,
       });
       const previous = process.cwd();
       process.chdir(root);
       try {
-        return fn();
+        return fn(process.env.FAKE_SHA);
       } finally {
         process.chdir(previous);
       }
@@ -391,4 +432,62 @@ describe("verifyPromotion", () => {
       /missing or ambiguous deploy-production job/,
     );
   });
+
+  const featureReadbacks = [
+    ["app-migrate", "Apply the authorized app database change inside the reviewed backup window"],
+    ["api-arm", "Deploy the API arm state, read it back and smoke the apex"],
+    ["api-disarm", "Deploy the API arm state, read it back and smoke the apex"],
+    ["stream-arm", "Deploy the Stream playback state and read it back"],
+    ["stream-disarm", "Deploy the Stream playback state and read it back"],
+    ["mb-deploy", "Deploy the private MusicBrainz Worker and verify its version"],
+    ["mb-disarm", "Deploy the private MusicBrainz Worker and verify its version"],
+  ];
+
+  it("uses the production workflow's actual readback and receipt step names", () => {
+    const workflow = fs.readFileSync(path.join(root, ".github/workflows/production-feature-arm.yml"), "utf8");
+    const production = workflow.split("\n  production:\n")[1].split("\n  release-receipt:\n")[0];
+    const receipt = workflow.split("\n  release-receipt:\n")[1].split("\n  release:\n")[0];
+    for (const name of new Set([
+      "Recheck protected authorization under the mutation lock",
+      ...featureReadbacks.map(([, readback]) => readback),
+    ])) {
+      assert.ok(production.includes("      - name: " + name + "\n"), "Missing production step " + name);
+    }
+    for (const name of ["Record the verified production feature phase", "Upload production feature release proof"]) {
+      assert.ok(receipt.includes("      - name: " + name + "\n"), "Missing receipt step " + name);
+    }
+  });
+
+  function featureProof(scenario, [phase, readback]) {
+    return withFakeGithub(scenario, (sha) => verifyFeature({
+      repo: REPO, sha, phase, runId: RUN_ID, attempt: ATTEMPT,
+    }), phase, readback);
+  }
+
+  for (const [phase, readback] of featureReadbacks) {
+    it("plans the exact SHA proven by a successful " + phase, () => {
+      const evidence = featureProof("ok", [phase, readback]);
+      const { sha } = evidence.receipt;
+      const { input } = buildRequest({ ...evidence, sha, sections: [] });
+      assert.equal(evidence.receipt.phase, phase);
+      assert.equal(input.sha, sha);
+      assert.equal(input.operation, "production-" + RUN_ID + "-" + ATTEMPT);
+      assert.equal(input.evidence.workflow, ".github/workflows/production-feature-arm.yml");
+      assert.deepEqual(input.evidence.jobs, ["Apply the protected production phase", "Record the production feature release"]);
+    });
+  }
+
+  for (const [scenario, refusal] of [
+    ["wrong-head", /SHA differs/],
+    ["wrong-event", /wrong repository, workflow, main producer, run or attempt/],
+    ["skipped-readback", /must succeed in order/],
+    ["missing-receipt-job", /missing or ambiguous Record the production feature release job/],
+    ["no-artifact", /missing or ambiguous attempt-bound artifact/],
+    ["wrong-phase", /receipt does not bind/],
+    ["wrong-digest", /receipt archive digest differs/],
+  ]) {
+    it("refuses feature publication for " + scenario, () => {
+      assert.throws(() => featureProof(scenario, featureReadbacks[2]), refusal);
+    });
+  }
 });
