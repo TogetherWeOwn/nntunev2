@@ -793,9 +793,11 @@ leaves it redeemable, a committed revocation beats an in-flight
 redemption, and deleting the redeemed account never frees the code.
 Every invalid code — unknown, expired, revoked, spent, email-mismatch
 or the issuer's own email — gets the same generic signup error.
-Flipping `INVITES_REQUIRED` on stays the last operator step, after
-the bootstrap above and after a first invite has been issued and
-redeemed end-to-end in that environment.
+Signup refuses issuerless codes except for the protected owner
+invitation. Private first launch keeps `PRODUCTION_INVITES_REQUIRED=true`
+through owner enrollment. Verify that the live API requires invites
+before removing Cloudflare Access. See the
+[protected first-launch runbook](ops/personal-production.md).
 
 `POST /v1/admin/invites/batch` accepts a JSON object with `count` (1–50)
 and optional `expires_in_days` (the same bounds and default as single issue).
