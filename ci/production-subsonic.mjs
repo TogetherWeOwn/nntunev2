@@ -1,45 +1,26 @@
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual as equal } from 'node:util';
-import {
-  API, DOMAIN, HEX, SHA, UUID, cloudflare, listing, serving, requireMatch as require,
-} from './production-first-launch-provider.mjs';
+import { pathToFileURL } from 'node:url';
+import { productionSmokeAccess } from '../bin/smoke.mjs';
+import { API, DOMAIN, HEX, SHA, UUID, cloudflare, listing, serving, requireMatch as require } from './production-first-launch-provider.mjs';
 
 const STREAM = 'nntune-stream';
 const ROUTE = DOMAIN + '/rest/*';
 const FLAG = 'SUBSONIC_REST_ENABLED';
 const PEPPER = 'SUBSONIC_INDEX_PEPPER';
 const COLLECTION = '/v1/subsonic-credentials';
-const START = Date.parse('2026-12-05T18:00:00Z');
 const hash = value => createHash('sha256').update(value).digest('hex');
-const good = response => response.status === 200 && response.document?.['subsonic-response']?.status === 'ok';
-const error = (response, code) => response.status === 200 &&
-  response.document?.['subsonic-response']?.status === 'failed' &&
-  response.document['subsonic-response'].error?.code === code;
+function pingResult(response, code) {
+  const document = response.document?.['subsonic-response'];
+  return response.status === 200 && (code === undefined ? document?.status === 'ok' :
+    document?.status === 'failed' && document.error?.code === code);
+}
 const isPrivate = response => ['private', 'no-store'].every(directive =>
   response.headers.get('cache-control')?.toLowerCase().split(',').map(part => part.trim()).includes(directive));
 
-function validate(env, now) {
-  const { SUBSONIC_PHASE: phase, PRODUCTION_SUBSONIC_PLAN: raw } = env;
-  require(['activate', 'rollback'].includes(phase) && phase === env.PRODUCTION_SUBSONIC_MODE &&
-    env.GITHUB_RUN_ATTEMPT === '1' && env.GITHUB_REF === 'refs/heads/main' && SHA.test(env.SUBSONIC_DISPATCH_SHA) &&
-    env.SUBSONIC_DISPATCH_SHA === env.PRODUCTION_SUBSONIC_WORKFLOW_SHA && now >= START &&
-    hash(raw) === env.PRODUCTION_SUBSONIC_PLAN_SHA256, 'Protected phase, plan or change window differs');
-  const plan = JSON.parse(raw);
-  require(UUID.test(plan.attempt) && SHA.test(plan.build) &&
-    [plan.api_off, plan.stream].every(pin => UUID.test(pin?.id) && UUID.test(pin?.version)) &&
-    UUID.test(plan.fixture?.track) && Number.isSafeInteger(plan.fixture.bytes) &&
-    plan.fixture.bytes >= 4096 && /^[0-9a-f]{64}$/.test(plan.fixture.prefix_sha256) &&
-    Date.parse(plan.music_proof_at) >= START && Date.parse(plan.music_proof_at) <= now &&
-    ['music_proof', 'access_off_proof', 'lane_proof', 'staging_proof', 'ci_run', 'release_review'].every(name =>
-      typeof plan[name] === 'string' && plan[name].trim().length > 0 && plan[name].length <= 512),
-  'Sealed release pins or evidence are incomplete');
-  return plan;
-}
-
-function productionHttp(request, session, log) {
-  async function send(label, path, { method = 'GET', headers = {}, body } = {}, host = DOMAIN, limit = 131072) {
-    const response = await request('https://' + host + path, {
+function productionHttp(request, session, access, log) {
+  async function send(label, path, { method = 'GET', headers, body, limit = 131072 } = {}) {
+    const response = await request('https://' + DOMAIN + path, {
       method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(15_000),
     });
     const chunks = [];
@@ -51,48 +32,80 @@ function productionHttp(request, session, log) {
     }
     const bytes = Buffer.concat(chunks, size);
     const media = response.headers.get('content-type')?.split(';')[0];
-    const document = media === 'application/json' ? JSON.parse(bytes.toString('utf8')) : null;
     log({ operation: label, status: response.status });
-    return { status: response.status, document, media, bytes, headers: response.headers };
+    return { status: response.status, document: media === 'application/json' ? JSON.parse(bytes) : null, media, bytes, headers: response.headers };
   }
   function owner(method, suffix = '', payload) {
     require(/^[!-~]{16,8192}$/.test(session ?? '') && !session.includes(';'), 'Fresh protected member session required');
     return send('credential-' + method.toLowerCase(), COLLECTION + suffix, {
-      method, headers: { Origin: 'https://' + DOMAIN, Cookie: '__Host-nntune-session=' + session,
+      method, headers: { ...access, Origin: 'https://' + DOMAIN, Cookie: '__Host-nntune-session=' + session,
         'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     });
   }
-  function rest(label, apiKey, track) {
+  function rest(label, apiKey, track, access = {}) {
+    if (!apiKey) return send(label, '/rest/ping.view?v=1.16.1&c=nntune-rank159&f=json');
     const body = new URLSearchParams({ v: '1.16.1', c: 'nntune-rank159', f: 'json' });
-    if (apiKey) body.set('apiKey', apiKey);
-    if (track) body.set('id', track);
-    const path = track ? '/rest/stream.view' : '/rest/ping.view';
-    const headers = track ? { Range: 'bytes=0-4095' } : {};
-    return send(label, path, { method: 'POST', headers, body }, DOMAIN, track ? 4096 : 131072);
+    body.set('apiKey', apiKey);
+    if (!track) return send(label, '/rest/ping.view', { method: 'POST', headers: access, body });
+    body.set('id', track);
+    return send(label, '/rest/stream.view', { method: 'POST', headers: { Range: 'bytes=0-4095' }, body, limit: 4096 });
   }
   return { send, owner, rest };
 }
 
-export async function run(env, { request = fetch, now = Date.now(), log = console.log } = {}) {
-  if (!env.SUBSONIC_PHASE || env.SUBSONIC_PHASE === 'dry-run') return log({ phase: 'dry-run', writes: 0 });
-  const plan = validate(env, now);
-  const tag = 'rank159-' + hash(env.PRODUCTION_SUBSONIC_PLAN).slice(0, 20);
-  const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone } = env;
+export async function run(env, { request = fetch, log = console.log } = {}) {
+  const phase = env.SUBSONIC_PHASE ?? 'dry-run';
+  if (phase === 'dry-run') return log({ phase, writes: 0 });
+  const { CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone, PRODUCTION_SUBSONIC_PLAN: raw } = env;
+  const digest = hash(raw);
+  require(['activate', 'rollback'].includes(phase) && phase === env.PRODUCTION_SUBSONIC_MODE && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_REF === 'refs/heads/main' && digest === env.PRODUCTION_SUBSONIC_PLAN_SHA256, 'Protected phase or plan differs');
+  const plan = JSON.parse(raw);
+  require(plan.workflow === env.SUBSONIC_DISPATCH_SHA && SHA.test(plan.workflow) && UUID.test(plan.attempt) && SHA.test(plan.build) &&
+    [plan.api_off, plan.stream].every(pin => UUID.test(pin?.id) && UUID.test(pin?.version)) && UUID.test(plan.fixture?.track),
+    'Release pins or playback track are incomplete');
+  const tag = 'rank159-' + digest.slice(0, 20);
   require(HEX.test(account) && HEX.test(zone), 'Cloudflare production pins missing');
-  const edge = cloudflare(env.PRODUCTION_EDGE_API_TOKEN, request);
-  const deploy = cloudflare(env.PRODUCTION_API_DEPLOY_TOKEN, request);
-  const patch = cloudflare(env.PRODUCTION_API_DEPLOY_TOKEN, (url, options) => request(url, {
-    ...options, headers: { ...options.headers, 'Content-Type': 'application/merge-patch+json' },
-  }));
-  const patchLatest = (bindings, label) => patch(workers + '/workers/' + API + '/versions/latest', 'PATCH',
-    { env: bindings, annotations: { 'workers/tag': label } });
+  const edge = cloudflare(env.PRODUCTION_SUBSONIC_EDGE_TOKEN, request);
+  const deploy = cloudflare(env.PRODUCTION_API_DEPLOY_TOKEN, (url, options) => {
+    if (options.method === 'PATCH') options.headers['Content-Type'] = 'application/merge-patch+json';
+    return request(url, options);
+  });
   const workers = '/accounts/' + account + '/workers';
   const script = workers + '/scripts/' + API;
   const routesPath = '/zones/' + zone + '/workers/routes';
-  const { result: owner } = await edge('/zones/' + zone);
-  require(owner?.name === DOMAIN && owner.status === 'active' && owner.account?.id === account, 'Cloudflare zone ownership differs');
-  const http = productionHttp(request, env.PRODUCTION_SUBSONIC_SESSION, log);
+  const patchLatest = (env, label) => deploy(workers + '/workers/' + API + '/versions/latest', 'PATCH', { env, annotations: { 'workers/tag': label } });
+  const { id: accessId, secret } = productionSmokeAccess(env);
+  const access = { 'CF-Access-Client-Id': accessId, 'CF-Access-Client-Secret': secret };
+  const http = productionHttp(request, env.PRODUCTION_SUBSONIC_SESSION, access, log);
   const result = async path => (await edge(path)).result;
+  const zoneInfo = await result('/zones/' + zone);
+  require(zoneInfo?.id === zone && zoneInfo.name === DOMAIN && zoneInfo.status === 'active' && zoneInfo.account?.id === account,
+    'Cloudflare zone ownership differs');
+  const appPath = '/accounts/' + account + '/access/apps';
+  const exactScope = (app, path) => app.domain === path && app.type === 'self_hosted' &&
+    (app.self_hosted_domains ?? []).every(domain => domain === path) && (app.destinations ?? []).every(item => item.uri === path);
+  const bypass = { name: tag, decision: 'bypass', precedence: 1,
+    include: [{ everyone: {} }], exclude: [], require: [] };
+  const policiesFor = async app => (await listing(edge, appPath + '/' + app.id + '/policies')).sort((a, b) => a.id.localeCompare(b.id));
+  const denied = reply => {
+    const target = URL.parse(reply.headers.get('location') ?? '');
+    return reply.status === 302 && target?.protocol === 'https:' &&
+      target.hostname.endsWith('.cloudflareaccess.com') && target.pathname.startsWith('/cdn-cgi/access/login/');
+  };
+  async function accessState() {
+    const apps = await listing(edge, appPath);
+    const apex = apps.filter(app => app.name === 'NNTune personal production');
+    const owned = apps.filter(app => app.name === tag);
+    require(apex.length === 1 && UUID.test(apex[0].id) && exactScope(apex[0], DOMAIN) &&
+      owned.length <= 1 && owned.every(app => UUID.test(app.id) && exactScope(app, ROUTE)), 'Unexpected Access scope');
+    const [rest] = owned;
+    const restPolicies = rest ? await policiesFor(rest) : [];
+    require(restPolicies.length <= 1 && restPolicies.every(row => row.reusable === false &&
+      Object.entries(bypass).every(([key, value]) => equal(row[key], value))),
+      'Unexpected REST Access policy');
+    return { app: apex[0], policies: await policiesFor(apex[0]), rest, restPolicies };
+  }
   const live = async name => {
     const { id, version } = await serving(edge, account, name);
     return { id, version };
@@ -106,96 +119,54 @@ export async function run(env, { request = fetch, now = Date.now(), log = consol
   const bindingMap = details => new Map(details.resources.bindings.map(binding => [binding.name, binding]));
   const routes = async () => {
     const rows = await result(routesPath);
-    require(Array.isArray(rows) && rows.every(row => HEX.test(row.id) && typeof row.pattern === 'string'),
-      'Routes unavailable');
-    const matches = rows.filter(row => row.pattern === ROUTE);
-    require(matches.length <= 1 && matches.every(row => row.script === API), 'Unexpected REST route');
-    return { ordinary: rows.filter(row => row.pattern !== ROUTE).sort((a, b) => a.id.localeCompare(b.id)),
-      rest: matches[0]?.id };
+    require(Array.isArray(rows) && rows.every(row => HEX.test(row.id) && typeof row.pattern === 'string'), 'Routes unavailable');
+    const scoped = rows.filter(row => row.pattern === ROUTE);
+    require(scoped.length <= 1 && scoped.every(row => row.script === API), 'Unexpected REST route');
+    return { ordinary: rows.filter(row => row.pattern !== ROUTE).sort((a, b) => a.id.localeCompare(b.id)), rest: scoped[0]?.id };
   };
   async function latest() {
     const { items } = await result(script + '/versions?deployable=true');
-    require(Array.isArray(items) && items.length > 0 && items.every(row =>
-      UUID.test(row.id) && typeof row.metadata?.created_on === 'string'), 'Latest upload unavailable');
+    require(items?.length && items.every(row => UUID.test(row.id) && row.metadata?.created_on), 'Latest upload unavailable');
     items.sort((a, b) => b.metadata.created_on.localeCompare(a.metadata.created_on));
     require(items[0].metadata.created_on !== items[1]?.metadata.created_on, 'Latest upload ambiguous');
     return items[0].id;
   }
-  async function verifyClone(candidate, armed) {
-    const [before, after, inventory] = await Promise.all([
-      version(plan.api_off.version), version(candidate), listing(edge, workers + '/workers'),
-    ]);
+  async function verifyClone(candidate) {
+    const [before, after, inventory] = await Promise.all([version(plan.api_off.version), version(candidate), listing(edge, workers + '/workers')]);
     const prior = bindingMap(before);
     const next = bindingMap(after);
     const matched = inventory.filter(row => row.name === API);
-    require(matched.length === 1 && HEX.test(matched[0].id) &&
-      prior.size === before.resources.bindings.length && next.size === after.resources.bindings.length &&
-      !prior.has(FLAG) && !prior.has(PEPPER), 'Subsonic baseline binding parity failed');
-    if (armed) require(after.annotations?.['workers/tag'] === tag &&
-      [FLAG, PEPPER].every(name => next.get(name)?.type === 'secret_text' && next.delete(name)), 'Subsonic tag differs');
-    require(equal(prior, next), 'Subsonic clone binding parity failed');
+    require(after.annotations?.['workers/tag'] === tag &&
+      [FLAG, PEPPER].every(name => next.get(name)?.type === 'secret_text' && next.delete(name)), 'Subsonic clone ownership differs');
+    require(matched.length === 1 && HEX.test(matched[0].id) && !prior.has(FLAG) && !prior.has(PEPPER) &&
+      prior.size === before.resources.bindings.length && next.size === after.resources.bindings.length - 2 &&
+      equal(prior, next), 'Subsonic clone binding parity failed');
     const root = workers + '/workers/' + matched[0].id + '/versions/';
     const modules = async id => {
       const row = await result(root + id + '?include=modules');
-      require(row?.id === id && Array.isArray(row.modules) && row.modules.length &&
-        row.modules.every(part => part.name && part.content_base64) &&
-        new Set(row.modules.map(part => part.name)).size === row.modules.length, 'Version modules unavailable');
-      return { modules: row.modules.sort((a, b) => a.name.localeCompare(b.name)),
-        main: row.main_module, date: row.compatibility_date, flags: row.compatibility_flags };
+      require(row?.id === id && row.modules?.length && row.modules.every(part => part.name && part.content_base64), 'Version modules unavailable');
+      return [row.modules.sort((a, b) => a.name.localeCompare(b.name)), row.main_module, row.compatibility_date, row.compatibility_flags];
     };
     require(equal(await modules(candidate), await modules(plan.api_off.version)), 'Subsonic clone module parity failed');
   }
-  async function controls(apiLive, routeState) {
-    const [stream, settings, schedule, health, home, www, anon, inventory] = await Promise.all([
-      live(STREAM), result(script + '/settings'), result(script + '/schedules'), http.send('api-build', '/healthz'),
-      http.send('apex', '/', { method: 'HEAD' }), http.send('www', '/', { method: 'HEAD' }, 'www.' + DOMAIN),
-      http.send('anonymous-credential-denial', COLLECTION),
-      listing(edge, workers + '/domains'),
-    ]);
-    const bindings = bindingMap(await version(apiLive.version));
-    const appPath = '/accounts/' + account + '/access/apps';
-    const scopes = app => [app.domain, ...(app.self_hosted_domains ?? []), ...(app.destinations ?? [])
-      .map(item => item.uri)].filter(Boolean);
-    const overlaps = scope => {
-      const hostname = scope.replace(/^https?:\/\//i, '').toLowerCase().split('/')[0];
-      const glob = hostname.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-      return [DOMAIN, 'www.' + DOMAIN].some(host => new RegExp('^' + glob + '$').test(host));
-    };
-    const apps = (await listing(edge, appPath)).filter(app => scopes(app).some(overlaps));
-    require(apps.length === 1 && UUID.test(apps[0].id), 'Unexpected Access scope');
-    const [app] = apps;
-    const policies = (await listing(edge, appPath + '/' + app.id + '/policies')).sort((a, b) => a.id.localeCompare(b.id));
-    const bypass = policies.filter(row => row.decision === 'bypass');
-    require(app.type === 'self_hosted' && app.name === 'NNTune personal production' &&
-      equal(new Set(scopes(app)), new Set([DOMAIN])) && bypass.length === 1 &&
-      bypass[0].name === 'NNTune public edge' && bypass[0].precedence === 3 && bypass[0].reusable === false &&
-      equal(bypass[0].include, [{ everyone: {} }]) && equal(bypass[0].exclude, []) && equal(bypass[0].require, []),
-    'Approved Access-OFF public policy differs');
-    const expected = new Map([
-      [DOMAIN + '/*', 'nntune-web'], ['www.' + DOMAIN + '/*', 'nntune-web'],
-      ...['/v1/*', '/api/library', '/healthz'].map(path => [DOMAIN + path, API]),
-    ]);
-    const ordinary = routeState.ordinary.filter(row => overlaps(row.pattern) || row.script === API);
-    require(ordinary.length === expected.size && equal(new Map(ordinary.map(row => [row.pattern, row.script])), expected) &&
-      !inventory.some(row => overlaps(row.hostname) || row.service === API) &&
-      equal(stream, plan.stream) && settings.observability?.redact_query_string === true &&
-      equal(schedule.schedules?.map(row => row.cron), ['*/5 * * * *']) && bindings.get('STREAM')?.service === STREAM &&
-      bindings.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'true' && bindings.get('INVITES_REQUIRED')?.text === 'true' &&
-      bindings.get('BUILD_SHA')?.text === plan.build && health.status === 200 &&
-      health.document?.ok === true && health.document.build_sha === plan.build && home.status === 200 &&
-      www.status === 200 && anon.status === 401 && anon.media === 'application/json', 'Ordinary production controls drifted');
-    return hash(JSON.stringify({ ordinary, app, policies, observability: settings.observability,
-      placement: settings.placement, limits: settings.limits, logpush: settings.logpush }));
+
+  async function ordinaryEdge() {
+    const [state, { ordinary, rest }] = await Promise.all([accessState(), routes()]);
+    const protectedPaths = ['/', COLLECTION, '/rest', '/restless', '/REST/ping.view', '/rest%2Fping.view'];
+    require((await Promise.all(protectedPaths.map(path => http.send('access-control', path)))).every(denied),
+      'Neighboring routes left the Access wall');
+    return { ...state, route: rest, digest: hash(JSON.stringify([ordinary, state.app, state.policies])) };
   }
-  async function assertOff(exact) {
+  async function assertOff(activating) {
     const allocation = await live(API);
-    const route = await routes();
     const bindings = bindingMap(await version(allocation.version));
-    require(allocation.version === plan.api_off.version && (!exact || equal(allocation, plan.api_off)) &&
-      !route.rest && !bindings.has(FLAG) && !bindings.has(PEPPER), 'Subsonic-off allocation differs');
-    const ping = await http.send('ping-off', '/rest/ping.view');
-    require(ping.status === 404 && !ping.document?.['subsonic-response'], 'Public REST off probe failed');
-    return { allocation, route };
+    require(allocation.version === plan.api_off.version && !(await routes()).rest && !bindings.has(FLAG) && !bindings.has(PEPPER),
+      'Subsonic-off allocation differs');
+    const off = await http.rest('ping-off');
+    require(!(await accessState()).rest && (denied(off) || !activating && off.status === 404), 'REST off probe failed');
+    if (activating) require(bindings.get('PRIVATE_PLAYBACK_ENABLED')?.text === 'true' && bindings.get('INVITES_REQUIRED')?.text === 'true',
+      'API playback or invite baseline differs');
+    return allocation;
   }
   async function allocate(target, expected, force = false) {
     require(UUID.test(target) && equal(await live(API), expected), 'API allocation changed');
@@ -217,67 +188,81 @@ export async function run(env, { request = fetch, now = Date.now(), log = consol
     return listed.document.credentials.filter(row => row.label === tag && row.revoked_at == null);
   }
   async function rollback() {
+    const { rest } = await accessState();
+    if (rest) await edge(appPath + '/' + rest.id, 'DELETE');
     const current = await live(API);
     const route = await routes();
-    require(!route.rest || current.version !== plan.api_off.version, 'REST route has no owned serving candidate');
     if (current.version !== plan.api_off.version) {
-      await verifyClone(current.version, true);
-      require(equal(await live(API), current) && (await routes()).rest === route.rest, 'API allocation changed before rollback');
+      await verifyClone(current.version);
       if (route.rest) await edge(routesPath + '/' + route.rest, 'DELETE');
-      require(!(await routes()).rest, 'REST route removal not confirmed');
       await allocate(plan.api_off.version, current, true);
-    }
+    } else require(!route.rest, 'REST route has no owned serving candidate');
     const upload = await version(await latest());
     if (upload.resources.bindings.some(row => row.name === FLAG || row.name === PEPPER)) {
       require(upload.annotations?.['workers/tag'] === tag && upload.id !== plan.api_off.version &&
-        await latest() === upload.id, 'Latest secret-bearing upload is not owned by this attempt');
+        (await latest()) === upload.id, 'Latest secret-bearing upload is not owned by this attempt');
       await patchLatest({ [FLAG]: null, [PEPPER]: null }, tag + '-off');
     }
     const clean = bindingMap(await version(await latest()));
     require(!clean.has(FLAG) && !clean.has(PEPPER), 'Latest upload retained Subsonic secrets');
-    await assertOff(false);
     const rows = await credentialInventory();
     require(rows.length <= 1 && rows.every(row => UUID.test(row.id)), 'Temporary credential identity is ambiguous');
     if (rows.length) await revoke(rows[0].id);
     require((await credentialInventory()).length === 0, 'Temporary credential still active');
+    await assertOff(false);
     log({ phase: 'rolled-back', tag, version: plan.api_off.version });
   }
-  if (env.SUBSONIC_PHASE === 'rollback') return rollback();
-  const off = await assertOff(true);
-  const edgeDigest = await controls(off.allocation, off.route);
+
+  if (phase === 'rollback') return rollback();
+  const offAllocation = await assertOff(true);
+  const { digest: edgeDigest } = await ordinaryEdge();
+  const health = await http.send('api-build', '/healthz', { headers: access });
+  require(equal(await live(STREAM), plan.stream) && (await result(script + '/settings')).observability?.redact_query_string === true &&
+    health.document?.ok === true && health.document.build_sha === plan.build && health.status === 200, 'Serving playback build differs');
   const pepper = env.PRODUCTION_SUBSONIC_INDEX_PEPPER;
   const upload = await latest();
-  await verifyClone(upload, false);
+  require(upload === plan.api_off.version ? equal(offAllocation, plan.api_off) :
+    (await version(upload)).annotations?.['workers/tag'] === tag + '-off', 'Latest upload differs from the approved version');
   require(pepper && (await credentialInventory()).length === 0 && upload === await latest(),
     'Protected keyring, latest off upload or fresh attempt differs');
-  log({ phase: 'intent', tag, off: plan.api_off });
+  log({ phase: 'intent', tag, off: offAllocation, edge_digest: edgeDigest });
   try {
     const { result: candidate } = await patchLatest({ [FLAG]: { type: 'secret_text', text: '1' },
       [PEPPER]: { type: 'secret_text', text: pepper } }, tag);
-    await verifyClone(candidate.id, true);
-    const allocation = await allocate(candidate.id, plan.api_off);
+    require(UUID.test(candidate?.id) && candidate.id !== plan.api_off.version, 'Candidate identity differs');
+    await verifyClone(candidate.id);
+    const allocation = await allocate(candidate.id, offAllocation);
     const issued = await http.owner('POST', '', { label: tag, auth_mode: 'apikey' });
-    const id = issued.document?.id;
-    const key = issued.document?.api_key;
+    const { id, api_key: key } = issued.document ?? {};
     require(issued.status === 201 && isPrivate(issued) && UUID.test(id) && /^[!-~]{16,512}$/.test(key),
       'Temporary credential mint failed');
-    require(equal(await live(API), allocation) && !(await routes()).rest, 'Edge changed before route publication');
     const { result: created } = await edge(routesPath, 'POST', { pattern: ROUTE, script: API });
-    const route = await routes();
-    require(HEX.test(created?.id) && route.rest === created.id, 'REST route readback differs');
-    require(equal(await live(API), allocation) && await controls(allocation, route) === edgeDigest,
-      'Production allocation, edge or settings drifted');
-    require(error(await http.rest('ping-missing'), 40) &&
-      good(await http.rest('ping-fresh', key)), 'Public REST authentication smoke failed');
-    const { fixture } = plan;
-    const stream = await http.rest('stream-range', key, fixture.track);
+    const route = created?.id;
+    require(HEX.test(route) && (await routes()).rest === route && equal(await live(API), allocation),
+      'REST route readback differs');
+    require(denied(await http.rest('ping-closed')) && pingResult(await http.rest('ping-protected', key, undefined, access)),
+      'Protected REST preflight failed');
+    const { result: app } = await edge(appPath, 'POST', { name: tag, type: 'self_hosted', domain: ROUTE });
+    const { rest, restPolicies } = await accessState();
+    require(rest && rest.id === app?.id && !restPolicies.length && denied(await http.rest('ping-closed')),
+      'REST Access scope changed before opening it');
+    await edge(appPath + '/' + app.id + '/policies', 'POST', bypass);
+    const published = await ordinaryEdge();
+    require(published.rest?.id === app.id && published.restPolicies.length === 1 && published.digest === edgeDigest &&
+      published.route === route && equal(await live(API), allocation),
+      'Production edge changed after REST publication');
+    require(pingResult(await http.rest('ping-missing'), 40) &&
+      pingResult(await http.rest('ping-invalid', 'rank159-invalid-smoke-key'), 44) &&
+      pingResult(await http.rest('ping-fresh', key)), 'Public REST authentication smoke failed');
+    const stream = await http.rest('stream-range', key, plan.fixture.track);
+    const range = /^bytes 0-4095\/([0-9]+)$/.exec(stream.headers.get('content-range') ?? '');
     require(stream.status === 206 && stream.media === 'audio/flac' && isPrivate(stream) &&
-      stream.headers.get('content-range') === 'bytes 0-4095/' + fixture.bytes && stream.bytes.length === 4096 &&
+      range && Number(range[1]) >= 4096 && stream.bytes.length === 4096 && stream.bytes.subarray(0, 4).toString() === 'fLaC' &&
       !stream.headers.get('content-disposition')?.toLowerCase().startsWith('attachment') &&
-      hash(stream.bytes) === fixture.prefix_sha256, 'Public REST FLAC Range smoke failed');
+      Number.isSafeInteger(Number(range[1])), 'Public REST FLAC Range smoke failed');
     await revoke(id);
-    require(error(await http.rest('ping-revoked', key), 44), 'Revoked temporary credential accepted');
-    log({ phase: 'active', tag, allocation, route: route.rest });
+    require(pingResult(await http.rest('ping-revoked', key), 44), 'Revoked temporary credential accepted');
+    log({ phase: 'active', tag, allocation, route, access_app: app.id });
   } catch {
     await rollback();
     throw new Error('Subsonic activation failed and rollback was verified');

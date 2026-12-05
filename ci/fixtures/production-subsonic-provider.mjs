@@ -14,14 +14,16 @@ const [attempt, offDeployment, offVersion, streamDeployment, streamVersion,
   Array.from({ length: 13 }, (_, i) => uuid(i + 1));
 const now = Date.parse('2026-12-05T19:00:00Z');
 const audio = Buffer.alloc(4096, 42);
+audio.write('fLaC');
+const restAppId = uuid(41);
+const wall = () => new Response(null, { status: 302, headers: {
+  location: 'https://test.cloudflareaccess.com/cdn-cgi/access/login/fixture',
+} });
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const plan = {
-  attempt, build, api_off: { id: offDeployment, version: offVersion },
+  attempt, build, workflow: build, api_off: { id: offDeployment, version: offVersion },
   stream: { id: streamDeployment, version: streamVersion },
-  fixture: { track, bytes: 8192, prefix_sha256: sha256(audio) },
-  music_proof_at: '2026-12-05T18:58:00Z',
-  music_proof: '161-LIVE', access_off_proof: 'ACCESS-OFF', lane_proof: 'LANE-RESULT',
-  staging_proof: 'STAGING-RESULT', ci_run: 'CI', release_review: 'APPROVE',
+  fixture: { track },
 };
 const routeId = 'c'.repeat(32);
 const paths = ['/v1/*', '/api/library', '/healthz', '/*', ''];
@@ -43,10 +45,13 @@ const wrap = (result, code = 200) => Response.json({ success: code === 200, resu
 const privateHeaders = { 'Cache-Control': 'private, no-store' };
 const subsonic = (status, error) => Response.json({ 'subsonic-response': { status, error: error && { code: error } } });
 
-export function fixture(fault) {
+export function fixture(fault, publicEdge = false) {
+  const expectedRoutes = publicEdge ? ordinary : ordinary.slice(0, -1);
+  let restApp;
+  let restPolicy;
   let api = { ...plan.api_off };
   let route = false;
-  let latest = offVersion;
+  let latest = ['foreign-upload', 'foreign-scrub'].includes(fault) ? scrubbed : offVersion;
   let row;
   let tag;
   let injected = false;
@@ -54,10 +59,11 @@ export function fixture(fault) {
   const evidence = [];
   const thisPlan = structuredClone(plan);
   const productionEnv = {
-    GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ATTEMPT: '1', SUBSONIC_DISPATCH_SHA: build, PRODUCTION_SUBSONIC_WORKFLOW_SHA: build,
-    CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone, PRODUCTION_EDGE_API_TOKEN: 'edge-test',
+    GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ATTEMPT: '1', SUBSONIC_DISPATCH_SHA: build,
+    CLOUDFLARE_ACCOUNT_ID: account, PRODUCTION_ZONE_ID: zone, PRODUCTION_SUBSONIC_EDGE_TOKEN: 'edge-test',
     PRODUCTION_API_DEPLOY_TOKEN: 'deploy-test', PRODUCTION_SUBSONIC_SESSION: members.cookie,
     PRODUCTION_SUBSONIC_INDEX_PEPPER: members.pepper,
+    PRODUCTION_ACCESS_CLIENT_ID: 'fixture-access-id', PRODUCTION_ACCESS_CLIENT_SECRET: 'fixture-access-secret',
   };
   function fail(operation) {
     if (fault === operation && !injected) {
@@ -81,7 +87,8 @@ export function fixture(fault) {
           fail('publish');
           return wrap({ id: routeId });
         }
-        return wrap(route ? [...ordinary, { id: routeId, pattern: DOMAIN + '/rest/*', script: 'nntune-api' }] : ordinary);
+        return wrap(route ? [...expectedRoutes, { id: routeId, pattern: DOMAIN + '/rest/*',
+          script: 'nntune-api' }] : expectedRoutes);
       }
       if (p.endsWith('/routes/' + routeId)) {
         assert.equal(method, 'DELETE');
@@ -108,20 +115,53 @@ export function fixture(fault) {
       if (p.endsWith('/settings')) return wrap({ observability: { redact_query_string: true } });
       if (p.endsWith('/schedules')) return wrap({ schedules: [{ cron: fault === 'drift' ? '*/2 * * * *' : '*/5 * * * *' }] });
       if (p.endsWith('/domains')) return wrap([]);
-      if (p.endsWith('/apps')) return wrap([app]);
+      if (p.endsWith('/apps')) {
+        if (method === 'POST') {
+          assert.equal(publicEdge, false);
+          assert.deepEqual(JSON.parse(body), { name: tag, type: 'self_hosted', domain: DOMAIN + '/rest/*' });
+          restApp = { id: restAppId, ...JSON.parse(body) };
+          writes.push('access-app');
+          fail('access-app');
+          return wrap(restApp);
+        }
+        return wrap(restApp ? [app, restApp] : [app]);
+      }
       if (p.endsWith('/apps/' + appId)) return wrap(app);
-      if (p.endsWith('/policies')) return wrap([policy]);
+      if (p.endsWith('/apps/' + restAppId)) {
+        if (method === 'DELETE') {
+          restApp = undefined;
+          restPolicy = undefined;
+          writes.push('access-close');
+          fail('access-close');
+          return wrap({});
+        }
+        return wrap(restApp);
+      }
+      if (p.endsWith('/apps/' + restAppId + '/policies')) {
+        if (method === 'POST') {
+          assert.deepEqual(JSON.parse(body), { name: tag, decision: 'bypass', precedence: 1,
+            include: [{ everyone: {} }], exclude: [], require: [] });
+          restPolicy = { id: policyId, reusable: false, ...JSON.parse(body) };
+          writes.push('access-policy');
+          fail('access-policy');
+          return wrap(restPolicy);
+        }
+        return wrap(restPolicy ? [restPolicy] : []);
+      }
+      if (p.endsWith('/policies')) return wrap(publicEdge ? [policy] : []);
       if (p.endsWith('/workers/workers')) return wrap([{ name: 'nntune-api', id: 'b'.repeat(32) }]);
       if (p.endsWith('/versions')) return wrap({
         items: [{ id: latest, metadata: { created_on: '2026-12-05T18:57:00Z' } }],
       });
       if (p.endsWith('/versions/latest')) {
+        assert.equal(method, 'PATCH');
+        assert.equal(p, '/client/v4/accounts/' + account + '/workers/workers/nntune-api/versions/latest');
         const payload = JSON.parse(body);
         assert.equal(options.headers['Content-Type'], 'application/merge-patch+json');
         if (payload.env.SUBSONIC_INDEX_PEPPER === null) {
           assert.equal(payload.env.SUBSONIC_REST_ENABLED, null);
           assert.equal(payload.annotations['workers/tag'], tag + '-off');
-          latest = scrubbed;
+          if (fault !== 'scrub-no-effect') latest = scrubbed;
           writes.push('scrub');
           fail('scrub');
           return wrap({ id: scrubbed });
@@ -140,16 +180,27 @@ export function fixture(fault) {
           const wrong = fault === 'module' && id === candidate;
           return wrap({ id, modules: [{ name: 'worker.mjs', content_base64: wrong ? 'BA' : 'AA' }] });
         }
-        const bindings = id === candidate
+        const bindings = id === candidate || fault === 'foreign-scrub' && id === scrubbed
           ? [...apiBindings, ...['SUBSONIC_REST_ENABLED', 'SUBSONIC_INDEX_PEPPER'].map(name => ({ name, type: 'secret_text' }))]
           : apiBindings;
-        return wrap({ id, resources: { bindings }, annotations: id === candidate ? { 'workers/tag': tag } : {} });
+        const annotation = id === candidate ? (fault === 'foreign-clone' ? 'foreign' : tag) :
+          id === scrubbed ? (tag ? tag + '-off' : 'foreign') : undefined;
+        return wrap({ id, resources: { bindings }, annotations: { 'workers/tag': annotation } });
       }
     }
     assert.ok([DOMAIN, 'www.' + DOMAIN].includes(hostname));
     assert.equal(options.redirect, 'manual');
+    const access = options.headers?.['CF-Access-Client-Id'];
+    if (access) {
+      assert.equal(access, 'fixture-access-id');
+      assert.equal(options.headers['CF-Access-Client-Secret'], 'fixture-access-secret');
+    }
+    if (fault === 'off-leak' && p === '/rest/ping.view' && !route) return subsonic('ok');
+    if (fault === 'neighbor-leak' && restPolicy && p === '/rest%2Fping.view') return subsonic('ok');
+    if (!publicEdge && !access && !(restPolicy && p.startsWith('/rest/'))) return wall();
     if (p === '/') return new Response(null);
-    if (p === '/healthz') return Response.json({ ok: true, build_sha: build });
+    if (p === '/healthz') return Response.json({ ok: true, build_sha: fault === 'drift' ? '0'.repeat(40) : build });
+    if (p === '/v1/auth/passkey/register/start') return Response.json({ code: 'invalid_invite' }, { status: 401 });
     if (p.startsWith('/v1/subsonic-credentials')) {
       if (!options.headers.Cookie) return Response.json({}, { status: 401 });
       assert.equal(options.headers.Cookie, '__Host-nntune-session=' + members.cookie);
@@ -170,9 +221,9 @@ export function fixture(fault) {
       return Response.json({ credentials: row ? [row] : [] }, { headers: privateHeaders });
     }
     assert.ok(p.startsWith('/rest/'));
-    assert.equal(options.headers.Cookie, undefined);
+    assert.equal(options.headers?.Cookie, undefined);
     if (!route) return new Response('unrouted', { status: 404 });
-    if (!body.has('apiKey')) return subsonic('failed', 40);
+    if (!body?.has('apiKey')) return subsonic('failed', 40);
     if (body.get('apiKey') !== members.key || row?.revoked_at) return subsonic('failed', 44);
     if (p === '/rest/stream.view') {
       fail('stream');
@@ -183,16 +234,16 @@ export function fixture(fault) {
     }
     return subsonic('ok');
   }
-  async function phase(name, date = now) {
+  async function phase(name) {
     const raw = JSON.stringify(thisPlan);
     return run({ ...productionEnv, SUBSONIC_PHASE: name, PRODUCTION_SUBSONIC_MODE: name,
       PRODUCTION_SUBSONIC_PLAN: raw, PRODUCTION_SUBSONIC_PLAN_SHA256: sha256(raw),
-    }, { request, now: date, log: row => evidence.push(row) });
+    }, { request, log: row => evidence.push(row) });
   }
   const ordinaryApi = mode => featureArm(mode, { ...productionEnv, CLOUDFLARE_API_TOKEN: 'edge-test',
     DEPLOY_SHA: build, ACCEPTED_SHA: build, ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm', PRODUCTION_API_HYPERDRIVE_ID: zone,
   }, { api: cloudflare('edge-test', request) });
   return { phase, ordinaryApi, writes, evidence, isOff: () => api.version === offVersion && !route &&
-    latest !== candidate && (!row || row.revoked_at !== null),
+    latest !== candidate && !restApp && !restPolicy && (!row || row.revoked_at !== null),
   isRedacted: () => !Object.values(members).some(value => JSON.stringify(evidence).includes(value)) };
 }

@@ -1,11 +1,9 @@
 name: production-subsonic
-
 on:
   workflow_dispatch:
     inputs:
       phase: {description: 'Protected phase identified in the release approval', type: choice, options: [dry-run, activate, rollback], default: dry-run}
       sha: {description: 'Full protected main commit containing the reviewed dispatcher', type: string, required: true}
-
 permissions: {contents: read, actions: read}
 concurrency: {group: deploy-production, cancel-in-progress: false}
 jobs:
@@ -19,7 +17,7 @@ jobs:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DISPATCH_SHA: ${{ inputs.sha }}
           PHASE: ${{ inputs.phase }}
-          FALLBACK: ${{ vars.PRODUCTION_SUBSONIC_MODE != '' || vars.PRODUCTION_SUBSONIC_PLAN != '' || vars.PRODUCTION_SUBSONIC_PLAN_SHA256 != '' || vars.PRODUCTION_SUBSONIC_WORKFLOW_SHA != '' || secrets.PRODUCTION_SUBSONIC_SESSION != '' || secrets.PRODUCTION_SUBSONIC_INDEX_PEPPER != '' || secrets.PRODUCTION_API_DEPLOY_TOKEN != '' || secrets.PRODUCTION_EDGE_API_TOKEN != '' }}
+          FALLBACK: ${{ vars.PRODUCTION_SUBSONIC_MODE != '' || vars.PRODUCTION_SUBSONIC_PLAN != '' || vars.PRODUCTION_SUBSONIC_PLAN_SHA256 != '' || secrets.PRODUCTION_SUBSONIC_SESSION != '' || secrets.PRODUCTION_SUBSONIC_INDEX_PEPPER != '' || secrets.PRODUCTION_API_DEPLOY_TOKEN != '' || secrets.PRODUCTION_SUBSONIC_EDGE_TOKEN != '' || secrets.PRODUCTION_ACCESS_CLIENT_ID != '' || secrets.PRODUCTION_ACCESS_CLIENT_SECRET != '' }}
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$FALLBACK" == false && "$GITHUB_RUN_ATTEMPT" == 1 && "$DISPATCH_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -48,12 +46,13 @@ jobs:
           PRODUCTION_SUBSONIC_MODE: ${{ vars.PRODUCTION_SUBSONIC_MODE }}
           PRODUCTION_SUBSONIC_PLAN: ${{ vars.PRODUCTION_SUBSONIC_PLAN }}
           PRODUCTION_SUBSONIC_PLAN_SHA256: ${{ vars.PRODUCTION_SUBSONIC_PLAN_SHA256 }}
-          PRODUCTION_SUBSONIC_WORKFLOW_SHA: ${{ vars.PRODUCTION_SUBSONIC_WORKFLOW_SHA }}
           PRODUCTION_SUBSONIC_SESSION: ${{ secrets.PRODUCTION_SUBSONIC_SESSION }}
           PRODUCTION_SUBSONIC_INDEX_PEPPER: ${{ inputs.phase == 'activate' && secrets.PRODUCTION_SUBSONIC_INDEX_PEPPER || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           PRODUCTION_API_DEPLOY_TOKEN: ${{ secrets.PRODUCTION_API_DEPLOY_TOKEN }}
-          PRODUCTION_EDGE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          PRODUCTION_SUBSONIC_EDGE_TOKEN: ${{ secrets.PRODUCTION_SUBSONIC_EDGE_TOKEN }}
+          PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
+          PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
           PRODUCTION_ZONE_ID: ${{ vars.PRODUCTION_ZONE_ID }}
         shell: bash
         run: node ci/production-subsonic.mjs | tee -a "$GITHUB_STEP_SUMMARY"
