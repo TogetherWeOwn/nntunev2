@@ -40,9 +40,8 @@ describe('attribution inventory v1', () => {
 		expect(validateAttributionInventory(clone())).toEqual([]);
 		expect(activeAttributions.length).toBeGreaterThan(0);
 		expect(activeAttributions.every((entry) => entry.status === 'active')).toBe(true);
-		expect(plannedAttributions.map((entry) => entry.id)).toEqual(['musicbrainz-core', 'cover-art', 'listenbrainz']);
-		expect(activeAttributions.some((entry) => ['musicbrainz-core', 'cover-art', 'listenbrainz'].includes(entry.id))).toBe(false);
-		expect(attributionInventory.entries.some((entry) => entry.id === 'lrclib')).toBe(false);
+		expect(plannedAttributions.map((entry) => entry.id)).toEqual(['musicbrainz-core', 'cover-art', 'listenbrainz', 'lrclib']);
+		expect(activeAttributions.some((entry) => ['musicbrainz-core', 'cover-art', 'listenbrainz', 'lrclib'].includes(entry.id))).toBe(false);
 		expect(fixtureAudioLicenceRecord).toBe('docs/fixture-audio-licences.md');
 	});
 
@@ -82,7 +81,7 @@ describe('attribution inventory v1', () => {
 		}
 		const duplicate = clone();
 		duplicate.entries.push(duplicate.entries[0]);
-		expect(validateAttributionInventory(duplicate)).toContain(`entries[${duplicate.entries.length - 1}].id is duplicated`);
+		expect(validateAttributionInventory(duplicate)).toContain('entries[9].id is duplicated');
 	});
 
 	it('rejects sparse holes in entries and evidence', () => {

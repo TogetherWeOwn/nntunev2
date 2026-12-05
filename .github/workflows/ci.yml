@@ -934,7 +934,7 @@ jobs:
       - name: Rehearse the protected private trial schema on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_staging_trial_schema_postgres.py
-      - name: Rehearse production publication schema and runtime access
+      - name: Rehearse production publication and lyrics schema grants
         if: matrix.leg == 'schema'
         run: |
           set -euo pipefail
@@ -949,7 +949,10 @@ jobs:
             -c 'GRANT ALL ON public.service_accounts TO nntune_launch_runtime, publication_fixture_bystander' \
             -c 'GRANT UPDATE (max_concurrent_streams) ON public.service_accounts TO publication_fixture_column_only' \
             -f migrations/0073_production_private_publication.sql \
-            -f workers/api/tests/fixtures/production_private_publication.sql
+            -f workers/api/tests/fixtures/production_private_publication.sql \
+            -c 'DROP TABLE IF EXISTS public.lrclib_takedowns, public.track_lyrics_takedowns, public.track_lyrics, public.lrclib_pacing' \
+            -f migrations/0074_lrclib_lyrics.sql \
+            -f workers/api/tests/fixtures/production_lyrics_grants.sql
           # Later isolation checks inspect every database in this service.
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \

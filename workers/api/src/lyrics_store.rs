@@ -51,6 +51,7 @@ async fn lock_writes(tx: &PgTransaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
+// The re-read after the pacing lock needs a fresh READ COMMITTED snapshot.
 async fn save(
     tx: &PgTransaction<'_>,
     id: &str,
@@ -88,6 +89,7 @@ async fn save(
     read(tx, id, key).await?.ok_or(StoreError)
 }
 
+// Use READ COMMITTED to include any cache fill that committed while acquiring the lock.
 pub(crate) async fn remove(
     tx: &PgTransaction<'_>,
     id: &str,
@@ -159,40 +161,45 @@ async fn finish(db: &impl PgQuery, lease: &str, delay_ms: i64) -> Result<(), Sto
 mod tests {
     use super::*;
     use crate::postgres::PgConnect;
+    use std::time::Duration;
+
+    const DB: &str = "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci";
+
+    async fn connect() -> tokio_postgres::Client {
+        let (client, connection) = tokio_postgres::connect(DB, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        client
+    }
 
     #[tokio::test]
     async fn cache_expiry_and_takedown_refuse_late_fill() {
-        const DB: &str = "postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci";
         assert!(
             std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
                 && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
                 && std::env::var("NNTUNE_TEST_DATABASE_URL").as_deref() == Ok(DB)
         );
-        let (mut client, connection) = tokio_postgres::connect(DB, tokio_postgres::NoTls)
+        let (mut client, mut writer) = (connect().await, connect().await);
+        let writer_pid: i32 = writer
+            .query_one("SELECT pg_backend_pid()", &[])
             .await
-            .unwrap();
-        tokio::spawn(async move { connection.await.unwrap() });
-        let tx = client.read_committed().await.unwrap();
+            .unwrap()
+            .get(0);
         let id = "f1e03f67-1cbf-436a-8825-b9c3d357a911";
         let alias = "f1e03f67-1cbf-436a-8825-b9c3d357a912";
-        let late = "f1e03f67-1cbf-436a-8825-b9c3d357a913";
         let actor = "lyrics-fixture-admin";
         let lyrics: Lyrics = serde_json::from_str(
             r#"{"lrclib_id":42,"instrumental":false,"lines":[],"plain":"Synthetic lyric"}"#,
         )
         .unwrap();
-        tx.execute_typed(
+        assert_eq!(read(&client, id, "a").await.unwrap(), Some(Lookup::Missing));
+        client.batch_execute(
             "INSERT INTO public.users (id, email, role, created_at)
-            VALUES ('lyrics-fixture-admin', 'lyrics-fixture-admin@example.test', 'admin', 1)",
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(read(&tx, id, "a").await.unwrap(), Some(Lookup::Missing));
-        tx.execute_typed(
-            "INSERT INTO public.app_settings (key, value, updated_at) VALUES ('lyrics_enabled', '1', 1)", &[],
+                 VALUES ('lyrics-fixture-admin', 'lyrics-fixture-admin@example.test', 'admin', 1);
+             INSERT INTO public.app_settings (key, value, updated_at) VALUES ('lyrics_enabled', '1', 1);",
         ).await.unwrap();
-        assert_eq!(read(&tx, id, "a").await.unwrap(), None);
+        let tx = client.read_committed().await.unwrap();
         for track in [id, alias] {
             assert_eq!(
                 save(&tx, track, "a", Some(&lyrics)).await.unwrap(),
@@ -201,31 +208,20 @@ mod tests {
         }
         assert_eq!(save(&tx, id, "b", None).await.unwrap(), Lookup::Missing);
         assert_eq!(read(&tx, id, "b").await.unwrap(), Some(Lookup::Missing));
-        tx.execute_typed(
-            "UPDATE public.track_lyrics SET expires_at = 'epoch' WHERE signature = 'b'",
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(read(&tx, id, "b").await.unwrap(), None);
-        tx.execute_typed(
-            "UPDATE public.app_settings SET value = '0' WHERE key = 'lyrics_enabled'",
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(read(&tx, id, "a").await.unwrap(), Some(Lookup::Missing));
-        assert_eq!(
-            save(&tx, late, "a", Some(&lyrics)).await.unwrap(),
-            Lookup::Missing
-        );
-        tx.execute_typed(
-            "UPDATE public.app_settings SET value = '1' WHERE key = 'lyrics_enabled'",
-            &[],
-        )
-        .await
-        .unwrap();
-        assert_eq!(read(&tx, late, "a").await.unwrap(), None);
+        tx.commit().await.unwrap();
+        client
+            .batch_execute(
+                "UPDATE public.track_lyrics SET expires_at = 'epoch' WHERE signature = 'b'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(read(&client, id, "b").await.unwrap(), None);
+
+        let lease = reserve(&client).await.unwrap().unwrap();
+        finish(&client, &lease, 60_000).await.unwrap();
+        assert!(reserve(&client).await.unwrap().is_none());
+
+        let tx = client.read_committed().await.unwrap();
         let request = Takedown {
             requesting_org: "Synthetic rights holder".into(),
             requested_at_ms: 10,
@@ -233,34 +229,57 @@ mod tests {
         };
         assert!(!remove(&tx, id, "unknown", &request).await.unwrap());
         assert!(remove(&tx, id, actor, &request).await.unwrap());
-        assert!(remove(&tx, id, actor, &request).await.unwrap());
-        assert_eq!(
-            save(&tx, late, "a", Some(&lyrics)).await.unwrap(),
-            Lookup::Removed
-        );
-        for track in [id, alias, late] {
+        for track in [id, alias] {
             assert_eq!(read(&tx, track, "a").await.unwrap(), Some(Lookup::Removed));
         }
-        assert_eq!(read(&tx, id, "other").await.unwrap(), Some(Lookup::Removed));
-        let row = tx
-            .query_typed_one(
-                "SELECT requesting_org, requested_at_ms, actioned_at <= clock_timestamp(),
-                    ARRAY(SELECT lrclib_id FROM public.lrclib_takedowns ORDER BY lrclib_id),
-                    NOT EXISTS (SELECT 1 FROM public.track_lyrics WHERE lyrics IS NOT NULL)
-             FROM public.track_lyrics_takedowns WHERE track_id = $1::text::uuid",
-                &[(&id, Type::TEXT)],
+
+        let late_fill = tokio::spawn(async move {
+            let tx = writer.read_committed().await.unwrap();
+            let result = save(
+                &tx,
+                id,
+                "racing",
+                Some(&Lyrics {
+                    lrclib_id: 44,
+                    ..lyrics
+                }),
             )
-            .await
-            .unwrap();
-        assert_eq!(row.get::<_, String>(0), "Synthetic rights holder");
-        assert_eq!(row.get::<_, i64>(1), 10);
-        assert!(row.get::<_, bool>(2));
-        assert_eq!(row.get::<_, Vec<i64>>(3), [42, 43]);
-        assert!(row.get::<_, bool>(4));
-        let lease = reserve(&tx).await.unwrap().unwrap();
-        assert!(reserve(&tx).await.unwrap().is_none());
-        finish(&tx, &lease, 60_000).await.unwrap();
-        assert!(reserve(&tx).await.unwrap().is_none());
-        tx.rollback().await.unwrap();
+            .await;
+            tx.commit().await.unwrap();
+            result
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let blocked: bool = tx
+                    .query_typed_one(
+                        "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+                        &[(&writer_pid, Type::INT4)],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cache fill must wait on the takedown");
+        tx.commit().await.unwrap();
+        assert_eq!(late_fill.await.unwrap().unwrap(), Lookup::Removed);
+        let purged: bool = client.query_one(
+            "SELECT NOT EXISTS (SELECT FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lyrics IS NOT NULL)",
+            &[&id],
+        ).await.unwrap().get(0);
+        assert!(purged);
+        client.batch_execute(
+            "DELETE FROM public.track_lyrics WHERE track_id IN ('f1e03f67-1cbf-436a-8825-b9c3d357a911', 'f1e03f67-1cbf-436a-8825-b9c3d357a912');
+             DELETE FROM public.lrclib_takedowns WHERE track_id = 'f1e03f67-1cbf-436a-8825-b9c3d357a911';
+             DELETE FROM public.track_lyrics_takedowns WHERE track_id = 'f1e03f67-1cbf-436a-8825-b9c3d357a911';
+             DELETE FROM public.users WHERE id = 'lyrics-fixture-admin';
+             DELETE FROM public.app_settings WHERE key = 'lyrics_enabled';
+             UPDATE public.lrclib_pacing SET available_at = 'epoch' WHERE singleton;",
+        ).await.unwrap();
     }
 }

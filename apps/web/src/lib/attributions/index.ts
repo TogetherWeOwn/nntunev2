@@ -71,6 +71,13 @@ export const attributionInventory: AttributionInventory = {
 			notice: 'ListenBrainz dumps are planned, not integrated or consumed by this feature.',
 			obligations: 'Inactive. Recheck the integrated dataset and its CC0 terms before activation; this entry does not authorize integration.',
 			evidence: ['AGENTS.md', 'docs/attributions.md']
+		},
+		{
+			id: 'lrclib', name: 'LRCLIB', kind: 'data', status: 'planned', license: 'not-assessed',
+			sourceUrl: 'https://lrclib.net/', licenseUrl: 'https://lrclib.net/docs',
+			notice: 'LRCLIB is planned, not integrated. No lyrics licence is asserted.',
+			obligations: 'Inactive. Service documentation is a provenance pointer, not a content licence. Assess lyrics rights and applicable terms before any integration; a server software licence does not clear lyrics rights.',
+			evidence: ['docs/attributions.md']
 		}
 	]
 };
