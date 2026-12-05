@@ -81,6 +81,11 @@ class VerifyTest(unittest.TestCase):
         for off in (None, 0, "false", "", []):
             self.assertEqual(refused(feat("subscription_update", "enabled", off)),
                              "portal_plan_change")
+        for flag in (None, 1, "true", [], 0):
+            self.assertEqual(refused(lambda d: d["portal"].__setitem__("active", flag)),
+                             "portal_inactive")
+            self.assertEqual(refused(feat("subscription_cancel", "enabled", flag)),
+                             "portal_cancel_mode")
         for mode in (0, 1, "false", None):
             self.assertEqual(refused(lambda d: d["portal"].__setitem__("livemode", mode)), "portal_mode")
             self.assertEqual(refused(lambda d: d["webhook"].__setitem__("livemode", mode)), "webhook_mode")
@@ -144,6 +149,7 @@ class VerifyTest(unittest.TestCase):
         raw = json.dumps(evidence())
         for payload, code in (
             (b"x" * (verify.MAX_BYTES + 1), "too_large"),
+            (b"[" * 10000 + b"]" * 10000, "invalid_json"), (b"[" * 60000, "invalid_json"),
             (b"[]", "invalid_json"), (b"\xff", "invalid_json"), (b"{", "invalid_json"),
             (raw.replace('"status"', '"status": "enabled", "status"').encode(), "duplicate_key"),
         ):
