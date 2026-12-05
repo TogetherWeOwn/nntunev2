@@ -113,7 +113,12 @@ test('Library reserves the toolbar and rows while cold assets load', async ({ pa
 	await menuRequest;
 	await actions.press('Enter');
 	await page.keyboard.press('Escape');
+	// Let the held stylesheet and the pending menu module settle before asserting,
+	// so a pending open that ignored Escape would show its menu by now.
+	const menuLoaded = page.waitForResponse(menuAsset);
 	menuStyles.resolve();
+	await menuLoaded;
+	await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 	await expect(page.getByRole('menu')).toBeHidden();
 	await expect(actions).toBeFocused();
 	await actions.press('Enter');
