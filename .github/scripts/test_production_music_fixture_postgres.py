@@ -24,9 +24,9 @@ BOT = "music-fixture-bot"
 OTHER_MEMBER = "music-fixture-other-member"
 
 
-def seed_publication(connection, index, digest):
+def seed_publication(connection, index, digest, job=None):
     track, recording, obj, generation, mapping = map(uid, range(10 * index, 10 * index + 5))
-    job = f"music-p1-{recording}"
+    job = job or f"music-p1-{recording}"
     version = f"fixture+{index}/="
     psql(connection, f"""
         INSERT INTO public.ingest_jobs (id, user_id, idempotency_key, accepted_at, status)
@@ -153,6 +153,24 @@ class ProductionMusicFixture(unittest.TestCase):
             fixture.apply(ROOT, env)
             self.assertEqual(psql(db, f"SELECT count(*) FROM public.private_library_admissions WHERE recipient_id = '{BOT}';").strip(), "2")
             self.assertEqual(psql(db, f"SELECT max_concurrent_streams FROM public.service_accounts WHERE user_id = '{BOT}';").strip(), "3")
+            job = f"fulfilment-{uid(99)}"
+            published = seed_publication(db, 3, "ef" * 32, job=job)
+            library = {"issuer": OWNER, "recipient": BOT, "invite_id": invite, "library_tracks": [published["track"]]}
+            for label, tracks in (("unpublished", [uid(98)]), ("duplicate", [published["track"]] * 2),
+                                  ("empty", []), ("not uuid", ["track"])):
+                with self.subTest(label):
+                    with self.assertRaises((ApplyError, ValueError)):
+                        fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps({**library, "library_tracks": tracks})})
+            psql(db, f"UPDATE public.ingest_jobs SET status = 'failed' WHERE id = '{job}';")
+            with self.assertRaises(ApplyError):
+                fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
+            psql(db, f"UPDATE public.ingest_jobs SET status = 'done' WHERE id = '{job}';")
+            self.assertEqual(psql(db, "SELECT count(*) FROM public.private_library_admissions;").strip(), "2")
+            fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
+            fixture.apply(ROOT, env | {"PRODUCTION_MUSIC_P1_ADMISSION": json.dumps(library)})
+            self.assertEqual(psql(db, "SELECT count(*) FROM public.private_library_admissions "
+                                  f"WHERE recipient_id = '{BOT}' AND track_id = '{published['track']}';").strip(), "1")
+            self.assertEqual(psql(db, "SELECT count(*) FROM public.private_library_admissions;").strip(), "3")
 
 
 if __name__ == "__main__":

@@ -128,6 +128,16 @@ account. Remove the fixture selector and plan before the final headless
 list tracks, read the fixture by recording MBID and start a fixed-window play.
 Match a `206` range from its `stream_url` against the known fixture bytes.
 
+To list tracks that request fulfilment has already published to the ownerless
+library, run `music-fixture-admit` with `PRODUCTION_MUSIC_P1_ADMISSION` set to
+`issuer`, `recipient`, `invite_id` and `library_tracks`: 1 to 64 distinct
+catalogue track IDs. Each track must have a completed ingest job owned by the
+issuer and a validated winner on the pinned configuration, root version and
+`nntune-prod` locator. Its job ID and digest come from that publication. One
+transaction admits every listed track, or none. A replay leaves existing rows
+unchanged. This step only adds admissions; it never removes music, catalogue
+rows or stored objects.
+
 To roll back fixture access, revoke the issued key if present and run
 `api-disarm`. Keep the `production-custody-check` Environment free of secrets.
 If the custody probe refuses the run, remove any matching repository,
