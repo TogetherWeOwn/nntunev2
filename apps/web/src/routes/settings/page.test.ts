@@ -104,13 +104,21 @@ describe('settings About NNTune (licences/about)', () => {
 		expect(about).toContain('href="/fonts/OFL.txt"');
 		// Exactly one shipped-copy link, in the Typeface intro sentence.
 		expect([...about.matchAll(/href="\/fonts\/OFL\.txt"/g)]).toHaveLength(1);
-		// The shipped copy is the only same-origin attribution link; every
-		// other attribution href is an authoritative https URL.
+		// The shipped copy is the only same-origin attribution link. The
+		// separate lyrics notice links to the support mailbox and public terms.
 		for (const href of [...about.matchAll(/<a href="([^"]+)"[^>]*>/g)].map((m) => m[1] as string)) {
-			if (href === '/fonts/OFL.txt') continue;
+			if (href === '/fonts/OFL.txt' || href === 'mailto:support@nntune.com' || href === '/#lyrics-terms') continue;
 			expect(href.startsWith('https://') || href.startsWith('/library') ||
 				href.startsWith('/account'), href).toBe(true);
 		}
+	});
+
+	it('shows the lyrics removal contact and links to the public terms from About', () => {
+		const about = visibleAbout(body());
+		expect(about).toMatch(
+			/Lyrics are community-submitted\. Rights holders can ask us to remove lyrics at\s+<a href="mailto:support@nntune\.com">support@nntune\.com<\/a>\./
+		);
+		expect(about).toContain('<a href="/#lyrics-terms">Lyrics terms</a>');
 	});
 
 	it('omits planned sources from the visible page entirely, keeping them in provenance only', () => {
