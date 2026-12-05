@@ -1377,6 +1377,7 @@ jobs:
       # The Worker deploys to wasm32: the crate must check on that target
       # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
+      - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown --features snapshot-spike
 
   # Config parity and Dependabot coverage share one runner.
   # KV config staging/prod parity: both env fixtures must validate against
@@ -2557,13 +2558,13 @@ jobs:
             (cd "workers/$worker" && worker-build --release -- --locked "${features[@]}") 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
             python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$worker.log"
             (cd "workers/$worker" && git diff --exit-code -- Cargo.lock)
+            wasm="workers/$worker/build/index_bg.wasm"
+            raw=$(wc -c < "$wasm")
+            compressed=$(gzip -9nc "$wasm" | wc -c)
+            sha=$(sha256sum "$wasm")
+            printf '%s release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
+              "${worker^^}" "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-          wasm=workers/api/build/index_bg.wasm
-          raw=$(wc -c < "$wasm")
-          compressed=$(gzip -9nc "$wasm" | wc -c)
-          sha=$(sha256sum "$wasm")
-          printf 'API release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
-            "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Enforce the browser playback API Wasm ceiling
         if: matrix.leg == 'bundles'
         run: |
@@ -2734,6 +2735,21 @@ jobs:
         env:
           BROWSER_PLAYBACK_API_BUNDLE: ${{ runner.temp }}/browser-playback-api
         run: node --test workers/api/tests/browser_playback_worker.cjs
+      - name: Smoke Ingest and MusicBrainz release bundles in workerd
+        if: matrix.leg == 'bundles'
+        run: node --test .github/scripts/test_upload_worker_bundles.cjs
+      - name: Publish tested upload Worker bundles for startup measurement
+        if: matrix.leg == 'bundles' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upload-worker-bundles-${{ github.run_attempt }}
+          path: |
+            workers/ingest/build/index.js
+            workers/ingest/build/index_bg.wasm
+            workers/mb/build/index.js
+            workers/mb/build/index_bg.wasm
+          retention-days: 1
+          if-no-files-found: error
       # Reads the cohort the catalogue step seeded, so it runs in that leg
       # against its own release API bundle.
       - name: Exercise the Subsonic playback relay through the release Worker
