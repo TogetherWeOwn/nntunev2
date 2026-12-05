@@ -14,6 +14,7 @@
 	import { libraryArt } from '#lib/library/art.js';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import Icon from '#lib/design/Icon.svelte';
+	import HomeTrackRow from './HomeTrackRow.svelte';
 	import RecentListens from './RecentListens.svelte';
 
 	// Home shows only the visitor's own data: their library snapshot, their
@@ -169,7 +170,7 @@
 	</section>
 
 	<div class="activity">
-		<RecentListens items={featured ? items : []} />
+		<RecentListens items={featured ? items : []} {trackHref} />
 
 		{#if liked.length > 0}
 			<section aria-labelledby="home-liked-heading">
@@ -177,9 +178,9 @@
 					<h2 class="nt-workbench-heading" id="home-liked-heading">Liked tracks</h2>
 					<a href="/library/liked">All favorites <Icon name="arrow-right" size={18} /></a>
 				</header>
-				<ul class="liked-tracks" role="list">
+				<ul class="home-track-list" role="list">
 					{#each liked.slice(0, 5) as item (libraryItemKey(item))}
-						<li><a href={trackHref(item)}>{displayTitle(item)}</a></li>
+						<li><HomeTrackRow {item} href={trackHref(item)} liked /></li>
 					{/each}
 				</ul>
 			</section>
@@ -253,10 +254,19 @@
 		margin: 0;
 		padding: 0;
 	}
-	.activity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem; }
+	.activity { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.2rem; margin-block-start: 1.2rem; }
 	.activity > :global(section:only-child) { grid-column: 1 / -1; }
-	.liked-tracks { list-style: none; padding: 0; overflow-wrap: anywhere; }
-	.liked-tracks li { padding: var(--nt-space-2); border-block-end: 1px solid var(--nt-border); }
+	.activity .shelf-heading { margin-block-start: 0; }
+	.activity :global(.home-track-list) {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		overflow: hidden;
+		border: 1px solid var(--nt-border);
+		border-radius: .78rem;
+		background: var(--nt-bg-raised);
+	}
+	.activity :global(.home-track-list li + li) { border-block-start: 1px solid var(--nt-border); }
 	@media (width <= 799px) {
 		.activity { grid-template-columns: minmax(0, 1fr); }
 		.discovery-cards {
