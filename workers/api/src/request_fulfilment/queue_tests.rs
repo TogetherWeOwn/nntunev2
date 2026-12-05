@@ -2,7 +2,7 @@ use super::fixtures::{block_on, deps, enqueue, isrc_match, recording, track, Dep
 use super::*;
 
 #[test]
-fn enqueue_is_dormant_and_super_admin_only_by_default() {
+fn enqueue_is_dormant_and_member_enqueue_needs_the_paid_switch() {
     let mut d = deps(isrc_match());
     d.settings.enabled = false;
     let admin = enqueue_request(&d, "r1", recording(), Requester::SuperAdmin, 0);
@@ -23,7 +23,8 @@ fn enqueue_is_dormant_and_super_admin_only_by_default() {
 
     d.settings.paid_member_requests = true;
     let member = enqueue_request(&d, "r2", recording(), Requester::Member, 0);
-    assert_eq!(block_on(member), Ok(EnqueueOutcome::Disabled));
+    assert_eq!(block_on(member), Ok(EnqueueOutcome::Queued));
+    assert!(d.store.job("r2").is_none(), "r2 joins the fetch r1 started");
 }
 
 #[test]

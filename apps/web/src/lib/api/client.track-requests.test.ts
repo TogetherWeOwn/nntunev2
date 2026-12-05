@@ -46,6 +46,14 @@ describe('readTrackRequests', () => {
 		expect(bindingOf(calls[0])).toBe(BINDING);
 	});
 
+	it('keeps a known member progress stage and drops any other', async () => {
+		const progress = ['fetching', 'sourcing', 7];
+		const requests = progress.map((stage, i) => row({ id: `${ID.slice(0, -1)}${i}`, progress: stage }));
+		const { api } = client(200, { eligible: true, quota, requests, session_binding: BINDING });
+		const summary = await api.readTrackRequests(signal());
+		expect(summary.requests.map((request) => request.progress)).toEqual(['fetching', undefined, undefined]);
+	});
+
 	it('reads the binding first from the unbound session endpoint', async () => {
 		const { api, calls } = client(200, { session_binding: BINDING }, {}, null);
 		await expect(api.readSessionBinding(signal())).resolves.toBe(BINDING);

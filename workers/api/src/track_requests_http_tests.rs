@@ -854,3 +854,79 @@ fn configured_owner_gate_cannot_be_opened_by_a_paid_plan() {
     assert_eq!(ask(&h, &owner, "release", RELEASE).status, 201);
     assert_eq!(ask(&h, &owner, "recording", SONG_A).status, 201);
 }
+
+#[test]
+fn paid_mode_opens_requests_to_paid_members_and_counts_them_down() {
+    let mut h = enabled();
+    h.config.track_requests_owner = Some("owner".into());
+    h.config.track_requests_paid = true;
+    seed_user(&h, "plus", "paid@example.test");
+    paid(&h, "plus", "plus");
+    let member = magic_login(&h, "paid@example.test");
+    let summary = |h: &Harness| body(&send(h, "GET", "/v1/me/track-requests", None, &member));
+    assert_eq!(summary(&h)["quota"]["remaining"], 1);
+    assert_eq!(ask(&h, &member, "recording", SONG_A).status, 201);
+    let me = summary(&h);
+    assert_eq!((me["quota"]["used"].clone(), me["quota"]["remaining"].clone()), (json!(1), json!(0)));
+    assert_eq!(me["requests"][0]["progress"], "queued");
+    let spent = ask(&h, &member, "recording", SONG_B);
+    assert_eq!((spent.status, body(&spent)["code"].clone()), (402, json!("plan_limit_exceeded")));
+    // Retry stays the owner's alone.
+    let retry = json!({"id": me["requests"][0]["id"], "expected_version": 1});
+    assert_eq!(send(&h, "POST", "/v1/track-requests/retry", Some(retry), &member).status, 404);
+}
+
+#[test]
+fn paid_mode_keeps_admin_routes_and_owner_limits_with_the_owner() {
+    let mut h = enabled();
+    h.config.track_requests_owner = Some("owner".into());
+    h.config.track_requests_paid = true;
+    seed_user(&h, "plus", "paid@example.test");
+    paid(&h, "plus", "plus");
+    let member = magic_login(&h, "paid@example.test");
+    let other = seed_admin(&h, "other", "other@example.test");
+    for (method, path, payload) in routes() {
+        assert_eq!(send(&h, method, &path, payload_of(payload), &other).status, 404, "{path}");
+    }
+    let owner = seed_admin(&h, "owner", "owner@example.test");
+    let tier = json!({"enabled": true, "monthly_quota": 5, "expected_revision": 0});
+    let set = put(&h, "/v1/admin/plan-features/max/track_requests", Some(tier), &owner);
+    assert_eq!(set.status, 200, "{}", set.body);
+    // A member's open request is not the owner's to join.
+    assert_eq!(ask(&h, &member, "recording", SONG_A).status, 201);
+    let shared = ask(&h, &owner, "recording", SONG_A);
+    assert_eq!((shared.status, body(&shared)["code"].clone()), (409, json!("conflict")));
+    // Member progress follows the request's fulfilment job.
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
+    let id = me["requests"][0]["id"].as_str().unwrap().to_string();
+    h.store.track_job_states.borrow_mut().insert(id, "pulling".into());
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &member));
+    assert_eq!(me["requests"][0]["progress"], "fetching");
+    // Once that fetch fails, a later member is refused without paying.
+    let id = me["requests"][0]["id"].as_str().unwrap().to_string();
+    h.store.track_job_states.borrow_mut().insert(id, "failed".into());
+    seed_user(&h, "plus2", "paid2@example.test");
+    paid(&h, "plus2", "plus");
+    let later = magic_login(&h, "paid2@example.test");
+    let refused = ask(&h, &later, "recording", SONG_A);
+    assert_eq!((refused.status, body(&refused)["message"].clone()), (409, json!("could not find this one")));
+    let me = body(&send(&h, "GET", "/v1/me/track-requests", None, &later));
+    assert_eq!(me["quota"]["used"], 0);
+}
+
+#[test]
+fn members_see_four_plain_progress_stages() {
+    use crate::track_requests::member_stage;
+    assert_eq!(member_stage("open", None), "queued");
+    for state in ["queued", "matching"] {
+        assert_eq!(member_stage("open", Some(state)), "queued", "{state}");
+    }
+    for state in ["fetching", "pulling", "ingesting"] {
+        assert_eq!(member_stage("open", Some(state)), "fetching", "{state}");
+    }
+    assert_eq!(member_stage("open", Some("playable")), "ready");
+    assert_eq!(member_stage("fulfilled", None), "ready");
+    assert_eq!(member_stage("open", Some("failed")), "not_found");
+    assert_eq!(member_stage("open", Some("needs_review")), "not_found");
+    assert_eq!(member_stage("declined", Some("fetching")), "not_found");
+}

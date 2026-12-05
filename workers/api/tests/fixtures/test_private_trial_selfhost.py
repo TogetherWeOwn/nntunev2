@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -43,6 +44,7 @@ PASSWORD = "ci-throwaway"
 PSQL = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
 HBA = "pg_hba.conf"
 EXTRA_DB = "trial_fixture_other"
+PROBE_ATTEMPTS = 3
 
 
 class Disposable:
@@ -108,7 +110,19 @@ class Disposable:
 
     def run(self, argv, *, env, **kwargs):
         command, child = self.client_invocation(argv, env)
-        return subprocess.run(command, env=child, **kwargs)
+        if argv[0] != "openssl":
+            return subprocess.run(command, env=child, **kwargs)
+        # The certificate-identity probe is a read-only handshake that the
+        # caller re-checks against the pins, so a hung exec session is safe to
+        # repeat. A bounded retry absorbs it; persistent hangs fail loudly.
+        for attempt in range(1, PROBE_ATTEMPTS + 1):
+            try:
+                return subprocess.run(command, env=child, **kwargs)
+            except subprocess.TimeoutExpired as hung:
+                print(f"TLS identity probe attempt {attempt}/{PROBE_ATTEMPTS} timed out after {hung.timeout}s",
+                      file=sys.stderr)
+        raise AssertionError(f"TLS identity probe timed out on all {PROBE_ATTEMPTS} attempts "
+                             f"({kwargs.get('timeout')}s each) against {argv[argv.index('-connect') + 1]}")
 
     def psql(self, env, sql):
         return self.run(PSQL, env=env, input=sql, capture_output=True, text=True, timeout=30)
@@ -735,6 +749,45 @@ class Qualification(unittest.TestCase):
                     "PRIVATE_PLAYBACK_STAGING_ENABLED"):
             with self.assertRaises(ValueError):
                 trial_db_bindings(env | {arm: "true"})
+
+    def probe_cluster(self, outcomes):
+        cluster = object.__new__(Disposable)
+        cluster.client_invocation = lambda argv, env: (["exec", *argv], env)
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            outcome = outcomes[len(calls) - 1]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+        return cluster, calls, fake_run
+
+    def test_tls_probe_retries_a_hung_exec_session_a_bounded_number_of_times(self):
+        argv = ["openssl", "s_client", "-connect", "routed.trial.invalid:5432"]
+        hung = subprocess.TimeoutExpired(argv, 15)
+        done = subprocess.CompletedProcess(argv, 0, "ok", "")
+        cluster, calls, fake_run = self.probe_cluster([hung, hung, done])
+        with unittest.mock.patch.object(subprocess, "run", fake_run):
+            self.assertIs(cluster.run(argv, env={}, timeout=15), done)
+        self.assertEqual(len(calls), PROBE_ATTEMPTS)
+        cluster, calls, fake_run = self.probe_cluster([hung] * (PROBE_ATTEMPTS + 1))
+        with (unittest.mock.patch.object(subprocess, "run", fake_run),
+              self.assertRaisesRegex(AssertionError, r"timed out on all 3 attempts \(15s each\) against routed")):
+            cluster.run(argv, env={}, timeout=15)
+        self.assertEqual(len(calls), PROBE_ATTEMPTS)
+
+    def test_tls_probe_failures_and_other_clients_are_not_retried(self):
+        argv = ["openssl", "s_client", "-connect", "routed.trial.invalid:5432"]
+        rejected = subprocess.CompletedProcess(argv, 1, "", "verify error")
+        cluster, calls, fake_run = self.probe_cluster([rejected])
+        with unittest.mock.patch.object(subprocess, "run", fake_run):
+            self.assertIs(cluster.run(argv, env={}, timeout=15), rejected)
+        self.assertEqual(len(calls), 1)
+        cluster, calls, fake_run = self.probe_cluster([subprocess.TimeoutExpired(["psql"], 30)])
+        with unittest.mock.patch.object(subprocess, "run", fake_run), self.assertRaises(subprocess.TimeoutExpired):
+            cluster.run(["psql"], env={}, timeout=30)
+        self.assertEqual(len(calls), 1)
 
     def test_target_kind_pins_are_disjoint(self):
         cfg = {"database_oid": 16494, "executor_oid": 20001, "direct": "direct.fixture.psdb.cloud",

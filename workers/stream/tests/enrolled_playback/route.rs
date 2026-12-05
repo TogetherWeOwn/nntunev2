@@ -23,6 +23,7 @@ mod fixture;
 use fixture::{Fault, FrameGate, Source, Writer, FLAC};
 
 const TOKEN: &str = include_str!("../../../../fixtures/play-grant/private-enrolled.token");
+const TRACK_REFERENCE: &str = "00000000-0000-4000-8000-000000000009";
 // Pre-signed synthetic v4 grant for Fixture::new(), expiring at Unix 12.
 const BROWSER_TOKEN: &str = concat!(
     "v4.bWVtYmVyfHRyYWNrfHByaXZhdGVfYnJvd3Nlcl9BQUFBQUFBQUFBQUFBQUFBQUFBQUFBfDQyfDEyf",
@@ -126,7 +127,7 @@ async fn interrupting_one_track_preserves_the_other_tracks_cursor_and_receipt() 
     };
     let interrupted_play = "private_browser_AAAAAAAAAAAAAAAAAAAAAA";
     let complete_play = "private_browser_BBBBBBBBBBBBBBBBBBBBBB";
-    let interrupted_receipt = receipt("track", interrupted_play, 65_536);
+    let interrupted_receipt = receipt(TRACK_REFERENCE, interrupted_play, 65_536);
 
     drop(interrupted);
     assert!(interrupted_gate.dropped.get());
@@ -149,7 +150,7 @@ async fn interrupting_one_track_preserves_the_other_tracks_cursor_and_receipt() 
         *reports.borrow(),
         [
             interrupted_receipt,
-            receipt("other-track", complete_play, LEN)
+            receipt("00000000-0000-4000-8000-00000000000a", complete_play, LEN)
         ]
     );
     let meter = meter.borrow();
@@ -756,7 +757,7 @@ async fn empty_media_read_does_not_credit_or_advance_seek() {
         [nntune_stream::delivered::DeliveredInterval {
             user_id: "member".into(),
             play_id: "private_browser_AAAAAAAAAAAAAAAAAAAAAA".into(),
-            track_id: "track".into(),
+            track_id: TRACK_REFERENCE.into(),
             start: 65_536,
             end: LEN,
             file_bytes: Some(LEN),
@@ -836,7 +837,7 @@ async fn final_frame_verification_failure_preserves_acknowledged_delivery() {
     let receipt = |start, end| DeliveredInterval {
         user_id: "member".into(),
         play_id: play_id.into(),
-        track_id: "track".into(),
+        track_id: TRACK_REFERENCE.into(),
         start,
         end,
         file_bytes: Some(LEN),
@@ -1035,7 +1036,7 @@ async fn successful_seek_reports_all_written_bytes_and_meters_only_new_bytes() {
                 [DeliveredInterval {
                     user_id: "member".into(),
                     play_id: play_id.into(),
-                    track_id: "track".into(),
+                    track_id: TRACK_REFERENCE.into(),
                     start,
                     end: cursor,
                     file_bytes,
@@ -1048,7 +1049,7 @@ async fn successful_seek_reports_all_written_bytes_and_meters_only_new_bytes() {
                 [WindowReport {
                     user_id: "member".into(),
                     play_id: play_id.into(),
-                    track_id: "track".into(),
+                    track_id: TRACK_REFERENCE.into(),
                     union_bytes,
                     file_bytes,
                     started_at: 10,
@@ -1101,7 +1102,7 @@ async fn dropping_a_partial_encrypted_read_leaves_the_other_caller_live() {
     let receipt = |start, end| DeliveredInterval {
         user_id: "member".into(),
         play_id: "private_browser_AAAAAAAAAAAAAAAAAAAAAA".into(),
-        track_id: "track".into(),
+        track_id: TRACK_REFERENCE.into(),
         start,
         end,
         file_bytes: Some(LEN),

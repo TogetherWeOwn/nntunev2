@@ -29,6 +29,8 @@ and [binding inventory](../ops.md#hyperdrive-bindings).
 
 Run the [reader provisioning workflow](../../.github/workflows/production-mb-reader.yml)
 after the grant rollback rehearsal, exact-commit release review and writer handoff.
+It needs green CI and a passing staging deploy and full journey on that commit. The
+Web cold-load budget step is the only staging failure it tolerates.
 In the production Environment, pin `PRODUCTION_MB_READER_SHA`, the verified branch
 ID and database OID, and `PRODUCTION_MB_READER_WINDOW_END` before the next replay
 tick (Unix time). Load the mirror admin credentials, staging login, origin host

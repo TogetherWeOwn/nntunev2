@@ -144,9 +144,10 @@ at the handoff.
 1. Open an owner-issued single-use staging invite to prefill the code.
    Follow [signup arrival](../e2e/tests/signup-arrival.spec.ts) for email-code
    and passkey handling. Confirm a second redemption refuses.
-2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Confirm
-   `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test credentials and a
-   test portal. Verify that the configured portal exists in the same Stripe
+2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Arm staging with
+   [`PAID_BILLING_STAGING_ENABLED`](ops.md#paid-billing-staging-stripe-test-mode),
+   then confirm `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test
+   credentials and a test portal. Verify that the configured portal exists in the same Stripe
    test account with period-end cancellation and subscription changes disabled.
    Verify `plan_prices` against the provider account, currency, amount, interval
    and usage type. Admit only `POST /v1/billing/webhook` via the Access exception.

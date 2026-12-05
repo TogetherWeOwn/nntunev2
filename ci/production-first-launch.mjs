@@ -182,9 +182,10 @@ export async function assertSmokeWindow(api, env, account) {
 export async function verifyLiveApi(env, request = fetch) {
   const { DEPLOY_SHA: sha, MIGRATED_SHA: migrated } = env;
   requireMatch(SHA.test(sha) && sha === migrated, 'Production migration pin differs');
-  const { id, secret } = productionSmokeAccess(env);
+  const access = env.SMOKE_PRODUCTION_ACCESS === '0' ? null : productionSmokeAccess(env);
+  const headers = access ? { 'CF-Access-Client-Id': access.id, 'CF-Access-Client-Secret': access.secret } : {};
   const reply = await request('https://' + DOMAIN + '/healthz', { cache: 'no-store', redirect: 'manual',
-    signal: AbortSignal.timeout(5000), headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret } });
+    signal: AbortSignal.timeout(5000), headers });
   const health = reply.ok ? await reply.json() : null;
   requireMatch(health?.ok === true && health.build_sha === sha, 'Production API is serving a different build');
 }

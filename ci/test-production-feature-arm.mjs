@@ -477,18 +477,19 @@ test('disarmed apex smoke checks Access and the exact build on healthz only', as
   await assert.rejects(smokeApex(access, false,
     async () => Response.json({ ok: true, build_sha: 'f'.repeat(40) }), now), /apex smoke failed/);
   anonymous.mock.mockImplementation(async () => Response.json({ ok: true, build_sha: sha }));
-  await assert.rejects(smokeApex(access, false, request, now), /apex smoke failed/);
+  await smokeApex(access, false, request, now);
+  assert.equal(request.mock.calls.at(-1).arguments[1].headers['CF-Access-Client-Id'], undefined);
 });
 
-test('armed apex smoke needs anonymous denial, the exact build, 401 without a bearer and 403 outside the policy',
+test('armed apex smoke checks the public API build, 401 without a bearer and 403 outside the policy',
   async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 401 }));
     const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
       DEPLOY_SHA: sha, PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: 'ntk_' + 'K'.repeat(43) };
-    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 302,
-      headers: { location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/nntune.com' } }));
     const now = async () => {};
     const json = (status, body) => new Response(JSON.stringify(body), { status });
     const apex = (scoped, lookup = json(404, { error: 'not_found' })) => async (url, init) => {
+      assert.deepEqual([init.headers['CF-Access-Client-Id'], init.headers['CF-Access-Client-Secret']], [undefined, undefined]);
       if (url.endsWith('/healthz')) return json(200, { ok: true, build_sha: sha });
       if (!init.headers.authorization) return json(401, { error: 'unauthenticated' });
       return init.method === 'GET' ? lookup : scoped;

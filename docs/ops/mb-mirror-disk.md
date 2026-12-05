@@ -99,8 +99,14 @@ set at this revision. Repeat the inventory on the release revision.
 [`prune-mirror.sql`](../../containers/mb-import/prune-mirror.sql) builds
 `mb_pruned` on a disposable, named PostgreSQL 18 database using one
 consistent source snapshot. It retains all occurrence rows through a view
-over per-release `uuid[]` and paired position arrays. The group order
-preserves repeated recordings, pregaps, and multi-medium releases.
+over pages keyed by the first two bytes of a release UUID. Each track page
+uses the corresponding release page's UUID directory and stores cumulative
+track offsets into arrays of
+recording references and paired positions. Recording pages store the
+original UUIDs. Each reference encodes a recording page and a slot in it.
+The release key bounds the page lookup and the offsets bound the release's
+slice. The group order preserves repeated
+recordings, pregaps, and multi-medium releases.
 Existing queries still define their own order, filters and bounds. Source
 material must come from a verified CC0 core dump using the existing
 loader and relationship allowlist. Retain the checkpoint and source

@@ -139,7 +139,8 @@ async fn fetch(env: &Env, target: Target<'_>, size: &str, mode: &str) -> WorkerR
         target.service_path(),
         target.mbid
     );
-    Response::try_from(env.service("ART_MB")?.fetch(url, None).await?)
+    let service = super::private_browser_custody::service_fetcher(env, "ART_MB")?;
+    Response::try_from(service.fetch(url, None).await?)
 }
 
 const IMMUTABLE: &str = "public, max-age=2592000, immutable";
