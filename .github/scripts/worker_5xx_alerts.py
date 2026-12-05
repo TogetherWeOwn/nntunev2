@@ -48,14 +48,14 @@ def api(method, path, body=None, *, missing=False):
     return data.get("result")
 
 
-def deploy(directory, name, entry, config, bindings, *, public=False):
+def deploy(directory, name, entry, config, bindings, *, public=False, logs=False):
     path = directory / "wrangler.toml"
     main = ROOT / "workers/observability" / entry
     path.write_text(
         f'name = "{name}"\nmain = "{main}"\ncompatibility_date = "2026-10-01"\n'
         f'workers_dev = {str(public).lower()}\npreview_urls = false\nsend_metrics = false\n'
-        f'{config}\n[observability]\nenabled = false\n'
-        '[observability.logs]\nenabled = false\ninvocation_logs = false\n'
+        f'{config}\n[observability]\nenabled = {str(logs).lower()}\n'
+        f'[observability.logs]\nenabled = {str(logs).lower()}\ninvocation_logs = false\n'
         '[observability.traces]\nenabled = false\n'
     )
     secret_file = directory / "worker-secrets.json"
@@ -68,22 +68,37 @@ def deploy(directory, name, entry, config, bindings, *, public=False):
     )
 
 
-def consumer(directory, name, mode):
+def consumer(directory, name, mode, *, canary=None, sha=""):
     webhook = os.environ.get("OPS_ALERT_WEBHOOK_URL", "")
     if not re.fullmatch(r"https://discord\.com/api/webhooks/[0-9]{1,32}/[A-Za-z0-9_-]{1,256}", webhook):
         raise RuntimeError("Missing or invalid Discord alert binding")
+    enabled = canary is not None
+    schedules = ["*/5 * * * *"] if enabled else []
+    bindings = {"OPS_ALERT_WEBHOOK_URL": webhook}
+    if enabled:
+        bindings["MUSIC_CANARY_CONFIG"] = canary
     deploy(directory, name, "worker-5xx.mjs", f"""
+[triggers]
+crons = {json.dumps(schedules)}
 [[durable_objects.bindings]]
 name = "BURSTS"
 class_name = "Worker5xxBurst"
+[[durable_objects.bindings]]
+name = "MUSIC_CANARY_STATE"
+class_name = "MusicCanary"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Worker5xxBurst"]
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["MusicCanary"]
 [vars]
 {OWNER_VAR} = "true"
 ALERT_MODE = "{mode}"
 LOGS_ACCOUNT_ID = "{os.environ['CLOUDFLARE_ACCOUNT_ID']}"
-""", {"OPS_ALERT_WEBHOOK_URL": webhook})
+MUSIC_CANARY_ENABLED = "{str(enabled).lower()}"
+MUSIC_CANARY_BUILD_SHA = "{sha}"
+""", bindings, public=enabled and mode == "test", logs=enabled)
 
 
 def attachments(script, target, enabled):
@@ -107,6 +122,11 @@ def attachments(script, target, enabled):
 
 def owned(settings):
     return any(binding.get("name") == OWNER_VAR and binding.get("text") == "true"
+               for binding in (settings.get("bindings") or []))
+
+
+def canary_enabled(settings):
+    return any(binding.get("name") == "MUSIC_CANARY_ENABLED" and binding.get("text") == "true"
                for binding in (settings.get("bindings") or []))
 
 
@@ -143,6 +163,8 @@ def arm(directory):
     existing = api("GET", f"scripts/{CONSUMER}/settings", missing=True)
     if existing is not None and not owned(existing):
         raise RuntimeError("The production consumer name is already in use")
+    if existing is not None and canary_enabled(existing):
+        raise RuntimeError("Disarm the active playback canary before redeploying the 5xx consumer")
     if api("GET", f"scripts/{PRODUCTION_PROOF}/settings", missing=True) is not None:
         raise RuntimeError("A production proof Worker is still present. Run disarm before arming.")
     for script in REQUIRED + OPTIONAL:
