@@ -2706,6 +2706,34 @@ class TransportTests(Base):
 
 
 class WiringTests(Base):
+    def test_staging_hold_skips_push_and_admits_only_matching_protected_dispatch(self):
+        deploy = (HERE.parent / ".github/workflows/deploy.yml").read_text()
+        self.assertIn("staging_sha: ${{ steps.release.outputs.sha || github.sha }}", deploy)
+        step = deploy.split("      - name: Check staging release hold\n", 1)[1].split("      - uses:", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp, "output")
+            env = dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME="workflow_dispatch",
+                       GITHUB_RUN_ATTEMPT="1", HOLD_SHA=SHA, RELEASE_SHA=SHA, TRUSTED_MAIN="true", RELEASE_ONLY="true",
+                       ORDINARY_STAGING="true")
+            for overrides, approved, skip in (
+                ({}, True, False),
+                ({"GITHUB_EVENT_NAME": "push", "RELEASE_SHA": ""}, True, True),
+                ({"RELEASE_SHA": OTHER_SHA}, False, False),
+                ({"HOLD_SHA": ""}, False, False),
+                ({"TRUSTED_MAIN": "false"}, False, False),
+                ({"GITHUB_RUN_ATTEMPT": "2"}, False, False),
+                ({"ORDINARY_STAGING": "false"}, False, False),
+            ):
+                with self.subTest(overrides=overrides):
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", script], env=env | overrides, text=True,
+                                            capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, approved, result.stdout)
+                    self.assertEqual(output.read_text(), "skip=true\n" if skip else "")
+                    if skip:
+                        self.assertIn(f"::notice::Main push staging skipped while release {SHA}", result.stdout)
+
     def test_production_companion_render_uses_distinct_targets_and_shared_database_scope(self):
         import production_smoke_config as config
         from staging_admission import Refused

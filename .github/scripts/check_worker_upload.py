@@ -427,8 +427,9 @@ def scenario(wrangler, wf_text, sha, manifest, base, path, worker, mirror, api_p
         preflight = step_text(gate, "Validate private staging trial settings")
         armed_push = ("(github.event_name == 'push' && (vars.PRIVATE_MUSIC_STAGING_JOURNEY != '' || "
                       "vars.PRIVATE_PLAYBACK_STAGING_ENABLED != '' || vars.PRIVATE_TRIAL_UPLOAD_STAGING_ENABLED != ''))")
-        preflight_if = "        if: ${{ steps.prepare.outputs.mode == 'bootstrap' || " + armed_push + " }}"
-        checkout_if = "        if: ${{ github.event_name == 'workflow_dispatch' || " + armed_push + " }}"
+        not_skipping = "        if: ${{ steps.hold.outputs.skip != 'true' && ("
+        preflight_if = not_skipping + "steps.prepare.outputs.mode == 'bootstrap' || " + armed_push + ") }}"
+        checkout_if = not_skipping + "github.event_name == 'workflow_dispatch' || " + armed_push + ") }}"
         checkout = re.search(r"^      - uses: actions/checkout@[^\n]*\n(.*?)(?=^      - |\Z)", gate, re.M | re.S)
         check(preflight_if in preflight.splitlines(), "trial preflight must run for bootstrap and armed pushes")
         check(checkout and checkout_if in checkout.group(1).splitlines()

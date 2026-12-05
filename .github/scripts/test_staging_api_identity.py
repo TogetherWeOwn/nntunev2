@@ -241,7 +241,7 @@ class IdentityTests(unittest.TestCase):
         wiring = (Path(__file__).parents[1] / "workflows/deploy.yml").read_text()
         deploy, report = wiring.split("- name: Deploy api to staging\n", 1)[1].split("- name: Record API deployment outcome\n", 1)
         hook = " ".join(dedent(deploy.split("postCommands: >-\n", 1)[1].split("\n      #", 1)[0]).splitlines())
-        hook = hook.replace("${{ needs.gate.outputs.staging_sha }}", SHA)
+        self.assertIn("STAGING_SHA: ${{ needs.gate.outputs.staging_sha }}", deploy)
         # A YAML block ends at the next less-indented line, not a blank line.
         block = report.split("        run: |\n", 1)[1]
         script = dedent(re.split(r"\n(?= {0,9}\S)", block, maxsplit=1)[0])
@@ -277,7 +277,7 @@ class IdentityTests(unittest.TestCase):
                 env = {"PATH": f"{temp}:{identity.os.defpath}", "RUNNER_TEMP": temp, "GITHUB_OUTPUT": str(output),
                        "GITHUB_STEP_SUMMARY": str(summary), "CONFIGURED": "true", "HYPERDRIVE_OUTCOME": "success",
                        "SCHEMA_OUTCOME": "success", "JOB_STATUS": "success" if status == "skipped" else status,
-                       "DEPLOY_OUTCOME": status, "SOURCE_SHA": SHA}
+                       "DEPLOY_OUTCOME": status, "SOURCE_SHA": SHA, "STAGING_SHA": SHA}
                 hook_result = subprocess.run(["bash", "-c", hook], check=True, env=env, capture_output=True, text=True)
                 self.assertEqual(hook_result.stdout, "")
                 report_result = subprocess.run(["bash", "-c", script], check=True, capture_output=True, text=True,
