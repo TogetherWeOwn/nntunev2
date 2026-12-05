@@ -112,9 +112,4 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
           MUSIC_CANARY_CONFIG: ${{ inputs.phase == 'canary-arm' && secrets.MUSIC_CANARY_CONFIG || '' }}
-        run: |
-          case "$PHASE" in
-            canary-arm|canary-disarm) python3 .github/scripts/music_canary_deploy.py "$PHASE" "$GITHUB_SHA" ;;
-            arm|disarm) python3 .github/scripts/worker_5xx_alerts.py "$PHASE" ;;
-            *) exit 1 ;;
-          esac
+        run: python3 .github/scripts/worker_5xx_alerts.py "$PHASE" "$GITHUB_SHA"

@@ -3,25 +3,48 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import worker_5xx_alerts as alerts
-import music_canary_deploy as canary
 
 
 OWNED = {"bindings": [{"name": alerts.OWNER_VAR, "text": "true"}]}
 
 
 class AttachmentsTest(unittest.TestCase):
+    def test_existing_canary_stops_both_arm_paths_before_deploy(self):
+        active = {"bindings": [*OWNED["bindings"], {"name": alerts.CONFIG, "type": "secret_text"}]}
+        with (patch.object(alerts, "api", side_effect=[active, active, {"schedules": []}]),
+              patch.object(alerts, "consumer") as deploy):
+            with self.assertRaisesRegex(RuntimeError, "active playback canary"):
+                alerts.arm(None)
+            with self.assertRaisesRegex(RuntimeError, "already enabled"):
+                alerts.production_canary(None, "canary-arm", "a" * 40)
+        deploy.assert_not_called()
+
+    def test_canary_disarm_rejects_stale_schedule(self):
+        with patch.object(alerts, "api", side_effect=[None, None, {"schedules": [{"cron": alerts.CRON}]}]):
+            with self.assertRaisesRegex(RuntimeError, "did not clear"):
+                alerts.disarm_canary()
+
+    def test_canary_staging_cleans_up_after_failed_deploy(self):
+        with (patch.object(alerts, "api", side_effect=[None, OWNED]),
+              patch.dict(alerts.os.environ, {alerts.CONFIG: "test"}),
+              patch.object(alerts, "consumer", side_effect=RuntimeError("deploy failed")),
+              patch.object(alerts, "delete_proof_worker") as cleanup):
+            with self.assertRaisesRegex(RuntimeError, "deploy failed"):
+                alerts.stage_canary(None, "a" * 40)
+        cleanup.assert_called_once_with(alerts.STAGE)
+
     def test_canary_failed_readback_rolls_back_without_redeploying(self):
         schedules = {"schedules": []}
-        with (patch.object(canary, "configuration", return_value="test"),
-              patch.object(canary, "consumer") as deploy,
-              patch.object(canary, "api", side_effect=[OWNED, schedules, OWNED, schedules,
+        with (patch.dict(alerts.os.environ, {alerts.CONFIG: "test"}),
+              patch.object(alerts, "consumer") as deploy,
+              patch.object(alerts, "api", side_effect=[OWNED, schedules, OWNED, schedules,
                                                       None, None, schedules, OWNED]) as client):
             with self.assertRaisesRegex(RuntimeError, "schedule readback"):
-                canary.production(None, "canary-arm", "a" * 40)
+                alerts.production_canary(None, "canary-arm", "a" * 40)
         deploy.assert_called_once()
         writes = [call.args for call in client.call_args_list if call.args[0] != "GET"]
         self.assertEqual(writes, [("PUT", f"scripts/{alerts.CONSUMER}/schedules", []),
-                                  ("DELETE", f"scripts/{alerts.CONSUMER}/secrets/{canary.CONFIG}")])
+                                  ("DELETE", f"scripts/{alerts.CONSUMER}/secrets/{alerts.CONFIG}")])
 
     def test_round_trip_preserves_other_consumers(self):
         other = {"service": "other", "environment": "production"}

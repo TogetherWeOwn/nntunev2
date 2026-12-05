@@ -103,16 +103,16 @@ Set `PRODUCTION_5XX_ALERT_SHA` to the approved SHA and provision the protected p
 
 After each production Worker deployment, read back its Tail settings and account for any newly deployed ingest or MusicBrainz Worker. Restore drifted coverage through the protected release process. For the baseline and post-release watch, filter Workers Logs to invocation records (`$metadata.type = cf-worker-event`). Record the readback interval, total HTTP responses and HTTP 5xx count for each Worker. An idle Worker has no response evidence for that interval.
 
+For rollback, dispatch `disarm`. It detaches the production Workers and verifies that the owned production probe is gone. If the shared production lock cancels the queued run, dispatch it again and verify both outcomes. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
+
 ## TWO Music playback canary
 
 The alerts Worker leaves the five-minute canary off by default. In Workers Logs for `nntune-alerts-production`, filter for `music-playback-canary` to see the build, scheduled time, first-byte milliseconds or failed step, and Discord delivery result. It alerts on two adjacent failures or a first-byte p95 above 800 ms across six scheduled slots. A rejected alert is retried at the next tick if its threshold is still breached.
 
 - Issue a dedicated, expiring `ntk_` key on the synthetic service account with `library:read` and `stream:read`. Use a fixed admitted track and a dedicated API Access service token. Put the key, playback UUID and Access credentials in the protected `MUSIC_CANARY_CONFIG` JSON secret as `key`, `track`, `accessId` and `accessSecret`.
 - Keep the credential ID and expiry in custody. Revoke the key with a fresh account session via `DELETE /v1/credentials/{credential_id}`. An issued grant may remain usable until expiry. Revoke the canary's Access token separately.
-- With the reviewed checkout, staging credentials, staging `MUSIC_CANARY_CONFIG` and `OPS_ALERT_WEBHOOK_URL`, run `python3 .github/scripts/music_canary_deploy.py stage <sha>`. The disposable Worker runs on workers.dev and probes the existing staging playback endpoints. Record 13 consecutive green readings spanning one hour from its Workers Logs. Run `stage-clean <sha>` with the same helper and revoke the staging credential pair.
+- With the reviewed checkout, staging credentials, staging `MUSIC_CANARY_CONFIG` and `OPS_ALERT_WEBHOOK_URL`, run `python3 .github/scripts/worker_5xx_alerts.py stage <sha>`. The disposable Worker runs on workers.dev and probes the existing staging playback endpoints. Record 13 consecutive green readings spanning one hour from its Workers Logs. Run `stage-clean <sha>` with the same helper and revoke the staging credential pair.
 - After production playback handback and key admission, pass the 5xx delivery proof on the approved commit and set both `PRODUCTION_5XX_ALERT_SHA` and `PRODUCTION_MUSIC_CANARY_SHA` in the protected production environment before dispatching `canary-arm`. Record the first green readings and watch for at least 30 minutes. Use `canary-disarm` to remove the cron and secret without redeploying, then remove the environment secret. Keep the v2 Durable Object migration and export in any rollback build. [Alerts workflow](../.github/workflows/production-worker-5xx-alert.yml)
-
-For rollback, dispatch `disarm`. It detaches the production Workers and verifies that the owned production probe is gone. If the shared production lock cancels the queued run, dispatch it again and verify both outcomes. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
 
 ## Integrated error-rate runtime: staging deployment lane, delivery not activated
 
