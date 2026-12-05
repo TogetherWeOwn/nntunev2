@@ -2339,8 +2339,6 @@ pub trait Store {
             ))
         }
     }
-    /// `None` selects the ordinary member catalogue. An empty service page
-    /// means the service key has no playable admissions for the query.
     fn service_catalogue_tracks(
         &self,
         _user_id: &str,
@@ -5633,27 +5631,30 @@ where
     } else {
         return validation_failed("invalid tracks query");
     };
-    let service = match catalogue_service_query(ctx, bearer, None, &parsed).await {
-        Ok(page) => page,
-        Err(_) => return unavailable(),
+    let service_query = crate::private_library::ServiceTrackQuery {
+        recording: None,
+        cursor: parsed.cursor.as_ref(),
+        limit: parsed.limit,
+    };
+    let Ok(service) = catalogue_service_query(ctx, bearer, service_query).await else {
+        return unavailable();
     };
     let page = match (service, query.is_empty()) {
-        (Some(page), _) => Ok(page),
-        (None, false) => {
-            ctx.store
-                .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
-                .await
-        }
+        (Some(page), _) => page,
+        (None, false) => match ctx
+            .store
+            .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
+            .await
+        {
+            Ok(page) => page,
+            Err(_) => return unavailable(),
+        },
         (None, true) => {
             return match ctx.store.catalogue_tracks(&user_id).await {
                 Ok(rows) => catalogue_response(&track_items(&rows)),
                 Err(_) => unavailable(),
             }
         }
-    };
-    let page = match page {
-        Ok(page) => page,
-        Err(_) => return unavailable(),
     };
     let items = track_items(&page.rows);
     if query.is_empty() {
@@ -5686,14 +5687,15 @@ where
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
-    let Some(recording) = crate::catalogue::enrichment_key(mbid) else {
+    if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
-    };
-    let query = crate::catalogue::TracksQuery {
+    }
+    let query = crate::private_library::ServiceTrackQuery {
+        recording: Some(mbid),
         cursor: None,
         limit: 1,
     };
-    let row = match catalogue_service_query(ctx, bearer, Some(&recording), &query).await {
+    let row = match catalogue_service_query(ctx, bearer, query).await {
         Ok(Some(page)) => Ok(page.rows.into_iter().next()),
         Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
         Err(err) => Err(err),
@@ -5708,8 +5710,7 @@ where
 async fn catalogue_service_query<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     bearer: Option<(&str, &str)>,
-    recording: Option<&str>,
-    query: &crate::catalogue::TracksQuery,
+    query: crate::private_library::ServiceTrackQuery<'_>,
 ) -> Result<Option<crate::catalogue::TrackPage>, StoreError>
 where
     S: Store + SingleUseStore,
@@ -5724,16 +5725,7 @@ where
         return Ok(None);
     };
     ctx.store
-        .service_catalogue_tracks(
-            user,
-            credential,
-            policy,
-            crate::private_library::ServiceTrackQuery {
-                recording,
-                cursor: query.cursor.as_ref(),
-                limit: query.limit,
-            },
-        )
+        .service_catalogue_tracks(user, credential, policy, query)
         .await
 }
 

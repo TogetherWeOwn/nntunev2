@@ -30,6 +30,7 @@ fn service_key_plays_take_the_private_path_only_when_armed() {
     assert!(h.store.service_open_calls.borrow().is_empty());
     h.store.browser_playback_armed.set(true);
     let receipt = browser_playback_relay::BrowserReceipt {
+        recording_mbid: None,
         user_id: "user-plays-1".into(),
         session_binding: format!("service:{credential}"),
         lease: crate::playback::LeaseRow {

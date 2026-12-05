@@ -21,7 +21,6 @@ pub struct BrowserReceipt {
     pub user_id: String,
     pub session_binding: String,
     pub lease: LeaseRow,
-    /// Recording MBID used on the service wire. Storage keeps the lease UUID.
     pub recording_mbid: Option<String>,
     pub artifact_sha256: String,
     pub duration_ms: NonZeroU64,
