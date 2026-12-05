@@ -1,11 +1,13 @@
 import { expect, test } from '@playwright/test';
 import { seekProofFailure, seekViaPlayerUi } from '../../../e2e/helpers/player-ui.js';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const items = ['Coral', 'Pine'].map((title, i) => ({
-	id: `seek-${i}`, title, artist: 'Synthetic audio', streamUrl: `/api/demo/audio?track=seek-${i}`
+	id: `seek-${i}`, title, artist: 'Synthetic audio', streamUrl: libraryAudioUrl(`seek-${i}`)
 }));
 
 test('pointer and keyboard seek the real layout decoder and follow its readback', async ({ page }) => {
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: items }));
 	const rangeResponse = page.waitForResponse((r) => r.url().endsWith(items[0].streamUrl) && r.status() === 206);
 	await page.goto(`/library?track=${items[0].id}&t=2`);
