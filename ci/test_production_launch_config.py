@@ -159,6 +159,8 @@ class ProductionLaunchConfig(unittest.TestCase):
 
     def test_api_starts_unrouted_and_disarmed(self):
         config = launch.api_config(BASE, verified_hyperdrive_ids=(APP_DB,))
+        self.assertEqual(config["compatibility_flags"],
+                         ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"])
         self.assertEqual(config["name"], "nntune-api")
         self.assertFalse(config["workers_dev"])
         self.assertFalse(config["preview_urls"])
