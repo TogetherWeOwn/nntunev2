@@ -21,10 +21,18 @@ permissions:
   contents: read
 
 concurrency:
-  # Scope PR CI to the tested merge SHA so stale reruns cannot replace it.
-  # T3 handles cleanup after verifying a replacement head or a closed PR.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.sha }}
-  cancel-in-progress: false
+  # A new push to a PR (opened/synchronize/reopened) cancels that PR's older,
+  # now-superseded run so we never pay for CI on a dead head. Every other event
+  # gets its own group: main pushes, merge_group, schedule and dispatch runs are
+  # never cancelled or replaced, and ready_for_review/converted_to_draft on the
+  # same head cannot cancel a run in flight. Re-running an old-head PR run is
+  # refused by t3-rerun-run, so it cannot cancel the current head.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request'
+    && contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action)
+    && format('pr-{0}', github.event.pull_request.number)
+    || format('{0}-{1}', github.event_name, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_INCREMENTAL: "0"
