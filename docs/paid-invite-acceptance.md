@@ -147,8 +147,7 @@ at the handoff.
 2. Keep `PRIVATE_LISTENING_COHORT` absent for the paid run. Arm staging with
    [`PAID_BILLING_STAGING_ENABLED`](ops.md#paid-billing-staging-stripe-test-mode),
    then confirm `INVITES_REQUIRED`, `PAID_INVITE_BILLING=1`, Stripe test
-   credentials and a test portal. Verify that the configured portal exists in the same Stripe
-   test account with period-end cancellation and subscription changes disabled.
+   credentials and a test portal.
    Verify `plan_prices` against the provider account, currency, amount, interval
    and usage type: capture `GET /v1/account` and each
    `GET /v1/prices/{id}?expand[]=currency_options` with the same staging test key
@@ -157,6 +156,17 @@ at the handoff.
    with `psql -X -f seed.sql` (it refuses repoints, a second selectable price and
    plan drift, and rolls back on any refusal). Admit only `POST /v1/billing/webhook` via the Access exception.
    Use a `2024-12-18.acacia` test destination for the three events below.
+   Verify the portal and that destination offline: capture
+   `GET /v1/billing_portal/configurations/{id}` and `GET /v1/webhook_endpoints/{id}` with the same
+   staging test key, outside the repo, wrapped as `{environment, expected_portal, portal, webhook}`
+   (take `expected_portal` from the deployed Worker's `STRIPE_PORTAL_CONFIGURATION`, not from the
+   capture), then run
+   `NNTUNE_STRIPE_CONFIG_VERIFY=1 python3 -I -B .github/scripts/stripe_portal_webhook_verify.py < config-evidence.json`.
+   It refuses unless the portal is the configured active test one, with subscription changes disabled
+   and cancellation at period end, and the destination is enabled at the staging
+   `/v1/billing/webhook` URL with exactly `checkout.session.completed`, `invoice.paid` and
+   `customer.subscription.updated`. It makes no network call, prints a result code only, and refuses
+   evidence containing any secret field.
    Check invalid signatures and checkout refusal without a portal.
 3. Deliver `checkout.session.completed` after checkout. Verify a replay
    preserves the subscription and invoice history. Confirm coverage and portal
