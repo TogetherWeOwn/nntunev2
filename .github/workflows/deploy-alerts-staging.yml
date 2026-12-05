@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 env:
-  WRANGLER_VERSION: 4.162.0
+  WRANGLER_VERSION: 4.170.0
 
 jobs:
   gate:
