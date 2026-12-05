@@ -20,6 +20,7 @@
 | 0015 | [Standard S3 storage boundary](0015-standard-s3-storage-boundary.md) |
 | 0016 | [MusicBrainz Live Data Feed for private personal use](0016-private-musicbrainz-live-data-feed.md) |
 | 0017 | [Headless play grants for `stream:read` keys](0017-headless-play-grants.md) |
+| 0018 | [Paid-member requests, fair share and request counting](0018-paid-member-request-fair-share.md) |
 
 ## Numbering and precedence
 

@@ -274,6 +274,8 @@ pub struct Config {
     /// Requests are off until a flag and the owner secret are both set.
     pub(crate) track_requests: bool,
     pub(crate) track_requests_owner: Option<String>,
+    /// Paid members may request (`REQUEST_FULFILMENT_PAID_MEMBERS`, ADR 0018).
+    pub(crate) track_requests_paid: bool,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -398,6 +400,7 @@ impl Config {
             stripe_portal_configuration: None,
             track_requests: false,
             track_requests_owner: None,
+            track_requests_paid: false,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -1670,6 +1673,13 @@ pub trait Store {
         &self,
         _owner: &str,
     ) -> impl Future<Output = Result<crate::request_fulfilment::OwnerProgress, StoreError>> {
+        async { Ok(Default::default()) }
+    }
+    /// Fulfilment job state per request id, for the member's own requests.
+    fn member_request_job_states(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
         async { Ok(Default::default()) }
     }
     fn retry_owner_request(
@@ -10830,6 +10840,8 @@ pub(crate) mod tests {
         track_plan_features: RefCell<Vec<crate::track_requests::PlanFeatureRow>>,
         track_requests: RefCell<Vec<crate::track_requests::TrackRequestRow>>,
         track_supporters: RefCell<Vec<(String, String, u64)>>,
+        /// Fulfilment job state by request id.
+        track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
@@ -13492,6 +13504,19 @@ pub(crate) mod tests {
                 })
                 .collect())
         }
+        async fn member_request_job_states(
+            &self,
+            user_id: &str,
+        ) -> Result<HashMap<String, String>, StoreError> {
+            let supporters = self.track_supporters.borrow();
+            Ok(self
+                .track_job_states
+                .borrow()
+                .iter()
+                .filter(|(id, _)| supporters.iter().any(|s| &s.0 == *id && s.1 == user_id))
+                .map(|(id, state)| (id.clone(), state.clone()))
+                .collect())
+        }
         async fn create_track_request(
             &self,
             user_id: &str,
@@ -13530,6 +13555,10 @@ pub(crate) mod tests {
                 }
                 if mine {
                     return Ok(CreateOutcome::AlreadySupporting(id.clone()));
+                }
+                let state = self.track_job_states.borrow().get(id).cloned();
+                if matches!(state.as_deref(), Some("failed" | "needs_review")) {
+                    return Ok(CreateOutcome::NotFindable);
                 }
             }
             if self.track_shared_audio.borrow().contains(&target.mbid)

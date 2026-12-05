@@ -265,6 +265,9 @@ pub enum CreateOutcome {
         limit: u32,
     },
     SharedRequest,
+    /// The open request's fetch failed or awaits review: joining would
+    /// charge for a song that is not coming. Nothing was spent.
+    NotFindable,
     /// The plan's feature row was switched off (or removed) before the
     /// spend transaction read it.
     NotEligible,
@@ -451,6 +454,51 @@ pub async fn member_requests_on(
         .await
         .map_err(|_| StoreError)?;
     rows.iter().map(request_row).collect()
+}
+
+/// Whether the request's fulfilment job failed or awaits review.
+const STUCK_JOB_SQL: &str = "SELECT EXISTS (SELECT FROM fulfilment_job_requests m \
+     JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+     WHERE m.request_id = $1 AND j.state IN ('failed', 'needs_review')) AS stuck";
+
+const MEMBER_JOB_STATES_SQL: &str = "SELECT m.request_id, j.state \
+     FROM fulfilment_job_requests m JOIN fulfilment_jobs j ON j.request_id = m.job_id \
+     WHERE m.request_id IN (SELECT request_id FROM track_request_supporters \
+       WHERE user_id = $1 ORDER BY requested_at DESC, request_id LIMIT $2)";
+
+/// The fulfilment job state of each of the member's listed requests.
+pub async fn member_job_states_on(
+    client: &impl PgQuery,
+    user_id: &str,
+) -> Result<std::collections::HashMap<String, String>, StoreError> {
+    let params = [
+        (&user_id as _, Type::TEXT),
+        (&MEMBER_LIST_MAX as _, Type::INT8),
+    ];
+    let rows = client
+        .query_typed(MEMBER_JOB_STATES_SQL, &params)
+        .await
+        .map_err(|_| StoreError)?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get(0).map_err(|_| StoreError)?,
+                row.try_get(1).map_err(|_| StoreError)?,
+            ))
+        })
+        .collect()
+}
+
+/// What a member sees of a request's progress: `queued`, `fetching`,
+/// `ready` or `not_found`. It never names the music source or its errors.
+pub fn member_stage(status: &str, job_state: Option<&str>) -> &'static str {
+    match (status, job_state) {
+        ("fulfilled", _) | (_, Some("playable")) => "ready",
+        // A member's job waiting on review has no reviewer: it is not coming.
+        ("declined", _) | (_, Some("failed" | "needs_review")) => "not_found",
+        (_, Some("fetching" | "pulling" | "ingesting")) => "fetching",
+        _ => "queued",
+    }
 }
 
 const ADMIN_LIST_SQL: &str = "SELECT r.id, r.target_kind, r.target_mbid, r.title, r.artist_name, \
@@ -661,6 +709,15 @@ pub async fn create_on(
     }
     if let Some((id, true, _)) = &open {
         return Ok(CreateOutcome::AlreadySupporting(id.clone()));
+    }
+    if let Some((id, false, _)) = &open {
+        let stuck = tx
+            .query_typed_one(STUCK_JOB_SQL, &[(id, Type::TEXT)])
+            .await
+            .map_err(|_| StoreError)?;
+        if get::<bool>(&stuck, "stuck")? {
+            return Ok(CreateOutcome::NotFindable);
+        }
     }
     if let Allowance::Monthly { .. } = allowance {
         // Resolve the live plan again under the billing lock: a downgrade

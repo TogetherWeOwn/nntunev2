@@ -220,6 +220,17 @@ describe('member track-request page', () => {
 		expect(page.read().release?.tracks[0]).toMatchObject({ supporting: false });
 	});
 
+	it('says plainly when a song could not be found and nothing was used', async () => {
+		const { page } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.reject(new ApiError(409, 'conflict', 'could not find this one'))
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		expect(page.read()).toMatchObject({ actionError: 'Couldn’t find “Coral”. No request was used.', notice: '' });
+	});
+
 	it('sends the request under the summary binding and leaves Back to results in place', async () => {
 		let refresh: (value: unknown) => void = () => {};
 		const { page, sent } = await mount({
