@@ -3,7 +3,7 @@ import { deliver, webhookEndpoint } from './runtime.mjs';
 
 const PRODUCTION_WORKERS = new Set([
   'nntune-api', 'nntune-web', 'nntune-stream', 'nntune-ingest',
-  'nntune-mb-production', 'nntune-dropbox-production',
+  'nntune-mb-production', 'nntune-dropbox-production', 'nntune-mail-relay',
 ]);
 const TEST_WORKER = 'ts-nntunev2-cx5xx';
 const WINDOW_MS = 60_000;

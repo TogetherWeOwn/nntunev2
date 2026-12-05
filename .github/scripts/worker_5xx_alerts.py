@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROOF = "ts-nntunev2-cx5xx"
 CONSUMER = "nntune-alerts-production"
 OWNER_VAR = "NNTUNE_5XX_ALERT_OWNER"
-REQUIRED = ("nntune-api", "nntune-web", "nntune-stream", "nntune-dropbox-production")
+REQUIRED = ("nntune-api", "nntune-web", "nntune-stream", "nntune-dropbox-production", "nntune-mail-relay")
 OPTIONAL = ("nntune-ingest", "nntune-mb-production")
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open
 
@@ -137,11 +137,16 @@ def arm(directory):
 
 
 def probe(origin, key, path):
-    request = urllib.request.Request(f"{origin}{path}", headers={"Authorization": f"Bearer {key}"})
+    # workers.dev can reject urllib's default user agent before the Worker runs.
+    request = urllib.request.Request(
+        f"{origin}{path}", headers={"Authorization": f"Bearer {key}", "User-Agent": "NNTuneAlertProof/1.0"},
+    )
     try:
         with OPEN(request, timeout=10) as response:
             return response.status, response.read(64)
     except urllib.error.HTTPError as error:
+        if error.code == 403:
+            raise RuntimeError(f"workers.dev denied the proof request at {path} (HTTP 403)") from None
         return error.code, b""
 
 

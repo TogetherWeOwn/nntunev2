@@ -97,7 +97,11 @@ combined monthly ingestion and compare it with the 6 GB planning share.
 Two HTTP 5xx responses from a Worker within 60 seconds page ops Discord, with a five-minute per-Worker cooldown.
 Run `proof` on green `main` with the staging `OPS_ALERT_WEBHOOK_URL` in the [protected workflow](../.github/workflows/production-worker-5xx-alert.yml). It checks attachment retention through redeploy, Discord acceptance and cleanup. After failed cleanup, use [test-site-sweep](../.github/workflows/test-site-sweep.yml) with `only: ts-nntunev2-cx5xx` before a fresh proof.
 
-Arm after release approval and confirmation of zero incremental Cloudflare cost. Set `PRODUCTION_5XX_ALERT_SHA` to the approved SHA and provision the protected production secrets `PRODUCTION_5XX_ALERT_API_TOKEN` (Workers Scripts Write), `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `OPS_ALERT_WEBHOOK_URL`. Dispatch `arm` and verify attachments. After each production Worker deployment, read back its Tail settings and account for any newly deployed ingest or MusicBrainz Worker. Restore drifted coverage through the protected release process.
+Before arming, confirm release approval and zero incremental Cloudflare cost. Every producer invocation reaches the Tail Worker and uses CPU. Only HTTP 5xx responses reach the Durable Object. Leave the alert dormant if either meter would incur overage.
+
+Set `PRODUCTION_5XX_ALERT_SHA` to the approved SHA and provision the protected production secrets `PRODUCTION_5XX_ALERT_API_TOKEN` (Workers Scripts Write), `PRODUCTION_CLOUDFLARE_ACCOUNT_ID` and `OPS_ALERT_WEBHOOK_URL`. Dispatch `arm` and verify attachments on API, Web, Stream, Dropbox and the mail relay. After each production Worker deployment, read back its Tail settings and account for any newly deployed ingest or MusicBrainz Worker. Restore drifted coverage through the protected release process.
+
+For the baseline readback, filter Workers Logs to invocation records (`$metadata.type = cf-worker-event`). Record the readback interval, total HTTP responses and HTTP 5xx count for each Worker. An idle Worker has no response evidence for that interval.
 
 For rollback, dispatch `disarm`. If the shared production lock cancels the queued run, dispatch it again and verify detachment. Keep the token for the health watch, then revoke it and remove release custody. The detached consumer has no public route.
 
