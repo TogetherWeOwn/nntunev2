@@ -773,9 +773,6 @@ jobs:
           REQUEST_FULFILMENT_INGEST_DB_ID: ${{ vars.REQUEST_FULFILMENT_INGEST_DB_ID }}
           REQUEST_FULFILMENT_FULL_ALBUM: ${{ vars.REQUEST_FULFILMENT_FULL_ALBUM }}
           REQUEST_FULFILMENT_SOURCE_AUDIO: ${{ vars.REQUEST_FULFILMENT_SOURCE_AUDIO }}
-          REQUEST_FULFILMENT_PAID_MEMBERS: ${{ vars.REQUEST_FULFILMENT_PAID_MEMBERS }}
-          MUSIC_SOURCE_MAX_CONCURRENT_JOBS: ${{ vars.MUSIC_SOURCE_MAX_CONCURRENT_JOBS }}
-          MUSIC_SOURCE_MAX_JOBS_PER_HOUR: ${{ vars.MUSIC_SOURCE_MAX_JOBS_PER_HOUR }}
         run: |
           set -euo pipefail
           # The Worker refuses to start unless RP_ORIGIN is the canonical
@@ -868,16 +865,6 @@ jobs:
             if [[ "${REQUEST_FULFILMENT_SOURCE_AUDIO:-}" == true ]]; then
               request_fulfilment+=$'\nREQUEST_FULFILMENT_SOURCE_AUDIO = "1"'
             fi
-            if [[ "${REQUEST_FULFILMENT_PAID_MEMBERS:-}" == true ]]; then
-              request_fulfilment+=$'\nREQUEST_FULFILMENT_PAID_MEMBERS = "1"'
-            fi
-            # The source key's cap; unset keeps the Worker's defaults.
-            for cap in MUSIC_SOURCE_MAX_CONCURRENT_JOBS MUSIC_SOURCE_MAX_JOBS_PER_HOUR; do
-              value="${!cap:-}"
-              [[ -z "$value" ]] && continue
-              [[ "$value" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "::error::$cap must be 1-999"; exit 1; }
-              request_fulfilment+=$'\n'"$cap = \"$value\""
-            done
           fi
           # Generated, never committed: bindings + public vars only, no
           # secrets. HYPERDRIVE_CACHING_DISABLED=1 is set here only because

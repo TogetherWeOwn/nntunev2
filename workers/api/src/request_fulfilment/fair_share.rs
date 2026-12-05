@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 pub const PIPELINE_PER_SLOT: u32 = 2;
 /// Var: concurrent source jobs the key allows (1..=8, default the
 /// source config's owner default).
-pub const CONCURRENT_VAR: &str = "MUSIC_SOURCE_MAX_CONCURRENT_JOBS";
+const CONCURRENT_VAR: &str = "MUSIC_SOURCE_MAX_CONCURRENT_JOBS";
 /// Var: member jobs admitted per rolling hour (1..=600, default one per tick).
-pub const HOURLY_VAR: &str = "MUSIC_SOURCE_MAX_JOBS_PER_HOUR";
+const HOURLY_VAR: &str = "MUSIC_SOURCE_MAX_JOBS_PER_HOUR";
 const DEFAULT_JOBS_PER_HOUR: u32 = 12;
 
 /// An open request not yet in the queue, charged to its first supporter.
@@ -36,16 +36,16 @@ pub struct SourceBudget {
 impl SourceBudget {
     /// Reads both vars. A missing or unparsable value takes the default;
     /// an out-of-range one is clamped, so a typo cannot hammer the source.
-    pub fn from_vars(concurrent: Option<&str>, hourly: Option<&str>) -> Self {
-        let read = |value: Option<&str>, default: u32, max: u32| {
-            value
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Self {
+        let read = |name, default: u32, max: u32| {
+            var(name)
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .map_or(default, |v| v.clamp(1, max))
         };
         let concurrent_default = nntune_music_source::config::DEFAULT_MAX_CONCURRENT_JOBS;
         Self {
-            max_concurrent: read(concurrent, concurrent_default, 8),
-            max_jobs_per_hour: read(hourly, DEFAULT_JOBS_PER_HOUR, 600),
+            max_concurrent: read(CONCURRENT_VAR, concurrent_default, 8),
+            max_jobs_per_hour: read(HOURLY_VAR, DEFAULT_JOBS_PER_HOUR, 600),
         }
     }
 
