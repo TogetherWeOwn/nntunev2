@@ -50,19 +50,26 @@ paths:
           description: The authorized, available lyrics match If-None-Match.
           headers: *cacheHeaders
         '401':
-          description: Missing or invalid authentication.
+          description: A browser session is required for a session-authenticated request.
         '403':
           description: The caller or bearer scope cannot access this route.
         '404':
-          description: Lyrics are unavailable for this track or have been removed.
+          description: Lyrics are unavailable or have been removed. Native bearer authentication can also return the standard API not-found error.
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties: false
-                required: [error]
-                properties:
-                  error: { enum: [lyrics_not_found, lyrics_removed] }
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [error]
+                    properties:
+                      error: { enum: [lyrics_not_found, lyrics_removed] }
+                  - type: object
+                    required: [code, message, retryable]
+                    properties:
+                      code: { const: not_found }
+                      message: { type: string }
+                      retryable: { const: false }
         '429':
           description: Temporarily throttled.
           headers:

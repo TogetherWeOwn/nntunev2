@@ -291,6 +291,23 @@ mod tests {
         tx.commit().await.unwrap();
         client
             .batch_execute(
+                "UPDATE public.app_settings SET value = '0' WHERE key = 'lyrics_enabled'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(read(&client, id, "a").await.unwrap(), Some(Lookup::Missing));
+        client
+            .batch_execute(
+                "UPDATE public.app_settings SET value = '1' WHERE key = 'lyrics_enabled'",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read(&client, id, "a").await.unwrap(),
+            Some(Lookup::Found(lyrics.clone()))
+        );
+        client
+            .batch_execute(
                 "UPDATE public.track_lyrics SET expires_at = 'epoch' WHERE signature = 'b'",
             )
             .await
