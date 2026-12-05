@@ -1330,12 +1330,6 @@ plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
 
-### LRCLIB lyrics takedown
-
-Reauthenticate as an administrator, then send an empty `PUT` to
-`/v1/admin/tracks/{track_id}/lyrics/takedown` from the same-origin browser session.
-Record the ID and request reference on success. Verify `404 lyrics_removed` as a member.
-
 ### Gate incident reporting
 
 `gate-incidents.yml` scans completed main-branch `deploy`, `e2e-staging`

@@ -565,7 +565,7 @@ pub(crate) fn cors_headers(
         headers.push((
             "access-control-allow-headers",
             format!(
-                "content-type, authorization, if-none-match, {}",
+                "content-type, authorization, {}",
                 handlers::SESSION_BINDING_HEADER
             ),
         ));
@@ -1759,10 +1759,9 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
-        let Some(mut entries) =
-            crate::private_library::page(db, user_id, policy, max_title_bytes, None)
-                .await
-                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+        let Some(mut entries) = crate::private_library::page(db, user_id, policy, max_title_bytes)
+            .await
+            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
         else {
             return Ok(None);
         };
@@ -7064,73 +7063,6 @@ impl Store for PgStore {
         .await
     }
 
-    #[cfg(target_arch = "wasm32")]
-    async fn track_lyrics(
-        &self,
-        user_id: &str,
-        id: &str,
-        policy: Option<&crate::private_listening::PrivateListening>,
-    ) -> Result<crate::lyrics::Lookup, StoreError> {
-        use crate::{
-            lyrics::{Lookup, Signature},
-            lyrics_store,
-        };
-        let db = self.connect().await?;
-        let private = match policy.filter(|policy| policy.library_scope.is_some()) {
-            Some(policy) => Self::bounded(
-                crate::private_library::page(&*db, user_id, policy, None, Some(id)),
-                TOTAL_TIMEOUT_MS,
-            )
-            .await?
-            .and_then(|rows| rows.into_iter().next()),
-            None => None,
-        };
-        let track = if let Some(entry) = private {
-            let pair = entry
-                .release_mbid
-                .zip(entry.recording_mbids.into_iter().next());
-            match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
-                Some(pair) => {
-                    Self::bounded(self.mirror_track_page(&[pair], None, 1), TOTAL_TIMEOUT_MS)
-                        .await?
-                        .rows
-                        .into_iter()
-                        .next()
-                        .map(|mut row| {
-                            row.duration_ms = entry.duration_ms;
-                            row
-                        })
-                }
-                None => None,
-            }
-        } else {
-            let Some(track) = self.catalogue_track(user_id, id).await? else {
-                return Ok(Lookup::Missing);
-            };
-            Some(track)
-        };
-        let signature = track.as_ref().and_then(Signature::new);
-        let key = signature.as_ref().map(Signature::key).unwrap_or_default();
-        if let Some(cached) =
-            Self::bounded(lyrics_store::read(&*db, id, &key), TOTAL_TIMEOUT_MS).await?
-        {
-            return Ok(cached);
-        }
-        let Some(signature) = signature else {
-            return Ok(Lookup::Missing);
-        };
-        Self::bounded(lyrics_store::fill(&*db, id, &key, &signature), 5500).await
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    async fn remove_lyrics(&self, id: &str, actor: &str) -> Result<bool, StoreError> {
-        Self::bounded(
-            async { crate::lyrics_store::remove(&*self.connect().await?, id, actor).await },
-            TOTAL_TIMEOUT_MS,
-        )
-        .await
-    }
-
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -9069,19 +9001,13 @@ fn render_header_pairs(
             "content-security-policy".to_string(),
             "default-src 'none'; frame-ancestors 'none'".to_string(),
         ),
+        ("cache-control".to_string(), "no-store".to_string()),
         ("x-content-type-options".to_string(), "nosniff".to_string()),
         (
             crate::logging::TRACE_HEADER.to_string(),
             trace_id.to_string(),
         ),
     ];
-    if !response
-        .extra_headers
-        .iter()
-        .any(|(name, _)| name == "cache-control")
-    {
-        pairs.push(("cache-control".into(), "no-store".into()));
-    }
     if let Some(cookie) = &response.set_cookie {
         pairs.push(("set-cookie".to_string(), cookie.clone()));
     }
@@ -9097,7 +9023,6 @@ fn render_header_pairs(
         handlers::SESSION_BINDING_HEADER,
         crate::plan_limits::LIMIT_HEADER,
         crate::plan_limits::RESET_HEADER,
-        "etag",
     ];
     for (name, value) in &response.extra_headers {
         pairs.push((name.clone(), value.clone()));
@@ -9131,20 +9056,11 @@ fn render(
     for (name, value) in render_header_pairs(response, cors, trace_id) {
         headers.append(&name, &value)?;
     }
-    let body = if response.status == 304 {
-        ResponseBody::Empty
-    } else {
-        let contract_error = matches!(
-            response.body.as_str(),
-            crate::lyrics::NOT_FOUND | crate::lyrics::REMOVED
-        );
-        let bytes = (response.status >= 400 && !contract_error)
-            .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
-            .flatten()
-            .unwrap_or_else(|| response.body.clone().into_bytes());
-        ResponseBody::Body(bytes)
-    };
-    Ok(Response::from_body(body)?
+    let body = (response.status >= 400)
+        .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
+        .flatten()
+        .unwrap_or_else(|| response.body.clone().into_bytes());
+    Ok(Response::from_body(ResponseBody::Body(body))?
         .with_status(response.status)
         .with_headers(headers))
 }
@@ -9370,18 +9286,7 @@ where
             };
         }
     }
-    let mut response =
-        handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await;
-    if headers.get("if-none-match").is_some_and(|tags| {
-        response
-            .extra_headers
-            .iter()
-            .any(|(name, tag)| name == "etag" && crate::lyrics::matches_etag(tags, tag))
-    }) {
-        response.status = 304;
-        response.body.clear();
-    }
-    response
+    handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await
 }
 
 pub(crate) async fn relay_media<S, M, D, N, T>(
@@ -9467,8 +9372,6 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/tracks/{mbid}".to_string()
-    } else if crate::lyrics::read_track_id(bare).is_some() {
-        "/v1/tracks/{id}/lyrics".to_string()
     } else if crate::native_rest::like_track_target(bare).is_some() {
         "/v1/me/likes/track/{target_id}".to_string()
     } else {
@@ -10230,7 +10133,6 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "content-type",
         "cookie",
         "origin",
-        "if-none-match",
         "range",
         "sec-fetch-site",
         "stripe-signature",
@@ -12500,7 +12402,7 @@ mod tests {
         )));
         assert!(headers.contains(&(
             "access-control-allow-headers",
-            "content-type, authorization, if-none-match, x-nntune-session-binding".to_string()
+            "content-type, authorization, x-nntune-session-binding".to_string()
         )));
         assert!(headers.contains(&("access-control-max-age", "86400".to_string())));
         // Non-preflight statuses never carry the preflight grants.

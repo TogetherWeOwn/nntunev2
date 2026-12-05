@@ -46,12 +46,16 @@ This inventory is not a claim that all distribution obligations are discharged.
   NC data, replication packets, tags, genres, ratings or annotations are licensed
   for product use by this inventory. The MusicBrainz mirror has not completed
   import or activated product reads, so the core-data entry stays planned until
-  a future integration PR verifies the consumed dataset. ListenBrainz dumps
-  also stay planned.
-- LRCLIB supplies community-submitted lyrics for all users and the TWO Music bot
-  through the NNTune API. The owner accepted the licensing risk and directed
-  that there be no user-facing LRCLIB credit on 2026-12-04 at 23:28 UTC. This
-  record is internal. [ADR 0012](adr/0012-compliant-youtube-video-and-brainz-data.md#5a-lrclib-lyrics-for-all-users-owner-decision-2026-12-04-2328-utc)
+  a future integration PR verifies the consumed dataset. ListenBrainz dumps and
+  LRCLIB stay planned too; LRCLIB's content rights remain unassessed, not
+  inferred from server code terms. The unmounted synced-lyrics resolver returns
+  the `lrclib` inventory ID for provider results; it installs no live transport
+  and writes no lyrics to persistent storage. Synced lyrics stay off, even for
+  private use, pending the separate licensing decision required by
+  [ADR 0012](adr/0012-compliant-youtube-video-and-brainz-data.md#5-metabrainz-licence-correction--free-cc0-only-owner-decision-2026-11-03).
+  Any future activation is for private use only, with no spend or public rollout,
+  and must visibly credit and link LRCLIB through the existing attribution
+  contract without claiming a content licence.
 - Referenced cover art stays explicitly rights-flagged, not openly licensed by
   assumption, and planned alongside the mirror. This work authorizes no copying,
   caching or redistribution.
@@ -111,27 +115,42 @@ cue return absence. The parser skips malformed rows and may keep valid cues
 from other rows. These rules establish identity and provenance. Permission to
 display the text is a separate prerequisite.
 
-### LRCLIB lookup and rights decision
+### Future LRCLIB fallback and rights decision
 
-The API sends only verified title, artist, album and duration. It tries
-`/api/get` before `/api/search` and skips lookup when the duration is outside the
+If authorized, use a confirmed cached-only exact lookup after verified local
+lyrics are absent. Send only verified title, artist, album and duration.
+The future adapter must skip lookup when the true duration is outside the
 upstream range of 1–3,600 seconds. Require matching metadata, at most two
-seconds of duration difference. Treat unresolved
-or ambiguous editions as absent. The API caches confirmed results in Postgres.
+seconds of duration difference and nonempty synced cues. Treat unresolved
+or ambiguous editions as absent. Recheck access,
+occurrence, revision and selection at delivery. Keep any permitted cache in
+memory, scoped to the authorized library and verified occurrence/revision.
 The existing synthetic resolver gives an upper bound of 128 entries, one
 hour for hits, five minutes for confirmed absence and two seconds for a
 lookup. Transport errors, rate limits, malformed replies and timeouts stay
-out of the miss cache. [LRCLIB API documentation](https://lrclib.net/docs.md)
+out of the miss cache. If activated, show and link the existing `lrclib`
+credit wherever its lyrics appear. Apply upstream client identification,
+throttling and retry guidance in any authorized adapter. [LRCLIB API documentation](https://lrclib.net/docs.md)
 
-Public docs and the published router list `/api/get` and omit `/api/get-cached`.
+**Recommendation for the rights decision.** Keep real synced lyrics off,
+including for private use, until the rights holder or qualified counsel
+confirms the permissions for copying, displaying and serving lyrics from
+embedded tags and sidecars. Ask LRCLIB to confirm its API terms, whether it
+can authorize in-memory copying and private display of the lyrics it serves,
+and how updates, withdrawals and takedowns must be handled. Confirm a
+supported lookup that cannot trigger upstream acquisition. The current
+public docs and published router list `/api/get` and omit `/api/get-cached`.
 The docs describe possible background acquisition after a miss on `/api/get`.
+Keep the fallback off until a supported cached-only contract is established.
 [LRCLIB endpoint docs](https://lrclib.net/docs#get-lyrics-with-a-tracks-signature)
 [Published router revision](https://github.com/tranxuanthang/lrclib/blob/ffdfed4dd8288f9065f5562508c13705cbe0436c/server/src/router.rs#L29-L63)
 
 LRCLIB's MIT licence covers its server software. Its public API docs describe
 API access and copyright flags but do not state a lyric-content licence.
 The US Copyright Office identifies lyrics as part of the musical composition,
-which has rights separate from the sound recording. [LRCLIB software licence](https://github.com/tranxuanthang/lrclib/blob/ffdfed4dd8288f9065f5562508c13705cbe0436c/LICENSE)
+which has rights separate from the sound recording. Any later permission
+must cover the intended private use, with no spend or public rollout under
+the current product decision. [LRCLIB software licence](https://github.com/tranxuanthang/lrclib/blob/ffdfed4dd8288f9065f5562508c13705cbe0436c/LICENSE)
 [LRCLIB reporting docs](https://lrclib.net/docs#flag-a-lyrics)
 [US Copyright Office registration guide](https://www.copyright.gov/circs/circ56a.pdf)
 [ADR 0012](adr/0012-compliant-youtube-video-and-brainz-data.md#5-metabrainz-licence-correction--free-cc0-only-owner-decision-2026-11-03)
