@@ -5107,6 +5107,48 @@ impl Store for PgStore {
             .is_some_and(private_browser_custody::can_open)
     }
 
+    async fn browser_play_access(
+        &self,
+        user_id: &str,
+        policy: &crate::private_listening::PrivateListening,
+    ) -> Option<handlers::BrowserPlayAccess> {
+        use handlers::BrowserPlayAccess;
+
+        const SQL: &str = concat!(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1 AND deleting_at IS NOT NULL) AS deleting, (",
+            include_str!("private_listening_access.sql"),
+            ") AS allowed",
+        );
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        SQL,
+                        &[
+                            (&user_id, Type::TEXT),
+                            (&policy.owner_user_id, Type::TEXT),
+                            (&policy.invite_ids, Type::INT8_ARRAY),
+                        ],
+                    )
+                    .await
+                    .map_err(|_| {
+                        self.statement_failed("api.db.statement_failed.browser_play_access")
+                    })?;
+                let deleting: bool = row.try_get("deleting").map_err(|_| StoreError)?;
+                let allowed: bool = row.try_get("allowed").map_err(|_| StoreError)?;
+                Ok(match (deleting, allowed) {
+                    (true, _) => BrowserPlayAccess::Deleting,
+                    (false, true) => BrowserPlayAccess::Allowed,
+                    (false, false) => BrowserPlayAccess::Denied,
+                })
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+        .ok()
+    }
+
     async fn open_browser_playback(
         &self,
         claims: &crate::session::SessionClaims,
