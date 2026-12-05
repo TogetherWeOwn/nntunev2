@@ -92,9 +92,10 @@ test('per-Worker rolling window pages immediately and reserves the cooldown atom
   assert.equal(await h.objects.get(API).syntheticDelivery(), null);
 });
 
-test('all six production script names can trigger a burst', async (t) => {
+test('all supported production script names can trigger a burst', async (t) => {
   const h = harness(t, 'production');
-  const scripts = [API, WEB, 'nntune-stream', 'nntune-ingest', 'nntune-mb-production', 'nntune-dropbox-production'];
+  const scripts = [API, WEB, 'nntune-stream', 'nntune-ingest', 'nntune-mb-production',
+    'nntune-dropbox-production', 'nntune-mail-relay'];
   await h.tail(...scripts.flatMap((script) => [invocation(script, 500), invocation(script, 503)]));
   assert.equal(h.requests.length, scripts.length);
   for (const script of scripts) assert.ok(h.requests.some((text) => text.includes(` on ${script}.`)));
