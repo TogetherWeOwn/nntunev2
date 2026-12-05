@@ -89,7 +89,7 @@ class PublicPrSecurityTests(unittest.TestCase):
             settings,
             ["group: ${{ github.workflow }}-${{ github.event_name }}-"
              "${{ github.event.pull_request.number || github.run_id }}-"
-             "${{ github.event.pull_request.head.sha || github.sha }}",
+             "${{ github.sha }}",
              "cancel-in-progress: false"],
         )
         codeql = WORKFLOW.with_name("codeql.yml").read_text(encoding="utf-8")

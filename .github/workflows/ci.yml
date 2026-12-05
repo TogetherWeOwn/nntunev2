@@ -21,9 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A delayed event or rerun for another PR head must never replace this scan.
-  # Keep a running same-head scan through readiness changes and duplicate events.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}
+  # Scope PR CI to the tested merge SHA so stale reruns cannot replace it.
+  # T3 can stop superseded work after verifying a replacement on the live PR head.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.sha }}
   cancel-in-progress: false
 
 env:
