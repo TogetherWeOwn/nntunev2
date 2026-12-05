@@ -239,6 +239,45 @@ test('artwork Stream fallback validates the serving origin and preserves playbac
   assert.deepEqual(zoneRoutes, apexRoutes);
 });
 
+test('armed API readback requires the approved artwork binding and origin', async () => {
+  const origin = 'https://stream.nntune.com';
+  const phase = { ...env, PRODUCTION_ZONE_ID: streamZone, ACCEPTED_SHA: sha,
+    ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm', GITHUB_RUN_ATTEMPT: '1',
+    ART_PRODUCTION_ENABLED: 'true', PRODUCTION_ART_PUBLIC_ORIGIN: origin, PRODUCTION_MB_HYPERDRIVE_ID: artworkMirror };
+  const apiBindings = [...armed, mbWorkerBindings[3], plain('ART_ENABLED', '1'), plain('ART_PUBLIC_ORIGIN', origin)];
+  const artwork = { name: 'ART_MB', type: 'service', service: 'nntune-mb-production' };
+  const readback = bindings => featureArm('readback:arm', phase, artworkProvider({ apiBindings: bindings }));
+  assert.equal((await readback([...apiBindings, artwork])).version, version);
+  await assert.rejects(readback(apiBindings), /artwork state differs/);
+  const wrongOrigin = apiBindings.map(row => row.name === 'ART_PUBLIC_ORIGIN'
+    ? plain(row.name, 'https://art.nntune.com') : row);
+  await assert.rejects(readback([...wrongOrigin, artwork]), /artwork state differs/);
+});
+
+test('API predeploy verification refuses an unapproved artwork Worker build', async () => {
+  const branch = 'bbbbbbbbbb';
+  const host = 'mirror.postgres.psdb.cloud';
+  const user = `nntune_mb_production_reader.${branch}`;
+  const phase = { ...env, PRODUCTION_ZONE_ID: streamZone, ACCEPTED_SHA: sha,
+    ACCEPTED_MODE: 'api-arm', PHASE: 'api-arm', GITHUB_RUN_ATTEMPT: '1', ART_PRODUCTION_ENABLED: 'true',
+    PRODUCTION_ART_PUBLIC_ORIGIN: 'https://stream.nntune.com', PRODUCTION_MB_HYPERDRIVE_ID: artworkMirror,
+    PRODUCTION_MB_DB_HOST: host, PRODUCTION_MB_DB_LOGIN: user, PRODUCTION_MB_BRANCH_ID: branch,
+    PRODUCTION_MB_DB_NAME: 'postgres', PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: '5' };
+  const fixture = artworkProvider();
+  const api = async (path, method, body, allowAbsent) => {
+    if (path === `/accounts/${account}/hyperdrive/configs/${artworkMirror}`) {
+      return { result: { id: artworkMirror, origin_connection_limit: 5, caching: { disabled: true },
+        origin: { database: 'postgres', host, user, port: 5432, scheme: 'postgres' },
+        mtls: { sslmode: 'verify-full', ca_certificate_id: ca } } };
+    }
+    return fixture.api(path, method, body, allowAbsent);
+  };
+  await assert.rejects(featureArm('verify:arm', phase, { api }), /MusicBrainz build pin is missing/);
+  await assert.rejects(featureArm('verify:arm', { ...phase, PRODUCTION_MB_WORKER_SHA: '9'.repeat(40) }, { api }),
+    /MusicBrainz version or bindings differ/);
+  await featureArm('verify:arm', { ...phase, PRODUCTION_MB_WORKER_SHA: sha }, { api });
+});
+
 // `pool` is one live cap for every config, or a map from config ID to cap. `existing` lists configs by name.
 function provider(bindings, streamBindings = streamOff, pool = 5, existing = []) {
   const script = `/accounts/${account}/workers/scripts/nntune-api`;
