@@ -1,4 +1,4 @@
-"""Check the synthetic graph workflow's intended execution boundary."""
+"""Check the required CI integration and synthetic graph controls."""
 
 import json
 import os
@@ -20,45 +20,6 @@ RESOLVE = 'python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"'
 
 
 class TestPreservedSourceGraphWorkflow(unittest.TestCase):
-    def test_head_and_graph_control_are_wired(self):
-        text = (WORKFLOWS / "preserved-source-graph.yml").read_text()
-        self.assertTrue(text.startswith("# guards: paths\n"))
-        events = text.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0].strip("\n")
-        self.assertEqual(
-            "  pull_request:\n"
-            "    types: [opened, synchronize, reopened]\n"
-            "    paths:\n"
-            "      - .github/workflows/preserved-source-graph.yml\n"
-            "      - .github/workflows/ci.yml\n"
-            "      - .github/scripts/*migration*.py\n"
-            "      - .github/scripts/*graph*.py\n"
-            "      - .github/scripts/staging_api_schema_gate.py\n"
-            "      - .github/scripts/test_ci_pnpm_retry.py\n"
-            "      - migrations/**",
-            events,
-        )
-        self.assertIn("permissions:\n  contents: read\n", text)
-        self.assertIn("\nconcurrency:\n"
-                      "  group: preserved-source-graph-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}\n"
-                      "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", text)
-        jobs = split_jobs(text)
-        self.assertEqual({"synthetic-graph"}, set(jobs))
-        job = jobs["synthetic-graph"]
-        self.assertIn("    timeout-minutes: 5", job)
-        steps = split_steps(job)
-        self.assertEqual(4, len(steps))
-        checkout, identity, wiring, graph = steps
-        self.assertEqual("python3 .github/scripts/test_preserved_source_graph_workflow.py -v",
-                         step_field(wiring, "run"))
-        self.assertEqual("${{ github.sha }}", step_field(checkout, "ref"))
-        self.assertEqual("0", step_field(checkout, "fetch-depth"))
-        self.assertEqual("false", step_field(checkout, "persist-credentials"))
-        self.assertIn(RESOLVE, identity)
-        self.assertIn("git --version", identity)
-        self.assertIn("GitFixture.test_preserved_source_requires_original_graph_and_data_objects", graph)
-        self.assertNotIn("continue-on-error:", job)
-        self.assertNotIn("if:", job)
-
     def test_same_head_refresh_uses_unfiltered_required_reopen(self):
         ci = (WORKFLOWS / "ci.yml").read_text()
         uncommented = "\n".join(line for line in ci.splitlines() if not line.lstrip().startswith("#"))
@@ -82,13 +43,12 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
         self.assertIsNone(step_field(controls, "if"))
         self.assertIsNone(step_field(controls, "continue-on-error"))
         self.assertIn("ci-commits", job_needs(jobs["migrations-gate"]))
+        for job in ("ci-commits", "migrations-gate"):
+            self.assertRegex(split_steps(jobs[job])[0], r"actions/checkout@[a-f0-9]{40}")
+        self.assertFalse((WORKFLOWS / "preserved-source-graph.yml").exists())
         self.assertTrue({"ci-commits", "migrations-gate"} <= set(job_needs(jobs["ci-ok"])))
 
     def test_identity_uses_actual_merge_parents(self):
-        text = (WORKFLOWS / "preserved-source-graph.yml").read_text()
-        identity = split_steps(split_jobs(text)["synthetic-graph"])[1]
-        script = identity.split("        run: |\n", 1)[1]
-        script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
         ci_jobs = split_jobs((WORKFLOWS / "ci.yml").read_text())
         selector = next(step_field(step, "run") for step in split_steps(ci_jobs["ci-commits"])
                         if step_field(step, "id") == "commits")
@@ -121,7 +81,7 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
             shutil.copy2(ROOT / ".github/scripts/migrations_base.py", scripts)
             event, output = root / "event.json", root / "output"
 
-            def run(command=script, action="reopened", expected_merge=merge,
+            def run(action="reopened", expected_merge=merge,
                     expected_head=head, event_base=stale):
                 event.write_text(json.dumps({"action": action, "pull_request": {
                     "number": 1, "base": {"sha": event_base}, "head": {"sha": expected_head},
@@ -131,35 +91,28 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
                 env = {**os.environ, "GITHUB_SHA": expected_merge, "GITHUB_REF": "refs/pull/1/merge",
                        "GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(event),
                        "GITHUB_OUTPUT": str(output)}
-                return subprocess.run(["bash", "-eo", "pipefail", "-c", command], cwd=root,
+                return subprocess.run(["bash", "-eo", "pipefail", "-c", selector], cwd=root,
                                       env=env, capture_output=True, text=True)
 
-            for event_base in (stale, base):
-                result = run(event_base=event_base)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual({"merge_sha": merge, "base_sha": base, "head_sha": head},
-                                 dict(line.split("=") for line in output.read_text().splitlines()))
-                self.assertIn("git version", result.stdout)
-
             git("checkout", "--detach", previous)
-            result = run(selector, action="opened", expected_merge=previous)
+            result = run(action="opened", expected_merge=previous)
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual({"merge_sha": previous, "base_sha": stale, "head_sha": head},
                              dict(line.split("=") for line in output.read_text().splitlines()))
             git("checkout", "-q", "main")
             for event_base in (stale, base):
-                result = run(selector, event_base=event_base)
+                result = run(event_base=event_base)
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual({"merge_sha": merge, "base_sha": base, "head_sha": head},
                                  dict(line.split("=") for line in output.read_text().splitlines()))
             for mismatch in ({"expected_merge": previous}, {"expected_head": base}):
-                self.assertNotEqual(0, run(selector, **mismatch).returncode)
+                self.assertNotEqual(0, run(**mismatch).returncode)
                 self.assertEqual("", output.read_text())
 
             reversed_merge = git("commit-tree", f"{merge}^{{tree}}", "-p", head, "-p", base,
                                  "-m", "integration with swapped parents")
             git("checkout", "--detach", reversed_merge)
-            self.assertNotEqual(0, run(selector, expected_merge=reversed_merge).returncode)
+            self.assertNotEqual(0, run(expected_merge=reversed_merge).returncode)
             self.assertEqual("", output.read_text())
             git("checkout", "-q", "main")
             self.assertNotEqual(0, run(expected_merge=base).returncode)
