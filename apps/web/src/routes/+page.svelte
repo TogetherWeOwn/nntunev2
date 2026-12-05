@@ -30,7 +30,7 @@
 	<section class="nt-public-card nt-public-stack" id="lyrics-terms" aria-labelledby="lyrics-terms-heading">
 		<h2 id="lyrics-terms-heading">Lyrics terms</h2>
 		<LyricsRemovalNotice />
-		<p>Include the track title and artist so we can identify the lyrics. TWO Gaming LLC may remove the lyrics or block access to them.</p>
+		<p>Include the track title and artist so we can identify the lyrics. We may remove the lyrics or block access to them.</p>
 	</section>
 </main>
 
