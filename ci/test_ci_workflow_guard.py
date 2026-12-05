@@ -2,7 +2,10 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
+from textwrap import dedent
 import unittest
 
 import yaml
@@ -71,6 +74,71 @@ class GuardFixtures(unittest.TestCase):
         ):
             with self.subTest(trigger=trigger), self.assertRaises(ValueError):
                 list(findings(f"# guards: paths\non: {trigger}"))
+
+
+class CompilerCacheTests(unittest.TestCase):
+    def test_sccache_requires_fallback_and_nonfatal_stats(self):
+        workflow = (ACTIONS / "ci.yml").read_text()
+        self.assertEqual([], list(findings(workflow)))
+        no_fallback = workflow.replace("      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'\n", "")
+        errors = list(findings(no_fallback))
+        self.assertEqual(len(errors), 5)
+        self.assertTrue(all("requires SCCACHE_IGNORE_SERVER_IO_ERROR=1" in error for error in errors))
+
+        fatal_stats = workflow.replace(
+            "        continue-on-error: true\n        env:\n          FIXTURE_COMPILER:",
+            "        env:\n          FIXTURE_COMPILER:",
+        )
+        self.assertEqual(list(findings(fatal_stats)), [
+            "worker-release-builds / Report Wasm fixture compiler cache usage: "
+            "--show-stats requires step-level continue-on-error: true",
+        ])
+
+    def test_inline_wrapper_honors_step_env_overrides(self):
+        workflow = dedent('''\
+            on: workflow_dispatch
+            env:
+              SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
+            jobs:
+              compile:
+                steps:
+                  - run: RUSTC_WRAPPER=sccache cargo build
+                    env:
+                      SCCACHE_IGNORE_SERVER_IO_ERROR: '0'
+            ''')
+        self.assertEqual(list(findings(workflow)), [
+            "compile / step 1: compiler wrapper requires SCCACHE_IGNORE_SERVER_IO_ERROR=1",
+        ])
+        self.assertEqual([], list(findings(workflow.replace("'0'", "'1'"))))
+
+        inline_override = workflow.replace("'0'", "'1'").replace(
+            "run: RUSTC_WRAPPER=", "run: SCCACHE_IGNORE_SERVER_IO_ERROR=0 RUSTC_WRAPPER=",
+        )
+        self.assertEqual(list(findings(inline_override)), [
+            "compile / step 1: compiler wrapper requires SCCACHE_IGNORE_SERVER_IO_ERROR=1",
+        ])
+        self.assertEqual([], list(findings(inline_override.replace("ERROR=0", 'ERROR="1"'))))
+
+    def test_client_error_retries_rustc_and_preserves_its_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            wrapper = directory / "fixture-rustc-wrapper"
+            shutil.copyfile(ROOT / ".github/scripts/fixture-rustc-wrapper.sh", wrapper)
+            sccache = directory / "sccache"
+            sccache.write_text('#!/bin/sh\nexit "$CACHE_STATUS"\n')
+            sccache.chmod(0o755)
+            rustc = directory / "rustc"
+            rustc.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit "$RUSTC_STATUS"\n')
+            rustc.chmod(0o755)
+            for cache_status, rustc_status, want in ((0, 1, 0), (1, 0, 1), (2, 0, 0), (2, 1, 1)):
+                with self.subTest(cache_status=cache_status, rustc_status=rustc_status):
+                    result = subprocess.run(
+                        ["bash", str(wrapper), str(rustc), "--crate-name", "fixture with spaces"],
+                        env={**os.environ, "CACHE_STATUS": str(cache_status), "RUSTC_STATUS": str(rustc_status)},
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(want, result.returncode)
+                    self.assertEqual("--crate-name\nfixture with spaces\n" if cache_status == 2 else "", result.stdout)
 
 
 class TrustedPRRunnerTests(unittest.TestCase):

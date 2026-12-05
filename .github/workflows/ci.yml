@@ -2406,6 +2406,7 @@ jobs:
     env:
       # The trial cleanup fixture resolves Miniflare through Wrangler.
       NEEDS_WRANGLER: ${{ matrix.leg != 'boundary' }}
+      SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     permissions:
       contents: read
     services:
@@ -2454,8 +2455,9 @@ jobs:
             "$RUNNER_TEMP/$release.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP" "$release/sccache"
           "$RUNNER_TEMP/$release/sccache" --version
+          install -m 755 .github/scripts/fixture-rustc-wrapper.sh "$RUNNER_TEMP/$release/fixture-rustc-wrapper"
           printf 'SCCACHE_DIR=%s/wasm-fixture-compiler-cache\nSCCACHE_CACHE_SIZE=256M\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'wrapper=%s\n' "$RUNNER_TEMP/$release/sccache" >> "$GITHUB_OUTPUT"
+          printf 'wrapper=%s/fixture-rustc-wrapper\ncompiler=%s/sccache\n' "$RUNNER_TEMP/$release" "$RUNNER_TEMP/$release" >> "$GITHUB_OUTPUT"
       - name: Restore Wasm fixture compiler outputs
         id: fixture-compiler-cache
         if: steps.fixture-compiler.outputs.wrapper != ''
@@ -2852,8 +2854,9 @@ jobs:
           key: ${{ steps.worker-tools-cache.outputs.cache-primary-key }}
       - name: Report Wasm fixture compiler cache usage
         if: steps.fixture-compiler.outputs.wrapper != ''
+        continue-on-error: true
         env:
-          FIXTURE_COMPILER: ${{ steps.fixture-compiler.outputs.wrapper }}
+          FIXTURE_COMPILER: ${{ steps.fixture-compiler.outputs.compiler }}
         run: '"$FIXTURE_COMPILER" --show-stats >> "$GITHUB_STEP_SUMMARY"'
       # The S3 leg compiles API, Ingest and Stream, so one writer supplies
       # the dependency objects shared by the remaining fixture legs.

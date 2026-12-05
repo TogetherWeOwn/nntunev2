@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check GitHub Actions triggers against the shared CI demand policy.
+"""Check GitHub Actions triggers and optional compiler cache policy.
 
 Derived from t3-handoff/bin/ci-workflow-guard. Accept a repository root or
 workflow directory. Use one top-level guard declaration per watched workflow.
@@ -19,6 +19,11 @@ PATH_EVENTS = PR_EVENTS | {"push"}
 WATCHED_EVENTS = PATH_EVENTS | {"workflow_run"}
 GUARD = re.compile(r"(paths|(?:required|release):[^\s|][^|]*)")
 FILTERS = ("branches", "paths", "tags")
+WRAPPER_NAMES = ("RUSTC_WRAPPER", "FIXTURE_RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
+WRAPPER_ASSIGNMENT = re.compile(r"\b(?:" + "|".join(WRAPPER_NAMES) + r")=")
+FIXTURE_WRAPPER_OUTPUT = "steps.fixture-compiler.outputs.wrapper"
+SCCACHE_FALLBACK = "SCCACHE_IGNORE_SERVER_IO_ERROR"
+FALLBACK_ASSIGNMENT = re.compile(rf"\b{SCCACHE_FALLBACK}=([^\s;&|()]*)")
 
 
 class WorkflowLoader(yaml.BaseLoader):
@@ -37,8 +42,7 @@ def string_list(value):
     return isinstance(value, list) and value and all(isinstance(item, str) and item.strip() for item in value)
 
 
-def workflows(text):
-    doc = yaml.load(text, Loader=WorkflowLoader)
+def workflow_events(doc):
     if not isinstance(doc, dict) or "on" not in doc:
         raise ValueError("expected a workflow mapping with an on trigger")
     events = doc["on"]
@@ -51,6 +55,30 @@ def workflows(text):
                     for event, settings in events.items() if event in WATCHED_EVENTS)):
         return {event: settings or {} for event, settings in events.items()}
     raise ValueError("invalid on trigger")
+
+
+def workflows(text):
+    return workflow_events(yaml.load(text, Loader=WorkflowLoader))
+
+
+def compiler_cache_findings(doc):
+    for job_id, job in doc.get("jobs", {}).items():
+        job_env = {**doc.get("env", {}), **job.get("env", {})}
+        for index, step in enumerate(job.get("steps", []), start=1):
+            env = {**job_env, **step.get("env", {})}
+            run = "\n".join(line for line in step.get("run", "").splitlines()
+                            if not line.lstrip().startswith("#"))
+            location = f"{job_id} / {step.get('name', f'step {index}')}"
+            if (any(env.get(name) for name in WRAPPER_NAMES)
+                    or any(FIXTURE_WRAPPER_OUTPUT in value for value in env.values())
+                    or FIXTURE_WRAPPER_OUTPUT in run or WRAPPER_ASSIGNMENT.search(run)):
+                overrides = FALLBACK_ASSIGNMENT.findall(run)
+                if env.get(SCCACHE_FALLBACK) != "1" or any(
+                    value not in {"1", "'1'", '"1"'} for value in overrides
+                ):
+                    yield f"{location}: compiler wrapper requires {SCCACHE_FALLBACK}=1"
+            if "--show-stats" in run and step.get("continue-on-error") != "true":
+                yield f"{location}: --show-stats requires step-level continue-on-error: true"
 
 
 def pushes_main(settings):
@@ -72,7 +100,9 @@ def pushes_main(settings):
 
 
 def findings(text):
-    events = workflows(text)
+    doc = yaml.load(text, Loader=WorkflowLoader)
+    events = workflow_events(doc)
+    yield from compiler_cache_findings(doc)
     watched = WATCHED_EVENTS & events.keys()
     if not watched:
         return
