@@ -14,7 +14,7 @@ PINS = {
     "workers/api/tests/worker_routing_postgres_smoke.py": r'^WRANGLER_VERSION = "([^"]+)"',
     "e2e/tests/deploy-production.spec.ts": r"'WRANGLER_VERSION: ([^']+)'",
 }
-WORKFLOW_PINS = r"(?:WRANGLER_VERSION: |wranglerVersion: |wrangler@)(\d[\w.+-]*)"
+WORKFLOW_PINS = r"""(?:WRANGLER_VERSION: |wranglerVersion: |wrangler@)['"]?(\d[\w.+-]*)"""
 
 
 def stale_pins(root: Path) -> list[str]:

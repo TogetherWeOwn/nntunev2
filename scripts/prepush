@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,13 @@ def public_text_tests(workflow):
     return tests
 
 
+def require_zizmor(checks):
+    if any(check[0] == "zizmor" for check in checks) and not (
+            shutil.which("zizmor") and
+            subprocess.check_output(["zizmor", "--version"]).split()[-1:] == [b"1.32.0"]):
+        raise ValueError("install zizmor 1.32.0 (see README prerequisites)")
+
+
 def offline_checks(paths, workflow, e2e_installed=True):
     """Offline CI checks that a workflow, script, lockfile or doc change can break."""
     checks = [("python3", ".github/scripts/check_wrangler_pins.py"),
@@ -121,7 +129,7 @@ def offline_checks(paths, workflow, e2e_installed=True):
         checks.append((*ZIZMOR, *workflows))
     if any(p.startswith(CONTRACTS) for p in paths):
         checks += public_text_tests(workflow)
-        if not e2e_installed:
+        if not e2e_installed or {"e2e/package.json", "e2e/package-lock.json"}.intersection(paths):
             checks.append(("npm", "--prefix", "e2e", "ci", "--offline", "--ignore-scripts"))
         checks.append(("npm", "--prefix", "e2e", "run", "test:unit"))
     return checks
@@ -202,9 +210,7 @@ def main():
         run("python3", "-I", "-B", "ci/test_production_feature_arm_workflow.py")
     checks = offline_checks(paths, Path(".github/workflows/ci.yml").read_text(),
                             Path("e2e/node_modules").is_dir())
-    if any(check[0] == "zizmor" for check in checks) and \
-            subprocess.check_output(["zizmor", "--version"]).split()[-1:] != [b"1.32.0"]:
-        raise ValueError("install zizmor 1.32.0")
+    require_zizmor(checks)
     for check in checks:
         run(*check)
     check_migrations(base, head, paths)

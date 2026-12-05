@@ -67,7 +67,7 @@ and CI gates do not run locally.
   pins its lockfile for pnpm); the `e2e` harness uses Node 26, kept in sync
   with `@types/node` in `e2e/package.json` (as in the CI `e2e-lint` job).
 - Python 3.11+ (repo lint scripts).
-- PyYAML and Gitleaks 8.30.1 for pre-push checks.
+- PyYAML, Gitleaks 8.30.1 and zizmor 1.32.0 for pre-push checks.
 - No secrets are needed for any local test. Secret *names* are listed under
   [Secrets](#secrets-never-committed); values live in GitHub Actions secrets
   or shell exports, never in this repo.

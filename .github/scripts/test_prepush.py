@@ -74,6 +74,8 @@ class OfflineCheckTests(unittest.TestCase):
         self.assertIn(("python3", ".github/scripts/test_workflow_policy_hardening.py"), tests)
         self.assertIn(("python3", "-I", ".github/scripts/test_subsonic_staging_off_drain.py"), tests)
         self.assertNotIn(("python3", "scripts/check-subsonic-fixtures.py"), tests)
+        job = self.ci.split("\n  public-text:\n", 1)[1].split("\n  e2e-lint:\n", 1)[0]
+        self.assertIn("run: python3 .github/scripts/check_wrangler_pins.py", job)
         with self.assertRaisesRegex(ValueError, "no public-text tests"):
             self.hook["public_text_tests"]("jobs:\n  other:\n    steps: []\n")
 
@@ -85,6 +87,8 @@ class OfflineCheckTests(unittest.TestCase):
         install = ("npm", "--prefix", "e2e", "ci", "--offline", "--ignore-scripts")
         self.assertNotIn(install, checks)
         self.assertIn(install, self.checks("ci/x.py", e2e_installed=False))
+        bumped = self.checks("ci/x.py", "e2e/package-lock.json")
+        self.assertLess(bumped.index(install), bumped.index(checks[-1]))
 
     def test_api_lock_change_runs_the_lock_identity_test(self):
         check = ("python3", "-I", ".github/scripts/test_worker_rust_provenance.py",
@@ -101,6 +105,7 @@ class OfflineCheckTests(unittest.TestCase):
         self.assertNotIn(self_test, always)
         self.assertIn(("python3", ".github/scripts/docs_citation_lint.py", "--root", "."), always)
         self.assertIn(("python3", ".github/scripts/check_wrangler_pins.py"), always)
+        self.assertIn(("python3", ".github/scripts/docs_link_lint.py", "--root", "."), always)
         self.assertFalse(any(c[0] in {"zizmor", "npm"} for c in always))
 
     def test_stale_wrangler_pin_fails(self):
@@ -111,18 +116,41 @@ class OfflineCheckTests(unittest.TestCase):
                      "apps/web/package.json": '{\n  "wrangler": "4.3.0"\n}\n',
                      "workers/api/tests/worker_routing_postgres_smoke.py": 'WRANGLER_VERSION = "4.2.0"\n',
                      "e2e/tests/deploy-production.spec.ts": "x('WRANGLER_VERSION: 4.2.0');\n",
-                     ".github/workflows/deploy.yml": "  run: npx --yes wrangler@4.1.0 deploy\n"}
+                     ".github/workflows/deploy.yml": "  run: npx --yes wrangler@4.1.0 deploy\n",
+                     ".github/workflows/w.yml": "  wranglerVersion: '4.0.1'\n"}
             for name, text in files.items():
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text)
             self.assertEqual(self.pins["stale_pins"](root), [
                 "apps/web/package.json: wrangler 4.3.0, want 4.2.0",
-                ".github/workflows/deploy.yml: wrangler 4.1.0, want 4.2.0"])
+                ".github/workflows/deploy.yml: wrangler 4.1.0, want 4.2.0",
+                ".github/workflows/w.yml: wrangler 4.0.1, want 4.2.0"])
             (root / "e2e/tests/deploy-production.spec.ts").write_text("")
             self.assertIn("e2e/tests/deploy-production.spec.ts: wrangler missing, want 4.2.0",
                           self.pins["stale_pins"](root))
 
-    @unittest.skipUnless(shutil.which("zizmor"), "zizmor is installed by scripts/setup hosts only")
+    def test_zizmor_must_be_the_pinned_version(self):
+        scan = [(*self.hook["ZIZMOR"], ".github/workflows/ci.yml")]
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "zizmor"
+            path = os.environ["PATH"]
+            try:
+                os.environ["PATH"] = tmp
+                with self.assertRaisesRegex(ValueError, "install zizmor 1.32.0"):
+                    self.hook["require_zizmor"](scan)
+                for version, ok in (("1.31.0", False), ("1.32.0", True)):
+                    fake.write_text(f"#!/bin/sh\necho zizmor {version}\n")
+                    fake.chmod(0o755)
+                    if ok:
+                        self.hook["require_zizmor"](scan)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "install zizmor 1.32.0"):
+                            self.hook["require_zizmor"](scan)
+                self.hook["require_zizmor"]([("python3", "x.py")])
+            finally:
+                os.environ["PATH"] = path
+
+    @unittest.skipUnless(shutil.which("zizmor"), "install zizmor 1.32.0 (README prerequisites)")
     def test_zizmor_refuses_undocumented_permissions(self):
         with tempfile.TemporaryDirectory() as tmp:
             workflow = Path(tmp) / ".github/workflows/w.yml"
