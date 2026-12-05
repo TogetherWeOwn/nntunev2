@@ -30,6 +30,7 @@
 	} from '#lib/shell/toasts.js';
 	import ErrorReference from '#lib/shell/ErrorReference.svelte';
 	import { onRightPanel } from '#lib/shell/right-panel.js';
+	import { setShellAppearance } from '#lib/shell/appearance.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import { isPublicPath, matchesBoundary } from '#lib/shell/public-routes.js';
 	import '../app.css';
@@ -41,6 +42,8 @@
 	// Loaded by +layout.ts only for app routes; public pages never fetch it.
 	// Direct renders without Kit (SSR acceptance tests) pass no data.
 	const AppPlayer = $derived(data?.shellPlayer ?? null);
+	const focusedPlayer = $derived(page.route.id === '/now-playing');
+	setShellAppearance(() => appearanceControl);
 
 	// SvelteKit captures this with the outgoing history entry, including on reload.
 	let shareEntryOwner: string | undefined;
@@ -482,6 +485,7 @@
 {:else if isPublicRoute}
 	{@render children()}
 {:else}
+	{#if !focusedPlayer}
 	<header class="nt-topbar" data-testid="shell-topbar">
 		{@render brand('/home')}
 		<form class="nt-topbar-search" role="search" aria-label="Top bar" onsubmit={onSearchSubmit}>
@@ -495,16 +499,7 @@
 				bind:value={searchText}
 			/>
 		</form>
-		<div class="nt-appearance nt-appearance-control">
-			<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={16} />
-			<label for="nt-appearance-select">Appearance</label>
-			<span class="nt-appearance-chevron"><Icon name="chevron-down" size={14} /></span>
-			<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
-				<option value="system">System</option>
-				<option value="light">Light</option>
-				<option value="dark">Dark</option>
-			</select>
-		</div>
+		{@render appearanceControl()}
 		<div class="nt-menu-root" data-menu-root onfocusout={onMenuFocusOut}>
 			<button
 				type="button"
@@ -540,8 +535,10 @@
 			{/if}
 		</div>
 	</header>
+	{/if}
 	{#snippet appBody()}
-	<div class="nt-body">
+	<div class="nt-body" class:nt-body-focused={focusedPlayer}>
+		{#if !focusedPlayer}
 		<div class="nt-rail" data-testid="shell-rail">
 			<nav aria-label="Primary" class="nt-destinations nt-rail-nav">
 				{@render destinations()}
@@ -557,6 +554,7 @@
 				</a>
 			{/if}
 		</div>
+		{/if}
 		{@render children()}
 		{#if rightSnippet}
 			<aside class="nt-right-panel nt-wrap" data-testid="right-panel">
@@ -571,11 +569,24 @@
 		<AppPlayer {claimShareEntry} {openNowPlaying} children={appBody} mode={page.route.id === '/now-playing' ? 'expanded' : 'sticky'}
 			signedOut={page.route.id === '/account/billing' && page.data.signedOut === true} />
 	{/if}
-	<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-destinations nt-tabbar">
+	{#if !focusedPlayer}<nav aria-label="Primary" data-testid="shell-tabbar" class="nt-destinations nt-tabbar">
 		{@render destinations()}
 		<a href="/library/liked"><Icon name="heart" size={18} /><span>Favorites</span></a>
-	</nav>
+	</nav>{/if}
 {/if}
+
+{#snippet appearanceControl()}
+	<div class="nt-appearance nt-appearance-control">
+		<Icon name={appearance === 'dark' || (appearance === 'system' && systemDark) ? 'moon' : 'sun'} size={18} />
+		<label for="nt-appearance-select">Appearance</label>
+		<span class="nt-appearance-chevron"><Icon name="chevron-down" size={14} /></span>
+		<select id="nt-appearance-select" value={appearance} onchange={onAppearanceChange}>
+			<option value="system">System</option>
+			<option value="light">Light</option>
+			<option value="dark">Dark</option>
+		</select>
+	</div>
+{/snippet}
 
 {#snippet brand(href: string)}
 	<a class="nt-brand" {href}><span class="nt-mark"><Icon name="mark" size={20} /></span>NNTune</a>
@@ -727,6 +738,7 @@
 	}
 
 	.nt-body > :global(main) { min-inline-size: 0; }
+	.nt-body-focused { display: block; min-block-size: 100dvh; }
 
 	.nt-rail {
 		display: flex;

@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { afterNavigate } from '$app/navigation';
 	import { page } from '$app/state';
+	import { browserStorage } from '#lib/library/cache.js';
 	import { displayArtist, displayTitle } from '#lib/library/order.js';
 	import Icon from '#lib/design/Icon.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
+	import FormatBadge, { sourceIsFlac } from '#lib/player/FormatBadge.svelte';
 	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
 	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
@@ -12,17 +14,20 @@
 	import SleepTimerControls from '#lib/player/SleepTimerControls.svelte';
 	import CurrentTrackFavorite from '#lib/player/CurrentTrackFavorite.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
-	import { currentTrack } from '#lib/player/queue.js';
+	import { currentTrack, shuffleUpcoming } from '#lib/player/queue.js';
+	import { getShellAppearance } from '#lib/shell/appearance.js';
 
 	// No route loader supplies lyrics yet. This is a presentation input only.
 	let { lyrics = null }: { lyrics?: TrackLyrics | null } = $props();
 
 	const player = getAppPlayer();
+	const appearanceControl = getShellAppearance()?.();
 	const { queue, media, currentFavorite } = player;
-	const { absoluteSeek, playbackStatus, speed, sleepTimer } = media;
+	const { absoluteSeek, playbackStatus, repeat, speed, sleepTimer } = media;
 	const speedState = speed.state;
 	const track = $derived(currentTrack($queue));
 	const streamUrl = $derived(player.streamFor(track));
+	const lossless = $derived(sourceIsFlac(streamUrl));
 	const artist = $derived(track ? displayArtist(track) : null);
 	let heading: HTMLHeadingElement | undefined = $state();
 	let fullscreenButton: HTMLButtonElement | undefined = $state();
@@ -103,7 +108,7 @@
 	<title>Now Playing — NNTune</title>
 </svelte:head>
 
-<main class="nt-wrap expanded" id="main-content" use:observeFullscreen>
+<main class="expanded" class:fullscreen-unavailable={!fullscreenAvailable} id="main-content" use:observeFullscreen>
 	<header class="expanded-header">
 		{#if page.state.nowPlayingFromMini === true}
 			<button type="button" class="nt-button nt-button--ghost route-button" onclick={() => history.back()}>
@@ -113,46 +118,67 @@
 			<a class="nt-button nt-button--ghost route-button" href="/library">Your Library</a>
 		{/if}
 		<h1 tabindex="-1" bind:this={heading}>Now Playing</h1>
-		{#if track || fullscreenActive || fullscreenPending}
-			<button
-				bind:this={fullscreenButton}
-				type="button"
-				class="nt-button nt-button--ghost route-button fullscreen-control"
-				aria-disabled={!fullscreenAvailable || fullscreenPending}
-				onclick={() => toggleFullscreen?.()}
-			>
-				<Icon name="maximize" size={16} />
-				{fullscreenActive ? 'Exit full screen' : 'Full screen'}
-			</button>
-		{/if}
+		<div class="focus-actions">
+			{@render appearanceControl?.()}
+			{#if track || fullscreenActive || fullscreenPending}
+				<button
+					bind:this={fullscreenButton}
+					type="button"
+					class="nt-button nt-button--ghost route-button fullscreen-control"
+					aria-label={fullscreenActive ? 'Exit full screen' : 'Full screen'}
+					aria-disabled={!fullscreenAvailable || fullscreenPending}
+					onclick={() => toggleFullscreen?.()}
+				>
+					<Icon name="maximize" size={18} />
+					<span>{fullscreenActive ? 'Exit full screen' : 'Full screen'}</span>
+				</button>
+			{/if}
+		</div>
 	</header>
 	<p class="fullscreen-control status" role="status">{track || fullscreenActive || fullscreenPending ? fullscreenFailure : ''}</p>
 
 	{#if track}
 		<PlaybackView {track}>
 			<div class="media-view" data-testid="expanded-media" data-player-shortcut-scope>
-				<div class="artwork">
+				<figure class="artwork">
 					<Artwork src={track.artworkUrl} />
-				</div>
+					{#if track.album || lossless}<figcaption><span>{track.album ?? ''}</span>{#if lossless}<FormatBadge label="LOSSLESS FLAC" />{/if}</figcaption>{/if}
+				</figure>
 				<div class="track-details">
 					<div class="track-heading">
+						{#if lossless}<p class="nt-workbench-eyebrow">Lossless FLAC</p>{/if}
 						<h2>{displayTitle(track)}</h2>
+						{#if artist || track.album}
+							<p class="artist">
+								{#if artist}<strong>{artist}</strong>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
+							</p>
+						{/if}
 						{#if streamUrl || player.privateListening}
-							<CurrentTrackFavorite {currentFavorite} snapshot={$queue} statusOnly={false} />
+							<div class="favorite"><CurrentTrackFavorite {currentFavorite} snapshot={$queue} compact /></div>
 						{/if}
 					</div>
-					{#if artist || track.album}
-						<p class="artist">
-							{#if artist}<span>{artist}</span>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
-						</p>
-					{/if}
 					{#if streamUrl || player.privateListening}
 						<div class="expanded-controls" data-testid="expanded-controls">
-							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact />{/key}
+							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
 							<PlayerTransport playbackStatus={streamUrl ? $playbackStatus : 'paused'}
 								playCurrent={media.playCurrent} pauseCurrent={media.pauseCurrent} retryCurrent={media.retryCurrent}
 								previous={media.previousFromTransport} next={() => media.nextFromQueue('system')}
-								hasNext={$queue.currentIndex < $queue.tracks.length - 1} compact large />
+								hasNext={$queue.currentIndex < $queue.tracks.length - 1} compact large>
+								{#snippet before()}
+									<button class="nt-player-icon" type="button" aria-label="Shuffle upcoming" title="Shuffle upcoming"
+										disabled={$queue.tracks.length - $queue.currentIndex < 3}
+										onclick={() => player.replaceQueue(shuffleUpcoming(queue.snapshot))}><Icon name="shuffle" size={18} /></button>
+								{/snippet}
+								{#snippet after()}
+									<button class="nt-player-icon repeat" type="button" aria-label="Repeat" title={$repeat === 'one' ? 'Repeat track' : 'Repeat queue'}
+										aria-pressed={$repeat !== 'off'}
+										aria-describedby={$repeat === 'off' ? undefined : 'nt-repeat-mode'}
+										onclick={() => media.setRepeat($repeat === 'off' ? 'queue' : 'off', browserStorage('local'))}>
+										<Icon name={$repeat === 'one' ? 'repeat-1' : 'repeat'} size={18} />
+									</button>
+									<span id="nt-repeat-mode" hidden>{$repeat === 'one' ? 'Current track' : 'Entire queue'}</span>
+								{/snippet}
+							</PlayerTransport>
 							{#if streamUrl}
 								<div class="playback-settings">
 									<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
@@ -175,89 +201,114 @@
 
 <style>
 	.expanded {
-		container: expanded / inline-size;
-		inline-size: 100%;
-		max-inline-size: none;
-		min-inline-size: 0;
-		padding: var(--nt-space-3) var(--nt-space-4) var(--nt-space-5);
-		background: radial-gradient(ellipse at 22% 45%, var(--nt-accent-tint), transparent 65%);
+		display: flex;
+		flex-direction: column;
+		min-block-size: 100dvh;
+		background: radial-gradient(ellipse at 26% 31%, var(--nt-accent-tint), transparent 72%) no-repeat 0 var(--nt-topbar-h) / 100% min(48rem, 100%), var(--nt-bg);
+		line-height: normal;
 		overflow-wrap: anywhere;
 	}
-	.expanded:fullscreen {
-		overflow: auto;
-		background-color: var(--nt-bg);
-	}
+	.expanded:fullscreen { overflow: auto; }
 	.expanded-header {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 		align-items: center;
-		gap: var(--nt-space-2);
+		min-block-size: var(--nt-topbar-h);
+		padding-inline: 2.25rem;
+		border-block-end: 1px solid var(--nt-border);
+		background: var(--nt-bg);
 	}
-	h1 { grid-column: 2; margin: 0; font-size: 1.125rem; }
+	h1 { margin: 0; font-size: 1rem; letter-spacing: .01em; }
 	.status { margin-block: var(--nt-space-2) 0; text-align: end; }
 	.status:empty { margin: 0; }
 	.route-button {
 		justify-self: start;
 		display: inline-flex;
 		align-items: center;
-		gap: var(--nt-space-2);
-		min-block-size: var(--nt-control);
-		padding-inline: var(--nt-space-2);
-		font: inherit;
+		gap: .48rem;
+		min-block-size: 2.36rem;
+		padding-inline: .8rem;
+		border-radius: .55rem;
+		background: var(--nt-bg-raised);
+		color: var(--nt-fg);
+		font: 700 .81rem var(--nt-font);
+		white-space: nowrap;
+		cursor: pointer;
 	}
-	.expanded-header .fullscreen-control { justify-self: end; }
+	.route-button:hover { background: var(--nt-surface-hover); }
+	.focus-actions { display: flex; justify-content: end; gap: .52rem; }
+	.expanded:fullscreen .focus-actions :global(.nt-appearance-control) { display: none; }
 	.media-view {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr);
+		grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
 		align-items: center;
-		gap: var(--nt-space-4);
-		max-inline-size: 68rem;
+		gap: clamp(1.6rem, 6cqw, 6.25rem);
+		inline-size: min(100%, 75rem);
+		min-block-size: calc(100dvh - var(--nt-topbar-h));
 		margin-inline: auto;
-		padding-block-start: clamp(1rem, 5dvh, 4rem);
+		padding: clamp(1.6rem, 6dvh, 5.5rem) clamp(1.3rem, 4.75cqw, 4.75rem) 2rem;
 	}
-	@container expanded (inline-size >= 44rem) {
-		.media-view {
-			grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-			gap: clamp(2rem, 5vi, 5rem);
-			padding-block: clamp(2rem, 10dvh, 8rem);
-		}
-	}
-	@media (max-width: 799px) {
-		.expanded:not(:fullscreen) .fullscreen-control { display: none; }
-		.expanded { padding-inline: var(--nt-space-3); }
-	}
-	.artwork {
-		aspect-ratio: 1;
-		max-inline-size: 31rem;
-		inline-size: 100%;
-		justify-self: center;
-		border-radius: var(--nt-radius-pane);
-		background: var(--nt-bg-raised);
-		box-shadow: var(--nt-shadow-overlay);
-	}
-	.expanded:fullscreen .artwork { max-inline-size: 62dvh; }
-	.artwork :global(img) {
+	.artwork { min-inline-size: 0; margin: 0; }
+	.artwork :global(img), .artwork :global([data-testid='track-artwork-fallback']) {
 		display: block;
 		inline-size: 100%;
-		block-size: 100%;
+		aspect-ratio: 1;
 		object-fit: cover;
-		border-radius: inherit;
-	}
-	.track-details { min-inline-size: 0; }
-	.track-details h2 {
-		font-size: clamp(1.9rem, 1.4rem + 3vi, 3.5rem);
-		line-height: 1.06;
-		margin-block: 0 var(--nt-space-2);
-	}
-	.track-heading { display: flex; justify-content: space-between; align-items: baseline; gap: var(--nt-space-2); }
-	.expanded-controls { display: grid; gap: var(--nt-space-3); }
-	.playback-settings {
-		display: grid;
-		gap: var(--nt-space-2);
-		padding: var(--nt-space-2);
-		border: 1px solid var(--nt-border);
-		border-radius: var(--nt-radius-pane);
+		border-radius: 1.05rem;
 		background: var(--nt-bg-raised);
+		box-shadow: 0 18px 48px #1016293d;
 	}
-	.artist { color: var(--nt-fg-muted); margin-block: 0 var(--nt-space-4); }
+	.artwork figcaption { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .8rem; color: var(--nt-fg-muted); font-size: .76rem; }
+	.expanded:fullscreen .artwork { max-inline-size: 62dvh; }
+	.track-details { min-inline-size: 0; margin-block-end: clamp(0rem, 18dvh, 10rem); }
+	.track-heading { position: relative; padding-inline-end: 2.5rem; }
+	.track-heading .nt-workbench-eyebrow { margin: 0 0 .55rem; color: var(--nt-accent); }
+	.track-heading h2 {
+		margin: 0;
+		font-size: clamp(2.1rem, 1.2rem + 3.2cqw, 4.1rem);
+		font-weight: 800;
+		letter-spacing: -.064em;
+		line-height: 1.02;
+	}
+	.artist { margin: .5rem 0 0; color: var(--nt-fg-muted); font-size: .97rem; }
+	.artist strong { color: var(--nt-fg); }
+	.favorite { position: absolute; inset: auto 0 .1rem auto; }
+	.expanded-controls { display: grid; margin-block-start: 1.15rem; }
+	.expanded-controls :global(.nt-player-transport) { margin: .83rem 0 1.35rem; }
+	.playback-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; }
+	.playback-settings > :global(div:has(> select)), .playback-settings > section {
+		min-inline-size: 0;
+		padding: .41rem .55rem;
+		border: 1px solid var(--nt-border);
+		border-radius: .62rem;
+		background: var(--nt-bg-raised);
+		color: var(--nt-fg-muted);
+		font-size: .76rem;
+		font-weight: 700;
+	}
+	.playback-settings > :global(div:has(> select)) { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .45rem; }
+	.playback-settings :global(select), .playback-settings :global(summary) { min-block-size: 1.9rem; }
+	.playback-settings :global(p) { grid-column: 1 / -1; margin: .3rem 0 0; }
+	@media (width <= 55rem) { .media-view { gap: 1.65rem; } }
+	@media (width < 50rem) { .fullscreen-unavailable .fullscreen-control { display: none; } }
+	@media (width < 44rem) {
+		.media-view { display: block; min-block-size: auto; padding: .85rem .95rem 1.3rem; }
+		.artwork { inline-size: min(100%, 20.5rem); margin-inline: auto; }
+		.artwork figcaption { display: none; }
+		.track-details { margin-block: 1.12rem 0; }
+	}
+	@media (width <= 40rem) {
+		.expanded-header { min-block-size: 3.45rem; padding-inline: .55rem; }
+		.expanded-header h1 { font-size: .89rem; }
+		.route-button { min-block-size: 2.35rem; padding-inline: .5rem; }
+		.focus-actions { gap: .2rem; }
+		.fullscreen-control span { display: none; }
+		.artwork :global(img) { border-radius: .8rem; }
+		.track-heading h2 { font-size: 2.28rem; }
+		.track-heading .nt-workbench-eyebrow { margin-block-end: .3rem; font-size: .62rem; }
+		.artist { margin-block-start: .26rem; font-size: .83rem; }
+		.expanded-controls { margin-block-start: .5rem; }
+		.expanded-controls :global(.nt-player-transport) { margin: .48rem 0 .66rem; }
+		.playback-settings > :global(div:has(> select)), .playback-settings > section { padding: .32rem .45rem; }
+	}
 </style>

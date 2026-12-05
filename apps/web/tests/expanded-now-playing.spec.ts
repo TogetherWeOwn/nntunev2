@@ -7,6 +7,7 @@ const track = {
 	streamUrl: '/api/demo/audio?track=coral'
 };
 const nextTrack = { id: 'expanded-moss', title: 'Expanded Moss' };
+const lastTrack = { id: 'expanded-stone', title: 'Expanded Stone' };
 
 const audio = (page: Page) => page.locator('audio[data-testid="audio-player"]');
 const miniLink = (page: Page) => page.getByTestId('mini-player').getByRole('link');
@@ -17,7 +18,7 @@ const heading = (page: Page) =>
 	page.getByRole('main').getByRole('heading', { name: 'Now Playing', exact: true });
 
 async function serveLibrary(page: Page) {
-	await page.route('**/api/library', (route) => route.fulfill({ json: [track, nextTrack] }));
+	await page.route('**/api/library', (route) => route.fulfill({ json: [track, nextTrack, lastTrack] }));
 }
 
 async function startPlayback(page: Page) {
@@ -114,6 +115,7 @@ for (const width of [320, 360, 390]) {
 					await expect.poll(time).toBeCloseTo(0, 3);
 					position = 0;
 				}
+				await page.getByRole('main').getByRole('button', { name: 'Back', exact: true }).click();
 				await tab(page, 'Your Library').click();
 				await expect(page).toHaveURL(/\/library$/);
 				await expect(page.getByTestId('now-playing')).toContainText(track.title);
@@ -135,6 +137,25 @@ test('desktop Back restores the exact fixed-player link that opened the route', 
 		await expect(page).toHaveURL(/\/library$/);
 		await expect(opener).toBeFocused();
 	}
+});
+
+test('expanded shuffle reorders only upcoming tracks and repeat persists', async ({ page }) => {
+	await page.addInitScript(() => { Math.random = () => 0; });
+	const decoder = await startPlayback(page);
+	await miniLink(page).click();
+	await page.getByRole('button', { name: 'Shuffle upcoming' }).click();
+	expect(await decoder.evaluate((node) => !node.paused && document.querySelector('audio') === node)).toBe(true);
+	const repeat = page.getByRole('button', { name: 'Repeat', exact: true });
+	const repeatMode = () => page.evaluate(() => localStorage.getItem('nntune:library-repeat:v1'));
+	await repeat.click();
+	await expect(repeat).toHaveAttribute('aria-pressed', 'true');
+	await expect(repeat).toHaveAccessibleDescription('Entire queue');
+	await expect.poll(repeatMode).toBe('queue');
+	await repeat.click();
+	await expect.poll(repeatMode).toBe('off');
+	await back(page).click();
+	await expect.poll(() => page.getByTestId('queue-item').evaluateAll((rows) =>
+		rows.map((row) => row.getAttribute('data-track-id')))).toEqual([track.id, lastTrack.id, nextTrack.id]);
 });
 
 test('a track without a stream keeps its mobile Now Playing link', async ({ page }) => {
@@ -184,7 +205,7 @@ test('direct entry is empty and offers standard Library access', async ({ page }
 
 async function prepareLogout(actor: Page) {
 	await actor.route('**/v1/session/logout', (route) => route.fulfill({ json: { ok: true } }));
-	await actor.goto('/now-playing');
+	await actor.goto('/home');
 	await expect(actor.locator('html')).toHaveAttribute('data-hydrated', '');
 	await actor.getByRole('button', { name: 'Account menu' }).click();
 	return actor.getByRole('menuitem', { name: 'Sign out' });
@@ -195,7 +216,7 @@ test('a logout in another tab drops identity and stops the decoder while expande
 	const decoder = await startPlayback(page);
 	await miniLink(page).click();
 	await expectExpanded(page);
-	await expect(enterFullscreen(page)).toBeHidden();
+	await expect(enterFullscreen(page)).toBeVisible();
 
 	const actor = await page.context().newPage();
 	try {
@@ -208,6 +229,7 @@ test('a logout in another tab drops identity and stops the decoder while expande
 
 	await expect(page).toHaveURL(/\/now-playing$/);
 	await expect(page.getByText('Nothing playing.', { exact: false })).toBeVisible();
+	await expect(enterFullscreen(page)).toHaveCount(0);
 	await expect(page.getByText(track.title, { exact: false })).toHaveCount(0);
 	await expect(page.getByText(track.artist, { exact: false })).toHaveCount(0);
 	await expect(page.getByTestId('mini-player')).toHaveCount(0);
@@ -379,6 +401,10 @@ test('unavailable fullscreen leaves the expanded view and Back usable', async ({
 	await expect(enterFullscreen(page)).toBeDisabled();
 	await expect(page.getByText('Full screen is unavailable in this browser.')).toBeVisible();
 	await expect.poll(() => noFullscreen(page)).toBe(true);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await expect(enterFullscreen(page)).toBeHidden();
+	await expect(page.getByText('Full screen is unavailable in this browser.')).toBeHidden();
+	await page.setViewportSize({ width: 1280, height: 800 });
 	await back(page).click();
 	await expect(page).toHaveURL(/\/library$/);
 	await expect(desktopLink(page)).toBeFocused();

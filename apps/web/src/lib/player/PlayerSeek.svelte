@@ -3,7 +3,10 @@
 	import { formatDuration } from '../format.js';
 	import type { AbsoluteSeekState } from './absoluteSeek.js';
 
-	let { state, seek, compact = false }: { state: AbsoluteSeekState; compact?: boolean; seek: (attachment: number, seconds: number, replay: boolean) => void } = $props();
+	let { state, seek, compact = false, stacked = false }: {
+		state: AbsoluteSeekState; compact?: boolean; stacked?: boolean;
+		seek: (attachment: number, seconds: number, replay: boolean) => void;
+	} = $props();
 	// The keyed child keeps its original receipt even before DOM teardown flushes.
 	const attachment = untrack(() => state.attachment);
 	const elapsed = $derived(formatDuration(state.elapsed));
@@ -40,7 +43,7 @@
 </script>
 <svelte:window onpointerup={endPointer} onpointercancel={endPointer} onblur={endPointer} />
 
-<div class="nt-player-seek" class:compact>
+<div class="nt-player-seek" class:compact class:stacked>
 	<span aria-hidden="true">{elapsed}</span>
 	<input type="range" data-testid="player-seek" aria-label="Seek" class:nt-player-range={compact}
 		style:--nt-range-fill={compact ? (state.duration ? 100 * value / state.duration : 0) + '%' : undefined}
@@ -64,8 +67,15 @@
 		margin: 0;
 		accent-color: var(--nt-accent);
 	}
-	.compact { color: var(--nt-fg-muted); font-size: .75rem; }
+	.compact { grid-template-columns: 2.15rem minmax(0, 1fr) 2.15rem; gap: .44rem; color: var(--nt-fg-muted); font-size: .72rem; }
+	.compact span:last-child { text-align: end; }
 	.compact input { min-block-size: 1.5rem; }
+	.stacked { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .08rem; font-size: .72rem; }
+	.stacked input { grid-area: 1 / 1 / auto / -1; min-block-size: 2rem; }
+	@media (width <= 40rem) {
+		.compact:not(.stacked) { grid-template-columns: 1.68rem minmax(0, 1fr) 1.68rem; gap: .25rem; font-size: .58rem; }
+		.compact:not(.stacked) input { min-block-size: 1.2rem; }
+	}
 	input:focus-visible {
 		outline: var(--nt-focus-ring-width) solid var(--nt-focus-ring);
 		outline-offset: var(--nt-focus-ring-offset);
