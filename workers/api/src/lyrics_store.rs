@@ -116,26 +116,24 @@ pub(crate) async fn remove(
     .await
     .map_err(|_| StoreError)?;
     tx.execute_typed(
-        "INSERT INTO public.lrclib_takedowns (lrclib_id, track_id)
-         SELECT lrclib_id, $1::text::uuid FROM public.track_lyrics
-         WHERE track_id = $1::text::uuid AND lrclib_id IS NOT NULL
-         UNION SELECT $2::bigint, $1::text::uuid WHERE $2 IS NOT NULL
-         ON CONFLICT (lrclib_id) DO NOTHING",
+        "WITH affected AS (
+             SELECT lrclib_id FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lrclib_id IS NOT NULL
+             UNION SELECT lrclib_id FROM public.lrclib_takedowns WHERE track_id = $1::text::uuid
+             UNION SELECT $2::bigint WHERE $2 IS NOT NULL
+         ), recorded AS (
+             INSERT INTO public.lrclib_takedowns (lrclib_id, track_id)
+             SELECT lrclib_id, $1::text::uuid FROM affected ON CONFLICT (lrclib_id) DO NOTHING
+         )
+         UPDATE public.track_lyrics SET lyrics = NULL WHERE lyrics IS NOT NULL AND
+             (track_id = $1::text::uuid OR lrclib_id IN (SELECT lrclib_id FROM affected))",
         &[(&id, Type::TEXT), (&takedown.lrclib_id, Type::INT8)],
-    )
-    .await
-    .map_err(|_| StoreError)?;
-    tx.execute_typed(
-        "UPDATE public.track_lyrics SET lyrics = NULL WHERE lyrics IS NOT NULL AND
-         (track_id = $1::text::uuid OR lrclib_id IN
-             (SELECT lrclib_id FROM public.lrclib_takedowns WHERE track_id = $1::text::uuid))",
-        &[(&id, Type::TEXT)],
     )
     .await
     .map_err(|_| StoreError)?;
     Ok(true)
 }
 
+// The lease expires after six seconds if its owner cannot publish a completion.
 async fn reserve(db: &impl PgQuery) -> Result<Option<String>, StoreError> {
     let row = db.query_typed_opt(
         "UPDATE public.lrclib_pacing SET available_at = clock_timestamp() + interval '6 seconds'
@@ -200,10 +198,17 @@ mod tests {
              INSERT INTO public.app_settings (key, value, updated_at) VALUES ('lyrics_enabled', '1', 1);",
         ).await.unwrap();
         let tx = client.read_committed().await.unwrap();
-        for track in [id, alias] {
+        let mut reported = lyrics.clone();
+        reported.lrclib_id = 43;
+        let hits = [
+            (id, "a", &lyrics),
+            (alias, "a", &lyrics),
+            (alias, "reported", &reported),
+        ];
+        for (track, key, record) in hits {
             assert_eq!(
-                save(&tx, track, "a", Some(&lyrics)).await.unwrap(),
-                Lookup::Found(lyrics.clone())
+                save(&tx, track, key, Some(record)).await.unwrap(),
+                Lookup::Found(record.clone())
             );
         }
         assert_eq!(save(&tx, id, "b", None).await.unwrap(), Lookup::Missing);
@@ -216,6 +221,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read(&client, id, "b").await.unwrap(), None);
+        let tx = client.read_committed().await.unwrap();
+        tx.execute_typed(
+            "UPDATE public.app_settings SET value = '0' WHERE key = 'lyrics_enabled'",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(read(&tx, id, "a").await.unwrap(), Some(Lookup::Missing));
+        tx.rollback().await.unwrap();
 
         let lease = reserve(&client).await.unwrap().unwrap();
         finish(&client, &lease, 60_000).await.unwrap();
@@ -228,6 +242,10 @@ mod tests {
             lrclib_id: Some(43),
         };
         assert!(!remove(&tx, id, "unknown", &request).await.unwrap());
+        // Model text retained by an older purge under another track's provider tombstone.
+        let prior = include_str!("../tests/fixtures/lyrics_prior_takedown.sql");
+        let seeded = tx.execute_typed(prior, &[]).await.unwrap();
+        assert_eq!(seeded, 1, "unauthorized removal changed lyrics state");
         assert!(remove(&tx, id, actor, &request).await.unwrap());
         for track in [id, alias] {
             assert_eq!(read(&tx, track, "a").await.unwrap(), Some(Lookup::Removed));
@@ -262,17 +280,11 @@ mod tests {
         tx.commit().await.unwrap();
         assert_eq!(late_fill.await.unwrap().unwrap(), Lookup::Removed);
         let purged: bool = client.query_one(
-            "SELECT NOT EXISTS (SELECT FROM public.track_lyrics WHERE track_id = $1::text::uuid AND lyrics IS NOT NULL)",
-            &[&id],
+            "SELECT NOT EXISTS (SELECT FROM public.track_lyrics WHERE track_id IN ($1::text::uuid, $2::text::uuid) AND lyrics IS NOT NULL)",
+            &[&id, &alias],
         ).await.unwrap().get(0);
         assert!(purged);
-        client.batch_execute(
-            "DELETE FROM public.track_lyrics WHERE track_id IN ('f1e03f67-1cbf-436a-8825-b9c3d357a911', 'f1e03f67-1cbf-436a-8825-b9c3d357a912');
-             DELETE FROM public.lrclib_takedowns WHERE track_id = 'f1e03f67-1cbf-436a-8825-b9c3d357a911';
-             DELETE FROM public.track_lyrics_takedowns WHERE track_id = 'f1e03f67-1cbf-436a-8825-b9c3d357a911';
-             DELETE FROM public.users WHERE id = 'lyrics-fixture-admin';
-             DELETE FROM public.app_settings WHERE key = 'lyrics_enabled';
-             UPDATE public.lrclib_pacing SET available_at = 'epoch' WHERE singleton;",
-        ).await.unwrap();
+        let cleanup = include_str!("../tests/fixtures/lyrics_store_cleanup.sql");
+        client.batch_execute(cleanup).await.unwrap();
     }
 }
