@@ -29,7 +29,6 @@ STANDALONE_WORKSPACES = {
     "api": "workers/api",
     "api-migrations": "workers/api",
     "rust-mb": "workers/mb",
-    "rust-ingest": "workers/ingest",
     "rust-repair": "workers/repair",
     "rust-transcode": "workers/transcode",
 }

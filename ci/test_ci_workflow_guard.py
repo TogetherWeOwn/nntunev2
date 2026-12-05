@@ -148,6 +148,9 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     self.assertTrue(job["if"].startswith("github.event_name == 'pull_request' && "))
                     continue
                 runner = job["runs-on"]
+                if self.boat_switch in runner:
+                    self.assertNotIn("environment", job)
+                    self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
                 if job_id == "billing-pool-fixture":
                     self.assertEqual("ubuntu-26.04", runner)
                 elif "environment" in job or job_id in {
@@ -170,6 +173,26 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 with self.subTest(workflow=workflow, job=job_id):
                     self.assertNotIn("CI_HEAVY_RUNNER", job["runs-on"])
                     self.assertNotIn("boat", job["runs-on"])
+
+    def test_deploy_and_fixture_jobs_use_no_shared_build_caches(self):
+        workflows_to_check = ("ci", "deploy", "deploy-production", "staging-trial-provider-preflight", "release")
+        for workflow in workflows_to_check:
+            jobs = yaml.load((ACTIONS / f"{workflow}.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+            for job_id, job in jobs.items():
+                if workflow == "ci" and "environment" not in job:
+                    continue
+                for step in job.get("steps", []):
+                    action = step.get("uses", "").split("@", 1)[0].lower()
+                    inputs = step.get("with", {})
+                    with self.subTest(workflow=workflow, job=job_id, step=action or step.get("name")):
+                        self.assertNotIn(action, {
+                            "actions/cache", "actions/cache/restore", "actions/cache/save", "swatinem/rust-cache",
+                        })
+                        if action == "actions/setup-node":
+                            self.assertEqual("false", inputs.get("package-manager-cache"))
+                            self.assertNotIn("cache", inputs)
+                        elif action == "pnpm/action-setup":
+                            self.assertEqual("false", inputs.get("cache", "false"))
 
 
 class RequiredLintTests(unittest.TestCase):
