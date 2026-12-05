@@ -87,11 +87,16 @@ export function withDocumentShells(cloudflare, buildSha) {
 			writeFileSync(worker, `
 import manifest from '../${directory}/shells.json';
 import { serveDocumentShell } from '../../src/lib/observability/document-shell.ts';
+import { finishUnreferencedWebError } from '../../src/lib/observability/web-request.ts';
 
 export default {
-	fetch(request, env) {
-		return serveDocumentShell(request, manifest.shells, manifest.sha, env.CF_WEB_ANALYTICS_TOKEN)
-			?? import('../${directory}/kit-worker.js').then(({ default: kit }) => kit.fetch(request, env));
+	async fetch(request, env) {
+		const start = Date.now();
+		const shell = serveDocumentShell(request, manifest.shells, manifest.sha, env.CF_WEB_ANALYTICS_TOKEN);
+		if (shell) return shell;
+		const { default: kit } = await import('../${directory}/kit-worker.js');
+		const response = await kit.fetch(request, env);
+		return finishUnreferencedWebError(response, request, start, manifest.sha);
 	}
 };
 `);

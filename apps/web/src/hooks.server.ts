@@ -1,5 +1,5 @@
 import { BUILD_SHA } from '#lib/build.js';
-import { startWebRequest, finishWebRequest } from '#lib/observability/web-request.js';
+import { addWebErrorReference, finishWebRequest, startWebRequest } from '#lib/observability/web-request.js';
 import { webAnalyticsBeacon, withWebAnalytics } from '#lib/observability/web-analytics.js';
 import { memberPageDenial } from '#lib/server/member-session.js';
 import { building } from '$app/env';
@@ -18,6 +18,14 @@ export const handleError: HandleServerError = ({ event }) => ({
 	request_id: event.locals.traceId?.slice(0, 16)
 });
 
+function needsErrorReference(response: Response): boolean {
+	// SvelteKit's method error bypasses handleError and can omit Content-Type.
+	const contentType = response.headers.get('content-type');
+	const methodError = response.status === 405 && response.headers.has('allow') &&
+		(contentType === null || contentType.startsWith('text/plain'));
+	return response.body === null || methodError;
+}
+
 /**
  * Apply the security headers to every response — pages, `+server` endpoints
  * under `/api/*`, redirects, and SvelteKit's built-in error responses all
@@ -35,8 +43,11 @@ export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.traceId = request.traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
 	const denial = await memberPageDenial(event);
-	const response = denial ?? (beacon
+	let response = denial ?? (beacon
 		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
 		: await resolve(event));
+	if (response.status >= 400 && event.request.method !== 'HEAD' && needsErrorReference(response)) {
+		response = await addWebErrorReference(response, request.traceId.slice(0, 16));
+	}
 	return finishWebRequest(response, request, event.route.id ?? 'unknown', BUILD_SHA);
 };
