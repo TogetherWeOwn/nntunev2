@@ -26,7 +26,7 @@ export const WEB_TOOL_PACKAGES = [
 export const attributionInventory: AttributionInventory = {
 	schemaVersion: 1,
 	entries: [
-		runtimePackage('svelte', '^5.59.2', '5.59.2',
+		runtimePackage('svelte', '5.58.0', '5.58.0',
 			'https://github.com/sveltejs/svelte', 'https://github.com/sveltejs/svelte/blob/main/LICENSE.md'),
 		runtimePackage('@sveltejs/kit', '^3.4.1', '3.4.1',
 			'https://github.com/sveltejs/kit', 'https://github.com/sveltejs/kit/blob/main/LICENSE'),

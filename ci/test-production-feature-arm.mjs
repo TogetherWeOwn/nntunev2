@@ -460,6 +460,26 @@ test('every mode needs the accepted SHA, phase, first attempt and production zon
   await assert.rejects(featureArm('deploy:arm', accepted, { api }), /Unsupported feature mode/);
 });
 
+test('disarmed apex smoke checks Access and the exact build on healthz only', async (t) => {
+  const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
+    DEPLOY_SHA: sha };
+  const anonymous = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 302,
+    headers: { location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/nntune.com' } }));
+  const request = t.mock.fn(async () => Response.json({ ok: true, build_sha: sha }));
+  const now = async () => {};
+  const health = 'https://nntune.com/healthz';
+
+  await smokeApex(access, false, request, now);
+  assert.deepEqual(anonymous.mock.calls.map(call => call.arguments[0].href), [health]);
+  assert.deepEqual(request.mock.calls.map(call => call.arguments[0]), [health]);
+  assert.equal(request.mock.calls[0].arguments[1].headers['CF-Access-Client-Id'], access.PRODUCTION_ACCESS_CLIENT_ID);
+
+  await assert.rejects(smokeApex(access, false,
+    async () => Response.json({ ok: true, build_sha: 'f'.repeat(40) }), now), /apex smoke failed/);
+  anonymous.mock.mockImplementation(async () => Response.json({ ok: true, build_sha: sha }));
+  await assert.rejects(smokeApex(access, false, request, now), /apex smoke failed/);
+});
+
 test('armed apex smoke needs anonymous denial, the exact build, 401 without a bearer and 403 outside the policy',
   async (t) => {
     const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
@@ -474,11 +494,11 @@ test('armed apex smoke needs anonymous denial, the exact build, 401 without a be
       return init.method === 'GET' ? lookup : scoped;
     };
     await smokeApex(access, true, apex(json(403, { error: 'forbidden' })), now);
-    for (const [state, request] of [[true, apex(json(201, {}))], [false, apex(json(403, { error: 'forbidden' }))],
+    for (const request of [apex(json(201, {})),
       // An early scope denial answers 403 before the writer lookup and must fail the smoke.
-      [true, apex(json(403, { error: 'forbidden' }), json(403, { error: 'forbidden' }))],
-      [true, apex(json(403, { error: 'forbidden' }), json(503, { error: 'unavailable' }))]]) {
-      await assert.rejects(smokeApex(access, state, request, now), /apex smoke failed/);
+      apex(json(403, { error: 'forbidden' }), json(403, { error: 'forbidden' })),
+      apex(json(403, { error: 'forbidden' }), json(503, { error: 'unavailable' }))]) {
+      await assert.rejects(smokeApex(access, true, request, now), /apex smoke failed/);
     }
     await assert.rejects(smokeApex({ ...access, PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER: '' }, true,
       apex(json(403, { error: 'forbidden' })), now), /apex smoke failed/);
