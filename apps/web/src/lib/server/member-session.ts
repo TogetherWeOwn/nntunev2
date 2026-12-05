@@ -1,17 +1,18 @@
 import { isPublicPath } from '#lib/shell/public-routes.js';
 import type { RequestEvent } from '@sveltejs/kit';
+import { env } from './worker-env.js';
 
 const deployedOrigins = new Set(['https://nntune.com', 'https://staging.nntune.com']);
 const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
 const sessionCookie = '__Host-nntune-session';
 
-export async function memberPageDenial({ route, url, cookies, platform, setHeaders }: RequestEvent) {
+export async function memberPageDenial({ route, url, cookies, setHeaders }: RequestEvent) {
 	const memberPage = route.id !== null && !isPublicPath(route.id) &&
 		!route.id.startsWith('/api/') && route.id !== '/manifest.webmanifest' &&
 		route.id !== '/.well-known/security.txt';
 	if (!memberPage && url.pathname !== '/admin') return;
 
-	const api = platform?.env?.SESSION_API;
+	const api = env.SESSION_API;
 	const denied = (status: number, location?: string) => {
 		const headers = new Headers({ 'cache-control': 'private, no-store' });
 		if (location) headers.set('location', location);

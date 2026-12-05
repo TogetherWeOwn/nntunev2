@@ -7,6 +7,7 @@ vi.mock('$app/env/private', () => ({
 		return bindings.CF_WEB_ANALYTICS_TOKEN;
 	}
 }));
+vi.mock('#lib/server/worker-env.js', () => ({ env: {} }));
 
 import { handle } from './hooks.server.js';
 
