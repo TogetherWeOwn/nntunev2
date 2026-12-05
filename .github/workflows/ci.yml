@@ -1720,6 +1720,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Test isolated test-site configuration and smoke
+        run: |
+          python3 -m unittest discover -s .github/scripts -p test_deploy_test_site.py
+          node --check .github/scripts/test_site_gateway.mjs
+          node --check .github/scripts/test_site_app.mjs
   # Production Worker secret-shape guard (deploy-production.yml upload
   # gate): the checker stays dependency-free, so node --test runs it with
   # no install. The suite pins every refusal spelling (quoted/spaced
@@ -1963,10 +1968,6 @@ jobs:
       - name: Helper self-tests (fail-closed behavior, no staging)
         working-directory: e2e
         run: npm run test:unit
-
-      - name: List specs (compiles the suite without staging)
-        working-directory: e2e
-        run: npm run e2e:list
 
       # M1 exit traceability gate: docs/m1-exit-traceability.md must cite
       # every spec Playwright sees. Offline (captured --list output only),

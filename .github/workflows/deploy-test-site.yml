@@ -13,11 +13,18 @@ on:
       lane_reset: {description: Sweep the named site before rebuilding, default: false, type: boolean}
 permissions: {contents: read} # Build PR code with read-only permissions.
 concurrency:
-  group: deploy-test-site-${{ github.event.pull_request.number || format('lane-{0}', inputs.lane) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  # Unrelated labels must not replace a requested build for this PR.
+  group: deploy-test-site-${{ (github.event.action != 'labeled' || github.event.label.name == 'test-site-build') && github.event.pull_request.number || (github.event_name == 'pull_request' && github.run_id) || format('lane-{0}', inputs.lane) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   tests:
     name: Test the deployment and smoke
+    # Ordinary PRs run the offline suite in CI's release-checks job.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+        contains(github.event.pull_request.labels.*.name, 'test-site-build') &&
+        (github.event.action != 'labeled' || github.event.label.name == 'test-site-build'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs: {head_sha: '${{ steps.commits.outputs.head_sha }}'}
