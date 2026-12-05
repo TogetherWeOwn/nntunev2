@@ -1233,7 +1233,18 @@ async fn claim_rate_limit_slot(
     now: u64,
     now_i: i64,
 ) -> Result<Option<i32>, StoreError> {
-    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
+    if rate_limit_exhausted(client, budget, now_i).await? {
+        return Ok(None);
+    }
+    claim_open_rate_limit_slot(client, budget, now, now_i).await
+}
+
+/// Whether `budget` has no free slot left at `now_i`.
+async fn rate_limit_exhausted(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now_i: i64,
+) -> Result<bool, StoreError> {
     // O(1) fast-fail on the exhausted path (single source of truth:
     // `handlers::RATE_LIMIT_EXHAUSTED_SQL`, pinned by statement-shape
     // test): without this guard every denied request pays one DELETE
@@ -1254,9 +1265,17 @@ async fn claim_rate_limit_slot(
         .ok_or(StoreError)?
         .try_get::<_, i64>(0)
         .map_err(|_| StoreError)?;
-    if exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)? {
-        return Ok(None);
-    }
+    Ok(exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)?)
+}
+
+/// Claim a free-or-expired slot after [`rate_limit_exhausted`] reported room.
+async fn claim_open_rate_limit_slot(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now: u64,
+    now_i: i64,
+) -> Result<Option<i32>, StoreError> {
+    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
     // One statement per attempt, never one per occupied slot: the
     // `generate_series` anti-join selects a free-or-expired slot pool-wide
     // from a per-attempt rotated start, so an admitted request costs O(1)
@@ -8760,21 +8779,38 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 let now_i = i64_of(now)?;
                 let transaction = client.transaction().await.map_err(|_| StoreError)?;
-                // One flight: the sweep, then both exhausted counts; the
-                // claims follow together. A denied first claim still rolls
-                // back whatever the second one took.
-                let (swept, first_claim, second_claim) = futures_util::future::join3(
+                // One flight: the sweep, then both exhausted counts (they
+                // run in this order on the connection). Nothing is written
+                // for a denied request. The claims follow one after the
+                // other, as before, so same-scope transactions lock the
+                // two budgets in one order.
+                let (swept, first_full, second_full) = futures_util::future::join3(
                     delete_expired_rate_limit_slots(&transaction, now_i),
-                    claim_rate_limit_slot(&transaction, &first, now, now_i),
-                    claim_rate_limit_slot(&transaction, &second, now, now_i),
+                    rate_limit_exhausted(&transaction, &first, now_i),
+                    rate_limit_exhausted(&transaction, &second, now_i),
                 )
                 .await;
                 swept?;
-                if first_claim?.is_none() {
+                let (first_full, second_full) = (first_full?, second_full?);
+                if first_full {
                     transaction.rollback().await.map_err(|_| StoreError)?;
                     return Ok(PairAdmission::DeniedFirst);
                 }
-                if second_claim?.is_some() {
+                if second_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedSecond);
+                }
+                if claim_open_rate_limit_slot(&transaction, &first, now, now_i)
+                    .await?
+                    .is_none()
+                {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedFirst);
+                }
+                if claim_open_rate_limit_slot(&transaction, &second, now, now_i)
+                    .await?
+                    .is_some()
+                {
                     transaction.commit().await.map_err(|_| StoreError)?;
                     Ok(PairAdmission::Allowed)
                 } else {
