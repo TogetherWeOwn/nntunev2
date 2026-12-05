@@ -256,14 +256,11 @@ SESSION_TTL_SECS = "86400"
 #                                 never on prod.
 #   STRIPE_SECRET_KEY             Stripe bearer secret (`sk_test_...`; with
 #                                 STRIPE_LIVEMODE=1 only `sk_live_...`).
-#                                 Operator-provisioned; the Worker never
-#                                 hardcodes it. The other prefix or any other
-#                                 shape refuses startup (fail closed).
-#   STRIPE_LIVEMODE               Unset by default and set by no workflow: the
-#                                 Worker serves Stripe test mode. Exactly "1"
-#                                 makes it admit only live-mode objects and
-#                                 price mappings; a live launch sets it in a
-#                                 separate T0 release task.
+#                                 Operator-provisioned, never hardcoded. The
+#                                 other prefix or shape refuses startup.
+#   STRIPE_LIVEMODE               Unset by default, set by no workflow: test
+#                                 mode only. Exactly "1" admits only live-mode
+#                                 objects and prices (T0 live-launch release).
 #                                 Unset, Stripe-touching paths fail closed
 #                                 per-request (the webhook 500s so Stripe
 #                                 retries it) while every other route keeps

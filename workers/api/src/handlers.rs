@@ -15390,16 +15390,14 @@ pub(crate) mod tests {
         assert!(!body.is_empty());
         assert!(live_for(&h, "u1").is_none());
         assert!(h.store.invoice_history.borrow().is_empty());
-        // With paid billing on, a wrong-mode event acks silently (no alert,
-        // no Stripe call, no state).
+        // Paid billing on: a wrong-mode event acks silently, no state.
         assert_eq!(audits_with(&h, BILLING_UNKNOWN_CUSTOMER_ACTION), 0);
     }
 
     #[test]
     fn live_configured_worker_refuses_a_test_session_behind_a_live_event() {
         let h = live_stripe_harness();
-        // A live event whose retrieved session is a test-mode object (a
-        // forged or mismatched pointer) must not activate anything.
+        // A live event pointing at a test-mode session activates nothing.
         let mut session = test_session(
             "cs_test_1",
             "complete",

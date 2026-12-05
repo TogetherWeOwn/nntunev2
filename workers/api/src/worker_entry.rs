@@ -10977,6 +10977,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stripe_livemode_is_live_only_on_an_exact_one() {
+        let with = |v: Option<&'static str>| stripe_livemode(move |_| v.map(str::to_string));
+        assert!(with(Some("1")));
+        for v in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("1 "),
+            Some("01"),
+        ] {
+            assert!(!with(v), "{v:?} must stay test mode");
+        }
+    }
+
+    #[test]
     fn production_mail_relay_url_requires_a_credential_free_send_endpoint() {
         let url = "https://nntune-mail-relay.example-account.workers.dev/send";
         assert!(production_mail_relay_url(url));
