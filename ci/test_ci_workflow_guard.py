@@ -265,13 +265,11 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     continue
                 boat_workflows.setdefault(path.stem, set()).add(job_id)
                 with self.subTest(workflow=path.stem, job=job_id):
-                    for fragment in (
-                        "github.event.pull_request.head.repo.full_name == github.repository",
-                        f"contains({self.boat_accounts}, github.actor)",
-                        f"contains({self.boat_accounts}, github.triggering_actor)",
-                        self.boat_switch,
-                    ):
-                        self.assertIn(fragment, runner)
+                    # The whole guard, closed by `||`, pins the PR-author check
+                    # and the && / || grouping in every Boat route.
+                    # ci-commits and ci-ok keep the event-only route (never PRs).
+                    guard = self.arm_boat if job_id in {"ci-commits", "ci-ok"} else self.non_pr
+                    self.assertIn(f"{guard} ||", runner)
                     self.assertNotIn("environment", job)
                     self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
         self.assertEqual({"ci", "gitleaks", "pr-lint", "pr-size", "test-site-sweep"}, set(boat_workflows))
