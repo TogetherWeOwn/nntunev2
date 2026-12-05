@@ -51,8 +51,9 @@ migration suites; unknown paths select everything. The browser suites wait
 for `web-checks` (`FAST_GATED`): its failure, or a push that supersedes the
 run while it waits, stops them before they start. The backend suites start at
 once, split into parallel legs, so no single job sets the run's wall time; a
-later push still cancels any suite mid-run. The nightly run is skipped when
-the same `main` commit passed a push run within the last day.
+later push still cancels any suite mid-run. The nightly runs the full suite
+unless an initial manual CI dispatch passed on the same `main` commit
+within the last day.
 
 ### Focused reproduction only
 
@@ -102,6 +103,14 @@ show the synthetic merge commit as the run SHA: record it separately and
 verify the associated PR head (check-suite/PR metadata) matches the reviewed
 head. A green run for an older head, a local transcript, a successful workflow
 with skipped required jobs, or a formatting check is not CI evidence.
+
+For a protected `main` squash push, `ci-ok` may reuse a complete first
+attempt of PR CI when the landed tree, final PR head tree and tree tested
+by PR CI are identical. When the landed tree differs and that full PR
+evidence is available, CI runs the main smoke and all suites selected by
+the Git tree diff. An unverifiable source or comparison requires full
+coverage. `ci-ok` records the source commit, both trees and the source
+Actions attempt on the landed commit's check.
 
 Reviewers and the task owner use those Actions links as CI evidence. Keep
 exact-SHA production approval and admission, staging and deployed-build
