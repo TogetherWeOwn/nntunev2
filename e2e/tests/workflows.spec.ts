@@ -1120,6 +1120,62 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     }
   });
 
+  test('held release writers refuse partial reruns, a changed hold and missing API evidence', () => {
+    const candidate = 'a'.repeat(40);
+    const dispatch = 'b'.repeat(40);
+    const other = 'c'.repeat(40);
+    const releaseContext: Record<string, string | number | boolean> = {
+      'github.event_name': 'workflow_dispatch',
+      'github.repository': 'TogetherWeOwn/nntunev2',
+      'github.ref': 'refs/heads/main',
+      'github.ref_protected': true,
+      'github.workflow_sha': dispatch,
+      'github.sha': dispatch,
+      'github.run_attempt': 1,
+      'vars.RELEASE_STAGING_HOLD_SHA': candidate,
+      'needs.gate.result': 'success',
+      'needs.gate.outputs.enabled': 'true',
+      'needs.gate.outputs.release_sha': candidate,
+      'needs.gate.outputs.private_trial_prepare': '',
+      'needs.gate.outputs.programmatic_ingest': '',
+      'needs.gate.outputs.mb_staging': '',
+      'needs.gate.outputs.private_trial_comparison': '',
+      'needs.staging-web-build.result': 'success',
+      'needs.staging-api.outputs.deployed': 'true',
+      'needs.staging-api.outputs.source_sha': candidate,
+      'inputs.private_trial_cleanup_scope_sha256': '',
+      'inputs.private_trial_prepare_mode': 'off',
+      'inputs.private_trial_prepare_ref': '',
+    };
+    const evaluate = (job: string, overrides: Record<string, string | number> = {}): boolean => {
+      const context = { ...releaseContext, ...overrides };
+      const condition = jobIf(deployWorkflow, job)!;
+      // The separate identity-readback branch is off for a release-only dispatch.
+      const expression = condition
+        .replace(/^\$\{\{\s*|\s*\}\}$/g, '')
+        .replace('cancelled()', 'false')
+        .replace(`contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode)`, 'false')
+        .replace(/((?:github|vars|needs|inputs)\.[\w.-]+)(?:\s*(==|!=)\s*('[^']*'|\d+|(?:github|vars|needs|inputs)\.[\w.-]+))?/g,
+          (_match, key: string, operator?: string, operand?: string) => {
+            expect(context[key], `unmodelled ${job} context ${key}`).toBeDefined();
+            if (operand === undefined) return String(context[key]);
+            const right = operand.startsWith("'") ? operand.slice(1, -1) : context[operand] ?? Number(operand);
+            return String(operator === '==' ? context[key] === right : context[key] !== right);
+          });
+      expect(expression, `unmodelled ${job} condition`).toMatch(/^[\s()!&|truefals]+$/);
+      return Function(`"use strict"; return (${expression});`)() as boolean;
+    };
+    for (const job of ['staging-web-build', 'staging-web', 'staging-api']) {
+      expect(evaluate(job)).toBe(true);
+      expect(evaluate(job, { 'github.run_attempt': 2 })).toBe(false);
+      for (const hold of ['', other]) {
+        expect(evaluate(job, { 'vars.RELEASE_STAGING_HOLD_SHA': hold })).toBe(false);
+      }
+    }
+    expect(evaluate('staging-web', { 'needs.staging-api.outputs.deployed': 'false' })).toBe(false);
+    expect(evaluate('staging-web', { 'needs.staging-api.outputs.source_sha': other })).toBe(false);
+  });
+
   test('staging writers and diagnostic dispatches queue once in their respective groups', () => {
     // Older pushes already admitted or queued use this workflow-level key.
     const olderWriterGroup = 'deploy-staging-main';

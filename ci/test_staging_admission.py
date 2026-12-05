@@ -1972,6 +1972,41 @@ class SourceBindingTests(Base):
         self.files[fixture] = ("100644", PRIVATE_AUDIO)
         return fixture
 
+    def test_held_release_checks_ancestry_and_source_before_switching(self):
+        workflow = (HERE.parent / sa.WORKFLOW).read_text()
+        admission, checkout = (
+            textwrap.dedent(workflow.split(f"name: {name}\n", 1)[1]
+                            .split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+            for name in ("Admit held staging release", "Select the admitted staging commit")
+        )
+        producer_paths = (sa.WORKFLOW, ".github/workflows/e2e-staging.yml",
+                          "e2e/tests/signup.spec.ts", ".github/scripts/staging_signup_invites.py")
+        files = {path: ("100644", b"reviewed producer") for path in producer_paths}
+        candidate = self.commit(files)
+        dispatch = self.commit(files | {"app.txt": ("100644", b"unrelated newer commit")}, candidate)
+        foreign = self.commit(files, self.commit({"other.txt": ("100644", b"other branch")}))
+        runner, output = self.root / "runner", self.root / "output"
+        self.git("worktree", "add", "--detach", str(runner), dispatch)
+
+        def run(script, sha, trusted=dispatch):
+            env = dict(PATH=os.environ["PATH"], RELEASE_SHA=sha, GITHUB_SHA=trusted, GITHUB_OUTPUT=str(output))
+            return subprocess.run(["bash", "-c", script], cwd=runner, env=env, capture_output=True, timeout=15)
+
+        self.assertEqual(run(admission, candidate).returncode, 0)
+        self.assertEqual(output.read_text(), f"sha={candidate}\n")
+        self.assertNotEqual(run(admission, foreign).returncode, 0)
+        for path in producer_paths:
+            with self.subTest(drift=path):
+                changed = self.commit(files | {path: ("100644", b"changed producer")}, dispatch)
+                self.assertNotEqual(run(admission, candidate, changed).returncode, 0)
+        for invalid in (foreign, candidate[:12]):
+            with self.subTest(checkout=invalid):
+                self.assertNotEqual(run(checkout, invalid).returncode, 0)
+                self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner, text=True).strip(),
+                                 dispatch)
+        self.assertEqual(run(checkout, candidate).returncode, 0)
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner, text=True).strip(), candidate)
+
     def git(self, *args, data=None):
         env = dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_COMMITTER_NAME="Fixture",
                    GIT_AUTHOR_EMAIL="fixture@example.invalid", GIT_COMMITTER_EMAIL="fixture@example.invalid")
