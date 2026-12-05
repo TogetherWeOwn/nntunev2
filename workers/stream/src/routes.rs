@@ -241,10 +241,9 @@ pub(crate) mod source_callback {
     }
 
     pub(crate) fn reply_status(upstream: Option<u16>) -> u16 {
-        match upstream {
-            Some(status @ (204 | 400 | 401 | 404)) => status,
-            _ => 503,
-        }
+        upstream
+            .filter(|status| matches!(status, 204 | 400 | 401 | 404))
+            .unwrap_or(503)
     }
 }
 
