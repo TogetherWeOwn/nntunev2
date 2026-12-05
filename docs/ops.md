@@ -1831,9 +1831,14 @@ The protected `production-feature-arm` workflow uses the same publisher for
 disarm. After the ledger verification or exact-build Worker readback passes,
 its separate receipt job records the phase, SHA, run and attempt. The
 publisher checks both jobs and the receipt before it can create an annotated
-tag and GitHub Release. Each SHA gets one stable tag, even if several phases
-succeed on it. The receipt and publication jobs report their own failures
-independently of the production job and its recovery.
+tag and GitHub Release. The publisher creates at most one stable tag per SHA,
+even if several phases succeed on it. The receipt and publication jobs report
+their own failures independently of the production job and its recovery.
+
+A tag records the SHA verified by its producing phase. Use the Web promotion
+receipt and live build identity to determine which SHA Web serves. If an
+older Web SHA is promoted after a newer feature release has been tagged,
+CalVer reports a successful skip and leaves tag history intact.
 
 To retry publication, dispatch `release` from protected `main` with the
 original SHA, `feature_phase` when applicable, `promotion_run_id` and

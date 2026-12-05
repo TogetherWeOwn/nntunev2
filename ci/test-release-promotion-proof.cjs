@@ -443,6 +443,21 @@ describe("verifyPromotion", () => {
     ["mb-disarm", "Deploy the private MusicBrainz Worker and verify its version"],
   ];
 
+  it("uses the production workflow's actual readback and receipt step names", () => {
+    const workflow = fs.readFileSync(path.join(root, ".github/workflows/production-feature-arm.yml"), "utf8");
+    const production = workflow.split("\n  production:\n")[1].split("\n  release-receipt:\n")[0];
+    const receipt = workflow.split("\n  release-receipt:\n")[1].split("\n  release:\n")[0];
+    for (const name of new Set([
+      "Recheck protected authorization under the mutation lock",
+      ...featureReadbacks.map(([, readback]) => readback),
+    ])) {
+      assert.ok(production.includes("      - name: " + name + "\n"), "Missing production step " + name);
+    }
+    for (const name of ["Record the verified production feature phase", "Upload production feature release proof"]) {
+      assert.ok(receipt.includes("      - name: " + name + "\n"), "Missing receipt step " + name);
+    }
+  });
+
   function featureProof(scenario, [phase, readback]) {
     return withFakeGithub(scenario, (sha) => verifyFeature({
       repo: REPO, sha, phase, runId: RUN_ID, attempt: ATTEMPT,
