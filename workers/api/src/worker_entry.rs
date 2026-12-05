@@ -7070,65 +7070,56 @@ impl Store for PgStore {
         user_id: &str,
         id: &str,
         policy: Option<&crate::private_listening::PrivateListening>,
-    ) -> Result<Option<crate::lyrics::Lookup>, StoreError> {
-        let track = async {
-            if let Some(policy) = policy.filter(|policy| policy.library_scope.is_some()) {
-                let private = Self::bounded(
-                    async {
-                        crate::private_library::page(
-                            &*self.connect().await?,
-                            user_id,
-                            policy,
-                            None,
-                            Some(id),
-                        )
-                        .await
-                    },
-                    TOTAL_TIMEOUT_MS,
-                )
-                .await?;
-                if let Some(entry) = private.and_then(|rows| rows.into_iter().next()) {
-                    let pairs = entry
-                        .release_mbid
-                        .into_iter()
-                        .zip(entry.recording_mbids)
-                        .take(1)
-                        .collect::<Vec<_>>();
-                    if self.mirror_binding != MirrorBinding::Configured || pairs.is_empty() {
-                        return Ok(Some(None));
-                    }
-                    let page =
-                        Self::bounded(self.mirror_track_page(&pairs, None, 1), TOTAL_TIMEOUT_MS)
-                            .await?;
-                    return Ok(Some(page.rows.into_iter().next().map(|mut row| {
-                        row.duration_ms = entry.duration_ms;
-                        row
-                    })));
-                }
-            }
-            Ok::<_, StoreError>(self.catalogue_track(user_id, id).await?.map(Some))
-        }
-        .await?;
-        let Some(track) = track else { return Ok(None) };
+    ) -> Result<crate::lyrics::Lookup, StoreError> {
         use crate::{
             lyrics::{Lookup, Signature},
-            lyrics_store::{self, Cached},
+            lyrics_store,
+        };
+        let db = self.connect().await?;
+        let private = match policy.filter(|policy| policy.library_scope.is_some()) {
+            Some(policy) => Self::bounded(
+                crate::private_library::page(&*db, user_id, policy, None, Some(id)),
+                TOTAL_TIMEOUT_MS,
+            )
+            .await?
+            .and_then(|rows| rows.into_iter().next()),
+            None => None,
+        };
+        let track = if let Some(entry) = private {
+            let pair = entry
+                .release_mbid
+                .zip(entry.recording_mbids.into_iter().next());
+            match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                Some(pair) => {
+                    Self::bounded(self.mirror_track_page(&[pair], None, 1), TOTAL_TIMEOUT_MS)
+                        .await?
+                        .rows
+                        .into_iter()
+                        .next()
+                        .map(|mut row| {
+                            row.duration_ms = entry.duration_ms;
+                            row
+                        })
+                }
+                None => None,
+            }
+        } else {
+            let Some(track) = self.catalogue_track(user_id, id).await? else {
+                return Ok(Lookup::Missing);
+            };
+            Some(track)
         };
         let signature = track.as_ref().and_then(Signature::new);
         let key = signature.as_ref().map(Signature::key).unwrap_or_default();
-        let db = self.connect().await?;
-        let cached = Self::bounded(lyrics_store::read(&*db, id, &key), TOTAL_TIMEOUT_MS).await?;
-        let result = match signature {
-            Some(signature) if cached == Cached::Stale => {
-                Self::bounded(lyrics_store::fill(&*db, id, &key, &signature), 5500).await?
-            }
-            _ => cached,
+        if let Some(cached) =
+            Self::bounded(lyrics_store::read(&*db, id, &key), TOTAL_TIMEOUT_MS).await?
+        {
+            return Ok(cached);
+        }
+        let Some(signature) = signature else {
+            return Ok(Lookup::Missing);
         };
-        Ok(Some(match result {
-            Cached::Removed => Lookup::Removed,
-            Cached::Fresh(Some(lyrics)) => Lookup::Found(lyrics),
-            Cached::Fresh(None) | Cached::Stale => Lookup::Missing,
-        }))
+        Self::bounded(lyrics_store::fill(&*db, id, &key, &signature), 5500).await
     }
 
     #[cfg(target_arch = "wasm32")]

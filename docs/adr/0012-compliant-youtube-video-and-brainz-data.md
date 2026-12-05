@@ -367,11 +367,12 @@ only (pre-2022 imports may be NC); AcousticBrainz (frozen 2022)
 may supply static features but is never a dependency; Wikipedia
 summaries are CC BY-SA 4.0 and carry attribution.
 
-### 5a. LRCLIB lyrics for all users (owner decision, 2026-12-04)
+### 5a. LRCLIB lyrics for all users (owner decision, 2026-12-04 23:28 UTC)
 
 The owner approved LRCLIB for all NNTune users and the TWO Music bot through
 NNTune’s API. The owner accepted the licensing risk Privacy & Legal identified
-for paying members. Display linked LRCLIB credit and honor the instrumental flag.
+for paying members. By owner decision, attribution stays internal and clients
+show no LRCLIB credit. The provider’s instrumental flag is honored.
 [Track takedown and cache purge](../ops.md#lrclib-lyrics-takedown)
 
 ### 6. Cover-art rights flag

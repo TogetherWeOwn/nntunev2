@@ -7,31 +7,21 @@ pub(crate) const NOT_FOUND: &str = r#"{"error":"lyrics_not_found"}"#;
 pub(crate) const REMOVED: &str = r#"{"error":"lyrics_removed"}"#;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) const USER_AGENT: &str = concat!(
-    "NNTune v",
-    env!("CARGO_PKG_VERSION"),
-    " (https://nntune.com)"
-);
+pub(crate) const USER_AGENT: &str = "NNTune (https://nntune.com)";
 
-#[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
-pub(crate) const HIT_TTL: i64 = 3600;
-#[cfg(any(target_arch = "wasm32", all(test, feature = "postgres-tests")))]
-pub(crate) const MISS_TTL: i64 = 300;
-
-fn track_id(path: &str, prefix: &str, suffix: &str) -> Option<String> {
-    let id = path.strip_prefix(prefix)?.strip_suffix(suffix)?;
+pub(crate) fn read_track_id(path: &str) -> Option<String> {
+    let id = path.strip_prefix("/v1/tracks/")?.strip_suffix("/lyrics")?;
     crate::catalogue::enrichment_key(id)
 }
 
-pub(crate) fn read_track_id(path: &str) -> Option<String> {
-    track_id(path, "/v1/tracks/", "/lyrics")
-}
-
 pub(crate) fn admin_track_id(path: &str) -> Option<String> {
-    track_id(path, "/v1/admin/tracks/", "/lyrics/takedown")
+    let id = path
+        .strip_prefix("/v1/admin/tracks/")?
+        .strip_suffix("/lyrics/takedown")?;
+    crate::catalogue::enrichment_key(id)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
     Found(Lyrics),
     Missing,
@@ -43,15 +33,13 @@ pub struct Lyrics {
     instrumental: bool,
     lines: Vec<Line>,
     plain: Option<String>,
-    pub(crate) fetched_at_ms: u64,
 }
 
 impl Lyrics {
     pub(crate) fn response(&self, id: &str) -> serde_json::Value {
         serde_json::json!({
-            "track_id": id, "source": "LRCLIB", "instrumental": self.instrumental,
-            "synced": (!self.lines.is_empty()).then_some(&self.lines), "plain": self.plain,
-            "fetched_at": crate::logging::unix_millis_to_rfc3339(self.fetched_at_ms)
+            "trackId": id, "source": "lrclib", "instrumental": self.instrumental,
+            "synced": !self.lines.is_empty(), "lines": self.lines, "plain": self.plain
         })
     }
 }
@@ -70,6 +58,7 @@ pub(crate) fn matches_etag(tags: &str, etag: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Line {
+    #[serde(rename = "tMs")]
     t_ms: u32,
     text: String,
 }
@@ -199,7 +188,6 @@ mod provider {
                 };
             }
             Ok(Some(Lyrics {
-                fetched_at_ms: 0,
                 instrumental: self.instrumental,
                 lines,
                 plain: if self.instrumental { None } else { plain },
@@ -209,13 +197,10 @@ mod provider {
 
     fn timestamp(stamp: &str) -> Option<u32> {
         let (minutes, rest) = stamp.split_once(':')?;
-        let (seconds, fraction) = match rest.split_once('.') {
-            Some((seconds, fraction)) if (1..=3).contains(&fraction.len()) => (seconds, fraction),
-            Some(_) => return None,
-            None => (rest, "0"),
-        };
+        let (seconds, fraction) = rest.split_once('.').unwrap_or((rest, "0"));
         if !(1..=3).contains(&minutes.len())
             || seconds.len() != 2
+            || !(1..=3).contains(&fraction.len())
             || ![minutes, seconds, fraction]
                 .into_iter()
                 .all(|part| part.bytes().all(|b| b.is_ascii_digit()))
@@ -223,14 +208,9 @@ mod provider {
             return None;
         }
         let seconds: u32 = seconds.parse().ok()?;
-        if seconds >= 60 {
-            return None;
-        }
-        Some(
-            minutes.parse::<u32>().ok()? * 60_000
-                + seconds * 1000
-                + fraction.parse::<u32>().ok()? * 10u32.pow(3 - fraction.len() as u32),
-        )
+        let minutes = minutes.parse::<u32>().ok()?;
+        let milliseconds = fraction.parse::<u32>().ok()? * 10u32.pow(3 - fraction.len() as u32);
+        (seconds < 60).then_some(minutes * 60_000 + seconds * 1000 + milliseconds)
     }
 
     fn parse_lrc(input: &str) -> Result<Vec<Line>, ()> {
@@ -328,9 +308,9 @@ mod provider {
                 serde_json::json!("[00:02.30][00:03]A line\n[00:01.2]\n[offset:+200]");
             let timed = decode(&payload).unwrap().unwrap();
             assert_eq!(
-                timed.response("id")["synced"],
+                timed.response("id")["lines"],
                 serde_json::json!([
-                    {"t_ms": 1000, "text": ""}, {"t_ms": 2100, "text": "A line"}, {"t_ms": 2800, "text": "A line"}
+                    {"tMs": 1000, "text": ""}, {"tMs": 2100, "text": "A line"}, {"tMs": 2800, "text": "A line"}
                 ])
             );
             payload["syncedLyrics"] = serde_json::json!("unusable timing");

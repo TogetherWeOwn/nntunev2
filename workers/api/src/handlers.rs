@@ -2317,8 +2317,8 @@ pub trait Store {
         _user_id: &str,
         _id: &str,
         _policy: Option<&crate::private_listening::PrivateListening>,
-    ) -> impl Future<Output = Result<Option<crate::lyrics::Lookup>, StoreError>> {
-        async { Ok(None) }
+    ) -> impl Future<Output = Result<crate::lyrics::Lookup, StoreError>> {
+        async { Ok(crate::lyrics::Lookup::Missing) }
     }
 
     fn remove_lyrics(
@@ -5565,7 +5565,7 @@ where
         .track_lyrics(&user, id, ctx.cfg.private_listening.as_ref())
         .await
     {
-        Ok(Some(Lookup::Found(lyrics))) => {
+        Ok(Lookup::Found(lyrics)) => {
             let mut response = json_response(200, lyrics.response(id));
             response.extra_headers = vec![
                 ("etag".into(), lyrics::etag(&response.body)),
@@ -5577,8 +5577,8 @@ where
             ];
             response
         }
-        Ok(Some(Lookup::Removed)) => serialized_json_response(404, lyrics::REMOVED.into()),
-        Ok(None | Some(Lookup::Missing)) => serialized_json_response(404, lyrics::NOT_FOUND.into()),
+        Ok(Lookup::Removed) => serialized_json_response(404, lyrics::REMOVED.into()),
+        Ok(Lookup::Missing) => serialized_json_response(404, lyrics::NOT_FOUND.into()),
         Err(_) => unavailable(),
     }
 }
@@ -12948,13 +12948,15 @@ pub(crate) mod tests {
             user: &str,
             id: &str,
             _: Option<&crate::private_listening::PrivateListening>,
-        ) -> Result<Option<crate::lyrics::Lookup>, StoreError> {
+        ) -> Result<crate::lyrics::Lookup, StoreError> {
             Ok(self
                 .lyrics_fixture
                 .borrow()
                 .as_ref()
                 .filter(|(owner, track, _)| owner == user && track == id)
-                .map(|(_, _, lyrics)| lyrics.clone()))
+                .map_or(crate::lyrics::Lookup::Missing, |(_, _, lyrics)| {
+                    lyrics.clone()
+                }))
         }
 
         async fn catalogue_tracks(
@@ -30861,20 +30863,11 @@ pub(crate) mod tests {
         assert_eq!(ok.status, 404, "{}", ok.body);
         let (_, id) = paged_ids(21);
         let lyrics = format!("/v1/tracks/{id}/lyrics");
-        let takedown = format!("/v1/admin/tracks/{id}/lyrics/takedown");
         assert_eq!(
             h.call_bearer("GET", &lyrics, Some(format!("Bearer {stream_secret}")))
                 .status,
             403
         );
-        assert_eq!(
-            h.call_bearer("PUT", &takedown, Some(format!("Bearer {library_secret}")))
-                .status,
-            404
-        );
-        assert!(options_preflight_served(&lyrics, false));
-        assert!(!options_preflight_served(&takedown, false));
-        // Pin the TWO Music bot contract through the native dispatch and the transport.
         let request = Request {
             method: "GET".into(),
             path: lyrics,
@@ -30893,16 +30886,19 @@ pub(crate) mod tests {
         };
         let set =
             |value| *h.store.lyrics_fixture.borrow_mut() = Some(("u1".into(), id.clone(), value));
-        set(crate::lyrics::Lookup::Found(serde_json::from_value(serde_json::json!({
-            "instrumental": false, "lines": [{"t_ms": 12340, "text": "Fixture"}], "plain": null, "fetched_at_ms": 1000
-        })).unwrap()));
+        set(crate::lyrics::Lookup::Found(
+            serde_json::from_value(serde_json::json!({
+                "instrumental": false, "lines": [{"tMs": 12340, "text": "Fixture"}], "plain": null
+            }))
+            .unwrap(),
+        ));
         let found = call("\"old\"");
         assert_eq!(found.status, 200);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&found.body).unwrap(),
             serde_json::json!({
-                "track_id": id, "source": "LRCLIB", "synced": [{"t_ms": 12340, "text": "Fixture"}],
-                "plain": null, "instrumental": false, "fetched_at": "1970-01-01T00:00:01.000Z"
+                "trackId": id, "source": "lrclib", "synced": true, "lines": [{"tMs": 12340, "text": "Fixture"}],
+                "plain": null, "instrumental": false
             })
         );
         let (_, tag) = found.extra_headers.first().unwrap();

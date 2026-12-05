@@ -661,13 +661,11 @@ the caller’s library. Use a session or an `ntk_` bearer with `library:read`
 (300 requests per key per minute).
 
 ```json
-{"track_id":"11111111-2222-4333-8444-555555555555","synced":[{"t_ms":1500,"text":"Synthetic example"}],"plain":"Synthetic example","instrumental":false,"source":"LRCLIB","fetched_at":"2026-12-04T23:30:00.000Z"}
+{"trackId":"11111111-2222-4333-8444-555555555555","source":"lrclib","synced":true,"instrumental":false,"lines":[{"tMs":1500,"text":"Synthetic example"}],"plain":"Synthetic example"}
 ```
 
-`synced` and `plain` are nullable. Empty timed lines clear the highlight.
-Render the linked [LRCLIB](https://lrclib.net) credit. A 200 supplies a strong
-`ETag` and `Cache-Control: private, no-cache, no-transform`. Send `If-None-Match`
-to revalidate. A matching, still-accessible representation returns a bodyless 304.
-A lookup miss returns `404 {"error":"lyrics_not_found"}`. A takedown returns
-`404 {"error":"lyrics_removed"}`. Treat 429 and 5xx as temporary and honor
-`Retry-After` on 429. [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)
+`synced` indicates timed cues. `plain` is nullable. Use `source` internally.
+Revalidate the strong `ETag` with `If-None-Match` for a bodyless 304.
+The cache policy is `private, no-cache, no-transform`. Misses and takedowns return
+404 with `error` set to `lyrics_not_found` or `lyrics_removed`, respectively.
+Treat 429 and 5xx as temporary and honor `Retry-After` on 429. [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)

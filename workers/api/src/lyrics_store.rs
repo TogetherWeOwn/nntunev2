@@ -4,14 +4,14 @@ use tokio_postgres::types::Type;
 
 use crate::{handlers::StoreError, lyrics::*, postgres::PgQuery};
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum Cached {
-    Removed,
-    Fresh(Option<Lyrics>),
-    Stale,
-}
+const HIT_TTL: i64 = 3600;
+const MISS_TTL: i64 = 300;
 
-pub(crate) async fn read(db: &impl PgQuery, id: &str, key: &str) -> Result<Cached, StoreError> {
+pub(crate) async fn read(
+    db: &impl PgQuery,
+    id: &str,
+    key: &str,
+) -> Result<Option<Lookup>, StoreError> {
     let row = db.query_typed_opt(
         "SELECT blocked, CASE WHEN (cache->$2->>'until')::bigint > extract(epoch FROM clock_timestamp())
              THEN (cache->$2->'lyrics')::text END
@@ -19,16 +19,16 @@ pub(crate) async fn read(db: &impl PgQuery, id: &str, key: &str) -> Result<Cache
         &[(&id, Type::TEXT), (&key, Type::TEXT)],
     ).await.map_err(|_| StoreError)?;
     let Some(row) = row else {
-        return Ok(Cached::Stale);
+        return Ok(None);
     };
     if row.try_get::<_, bool>(0).map_err(|_| StoreError)? {
-        return Ok(Cached::Removed);
+        return Ok(Some(Lookup::Removed));
     }
     match row.try_get::<_, Option<&str>>(1).map_err(|_| StoreError)? {
         Some(json) => serde_json::from_str(json)
-            .map(Cached::Fresh)
+            .map(|lyrics: Option<Lyrics>| Some(lyrics.map_or(Lookup::Missing, Lookup::Found)))
             .map_err(|_| StoreError),
-        None => Ok(Cached::Stale),
+        None => Ok(None),
     }
 }
 
@@ -60,7 +60,6 @@ pub(crate) async fn save(
 }
 
 pub(crate) async fn remove(db: &impl PgQuery, id: &str, actor: &str) -> Result<bool, StoreError> {
-    // Recheck the actor on the write statement as well as at HTTP admission.
     Ok(db.query_typed_opt(
         "INSERT INTO public.track_lyrics (track_id, blocked)
          SELECT $1::text::uuid, true FROM public.users WHERE id = $2 AND role = 'admin' AND deleting_at IS NULL
@@ -96,43 +95,34 @@ pub(crate) async fn fill(
     id: &str,
     key: &str,
     signature: &Signature<'_>,
-) -> Result<Cached, StoreError> {
+) -> Result<Lookup, StoreError> {
     let Some(lease) = reserve(db).await? else {
-        return match read(db, id, key).await? {
-            Cached::Stale => Err(StoreError),
-            cached => Ok(cached),
-        };
+        return read(db, id, key).await?.ok_or(StoreError);
     };
     let current = read(db, id, key).await;
-    if !matches!(current, Ok(Cached::Stale)) {
+    if !matches!(current, Ok(None)) {
         finish(db, &lease, 0).await?;
-        return current;
+        return current?.ok_or(StoreError);
     }
-    let result = lookup(signature).await;
-    let delay = result.as_ref().map_or_else(|backoff| backoff.0, |_| 750);
-    // Release upstream admission after the cache is visible to other callers.
-    let saved = async {
-        let mut lyrics = result.map_err(|_| StoreError)?;
-        if let Some(lyrics) = &mut lyrics {
-            lyrics.fetched_at_ms = worker::Date::now().as_millis();
+    let lyrics = match lookup(signature).await {
+        Ok(lyrics) => lyrics,
+        Err(backoff_ms) => {
+            finish(db, &lease, backoff_ms).await?;
+            return Err(StoreError);
         }
-        Ok(if save(db, id, key, lyrics.as_ref()).await? {
-            Cached::Fresh(lyrics)
-        } else {
-            Cached::Removed
-        })
-    }
-    .await;
-    finish(db, &lease, delay).await?;
-    saved
+    };
+    // Release upstream admission after the cache is visible to other callers.
+    let saved = save(db, id, key, lyrics.as_ref()).await;
+    finish(db, &lease, 750).await?;
+    Ok(if saved? {
+        lyrics.map_or(Lookup::Missing, Lookup::Found)
+    } else {
+        Lookup::Removed
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
-#[derive(Debug)]
-struct Backoff(i64);
-
-#[cfg(target_arch = "wasm32")]
-async fn lookup(signature: &Signature<'_>) -> Result<Option<Lyrics>, Backoff> {
+async fn lookup(signature: &Signature<'_>) -> Result<Option<Lyrics>, i64> {
     if let Some(lyrics) = fetch(signature, false).await? {
         return Ok(Some(lyrics));
     }
@@ -141,32 +131,28 @@ async fn lookup(signature: &Signature<'_>) -> Result<Option<Lyrics>, Backoff> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch(signature: &Signature<'_>, search: bool) -> Result<Option<Lyrics>, Backoff> {
+async fn fetch(signature: &Signature<'_>, search: bool) -> Result<Option<Lyrics>, i64> {
     use crate::music_source_runtime::WorkerTransport;
     use nntune_music_source::{
-        client::MAX_RESPONSE_BYTES,
         transport::{HttpRequest, Method},
         HttpTransport,
     };
 
-    let failed = || Backoff(5000);
+    const FAILURE_BACKOFF_MS: i64 = 5000;
     let request = HttpRequest {
         method: Method::Get,
         url: signature.url(search).into(),
-        headers: vec![
-            ("User-Agent".into(), USER_AGENT.into()),
-            ("Accept".into(), "application/json".into()),
-        ],
+        headers: vec![("User-Agent".into(), USER_AGENT.into())],
         body: None,
     };
     let response = WorkerTransport
         .send(request, 1500)
         .await
-        .map_err(|_| failed())?;
+        .map_err(|_| FAILURE_BACKOFF_MS)?;
     match response.status {
-        200 if response.body.len() <= MAX_RESPONSE_BYTES => signature
+        200 => signature
             .decode(search, &response.body)
-            .map_err(|_| failed()),
+            .map_err(|_| FAILURE_BACKOFF_MS),
         404 if !search => Ok(None),
         429 | 503 => {
             let delay = response
@@ -175,9 +161,9 @@ async fn fetch(signature: &Signature<'_>, search: bool) -> Result<Option<Lyrics>
                 .filter(|seconds| *seconds > 0)
                 .unwrap_or(60);
             let jitter = worker::js_sys::Math::random() * 3000.0;
-            Err(Backoff(delay.min(31_536_000) * 1000 + jitter as i64))
+            Err(delay.min(31_536_000) * 1000 + jitter as i64)
         }
-        _ => Err(failed()),
+        _ => Err(FAILURE_BACKOFF_MS),
     }
 }
 
@@ -200,24 +186,23 @@ mod tests {
         let tx = client.transaction().await.unwrap();
         let id = "f1e03f67-1cbf-436a-8825-b9c3d357a911";
         let actor = "lyrics-fixture-admin";
-        let lyrics: Lyrics = serde_json::from_str(
-            r#"{"fetched_at_ms":1,"instrumental":false,"lines":[],"plain":"Synthetic lyric"}"#,
-        )
-        .unwrap();
+        let lyrics =
+            serde_json::from_str(r#"{"instrumental":false,"lines":[],"plain":"Synthetic lyric"}"#)
+                .unwrap();
         tx.batch_execute(
             "INSERT INTO public.users (id, email, role, created_at)
             VALUES ('lyrics-fixture-admin', 'lyrics-fixture-admin@example.test', 'admin', 1)",
         )
         .await
         .unwrap();
-        assert_eq!(read(&tx, id, "a").await.unwrap(), Cached::Stale);
+        assert_eq!(read(&tx, id, "a").await.unwrap(), None);
         assert!(save(&tx, id, "a", Some(&lyrics)).await.unwrap());
         assert!(save(&tx, id, "b", None).await.unwrap());
         assert_eq!(
             read(&tx, id, "a").await.unwrap(),
-            Cached::Fresh(Some(lyrics.clone()))
+            Some(Lookup::Found(lyrics))
         );
-        assert_eq!(read(&tx, id, "b").await.unwrap(), Cached::Fresh(None));
+        assert_eq!(read(&tx, id, "b").await.unwrap(), Some(Lookup::Missing));
         tx.execute(
             "UPDATE public.track_lyrics SET cache = jsonb_set(cache, '{b,until}', '1')
             WHERE track_id = $1::text::uuid",
@@ -225,12 +210,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(read(&tx, id, "b").await.unwrap(), Cached::Stale);
+        assert_eq!(read(&tx, id, "b").await.unwrap(), None);
         assert!(!remove(&tx, id, "unknown").await.unwrap());
         assert!(remove(&tx, id, actor).await.unwrap());
         assert!(remove(&tx, id, actor).await.unwrap());
         assert!(!save(&tx, id, "c", Some(&lyrics)).await.unwrap());
-        assert_eq!(read(&tx, id, "a").await.unwrap(), Cached::Removed);
+        assert_eq!(read(&tx, id, "a").await.unwrap(), Some(Lookup::Removed));
         let empty = tx
             .query_one("SELECT cache = '{}'::jsonb FROM public.track_lyrics", &[])
             .await
