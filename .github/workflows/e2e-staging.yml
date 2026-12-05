@@ -155,7 +155,7 @@ jobs:
           PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
         run: python3 -EsB .github/scripts/staging_signup_invites.py
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.staging.outputs.configured == 'true'
         timeout-minutes: 10
         with:
