@@ -11,7 +11,7 @@ pub fn taste_list_statement() -> &'static str {
 
 /// Bounded owner-scoped likes collection.
 pub fn likes_list_statement() -> &'static str {
-    "SELECT kind, target_id, signal, snooze_until, created_at, updated_at FROM public.account_taste WHERE user_id = $1 AND signal = 'love' ORDER BY created_at DESC LIMIT 500"
+    "SELECT created_at, kind, target_id FROM public.account_taste WHERE user_id = $1 AND signal = 'love' ORDER BY created_at DESC LIMIT 500"
 }
 
 /// Upsert under the account deletion fence, preserving a replayed love's timestamp.
@@ -74,6 +74,14 @@ pub struct TasteDbRow {
     pub snooze_until: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Projection and wire shape of one item in GET /v1/me/likes.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+pub struct LikeRow {
+    pub created_at: i64,
+    pub kind: String,
+    pub target_id: String,
 }
 
 /// A history row as returned by a store; its fields are not validated here.

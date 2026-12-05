@@ -954,18 +954,14 @@ async fn likes_collection_is_bounded_scoped_and_fails_closed() {
         catalogue_store_for_postgres_test(app, false, Err(StoreError), Rc::new(Cell::new(0)));
     let rows = store.likes_list("likes-owner").await.unwrap();
     assert_eq!(rows.len(), 500);
-    assert!(rows.windows(2).all(|p| p[0].created_at >= p[1].created_at));
-    assert!(rows
-        .iter()
-        .all(|r| r.signal == "love" && r.target_id != "private"));
-    assert!(rows
-        .iter()
-        .any(|r| r.kind == "release" && r.target_id == "Job-501"));
-    assert!(rows
-        .iter()
-        .any(|r| r.kind == "track" && r.target_id == "Job-501"));
     assert_eq!(rows[0].created_at, 502);
-    assert!(!rows.iter().any(|r| r.target_id == "Job-1"));
+    assert_eq!(rows[0].kind, "release");
+    assert_eq!(rows[0].target_id, "Job-501");
+    for (row, i) in rows[1..].iter().zip((3..=501).rev()) {
+        assert_eq!(row.created_at, i);
+        assert_eq!(row.kind, "track");
+        assert_eq!(row.target_id, format!("Job-{i}"));
+    }
     drop(store);
     let store = catalogue_store_for_postgres_test(
         seeded().await,

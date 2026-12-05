@@ -1752,6 +1752,8 @@ jobs:
         run: node --test ci/test-release-promotion-proof.cjs
       - name: Exercise first-release admission, maintenance seed and rollback (offline)
         run: node --test ci/test-production-maintenance.mjs ci/test-production-switch-off.mjs
+      - name: Exercise maintenance version deployment and rollback
+        run: node --test ci/production-maintenance/release.test.mjs
       - name: Validate first-release Worker and edge configuration
         run: python3 -I -B ci/test_production_launch_config.py
       - name: Rehearse feature-arm rollback reconciliation (offline)

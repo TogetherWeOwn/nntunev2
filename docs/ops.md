@@ -1641,6 +1641,19 @@ run's approval check in step 3 and record verified seed readback on completion.
 The release outcome stays pending until the existing release procedure has
 complete evidence. See the [first private release handoff](#first-private-release-handoff).
 
+### Maintenance page releases after first launch
+
+Rehearsals use the pinned first-launch `worker.mjs` until the styled `ci/production-maintenance/release-worker.mjs` lands.
+Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
+Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
+verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
+Exclude other Worker and route writers through readback. In the production Environment, pin
+`PRODUCTION_MAINTENANCE_RELEASE_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
+`PRODUCTION_MAINTENANCE_BASE_DEPLOYMENT` (the current deployment ID).
+Record the resulting deployment ID. To roll back, retain the SHA and baseline, set the mode to
+`rollback` and pin that deployed ID in `PRODUCTION_MAINTENANCE_LIVE_DEPLOYMENT`.
+Verify restored health and clear the pins before app promotion. Reconcile ambiguous writes against provider history.
+
 ### Production Worker secret-shape gate
 
 The production lane allows the Worker name and the reviewed observability
