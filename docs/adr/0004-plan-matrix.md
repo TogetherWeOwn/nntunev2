@@ -10,8 +10,12 @@
   monthly folds).
 - **Revised:** 2026-10-18 — enforcement wire: refusals carry `x-plan-limit` /
   `x-plan-reset` headers (`retry-after` on 429) and an `upgrade_url: /pricing`
-  body pointer. Pure decision in `workers/api/src/plan_limits.rs`; DB wiring
-  (subscriptions + usage reads) follows in a later slice.
+  body pointer. Pure decision in `workers/api/src/plan_limits.rs`; the DB wiring
+  (live subscription → effective plan caps, monthly `stream_play_ledger` usage)
+  is in the play path (`issue_play_for_user` in `workers/api/src/handlers.rs`).
+- **Revised:** 2026-12-05 — per-environment `plan_prices` rows come from the
+  offline seed `.github/scripts/plan_prices_seed.py` (ADR 0005, price
+  identity); staging/test mode only until live-mode admission lands.
 
 ## Context
 
