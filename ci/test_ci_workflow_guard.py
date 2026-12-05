@@ -74,6 +74,12 @@ class GuardFixtures(unittest.TestCase):
 
 
 class TrustedPRRunnerTests(unittest.TestCase):
+    non_pr = "github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER"
+    non_pr_pinned = (
+        "github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER != 'ubuntu-latest'"
+        " && vars.CI_HEAVY_RUNNER"
+    )
+
     def test_runner_selection_stays_scoped_to_trusted_prs(self):
         accounts = "fromJSON('[\"Rick7C2\", \"togetherweown[bot]\"]')"
         guard = (
@@ -94,7 +100,14 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
                 "web-build", "history-fixture", "web-a11y", "tail-projection",
                 "changed-lines-mutation", "ci-ok",
-            ), latest) | {"ci-commits": pinned},
+            ), f"{self.non_pr} || {latest}") | {
+                "ci-commits": f"{self.non_pr_pinned} || {pinned}",
+                "worker-wasm-budget": (
+                    f"{self.non_pr} || github.event_name == 'pull_request'"
+                    " && github.event.pull_request.head.repo.full_name == github.repository"
+                    " && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest'"
+                ),
+            },
             "gitleaks": {"gitleaks": latest},
             "migrations-staging": {"migrations-staging": latest},
             "pr-lint": {"pr-lint": pinned},
@@ -105,13 +118,66 @@ class TrustedPRRunnerTests(unittest.TestCase):
             selectors = {}
             for job_id, job in doc["jobs"].items():
                 runner = job.get("runs-on", job.get("with", {}).get("runs-on", ""))
-                # The existing WASM budget route has its own policy.
-                if job_id != "worker-wasm-budget" and "CI_BLACKSMITH_2VCPU" in runner:
+                if "CI_BLACKSMITH_2VCPU" in runner:
                     selectors[job_id] = runner
             with self.subTest(workflow=workflow):
                 self.assertEqual(selectors, {
                     job_id: "${{ " + expression + " }}" for job_id, expression in jobs.items()
                 })
+
+    def test_non_pr_ci_routes_all_jobs_except_the_ubuntu_26_04_fixture(self):
+        source = (ACTIONS / "ci.yml").read_text()
+        self.assertEqual(
+            {"pull_request", "push", "merge_group", "schedule", "workflow_dispatch"},
+            set(workflows(source)),
+        )
+        self.assertEqual(["main"], workflows(source)["push"]["branches"])
+        jobs = yaml.load(source, Loader=WorkflowLoader)["jobs"]
+        accounts = """fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]')"""
+        native = (
+            "(github.event_name != 'pull_request'"
+            " || (github.event.pull_request.head.repo.full_name == github.repository"
+            f" && contains({accounts}, github.actor)"
+            f" && contains({accounts}, github.triggering_actor)))"
+            " && vars.CI_HEAVY_RUNNER || 'ubuntu-latest'"
+        )
+        for job_id, job in jobs.items():
+            with self.subTest(job=job_id):
+                if job_id == "public-pr-security":
+                    self.assertIn("uses", job)
+                    self.assertTrue(job["if"].startswith("github.event_name == 'pull_request' && "))
+                    continue
+                runner = job["runs-on"]
+                if job_id == "billing-pool-fixture":
+                    self.assertEqual("ubuntu-26.04", runner)
+                elif job_id == "rust-test":
+                    self.assertEqual("${{ " + native + " }}", runner)
+                elif job_id == "database-bootstrap-fixture":
+                    self.assertEqual("${{ " + self.non_pr_pinned + " || 'ubuntu-24.04' }}", runner)
+                elif "CI_BLACKSMITH_2VCPU" not in runner:
+                    self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", runner)
+
+    def test_release_and_deploy_jobs_use_boat_for_their_non_pr_events(self):
+        expected = {
+            "deploy": {"push", "workflow_dispatch", "workflow_call"},
+            "deploy-production": {"workflow_dispatch"},
+            "e2e-staging": {"workflow_call", "workflow_dispatch", "schedule"},
+            "release": {"workflow_call", "workflow_dispatch"},
+        }
+        for workflow, events in expected.items():
+            source = (ACTIONS / f"{workflow}.yml").read_text()
+            self.assertEqual(events, set(workflows(source)), workflow)
+            gate = ""
+            if "workflow_call" in events:
+                gate = """contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && """
+            for job_id, job in yaml.load(source, Loader=WorkflowLoader)["jobs"].items():
+                if "uses" in job:
+                    continue
+                with self.subTest(workflow=workflow, job=job_id):
+                    self.assertEqual(
+                        "${{ " + gate + "vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}",
+                        job["runs-on"],
+                    )
 
 
 class RequiredLintTests(unittest.TestCase):

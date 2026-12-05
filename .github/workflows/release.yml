@@ -59,7 +59,7 @@ jobs:
     permissions:
       actions: read # Read only this repository's promotion evidence.
       contents: write # Create the tag and its GitHub Release.
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     # One release at a time; a queued promote waits instead of racing the tag.
     concurrency:

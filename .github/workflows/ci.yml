@@ -32,10 +32,11 @@ env:
   PNPM_VERSION: 10.34.7
 
 jobs:
-  # Trust the same accounts as the native Rust route. PR retries use GitHub-hosted.
+  # Trusted same-repo PRs can use Blacksmith on the first attempt.
+  # The switch's ubuntu-latest value restores this job's pinned hosted image.
   ci-commits:
     name: ci-commits
-    runs-on: ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER != 'ubuntu-latest' && vars.CI_HEAVY_RUNNER || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       actions: read # Find an earlier passing run of this commit for the nightly.
@@ -115,10 +116,10 @@ jobs:
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'rust-test') }}
     name: rust test (native)
     runs-on: >-
-      ${{ github.event_name != 'merge_group'
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor)
+      ${{ (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor)
+      && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor)))
       && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
@@ -163,7 +164,7 @@ jobs:
   # Fixture shape and the NZB guard share a runner before the selected suites.
   nzb-guard:
     name: nzb-guard
-    runs-on: &trusted-pr-runner ${{ github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
+    runs-on: &trusted-pr-runner ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -303,7 +304,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-wasm-budget') }}
     name: worker wasm budget (enforcing)
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -535,6 +536,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'billing-pool-fixture') }}
     permissions: {}
+    # The pinned PgBouncer packages run against the Ubuntu 26.04 host ABI.
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
@@ -667,7 +669,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'api') }}
     name: api
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     services:
       postgres:
@@ -817,7 +819,7 @@ jobs:
 
   database-bootstrap-fixture:
     name: database-bootstrap-fixture
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER != 'ubuntu-latest' && vars.CI_HEAVY_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -853,7 +855,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: [schema, retry, mutants, mutation]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     # Allow cold Rust builds to finish before the PostgreSQL test deadline.
     timeout-minutes: 25
     services:
@@ -1371,7 +1373,7 @@ jobs:
       deployment: false
     env:
       FIXTURE_SECRETS_ALLOWED: ${{ github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1455,7 +1457,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'repair-container') }}
     name: repair-container image
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1519,7 +1521,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'transcode-container') }}
     name: transcode-container image
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1562,7 +1564,7 @@ jobs:
     needs: [ci-commits, public-text, nzb-guard]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'mb-import') }}
     name: mb-import integration
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     services:
       postgres:
@@ -1830,7 +1832,7 @@ jobs:
   # runs in e2e-staging.yml (post-deploy). Keep this job id in ci-ok's needs.
   e2e-lint:
     name: e2e-lint
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     # Preinstalled browsers + OS libraries avoid per-job apt mirror stalls.
     # v1.65.1-noble image index verified 2026-11-17. Re-pin with
     # e2e/package-lock.json; the offline image test rejects version drift.
@@ -2059,7 +2061,7 @@ jobs:
     env:
       PLAYWRIGHT_SHARDS: 8
       FIXTURE_SECRETS_ALLOWED: ${{ github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     # Budget measured 2026-10-26/27: suite (1,425-1,613 tests) reports
     # 18.8-20.6 minutes; container setup (image pull + pnpm install)
     # takes under a minute on the fast path. Pre-container worst setup
@@ -2355,7 +2357,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: [bundles, ledger, s3, boundary, trial]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     env:
       # The trial cleanup fixture resolves Miniflare through Wrangler.

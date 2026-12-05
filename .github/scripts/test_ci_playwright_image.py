@@ -50,7 +50,10 @@ class TestPlaywrightImage(unittest.TestCase):
             image.group(1),
             rf"^mcr\.microsoft\.com/playwright:v{re.escape(version)}-noble@sha256:[0-9a-f]{{64}}$",
         )
-        self.assertEqual(step_field(self.job, "runs-on"), "ubuntu-latest")
+        self.assertEqual(
+            step_field(self.job, "runs-on"),
+            "${{ github.event_name != 'pull_request' && vars.CI_HEAVY_RUNNER || 'ubuntu-latest' }}",
+        )
         self.assertEqual(step_field(self.job, "timeout-minutes"), "15")
 
     def test_preflight_and_original_helpers_are_required(self):
