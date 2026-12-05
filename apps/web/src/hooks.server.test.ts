@@ -69,6 +69,14 @@ describe('handle RUM beacon', () => {
 			expect(response.headers.get('cache-control')).toBe('private, no-store');
 		}
 	});
+
+	it('serves the www home and directs sign-in to the apex', async () => {
+		const home = await renderRequest('https://www.nntune.com/');
+		expect(home.status).toBe(200);
+		const login = await renderRequest('https://www.nntune.com/login?next=%2Flibrary', '/login');
+		expect(login.status).toBe(308);
+		expect(login.headers.get('location')).toBe('https://nntune.com/login?next=%2Flibrary');
+	});
 });
 
 describe('handle error references', () => {

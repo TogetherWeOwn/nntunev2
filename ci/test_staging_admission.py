@@ -2867,7 +2867,7 @@ class WiringTests(Base):
         self.assertIn("fetch-depth: 0", evidence)
         verification = evidence.split("      - name: Verify candidate deployment and accepted journey receipt\n")[1]
         verification = verification.split("      - name:")[0]
-        self.assertIn("        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''\n",
+        self.assertIn("        if: ${{ !startsWith(inputs.mode, 'recover-') && inputs.production_smoke_run_id == '' }}\n",
                       verification)
         # Post-launch promotion adds exact-SHA CI and swaps the receipt for verify-release.
         ci = evidence.split("      - name: Require green CI on the exact promotion SHA\n")[1].split("      - name:")[0]
