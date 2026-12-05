@@ -31,14 +31,12 @@ use crate::postgres::{PgConnect, PgQuery};
 pub const FEATURE_TRACK_REQUESTS: &str = "track_requests";
 /// Upper bound for an admin-set monthly quota (CHECK in migration 0066).
 pub const MAX_MONTHLY_QUOTA: i32 = 10_000;
-/// The stored `monthly_quota` that grants a plan unlimited requests
-/// (migration 0075). NULL stays "no quota set" and reads as 0.
+/// Stored `monthly_quota` of an unlimited plan (0075); NULL reads as 0.
 pub const UNLIMITED_QUOTA: i32 = -1;
-/// The spendable limit an unlimited plan resolves to: no count reaches it.
+/// The limit an unlimited plan resolves to: no count reaches it.
 pub const UNLIMITED: u32 = u32::MAX;
 
-/// The spendable limit of a stored quota: -1 is [`UNLIMITED`], NULL or
-/// any other negative value is 0 (fail closed).
+/// -1 is [`UNLIMITED`]; NULL or any other negative value is 0 (fail closed).
 pub fn limit_of(quota: Option<i32>) -> u32 {
     match quota {
         Some(UNLIMITED_QUOTA) => UNLIMITED,
@@ -171,39 +169,65 @@ pub fn allowance(
     })
 }
 
-/// The member's current paid service period: of the paid invoices whose
-/// Stripe line period holds `now`, the earliest start, so a mid-period
-/// proration invoice never restarts the count. That period is the
-/// subscription's `[current_period_start, current_period_end)`.
-pub const QUOTA_WINDOW_SQL: &str =
-    "SELECT EXTRACT(EPOCH FROM period_start)::BIGINT AS start_unix, \
-     EXTRACT(EPOCH FROM period_end)::BIGINT AS end_unix FROM paid_invoice_history \
-     WHERE user_id = $1 AND period_start <= to_timestamp($2::bigint) \
-       AND period_end > to_timestamp($2::bigint) \
-     ORDER BY period_start ASC, period_end DESC LIMIT 1";
+/// The member's paid billing period: of the paid invoices whose Stripe
+/// line period holds `now`, the earliest start (a mid-period proration never
+/// restarts the count); the latest paid end at or before `now`; and the
+/// latest subscription period end after `now`. [`quota_window`] combines them.
+pub const QUOTA_WINDOW_SQL: &str = "SELECT c.start_unix, c.end_unix, \
+       (SELECT EXTRACT(EPOCH FROM MAX(period_end))::BIGINT FROM paid_invoice_history \
+         WHERE user_id = $1 AND period_end <= to_timestamp($2::bigint)) AS prev_end, \
+       (SELECT EXTRACT(EPOCH FROM MAX(current_period_end))::BIGINT FROM subscriptions \
+         WHERE user_id = $1 AND current_period_end > to_timestamp($2::bigint)) AS next_end \
+     FROM (SELECT 1) AS one LEFT JOIN LATERAL ( \
+       SELECT EXTRACT(EPOCH FROM period_start)::BIGINT AS start_unix, \
+         EXTRACT(EPOCH FROM period_end)::BIGINT AS end_unix FROM paid_invoice_history \
+       WHERE user_id = $1 AND period_start <= to_timestamp($2::bigint) \
+         AND period_end > to_timestamp($2::bigint) \
+       ORDER BY period_start ASC, period_end DESC LIMIT 1) AS c ON TRUE";
 
-/// `[start, end)` Unix seconds of the quota window holding `now`: the paid
-/// billing period ([`QUOTA_WINDOW_SQL`]), else (admins, grace, no paid
-/// invoice yet) the UTC calendar month.
+/// Longest renewal gap still read as the next billing period: the renewal
+/// settlement allowance plus the seven-day past-due grace.
+pub const RENEWAL_GAP_SECS: u64 = 8 * 86_400;
+
+/// `[start, end)` of the quota window holding `now`: the paid period, not
+/// before the previous paid end (a proration billed on the renewal stays
+/// behind); in a renewal gap or grace up to [`RENEWAL_GAP_SECS`], the last
+/// paid end to the subscription's next end; else the UTC calendar month.
+pub fn quota_window(
+    now: u64,
+    current: Option<(u64, u64)>,
+    prev_end: Option<u64>,
+    next_end: Option<u64>,
+) -> (u64, u64) {
+    match (current, prev_end, next_end) {
+        (Some((start, end)), prev, _) => (prev.map_or(start, |p| p.max(start)), end),
+        (None, Some(prev), Some(end))
+            if now.saturating_sub(prev) <= RENEWAL_GAP_SECS && end > now =>
+        {
+            (prev, end)
+        }
+        _ => month_window(now),
+    }
+}
+
+/// [`quota_window`] for `user_id` from [`QUOTA_WINDOW_SQL`].
 pub async fn quota_window_on(
     client: &impl PgQuery,
     user_id: &str,
     now: u64,
 ) -> Result<(u64, u64), StoreError> {
     let row = client
-        .query_typed_opt(
+        .query_typed_one(
             QUOTA_WINDOW_SQL,
             &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
         )
         .await
         .map_err(|_| StoreError)?;
-    match row {
-        Some(row) => Ok((
-            u64_of(get(&row, "start_unix")?)?,
-            u64_of(get(&row, "end_unix")?)?,
-        )),
-        None => Ok(month_window(now)),
-    }
+    let at = |column: &str| -> Result<Option<u64>, StoreError> {
+        get::<Option<i64>>(&row, column)?.map(u64_of).transpose()
+    };
+    let current = at("start_unix")?.zip(at("end_unix")?);
+    Ok(quota_window(now, current, at("prev_end")?, at("next_end")?))
 }
 
 /// `[start, next)` Unix seconds of the UTC calendar month holding `now`.
@@ -1382,6 +1406,28 @@ mod tests {
         let (start, next) = month_window(1_834_185_600);
         assert_eq!(next - start, 29 * 86_400);
         assert_eq!(month_window(0), (0, 31 * 86_400));
+    }
+
+    #[test]
+    fn quota_window_follows_the_billing_period_through_renewal_gaps() {
+        let (now, day) = (1_796_212_800, 86_400);
+        let month = month_window(now);
+        let paid = (now - 5 * day, now + 25 * day);
+        assert_eq!(quota_window(now, Some(paid), None, None), paid);
+        // A proration billed on the renewal starts after the previous end.
+        let merged = Some((now - 40 * day, now + 25 * day));
+        let prev = Some(now - 5 * day);
+        assert_eq!(quota_window(now, merged, prev, None), paid);
+        // Renewal gap or grace: the ended period's end to the next end.
+        let next = Some(now + 26 * day);
+        assert_eq!(
+            quota_window(now, None, prev, next),
+            (now - 5 * day, now + 26 * day)
+        );
+        // A lapse beyond grace, no next period, or no paid period: the month.
+        assert_eq!(quota_window(now, None, Some(now - 9 * day), next), month);
+        assert_eq!(quota_window(now, None, prev, None), month);
+        assert_eq!(quota_window(now, None, None, next), month);
     }
 
     #[test]

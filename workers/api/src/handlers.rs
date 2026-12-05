@@ -1652,7 +1652,7 @@ pub trait Store {
         async { Err(StoreError) }
     }
     /// The quota window holding `now` (`track_requests::quota_window_on`);
-    /// the calendar month where no paid billing period is known.
+    /// stores without billing data (the test fake) use the calendar month.
     fn track_request_window(
         &self,
         _user_id: &str,

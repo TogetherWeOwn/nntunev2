@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiClient, ApiError, isTrackRequestQuery, isTrackRequestQuota } from './client.js';
+import { ApiClient, ApiError, isTrackRequestQuery } from './client.js';
 import { onPaywall, type PaywallModel } from '../billing/planLimit.js';
 
 const RELEASE = '0f2b8e5c-1c2d-4e3f-9a8b-7c6d5e4f3a21';
@@ -281,8 +281,6 @@ describe('admin track requests', () => {
 			api.writeAdminPlanFeature(plan, input, signal());
 		await expect(write({ enabled: true, monthly_quota: 1, expected_revision: 0 }, 'free')).rejects.toThrow(TypeError);
 		await expect(write({ enabled: true, monthly_quota: 10_001, expected_revision: 0 })).rejects.toThrow(TypeError);
-		await expect(write({ enabled: true, monthly_quota: -2, expected_revision: 0 })).rejects.toThrow(TypeError);
-		expect([-1, 0, 10_000].every(isTrackRequestQuota)).toBe(true);
 		await expect(write({ enabled: true, monthly_quota: 1, expected_revision: 1.5 })).rejects.toThrow(TypeError);
 		await expectInvalid(client(200, { plan_id: 'plus', feature: 'track_requests', enabled: true, monthly_quota: 7 })
 			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 4 }, signal()), 200);

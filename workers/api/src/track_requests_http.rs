@@ -149,7 +149,7 @@ where
 async fn spend_state<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     user_id: &str,
-    allowance: Option<Allowance>,
+    allowance: Allowance,
 ) -> Result<(u32, Option<u32>, u64), Response>
 where
     S: Store + SingleUseStore,
@@ -162,9 +162,8 @@ where
     let used = ctx.store.track_request_usage(user_id, window);
     let used = used.await.map_err(|_| internal())?;
     let limit = match allowance {
-        None => Some(0),
-        Some(Allowance::Monthly { limit, .. }) if limit != tr::UNLIMITED => Some(limit),
-        Some(_) => None,
+        Allowance::Monthly { limit, .. } if limit != tr::UNLIMITED => Some(limit),
+        _ => None,
     };
     Ok((used, limit, window.1))
 }
@@ -243,7 +242,7 @@ where
     }
     let quota = match allowance {
         None => serde_json::Value::Null,
-        Some(_) => {
+        Some(allowance) => {
             let (used, limit, resets_at) = match spend_state(ctx, &claims.user_id, allowance).await
             {
                 Ok(state) => state,

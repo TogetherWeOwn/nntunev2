@@ -372,8 +372,6 @@ export type TrackRequestStatus = (typeof TRACK_REQUEST_STATUSES)[number];
 export const TRACK_REQUEST_KINDS = ['recording', 'release'] as const;
 export type TrackRequestKind = (typeof TRACK_REQUEST_KINDS)[number];
 export const TRACK_REQUEST_QUOTA_MAX = 10_000;
-/** The stored quota that grants a plan unlimited requests. */
-export const TRACK_REQUEST_QUOTA_UNLIMITED = -1;
 export const TRACK_REQUEST_QUERY_BOUNDS = [3, 100] as const;
 /**
  * The Worker's search rule: 3–100 characters after trimming, no control
@@ -444,8 +442,7 @@ const isTrackRequestId = (value: unknown): value is string =>
 const isTrackRequestPlanId = (value: unknown): value is string =>
 	typeof value === 'string' && /^[a-z0-9-]{1,32}$/.test(value);
 export const isTrackRequestQuota = (value: unknown): value is number =>
-	typeof value === 'number' && Number.isInteger(value) && value >= TRACK_REQUEST_QUOTA_UNLIMITED &&
-	value <= TRACK_REQUEST_QUOTA_MAX;
+	typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= TRACK_REQUEST_QUOTA_MAX;
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isNullableText = (value: unknown): value is string | null => value === null || typeof value === 'string';
 const isStatus = (value: unknown): value is TrackRequestStatus =>
