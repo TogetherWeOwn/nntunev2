@@ -49,14 +49,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - name: Check out the pull request head
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {ref: '${{ needs.tests.outputs.head_sha }}', persist-credentials: false}
-      - name: Check out the protected dispatch commit
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {ref: '${{ github.sha }}', persist-credentials: false}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {ref: '${{ github.sha }}', fetch-depth: 2, persist-credentials: false}
+      - name: Select and verify the build commit
+        env: {SOURCE: '${{ needs.tests.outputs.head_sha }}'}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git switch --detach "${GITHUB_SHA}^2"
+          fi
+          test "$(git rev-parse HEAD)" = "$SOURCE"
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: {version: 10.34.7}
@@ -65,12 +67,11 @@ jobs:
         with: {node-version: '24', package-manager-cache: false}
       - run: python3 -I .github/scripts/worker_rust_provenance.py rust
       - run: python3 -I .github/scripts/worker_tools.py install
-      - env: {SOURCE: '${{ needs.tests.outputs.head_sha }}', WRANGLER_SEND_METRICS: 'false'}
+      - env: {WRANGLER_SEND_METRICS: 'false'}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$SOURCE"
           pnpm --dir apps/web install --frozen-lockfile
-          BUILD_SHA="$SOURCE" pnpm --dir apps/web build
+          BUILD_SHA="$(git rev-parse HEAD)" pnpm --dir apps/web build
           (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/test-site-api.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/test-site-api.log"
           git diff --exit-code -- workers/api/Cargo.lock
