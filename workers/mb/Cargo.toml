@@ -35,3 +35,12 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 # the api worker gates the same dependency the same way.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-timer = "3"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[package.metadata.wasm-pack.profile.release]
+# Use Binaryen's size passes without retaining the Wasm function names.
+wasm-opt = ["-Oz"]
