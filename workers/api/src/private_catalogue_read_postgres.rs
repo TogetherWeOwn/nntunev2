@@ -41,6 +41,7 @@ fn receipt(track_id: &str, digest: &str, epoch: u64, exp: u64) -> BrowserReceipt
     BrowserReceipt {
         user_id: MEMBER.into(),
         session_binding: "synthetic-session".into(),
+        recording_mbid: None,
         lease: LeaseRow {
             session_id: "catalogue-tab".into(),
             track_id: track_id.into(),

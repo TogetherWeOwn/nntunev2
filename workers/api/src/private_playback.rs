@@ -256,6 +256,7 @@ impl PrivatePlayback<'_> {
                 relay: BrowserReceipt {
                     user_id: user.clone(),
                     session_binding: session_binding(&claims),
+                    recording_mbid: None,
                     lease: LeaseRow {
                         session_id: tab.into(),
                         track_id: track.into(),

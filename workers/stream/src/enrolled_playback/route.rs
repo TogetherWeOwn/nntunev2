@@ -257,10 +257,20 @@ async fn serve_verified<S: PrivateSource, W: OriginalWriter>(
     });
     let mut writer: Option<W> = None;
     let mut delivery = Delivery::new(size, |served| {
+        // The signed URL can name a recording MBID. Settlement uses the
+        // verified publication reference, which also keys the privacy mark.
+        let id = format!("{:032x}", u128::from_be_bytes(reference));
         report(DeliveredInterval {
             user_id: grant.user_id.clone(),
             play_id: grant.play_id.clone().expect("v4 has a play id"),
-            track_id: grant.track_id.clone(),
+            track_id: format!(
+                "{}-{}-{}-{}-{}",
+                &id[..8],
+                &id[8..12],
+                &id[12..16],
+                &id[16..20],
+                &id[20..]
+            ),
             start: offset,
             end: offset + served,
             file_bytes: Some(len),
