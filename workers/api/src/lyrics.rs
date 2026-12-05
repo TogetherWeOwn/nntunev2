@@ -1,10 +1,25 @@
-//! LRCLIB track matching and lyrics cache records.
+//! LRCLIB track matching and the native lyrics response.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) const NOT_FOUND: &str = r#"{"error":"lyrics_not_found"}"#;
+pub(crate) const REMOVED: &str = r#"{"error":"lyrics_removed"}"#;
+
+#[cfg(test)]
 pub(crate) const USER_AGENT: &str = "NNTune (https://nntune.com)";
+
+pub(crate) fn read_track_id(path: &str) -> Option<String> {
+    let id = path.strip_prefix("/v1/tracks/")?.strip_suffix("/lyrics")?;
+    crate::catalogue::enrichment_key(id)
+}
+
+pub(crate) fn admin_track_id(path: &str) -> Option<String> {
+    let id = path
+        .strip_prefix("/v1/admin/tracks/")?
+        .strip_suffix("/lyrics/takedown")?;
+    crate::catalogue::enrichment_key(id)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
@@ -21,13 +36,25 @@ pub struct Lyrics {
     plain: Option<String>,
 }
 
-#[cfg(all(feature = "postgres-tests", not(target_arch = "wasm32")))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Takedown {
     pub(crate) requesting_org: String,
     pub(crate) requested_at_ms: i64,
     pub(crate) lrclib_id: Option<i64>,
+}
+
+impl Takedown {
+    pub(crate) fn valid(&self, now_seconds: u64) -> bool {
+        let org = self.requesting_org.as_str();
+        let latest_ms = now_seconds.saturating_mul(1000).saturating_add(999);
+        u64::try_from(self.requested_at_ms).is_ok_and(|ms| ms <= latest_ms)
+            && self.lrclib_id.is_none_or(|id| id > 0)
+            && !org.is_empty()
+            && org == org.trim()
+            && org.chars().count() <= 160
+            && !org.chars().any(char::is_control)
+    }
 }
 
 impl Lyrics {
@@ -39,6 +66,18 @@ impl Lyrics {
     }
 }
 
+pub(crate) fn etag(body: &str) -> String {
+    format!("\"{:x}\"", Sha256::digest(body.as_bytes()))
+}
+
+pub(crate) fn matches_etag(tags: &str, etag: &str) -> bool {
+    tags.trim() == "*"
+        || tags
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Line {
     #[serde(rename = "tMs")]
@@ -46,10 +85,7 @@ struct Line {
     text: String,
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) use provider::Signature;
-
-#[cfg(any(test, target_arch = "wasm32"))]
+#[cfg(test)]
 mod provider {
     use super::*;
     use nntune_music_source::transport::{HttpRequest, Method};
