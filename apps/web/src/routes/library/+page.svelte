@@ -67,12 +67,14 @@
 		toggleSelected
 	} from '#lib/library/selection.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
-	import PlayerQueue from '#lib/player/PlayerQueue.svelte';
+	import type PlayerQueue from '#lib/player/PlayerQueue.svelte';
+	import QueueFilter from '#lib/player/QueueFilter.svelte';
+	import ShuffleUpcoming from '#lib/player/ShuffleUpcoming.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LibraryQueueHost from './LibraryQueueHost.svelte';
 	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
-	import { startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
+	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
 	import QueueExport from '#lib/player/QueueExport.svelte';
 	import {
 		addTrack,
@@ -275,6 +277,41 @@
 	 */
 	let queueFilterQuery = $state('');
 	let playerQueue = $state<ReturnType<typeof PlayerQueue>>();
+	let QueueView = $state.raw<typeof PlayerQueue>();
+	let queueLoadFailed = $state(false);
+	$effect(() => {
+		// Once mounted, the panel owns focus recovery when the last row is cleared.
+		if (!queue.tracks.length || QueueView) return;
+		let current = true;
+		queueLoadFailed = false;
+		void import('#lib/player/PlayerQueue.svelte').then(async ({ default: view }) => {
+			if (!current) return;
+			const active = document.activeElement;
+			const target = ['#queue-filter-input', '#queue-filter-input + button', '[data-queue-heading]']
+				.find((selector) => active?.matches(selector));
+			QueueView = view;
+			await tick();
+			if (target && shareAlive && !active?.isConnected && document.activeElement === document.body) {
+				document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+			}
+		}, () => { if (current) queueLoadFailed = true; });
+		return () => { current = false; };
+	});
+	const queuePending = $derived(queue.tracks.length > 0 && !QueueView);
+	function dragOverEmptyQueue(event: DragEvent): void {
+		const drag = activeTrackDrag(event);
+		if (listingUnavailable || drag?.queue !== null) return;
+		event.preventDefault();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+	}
+
+	function dropOnEmptyQueue(event: DragEvent): void {
+		const drag = droppedTrackDrag(event);
+		if (listingUnavailable || drag?.queue !== null) return;
+		event.preventDefault();
+		insertQueuedIds(drag.ids, null);
+		endTrackDrag();
+	}
 	const showQueue = $derived(queue.tracks.length > 0 || retainedQueueWithoutListing || (!libraryUnavailable && items.length > 0));
 	/**
 	 * True only when a refresh starts while the filter input holds focus.
@@ -2232,7 +2269,7 @@
 		{:else}<p>Queue is empty</p>{/each}
 	{/snippet}
 	<LibraryQueueHost bind:this={queueHost} overview={memberAlbumView ? queueOverview : undefined} {overviewToggle} available={showQueue} {density} dismissMenu={() => playerQueue?.dismissTrackMenu()}>
-		{#if showQueue}
+		{#if showQueue && QueueView}
 			<!--
 				The queue panel stays mounted across background refreshes (its
 				rows remain readable while the new list loads), but its four
@@ -2241,7 +2278,7 @@
 				pin with an unfiltered role query. Content, controls and
 				focus are untouched; the roles return with the fresh list.
 			-->
-			<PlayerQueue
+			<QueueView
 				bind:this={playerQueue}
 				state={queue}
 				announcement={player.queueAnnouncement.text}
@@ -2272,6 +2309,33 @@
 				onkeepcurrentandupcoming={trimPreviousTracks}
 				onclearupcoming={trimUpcomingTracks}
 			/>
+		{:else if showQueue}
+			<h2 tabindex="-1" data-queue-heading>Queue</h2>
+			{#if queuePending && queueLoadFailed}
+				<p role="alert">Could not load the queue controls. Reload to try again.</p>
+			{:else}
+				<p data-testid="now-playing" role={!loading ? 'status' : undefined}>
+					{queuePending ? 'Loading queue…' : 'Queue is empty'}
+				</p>
+			{/if}
+			{#if !queuePending}<p data-testid="queue-position">Queue selection: Queue is empty</p>{/if}
+			<p data-testid="queue-announcement" role={!loading ? 'status' : undefined}>
+				{#key player.queueAnnouncement.version}{player.queueAnnouncement.text}{/key}
+			</p>
+			<button type="button" data-testid="player-next" disabled>Next</button>
+			<button type="button" data-testid="queue-reveal-current" disabled>Show current track</button>
+			<ShuffleUpcoming state={queue} liveRegions={!loading} />
+			<QueueFilter bind:filterQuery={queueFilterQuery} />
+			{#if !queuePending}<p data-testid="queue-filter-count" role={!loading ? 'status' : undefined}>
+					0 of 0 tracks
+				</p>{/if}
+			<ol class="nt-empty-queue" aria-label="Playback queue" data-testid="queue-drop-target"
+				data-accepts-tracks="" ondragover={dragOverEmptyQueue} ondrop={dropOnEmptyQueue}></ol>
+			<button type="button" disabled>Keep current and upcoming</button>
+			<button type="button" disabled>Clear upcoming</button>
+			{#if !queuePending}<p data-testid="queue-empty-focus" tabindex="-1">Queue is empty</p>{/if}
+			<button type="button" disabled>Clear queue</button>
+			<p data-testid="queue-confirm-feedback" aria-live={!loading ? 'polite' : undefined}></p>
 		{/if}
 		{@render queueShareFeedback()}
 		{#if showQueue}<QueueExport {queue} authGeneration={queueExportAuthGeneration} {loading} />{/if}
@@ -2340,6 +2404,8 @@
 {/snippet}
 
 <style>
+	.nt-empty-queue { min-height: 48px; }
+	:global(html[data-track-dragging='library']) .nt-empty-queue { outline: 2px dashed var(--nt-accent); }
 	.queue-preview { display: flex; align-items: center; gap: .52rem; inline-size: 100%; padding: .42rem; border: 1px solid transparent; border-radius: .51rem; background: transparent; color: var(--nt-fg); text-align: start; cursor: pointer; }
 	.queue-preview.current { background: var(--nt-accent-tint); border-color: color-mix(in srgb, var(--nt-accent) 25%, var(--nt-border)); }
 	.queue-preview:hover { background: var(--nt-surface-hover); }
