@@ -101,6 +101,7 @@ async fn signed_grant_cannot_outlive_its_receipt_lease() {
             ),
             exp_unix: 120,
         },
+        recording_mbid: None,
     };
     let pins = PublicationPins {
         environment: [1; 16],

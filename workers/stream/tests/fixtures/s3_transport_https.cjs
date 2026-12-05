@@ -355,7 +355,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   assert.deepEqual(bytes, plaintext.subarray(65_536));
   assert.deepEqual(fetches, ['media', 'page']);
   assert.deepEqual(custody, ['resolve', 'lease', 'lease'].map(x => `/internal/v1/private-playback/${x}`));
-  assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: 'track', start: 65_536, end: 65_537, file_bytes: 65_537 }]);
+  assert.deepEqual(reports, [{ user_id: 'member', play_id: play, track_id: '00000000-0000-4000-8000-000000000009', start: 65_536, end: 65_537, file_bytes: 65_537 }]);
 
   const status = async (overrides, suffix, token) => (await request(overrides, suffix, token)).response.status;
   const { response: missing, bytes: missingBody } = await request({}, '/health');
