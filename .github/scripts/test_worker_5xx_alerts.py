@@ -51,6 +51,46 @@ class AttachmentsTest(unittest.TestCase):
             self.assertFalse(client.call_args.kwargs["missing"])
             deploy.assert_not_called()
 
+    def test_failed_production_proof_rolls_back_attachments(self):
+        with (patch.object(alerts, "api", return_value={}), patch.object(alerts, "consumer"),
+              patch.object(alerts, "attachments", return_value=True),
+              patch.object(alerts, "proof", side_effect=RuntimeError("Delivery missing")) as proof,
+              patch.object(alerts, "disarm") as disarm):
+            with self.assertRaisesRegex(RuntimeError, "Delivery missing"):
+                alerts.arm(None)
+        proof.assert_called_once_with(None, production=True)
+        disarm.assert_called_once_with()
+
+    def test_production_proof_sends_one_503_and_cleans_up_only_the_producer(self):
+        script = alerts.PRODUCTION_PROOF
+        path = f"scripts/{script}"
+        old = b"1796445800000"
+        new = b"1796446100000"
+
+        def wait_for(check, _, failure):
+            for attempt in range(2):
+                if receipt := check():
+                    return receipt
+            raise RuntimeError(failure)
+
+        with (patch.object(alerts, "api", side_effect=[{"subdomain": "test"}, None, None, None]) as api,
+              patch.object(alerts, "deploy") as deploy,
+              patch.object(alerts, "attachments", return_value=True) as attach,
+              patch.object(alerts, "wait_for", side_effect=wait_for),
+              patch.object(alerts, "probe", side_effect=[
+                  (204, b""), (200, old), (503, b""), (200, old), (200, new),
+              ]) as probe, patch("builtins.print") as output):
+            alerts.proof(None, production=True)
+        deploy.assert_called_once()
+        attach.assert_called_once_with(script, alerts.CONSUMER, True)
+        self.assertEqual([call.args[-1] for call in probe.call_args_list],
+                         ["/", "/receipt", "/burst", "/receipt", "/receipt"])
+        self.assertEqual([call.args for call in api.call_args_list], [
+            ("GET", "subdomain"), ("GET", f"{path}/settings"), ("DELETE", path),
+            ("GET", f"{path}/settings"),
+        ])
+        self.assertIn(new.decode(), output.call_args_list[0].args[0])
+
     def test_probe_uses_a_dedicated_user_agent(self):
         with patch.object(alerts, "OPEN") as open_url:
             response = open_url.return_value.__enter__.return_value

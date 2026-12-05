@@ -17,6 +17,7 @@ hooks.deregister();
 const API = 'nntune-api';
 const WEB = 'nntune-web';
 const PROOF = 'ts-nntunev2-cx5xx';
+const PRODUCTION_PROOF = 'ts-nntunev2-cx5xxprod';
 const PRIVATE = 'fake-user-private-query';
 const invocation = (scriptName, status) => ({
   scriptName, outcome: 'ok',
@@ -72,53 +73,60 @@ test('only allowlisted integer HTTP 5xx statuses reach storage', async (t) => {
   assert.equal(worker.fetch().status, 404);
 });
 
-test('per-Worker rolling window pages immediately and reserves the cooldown atomically', async (t) => {
+test('the first 5xx pages immediately and reserves a per-Worker cooldown atomically', async (t) => {
   const h = harness(t, 'production');
-  await h.tail(invocation(API, 500), invocation(WEB, 503));
-  assert.equal(h.requests.length, 0);
-  h.clock.now += 60_000;
-  await h.tail(invocation(API, 502));
-  assert.equal(h.requests.length, 0);
-  h.clock.now += 59_999;
-  await Promise.all([h.tail(invocation(API, 599)), h.tail(invocation(API, 500))]);
+  await h.tail(invocation(API, 599));
   assert.equal(h.requests.length, 1);
-  assert.match(h.requests[0], /Production Worker 5xx burst on nntune-api/);
+  assert.match(h.requests[0], /Production Worker 5xx on nntune-api/);
   await h.tail(invocation(WEB, 500), invocation(WEB, 503), invocation(WEB, 504));
   assert.equal(h.requests.length, 2);
   assert.match(h.requests[1], /nntune-web\/production\/observability\/logs/);
-  h.clock.now += 300_000;
-  await h.tail(invocation(API, 500), invocation(API, 502));
+  h.clock.now += 299_999;
+  await h.tail(invocation(API, 503));
+  assert.equal(h.requests.length, 2);
+  h.clock.now += 1;
+  await Promise.all([h.tail(invocation(API, 500)), h.tail(invocation(API, 502))]);
   assert.equal(h.requests.length, 3);
   assert.equal(await h.objects.get(API).syntheticDelivery(), null);
 });
 
-test('all supported production script names can trigger a burst', async (t) => {
+test('all supported production script names page on one 5xx', async (t) => {
   const h = harness(t, 'production');
   const scripts = [API, WEB, 'nntune-stream', 'nntune-ingest', 'nntune-mb-production',
     'nntune-dropbox-production', 'nntune-mail-relay'];
-  await h.tail(...scripts.flatMap((script) => [invocation(script, 500), invocation(script, 503)]));
+  await h.tail(...scripts.map((script) => invocation(script, 500)));
   assert.equal(h.requests.length, scripts.length);
   for (const script of scripts) assert.ok(h.requests.some((text) => text.includes(` on ${script}.`)));
 });
 
 test('synthetic receipt requires Discord acceptance', async (t) => {
   const h = harness(t, 'test');
-  await h.tail(invocation(API, 500), invocation(PROOF, 503));
+  await h.tail(invocation(API, 500), invocation(PRODUCTION_PROOF, 503));
   assert.equal(h.objects.has(API), false);
-  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
+  assert.equal(h.objects.has(PRODUCTION_PROOF), false);
   await h.tail(invocation(PROOF, 503));
   assert.equal(await h.objects.get(PROOF).syntheticDelivery(), START);
-  assert.match(h.requests[0], /Synthetic Worker 5xx burst/);
+  assert.match(h.requests[0], /Synthetic \(staging proof\) Worker 5xx/);
 
   h.clock.now += 300_000;
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
-  await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
-  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
+  await h.tail(invocation(PROOF, 503));
+  assert.equal(await h.objects.get(PROOF).syntheticDelivery(), START);
+});
+
+test('production proof is labeled and does not reserve a real Worker cooldown', async (t) => {
+  const h = harness(t, 'production');
+  await h.tail(invocation(PRODUCTION_PROOF, 503));
+  assert.equal(await h.objects.get(PRODUCTION_PROOF).syntheticDelivery(), START);
+  assert.match(h.requests[0], /Synthetic \(production proof\) Worker 5xx/);
+  assert.doesNotMatch(h.requests[0], /https:\/\//);
+  await h.tail(invocation(API, 500));
+  assert.match(h.requests[1], /Production Worker 5xx on nntune-api/);
 });
 
 test('failed Discord delivery does not issue a receipt or retry during cooldown', async (t) => {
   const h = harness(t, 'test', 503);
-  await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
+  await h.tail(invocation(PROOF, 503));
   await h.tail(invocation(PROOF, 503), invocation(PROOF, 503));
   assert.equal(h.requests.length, 1);
   assert.equal(await h.objects.get(PROOF).syntheticDelivery(), null);
