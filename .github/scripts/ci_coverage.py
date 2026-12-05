@@ -28,6 +28,8 @@ API_LOCAL = BACKEND - {
 # The pooler smoke test has no checkout and consumes only its workflow block
 # and pinned external inputs. Main still rehearses it on the actual runner.
 SELECTABLE = WEB | BACKEND | {"billing-pool-fixture"}
+# Protected pushes also publish the staging API candidate and prime caches.
+MAIN_ALWAYS = {"billing-pool-fixture", "worker-release-builds"}
 # A selected suite also needs the suites it waits on, or Actions skips it.
 # Browser suites wait on web-checks (~1.5 min), so a failing fast suite or a
 # superseding push stops them before they start. Backend suites start at once:
@@ -45,6 +47,7 @@ WORKFLOW = ".github/workflows/ci.yml"
 FULL = {
     ".github/scripts/ci_coverage.py", ".github/scripts/test_ci_coverage.py",
     ".github/scripts/migrations_base.py",
+    ".github/scripts/ci_main_reuse.py", ".github/scripts/test_ci_main_reuse.py",
 }
 # Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
 CONTROL = {"ci-commits", "nzb-guard", "public-text", "ci-ok"}
@@ -285,19 +288,24 @@ def workflow_jobs(base, tested, root):
     return changed & SELECTABLE | CI_READERS
 
 
-def plan(event, base, tested, root=None, draft=False, main_green=False):
+def plan(event, base, tested, root=None, draft=False, main_green=False, evidence=None):
     """Return (complete, areas, skip, mode) for one run."""
     if event == "schedule" and main_green:
         return True, {"redundant nightly (HEAD already passed ci-ok)"}, sorted(SELECTABLE), "redundant"
-    # Push, queue, dispatch and scheduled main runs always cover the full tree.
-    if event != "pull_request":
+    if event == "push" and evidence and evidence["mode"] == "reuse":
+        return True, {"tree-identical PR CI"}, sorted(SELECTABLE - MAIN_ALWAYS), "reuse"
+    scoped = event == "push" and evidence and evidence["mode"] == "scoped"
+    if event != "pull_request" and not scoped:
         return True, {"full"}, [], "full"
-    if draft:
+    if event == "pull_request" and draft:
         return True, {"draft (heavy lanes deferred until ready for review)"}, sorted(SELECTABLE), "draft"
+    mode = "scoped" if scoped else "pr"
+    if scoped:
+        base = evidence["source_sha"]
     try:
         paths = changed_paths(base, tested, root)
         if not paths or None in paths:
-            return True, {"full"}, [], "pr"
+            return True, {"full"}, [], mode
         areas, jobs, prose = set(), set(), []
         reach = None
         for path in paths:
@@ -314,23 +322,31 @@ def plan(event, base, tested, root=None, draft=False, main_green=False):
                     areas.add("reached from apps/web")
                     jobs.update(WEB)
         if jobs != SELECTABLE and prose and referenced_prose(prose, base, tested, root):
-            return True, areas | {"referenced documentation (full)"}, [], "pr"
+            return True, areas | {"referenced documentation (full)"}, [], mode
     except (OSError, ValueError, UnicodeDecodeError, subprocess.SubprocessError):
+        if scoped:
+            return True, {"unreadable tree comparison (full)"}, [], "full"
         return False, {"incomplete (full coverage required)"}, [], "pr"
     for job in list(jobs):
         jobs |= NEEDS.get(job, set())
-    return True, areas, sorted(SELECTABLE - jobs), "pr"
+    if scoped:
+        jobs |= MAIN_ALWAYS
+    return True, areas, sorted(SELECTABLE - jobs), mode
 
 
 def main():
     event, base, tested, head = sys.argv[1:]
     draft = os.environ.get("CI_PR_DRAFT") == "true"
     main_green = os.environ.get("CI_MAIN_GREEN") == "true"
-    complete, areas, skip, mode = plan(event, base, tested, draft=draft, main_green=main_green)
+    evidence = json.loads(os.environ.get("CI_MAIN_EVIDENCE") or "null")
+    complete, areas, skip, mode = plan(event, base, tested, draft=draft, main_green=main_green,
+                                       evidence=evidence)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         print("### CI coverage", file=summary)
         print(f"- Head `{head}`, tested `{tested}`, base `{base}`", file=summary)
         print(f"- Mode {mode}", file=summary)
+        if mode == "scoped":
+            print(f"- Compared against fully tested PR head `{evidence['source_sha']}`", file=summary)
         print(f"- Areas {', '.join(sorted(areas))}", file=summary)
         print(f"- Approved skips {', '.join(skip) or 'none'}", file=summary)
     print(f"complete={str(complete).lower()}")

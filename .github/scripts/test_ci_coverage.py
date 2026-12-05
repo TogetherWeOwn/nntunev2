@@ -272,18 +272,20 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual(verdict("pull_request", "pr", {}, skip=[], number="7",
                                          path=directory + ":"), expected, answer)
 
-    def test_nightly_counts_only_recent_push_or_dispatch_passes(self):
+    def test_nightly_counts_only_recent_initial_dispatch_passes(self):
         jobs = split_jobs(WORKFLOW.read_text(encoding="utf-8"))
         step = next(s for s in split_steps(jobs["ci-commits"]) if step_field(s, "id") == "nightly")
         self.assertEqual(step_field(step, "if"), "github.event_name == 'schedule'")
         script, sha = run_block(step), "a" * 40
         recent = subprocess.check_output(["date", "-u", "-d", "1 hour ago", "+%Y-%m-%dT%H:%M:%SZ"], text=True)
-        run = {"head_sha": sha, "head_branch": "main", "conclusion": "success", "event": "push",
+        run = {"head_sha": sha, "head_branch": "main", "conclusion": "success",
+               "event": "workflow_dispatch", "run_attempt": 1,
                "created_at": recent.strip()}
         with tempfile.TemporaryDirectory() as directory:
             fake = Path(directory) / "gh"
             for runs, expected in (
-                ([run], "true"), ([{**run, "event": "workflow_dispatch"}], "true"),
+                ([run], "true"), ([{**run, "event": "push"}], "false"),
+                ([{**run, "run_attempt": 2}], "false"),
                 ([{**run, "event": "schedule"}], "false"), ([{**run, "head_sha": "b" * 40}], "false"),
                 ([{**run, "created_at": "2000-01-01T00:00:00Z"}], "false"),
                 ([{**run, "conclusion": "failure"}], "false"), (None, "false"),
