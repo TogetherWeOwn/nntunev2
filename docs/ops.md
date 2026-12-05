@@ -740,21 +740,15 @@ applies use the same `apply_migration.py` path once their gate opens.
 
 Migration 0028 adds `users.role` (`member` default). The admin API can
 change roles only for an existing admin, and an admin can never change
-their own role through it — so the **first** admin in each environment is
-promoted by this reviewed operator step, run by the migrator role, never
-self-serve:
-
-**Ordering (do not reorder):** the owner account must exist and be
-promoted **before** `INVITES_REQUIRED` is flipped on in that
-environment. Once invites are required, signup needs a code, codes are
-issued by an admin, and with no admin promoted yet nobody — including the
-owner — can sign up. The flip is a separate operator env action taken
-last, on the invite-management work, after a first invite can be issued.
+their own role through it. The [protected owner invitation](ops/personal-production.md)
+can create the first admin during signup. For an owner who already enrolled,
+run the following reviewed operator step with the migrator role.
 
 Run in one transaction (replace the email; epoch seconds for `at`):
 
 ```sql
 BEGIN;
+LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE;
 -- Precondition: exactly one row, currently a member.
 SELECT id, role FROM users WHERE email = '<owner-email>';
 -- The audit insert reads from the promotion itself, so no promotion

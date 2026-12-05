@@ -54,6 +54,7 @@ EXPECTED = {
         "postgres_member_expiry_observer_rechecks_window_after_waiting",
         "postgres_signup_expiry_audit_failure_and_timeout_are_retryable",
         "postgres_invite_revocation_wins_against_stale_redemption_snapshot",
+        "postgres_owner_invite_creates_first_admin_atomically",
         "postgres_registration_invite_claim_stamps_spend_and_invited_by",
         "postgres_registration_invite_claim_survives_issuer_deletion",
         "postgres_admin_ingest_upload_accept_then_duplicate_converges",

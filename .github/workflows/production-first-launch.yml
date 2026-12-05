@@ -344,6 +344,7 @@ jobs:
           VAULT_KEK_BASE64: ${{ secrets.PRODUCTION_VAULT_KEK_BASE64 }}
           EMAIL_API_KEY: ${{ secrets.PRODUCTION_EMAIL_API_KEY }}
           EMAIL_WEBHOOK_URL: ${{ secrets.PRODUCTION_EMAIL_WEBHOOK_URL }}
+          PRODUCTION_ACCESS_OWNER_EMAIL: ${{ secrets.PRODUCTION_ACCESS_OWNER_EMAIL }}
         run: |
           set -euo pipefail
           decision="$(node ci/production-first-launch.mjs api-preflight)"
@@ -359,7 +360,7 @@ jobs:
           PRODUCTION_SUBSONIC_ENABLED=false PRODUCTION_MB_HYPERDRIVE_ID= \
             python3 -I ci/production-launch-config.py api --verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID" \
               --api-secrets-file "$bundle" > "$config"
-          unset SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL
+          unset SESSION_SECRET_BASE64 VAULT_KEK_BASE64 EMAIL_API_KEY EMAIL_WEBHOOK_URL PRODUCTION_ACCESS_OWNER_EMAIL
           export WRANGLER_LOG_PATH="$RUNNER_TEMP/production-wrangler.log"
           CLOUDFLARE_API_TOKEN="$API_TOKEN" ci/locked-wrangler/npx wrangler deploy --config "$config" --secrets-file "$bundle" > "$RUNNER_TEMP/production-wrangler-output" 2>&1 ||
             { echo '::error::Unrouted API deployment failed. Reconcile provider state before retrying.'; exit 1; }
