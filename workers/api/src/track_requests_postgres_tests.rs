@@ -1152,3 +1152,115 @@ async fn supporters_of_request(client: &Client, id: &str) -> i64 {
         .unwrap()
         .get(0)
 }
+
+/// REQ-QUOTA: the window is the paid billing period (calendar month
+/// without one), declined requests refund their unit, -1 is unlimited and
+/// two spends racing for the last unit serialize on the user row.
+#[tokio::test]
+async fn quota_follows_billing_period_refunds_declines_and_serializes() {
+    const Q: &str = "rq-member";
+    const DAY: u64 = 86_400;
+    const OLD: &str = "7a1c0e1e-0000-4000-8000-0000000000e0";
+    const X: &str = "7a1c0e1e-0000-4000-8000-0000000000e1";
+    const Y: &str = "7a1c0e1e-0000-4000-8000-0000000000e2";
+    const W: &str = "7a1c0e1e-0000-4000-8000-0000000000e3";
+    let mut client = connect_to("nntune_request_quota_ci").await;
+    let (start, end) = (NOW - 5 * DAY, NOW + 25 * DAY);
+    client
+        .batch_execute(&format!(
+            "INSERT INTO users (id, email, created_at) VALUES ('{Q}', 'rq@example.test', 1);
+             {subs}
+             UPDATE plan_features SET enabled = TRUE, monthly_quota = 1 WHERE plan_id = 'pro';
+             INSERT INTO paid_invoice_history (stripe_invoice_id, user_id, stripe_subscription_id, \
+               plan_id, period_start, period_end, amount_cents, currency, paid_at) VALUES \
+               ('in_rq_renew', '{Q}', 'sub_{Q}', 'pro', to_timestamp({start}), to_timestamp({end}), \
+                 900, 'usd', to_timestamp({start})), \
+               ('in_rq_prorate', '{Q}', 'sub_{Q}', 'pro', to_timestamp({prorate}), \
+                 to_timestamp({end}), 100, 'usd', to_timestamp({prorate}));
+             INSERT INTO track_requests (id, target_kind, target_mbid, title, created_at) VALUES \
+               ('rq-old', 'recording', '{OLD}', 'Old', {before});
+             INSERT INTO track_request_supporters VALUES ('rq-old', '{Q}', {before});",
+            subs = subscriptions("pro", &[Q]),
+            prorate = NOW - DAY,
+            before = start - 1,
+        ))
+        .await
+        .unwrap();
+    // The renewal invoice anchors the window, not the later proration;
+    // a member without a paid period falls back to the calendar month.
+    let window = quota_window_on(&client, Q, NOW).await.unwrap();
+    assert_eq!(window, (start, end));
+    assert_eq!(
+        quota_window_on(&client, "nobody", NOW).await.unwrap(),
+        month_window(NOW)
+    );
+    assert_eq!(
+        quota_window_on(&client, Q, end).await.unwrap(),
+        month_window(end)
+    );
+    // The request made before the period starts is not counted.
+    assert_eq!(usage_on(&client, Q, window).await.unwrap(), 0);
+
+    // Two spends race for the last unit: the user-row lock serializes them.
+    let pro = Allowance::Monthly {
+        plan_id: "pro",
+        limit: 1,
+    };
+    let holder = connect_to("nntune_request_quota_ci").await;
+    holder
+        .batch_execute(&format!(
+            "BEGIN; SELECT 1 FROM users WHERE id = '{Q}' FOR UPDATE;"
+        ))
+        .await
+        .unwrap();
+    let spend = move |mbid: &'static str, id: &'static str| {
+        tokio::spawn(async move {
+            let mut client = connect_to("nntune_request_quota_ci").await;
+            let target = target(TargetKind::Recording, mbid);
+            create_on(&mut client, Q, &target, pro, window, NOW, id)
+                .await
+                .unwrap()
+        })
+    };
+    let (first, second) = (spend(X, "rq-x"), spend(Y, "rq-y"));
+    await_lock_waiters(&client, 2).await;
+    holder.batch_execute("COMMIT").await.unwrap();
+    let mut outcomes = [first.await.unwrap(), second.await.unwrap()];
+    outcomes.sort_by_key(|outcome| format!("{outcome:?}"));
+    let created = match &outcomes {
+        [CreateOutcome::Created(id), CreateOutcome::QuotaExhausted { used: 1, limit: 1 }] => {
+            id.clone()
+        }
+        other => panic!("one spend must win: {other:?}"),
+    };
+    assert_eq!(usage_on(&client, Q, window).await.unwrap(), 1);
+
+    // Declining the open request refunds the unit; reopening charges it.
+    let decline = format!(
+        "UPDATE track_requests SET status = 'declined', resolved_at = {NOW} WHERE id = '{created}'"
+    );
+    client.batch_execute(&decline).await.unwrap();
+    assert_eq!(usage_on(&client, Q, window).await.unwrap(), 0);
+    let wanted = target(TargetKind::Recording, W);
+    let retry = create_on(&mut client, Q, &wanted, pro, window, NOW, "rq-w").await;
+    assert_eq!(retry.unwrap(), CreateOutcome::Created("rq-w".into()));
+
+    // -1 is unlimited: the spent member may request again.
+    client
+        .batch_execute("UPDATE plan_features SET monthly_quota = -1 WHERE plan_id = 'pro'")
+        .await
+        .unwrap();
+    let pro_row = plan_features_on(&client).await.unwrap();
+    assert!(pro_row
+        .iter()
+        .any(|row| row.plan_id == "pro" && row.monthly_quota == Some(-1)));
+    let wanted = target(TargetKind::Recording, X);
+    let open = create_on(&mut client, Q, &wanted, pro, window, NOW, "rq-x2").await;
+    assert_eq!(open.unwrap(), CreateOutcome::Created("rq-x2".into()));
+    assert_eq!(usage_on(&client, Q, window).await.unwrap(), 2);
+    // The CHECK admits -1 to 10000 only.
+    for bad in [-2, 10_001] {
+        let sql = format!("UPDATE plan_features SET monthly_quota = {bad} WHERE plan_id = 'pro'");
+        assert!(client.batch_execute(&sql).await.is_err());
+    }
+}

@@ -145,7 +145,7 @@
 		if (owner === fence) await reloadQueue(fence);
 	}
 
-	const parseDraft = (draft: string) => /^[0-9]+$/.test(draft) ? Number(draft) : NaN;
+	const parseDraft = (draft: string) => /^(-1|[0-9]+)$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
 	const isFree = (plan: Plan) => plan.plan_id === 'free';
 	const dirty = (plan: Plan) => plan.draftEnabled !== plan.enabled || parseDraft(plan.draft) !== (plan.monthly_quota ?? 0);
 	const locked = (plan: Plan) => busy === `plan:${plan.plan_id}` || plan.stale;
@@ -155,7 +155,7 @@
 		if (request || !owner || isFree(plan) || plan.stale) return;
 		const quota = parseDraft(plan.draft);
 		if (!isTrackRequestQuota(quota)) {
-			plan.error = `Enter a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}.`;
+			plan.error = `Enter -1 for unlimited, or a whole number from 0 to ${TRACK_REQUEST_QUOTA_MAX}.`;
 			return;
 		}
 		if (!dirty(plan)) return;
@@ -260,7 +260,7 @@
 									disabled={locked(plan)} onchange={() => { plan.saved = false; }} />
 								<label for={`plan-${plan.plan_id}-enabled`}>Requests enabled</label>
 							</div>
-							<label for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX})</label>
+							<label for={`plan-${plan.plan_id}-quota`}>Monthly quota (requests, 0–{TRACK_REQUEST_QUOTA_MAX}, or -1 for unlimited)</label>
 							<div class="controls">
 								<input id={`plan-${plan.plan_id}-quota`} inputmode="numeric" bind:value={plan.draft}
 									readonly={locked(plan)} aria-invalid={!!plan.error}
@@ -272,7 +272,7 @@
 								{/if}
 							</div>
 							{#if plan.error}<div id={`plan-${plan.plan_id}-error`} role="alert">{plan.error}</div>{/if}
-							<div role="status">{busy === `plan:${plan.plan_id}` ? 'Saving…' : plan.saved ? `Saved: ${plan.enabled ? 'enabled' : 'off'}, ${plan.monthly_quota} a month.` : ''}</div>
+							<div role="status">{busy === `plan:${plan.plan_id}` ? 'Saving…' : plan.saved ? `Saved: ${plan.enabled ? 'enabled' : 'off'}, ${plan.monthly_quota === -1 ? 'unlimited' : plan.monthly_quota} a month.` : ''}</div>
 						</fieldset>
 					</form>
 				{/each}

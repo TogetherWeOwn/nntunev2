@@ -1645,13 +1645,22 @@ pub trait Store {
         _plan_id: &str,
         _expected_revision: u64,
         _enabled: bool,
-        _monthly_quota: Option<u32>,
+        _monthly_quota: Option<i32>,
         _source_ip: &str,
         _now: u64,
     ) -> impl Future<Output = Result<crate::track_requests::PlanFeatureOutcome, StoreError>> {
         async { Err(StoreError) }
     }
-    /// Supporter rows the user created inside `[start, end)`.
+    /// The quota window holding `now` (`track_requests::quota_window_on`);
+    /// the calendar month where no paid billing period is known.
+    fn track_request_window(
+        &self,
+        _user_id: &str,
+        now: u64,
+    ) -> impl Future<Output = Result<(u64, u64), StoreError>> {
+        async move { Ok(crate::track_requests::month_window(now)) }
+    }
+    /// Spent units inside `[start, end)`; declined requests refund theirs.
     fn track_request_usage(
         &self,
         _user_id: &str,
@@ -13362,7 +13371,7 @@ pub(crate) mod tests {
             plan_id: &str,
             expected_revision: u64,
             enabled: bool,
-            monthly_quota: Option<u32>,
+            monthly_quota: Option<i32>,
             _source_ip: &str,
             now: u64,
         ) -> Result<crate::track_requests::PlanFeatureOutcome, StoreError> {
@@ -13402,7 +13411,15 @@ pub(crate) mod tests {
                 .track_supporters
                 .borrow()
                 .iter()
-                .filter(|(_, user, at)| user == user_id && (start..end).contains(at))
+                .filter(|(id, user, at)| {
+                    user == user_id
+                        && (start..end).contains(at)
+                        && self
+                            .track_requests
+                            .borrow()
+                            .iter()
+                            .any(|row| &row.id == id && row.status != "declined")
+                })
                 .count() as u32)
         }
         async fn member_track_requests(
@@ -13481,7 +13498,7 @@ pub(crate) mod tests {
                     .iter()
                     .find(|row| row.plan_id == plan_id)
                 {
-                    Some(row) if row.enabled => row.monthly_quota.unwrap_or(0),
+                    Some(row) if row.enabled => crate::track_requests::limit_of(row.monthly_quota),
                     _ => return Ok(CreateOutcome::NotEligible),
                 };
                 let used = self.track_request_usage(user_id, month).await?;

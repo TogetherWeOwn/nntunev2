@@ -174,7 +174,7 @@ impl LimitDimension {
             LimitDimension::IngestDay => "next-utc-day",
             LimitDimension::StreamHours => "next-utc-month",
             LimitDimension::Concurrent => "on-release",
-            LimitDimension::TrackRequestsMonth => "next-utc-month",
+            LimitDimension::TrackRequestsMonth => "billing-period",
         }
     }
 
