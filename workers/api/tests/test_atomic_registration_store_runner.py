@@ -123,7 +123,7 @@ class StoreRunnerInventoryGuardTests(unittest.TestCase):
         self.assert_rejected_before_execution(extra)
 
     def test_expected_inventory_has_forty_two_db_cases_and_four_config_cases(self):
-        self.assertEqual(len(runner.EXPECTED), 42)
+        self.assertEqual(len(runner.EXPECTED), 43)
         self.assertIn(
             runner.PREFIX + "postgres_magic_issuance_skips_locked_expired_proof_and_retries",
             runner.EXPECTED,
@@ -134,6 +134,7 @@ class StoreRunnerInventoryGuardTests(unittest.TestCase):
         )
         for name in (
             "postgres_reap_preserves_admin_stub_accounts",
+            "postgres_reap_skips_users_with_library_rows",
             "postgres_admin_role_change_on_a_deleting_subject_writes_nothing",
             "postgres_admin_role_change_rolls_back_when_the_audit_insert_fails",
             "postgres_admin_invite_issue_and_revoke_audit_by_row_id",

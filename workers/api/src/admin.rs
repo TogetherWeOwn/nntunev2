@@ -52,6 +52,8 @@ pub enum SettingKey {
     /// Member invites issuable per member per invite window (post-M1;
     /// key reserved and seeded now).
     InviteMemberPerWindow,
+    /// Global lyrics switch. Defaults off until release admission.
+    LyricsEnabled,
 }
 
 /// Every typed key, in stable display order.
@@ -59,6 +61,7 @@ pub const ALL_SETTING_KEYS: &[SettingKey] = &[
     SettingKey::InviteDefaultExpiryDays,
     SettingKey::InviteMemberMinPaidMonths,
     SettingKey::InviteMemberPerWindow,
+    SettingKey::LyricsEnabled,
 ];
 
 impl SettingKey {
@@ -67,6 +70,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => "invite_default_expiry_days",
             SettingKey::InviteMemberMinPaidMonths => "invite_member_min_paid_months",
             SettingKey::InviteMemberPerWindow => "invite_member_per_window",
+            SettingKey::LyricsEnabled => "lyrics_enabled",
         }
     }
 
@@ -85,6 +89,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => 7,
             SettingKey::InviteMemberMinPaidMonths => 3,
             SettingKey::InviteMemberPerWindow => 2,
+            SettingKey::LyricsEnabled => 0,
         }
     }
 
@@ -96,6 +101,7 @@ impl SettingKey {
             SettingKey::InviteDefaultExpiryDays => (1, 30),
             SettingKey::InviteMemberMinPaidMonths => (0, 600),
             SettingKey::InviteMemberPerWindow => (0, 10_000),
+            SettingKey::LyricsEnabled => (0, 1),
         }
     }
 

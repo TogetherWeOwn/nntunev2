@@ -98,7 +98,9 @@ for the operation/scope pairs declared here: `/v1/library`, `/v1/artists`,
 `/v1/releases`, `/v1/tracks`, `/v1/search`, and read operations on
 `/v1/playlists` require `library:read`. So does `GET
 /v1/tracks/{recording_mbid}`, which serves only the caller's own or shared
-member occurrences and returns the same 404 for every other id; playlist create/edit/delete require
+member occurrences and returns the same 404 for every other id. `GET
+/v1/tracks/{track_id}/lyrics` also requires `library:read` and serves only
+eligible tracks in the caller's library. Playlist create/edit/delete require
 `playlists:write`; `POST /v1/plays`, `POST /v1/plays/heartbeat` and
 `POST /v1/plays/{play_id}/end` require `stream:read` (ADR 0017);
 playback on `/v1/stream` requires `stream:read`; ingest submission requires

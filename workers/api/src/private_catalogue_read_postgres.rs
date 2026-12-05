@@ -157,6 +157,11 @@ async fn resolves_only_the_committed_scoped_publication() {
     let resolved = query(&mut reader, &signed, &pins)
         .await
         .expect("committed publication");
+    let beyond_lease = receipt(track, digest, 1, exp + 1);
+    assert!(
+        query(&mut reader, &beyond_lease, &pins).await.is_none(),
+        "a successful publication lookup cannot authorize a grant beyond the lease"
+    );
     assert_eq!(resolved.target.reference, id("track_id"));
     assert_eq!(resolved.target.object, id("object_id"));
     assert!(matches!(resolved.locator.binding(), S3Binding::VersionId(v) if v == pins.version));

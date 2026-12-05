@@ -1,5 +1,7 @@
 import { defineEnvVars } from '@sveltejs/kit/env';
 
+type SessionApi = { fetch: typeof fetch };
+
 /**
  * Public runtime environment for the web frontend. Declared here (SvelteKit 3
  * `defineEnvVars`) so `$app/env/public` is typed; consumed by the app
@@ -15,8 +17,8 @@ import { defineEnvVars } from '@sveltejs/kit/env';
  * browser block the cross-origin calls this value enables. ApiClient includes credentials so the HttpOnly session cookie
  * is sent. For a different origin, the API must allow the exact frontend origin
  * with credentialed CORS (never `*`); because the cookie is SameSite=Lax, the
- * frontend and API must also be same-site over HTTPS. No secrets here: public
- * vars ship to the browser.
+ * frontend and API must also be same-site over HTTPS. Only variables marked
+ * public ship to the browser.
  */
 export const variables = defineEnvVars({
 	PUBLIC_BROWSER_PLAYBACK: {
@@ -33,5 +35,16 @@ export const variables = defineEnvVars({
 		description:
 			'Cloudflare Web Analytics site token. Unset or empty serves no RUM beacon (src/lib/observability/web-analytics.ts).',
 		schema: (value) => value ?? ''
+	},
+	SESSION_API: {
+		description:
+			'Cloudflare service binding for member session verification. Absent in local previews.',
+		schema: (value: unknown): SessionApi | undefined =>
+			value !== null &&
+			typeof value === 'object' &&
+			'fetch' in value &&
+			typeof value.fetch === 'function'
+				? (value as SessionApi)
+				: undefined
 	}
 });

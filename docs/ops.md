@@ -1248,6 +1248,36 @@ cohort setting absent, since it expects the Billing destination. Preserve the
 same serving build identity when qualifying the two configurations.
 Apply the existing staging promotion checklist to any release candidate.
 
+## Isolated PR test sites
+
+Label the same-repository PR `test-site-build` and record its current head and
+successful `deploy-test-site` build run. The artifact expires after one day.
+The deployment requires an exact-head GitHub approval from an organization
+member or a reviewed entry in [the test-site policy](../ci/test-site-admission.json)
+on protected `main`. A policy entry records the independent review and binds
+the PR number, full head SHA, lane and build run. A new head or build requires
+fresh admission. An unresolved member change request blocks either path.
+
+Dispatch `deploy-test-site.yml` on `main` for the reviewed source:
+
+```sh
+gh workflow run deploy-test-site.yml -R TogetherWeOwn/nntunev2 --ref main \
+  -f lane="pr${pr}" -f pr="$pr" -f sha="$head_sha" -f build_run="$build_run"
+```
+
+Keep the deploy job's `SMOKE PASS` line with the PR evidence. It identifies the
+`workers.dev` site and deployed SHA. After recording proof, dispatch
+`test-site-sweep.yml` on `main` with `only=ts-nntunev2-pr<N>` and verify the
+removal log. The hourly sweep also cleans up closed, merged, idle or expired
+sites. Each NNTune site has a disposable PlanetScale database and runtime
+login, Hyperdrive, R2, a queue, KV and Worker-local secrets.
+
+Both workflows use the staging environment's
+`TEST_SITE_CLOUDFLARE_API_TOKEN` for the Cloudflare account with the test
+subdomain. It can manage Worker scripts, R2, Queues, KV and Hyperdrive, and
+explicitly has KV read permission for the sweep inventory. The workflows
+publish with empty routes and use workers.dev for the site hostname.
+
 ## Staging promotion checklist
 
 Promotion is `main` HEAD → staging. Production promotion is a later gated
@@ -1382,6 +1412,28 @@ the legacy `track/{recording}` pointer. Dispatch
 plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
+
+### LRCLIB lyrics takedown
+
+Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
+Apply migration `0074` and deploy the API through the protected production
+release. A reauthenticated administrator then sends
+`PUT /v1/admin/settings/lyrics_enabled` with `{"value":1}` in production.
+Record the update and verify member and TWO Music reads. To disable lyrics, send
+`{"value":0}` and verify a previously cached track returns 404 on revalidation.
+
+On a removal request, block the track first. Reauthenticate as an administrator
+and send a `PUT` to
+`/v1/admin/tracks/{track_id}/lyrics/takedown` from the same-origin browser session.
+Send `{"requesting_org":"Example Rights Holder","requested_at_ms":1796426880000}`
+with the request date in Unix milliseconds. Include `lrclib_id` as a positive
+integer when known. Record only the organisation name. The API records when
+it acted, blocks any matching cached provider IDs and purges their lyrics.
+Keep the track ID and request reference, then verify `404 lyrics_removed`
+as a member while lyrics are enabled.
+
+Reply within two business days. Route formal legal letters, litigation threats
+and licensing demands to MausBot after blocking the track.
 
 ### Gate incident reporting
 
@@ -1588,6 +1640,19 @@ route proof. If `main` moved, qualify the new commit first. Use the replacement
 run's approval check in step 3 and record verified seed readback on completion.
 The release outcome stays pending until the existing release procedure has
 complete evidence. See the [first private release handoff](#first-private-release-handoff).
+
+### Maintenance page releases after first launch
+
+Rehearsals use the pinned first-launch `worker.mjs` until the styled `ci/production-maintenance/release-worker.mjs` lands.
+Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
+Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
+verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
+Exclude other Worker and route writers through readback. In the production Environment, pin
+`PRODUCTION_MAINTENANCE_RELEASE_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
+`PRODUCTION_MAINTENANCE_BASE_DEPLOYMENT` (the current deployment ID).
+Record the resulting deployment ID. To roll back, retain the SHA and baseline, set the mode to
+`rollback` and pin that deployed ID in `PRODUCTION_MAINTENANCE_LIVE_DEPLOYMENT`.
+Verify restored health and clear the pins before app promotion. Reconcile ambiguous writes against provider history.
 
 ### Production Worker secret-shape gate
 

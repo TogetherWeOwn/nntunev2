@@ -569,7 +569,7 @@ pub(crate) fn cors_headers(
         headers.push((
             "access-control-allow-headers",
             format!(
-                "content-type, authorization, {}",
+                "content-type, authorization, if-none-match, {}",
                 handlers::SESSION_BINDING_HEADER
             ),
         ));
@@ -1763,9 +1763,10 @@ impl PgStore {
         policy: &crate::private_listening::PrivateListening,
         max_title_bytes: Option<i32>,
     ) -> Result<Option<Vec<crate::catalogue::LibraryEntry>>, StoreError> {
-        let Some(mut entries) = crate::private_library::page(db, user_id, policy, max_title_bytes)
-            .await
-            .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
+        let Some(mut entries) =
+            crate::private_library::page(db, user_id, policy, max_title_bytes, None)
+                .await
+                .map_err(|_| self.statement_failed("api.db.statement_failed.catalogue_library"))?
         else {
             return Ok(None);
         };
@@ -2802,6 +2803,16 @@ fn taste_row_from_row(
         snooze_until: row.try_get("snooze_until").map_err(|_| StoreError)?,
         created_at: row.try_get("created_at").map_err(|_| StoreError)?,
         updated_at: row.try_get("updated_at").map_err(|_| StoreError)?,
+    })
+}
+
+fn like_row_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::LikeRow, StoreError> {
+    Ok(crate::preference_rows::LikeRow {
+        created_at: row.try_get(0).map_err(|_| StoreError)?,
+        kind: row.try_get(1).map_err(|_| StoreError)?,
+        target_id: row.try_get(2).map_err(|_| StoreError)?,
     })
 }
 
@@ -4939,7 +4950,7 @@ impl Store for PgStore {
     async fn likes_list(
         &self,
         user_id: &str,
-    ) -> Result<Vec<crate::preference_rows::TasteDbRow>, StoreError> {
+    ) -> Result<Vec<crate::preference_rows::LikeRow>, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -4950,7 +4961,7 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.likes_list"))?;
-                rows.iter().map(taste_row_from_row).collect()
+                rows.iter().map(like_row_from_row).collect()
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7202,6 +7213,93 @@ impl Store for PgStore {
         .await
     }
 
+    #[cfg(target_arch = "wasm32")]
+    async fn track_lyrics(
+        &self,
+        user_id: &str,
+        id: &str,
+        policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> Result<crate::lyrics::Lookup, StoreError> {
+        use crate::{
+            lyrics::{Lookup, Signature},
+            lyrics_store,
+        };
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let private = if let Some(policy) = policy.filter(|p| p.library_scope.is_some()) {
+                    let Some(rows) =
+                        crate::private_library::page(&*db, user_id, policy, None, Some(id)).await?
+                    else {
+                        return Ok(Lookup::Missing);
+                    };
+                    rows.into_iter().next()
+                } else {
+                    None
+                };
+                let track = if let Some(entry) = private {
+                    let pair = entry
+                        .release_mbid
+                        .zip(entry.recording_mbids.into_iter().next());
+                    match pair.filter(|_| self.mirror_binding == MirrorBinding::Configured) {
+                        Some(pair) => self
+                            .mirror_track_page(&[pair], None, 1)
+                            .await?
+                            .rows
+                            .into_iter()
+                            .next()
+                            .map(|mut row| {
+                                row.duration_ms = entry.duration_ms;
+                                row
+                            }),
+                        None => None,
+                    }
+                } else {
+                    let Some(track) = self.catalogue_track(user_id, id).await? else {
+                        return Ok(Lookup::Missing);
+                    };
+                    Some(track)
+                };
+                let signature = track.as_ref().and_then(Signature::new);
+                let key = signature.as_ref().map(Signature::key).unwrap_or_default();
+                if let Some(cached) = lyrics_store::read(&*db, id, &key).await? {
+                    return Ok(cached);
+                }
+                let Some(signature) = signature else {
+                    return Ok(Lookup::Missing);
+                };
+                with_deadline(
+                    lyrics_store::fill(&mut *db, id, &key, &signature),
+                    5_500,
+                    StoreError,
+                )
+                .await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn remove_lyrics(
+        &self,
+        id: &str,
+        actor: &str,
+        takedown: &crate::lyrics::Takedown,
+    ) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let mut db = self.connect().await?;
+                let tx = db.read_committed().await.map_err(|_| StoreError)?;
+                let removed = crate::lyrics_store::remove(&tx, id, actor, takedown).await?;
+                tx.commit().await.map_err(|_| StoreError)?;
+                Ok(removed)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     /// Release detail, member-scoped: the app-side membership probe runs
     /// first (case-insensitive, like the mirror's `::uuid` cast) and a
     /// non-member id returns `None` before any mirror probe. The handler
@@ -8568,6 +8666,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+        .map_err(|_| self.statement_failed("api.db.statement_failed.reap_unverified_users"))
     }
 }
 
@@ -9140,13 +9239,19 @@ fn render_header_pairs(
             "content-security-policy".to_string(),
             "default-src 'none'; frame-ancestors 'none'".to_string(),
         ),
-        ("cache-control".to_string(), "no-store".to_string()),
         ("x-content-type-options".to_string(), "nosniff".to_string()),
         (
             crate::logging::TRACE_HEADER.to_string(),
             trace_id.to_string(),
         ),
     ];
+    if !response
+        .extra_headers
+        .iter()
+        .any(|(name, _)| name == "cache-control")
+    {
+        pairs.push(("cache-control".into(), "no-store".into()));
+    }
     if let Some(cookie) = &response.set_cookie {
         pairs.push(("set-cookie".to_string(), cookie.clone()));
     }
@@ -9162,6 +9267,7 @@ fn render_header_pairs(
         handlers::SESSION_BINDING_HEADER,
         crate::plan_limits::LIMIT_HEADER,
         crate::plan_limits::RESET_HEADER,
+        "etag",
     ];
     for (name, value) in &response.extra_headers {
         pairs.push((name.clone(), value.clone()));
@@ -9195,11 +9301,20 @@ fn render(
     for (name, value) in render_header_pairs(response, cors, trace_id) {
         headers.append(&name, &value)?;
     }
-    let body = (response.status >= 400)
-        .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
-        .flatten()
-        .unwrap_or_else(|| response.body.clone().into_bytes());
-    Ok(Response::from_body(ResponseBody::Body(body))?
+    let body = if response.status == 304 {
+        ResponseBody::Empty
+    } else {
+        let contract_error = matches!(
+            response.body.as_str(),
+            crate::lyrics::NOT_FOUND | crate::lyrics::REMOVED
+        );
+        let bytes = (response.status >= 400 && !contract_error)
+            .then(|| crate::logging::add_error_reference(response.body.as_bytes(), trace_id))
+            .flatten()
+            .unwrap_or_else(|| response.body.clone().into_bytes());
+        ResponseBody::Body(bytes)
+    };
+    Ok(Response::from_body(body)?
         .with_status(response.status)
         .with_headers(headers))
 }
@@ -9425,7 +9540,21 @@ where
             };
         }
     }
-    handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await
+    let mut response =
+        handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await;
+    if request.method == "GET"
+        && response.status == 200
+        && headers.get("if-none-match").is_some_and(|tags| {
+            response
+                .extra_headers
+                .iter()
+                .any(|(name, tag)| name == "etag" && crate::lyrics::matches_etag(tags, tag))
+        })
+    {
+        response.status = 304;
+        response.body.clear();
+    }
+    response
 }
 
 pub(crate) async fn relay_media<S, M, D, N, T>(
@@ -9511,6 +9640,10 @@ fn served_display_path(path: &str) -> String {
         .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
         "/v1/tracks/{mbid}".to_string()
+    } else if crate::lyrics::read_track_id(bare).is_some() {
+        "/v1/tracks/{track_id}/lyrics".to_string()
+    } else if crate::lyrics::admin_track_id(bare).is_some() {
+        "/v1/admin/tracks/{track_id}/lyrics/takedown".to_string()
     } else if crate::native_rest::like_track_target(bare).is_some() {
         "/v1/me/likes/track/{target_id}".to_string()
     } else {
@@ -10282,6 +10415,7 @@ fn read_dispatch_headers(headers: &worker::Headers) -> HashMap<String, String> {
         "content-type",
         "cookie",
         "origin",
+        "if-none-match",
         "range",
         "sec-fetch-site",
         "stripe-signature",
@@ -11276,7 +11410,7 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 25] = [
+    const DB_FAILURE_EVENTS: [&str; 26] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -11290,6 +11424,7 @@ mod tests {
         "api.db.connect_failed.mirror_set_timeout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
+        "api.db.statement_failed.reap_unverified_users",
         "api.db.statement_failed.insert_session",
         "api.db.statement_failed.claim_webhook_event",
         "api.db.statement_failed.release_webhook_event",
@@ -12095,6 +12230,32 @@ mod tests {
     }
 
     #[test]
+    fn render_preserves_lyrics_cache_policy_and_exposes_etag_to_the_allowed_origin() {
+        let policy = "private, no-cache, no-transform";
+        let response = handlers::Response {
+            status: 200,
+            body: "{}".into(),
+            set_cookie: None,
+            retry_after: None,
+            extra_headers: vec![
+                ("cache-control".into(), policy.into()),
+                ("etag".into(), "\"lyrics-version\"".into()),
+            ],
+        };
+        let allowed = "https://app.example";
+        for origin in [None, Some(allowed), Some("https://other.example")] {
+            let cors = cors_headers(response.status, origin, allowed);
+            let headers = render_header_pairs(&response, &cors, REQUEST_TRACE);
+            let cache = headers.iter().filter(|(name, _)| name == "cache-control");
+            assert!(cache.map(|(_, value)| value.as_str()).eq([policy]));
+            assert_eq!(
+                headers.contains(&("access-control-expose-headers".into(), "etag".into())),
+                origin == Some(allowed)
+            );
+        }
+    }
+
+    #[test]
     fn render_exposes_plan_limit_headers_only_to_the_allowed_origin() {
         let limit = (
             crate::plan_limits::LIMIT_HEADER.to_string(),
@@ -12677,7 +12838,7 @@ mod tests {
         )));
         assert!(headers.contains(&(
             "access-control-allow-headers",
-            "content-type, authorization, x-nntune-session-binding".to_string()
+            "content-type, authorization, if-none-match, x-nntune-session-binding".to_string()
         )));
         assert!(headers.contains(&("access-control-max-age", "86400".to_string())));
         // Non-preflight statuses never carry the preflight grants.

@@ -146,9 +146,11 @@ const GLOBAL_SCOPE_KEY: &str = "global";
 /// `worker_entry`) and the statement-shape test below. The purpose literal must stay
 /// `PURPOSE_REGISTER` (`'register'`): reaping on `'login'` would delete
 /// never-completed signups on the wrong ceremony. Exemptions (credentials,
-/// unexpired register challenges, legacy vault marker, sessions, unexpired magic links)
-/// must stay in sync with the `FakeStore` mirror. Accounts with a
-/// scheduled deletion (`deleting_at IS NOT NULL`) are also exempt: they
+/// unexpired register challenges, legacy vault marker, sessions, unexpired
+/// magic links and library rows) must stay in sync with the `FakeStore`
+/// mirror. The library FK (migration 0035) prevents deleting accounts that
+/// own library rows. Accounts with a scheduled deletion
+/// (`deleting_at IS NOT NULL`) are also exempt: they
 /// are owned by the deletion executor, and their `delete_operations`
 /// row's `ON DELETE RESTRICT` FK would otherwise abort the whole reap
 /// (`FakeStore` mirrors this through `deleting_users`). Admin accounts
@@ -172,6 +174,8 @@ fn unverified_user_filter() -> String {
          AND NOT users.legacy_vault_established \
          AND NOT EXISTS (SELECT 1 FROM sessions \
                          WHERE sessions.user_id = users.id) \
+         AND NOT EXISTS (SELECT 1 FROM public.library \
+                         WHERE library.user_id = users.id) \
          AND NOT EXISTS (SELECT 1 FROM magic_link_tokens \
                          WHERE magic_link_tokens.user_id = users.id \
                            AND magic_link_tokens.expires_at > $3)",
@@ -2186,7 +2190,7 @@ pub trait Store {
     fn likes_list(
         &self,
         _user_id: &str,
-    ) -> impl Future<Output = Result<Vec<crate::preference_rows::TasteDbRow>, StoreError>> {
+    ) -> impl Future<Output = Result<Vec<crate::preference_rows::LikeRow>, StoreError>> {
         async { Err(StoreError) }
     }
     /// Write a resolved identity using server-supplied owner and time. Missing or
@@ -2335,6 +2339,24 @@ pub trait Store {
             ))
         }
     }
+    fn track_lyrics(
+        &self,
+        _user_id: &str,
+        _id: &str,
+        _policy: Option<&crate::private_listening::PrivateListening>,
+    ) -> impl Future<Output = Result<crate::lyrics::Lookup, StoreError>> {
+        async { Ok(crate::lyrics::Lookup::Missing) }
+    }
+
+    fn remove_lyrics(
+        &self,
+        _id: &str,
+        _actor: &str,
+        _takedown: &crate::lyrics::Takedown,
+    ) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Err(StoreError) }
+    }
+
     /// One release by MBID (`None` when unknown or non-member — the detail
     /// handler answers 404 for both, indistinguishably).
     fn catalogue_release(
@@ -2673,6 +2695,22 @@ where
     }
 }
 
+fn likes_response(items: &[crate::preference_rows::LikeRow], session_binding: &str) -> Response {
+    #[derive(serde::Serialize)]
+    struct Likes<'a> {
+        items: &'a [crate::preference_rows::LikeRow],
+        session_binding: &'a str,
+    }
+
+    match serde_json::to_string(&Likes {
+        items,
+        session_binding,
+    }) {
+        Ok(body) => serialized_json_response(200, body),
+        Err(_) => internal(),
+    }
+}
+
 // Adapted from the preference collection handler in PR #982.
 async fn me_likes_list<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
@@ -2686,22 +2724,7 @@ where
         Err(resp) => return resp,
     };
     match ctx.store.likes_list(&claims.user_id).await {
-        Ok(rows) => {
-            let items: Vec<_> = rows
-                .iter()
-                .map(|row| {
-                    serde_json::json!({
-                        "kind": row.kind,
-                        "target_id": row.target_id,
-                        "created_at": row.created_at,
-                    })
-                })
-                .collect();
-            json_response(
-                200,
-                serde_json::json!({"items": items, "session_binding": session_binding(&claims)}),
-            )
-        }
+        Ok(rows) => likes_response(&rows, &session_binding(&claims)),
         Err(_) => unavailable(),
     }
 }
@@ -4030,19 +4053,16 @@ where
     // precisely because it is resuming). The post-insert revalidation
     // below heals that race by recreating the user under the same id, so
     // a resumed signup survives concurrent cleanup (client retries also
-    // recreate it; see migration 0006 FK note).
-    if ctx
+    // recreate it; see migration 0006 FK note). Reaping is housekeeping:
+    // the store logs a failed batch and signup can still proceed.
+    let _ = ctx
         .store
         .reap_unverified_users(
             ctx.now,
             UNVERIFIED_USER_TTL_SECS,
             existing.as_ref().map(|user| user.id.as_str()),
         )
-        .await
-        .is_err()
-    {
-        return internal();
-    }
+        .await;
     if ctx.store.prune_expired_challenges(ctx.now).await.is_err() {
         return internal();
     }
@@ -5643,6 +5663,90 @@ where
     match ctx.store.catalogue_track(&user_id, mbid).await {
         Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
         Ok(None) => not_found(),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn track_lyrics<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    bearer: Option<(&str, &str)>,
+    id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let user = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
+        Ok(user) => user,
+        Err(response) => return response,
+    };
+    if let Some((_, credential)) = bearer {
+        match ctx
+            .store
+            .reserve_rate_limit(
+                credential,
+                "native_rest.lyrics_credential_min",
+                BEARER_PLAYBACK_REQUESTS_PER_MIN,
+                ctx.now,
+                BEARER_PLAYBACK_WINDOW_SECS,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return throttled(BEARER_PLAYBACK_WINDOW_SECS),
+            Err(_) => return unavailable(),
+        }
+    }
+    use crate::lyrics::{self, Lookup};
+    match ctx
+        .store
+        .track_lyrics(&user, id, ctx.cfg.private_listening.as_ref())
+        .await
+    {
+        Ok(Lookup::Found(lyrics)) => {
+            let mut response = json_response(200, lyrics.response(id));
+            response.extra_headers = vec![
+                ("etag".into(), lyrics::etag(&response.body)),
+                (
+                    "cache-control".into(),
+                    "private, no-cache, no-transform".into(),
+                ),
+                ("vary".into(), "authorization, cookie".into()),
+            ];
+            response
+        }
+        Ok(Lookup::Removed) => serialized_json_response(404, lyrics::REMOVED.into()),
+        Ok(Lookup::Missing) => serialized_json_response(404, lyrics::NOT_FOUND.into()),
+        Err(_) => unavailable(),
+    }
+}
+
+async fn admin_remove_lyrics<S, M, D, N>(
+    ctx: &Ctx<'_, S, M, D, N>,
+    req: &Request,
+    id: &str,
+) -> Response
+where
+    S: Store + SingleUseStore,
+    M: Mailer,
+    D: Dialer,
+    N: AsyncDns,
+{
+    let admin = match ctx.authenticate_admin(req, true).await {
+        Ok(admin) => admin,
+        Err(response) => return response,
+    };
+    let Some(takedown) =
+        parse_body::<crate::lyrics::Takedown>(req).filter(|body| body.valid(ctx.now))
+    else {
+        return validation_failed("invalid takedown record");
+    };
+    match ctx.store.remove_lyrics(id, &admin.user_id, &takedown).await {
+        Ok(true) => json_response(200, serde_json::json!({"track_id": id, "blocked": true})),
+        Ok(false) => not_found(),
         Err(_) => unavailable(),
     }
 }
@@ -10152,6 +10256,16 @@ where
     ) {
         return heap_route(|| admin_invite_tree(ctx, req, user_id, query)).await;
     }
+    if let ("GET", Some(id)) = (req.method.as_str(), crate::lyrics::read_track_id(bare_path)) {
+        let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+        return heap_route(|| track_lyrics(ctx, req, bearer, &id)).await;
+    }
+    if let ("PUT", Some(id)) = (
+        req.method.as_str(),
+        crate::lyrics::admin_track_id(bare_path),
+    ) {
+        return heap_route(|| admin_remove_lyrics(ctx, req, &id)).await;
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET" | "POST", ADMIN_INVITE_WINDOWS_PATH) => {
             heap_route(|| admin_invite_windows(ctx, req)).await
@@ -10582,6 +10696,7 @@ pub(crate) mod tests {
         /// fenced writers refuse them, mirroring the production SQL.
         deleting_users: RefCell<std::collections::HashSet<String>>,
         fail_deleting_probe: RefCell<bool>,
+        fail_unverified_user_reap: std::cell::Cell<bool>,
         mark_deleting_after_next_probe: std::cell::Cell<bool>,
         /// Mirror of the daily ingest-job count, keyed by
         /// `(user_id, UTC epoch day)`: the epoch-day key matches the
@@ -10710,6 +10825,7 @@ pub(crate) mod tests {
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
         catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
+        lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
         catalogue_release_tracks:
             RefCell<HashMap<String, Vec<crate::catalogue::ReleaseTrackDbRow>>>,
         /// Catalogue store-error pin: when set, every catalogue read fails
@@ -12243,6 +12359,9 @@ pub(crate) mod tests {
             ttl_secs: u64,
             protected_user_id: Option<&str>,
         ) -> Result<(), StoreError> {
+            if self.fail_unverified_user_reap.get() {
+                return Err(StoreError);
+            }
             // Mirror `reap_unverified_users_sql`: a prior session or legacy
             // vault marker protects the account even without a passkey.
             let cutoff = now.saturating_sub(ttl_secs);
@@ -12281,6 +12400,7 @@ pub(crate) mod tests {
                 .map(|(id, _)| id.clone())
                 .collect();
             let deleting_users = self.deleting_users.borrow();
+            let library = self.catalogue_library.borrow();
             self.users.borrow_mut().retain(|_, user| {
                 user.created_at > cutoff
                     || deleting_users.contains(&user.id)
@@ -12290,6 +12410,7 @@ pub(crate) mod tests {
                     || marked_users.contains(&user.id)
                     || session_owners.contains(&user.id)
                     || magic_owners.contains(&user.id)
+                    || library.get(&user.id).is_some_and(|rows| !rows.is_empty())
                     || protected_user_id == Some(user.id.as_str())
             });
             Ok(())
@@ -12894,7 +13015,7 @@ pub(crate) mod tests {
         async fn likes_list(
             &self,
             user_id: &str,
-        ) -> Result<Vec<crate::preference_rows::TasteDbRow>, StoreError> {
+        ) -> Result<Vec<crate::preference_rows::LikeRow>, StoreError> {
             if *self.fail_taste_read.borrow() {
                 return Err(StoreError);
             }
@@ -12903,7 +13024,11 @@ pub(crate) mod tests {
                 .borrow()
                 .iter()
                 .filter(|((owner, _, _), row)| owner == user_id && row.signal == "love")
-                .map(|(_, row)| row.clone())
+                .map(|(_, row)| crate::preference_rows::LikeRow {
+                    created_at: row.created_at,
+                    kind: row.kind.clone(),
+                    target_id: row.target_id.clone(),
+                })
                 .collect();
             rows.sort_by_key(|row| std::cmp::Reverse(row.created_at));
             rows.truncate(500);
@@ -13051,6 +13176,22 @@ pub(crate) mod tests {
                 .cloned()
                 .collect())
         }
+        async fn track_lyrics(
+            &self,
+            user: &str,
+            id: &str,
+            _: Option<&crate::private_listening::PrivateListening>,
+        ) -> Result<crate::lyrics::Lookup, StoreError> {
+            Ok(self
+                .lyrics_fixture
+                .borrow()
+                .as_ref()
+                .filter(|(owner, track, _)| owner == user && track == id)
+                .map_or(crate::lyrics::Lookup::Missing, |(_, _, lyrics)| {
+                    lyrics.clone()
+                }))
+        }
+
         async fn catalogue_tracks(
             &self,
             user_id: &str,
@@ -21087,17 +21228,22 @@ pub(crate) mod tests {
             assert_eq!(resp.status, 200, "{}", resp.body);
             let cors = crate::worker_entry::cors_headers(resp.status, origin, ORIGIN);
             assert_eq!(cors.is_empty(), origin != Some(ORIGIN));
-            serde_json::from_str::<serde_json::Value>(&resp.body).unwrap()
+            resp.body
         };
         let expected: Vec<_> = (2..=501)
             .rev()
             .map(|i| serde_json::json!({"kind":"track", "target_id":format!("Job-{i}"), "created_at":i}))
             .collect();
         let allowed = read(alice.clone(), Some(ORIGIN));
-        assert_eq!(allowed["items"], serde_json::json!(expected));
+        let parsed: serde_json::Value = serde_json::from_str(&allowed).unwrap();
+        let binding = parsed["session_binding"].as_str().unwrap();
+        assert_eq!(
+            allowed,
+            serde_json::json!({"items": expected, "session_binding": binding}).to_string()
+        );
         assert_eq!(read(alice, Some("https://other.example")), allowed);
-        let other = read(bob, None);
-        assert_ne!(other["session_binding"], allowed["session_binding"]);
+        let other: serde_json::Value = serde_json::from_str(&read(bob, None)).unwrap();
+        assert_ne!(other["session_binding"], parsed["session_binding"]);
         assert_eq!(
             other["items"],
             serde_json::json!([{"kind":"track", "target_id":"foreign", "created_at":1000}])
@@ -28298,6 +28444,7 @@ pub(crate) mod tests {
         assert_eq!(body["settings"]["invite_default_expiry_days"], 7);
         assert_eq!(body["settings"]["invite_member_min_paid_months"], 3);
         assert_eq!(body["settings"]["invite_member_per_window"], 2);
+        assert_eq!(body["settings"]["lyrics_enabled"], 0);
     }
 
     #[test]
@@ -31024,6 +31171,82 @@ pub(crate) mod tests {
             Some(format!("Bearer {library_secret}")),
         );
         assert_eq!(ok.status, 404, "{}", ok.body);
+        let id = CAT_REC_A.to_owned();
+        let lyrics = format!("/v1/tracks/{id}/lyrics");
+        let takedown = format!("/v1/admin/tracks/{id}/lyrics/takedown");
+        let denied = h.call_full("PUT", &takedown, None, Some(cookie.clone()), Some(ORIGIN));
+        assert_eq!(denied.status, 404);
+        assert_eq!(
+            h.call_bearer("GET", &lyrics, Some(format!("Bearer {stream_secret}")))
+                .status,
+            403
+        );
+        let request = Request {
+            method: "GET".into(),
+            path: lyrics,
+            cookie: None,
+            origin: None,
+            authorization: Some(format!("Bearer {library_secret}")),
+            stripe_signature: None,
+            body: vec![],
+        };
+        let call = |tags: &str| {
+            block_on(crate::worker_entry::handle_with_transport_headers(
+                &h.ctx(),
+                request.clone(),
+                &HashMap::from([("if-none-match".into(), tags.into())]),
+            ))
+        };
+        let set =
+            |value| *h.store.lyrics_fixture.borrow_mut() = Some(("u1".into(), id.clone(), value));
+        set(crate::lyrics::Lookup::Found(
+            serde_json::from_value(serde_json::json!({
+            "lrclib_id": 42, "instrumental": false, "lines": [{"tMs": 12340, "text": "Fixture"}], "plain": null
+            }))
+            .unwrap(),
+        ));
+        let found = call("\"old\"");
+        assert_eq!(found.status, 200);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&found.body).unwrap(),
+            serde_json::json!({
+                "trackId": id, "source": "lrclib", "synced": true, "lines": [{"tMs": 12340, "text": "Fixture"}],
+                "plain": null, "instrumental": false
+            })
+        );
+        let (_, tag) = found.extra_headers.first().unwrap();
+        assert_eq!(found.extra_headers[0].0, "etag");
+        seed_catalogue(&h);
+        seed_library(&h, "u1");
+        let catalogue = h.call_bearer(
+            "GET",
+            "/v1/tracks",
+            Some(format!("Bearer {library_secret}")),
+        );
+        assert_eq!(catalogue.status, 200);
+        let data: serde_json::Value = serde_json::from_str(&catalogue.body).unwrap();
+        let tracks = data.as_array().unwrap();
+        assert!(!tracks.is_empty());
+        assert!(tracks
+            .iter()
+            .all(|track| ["lyrics", "plain", "synced", "lines", "lrclib_id"]
+                .into_iter()
+                .all(|field| track.get(field).is_none())));
+        let cached = call(&format!("W/{tag}"));
+        assert_eq!((cached.status, cached.body.as_str()), (304, ""));
+        assert_eq!(cached.extra_headers, found.extra_headers);
+        *h.store.lyrics_fixture.borrow_mut() = None;
+        let missing = call(tag);
+        assert_eq!(
+            (missing.status, missing.body.as_str()),
+            (404, r#"{"error":"lyrics_not_found"}"#)
+        );
+        set(crate::lyrics::Lookup::Removed);
+        let removed = call("*");
+        assert_eq!(
+            (removed.status, removed.body.as_str()),
+            (404, r#"{"error":"lyrics_removed"}"#)
+        );
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert!(
             rows.iter().any(|r| r.last_used_at == Some(NOW)),
@@ -33625,6 +33848,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn register_start_stores_challenge_when_unverified_user_reap_fails() {
+        let h = harness();
+        h.store.fail_unverified_user_reap.set(true);
+
+        let response = h.call(
+            "POST",
+            "/v1/auth/passkey/register/start",
+            serde_json::json!({"email": "fresh@example.com"}),
+        );
+
+        assert_eq!(response.status, 200, "{}", response.body);
+        let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
+        let challenge_id = body["challenge"].as_str().unwrap();
+        let challenge = block_on(h.store.challenge_by_id(challenge_id))
+            .unwrap()
+            .unwrap();
+        let user = block_on(h.store.user_by_email("fresh@example.com"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(challenge.user_id.as_deref(), Some(user.id.as_str()));
+        assert_eq!(challenge.purpose, PURPOSE_REGISTER);
+    }
+
+    #[test]
     fn register_start_reaper_preserves_resumed_and_active_signups() {
         let h = harness();
         let stale_at = NOW.saturating_sub(UNVERIFIED_USER_TTL_SECS + 1);
@@ -33721,6 +33968,7 @@ pub(crate) mod tests {
             "NOT EXISTS (SELECT 1 FROM auth_challenges",
             "AND NOT users.legacy_vault_established",
             "NOT EXISTS (SELECT 1 FROM sessions",
+            "NOT EXISTS (SELECT 1 FROM public.library WHERE library.user_id = users.id)",
             "NOT EXISTS (SELECT 1 FROM magic_link_tokens",
         ] {
             assert!(sql.contains(predicate), "reap must include `{predicate}`");
@@ -34624,9 +34872,8 @@ pub(crate) mod tests {
         let likes = block_on(s.likes_list("u1")).unwrap();
         assert_eq!(likes.len(), 500);
         assert!(likes.windows(2).all(|r| r[0].created_at >= r[1].created_at));
-        assert!(likes
-            .iter()
-            .all(|r| r.signal == "love" && r.target_id != "private"));
+        assert_eq!(likes[0].created_at, 502);
+        assert_eq!(likes[499].created_at, 3);
         assert!(likes
             .iter()
             .any(|r| r.kind == "release" && r.target_id == "Job-501"));

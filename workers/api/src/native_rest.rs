@@ -589,6 +589,7 @@ pub fn scope_for_operation_with(
                 || one_segment_after("/v1/releases/", path)
                 || path == "/v1/tracks"
                 || one_segment_after("/v1/tracks/", path)
+                || crate::lyrics::read_track_id(path).is_some()
                 || path == "/v1/search"
                 || path == "/v1/playlists"
                 || target_after("/v1/playlists/", path)
@@ -733,7 +734,9 @@ pub fn scope_for_operation_with(
             }
             // Admin writes (migration 0028): one setting key, or one
             // user's role. Deeper shapes deny here, before any spend.
-            if one_segment_after("/v1/admin/settings/", path) {
+            if one_segment_after("/v1/admin/settings/", path)
+                || crate::lyrics::admin_track_id(path).is_some()
+            {
                 return SessionOnly;
             }
             if let Some(rest) = path.strip_prefix("/v1/admin/users/") {

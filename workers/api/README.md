@@ -653,3 +653,9 @@ exercise synthetic DNS” step of `nzb-guard`. `fmt` resolves no dependencies.
 [CI workflow](../../.github/workflows/ci.yml)
 
 Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
+
+## Track lyrics
+
+`GET /v1/tracks/{track_id}/lyrics` accepts a private publication UUID or a
+catalogue recording MBID. Use a session or an `ntk_` bearer with `library:read`.
+[OpenAPI contract](openapi.yaml) · [Operator runbook](../../docs/ops.md#lrclib-lyrics-takedown)

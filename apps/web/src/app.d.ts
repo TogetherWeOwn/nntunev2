@@ -10,9 +10,6 @@ declare global {
 			libraryAlbums?: true;
 			nowPlayingFromMini?: true;
 		}
-		interface Platform {
-			env?: { SESSION_API?: { fetch: typeof fetch } };
-		}
 	}
 }
 
