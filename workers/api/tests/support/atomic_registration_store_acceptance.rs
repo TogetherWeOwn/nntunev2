@@ -3158,6 +3158,22 @@ fn assert_member_invite_issuance() {
         let exact = summary(&peer).await;
         assert_eq!(exact.paid_seconds, 90 * DAY);
         assert!(exact.eligible);
+        db.execute(
+            "UPDATE users SET invite_issuance_restricted_at = $2 WHERE id = $1",
+            &[&peer, &(NOW as i64)],
+        )
+        .await
+        .unwrap();
+        let restricted = summary(&peer).await;
+        assert!(restricted.entitled && !restricted.eligible);
+        assert_eq!(issue(&mut db, &peer, 1).await, Restricted);
+        assert_eq!(summary(&peer).await.open_window.unwrap().used, 0);
+        db.execute(
+            "UPDATE users SET invite_issuance_restricted_at = NULL WHERE id = $1",
+            &[&peer],
+        )
+        .await
+        .unwrap();
         assert!(matches!(issue(&mut db, &peer, 1).await, Issued { .. }));
         assert_eq!(db.execute(settings, &[&"2", &"1", &"1"]).await.unwrap(), 3);
         let inactive = summary(&issuer).await;
