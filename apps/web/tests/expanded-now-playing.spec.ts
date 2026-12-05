@@ -206,7 +206,6 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	const stale = page.waitForRequest(url(first.id));
 	await page.clock.fastForward(interval);
 	await stale;
-	const aborted = page.waitForEvent('requestfailed', (request) => request.url().endsWith(`/tracks/${first.id}/lyrics`));
 	try {
 		await controls.getByRole('button', { name: 'Next track' }).click();
 		await expect(page.getByRole('heading', { name: second.title })).toBeVisible();
@@ -215,6 +214,8 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	}
 	await expect(page.getByText('Stale line', { exact: true })).toHaveCount(0);
 
+	await summary.click();
+	await expect(page.getByText('New track line', { exact: true })).toBeVisible();
 	await summary.click();
 	await page.clock.fastForward(interval);
 	expect(newTrackRequests).toBe(1);
