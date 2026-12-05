@@ -33,11 +33,8 @@ const routeForTestId: Record<ActiveTestId, string> = {
 	audioPlayer: './player/NativeAudio.svelte',
 	playerSeek: './player/PlayerSeek.svelte',
 	usageMeter: '../routes/library/+page.svelte',
-	// Today the demo player carries these; the player-bar build (design
-	// spec v1) moves them to the persistent player bar and repoints this
-	// map in the same PR.
-	nowPlaying: '../routes/demo/player/+page.svelte',
-	playerNext: '../routes/demo/player/+page.svelte',
+	nowPlaying: './player/PlayerQueue.svelte',
+	playerNext: './player/PlayerQueue.svelte',
 	queuePanel: '../routes/demo/player/+page.svelte',
 	planLimitNotice: '../routes/library/+page.svelte',
 	// Shell hooks belong to the layout and its persistent native player.
