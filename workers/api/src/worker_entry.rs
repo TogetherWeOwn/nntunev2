@@ -10344,6 +10344,87 @@ fn boxed<'a, T>(
     Box::pin(future)
 }
 
+#[cfg(all(target_arch = "wasm32", feature = "browser-playback-worker"))]
+fn owns_browser_playback_path(path: &str) -> bool {
+    use nntune_core::playback_custody::{LEASE_PATH, RESOLVE_PATH};
+
+    matches!(
+        path,
+        "/healthz"
+            | "/api/library"
+            | "/v1/library"
+            | "/v1/artists"
+            | "/v1/releases"
+            | "/v1/tracks"
+            | "/v1/me/likes/session"
+            | "/v1/me/private-session"
+            | "/v1/session/refresh"
+            | "/v1/plays"
+            | "/v1/plays/heartbeat"
+            | LEASE_PATH
+            | RESOLVE_PATH
+    ) || crate::native_rest::play_end_target(path).is_some()
+        || path.starts_with(handlers::browser_playback_relay::MEDIA_PREFIX)
+        || path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX)
+        || catalogue_art::Target::path(path).is_some()
+        || ["/v1/tracks/", "/v1/releases/"].into_iter().any(|prefix| {
+            path.strip_prefix(prefix)
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        })
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "browser-playback-worker"))]
+pub(crate) fn use_general_api(req: &Request, env: &Env) -> bool {
+    let path = req.path();
+    !owns_browser_playback_path(&path)
+        || !matches!(
+            env_string_raw(env, "PRIVATE_TRIAL_UPLOAD_ENABLED").as_deref(),
+            None | Some("false")
+        )
+        || crate::production_smoke::production_smoke_deadline(env).is_some()
+        || (path == "/healthz" && req.headers().has("x-nntune-smoke-scope").unwrap_or(true))
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "browser-playback-worker"))]
+pub(crate) async fn forward_general_api(
+    req: &Request,
+    env: &Env,
+) -> WorkerResult<worker::web_sys::Response> {
+    let start_ms = now_millis();
+    let result: WorkerResult<worker::web_sys::Response> = async {
+        use worker::wasm_bindgen::JsCast;
+
+        // Send the original body stream and return the native response intact.
+        // The SDK's HTTP adapter would rebuild it from normalized headers.
+        let api: worker::worker_sys::Fetcher =
+            private_browser_custody::service_fetcher(env, "API_GENERAL")?.into_rpc();
+        let response = wasm_bindgen_futures::JsFuture::from(api.fetch(req.inner())?).await?;
+        response.dyn_into().map_err(Into::into)
+    }
+    .await;
+    if let Ok(response) = result {
+        return Ok(response);
+    }
+
+    let trace_id = request_trace(req);
+    let response = handlers::unavailable();
+    let origin = req.headers().get("origin").ok().flatten();
+    let cors = env_string(env, "RP_ORIGIN").map_or_else(Vec::new, |configured_origin| {
+        cors_headers(response.status, origin.as_deref(), &configured_origin)
+    });
+    crate::request_reference::finish(
+        render(&response, &cors, &trace_id),
+        crate::logging::RequestLog {
+            trace_id: &trace_id,
+            route: "api_general",
+            build_sha: &build_sha_from_env(env),
+            start_ms,
+        },
+        false,
+    )
+    .map(Into::into)
+}
+
 pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     let trace_id = request_trace(&req);
     let start_ms = now_millis();

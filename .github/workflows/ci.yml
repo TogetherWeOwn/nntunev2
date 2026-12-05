@@ -2507,6 +2507,17 @@ jobs:
           sha=$(sha256sum "$wasm")
           printf 'API release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
             "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Enforce the browser playback API Wasm ceiling
+        if: matrix.leg == 'bundles'
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/browser-playback-api"
+          (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features browser-playback-worker) 2>&1 | tee "$RUNNER_TEMP/browser-playback-api.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/browser-playback-api.log"
+          git diff --exit-code -- workers/api/Cargo.lock
+          compressed=$(gzip -9nc "$bundle/index_bg.wasm" | wc -c)
+          printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 900000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$compressed" -le 900000
       - id: pnpm-setup
         if: env.NEEDS_WRANGLER == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -2661,6 +2672,11 @@ jobs:
         if: env.NEEDS_WRANGLER == 'true'
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
+      - name: Exercise browser playback API routing in workerd
+        if: matrix.leg == 'bundles'
+        env:
+          BROWSER_PLAYBACK_API_BUNDLE: ${{ runner.temp }}/browser-playback-api
+        run: node --test workers/api/tests/browser_playback_worker.cjs
       # Reads the cohort the catalogue step seeded, so it runs in that leg
       # against its own release API bundle.
       - name: Exercise the Subsonic playback relay through the release Worker

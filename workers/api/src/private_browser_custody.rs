@@ -36,11 +36,14 @@ fn custody_secret(env: &Env) -> Option<Zeroizing<String>> {
 }
 
 pub(super) fn stream_service(env: &Env) -> WorkerResult<Fetcher> {
-    const BINDING: &str = "STREAM";
-    env.service(BINDING).or_else(|error| {
+    service_fetcher(env, "STREAM")
+}
+
+pub(super) fn service_fetcher(env: &Env, name: &str) -> WorkerResult<Fetcher> {
+    env.service(name).or_else(|error| {
         // workers-rs 0.9 only recognizes Fetcher, while deployed Workers
         // can expose the same service binding as ServiceStub.
-        let binding = js_sys::Reflect::get(env.as_ref(), &BINDING.into())?;
+        let binding = js_sys::Reflect::get(env.as_ref(), &name.into())?;
         if binding.is_object()
             && js_sys::Object::from(binding.clone()).constructor().name() == "ServiceStub"
             && js_sys::Reflect::get(&binding, &"fetch".into())?.is_function()
