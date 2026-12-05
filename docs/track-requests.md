@@ -5,7 +5,7 @@ With `REQUEST_FULFILMENT_PAID_MEMBERS = "1"` as well, paid members can request
 under the policies below, and the queue admits their requests by fair share
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Retry stays the owner's.
 
-Members on an entitled paid plan, and admins, can request a MusicBrainz
+Members on an entitled paid plan, and the configured admin owner, can request a MusicBrainz
 recording or release that has no audio yet. Admins work a deduplicated
 queue. This is post-launch work: it is dormant until an operator switches
 it on.
