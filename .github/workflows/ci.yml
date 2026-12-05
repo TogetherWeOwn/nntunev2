@@ -21,9 +21,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Separate PR replacement from queue validation, main pushes and nightly runs.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A delayed event or rerun for another PR head must never replace this scan.
+  # Keep a running same-head scan through readiness changes and duplicate events.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 
 env:
   CARGO_INCREMENTAL: "0"
