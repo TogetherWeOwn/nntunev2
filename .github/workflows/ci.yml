@@ -22,7 +22,7 @@ permissions:
 
 concurrency:
   # Scope PR CI to the tested merge SHA so stale reruns cannot replace it.
-  # T3 can stop superseded work after verifying a replacement on the live PR head.
+  # T3 handles cleanup after verifying a replacement head or a closed PR.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.sha }}
   cancel-in-progress: false
 
