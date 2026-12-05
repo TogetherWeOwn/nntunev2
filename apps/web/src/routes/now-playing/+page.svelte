@@ -14,7 +14,7 @@
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
 	import { currentTrack } from '#lib/player/queue.js';
 
-	// No route loader supplies lyrics yet. This is a presentation input only.
+	// A loader can supply verified local cues for the current queue entry.
 	let { lyrics = null }: { lyrics?: TrackLyrics | null } = $props();
 
 	const player = getAppPlayer();
@@ -164,7 +164,9 @@
 							{/if}
 						</div>
 					{/if}
-					<LyricsPanel trackId={track.id} {lyrics} />
+					{#key track.id}
+						<LyricsPanel trackId={track.id} {lyrics} positionMs={$absoluteSeek.elapsed * 1000} />
+					{/key}
 				</div>
 			</div>
 		</PlaybackView>
