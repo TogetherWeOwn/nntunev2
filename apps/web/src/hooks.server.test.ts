@@ -97,8 +97,10 @@ describe('handle error references', () => {
 
 	it('adds a JSON reference when the member session check is unavailable', async () => {
 		const response = await renderRequest('https://nntune.com/library', '/library', { session: 'synthetic' });
+		const reference = response.headers.get('x-request-id');
+		expect(reference).toMatch(/^[a-f0-9]{16}$/);
 		expect(response.status).toBe(503);
-		expect(await response.json()).toEqual({ request_id: response.headers.get('x-request-id') });
+		expect(await response.json()).toEqual({ request_id: reference });
 	});
 
 	it('adds a reference to a method error while preserving its Allow header', async () => {
@@ -106,9 +108,11 @@ describe('handle error references', () => {
 			method: 'POST',
 			response: text('POST method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } })
 		});
+		const reference = response.headers.get('x-request-id');
+		expect(reference).toMatch(/^[a-f0-9]{16}$/);
 		expect(response.status).toBe(405);
 		expect(response.headers.get('allow')).toBe('GET, HEAD');
-		expect(await response.text()).toContain(`POST method not allowed (reference ${response.headers.get('x-request-id')})`);
+		expect(await response.text()).toBe(`POST method not allowed (reference ${reference})`);
 	});
 
 	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {
