@@ -889,7 +889,7 @@ const mbStagingConfig = readFileSync(new URL('../../.github/scripts/staging_mb_c
 const stagingWorkerDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }}';
 const stagingS3SecretOption = "steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp)";
 const stagingStreamDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption + " || '' }}";
-const stagingApiDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption
+const stagingApiDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ needs.gate.outputs.release_sha || github.sha }} ${{ ' + stagingS3SecretOption
   + " || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp)"
   + " || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}";
 const PRIVATE_TRIAL_CLEANUP_JOB = 'staging-private-trial-cleanup';
@@ -975,7 +975,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     expect(job.split('\n      - name: Run synthetic smoke\n')[0]!.match(/^        timeout-minutes: 10$/gm)).toHaveLength(4);
     expect(job).toMatch(/Run synthetic smoke[\s\S]*Run full journey[\s\S]*Enforce journey evidence gate[\s\S]*Record candidate admission receipt[\s\S]*Upload candidate admission receipt/);
     expect(stagingStep('Run synthetic smoke')).toContain("\n        if: success() && steps.staging.outputs.configured == 'true'\n");
-    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
+    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && github.event_name == 'push' && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
     expect(stagingStep('Upload candidate admission receipt')).toContain("        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}\n");
   });
 
@@ -1049,7 +1049,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     }
   });
 
-  test('deploy calls e2e-staging only after successful push staging-web and staging-api (evaluated)', () => {
+  test('deploy qualifies a push or held release after staging deploys succeed', () => {
     // The ordinary journey follows a push and requires both deploys.
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("github.event_name == 'push'");
     expect(jobIf(deployWorkflow, 'staging-web')).toContain("needs.gate.outputs.enabled == 'true'");
@@ -1057,8 +1057,8 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const section = jobSection(deployWorkflow, 'post-deploy-e2e');
     // Both lanes: needing only staging-web let the journey run against the
     // previous api while the new one was still deploying.
-    expect(section).toContain('needs: [staging-web, staging-api]');
-    expect(jobIf(deployWorkflow, 'staging-api')).toContain("github.event_name == 'push' && needs.gate.outputs.enabled == 'true'");
+    expect(section).toContain('needs: [gate, staging-web, staging-api]');
+    expect(jobIf(deployWorkflow, 'staging-api')).toContain("github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == ''");
     expect(section).toContain('uses: $/.github/workflows/e2e-staging.yml');
     expect(section).toMatch(/post_deploy: true/);
 
@@ -1074,6 +1074,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       stagingApiResult = 'success',
       privateJourneyArmed = false,
       runCancelled = false,
+      release = '', apiDeployed = false, apiSource = '',
     ): boolean => {
       const inner = condition!
         .replace(/^\$\{\{\s*/, '')
@@ -1081,6 +1082,9 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       const expr = inner
         .replace(/cancelled\(\)/g, String(runCancelled))
         .replace(/github\.event_name\s*==\s*'push'/g, String(eventName === 'push'))
+        .replace("needs.gate.outputs.release_sha != ''", String(release !== ''))
+        .replace("needs.staging-api.outputs.deployed == 'true'", String(apiDeployed))
+        .replace("needs.staging-api.outputs.source_sha == needs.gate.outputs.release_sha", String(apiSource === release))
         .replace(/needs\.staging-web\.result\s*==\s*'success'/g, String(stagingWebResult === 'success'))
         .replace(/needs\.staging-api\.result\s*==\s*'success'/g, String(stagingApiResult === 'success'))
         .replace(/vars\.PRIVATE_MUSIC_STAGING_JOURNEY\s*!=\s*'true'/g, String(!privateJourneyArmed));
@@ -1102,6 +1106,9 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
         `staging-api ${result} must not produce a full-journey run`,
       ).toBe(false);
     }
+    expect(evaluate('success', 'workflow_dispatch', 'success', false, false, 'release', true, 'release')).toBe(true);
+    expect(evaluate('success', 'workflow_dispatch', 'success', false, false, 'release', false, 'release')).toBe(false);
+    expect(evaluate('success', 'workflow_dispatch', 'success', false, false, 'release', true, 'other')).toBe(false);
     for (const event of ['pull_request', 'workflow_dispatch', 'schedule']) {
       expect(evaluate('success', event), `${event} must not run post-deploy E2E`).toBe(false);
     }
@@ -1119,17 +1126,18 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const lockPattern = /^concurrency:\n  group: \$\{\{ (.+) \}\}\n  cancel-in-progress: false\n  queue: max$/m;
     const assertDeployLock = (body: string) => {
       const header = body.split('\njobs:\n')[0]!;
-      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n  workflow_call:\n/m);
+      expect(header).toMatch(/^on:\n  push:\n    branches: \[main\]\n  workflow_dispatch:\n    inputs:\n      release_sha:\n        description: [^\n]+\n        type: string\n      private_trial_identity_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', upload, all, app\]\n        default: 'off'\n      private_trial_cleanup_scope_sha256:\n        description: [^\n]+\n        type: string\n        default: ''\n      private_trial_prepare_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', bootstrap, restore\]\n        default: 'off'\n      private_trial_prepare_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      programmatic_ingest_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      programmatic_ingest_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n      mb_staging_mode:\n        description: [^\n]+\n        type: choice\n        options: \['off', arm, disarm\]\n        default: 'off'\n      mb_staging_ref:\n        description: [^\n]+\n        type: string\n        default: ''\n  workflow_call:\n/m);
       const lock = header.match(lockPattern);
       expect(lock, 'queued workflow-level lock').not.toBeNull();
       expect(lock![1], 'dispatch key must use the workflow and ref').toContain(dispatchFormat);
       const workflowName = header.match(/^name: ([\w-]+)$/m)?.[1];
       expect(workflowName).toBe('deploy');
-      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false, comparison = false): string => {
+      const groupFor = (event: string, hasScope: boolean, ref = mainRef, identity = 'off', prepare = false, programmatic = false, mb = false, comparison = false, release = false): string => {
         const expression = lock![1]!
           .replace('inputs.private_trial_comparison_phase', String(comparison))
           .replace(comparisonFormat, "'comparison'")
           .replace("github.event_name == 'push'", String(event === 'push'))
+          .replace("inputs.release_sha != ''", String(release))
           .replace("inputs.private_trial_cleanup_scope_sha256 != ''", String(hasScope))
           .replace("inputs.private_trial_prepare_ref != ''", String(prepare))
           .replace("inputs.programmatic_ingest_ref != ''", String(programmatic))
@@ -1143,6 +1151,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
         return selected === 'diagnostic' ? `${workflowName}-gate-${ref}` : selected;
       };
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, false, false, true)).toBe('comparison');
+      expect(groupFor('workflow_dispatch', false, mainRef, 'off', false, false, false, false, true)).toBe(olderWriterGroup);
       expect(groupFor('push', false), 'next candidate waits for the older writer').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', true), 'scoped cleanup waits for writers').toBe(olderWriterGroup);
       expect(groupFor('workflow_dispatch', false, mainRef, 'off', true), 'preparation waits for writers').toBe(olderWriterGroup);
@@ -1164,7 +1173,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       const cleanup = jobSection(body, PRIVATE_TRIAL_CLEANUP_JOB);
       expect(cleanup).toContain("github.event_name == 'workflow_dispatch' && github.repository == 'TogetherWeOwn/nntunev2' &&");
       expect(cleanup).toContain("github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha &&");
-      expect(cleanup).toContain("github.run_attempt == 1 && inputs.private_trial_cleanup_scope_sha256 != ''");
+      expect(cleanup).toContain("github.run_attempt == 1 && vars.RELEASE_STAGING_HOLD_SHA == '' && inputs.release_sha == '' && inputs.private_trial_cleanup_scope_sha256 != ''");
       expect(cleanup).toContain("inputs.private_trial_prepare_mode == 'off' && inputs.private_trial_prepare_ref == ''");
       expect(cleanup).toContain("inputs.mb_staging_mode == 'off' && inputs.mb_staging_ref == ''");
     };
@@ -1177,6 +1186,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
       deployWorkflow.replace(lock, lock.replace('github.ref)', 'github.run_id)')),
       deployWorkflow.replace(lock, lock.replace(dispatchFormat, "'diagnostic'")),
       deployWorkflow.replace(lock, lock.replace("github.event_name == 'push'", 'false')),
+      deployWorkflow.replace(lock, lock.replace(" || inputs.release_sha != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_cleanup_scope_sha256 != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.private_trial_prepare_ref != ''", '')),
       deployWorkflow.replace(lock, lock.replace(" || inputs.programmatic_ingest_ref != ''", '')),
@@ -2182,7 +2192,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(condition, 'staging-api must carry a job-level if').toBeDefined();
     expect(condition).toContain("github.event_name == 'push'");
     expect(condition).toContain("needs.gate.outputs.enabled == 'true'");
-    expect(section).toContain('command: deploy --env staging --var BUILD_SHA:${{ github.sha }}');
+    expect(section).toContain('command: ' + stagingApiDeployCommand);
     expect(section).toContain('check_hyperdrive_cache.sh');
     expect(section, 'real deploys must not pass --allow-skip').not.toContain('--allow-skip');
     expect(section, 'api lane must bind the staging GitHub environment').toContain(
@@ -2366,7 +2376,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
   test('private music journey requires an armed, same-build staging deploy', () => {
     const lane = 'post-deploy-private-music';
     const section = jobSection(deployWorkflow, lane);
-    expect(jobIf(deployWorkflow, lane)).toBe("${{ github.event_name == 'push' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}");
+    expect(jobIf(deployWorkflow, lane)).toBe("${{ github.event_name == 'push' && vars.RELEASE_STAGING_HOLD_SHA == '' && vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' }}");
     expect(section).toContain('needs: [staging-web, staging-api, staging-stream]');
     expect(section).toContain('environment:\n      name: staging\n    steps:');
     expect(section).toContain('test "$API_DEPLOYED" = true');
@@ -2665,7 +2675,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     );
     // Api lane without the public BUILD_SHA var: records would render
     // "unknown" instead of the deploy SHA.
-    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ github.sha }}', '');
+    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ needs.gate.outputs.release_sha || github.sha }}', '');
     // Api lane without the generated-config parity pin: a mis-set
     // HYPERDRIVE_ID_STAGING (e.g. the prod value) deploys staging against
     // the wrong database with no CI failure.
@@ -2990,17 +3000,17 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
 test.describe('deployed-build identity wiring (static pin)', () => {
   // Same-build evidence: the full journey proves the serving build is the
   // promoted one by comparing GET /api/build with the promotion SHA from the
-  // push-triggered deploy run — never a source checkout. These pins keep the
+  // deploy run — never a source checkout. These pins keep the
   // chain (deploy expected_sha -> e2e-staging input -> EXPECTED_BUILD_SHA env
   // -> build-identity spec) honest offline.
   test('e2e-staging declares the expected_sha promotion input', () => {
     expect(stagingWorkflow).toContain('expected_sha:');
-    expect(stagingWorkflow).toContain('Promotion SHA from the push-triggered deploy run');
+    expect(stagingWorkflow).toContain('Promotion SHA from deploy.yml.');
   });
 
-  test('deploy passes expected_sha from github.sha (never a checkout)', () => {
+  test('deploy passes the held SHA or push SHA as expected_sha', () => {
     const section = jobSection(deployWorkflow, 'post-deploy-e2e');
-    expect(section).toContain('expected_sha: ${{ github.sha }}');
+    expect(section).toContain('expected_sha: ${{ needs.gate.outputs.release_sha || github.sha }}');
     // The same-run api outcome reaches the build-identity verdict, so an
     // unconfigured api lane is reported as not redeployed, never held to head.
     expect(section).toContain('api_deploy_outcome: ${{ needs.staging-api.outputs.outcome }}');

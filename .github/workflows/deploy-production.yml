@@ -17,7 +17,7 @@ name: deploy-production
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
 # - staging-evidence: application promotion after launch requires green
-#   exact-SHA CI (ci-ok), one attempt of the exact main push deploy run whose
+#   exact-SHA CI (ci-ok), one attempt of the held candidate's staging run whose
 #   Web and API deploys and full journey passed in order, no other staging
 #   writer since, and staging still serving the SHA (verify-release). The
 #   protected PRODUCTION_PROMOTE_ADMISSION selects it over the first-launch smoke
@@ -65,6 +65,9 @@ on:
         description: "Same-SHA protected staging restoration run before the fresh release journey, if restored"
         required: false
         type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
+        type: string
       production_smoke_run_id:
         description: Same-SHA first-launch production smoke receipt
         type: string
@@ -99,14 +102,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: ${{ inputs.production_smoke_run_id != '' && '0' || '1' }}
+          fetch-depth: ${{ inputs.mode == 'promote' && '0' || '1' }}
           persist-credentials: false
       - name: Resolve and validate the promotion target
         id: target
         env:
           INPUT_SHA: ${{ inputs.sha }}
           DEPLOY_MODE: ${{ inputs.mode }}
-          PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           RECOVERY_RUN_ID: ${{ inputs.recovery_run_id }}
           PRODUCTION_DEPLOY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_ENABLED }}
@@ -145,14 +147,9 @@ jobs:
           elif [ "$DEPLOY_MODE" = promote ]; then
             [[ "${PRODUCTION_APP_PROMOTION_ENABLED:-}" == true && "$domain" == nntune.com ]] ||
               { echo '::error::Application promotion is disabled'; exit 1; }
-            test "$GITHUB_RUN_ATTEMPT" = 1
-            if [[ -n "$PRODUCTION_SMOKE_RUN_ID" ]]; then
-              test "$TRUSTED_MAIN" = true
-              git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
-              git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
-            else
-              test "$INPUT_SHA" = "$GITHUB_SHA"
-            fi
+            [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+            git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
+            git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
           elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
               { echo '::error::Bootstrap SHA must match the dispatched main commit'; exit 1; }
@@ -298,6 +295,8 @@ jobs:
           PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |

@@ -2008,9 +2008,50 @@ class SourceBindingTests(Base):
             args.extend(["-p", parent])
         return self.git(*args).decode().strip()
 
+    def test_production_preflights_require_protected_ancestors(self):
+        web, arm = (f".github/workflows/{name}.yml" for name in ("deploy-production", "production-feature-arm"))
+        sources = {path: ("100644", (HERE.parent / path).read_bytes()) for path in (web, arm)}
+        candidate = self.commit(sources)
+        dispatch = self.commit(sources, candidate)
+        foreign = self.commit(sources, self.commit(self.files))
+        changed = self.commit({path: ("100644", b"changed workflow") for path in sources}, candidate)
+        gh = self.root / "gh"
+        gh.write_text(f"""#!/bin/bash
+set -eu
+case "$2" in
+    "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={candidate}")
+        printf '{{"workflow_runs":[{{"id":42,"status":"completed","conclusion":"%s"}}]}}\\n' "$CI_RESULT" ;;
+    "repos/o/r/actions/runs/42/jobs?per_page=100")
+        printf '{{"jobs":[{{"name":"%s","conclusion":"success","head_sha":"%s"}}]}}\\n' "$CI_JOB" "$CI_JOB_SHA" ;;
+    *) exit 1 ;;
+esac | jq -r "$4"
+""")
+        gh.chmod(0o755)
+        env = dict(PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_OUTPUT=str(self.root / "output"),
+                   GITHUB_REPOSITORY="o/r", GITHUB_REF="refs/heads/main", GITHUB_SHA=dispatch,
+                   GITHUB_RUN_ATTEMPT="1", TRUSTED_MAIN="true", INPUT_SHA=candidate, DEPLOY_SHA=candidate,
+                   DEPLOY_MODE="promote", PRODUCTION_DEPLOY_ENABLED="true", PRODUCTION_APP_PROMOTION_ENABLED="true",
+                   PRODUCTION_DOMAIN="nntune.com", PRODUCTION_DOMAIN_DEFAULT="example.invalid", UNPROTECTED_ACCEPTED_SHA="",
+                   ENABLED="true", UNPROTECTED_APPROVAL="false", UNPROTECTED_FULFILMENT="false",
+                   PHASE="api-disarm", CI_JOB_SHA=candidate, CI_RESULT="success", CI_JOB="ci-ok")
+        common = [({}, True), ({"GITHUB_SHA": foreign}, False), ({"GITHUB_SHA": changed}, False),
+                  ({"TRUSTED_MAIN": "false"}, False), ({"GITHUB_RUN_ATTEMPT": "2"}, False)]
+        for path, anchor, cases in (
+            (web, "        id: target\n", [({"INPUT_SHA": dispatch}, True), ({"DEPLOY_MODE": "bootstrap-maintenance"}, False)]),
+            (arm, "          GH_TOKEN: ${{ github.token }}\n", [({"PHASE": "app-migrate"}, True), ({"PHASE": "api-arm"}, True),
+             ({"PHASE": "ingest-database"}, False), ({"GITHUB_SHA": candidate, "PHASE": "ingest-database"}, True),
+             ({"CI_JOB_SHA": dispatch}, False), ({"CI_RESULT": "failure"}, False), ({"CI_JOB": "review"}, False)]),
+        ):
+            script = sources[path][1].decode().split(anchor, 1)[1].split("        run: |\n", 1)[1].split("\n\n  ", 1)[0]
+            for overrides, approved in common + cases:
+                with self.subTest(path=path, overrides=overrides):
+                    result = subprocess.run(["bash", "-c", textwrap.dedent(script)], cwd=self.root,
+                                            env=env | overrides, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode == 0, approved, result.stderr)
+
     def run_main(self, candidate_files=None, trusted_files=None, current_files=None, private=False,
                  mode="bootstrap-maintenance", world_factory=None, live_error=None, cli_refusal=None, actions_hook=None,
-                 command="verify"):
+                 command="verify", held_dispatch=False, hold=None):
         candidate = self.commit(candidate_files or self.files)
         trusted = self.commit(trusted_files or self.files, candidate)
         current = self.commit(current_files or trusted_files or self.files, trusted)
@@ -2030,11 +2071,18 @@ class SourceBindingTests(Base):
                 world = World(policy=self.policy, contract_bytes=self.contract,
                               xml=make_junit(final_sha=candidate).replace(
                                   b'classname="journey"', b'classname="signup.spec.ts"'))
+            if held_dispatch:
+                world.use_held_dispatch(trusted)
+                world.add_other("skipped")
+                world.runs.append(dict(world.runs[-1], id=102, conclusion="cancelled"))
+                world.others[102] = []
             actions = FakeActions(world.routes(), hook=actions_hook)
         env = make_env(GITHUB_SHA=trusted, DEPLOY_SHA=candidate, GITHUB_EVENT_NAME="workflow_dispatch",
                        GITHUB_REPOSITORY_ID=str(REPO_ID), GITHUB_TOKEN="synthetic-token", DEPLOY_MODE=mode,
                        STAGING_BASE_URL="https://staging.example.invalid", CF_ACCESS_CLIENT_ID="synthetic-id",
                        CF_ACCESS_CLIENT_SECRET="synthetic-secret")
+        if held_dispatch:
+            env.update(STAGING_RELEASE_RUN_ID=str(RUN_ID), RELEASE_STAGING_HOLD_SHA=candidate if hold is None else hold)
         with patch.object(sa, "ROOT", self.root), patch.dict(sa.os.environ, env, clear=True), \
                 patch.object(sa.sys, "argv", ["staging_admission.py", command]), \
                 patch.object(sa, "Actions", return_value=actions), \
@@ -2058,7 +2106,8 @@ class SourceBindingTests(Base):
             live.assert_called_once_with(sa.os.environ, candidate)
             source_git.assert_any_call("merge-base", "--is-ancestor", candidate, current)
             trees = (*sa.TRUSTED_TREES, "fixtures/synthetic-flac/private-staging") if private else sa.TRUSTED_TREES
-            source_git.assert_any_call("ls-tree", "-z", current, "--", *trees, *sa.TRUSTED_FILES)
+            if not held_dispatch:
+                source_git.assert_any_call("ls-tree", "-z", current, "--", *trees, *sa.TRUSTED_FILES)
             source_git.assert_any_call("show", f"{current}:migrations/manifest.toml")
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), trusted)
         self.assertEqual(self.git("rev-parse", "origin/main").decode().strip(), trusted)
@@ -2440,6 +2489,16 @@ class SourceBindingTests(Base):
                              live_error=sa.CurrentStagingBuildDrift(surface), **release)
         self.refused("invalid production admission mode", self.run_main, mode="bootstrap-maintenance", **release)
 
+    def test_held_release_survives_unrelated_worker_merges_and_requires_live_hold(self):
+        release = dict(command="verify-release", mode="promote", world_factory=ReleaseWorld, held_dispatch=True)
+        self.files.update({name: ("100644", b"reviewed source") for name in sa.RELEASE_PRODUCER_FILES
+                           if name not in self.files})
+        worker_change = dict(self.files, **{"workers/api/src/lib.rs": ("100644", b"unrelated main change")})
+        self.run_main(trusted_files=worker_change, **release)
+        self.refused("does not own the staging release hold", self.run_main, hold=OTHER_SHA, **release)
+        changed_workflow = dict(self.files, **{sa.WORKFLOW: ("100644", b"changed workflow")})
+        self.refused("held staging producer or policy drift", self.run_main, current_files=changed_workflow, **release)
+
     def test_mail_telemetry_admits_only_the_exact_staged_sha_after_promotion(self):
         workflow = (HERE.parent / ".github/workflows/deploy-production-mail.yml").read_text()
         staging = workflow.split("  staging:\n", 1)[1].split("\n  production:", 1)[0]
@@ -2706,6 +2765,33 @@ class TransportTests(Base):
 
 
 class WiringTests(Base):
+    def test_staging_hold_skips_push_and_admits_only_matching_protected_dispatch(self):
+        deploy = (HERE.parent / ".github/workflows/deploy.yml").read_text()
+        step = deploy.split("      - name: Check staging release hold\n", 1)[1].split("      - uses:", 1)[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp, "output")
+            env = dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME="workflow_dispatch",
+                       GITHUB_RUN_ATTEMPT="1", HOLD_SHA=SHA, RELEASE_SHA=SHA, TRUSTED_MAIN="true", RELEASE_ONLY="true",
+                       ORDINARY_STAGING="true")
+            for overrides, approved, skip in (
+                ({}, True, False),
+                ({"GITHUB_EVENT_NAME": "push", "RELEASE_SHA": ""}, True, True),
+                ({"RELEASE_SHA": OTHER_SHA}, False, False),
+                ({"HOLD_SHA": ""}, False, False),
+                ({"TRUSTED_MAIN": "false"}, False, False),
+                ({"GITHUB_RUN_ATTEMPT": "2"}, False, False),
+                ({"ORDINARY_STAGING": "false"}, False, False),
+            ):
+                with self.subTest(overrides=overrides):
+                    output.write_text("")
+                    result = subprocess.run(["bash", "-c", script], env=env | overrides, text=True,
+                                            capture_output=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, approved, result.stdout)
+                    self.assertEqual(output.read_text(), "skip=true\n" if skip else "")
+                    if skip:
+                        self.assertIn(f"::notice::Main push staging skipped while release {SHA}", result.stdout)
+
     def test_production_companion_render_uses_distinct_targets_and_shared_database_scope(self):
         import production_smoke_config as config
         from staging_admission import Refused
@@ -2865,6 +2951,7 @@ class WiringTests(Base):
         evidence = workflow.split("  staging-evidence:\n", 1)[1].split("\n  deploy-production:", 1)[0]
         self.assertIn("persist-credentials: false", evidence)
         self.assertIn("fetch-depth: 0", evidence)
+        self.assertIn("ref: ${{ inputs.production_smoke_run_id != '' && needs.preflight.outputs.sha || github.sha }}", evidence)
         verification = evidence.split("      - name: Verify candidate deployment and accepted journey receipt\n")[1]
         verification = verification.split("      - name:")[0]
         self.assertIn("        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''\n",
@@ -2885,6 +2972,8 @@ class WiringTests(Base):
                 self.assertEqual(done.stdout, f"-I ci/staging_admission.py {argv}\n")
         self.assertIn("DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}", verification)
         self.assertIn("DEPLOY_MODE: ${{ inputs.mode }}", verification)
+        self.assertIn("RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}", verification)
+        self.assertIn("STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}", verification)
         self.assertNotIn("continue-on-error", evidence)
         self.assertIn("needs: [preflight, staging-evidence]", workflow)
         self.assertIn("PRODUCTION_DEPLOY_ENABLED", workflow)
@@ -3265,6 +3354,12 @@ class ReleaseWorld(World):
             job["steps"] = [self.step(step, 1)]
         del self.jobs[-1]["steps"][2:]
 
+    def use_held_dispatch(self, source):
+        self.run.update(event="workflow_dispatch", head_sha=source, display_title=f"Stage release {SHA}")
+        self.jobs.append(self.job("gate", -20, started=-21, steps=[self.step(sa.RELEASE_ADMISSION, 1)]))
+        for job in self.jobs:
+            job["head_sha"] = source
+
     def verify(self, routes=None, hook=None, **over):
         unapproved = {"schema": 1, "evaluator": "junit-map-v1", "approvals": []}
         return super().verify(routes, hook, release=True, **{"policy": unapproved, **over})
@@ -3273,6 +3368,19 @@ class ReleaseWorld(World):
 class ReleaseVerifyTests(Base):
     def test_positive_without_receipt_or_approval(self):
         self.assertIsNone(ReleaseWorld().verify())
+
+    def test_held_dispatch_binds_title_admission_and_jobs_to_attempt(self):
+        for reason, mutate in (
+            ("staging dispatch does not bind the held SHA", lambda w: w.run.update(display_title=f"Stage release {OTHER_SHA}")),
+            ("wrong, superseded or unsuccessful", lambda w: w.run.update(run_attempt=2)),
+            ("held staging dispatch was not admitted", lambda w: w.jobs[-1]["steps"][0].update(conclusion="skipped")),
+            ("intervening staging deployment", lambda w: w.add_other("success")),
+        ):
+            with self.subTest(reason=reason):
+                world = ReleaseWorld()
+                world.use_held_dispatch(OTHER_SHA)
+                mutate(world)
+                self.assertWorldRefused(world, reason, release_run=str(RUN_ID))
 
     def test_release_requires_fresh_journey_after_protected_comparison_restoration(self):
         world = ReleaseWorld()

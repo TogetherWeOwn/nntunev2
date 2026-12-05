@@ -336,6 +336,9 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertNotEqual(changed, workflow)
         with self.assertRaisesRegex(UPLOAD.Failure, "unexpected staging secret upload expression"):
             UPLOAD.workflow_commands(changed, "api", sha)
+        unpinned = workflow.replace("BUILD_SHA:${{ needs.gate.outputs.release_sha || github.sha }}", "BUILD_SHA:${{ github.sha }}")
+        with self.assertRaisesRegex(UPLOAD.Failure, "unsubstituted expression in upload command"):
+            UPLOAD.workflow_commands(unpinned, "api", sha)
 
     def assert_scoped_staging_s3_credentials(self, legacy):
         env = legacy | {
