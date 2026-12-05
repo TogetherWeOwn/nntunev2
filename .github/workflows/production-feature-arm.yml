@@ -13,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, music-fixture-scope, music-fixture-admit, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
+        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, music-fixture-scope, music-fixture-admit, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm, art-route, art-unroute]
       sha:
         description: Full protected main SHA
         required: true
@@ -44,7 +44,7 @@ jobs:
           DEPLOY_SHA: ${{ inputs.sha }}
           UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' || vars.ART_PRODUCTION_ENABLED != '' || vars.PRODUCTION_ART_PUBLIC_ORIGIN != '' || vars.PRODUCTION_MB_WORKER_SHA != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -236,6 +236,9 @@ jobs:
           PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
           PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
           PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
+          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
+          PRODUCTION_MB_WORKER_SHA: ${{ vars.PRODUCTION_MB_WORKER_SHA }}
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
           PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
@@ -292,6 +295,8 @@ jobs:
           PRODUCTION_INVITES_REQUIRED: "true"
           PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
           PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_POLICY: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_POLICY || '' }}
@@ -580,6 +585,23 @@ jobs:
           fi
           echo '::error::MusicBrainz deployment was not confirmed.'
           exit 1
+
+      - name: Reconcile the public artwork route
+        if: inputs.phase == 'art-route' || inputs.phase == 'art-unroute'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          ART_PRODUCTION_ENABLED: ${{ vars.ART_PRODUCTION_ENABLED }}
+          PRODUCTION_ART_PUBLIC_ORIGIN: ${{ vars.PRODUCTION_ART_PUBLIC_ORIGIN }}
+          PRODUCTION_MB_WORKER_SHA: ${{ vars.PRODUCTION_MB_WORKER_SHA }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          STATE: ${{ inputs.phase == 'art-route' && 'arm' || 'off' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$DEPLOY_SHA"
+          node ci/production-feature-arm.mjs "art-route:$STATE" >> "$GITHUB_STEP_SUMMARY"
+          echo "Production artwork route $STATE confirmed at $DEPLOY_SHA." >> "$GITHUB_STEP_SUMMARY"
 
   recover:
     # GitHub force-stops a cancelled job's steps after about five minutes and a timed-out job at once, so
