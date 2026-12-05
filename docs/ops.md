@@ -741,10 +741,52 @@ applies use the same `apply_migration.py` path once their gate opens.
 Migration 0028 adds `users.role` (`member` default). The admin API can
 change roles only for an existing admin, and an admin can never change
 their own role through it. The [protected owner invitation](ops/personal-production.md)
-can create the first admin during signup. For an owner who already enrolled,
-run the following reviewed operator step with the migrator role.
+can create the first admin during signup.
 
-Run in one transaction (replace the email; epoch seconds for `at`):
+Production first launch keeps `PRODUCTION_INVITES_REQUIRED=true` and issues
+the owner's email-bound invitation. The owner redeems it and enrolls a passkey. If the
+owner is still a member after signup, apply any pending app migrations with
+`app-migrate`, then run the protected `production-feature-arm` phase
+`owner-bootstrap` on the reviewed main SHA. The phase refuses a ledger with
+pending migrations. Use the same backup, restore rehearsal, database
+admission window and migrator credential custody as `app-migrate`; the
+admission must also carry `"phase": "owner-bootstrap"` (or
+`"owner-bootstrap-restore"`), so one window cannot authorize the other. Add
+`PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256` to the production Environment
+for this phase only. The workflow's `secret-scope` job runs without an
+Environment. It refuses repository or organization secrets with custody names
+that the production job could otherwise resolve as fallbacks.
+Each invitation can promote once, and its audit row records the invitation.
+Use the digest of the redeemed launch invitation or its protected replacement.
+Confirm the owner has redeemed it and enrolled a passkey. The transaction verifies the redeemed
+email-bound invitation, the enrolled passkey and the absence of another
+admin, then records only the role change and its audit. Withdraw the digest
+and migrator custody after the run. If it needs undo before the new admin
+issues any invites, use the same protected procedure with
+`owner-bootstrap-restore` and a fresh review and a backup taken at least
+five minutes after the promotion, whose rehearsal restore shows the
+promotion's audit row. The protected restore only undoes the account's latest
+role change. Both phases write `user.role_changed` with
+`via=protected-owner-bootstrap` and the invite ID. Confirm the role and audit
+state using read-only queries after either run.
+
+If the routed API's first-owner invitation expired unused, run
+`owner-invite-reissue` with its own backup, restore rehearsal and reviewed
+database admission. Set `PRODUCTION_OWNER_INVITE_ROTATION_SHA256` in the
+production Environment to the original digest and the fresh replacement digest,
+separated by a colon. Keep the replacement plaintext in approved custody for
+the bound recipient. The transaction inherits the original email and issues a
+24-hour invite only if that address has no account or live invite and the
+database has no admin. A replay preserves the expiry.
+
+To undo an unredeemed replacement, dispatch `owner-invite-revoke` with a fresh
+phase-specific admission and the same two digests. Confirm the original row
+and affected invite state by digest after either phase, then withdraw custody.
+The owner redeems the replacement with their usual email and passkey flow
+before `owner-bootstrap`.
+
+To promote an existing staging account, run the reviewed operator step in
+one transaction (replace the email and use epoch seconds for `at`):
 
 ```sql
 BEGIN;
@@ -769,8 +811,8 @@ COMMIT;
 
 (`user_id` is the promoted account: for this one operator-run change
 there is no acting user, and `details.via` records that it was the
-bootstrap rather than an admin-API write.) After promotion, the owner
-signs in normally and every further role change goes through
+staging bootstrap.) The owner then signs in normally. After any applicable
+protected production bootstrap or restore, routine role changes go through
 `PUT /v1/admin/users/{id}/role`, which writes its own audit row.
 
 The protected staging signup journey doesn't need a staging owner. Its
@@ -1640,9 +1682,11 @@ temporary production Environment authority that is withdrawn afterwards.
 
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
-   `PRODUCTION_DATABASE_ADMISSION` exist in the production Environment only for that dispatch (other
-   phases refuse them); afterwards, whatever the outcome, delete both and revoke the migrator
-   password. The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
+   `PRODUCTION_DATABASE_ADMISSION` are scoped to that dispatch or to a separate
+   `owner-bootstrap`, `owner-bootstrap-restore`, `owner-invite-reissue`,
+   `owner-invite-revoke`, `music-fixture-scope` or `music-fixture-admit` dispatch.
+   After each run, delete both secrets and revoke the migrator password.
+   The admission matches `PRODUCTION_DB_HOST`, `PRODUCTION_DATABASE_OID` and the
    `PRODUCTION_DB_RUNTIME_LOGIN` branch; times are Unix seconds; `backup` is the provider readback
    with `database_branch.id` as `branch_id`, started and completed within the 15 minutes before
    `window.start` and kept a day past `window.end`; the window lasts at most an hour:

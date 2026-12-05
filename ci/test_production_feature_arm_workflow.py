@@ -47,6 +47,7 @@ case "$2" in
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
   custody:*) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
+  drop-music-fixture:*) [[ "$SCENARIO" != drop-music-fixture-fail ]] ;;
   restore-fulfilment-cron) [[ "$PRIOR_VERSION" == "$(cat "$STUB/serving")" ]] ;;
   prior-mb) echo "MB_VERSION=$(cat "$STUB/serving")" ;;
   prior) n=$(( $(cat "$STUB/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/reads"
@@ -166,7 +167,7 @@ class FeatureArmReconciliationTest(unittest.TestCase):
 
     def test_every_unconfirmed_activation_restores_the_prior_version(self):
         for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation",
-                         "drop-cohort-fail"):
+                         "drop-cohort-fail", "drop-music-fixture-fail"):
             with self.subTest(scenario=scenario):
                 code, serving, calls, leftover, out = self.run_step(scenario)
                 self.assertEqual(code, 1)
@@ -227,6 +228,43 @@ class HeadlessFlagWiringTest(unittest.TestCase):
     def step(self, prefix):
         (step,) = [s for s in self.jobs["production"]["steps"] if s.get("name", "").startswith(prefix)]
         return step
+
+    def test_production_needs_the_custody_scope_probe(self):
+        probe = self.jobs["secret-scope"]
+        self.assertEqual(probe["needs"], "preflight")
+        self.assertEqual(probe["permissions"], {})
+        self.assertEqual(probe["environment"], {"name": "production-custody-check", "deployment": False})
+        self.assertIn("secret-scope", self.jobs["production"]["needs"])
+        self.assertEqual(self.jobs["production"]["environment"], "production")
+        (step,) = probe["steps"]
+        protected_secrets = (
+            "PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256",
+            "PRODUCTION_OWNER_INVITE_ROTATION_SHA256",
+            "PRODUCTION_DATABASE_ADMISSION",
+            "PRODUCTION_MIGRATOR_URL",
+            "PRODUCTION_MUSIC_P1_ADMISSION",
+            "PRODUCTION_MUSIC_P1_FIXTURE_PLAN",
+            "PRODUCTION_PRIVATE_LISTENING_COHORT",
+        )
+        expected = " || ".join(f"secrets.{name} != ''" for name in protected_secrets)
+        self.assertEqual(step["env"], {"FALLBACK_CUSTODY": "${{ " + expected + " }}"})
+        for present, ok in (("true", False), ("false", True), ("", False)):
+            result = subprocess.run(["bash", "-c", step["run"]], env={"FALLBACK_CUSTODY": present},
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode == 0, ok)
+
+    def test_database_step_scopes_each_owner_and_fixture_secret(self):
+        env = self.step("Apply the authorized app database change")["env"]
+        for secret, condition in (
+            ("PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256",
+             "(inputs.phase == 'owner-bootstrap' || inputs.phase == 'owner-bootstrap-restore')"),
+            ("PRODUCTION_OWNER_INVITE_ROTATION_SHA256",
+             "(inputs.phase == 'owner-invite-reissue' || inputs.phase == 'owner-invite-revoke')"),
+            ("PRODUCTION_MUSIC_P1_ADMISSION", "inputs.phase == 'music-fixture-admit'"),
+            ("PRODUCTION_PRIVATE_LISTENING_COHORT", "inputs.phase == 'music-fixture-admit'"),
+        ):
+            with self.subTest(secret=secret):
+                self.assertEqual(env[secret], "${{ " + condition + f" && secrets.{secret} || '' " + "}}")
 
     def test_preflight_refuses_the_flag_outside_the_environment(self):
         (guard,) = [s for s in self.jobs["preflight"]["steps"] if "UNPROTECTED_APPROVAL" in s.get("env", {})]

@@ -1000,6 +1000,7 @@ jobs:
             -c 'DROP TABLE IF EXISTS public.lrclib_takedowns, public.track_lyrics_takedowns, public.track_lyrics, public.lrclib_pacing' \
             -f migrations/0074_lrclib_lyrics.sql \
             -f workers/api/tests/fixtures/production_lyrics_grants.sql
+          python3 -B .github/scripts/test_production_music_fixture_postgres.py
           # Later isolation checks inspect every database in this service.
           psql "$base/nntune_ci" -X -v ON_ERROR_STOP=1 \
             -c 'DROP DATABASE nntunev2_production' \
