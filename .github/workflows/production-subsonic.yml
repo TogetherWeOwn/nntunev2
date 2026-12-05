@@ -4,10 +4,11 @@ on:
     inputs:
       phase: {description: 'Protected phase identified in the release approval', type: choice, options: [dry-run, activate, rollback], default: dry-run}
       sha: {description: 'Full protected main commit containing the reviewed dispatcher', type: string, required: true}
-permissions: {contents: read, actions: read}
+permissions: {contents: read, actions: read} # Verify the protected workflow and its required CI run.
 concurrency: {group: deploy-production, cancel-in-progress: false}
 jobs:
   preflight:
+    name: Verify protected dispatch and CI
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: {name: production-custody-check, deployment: false}
@@ -22,16 +23,16 @@ jobs:
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$FALLBACK" == false && "$GITHUB_RUN_ATTEMPT" == 1 && "$DISPATCH_SHA" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$DISPATCH_SHA" != "$GITHUB_SHA" ]]; then
-            [[ "$PHASE" == rollback ]]
-            endpoint="repos/$GITHUB_REPOSITORY"
-            [[ "$(gh api "$endpoint/compare/$DISPATCH_SHA...$GITHUB_SHA" --jq .status)" == ahead ]]
-            workflow="$endpoint/contents/.github/workflows/production-subsonic.yml"
+            comparison="repos/$GITHUB_REPOSITORY/compare/$DISPATCH_SHA...$GITHUB_SHA"
+            [[ "$PHASE" == rollback && "$(gh api "$comparison" --jq .status)" == ahead ]]
+            workflow="repos/$GITHUB_REPOSITORY/contents/.github/workflows/production-subsonic.yml"
             [[ "$(gh api "$workflow?ref=$DISPATCH_SHA" --jq .sha)" == "$(gh api "$workflow?ref=$GITHUB_SHA" --jq .sha)" ]]
           fi
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DISPATCH_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DISPATCH_SHA"
   production:
+    name: Change and verify the production Subsonic route
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 15

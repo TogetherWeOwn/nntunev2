@@ -16,7 +16,6 @@ function pingResult(response, code) {
 }
 const isPrivate = response => ['private', 'no-store'].every(directive =>
   response.headers.get('cache-control')?.toLowerCase().split(',').map(part => part.trim()).includes(directive));
-
 function productionHttp(request, session, access, log) {
   async function send(label, path, { method = 'GET', headers, body, limit = 131072 } = {}) {
     const response = await request('https://' + DOMAIN + path, {
