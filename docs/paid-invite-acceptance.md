@@ -158,8 +158,10 @@ at the handoff.
    Use a `2024-12-18.acacia` test destination for the three events below.
    Verify the portal and that destination offline: capture
    `GET /v1/billing_portal/configurations/{id}` and `GET /v1/webhook_endpoints/{id}` with the same
-   staging test key, outside the repo, wrapped as `{environment, expected_portal, portal, webhook}`,
-   then run `NNTUNE_STRIPE_CONFIG_VERIFY=1 python3 -I -B .github/scripts/stripe_portal_webhook_verify.py < evidence.json`.
+   staging test key, outside the repo, wrapped as `{environment, expected_portal, portal, webhook}`
+   (take `expected_portal` from the deployed Worker's `STRIPE_PORTAL_CONFIGURATION`, not from the
+   capture), then run
+   `NNTUNE_STRIPE_CONFIG_VERIFY=1 python3 -I -B .github/scripts/stripe_portal_webhook_verify.py < config-evidence.json`.
    It refuses unless the portal is the configured active test one, with subscription changes disabled
    and cancellation at period end, and the destination is enabled at the staging
    `/v1/billing/webhook` URL with exactly `checkout.session.completed`, `invoice.paid` and

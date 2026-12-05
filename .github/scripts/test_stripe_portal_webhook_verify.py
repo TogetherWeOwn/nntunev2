@@ -78,6 +78,16 @@ class VerifyTest(unittest.TestCase):
             with self.subTest(code):
                 self.assertEqual(refused(mutate), code)
         self.assertEqual(refused(feat("subscription_cancel", "enabled", False)), "portal_cancel_mode")
+        for off in (None, 0, "false", "", []):
+            self.assertEqual(refused(feat("subscription_update", "enabled", off)),
+                             "portal_plan_change")
+        for mode in (0, 1, "false", None):
+            self.assertEqual(refused(lambda d: d["portal"].__setitem__("livemode", mode)), "portal_mode")
+            self.assertEqual(refused(lambda d: d["webhook"].__setitem__("livemode", mode)), "webhook_mode")
+        self.assertEqual(refused(lambda d: d["portal"].__setitem__("object", "billing_portal.session")),
+                         "portal_id")
+        self.assertEqual(refused(lambda d: d["webhook"].__setitem__("object", "event")), "webhook_shape")
+        self.assertEqual(refused(lambda d: d["webhook"].__setitem__("id", "we_1x-y")), "webhook_shape")
         self.assertEqual(refused(lambda d: d["portal"]["features"].pop("subscription_update")),
                          "portal_features")
         self.assertEqual(refused(lambda d: d["portal"].__setitem__("features", [])), "portal_features")
@@ -112,13 +122,20 @@ class VerifyTest(unittest.TestCase):
     def test_evidence_and_input_refusals(self):
         self.assertEqual(refused(lambda d: d.__setitem__("environment", "production")),
                          "environment_not_admitted")
+        for bad in (["staging"], {"a": 1}, None, 1):
+            self.assertEqual(refused(lambda d: d.__setitem__("environment", bad)),
+                             "environment_not_admitted")
         self.assertEqual(refused(lambda d: d.__setitem__("expected_portal", "bpc_")), "expected_portal")
+        self.assertEqual(refused(lambda d: d.__setitem__("expected_portal", PORTAL + "-x")),
+                         "expected_portal")
         self.assertEqual(refused(lambda d: d.__setitem__("extra", 1)), "evidence_fields")
         self.assertEqual(refused(lambda d: d.pop("webhook")), "evidence_fields")
         self.assertEqual(refused(lambda d: d["webhook"].__setitem__("secret", "whsec_x")),
                          "secret_in_evidence")
         self.assertEqual(refused(lambda d: d["portal"]["features"].__setitem__(
             "nested", {"a": [{"client_secret": "x"}]})), "secret_in_evidence")
+        self.assertEqual(refused(lambda d: d["webhook"].__setitem__("Secret", "x")),
+                         "secret_in_evidence")
         deep = current = {}
         for _ in range(12):
             current["a"] = {}
@@ -145,8 +162,8 @@ class VerifyTest(unittest.TestCase):
         handlers = repo_text("workers/api/src/handlers.rs")
         path = re.search(r'BILLING_WEBHOOK_PATH: &str = "([^"]+)"', handlers).group(1)
         self.assertEqual(verify.ENVIRONMENTS["staging"][1], "https://staging.nntune.com" + path)
-        for event in verify.EVENTS:
-            self.assertIn(f'"{event}"', handlers)
+        handled = re.findall(r'event\.event_type == "([^"]+)"', handlers.split("#[cfg(test)]")[0])
+        self.assertEqual(sorted(set(handled)), list(verify.EVENTS))
         docs = repo_text("docs/paid-invite-acceptance.md")
         for event in verify.EVENTS:
             self.assertIn(f"`{event}`", docs)

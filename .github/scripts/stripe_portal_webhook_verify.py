@@ -93,7 +93,8 @@ def verify_webhook(webhook, livemode, url):
 
 def verify(evidence):
     environment = evidence["environment"]
-    require(environment in ENVIRONMENTS, "environment_not_admitted")
+    require(isinstance(environment, str) and environment in ENVIRONMENTS,
+            "environment_not_admitted")
     livemode, url = ENVIRONMENTS[environment]
     require(matches(evidence["expected_portal"], PORTAL_ID), "expected_portal")
     verify_portal(evidence["portal"], evidence["expected_portal"], livemode)
