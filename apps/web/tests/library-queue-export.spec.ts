@@ -1,4 +1,5 @@
 import { expect, test, type Download, type Locator, type Page } from '@playwright/test';
+import { PLAYBACK_SPEED_STORAGE_KEY } from '../src/lib/player/playbackSpeed.js';
 import { createQueue, formatQueueM3U, formatQueueText } from '../src/lib/player/queue.js';
 
 /**
@@ -369,6 +370,9 @@ test('copy and download leave queue order, current track, checked selection, pla
 	await main(page).getByRole('checkbox', { name: 'Select Alpha 🌊', exact: true }).check();
 	const audio = page.getByTestId('audio-player');
 	await audio.evaluate((element: HTMLAudioElement) => { element.currentTime = 37.25; element.playbackRate = 1.5; });
+	// The native ratechange from setup persists the speed asynchronously.
+	await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), PLAYBACK_SPEED_STORAGE_KEY))
+		.toBe('1.5');
 	const before = await snapshot(page);
 	const mediaNode = await audio.elementHandle();
 	await copy.click();
