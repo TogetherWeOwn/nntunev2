@@ -540,8 +540,10 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           bash "$GITHUB_WORKSPACE/.github/scripts/check_staging_main.sh" "$GITHUB_SHA"
       - name: Deploy to staging
+        id: deploy
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
           PRIVATE_MUSIC_STAGING_JOURNEY: ${{ (vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' || needs.gate.outputs.private_trial_comparison == 'serial') && 'true' || 'false' }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -554,6 +556,10 @@ jobs:
             if [ "$PRIVATE_MUSIC_STAGING_JOURNEY" = true ]; then
             timeout -k 2s 30s python3 -I ../../.github/scripts/private_staging_evidence.py web > "$RUNNER_TEMP/staging-web-pin.json";
             fi
+      - &worker-startup
+        name: Record and check Worker startup time
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
+        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/check_worker_startup.py" --report-only "$GITHUB_JOB" "$RUNNER_TEMP/nntune-worker-startup.log"
       - name: Bind private Web deployment to this attempt
         id: private-pin
         if: vars.PRIVATE_MUSIC_STAGING_JOURNEY == 'true' || needs.gate.outputs.private_trial_comparison == 'serial'
@@ -1133,6 +1139,8 @@ jobs:
         id: deploy
         if: steps.config.outputs.configured == 'true' && steps.schema.outcome == 'success' && (needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success') && (!contains(fromJSON('["upload","all","app"]'), inputs.private_trial_identity_mode) || steps.trial-identity-secret.outcome == 'success') && (steps.fulfilment-arm.outputs.armed != 'true' || steps.music-source.outcome == 'success')
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env: &worker-startup-log
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -1164,6 +1172,7 @@ jobs:
               rm -- "$RUNNER_TEMP/$name"
             fi
           done
+      - *worker-startup
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record API deployment outcome
@@ -1414,12 +1423,14 @@ jobs:
         id: deploy
         if: steps.config.outputs.configured == 'true'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env: *worker-startup-log
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/mb
           command: deploy --env staging --var BUILD_SHA:${{ github.sha }}
+      - *worker-startup
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record mb deployment outcome
@@ -1700,12 +1711,14 @@ jobs:
         id: deploy
         if: steps.config.outputs.configured == 'true' && steps.config.outputs.enabled == 'true' && steps.hyperdrive.outcome == 'success' && needs.staging-mb.outputs.deployed == 'true'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        env: *worker-startup-log
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/ingest
           command: deploy --env staging --var BUILD_SHA:${{ github.sha }}
+      - *worker-startup
       # Always report the executed step outcomes, including safe config skips
       # and failures. A green job alone is not evidence of a deployed Worker.
       - name: Record ingest deployment outcome
@@ -1848,6 +1861,7 @@ jobs:
         if: needs.gate.outputs.private_trial_s3_scope == '' || steps.private-s3.outcome == 'success'
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
+          WRANGLER_LOG_PATH: ${{ runner.temp }}/nntune-worker-startup.log
           PRIVATE_PLAYBACK_STAGING_ENABLED: ${{ needs.gate.outputs.private_trial_prepare == 'bootstrap' && 'true' || needs.gate.outputs.private_trial_prepare == 'restore' && 'false' || vars.PRIVATE_PLAYBACK_STAGING_ENABLED }}
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -1864,6 +1878,7 @@ jobs:
           if [[ -f "$RUNNER_TEMP/private-staging-s3.json" ]]; then
             rm -- "$RUNNER_TEMP/private-staging-s3.json"
           fi
+      - *worker-startup
       - name: Record served Stream deployment identity
         id: identity
         run: |
