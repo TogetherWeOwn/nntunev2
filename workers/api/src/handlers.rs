@@ -9285,7 +9285,7 @@ where
 /// off, a test key, and a fresh account and checkout flight. The caller
 /// owns the clock and any cleanup if preparation is interrupted.
 ///
-/// `Unavailable` means the price is not a selectable test-mode mapping
+/// `Unavailable` means the price is not a selectable mapping of the worker's Stripe mode
 /// (or the binding is otherwise inconsistent), the account already holds
 /// a live subscription, or the stored row is an unknown provider state
 /// failing closed: no Stripe call is made, and new purchases stay
@@ -14476,6 +14476,8 @@ pub(crate) mod tests {
         /// Customer-create log `(user_id, test_clock)` for the seam assert.
         customers_created: RefCell<Vec<(Option<String>, Option<String>)>>,
         portal_reply: RefCell<Option<crate::stripe::PortalSession>>,
+        /// Stripe mode stamped on the customers and sessions it mints.
+        livemode: std::cell::Cell<bool>,
         /// Checkout sessions minted through `create_checkout_session`.
         sessions_created: RefCell<usize>,
         /// Cancel destinations supplied when minting Checkout sessions.
@@ -14564,7 +14566,7 @@ pub(crate) mod tests {
                 let (livemode, test_clock) = self
                     .customer_reply
                     .take()
-                    .map_or((false, req.test_clock), |(live, clock)| {
+                    .map_or((self.livemode.get(), req.test_clock), |(live, clock)| {
                         (live, clock.map(str::to_string))
                     });
                 Ok(crate::stripe::Customer {
@@ -14614,7 +14616,7 @@ pub(crate) mod tests {
                     subscription: None,
                     url: Some(url),
                     client_reference_id: Some(req.operation_id.clone()),
-                    livemode: false,
+                    livemode: self.livemode.get(),
                 };
                 self.sessions_by_op
                     .borrow_mut()
@@ -15201,6 +15203,7 @@ pub(crate) mod tests {
         h.config.stripe_livemode = true;
         h.config.invites_required = true;
         h.config.paid_invite_billing = true;
+        h.stripe.livemode.set(true);
         seed_billing_user(&h, "u1");
         for binding in h.store.billing_bindings.borrow_mut().iter_mut() {
             binding.livemode = true;
@@ -15235,6 +15238,67 @@ pub(crate) mod tests {
         let resp = h.call_webhook(&body, Some(sign(&body, BILLING_NOW)));
         assert_eq!(resp.status, 500, "refused retrieval retries, never acks");
         assert!(live_for(&h, "u1").is_none() && h.store.invoice_history.borrow().is_empty());
+    }
+
+    #[test]
+    fn live_configured_worker_sells_only_live_prices_and_portal_sessions() {
+        let h = live_stripe_harness();
+        let cookie = cookie_of(&block_on(h.ctx().start_session("u1")).unwrap());
+        h.store.plans.borrow_mut().push(PlanRow {
+            id: PLAN_PLUS.into(),
+            price_cents: 800,
+            stream_hours_month: 100,
+            max_concurrent_streams: 1,
+        });
+        let selectable = |h: &Harness| {
+            let reply = billing_get(h, "/v1/plans", Some(cookie.clone()));
+            serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["plans"][0]
+                ["selectable"]
+                .as_bool()
+        };
+        let buy = |h: &Harness| {
+            let body = serde_json::json!({"planId": "plus"}).to_string();
+            h.call_full(
+                "POST",
+                paid_invite_billing::CHECKOUT,
+                Some(body),
+                Some(cookie.clone()),
+                Some(ORIGIN),
+            )
+        };
+        // Live bindings sell; test-mode bindings never do on a live worker.
+        assert_eq!(selectable(&h), Some(true));
+        assert_eq!(buy(&h).status, 200);
+        assert_eq!(*h.stripe.sessions_created.borrow(), 1);
+        let test_bindings = test_bindings();
+        h.store.billing_bindings.replace(test_bindings);
+        assert_eq!(selectable(&h), Some(false));
+        assert_eq!(buy(&h).status, 400);
+        assert_eq!(*h.stripe.sessions_created.borrow(), 1);
+
+        // The portal accepts a live-mode session and refuses a test one.
+        h.store
+            .billing_customers
+            .borrow_mut()
+            .insert("u1".into(), "cus_test_1".into());
+        let portal = |livemode| {
+            h.stripe
+                .portal_reply
+                .replace(Some(crate::stripe::PortalSession {
+                    customer: "cus_test_1".into(),
+                    livemode,
+                    url: "https://billing.stripe.com/p/session_fixture".into(),
+                }));
+            let reply = h.call_full(
+                "POST",
+                paid_invite_billing::PORTAL,
+                Some("{}".into()),
+                Some(cookie.clone()),
+                Some(ORIGIN),
+            );
+            reply.status
+        };
+        assert_eq!((portal(true), portal(false)), (200, 503));
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Hand-rolled Stripe client for the api worker (test mode only, no SDK).
+//! Hand-rolled Stripe client for the api worker (no SDK; test mode unless
+//! `STRIPE_LIVEMODE=1`).
 //!
 //! Pure Rust, native + wasm32, NO Worker runtime imports — same constraint
 //! as `auth` / `vault` / `session` / `rate_limit` / `plan_limits` /
@@ -24,9 +25,9 @@
 //! - `DELETE /v1/subscriptions/{id}` (reconcile paths that must confirm
 //!   terminal state).
 //!
-//! Auth: bearer test secret key (`sk_test_...`, validated by
-//! [`valid_secret_key`]; `sk_live_` and everything else is refused at
-//! config load, never at request time). Every request pins
+//! Auth: bearer secret key of the expected mode (`sk_test_...` by default,
+//! validated by [`valid_secret_key_for`]; the other prefix and everything
+//! else is refused at config load, never at request time). Every request pins
 //! [`STRIPE_API_VERSION`] in the `Stripe-Version` header. The idempotency
 //! key on session creation derives from the billing operation id
 //! ([`checkout_idempotency_key`]), so a retried creation converges.
@@ -83,10 +84,9 @@ pub const STRIPE_SIGNATURE_HEADER: &str = "stripe-signature";
 
 // --- Secret validation ---------------------------------------------------------
 
-/// True iff `key` is an acceptable Stripe bearer secret for this worker:
-/// a test-mode key only. `sk_live_` (and restricted/live-adjacent,
-/// empty, or blank shapes) is refused — at config load, never per
-/// request — so a live key can never be staged into serving traffic.
+/// True iff `key` is an acceptable test-mode bearer secret (the default
+/// mode). `sk_live_` (and restricted/live-adjacent, empty, or blank
+/// shapes) is refused — at config load, never per request.
 pub fn valid_secret_key(key: &str) -> bool {
     valid_secret_key_for(key, false)
 }

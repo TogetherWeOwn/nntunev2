@@ -1422,7 +1422,9 @@ mode: no workflow sets `STRIPE_LIVEMODE`, so the Worker accepts only `sk_test_`
 keys and refuses live objects. An exact `STRIPE_LIVEMODE=1` flips the whole
 admission (key prefix, events, sessions, subscriptions, invoices and
 `plan_prices` rows must all be live) and is reserved for the live-launch
-release task.
+release task. Flip it only on a database with no test-mode billing rows: stored
+subscriptions, customers and operations carry no mode, so test rows would still
+grant plans, hold the live slot and fail the hourly sweep.
 
 The operator puts `STRIPE_SECRET_KEY` (test mode) and `STRIPE_WEBHOOK_SECRET`
 in the staging API Worker's secret custody; the deploy never writes them. Put
