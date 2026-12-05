@@ -2470,17 +2470,12 @@ where
         Ok(_) => return not_found(),
         Err(response) => return response,
     };
-    if ctx
-        .cfg
-        .private_listening
-        .as_ref()
-        .is_none_or(|cohort| {
-            cohort.owner_user_id != actor.user_id
-                || ctx.now >= cohort.expires_at
-                || cohort.library_scope.is_none()
-                || cohort.invite_ids.is_empty()
-        })
-    {
+    if ctx.cfg.private_listening.as_ref().is_none_or(|cohort| {
+        cohort.owner_user_id != actor.user_id
+            || ctx.now >= cohort.expires_at
+            || cohort.library_scope.is_none()
+            || cohort.invite_ids.is_empty()
+    }) {
         return not_found();
     }
     match plan.publish(env, req.body).await {
