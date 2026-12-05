@@ -75,6 +75,7 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
   publish('Use these rows as a baseline only when the closing web build verification appears.\n');
   publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
   publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
+  const composition: string[] = [];
 
   const account = await tryMintTestAccount(request, baseURL).catch(() => null);
   let withinTargets = true;
@@ -109,9 +110,14 @@ test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser,
       const result = cwvSampleResult(sample);
       withinTargets &&= result === 'within targets';
       const label = result === 'incomplete' ? `${result} (${sample.stage})` : result;
+      composition.push(`| ${path} | ${Object.entries(sample.byType ?? {}).sort((a, b) => b[1] - a[1]).map(([type, bytes]) => `${type} ${bytes}`).join(', ') || 'unavailable'} |`);
       publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${label} |`);
     }
   }
+
+  publish('\n| Route | Page gzip B by resource type |');
+  publish('| --- | --- |');
+  composition.forEach(publish);
 
   if (await servingBuild() !== opening) {
     publish('\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');

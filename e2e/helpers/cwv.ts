@@ -42,6 +42,8 @@ export function emptyCwvSample() {
     LCP: null as number | null,
     INP: null as number | null,
     CLS: null as number | null,
+    // Gzip bytes by resource type, so a run shows what the weight is made of.
+    byType: undefined as Record<string, number> | undefined,
   };
 }
 
@@ -71,6 +73,7 @@ async function gzipWeight(requests: readonly Request[], pageUrl: URL, proxyRespo
   let pageGzip = 0;
   let jsGzip = 0;
   let decodedBytes = 0;
+  const byType: Record<string, number> = {};
   for (const request of requests) {
     const response = await request.response();
     if (!response) return null;
@@ -104,9 +107,10 @@ async function gzipWeight(requests: readonly Request[], pageUrl: URL, proxyRespo
     if (!body.byteLength) continue;
     const bytes = gzipSync(body, { level: 9 }).byteLength;
     pageGzip += bytes;
+    byType[request.resourceType()] = (byType[request.resourceType()] ?? 0) + bytes;
     if (request.resourceType() === 'script') jsGzip += bytes;
   }
-  return pageGzip > 0 && jsGzip > 0 ? { pageGzip, jsGzip } : null;
+  return pageGzip > 0 && jsGzip > 0 ? { pageGzip, jsGzip, byType } : null;
 }
 
 export async function measureColdPage(
