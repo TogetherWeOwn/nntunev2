@@ -354,18 +354,13 @@ export async function checkFeatureApi(api, env, armed) {
   return live;
 }
 
-// Check health at the exact build and, when armed, ingest authority; distinguish app auth from the edge.
+// Through the Access service token while Access guards the apex: health at the exact build and, when armed, ingest authority.
 export async function smokeApex(env, armed, request = fetch, wait = delay) {
   const base = 'https://' + DOMAIN;
   const healthPath = '/healthz';
   const ingestPath = '/v1/ingest/sessions';
-  const protectedEdge = await verifyProductionAccessDenial(base, armed ? ingestPath : healthPath)
-    .then(() => true, () => false);
-  let headers = {};
-  if (protectedEdge) {
-    const { id, secret } = productionSmokeAccess(env);
-    headers = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret };
-  }
+  const access = await verifyProductionAccessDenial(base, armed ? ingestPath : healthPath).then(() => productionSmokeAccess(env), () => null);
+  const headers = access ? { 'CF-Access-Client-Id': access.id, 'CF-Access-Client-Secret': access.secret } : {};
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
       const health = await request(base + healthPath, { headers, redirect: 'manual', cache: 'no-store',

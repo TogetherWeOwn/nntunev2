@@ -460,7 +460,7 @@ test('every mode needs the accepted SHA, phase, first attempt and production zon
   await assert.rejects(featureArm('deploy:arm', accepted, { api }), /Unsupported feature mode/);
 });
 
-test('disarmed apex smoke probes healthz for Access and checks the exact build there', async (t) => {
+test('disarmed apex smoke checks Access and the exact build on healthz only', async (t) => {
   const access = { PRODUCTION_ACCESS_CLIENT_ID: 'a'.repeat(32) + '.access', PRODUCTION_ACCESS_CLIENT_SECRET: 'b'.repeat(64),
     DEPLOY_SHA: sha };
   const anonymous = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 302,
@@ -476,7 +476,6 @@ test('disarmed apex smoke probes healthz for Access and checks the exact build t
 
   await assert.rejects(smokeApex(access, false,
     async () => Response.json({ ok: true, build_sha: 'f'.repeat(40) }), now), /apex smoke failed/);
-  // After the public edge cutover the anonymous probe succeeds and the smoke sends no Access token.
   anonymous.mock.mockImplementation(async () => Response.json({ ok: true, build_sha: sha }));
   await smokeApex(access, false, request, now);
   assert.equal(request.mock.calls.at(-1).arguments[1].headers['CF-Access-Client-Id'], undefined);
@@ -490,8 +489,7 @@ test('armed apex smoke checks the public API build, 401 without a bearer and 403
     const now = async () => {};
     const json = (status, body) => new Response(JSON.stringify(body), { status });
     const apex = (scoped, lookup = json(404, { error: 'not_found' })) => async (url, init) => {
-      assert.equal(init.headers['CF-Access-Client-Id'], undefined);
-      assert.equal(init.headers['CF-Access-Client-Secret'], undefined);
+      assert.deepEqual([init.headers['CF-Access-Client-Id'], init.headers['CF-Access-Client-Secret']], [undefined, undefined]);
       if (url.endsWith('/healthz')) return json(200, { ok: true, build_sha: sha });
       if (!init.headers.authorization) return json(401, { error: 'unauthenticated' });
       return init.method === 'GET' ? lookup : scoped;
