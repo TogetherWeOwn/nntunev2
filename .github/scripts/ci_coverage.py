@@ -16,13 +16,14 @@ MIRROR = {"mb-import", "mb-import-etl", "rust-mb", "rust-test"}
 # API and Ingest compile together and share SQL; MB and the workspace read
 # their wire contracts. Ingest reads Stream vectors and Repair deadlines.
 # The Stream Wasm test imports Ingest fixtures. Offline E2E tests check API,
-# Ingest and Stream contracts and the MB import image.
+# Ingest and Stream contracts and the MB import image. The API Postgres retry
+# suite runs the Stream meter batch emitter.
 AREAS = {
     "workers/api": API,
     "workers/ingest": API | {"rust-wasm"},
     "workers/mb": MIRROR | RELEASE,
     "workers/repair": {"repair-container", "rust-repair", "rust-ingest", "rust-mb"} | RELEASE,
-    "workers/stream": {"e2e-lint", "rust-ingest", "rust-mb", "rust-test", "rust-wasm"} | RELEASE,
+    "workers/stream": {"api-migrations", "e2e-lint", "rust-ingest", "rust-mb", "rust-test", "rust-wasm"} | RELEASE,
     "workers/transcode": {"rust-transcode", "transcode-container"} | RELEASE,
     "workers/youtube": {"rust-test", "rust-wasm", "worker-wasm-budget"},
     "workers/observability": {"tail-projection"},

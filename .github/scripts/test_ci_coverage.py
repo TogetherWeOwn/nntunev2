@@ -72,7 +72,7 @@ class CoverageTests(unittest.TestCase):
                  WEB | {"api", "api-migrations", "e2e-lint", "rust-ingest", "rust-test", "rust-mb", "rust-wasm",
                         "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/stream/src/api_error.rs"],
-                 {"e2e-lint", "rust-ingest", "rust-wasm", "rust-test", "rust-mb",
+                 {"api-migrations", "e2e-lint", "rust-ingest", "rust-wasm", "rust-test", "rust-mb",
                   "worker-release-builds", "worker-wasm-budget"}),
                 (["workers/repair/src/runtime.rs"],
                  {"rust-repair", "rust-ingest", "rust-mb", "repair-container",
@@ -185,6 +185,8 @@ class CoverageTests(unittest.TestCase):
             "workers/ingest/tests/fixtures/staging_s3_credentials.cjs": "rust-wasm",
             # The Ingest acceptance test compiles the Stream identity vectors.
             "workers/stream/tests/support/segment_identity_vectors.rs": "rust-ingest",
+            # The API Postgres retry suite runs an ignored Stream test to emit meter batches.
+            "workers/stream/tests/play_route_acceptance.rs": "api-migrations",
             # The E2E offline contract tests read these files directly.
             "workers/stream/src/grant.rs": "e2e-lint",
             "workers/api/src/native_rest.rs": "e2e-lint",
