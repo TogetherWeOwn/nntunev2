@@ -1173,6 +1173,18 @@ const SEARCH_SQL: &str = "WITH hits AS (\
      FROM hits h JOIN mb_release r ON r.mbid = h.mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid \
      ORDER BY length(r.title) ASC, r.title ASC, r.mbid ASC LIMIT $2";
+pub(crate) const COMPACT_SEARCH_SQL: &str = "
+    WITH hits AS (
+        (SELECT mbid FROM mb_pruned.mb_release_like($1) AS hit(mbid) LIMIT $3)
+        UNION
+        (SELECT r.mbid FROM mb_pruned.mb_artist_like($1) a
+         CROSS JOIN LATERAL mb_pruned.mb_linked_releases(a.mbid, 'artist') AS r(mbid)
+         LIMIT $3)
+    )
+    SELECT r.mbid::text, r.title, a.name AS artist_name, r.year
+    FROM mb_pruned.mb_release_lookup(ARRAY(SELECT mbid FROM hits)) r
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true
+    ORDER BY length(r.title), r.title, r.mbid LIMIT $2";
 
 fn release_hit(row: &Row) -> Result<ReleaseHit, StoreError> {
     Ok(ReleaseHit {
@@ -1194,7 +1206,7 @@ pub async fn search_releases_on(
         .map_err(|_| StoreError)?;
     let rows = tx
         .query_typed(
-            SEARCH_SQL,
+            tx.mirror_statement(SEARCH_SQL, COMPACT_SEARCH_SQL),
             &[
                 (&pattern, Type::TEXT),
                 (&SEARCH_MAX, Type::INT8),
@@ -1217,6 +1229,17 @@ const RELEASE_TRACKS_SQL: &str = "SELECT t.recording_mbid::text AS recording_mbi
      FROM mb_track t JOIN mb_recording rec ON rec.mbid = t.recording_mbid \
      WHERE t.release_mbid = $1::text::uuid \
      ORDER BY t.medium_no ASC, t.track_no ASC, rec.mbid ASC LIMIT $2";
+pub(crate) const COMPACT_RELEASE_TRACKS_SQL: &str = "
+    WITH tracks AS MATERIALIZED (
+        SELECT recording_mbid, medium_no, track_no
+        FROM mb_pruned.mb_tracks_for_release($1::text::uuid)
+        ORDER BY medium_no, track_no, recording_mbid LIMIT $2
+    )
+    SELECT t.recording_mbid::text, rec.title, rec.duration_ms, t.medium_no, t.track_no
+    FROM tracks t
+    JOIN mb_pruned.mb_recording_lookup(ARRAY(SELECT DISTINCT recording_mbid FROM tracks)) rec
+      ON rec.mbid = t.recording_mbid
+    ORDER BY t.medium_no, t.track_no, t.recording_mbid";
 
 /// One release and its tracklist, or `None` when the mirror lacks it.
 pub async fn release_on(
@@ -1227,7 +1250,10 @@ pub async fn release_on(
         return Ok(None);
     }
     let Some(release) = mirror
-        .query_typed_opt(RELEASE_SQL, &[(&mbid, Type::TEXT)])
+        .query_typed_opt(
+            mirror.mirror_statement(RELEASE_SQL, crate::catalogue_compact::RELEASE),
+            &[(&mbid, Type::TEXT)],
+        )
         .await
         .map_err(|_| StoreError)?
     else {
@@ -1235,7 +1261,7 @@ pub async fn release_on(
     };
     let tracks = mirror
         .query_typed(
-            RELEASE_TRACKS_SQL,
+            mirror.mirror_statement(RELEASE_TRACKS_SQL, COMPACT_RELEASE_TRACKS_SQL),
             &[(&mbid, Type::TEXT), (&RELEASE_TRACKS_MAX, Type::INT8)],
         )
         .await
@@ -1258,6 +1284,11 @@ pub async fn release_on(
 const RECORDING_TARGET_SQL: &str = "SELECT rec.title, a.name AS artist_name FROM mb_recording rec \
      LEFT JOIN mb_release r ON r.mbid = rec.release_mbid \
      LEFT JOIN mb_artist a ON a.mbid = r.artist_mbid WHERE rec.mbid = $1::text::uuid";
+pub(crate) const COMPACT_RECORDING_TARGET_SQL: &str = "
+    SELECT rec.title, a.name AS artist_name
+    FROM mb_pruned.mb_recording_lookup(ARRAY[$1::text::uuid]) rec
+    LEFT JOIN LATERAL mb_pruned.mb_release_lookup(ARRAY[rec.release_mbid]) r ON true
+    LEFT JOIN LATERAL mb_pruned.mb_artist_lookup(ARRAY[r.artist_mbid]) a ON true";
 
 /// Resolve a target's display text from the mirror; `None` when unknown.
 pub async fn resolve_target_on(
@@ -1269,8 +1300,12 @@ pub async fn resolve_target_on(
         return Ok(None);
     }
     let sql = match kind {
-        TargetKind::Recording => RECORDING_TARGET_SQL,
-        TargetKind::Release => RELEASE_SQL,
+        TargetKind::Recording => {
+            mirror.mirror_statement(RECORDING_TARGET_SQL, COMPACT_RECORDING_TARGET_SQL)
+        }
+        TargetKind::Release => {
+            mirror.mirror_statement(RELEASE_SQL, crate::catalogue_compact::RELEASE)
+        }
     };
     let Some(row) = mirror
         .query_typed_opt(sql, &[(&mbid, Type::TEXT)])

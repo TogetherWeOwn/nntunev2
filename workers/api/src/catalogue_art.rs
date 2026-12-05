@@ -126,8 +126,13 @@ async fn authorized_target(
             Kind::Artist => "artist_mbid",
         };
         let mirror = store.connect_mirror().await?;
+        let selection = if mirror.compact_mirror() {
+            format!("SELECT 1 FROM mb_pruned.mb_release_lookup($2::text[]::uuid[]) WHERE {filter} = $1::text::uuid LIMIT 1")
+        } else {
+            format!("SELECT 1 FROM mb_release WHERE {filter} = $1::text::uuid AND mbid = ANY($2::text[]::uuid[]) LIMIT 1")
+        };
         mirror.query_typed_opt(
-            &format!("SELECT 1 FROM mb_release WHERE {filter} = $1::text::uuid AND mbid = ANY($2::text[]::uuid[]) LIMIT 1"),
+            &selection,
             &[(&id, Type::TEXT), (&releases, Type::TEXT_ARRAY)],
         ).await.map(|row| row.is_some()).map_err(|_| StoreError)
     }, TOTAL_TIMEOUT_MS).await
@@ -507,7 +512,10 @@ pub(super) async fn enrich_private_entries(
     };
     let Ok(rows) = db
         .query_typed(
-            crate::catalogue::library_releases_statement(),
+            db.mirror_statement(
+                crate::catalogue::library_releases_statement(),
+                crate::catalogue_compact::LIBRARY_RELEASES,
+            ),
             &[(&ids, Type::TEXT_ARRAY)],
         )
         .await
