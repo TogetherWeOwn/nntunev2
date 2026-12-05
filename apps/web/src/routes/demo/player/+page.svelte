@@ -108,8 +108,6 @@
 	);
 	let restored = $state(false);
 	let audioEl: HTMLAudioElement | undefined = $state();
-	let preloadMetadata = $state(false);
-	let pendingSeek: { element: HTMLAudioElement; position: number } | undefined;
 	let sound = $state.raw<SoundPreference & { restricted?: boolean }>({ volume: 1, muted: false });
 	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
 
@@ -620,7 +618,6 @@
 			if (!element || !resumeStore) return;
 			const saved = resumeStore.positionFor(trackId);
 			if (saved === null) return;
-			preloadMetadata = true;
 			try {
 				element.currentTime = saved;
 			} catch {
@@ -699,7 +696,6 @@
 		return {
 			destroy() {
 				stopObserving();
-				if (pendingSeek?.element === node) pendingSeek = undefined;
 				// The action tears down on every swap and on unmount, before
 				// the source unloads: persist from this node while it holds time.
 				persistPosition(trackId, node);
@@ -741,14 +737,8 @@
 		// element during dispatch; the identity check below fences the rest.
 		const target = event.currentTarget as HTMLAudioElement;
 		if (!timeEventForCurrent(target)) return;
-		const duration = target.duration;
-		if (pendingSeek?.element === target && target.readyState >= target.HAVE_METADATA) {
-			const { position } = pendingSeek;
-			pendingSeek = undefined;
-			applySeek(target, position, duration);
-		}
 		trackTime = target.currentTime;
-		trackDuration = duration;
+		trackDuration = target.duration;
 	}
 
 	// Any source replacement (track change, retry revision, queue clear or
@@ -806,7 +796,6 @@
 
 	function handleError(event: Event): void {
 		if (!eventForCurrent(event) || status === 'ended' || status === 'empty') return;
-		pendingSeek = undefined;
 		// Invalidate any still-pending play fulfillment before exposing error.
 		playback.pause();
 		status = 'error';
@@ -993,6 +982,13 @@
 		}
 	}
 
+	function seekShortcut(deltaSeconds: number): void {
+		const el = audioEl;
+		if (!el) return;
+		const max = Number.isFinite(el.duration) ? el.duration : Number.POSITIVE_INFINITY;
+		el.currentTime = Math.min(Math.max(0, el.currentTime + deltaSeconds), max);
+	}
+
 	// Mount and keyed replacements apply before playback's tick resolves.
 	// Native events use the same equality-guarded path: no setter feedback.
 	function updateSound(preference: SoundPreference, element = audioEl, persist = true): void {
@@ -1007,36 +1003,62 @@
 		sound = actual;
 	}
 
-	// Buttons and shortcuts share the current element and media bounds.
-	// A cold seek starts metadata loading and keeps its target on that element.
-	function requestSeek(deltaSeconds: number | null): void {
+	// Usable-media gate shared by the jump, restart and keyboard seeks:
+	// the current element is read at activation and unusable media (no
+	// current track, stale source, non-finite or negative time, non-finite
+	// or non-positive duration) refuses quietly instead of throwing through
+	// the UI or reporting a seek that never happened.
+	function seekCoordinates(): { element: HTMLAudioElement } | null {
 		const el = audioEl;
-		if (!el || !current) return;
+		if (!el || !current) return null;
 		try {
 			// Same-task navigation changes the queue before the keyed element
 			// swaps: a src mismatch is the previous track, never seek it.
-			if (el.getAttribute('src') !== current.streamUrl) return;
-			const position = el.currentTime;
-			if (!Number.isFinite(position) || position < 0) return;
-			const duration = el.duration;
-			const base = pendingSeek?.element === el ? pendingSeek.position : position;
-			const target = deltaSeconds === null ? 0 : Math.max(0, base + deltaSeconds);
-			preloadMetadata = true;
-			if (Number.isNaN(duration) && el.readyState === el.HAVE_NOTHING && !el.error) {
-				pendingSeek = { element: el, position: target };
-				return;
-			}
-			pendingSeek = undefined;
-			applySeek(el, target, duration);
+			if (el.getAttribute('src') !== current.streamUrl) return null;
 		} catch {
-			// An unreadable element is unusable media.
+			return null;
+		}
+		let position = Number.NaN;
+		let bound = Number.NaN;
+		try {
+			position = el.currentTime;
+			bound = el.duration;
+		} catch {
+			// An unreadable element is unusable media: refuse below.
+		}
+		if (
+			!Number.isFinite(position) ||
+			position < 0 ||
+			!Number.isFinite(bound) ||
+			bound <= 0
+		)
+			return null;
+		return { element: el };
+	}
+
+	// Visible jump controls share the keyboard relative-seek path above:
+	// SEEK_SECONDS stays the single step source and the gate above fences
+	// unusable media before the write.
+	function seekButton(deltaSeconds: number): void {
+		if (!seekCoordinates()) return;
+		try {
+			seekShortcut(deltaSeconds);
+		} catch {
+			// A non-seekable element refuses the assignment; keep the
+			// previous position instead of throwing through the UI.
 		}
 	}
 
-	function applySeek(element: HTMLAudioElement, position: number, duration: number): void {
-		if (!Number.isFinite(duration) || duration <= 0) return;
+	// Restart seeks the current element to zero through the same validated
+	// gate: it reads the live element at activation (never a cached one, so
+	// a source swap between renders cannot mistarget), preserves
+	// paused/playing intent and rate by touching nothing but currentTime,
+	// and never advances tracks, calls play, or records accounting.
+	function restartCurrent(): void {
+		const coords = seekCoordinates();
+		if (!coords) return;
 		try {
-			element.currentTime = Math.min(position, duration);
+			coords.element.currentTime = 0;
 		} catch {
 			// A non-seekable element refuses the assignment; keep the
 			// previous position instead of throwing through the UI.
@@ -1160,13 +1182,13 @@
 				break;
 			case 'seek-back':
 				// Same validated/clamped gate as the visible jump controls.
-				requestSeek(-SEEK_SECONDS);
+				seekButton(-SEEK_SECONDS);
 				break;
 			case 'seek-forward':
-				requestSeek(SEEK_SECONDS);
+				seekButton(SEEK_SECONDS);
 				break;
 			case 'restart-track':
-				requestSeek(null);
+				restartCurrent();
 				break;
 			case 'toggle-mute':
 				toggleMuteShortcut();
@@ -1465,7 +1487,6 @@
 			}
 			queue = selectTrack(queue, index);
 			const startAt = parseTimestampParam(params.get('t')) ?? 0;
-			if (startAt > 0) preloadMetadata = true;
 			void tick().then(() => {
 				if (current?.id !== shared.id || !audioEl) return;
 				try {
@@ -1604,9 +1625,8 @@
 			use:releaseAudio={current?.id}
 			data-testid="demo-audio"
 			src={current?.streamUrl}
-			preload={preloadMetadata ? 'metadata' : 'none'}
+			preload="metadata"
 			controls
-			onfocusin={() => { preloadMetadata = true; }}
 			onplay={handlePlay}
 			onplaying={handlePlaying}
 			onpause={handlePause}
@@ -1667,7 +1687,7 @@
 			<button
 				type="button"
 				data-testid="player-seek-back"
-				onclick={() => requestSeek(-SEEK_SECONDS)}
+				onclick={() => seekButton(-SEEK_SECONDS)}
 				disabled={!current}
 			>
 				Back 10 seconds
@@ -1675,7 +1695,7 @@
 			<button
 				type="button"
 				data-testid="player-seek-forward"
-				onclick={() => requestSeek(SEEK_SECONDS)}
+				onclick={() => seekButton(SEEK_SECONDS)}
 				disabled={!current}
 			>
 				Forward 10 seconds
@@ -1684,7 +1704,7 @@
 		<!-- Own row like the jump pair above: three transport buttons in one
 		     row would overflow the 360px viewport. -->
 		<div>
-			<button type="button" data-testid="player-restart" onclick={() => requestSeek(null)} disabled={!current}>
+			<button type="button" data-testid="player-restart" onclick={restartCurrent} disabled={!current}>
 				Restart track
 			</button>
 		</div>
@@ -1697,7 +1717,6 @@
 	<div>
 		<form
 			class="goto-form"
-			onfocusin={() => { preloadMetadata = true; }}
 			onsubmit={(event) => {
 				event.preventDefault();
 				submitGotoTime();

@@ -356,7 +356,7 @@ describe('design tokens: new layer presence', () => {
 		}
 	});
 
-	it('self-hosted typeface: three Figtree weights share one variable file', () => {
+	it('self-hosted typeface: three Figtree weights with self paths and swap', () => {
 		const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
 		expect(faces, 'three @font-face blocks').toHaveLength(3);
 		for (const weight of ['400', '700', '800']) {
@@ -364,7 +364,7 @@ describe('design tokens: new layer presence', () => {
 			expect(face, `weight ${weight} declared`).toBeTruthy();
 			expect(face).toMatch(/font-family:\s*'Figtree'/);
 			expect(face).toMatch(/font-display:\s*swap/);
-			expect(face).toMatch(/src:\s*url\('\/fonts\/figtree-latin-wght-normal\.woff2'\)/);
+			expect(face).toMatch(new RegExp(`src:\\s*url\\('/fonts/figtree-latin-${weight}-normal\\.woff2'\\)`));
 		}
 		expect(dark.get('--nt-font')).toMatch(/^'Figtree',\s*system-ui/);
 	});

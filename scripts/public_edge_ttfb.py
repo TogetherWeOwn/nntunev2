@@ -17,7 +17,7 @@ ROUTES = {
     CONTROL: {"text/plain"},
     "/": {"text/html"},
     "/login": {"text/html"},
-    "/fonts/figtree-latin-wght-normal.woff2": {"font/woff2", "application/font-woff2"},
+    "/fonts/figtree-latin-400-normal.woff2": {"font/woff2", "application/font-woff2"},
 }
 WRITE_OUT = "\t".join((
     "%{http_code}", "%{time_pretransfer}", "%{time_starttransfer}",

@@ -91,15 +91,15 @@
  */
 
 /* Self-hosted Figtree (open font licence), latin subset, weights 400/700/800.
- * The faces share one variable file, with matching restricted to the design
- * weights. The --nt-font stack keeps text visible while the font loads.
+ * Files ship under /fonts so the font-src self policy holds; the --nt-font
+ * stack falls back to system-ui when a file is missing, so text never blocks.
  */
 @font-face {
 	font-family: 'Figtree';
 	font-style: normal;
 	font-weight: 400;
 	font-display: swap;
-	src: url('/fonts/figtree-latin-wght-normal.woff2') format('woff2');
+	src: url('/fonts/figtree-latin-400-normal.woff2') format('woff2');
 }
 
 @font-face {
@@ -107,7 +107,7 @@
 	font-style: normal;
 	font-weight: 700;
 	font-display: swap;
-	src: url('/fonts/figtree-latin-wght-normal.woff2') format('woff2');
+	src: url('/fonts/figtree-latin-700-normal.woff2') format('woff2');
 }
 
 @font-face {
@@ -115,7 +115,7 @@
 	font-style: normal;
 	font-weight: 800;
 	font-display: swap;
-	src: url('/fonts/figtree-latin-wght-normal.woff2') format('woff2');
+	src: url('/fonts/figtree-latin-800-normal.woff2') format('woff2');
 }
 
 /* Theme-independent tokens: type, space aliases, radii, sizes, motion. */

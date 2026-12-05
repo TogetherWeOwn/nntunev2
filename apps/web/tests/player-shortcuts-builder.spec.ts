@@ -184,23 +184,18 @@ for (const shiftKey of [false, true]) {
 	}
 }
 
-test('a cold seek button loads metadata and later seeks clamp at the media bounds', async ({ page }) => {
+test('seek clamps at the media bounds instead of overshooting', async ({ page }) => {
 	await page.addInitScript(() => {
 		sessionStorage.removeItem('nntune:demo-queue:v1');
 	});
-	const mediaRequests: string[] = [];
-	page.on('request', (request) => {
-		if (request.resourceType() === 'media') mediaRequests.push(request.url());
-	});
 	await page.goto('/demo/player');
 	const audio = page.getByTestId('demo-audio');
-	await expect(page.locator('html[data-hydrated]')).toHaveCount(1);
-	await expect(audio).toHaveAttribute('preload', 'none');
-	await page.waitForLoadState('networkidle');
-	expect(mediaRequests).toEqual([]);
-	await page.getByRole('button', { name: 'Forward 10 seconds', exact: true }).click();
-	await expect(audio).toHaveAttribute('preload', 'metadata');
-	await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeCloseTo(10, 0);
+	await audio.evaluate((el: HTMLAudioElement) => {
+		if (el.readyState >= 1) return;
+		return new Promise<void>((resolve) =>
+			el.addEventListener('loadedmetadata', () => resolve(), { once: true })
+		);
+	});
 	const duration = await audio.evaluate((el: HTMLAudioElement) => el.duration);
 	expect(duration).toBeGreaterThan(13);
 	await audio.evaluate((el: HTMLAudioElement, target: number) => {

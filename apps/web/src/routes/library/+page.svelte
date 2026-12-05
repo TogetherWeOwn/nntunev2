@@ -72,7 +72,7 @@
 	import ShuffleUpcoming from '#lib/player/ShuffleUpcoming.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LibraryQueueHost from './LibraryQueueHost.svelte';
-	import type ContextMenu from '#lib/interactions/ContextMenu.svelte';
+	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
 	import QueueExport from '#lib/player/QueueExport.svelte';
@@ -383,28 +383,7 @@
 	const copyFavoritesText = favoritesExport.copy;
 	const downloadFavoritesM3U = favoritesExport.downloadM3U;
 
-	let trackMenu = $state.raw<MenuRequest | null>(null);
-	let TrackMenu = $state.raw<typeof ContextMenu>();
-	$effect(() => {
-		const request = trackMenu;
-		if (!request || TrackMenu) return;
-		const pending = new AbortController();
-		const cancel = () => { if (trackMenu === request) trackMenu = null; };
-		const options = { capture: true, signal: pending.signal };
-		document.addEventListener('focusin', cancel, options);
-		document.addEventListener('pointerdown', cancel, options);
-		document.addEventListener('keydown', (event) => { if (event.key === 'Escape') cancel(); }, options);
-		void import('#lib/interactions/ContextMenu.svelte').then(({ default: menu }) => {
-			if (pending.signal.aborted || trackMenu !== request) return;
-			if (request.invoker.getClientRects().length) TrackMenu = menu;
-			else cancel();
-		}, () => {
-			if (pending.signal.aborted || trackMenu !== request) return;
-			cancel();
-			announceBrowse('Could not open track actions. Reload to try again.');
-		});
-		return () => pending.abort();
-	});
+	let trackMenu = $state<MenuRequest | null>(null);
 	let libraryStorage: ReturnType<typeof browserStorage> = null;
 	let librarySession: LibraryRefreshUpdate['accountSession'];
 
@@ -2406,9 +2385,9 @@
 	{/if}
 </main>
 
-{#if trackMenu && TrackMenu}
+{#if trackMenu}
 	{#key trackMenu}
-		<TrackMenu request={trackMenu} onclose={() => (trackMenu = null)} />
+		<ContextMenu request={trackMenu} onclose={() => (trackMenu = null)} />
 	{/key}
 {/if}
 
