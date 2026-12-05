@@ -170,7 +170,9 @@ that dispatch.
    for `401` from the apex create route through the Access service token.
    The arm also requires a `403` when
    `PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER` names a library outside the
-   policy. `api-disarm` redeploys without the arm and expects `404`. Each phase
+   policy. `api-disarm` verifies that the serving version has neither the ingest
+   arm flag nor either ingest database binding. Its apex smoke checks Access
+   denial and the exact build on `GET /healthz`. Each phase
    checks the serving deployment, not the Wrangler exit code. If the new state
    is not confirmed, it restores the recorded prior version and requires that
    version at 100% on three consecutive reads.
