@@ -145,6 +145,8 @@ def probe(origin, key, path):
         with OPEN(request, timeout=10) as response:
             return response.status, response.read(64)
     except urllib.error.HTTPError as error:
+        if error.code == 403:
+            raise RuntimeError(f"workers.dev denied the proof request at {path} (HTTP 403)") from None
         return error.code, b""
 
 
