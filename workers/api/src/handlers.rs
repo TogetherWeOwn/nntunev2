@@ -232,6 +232,7 @@ pub struct Config {
     pub prior_keks: Vec<(u32, [u8; 32])>,
     pub session_ttl_secs: u64,
     pub invites_required: bool,
+    pub(crate) owner_bootstrap_email: Option<String>,
     pub(crate) private_listening: Option<crate::private_listening::PrivateListening>,
     /// Verify-only previous session HMAC secret: `Some` only inside a
     /// recorded rotation window, `None` in steady state. Never mints;
@@ -381,6 +382,7 @@ impl Config {
             prior_keks: Vec::new(),
             session_ttl_secs: session_ttl_secs.min(session::MAX_SESSION_SECS),
             invites_required,
+            owner_bootstrap_email: None,
             private_listening: None,
             session_previous_secret,
             native_rest_pepper: None,
@@ -1409,6 +1411,9 @@ pub trait Store {
         &self,
         code_hash: &str,
     ) -> impl Future<Output = Result<Option<InviteRecord>, StoreError>>;
+    fn owner_bootstrap_available(&self) -> impl Future<Output = Result<bool, StoreError>> {
+        async { Ok(false) }
+    }
     fn insert_session(
         &self,
         record: &SessionRecord,
@@ -3322,7 +3327,7 @@ fn throttled(retry_after_secs: u64) -> Response {
 /// Excess starts keep the usual response shape but store no challenge.
 const AUTH_STARTS_PER_HOUR: u64 = 10;
 
-fn normalize_email(raw: &str) -> Option<String> {
+pub(crate) fn normalize_email(raw: &str) -> Option<String> {
     let email = raw.trim().to_lowercase();
     if email.len() < 3 || email.len() > 254 {
         return None;
@@ -3773,6 +3778,25 @@ struct MagicFinishBody {
 
 // --- Route handlers ------------------------------------------------------------------------
 
+async fn signup_invite_allowed(
+    cfg: &Config,
+    store: &impl Store,
+    invite: &InviteRecord,
+    email: &str,
+    now: u64,
+) -> Result<bool, StoreError> {
+    if invite.issued_by.is_none() {
+        return Ok(invite.kind == auth::INVITE_KIND_ADMIN
+            && invite.email.as_deref() == Some(email)
+            && cfg.owner_bootstrap_email.as_deref() == Some(email)
+            && store.owner_bootstrap_available().await?);
+    }
+    Ok(cfg
+        .private_listening
+        .as_ref()
+        .is_none_or(|policy| policy.accepts_invite(invite, now)))
+}
+
 async fn register_start<S, M, D, N>(ctx: &Ctx<'_, S, M, D, N>, req: &Request) -> Response
 where
     S: Store + SingleUseStore,
@@ -3832,13 +3856,10 @@ where
             Ok(None) => return generic_auth(),
             Err(_) => return internal(),
         };
-        if ctx
-            .cfg
-            .private_listening
-            .as_ref()
-            .is_some_and(|policy| !policy.accepts_invite(&invite, ctx.now))
-        {
-            return generic_auth();
+        match signup_invite_allowed(ctx.cfg, ctx.store, &invite, &email, ctx.now).await {
+            Ok(true) => {}
+            Ok(false) => return generic_auth(),
+            Err(_) => return internal(),
         }
         // No user row exists yet: validate against a sentinel id that
         // can never equal an issuer, so the hash/spend/revoked/expiry/
@@ -4194,13 +4215,10 @@ where
             Ok(None) => return generic_auth(),
             Err(_) => return internal(),
         };
-        if ctx
-            .cfg
-            .private_listening
-            .as_ref()
-            .is_some_and(|policy| !policy.accepts_invite(&invite, ctx.now))
-        {
-            return generic_auth();
+        match signup_invite_allowed(ctx.cfg, ctx.store, &invite, &magic.email, ctx.now).await {
+            Ok(true) => {}
+            Ok(false) => return generic_auth(),
+            Err(_) => return internal(),
         }
         // The snapshot prepare validates every refusal class with the
         // one generic error (unknown/expired/revoked/email-mismatch/
@@ -4218,6 +4236,7 @@ where
             Err(_) => return generic_auth(),
         };
         prepared.require_active_admin_issuer = ctx.cfg.private_listening.is_some();
+        prepared.owner_bootstrap = prepared.issued_by.is_none();
         // The `invite.redeemed` audit rides the enrollment transaction
         // inside `complete_registration`, so it can never be separated
         // from the claim it records. It references the invite by row
@@ -11439,7 +11458,13 @@ pub(crate) mod tests {
                     let audit = invite_audit.ok_or(StoreError)?;
                     self.audits.borrow_mut().push(audit.clone());
                 }
-                self.insert_credential(credential).await
+                self.insert_credential(credential).await?;
+                if invite.is_some_and(|record| record.owner_bootstrap) {
+                    self.user_roles
+                        .borrow_mut()
+                        .insert(credential.user_id.clone(), crate::admin::ROLE_ADMIN.into());
+                }
+                Ok(())
             }
             .await;
             if result.is_err() {
@@ -12098,6 +12123,13 @@ pub(crate) mod tests {
                     .and_then(|id| self.users.borrow().get(id).map(|u| u.email.clone()));
             }
             Ok(record)
+        }
+        async fn owner_bootstrap_available(&self) -> Result<bool, StoreError> {
+            Ok(!self
+                .user_roles
+                .borrow()
+                .values()
+                .any(|role| role == crate::admin::ROLE_ADMIN))
         }
         async fn insert_session(&self, record: &SessionRecord) -> Result<(), StoreError> {
             if *self.fail_session_insert.borrow() {
@@ -29445,8 +29477,7 @@ pub(crate) mod tests {
         assert_eq!(h.store.audits.borrow().len(), audits_before);
     }
 
-    /// One full passkey signup. Private listening requires invite pre-check
-    /// at start. Returns the finish response and the user id minted at start.
+    /// Drive signup from invite pre-check through passkey enrollment.
     fn signup_with_invite(
         h: &Harness,
         email: &str,
@@ -29454,13 +29485,14 @@ pub(crate) mod tests {
         cose_seed: u8,
         invite_code: Option<&str>,
     ) -> (Response, String) {
-        let start_body = if h.config.private_listening.is_some() {
-            serde_json::json!({"email": email, "invite_code": invite_code})
-        } else {
-            serde_json::json!({"email": email})
-        };
-        let start = h.call("POST", "/v1/auth/passkey/register/start", start_body);
-        assert_eq!(start.status, 200, "{}", start.body);
+        let start = h.call(
+            "POST",
+            "/v1/auth/passkey/register/start",
+            serde_json::json!({"email": email, "invite_code": invite_code}),
+        );
+        if start.status != 200 {
+            return (start, String::new());
+        }
         let start: serde_json::Value = serde_json::from_str(&start.body).unwrap();
         let challenge = start["challenge"].as_str().unwrap().to_string();
         let user_id = block_on(h.store.user_by_email(email)).unwrap().unwrap().id;
@@ -30411,6 +30443,54 @@ pub(crate) mod tests {
             2,
             "one redemption audit per successful signup, no more"
         );
+    }
+
+    #[test]
+    fn issuerless_signup_requires_the_configured_owner_and_no_admin() {
+        const OWNER: &str = "owner@example.test";
+        const CODE: &str = "synthetic-owner-invite";
+        let hash = auth::hash_invite_code(CODE);
+        for (binding, owner, admin, expires, revoked, status) in [
+            (Some(OWNER), Some(OWNER), false, NOW + 60, false, 200),
+            (Some(OWNER), None, false, NOW + 60, false, 401),
+            (
+                Some(OWNER),
+                Some("other@example.test"),
+                false,
+                NOW + 60,
+                false,
+                401,
+            ),
+            (None, Some(OWNER), false, NOW + 60, false, 401),
+            (Some(OWNER), Some(OWNER), true, NOW + 60, false, 401),
+            (Some(OWNER), Some(OWNER), false, NOW, false, 401),
+            (Some(OWNER), Some(OWNER), false, NOW + 60, true, 401),
+        ] {
+            let mut h = harness();
+            h.config.invites_required = true;
+            h.config.owner_bootstrap_email = owner.map(str::to_owned);
+            if admin {
+                seed_admin(&h, "existing", "admin@example.test");
+            }
+            let mut invite = InviteRecord::new_issued(
+                hash.clone(),
+                None,
+                auth::INVITE_KIND_ADMIN,
+                binding.map(str::to_owned),
+                NOW,
+                expires,
+            );
+            invite.revoked_at = revoked.then_some(NOW);
+            h.store.invites.borrow_mut().insert(hash.clone(), invite);
+            let (response, user) = signup_with_invite(&h, OWNER, b"owner-passkey", 81, Some(CODE));
+            assert_eq!(response.status, status);
+            assert_eq!(response.set_cookie.is_some(), status == 200);
+            assert_eq!(h.store.invites.borrow()[&hash].used, status == 200);
+            assert_eq!(
+                h.store.user_roles.borrow().get(&user).map(String::as_str),
+                (status == 200).then_some(crate::admin::ROLE_ADMIN),
+            );
+        }
     }
 
     #[test]

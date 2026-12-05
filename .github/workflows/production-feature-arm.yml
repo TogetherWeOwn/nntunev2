@@ -272,6 +272,7 @@ jobs:
           PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID: ${{ (env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' || env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true') && secrets.PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID || '' }}
           # Headless `ntk_` playback (docs/playback-leases.md); api-disarm always deploys it off.
           HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
+          PRODUCTION_ACCESS_OWNER_EMAIL: ${{ secrets.PRODUCTION_ACCESS_OWNER_EMAIL }}
           PRODUCTION_ACCESS_CLIENT_ID: ${{ secrets.PRODUCTION_ACCESS_CLIENT_ID }}
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
@@ -301,14 +302,15 @@ jobs:
               verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")
             fi
             python3 -I ci/production-launch-config.py api "${verified[@]}" --kofra-secrets-file "$secrets" > "$config"
-            deploy=(--secrets-file "$secrets")
           else
-            python3 -I ci/production-launch-config.py api "${verified[@]}" > "$config"
+            python3 -I ci/production-launch-config.py api "${verified[@]}" --owner-bootstrap-secrets-file "$secrets" > "$config"
           fi
+          if [[ -e "$secrets" ]]; then deploy=(--secrets-file "$secrets"); fi
           unset KOFRA_S3_RW_ACCESS_KEY_ID KOFRA_S3_RW_SECRET_ACCESS_KEY PRODUCTION_PROGRAMMATIC_INGEST_POLICY \
             PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT PRODUCTION_NATIVE_REST_PEPPER_BASE64 PRODUCTION_PROGRAMMATIC_INGEST_SEED \
             PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET PRODUCTION_PLAY_GRANT_SECRET PRODUCTION_METER_SINK_SECRET \
-            PRODUCTION_PRIVATE_LISTENING_COHORT PRODUCTION_MUSIC_SOURCE_BASE_URL PRODUCTION_MUSIC_SOURCE_API_KEY PRODUCTION_MUSIC_SOURCE_CALLBACK \
+            PRODUCTION_PRIVATE_LISTENING_COHORT PRODUCTION_MUSIC_SOURCE_BASE_URL PRODUCTION_MUSIC_SOURCE_API_KEY \
+            PRODUCTION_MUSIC_SOURCE_CALLBACK PRODUCTION_ACCESS_OWNER_EMAIL \
             PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID
           # The readback requires the keyed custody fingerprint this job rendered.
           EXPECTED_CUSTODY_FINGERPRINT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["vars"].get("PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT", ""))' "$config")"

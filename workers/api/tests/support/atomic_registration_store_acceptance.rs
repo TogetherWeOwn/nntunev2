@@ -3572,6 +3572,76 @@ fn postgres_invite_revocation_wins_against_stale_redemption_snapshot() {
     });
 }
 
+#[test]
+#[ignore = "requires migrated disposable PostgreSQL; required by api-migrations"]
+fn postgres_owner_invite_creates_first_admin_atomically() {
+    run_test(async {
+        let mut client = connect().await;
+        // Isolate the global no-admin predicate from other fixtures.
+        client
+            .batch_execute(
+                "
+            CREATE TEMP TABLE users (LIKE public.users INCLUDING ALL);
+            CREATE TEMP TABLE invite_codes (LIKE public.invite_codes INCLUDING ALL);
+            CREATE TEMP TABLE auth_challenges (LIKE public.auth_challenges INCLUDING ALL);
+            CREATE TEMP TABLE magic_link_tokens (LIKE public.magic_link_tokens INCLUDING ALL);
+            CREATE TEMP TABLE webauthn_credentials (LIKE public.webauthn_credentials INCLUDING ALL);
+            CREATE TEMP TABLE audit_log (LIKE public.audit_log INCLUDING ALL);
+        ",
+            )
+            .await
+            .unwrap();
+        let mut fixture = Fixture::seed(&client).await;
+        client
+            .execute(
+                "UPDATE invite_codes SET issued_by = NULL, email = $1 WHERE code_hash = $2",
+                &[&fixture.magic.email, &fixture.invite.code_hash],
+            )
+            .await
+            .unwrap();
+        let lookup = super::invite_by_hash_on(&client, &fixture.invite.code_hash)
+            .await
+            .unwrap();
+        let owner_invite = lookup.resolve(&mut client).await.unwrap().unwrap();
+        assert_eq!(owner_invite.issued_by, None);
+        assert_eq!(owner_invite.email.as_ref(), Some(&fixture.magic.email));
+        assert!(!owner_invite.used);
+        fixture.invite.issued_by = None;
+        fixture.invite.email = owner_invite.email;
+        fixture.invite.owner_bootstrap = true;
+
+        let (existing_admin, _) = seed_admin_test_users(&client).await;
+        assert!(
+            finish_with_invite(&mut client, &fixture).await.is_err(),
+            "an existing administrator blocks owner invite enrollment"
+        );
+        fixture
+            .assert_state(&client, (false, false, false, 0))
+            .await;
+        client
+            .execute(
+                "UPDATE users SET role = 'member' WHERE id = $1",
+                &[&existing_admin],
+            )
+            .await
+            .unwrap();
+
+        finish_with_invite(&mut client, &fixture).await.unwrap();
+        fixture.assert_state(&client, (true, true, true, 1)).await;
+        let row = client.query_one(
+            "SELECT role, invited_by, invite_code_hash,
+               (SELECT count(*) FROM audit_log WHERE action = 'user.role_changed' AND subject_user_id = $1)
+             FROM users WHERE id = $1",
+            &[&fixture.credential.user_id],
+        ).await.unwrap();
+        assert_eq!(row.get::<_, String>(0), "admin");
+        assert_eq!(row.get::<_, Option<String>>(1), None);
+        assert_eq!(row.get::<_, String>(2), fixture.invite.code_hash);
+        assert_eq!(row.get::<_, i64>(3), 1);
+        assert!(finish_with_invite(&mut client, &fixture).await.is_err());
+    });
+}
+
 // The winning enrollment stamps the spend (redeemed_by/at) and the
 // invite tree (users.invited_by) and writes the `invite.redeemed`
 // audit in the same commit; the audit carries no code material.

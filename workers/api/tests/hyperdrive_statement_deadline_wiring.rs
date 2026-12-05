@@ -576,6 +576,7 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
         "credentials_for_user",
         "magic_by_hash",
         "invite_by_hash",
+        "owner_bootstrap_available",
         "insert_audit",
         "insert_magic",
         "record_qa_issued_code",
@@ -598,9 +599,10 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
         assert!(
             body.contains(match *name {
                 "invite_by_hash" => "invite_by_hash_on(&client,code_hash).await",
+                "owner_bootstrap_available" => ".query_typed_one(",
                 _ => ".query_typed(",
             }),
-            "{name} must run its statements unnamed via query_typed"
+            "{name} must run its statements unnamed via a typed query"
         );
         for named in [
             ".query(",

@@ -290,6 +290,10 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
     )
     .ok()?
     .with_prior_keks(kek_set.priors);
+    config.owner_bootstrap_email = env
+        .secret("OWNER_BOOTSTRAP_EMAIL")
+        .ok()
+        .and_then(|email| handlers::normalize_email(&email.to_string()));
     if let Some(raw) = env_string_raw(env, "PRIVATE_LISTENING_COHORT") {
         config.private_listening = Some(crate::private_listening::PrivateListening::parse(&raw)?);
     }
@@ -2835,6 +2839,7 @@ fn invite_from_row(row: &tokio_postgres::Row) -> Result<InviteRecord, StoreError
         window_id: row.try_get("window_id").map_err(|_| StoreError)?,
         issuer_email: row.try_get("issuer_email").ok().flatten(),
         require_active_admin_issuer: false,
+        owner_bootstrap: false,
     })
 }
 
@@ -3221,6 +3226,14 @@ async fn complete_registration_on(
     now: u64,
 ) -> Result<(), StoreError> {
     let transaction = client.transaction().await.map_err(|_| StoreError)?;
+    let owner_bootstrap = invite.is_some_and(|record| record.owner_bootstrap);
+    if owner_bootstrap {
+        // Serialize the no-admin predicate with every users writer, including
+        // the protected operator promotion. Acquire before any row locks.
+        transaction
+            .query_typed("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE", &[])
+            .await?;
+    }
     // Reaping locks parents before cascading to proofs. Take the compatible
     // enrollment lock first, so a reaper skips us even after our proofs expire.
     let parent = transaction
@@ -3234,7 +3247,9 @@ async fn complete_registration_on(
     if parent.len() != 1 {
         return Err(StoreError);
     }
-    if let Some(record) = invite.filter(|record| record.require_active_admin_issuer) {
+    if let Some(record) =
+        invite.filter(|record| record.require_active_admin_issuer && !owner_bootstrap)
+    {
         let issuer = record.issued_by.as_deref().ok_or(StoreError)?;
         let owner = transaction.query_typed(
             "SELECT id FROM users WHERE id = $1 AND role = 'admin' AND deleting_at IS NULL FOR SHARE",
@@ -3268,27 +3283,45 @@ async fn complete_registration_on(
         }
     }
     if let Some(record) = invite {
-        // Stamp the invite tree on the new account and write the
-        // `invite.redeemed` audit in this same transaction: an audit
-        // failure rolls the claims back, leaving the invite unspent
-        // and the signup retryable. `invited_by` is read from the
-        // CLAIMED invite row inside this transaction, never from the
-        // pre-claim snapshot: if the issuer was deleted after
-        // `invite_by_hash`, the row's `issued_by` is already NULL
-        // (ON DELETE SET NULL), while the snapshot still names the
-        // deleted user and the `users.invited_by` FK would reject it,
-        // rolling back an otherwise valid enrollment forever.
-        transaction
+        let audit = invite_audit.ok_or(StoreError)?;
+        let stamped = if owner_bootstrap {
+            transaction.query_typed(
+                "WITH promoted AS (
+                   UPDATE users SET role = 'admin', invite_code_hash = i.code_hash
+                   FROM invite_codes i WHERE users.id = $1 AND i.code_hash = $2
+                     AND i.kind = 'admin' AND i.issued_by IS NULL
+                     AND i.email = $3 AND users.email = $3 AND users.deleting_at IS NULL
+                     AND users.role = 'member'
+                     AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')
+                   RETURNING users.id
+                 )
+                 INSERT INTO audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
+                 SELECT id, 'user.role_changed', TRUE, $4, $5, id,
+                        '{\"old\":\"member\",\"new\":\"admin\",\"via\":\"owner-invite\"}'::jsonb
+                 FROM promoted RETURNING subject_user_id",
+                &[
+                    (&credential.user_id, Type::TEXT),
+                    (&record.code_hash, Type::TEXT),
+                    (&magic.email, Type::TEXT),
+                    (&audit.source_ip, Type::TEXT),
+                    (&i64_of(audit.at)?, Type::INT8),
+                ],
+            ).await?
+        } else {
+            // Read the issuer from the claimed invite, including a concurrent deletion.
+            transaction
             .query_typed(
-                "UPDATE users SET invited_by = (SELECT issued_by FROM invite_codes WHERE code_hash = $2), invite_code_hash = $2 WHERE id = $1",
+                "UPDATE users SET invited_by = (SELECT issued_by FROM invite_codes WHERE code_hash = $2), invite_code_hash = $2 WHERE id = $1 RETURNING users.id",
                 &[
                     (&credential.user_id, Type::TEXT),
                     (&record.code_hash, Type::TEXT),
                 ],
             )
-            .await
-            .map_err(|_| StoreError)?;
-        let audit = invite_audit.ok_or(StoreError)?;
+            .await?
+        };
+        if stamped.len() != 1 {
+            return Err(StoreError);
+        }
         transaction
             .query_typed(
                 "INSERT INTO audit_log (user_id, action, ok, source_ip, at, subject_user_id, details) \
@@ -6190,6 +6223,23 @@ impl Store for PgStore {
         .await?;
         // An optional audit timeout must not turn an invite denial into a 500.
         lookup.resolve(&mut client).await
+    }
+
+    async fn owner_bootstrap_available(&self) -> Result<bool, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                let row = client
+                    .query_typed_one(
+                        "SELECT NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')",
+                        &[],
+                    )
+                    .await?;
+                Ok(row.try_get(0)?)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
     }
 
     async fn insert_session(&self, record: &SessionRecord) -> Result<(), StoreError> {
