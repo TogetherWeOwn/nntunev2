@@ -607,13 +607,20 @@ blocked. The measurement uses the staging Access route proxy. It sums the
 gzip-9 sizes of decoded HTTP response bodies through hydration and the initial
 network-idle checkpoint, and reports the JavaScript subtotal. This makes the
 weight comparable across response encodings. It includes the document and
-startup data, and excludes redirect bodies, request headers and resources
+startup data, including the demo's intentionally missing artwork responses
+and the full audio preload response if Chromium stops reading after getting
+the metadata. It excludes redirect bodies, request headers and resources
 fetched after the checkpoint. LCP, INP and CLS are lab samples from
-`web-vitals`, with a real appearance or account-menu input and a one-second
-post-input observation window. The proxy and runner affect timing.
+`web-vitals`. The probe
+uses keyboard navigation on the landing page, types in the auth forms,
+changes appearance on Pricing and Now Playing, toggles the demo radio
+setting, and opens the account menu on Home and Library. Layout shifts are
+observed for one second after the control action. The proxy and runner affect
+timing.
 
 Each route must stay at or below 100,000 page gzip bytes, 1,000 ms LCP,
 100 ms INP and 0.02 CLS. An over-budget metric, missing measurement,
 timeout or build identity failure fails the gate before receipt upload.
-Missing measurements appear as `unavailable`. The report contains route
-names and numbers, with raw Playwright traces off.
+The report labels routes with no usable control separately from a missing
+measurement. It contains fixed route names, numbers and status labels, with
+raw Playwright traces off.

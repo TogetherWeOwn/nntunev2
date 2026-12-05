@@ -372,5 +372,75 @@ class MigrationMatrixTests(unittest.TestCase):
             self.assertLess(migration["steps"].index(step), migration["steps"].index(steps["Install Rust stable"]))
 
 
+class ConsolidatedPreflightTests(unittest.TestCase):
+    def test_advisory_scanner_runs_for_code_or_unavailable_diff(self):
+        source = (ACTIONS / "migrations-staging.yml").read_text()
+        jobs = yaml.load(source, Loader=WorkflowLoader)["jobs"]
+        migration, advisory = jobs["migrations-staging"], jobs["review-rules"]
+        self.assertEqual("migrations-staging", migration["name"])
+        self.assertNotIn("if", migration)
+        self.assertEqual("${{ steps.review-paths.outputs.required }}", migration["outputs"]["review_rules"])
+        self.assertEqual("migrations-staging", advisory["needs"])
+        self.assertIn("needs.migrations-staging.outputs.review_rules != 'false'", advisory["if"])
+        self.assertIn("github.event_name == 'merge_group'", advisory["if"])
+        self.assertEqual({"contents": "read"}, advisory["permissions"])
+        selector = next(step["run"] for step in migration["steps"] if step.get("id") == "review-paths")
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            data = fixture / "pr-data"
+            data.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", data, *args], text=True).strip()
+
+            git("init", "--quiet")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Fixture")
+            git("commit", "--quiet", "--allow-empty", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            cases = [("missing", base, "missing", "")]
+            for name, expected in (
+                ("README.md", "required=false\n"),
+                ("example.rs", ""),
+                ("root.sql", ""),
+                ("nested/path/change.sql", ""),
+            ):
+                path = data / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+                git("add", name)
+                git("commit", "--quiet", "-m", name)
+                head = git("rev-parse", "HEAD")
+                cases.append((name, base, head, expected))
+                base = head
+            output = fixture / "output"
+            for name, base, head, expected in cases:
+                with self.subTest(path=name):
+                    output.write_text("")
+                    subprocess.run(["bash", "-euo", "pipefail", "-c", selector],
+                                   env={**os.environ, "GITHUB_WORKSPACE": str(fixture), "BASE_SHA": base,
+                                        "GITHUB_SHA": head, "GITHUB_OUTPUT": str(output)},
+                                   check=True, capture_output=True)
+                    self.assertEqual(expected, output.read_text())
+
+    def test_site_checks_remain_required_when_unlabeled_pr_skips_site_runner(self):
+        ci = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        self.assertIn("release-checks", ci["ci-ok"]["needs"])
+        release = ci["release-checks"]
+        self.assertNotIn("if", release)
+        step = next(step for step in release["steps"]
+                    if step.get("name") == "Test isolated test-site configuration and smoke")
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        site = yaml.load((ACTIONS / "deploy-test-site.yml").read_text(), Loader=WorkflowLoader)["jobs"]
+        checks = [step["run"] for step in site["tests"]["steps"] if "run" in step]
+        for check in checks[1:]:
+            for command in check.replace("'test_deploy_test_site.py'", "test_deploy_test_site.py").split(" && "):
+                self.assertIn(command, step["run"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", site["tests"]["if"])
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'test-site-build')", site["tests"]["if"])
+        self.assertEqual("tests", site["build"]["needs"])
+
+
 if __name__ == "__main__":
     unittest.main()

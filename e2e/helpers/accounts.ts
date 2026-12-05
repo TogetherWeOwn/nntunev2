@@ -5,6 +5,7 @@ import {
   type APIResponse,
   type Locator,
   type Page,
+  type Request,
 } from '@playwright/test';
 import { API, TESTIDS, uniqueTestEmail } from './contract.js';
 import {
@@ -428,7 +429,7 @@ export async function applyAccountToPage(
   page: Page,
   account: TestAccount | null,
   baseURL: string,
-  beforeFulfill?: (request: { url: string; method: string }, response: APIResponse) => Promise<void>,
+  beforeFulfill?: (request: { url: string; method: string }, response: APIResponse, browserRequest: Request) => Promise<void>,
 ): Promise<void> {
   // A non-null account is an account-specific identity: without its own
   // nonblank session it must fail before any routing, never silently become
@@ -482,7 +483,7 @@ export async function applyAccountToPage(
           maxRedirects: 0,
         });
         // Inspect the network response while its body is independent of page navigation.
-        if (beforeFulfill) await beforeFulfill({ url, method }, response);
+        if (beforeFulfill) await beforeFulfill({ url, method }, response, request);
         await route.fulfill({ response });
       } catch {
         await route.abort().catch(() => {});
