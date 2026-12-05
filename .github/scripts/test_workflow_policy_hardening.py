@@ -5,7 +5,7 @@ import re
 import subprocess
 import unittest
 
-from test_ci_pnpm_retry import job_level_field, split_jobs
+from test_ci_pnpm_retry import job_level_field, split_jobs, split_steps, step_field, step_level_field
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -183,6 +183,35 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         deploy_step = web.index("command: deploy --env staging")
         for entry in ("cloudflare-tmp/server.js", "output/server/index.js"):
             self.assertIn(f"test -s .svelte-kit/{entry}", web[unpack:deploy_step])
+
+    def test_staging_separates_portable_jobs_from_x64_worker_builds(self):
+        deploy = (WORKFLOWS / "deploy.yml").read_text()
+        for job_id in ("gate", "staging-web-build", "staging-web"):
+            with self.subTest(job=job_id):
+                self.assertEqual(job_level_field(job(deploy, job_id), "runs-on"), "ubuntu-24.04-arm")
+        for job_id in ("staging-api", "staging-mb", "staging-ingest", "staging-stream"):
+            with self.subTest(job=job_id):
+                self.assertEqual(job_level_field(job(deploy, job_id), "runs-on"), "ubuntu-latest")
+        journey = job((WORKFLOWS / "e2e-staging.yml").read_text(), "e2e")
+        self.assertEqual(job_level_field(journey, "runs-on"),
+                         "${{ inputs.post_deploy && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}")
+
+    def test_staging_arm_compatibility_uses_deploy_tool_versions(self):
+        deploy = (WORKFLOWS / "deploy.yml").read_text()
+        journey = (WORKFLOWS / "e2e-staging.yml").read_text()
+        compatibility = (WORKFLOWS / "staging-arm-compatibility.yml").read_text()
+        deploy_node = re.search(r'^  NODE_VERSION: "([0-9]+)"$', deploy, re.M)[1]
+        deploy_pnpm = re.search(r"^  PNPM_VERSION: ([0-9.]+)$", deploy, re.M)[1]
+        journey_node = re.search(r"^          node-version: ([0-9]+)$", journey, re.M)[1]
+        steps = split_steps(job(compatibility, "arm-compatibility"))
+        pnpm_steps = [step for step in steps
+                      if (step_level_field(step, "uses") or "").startswith("pnpm/action-setup@")]
+        self.assertEqual(len(pnpm_steps), 1)
+        inputs = re.search(r"(?m)^        with:\n((?: {10}[^\n]*(?:\n|$))+)", pnpm_steps[0])
+        self.assertIsNotNone(inputs, "missing pnpm/action-setup inputs")
+        self.assertEqual(step_field(inputs[1], "version"), deploy_pnpm)
+        self.assertEqual(re.findall(r"^          node-version: ([0-9]+)$", compatibility, re.M),
+                         [deploy_node, journey_node])
 
     def test_protected_staging_tip_read_retries_without_repinning(self):
         helper = WORKFLOWS.parent / "scripts/check_staging_main.sh"

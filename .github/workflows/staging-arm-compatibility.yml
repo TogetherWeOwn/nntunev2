@@ -1,0 +1,58 @@
+name: Staging ARM compatibility
+
+# guards: paths
+on:
+  pull_request:
+    paths:
+      - .github/workflows/deploy.yml
+      - .github/workflows/e2e-staging.yml
+      - .github/workflows/staging-arm-compatibility.yml
+      - 'apps/web/**'
+      - e2e/package.json
+      - e2e/package-lock.json
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-arm-compatibility-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  arm-compatibility:
+    name: Web build and Chromium on ARM64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check preinstalled admission and fixture tools
+        run: |
+          gh --version
+          python3 --version
+          psql --version
+          test -r /etc/ssl/certs/ca-certificates.crt
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build and package the staging Web Worker
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm exec wrangler deploy --env staging --dry-run --outdir "$RUNNER_TEMP/staging-arm-web"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - name: Launch the pinned staging browser
+        working-directory: e2e
+        run: |
+          npm ci
+          npx playwright install --only-shell chromium
+          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())"
