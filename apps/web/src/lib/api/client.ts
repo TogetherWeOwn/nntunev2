@@ -375,7 +375,19 @@ export type TrackRequest = {
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
 /** `binding` is the session the summary was read under; the request write must echo it. */
-export type TrackRequestSummary = { eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; binding: string };
+/** A closed request the member has not dismissed: it is playable now, or it was not found and its unit refunded. */
+export type RequestNotice = {
+	request_id: string;
+	kind: TrackRequestKind;
+	mbid: string;
+	title: string;
+	artist_name: string | null;
+	outcome: 'ready' | 'not_found';
+	created_at: number;
+};
+export type TrackRequestSummary = {
+	eligible: boolean; quota: TrackRequestQuota | null; requests: TrackRequest[]; notices: RequestNotice[]; binding: string;
+};
 export type TrackRequestState = {
 	available: boolean;
 	request_id: string | null;
@@ -440,6 +452,24 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 		state: fulfilment.state, retry_version: fulfilment.retry_version,
 		reason: typeof fulfilment.reason === 'string' && /^[a-z_]{1,64}$/.test(fulfilment.reason) ? fulfilment.reason : null
 	} };
+}
+
+function toNotice(value: unknown): RequestNotice | null {
+	const row = value as Partial<RequestNotice> | null;
+	if (row == null || !isTrackRequestId(row.request_id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
+		!isText(row.title) || !isNullableText(row.artist_name) || !isEpoch(row.created_at) ||
+		(row.outcome !== 'ready' && row.outcome !== 'not_found')) return null;
+	const { request_id, kind, mbid, title, artist_name, outcome, created_at } = row;
+	return { request_id, kind, mbid, title, artist_name, outcome, created_at };
+}
+
+/** An older Worker sends no notices; a malformed or duplicated list is invalid. */
+function toNotices(value: unknown): RequestNotice[] | null {
+	if (value === undefined) return [];
+	if (!Array.isArray(value) || value.length > 100) return null;
+	const rows = value.map(toNotice);
+	if (!rows.every((row): row is RequestNotice => row !== null)) return null;
+	return new Set(rows.map((row) => row.request_id)).size === rows.length ? rows : null;
 }
 
 function toAdminTrackRequest(value: unknown): AdminTrackRequest | null {
@@ -520,7 +550,7 @@ function requiresSessionBinding(path: string, method?: string): boolean {
 	return (route === '/v1/me/taste/session' && ['GET', 'PUT', 'DELETE'].includes(method ?? '')) ||
 		((method === 'PUT' || method === 'DELETE') && /^\/v1\/me\/likes\/track\/[^/]+$/.test(route)) ||
 		(method === 'GET' && [ME_TRACK_REQUESTS, ADMIN_TRACK_REQUESTS, ADMIN_PLAN_FEATURES].includes(route)) ||
-		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`].includes(route)) ||
+		(method === 'POST' && [TRACK_REQUESTS, `${TRACK_REQUESTS}/search`, `${TRACK_REQUESTS}/release`, `${TRACK_REQUESTS}/retry`, `${TRACK_REQUESTS}/notices/dismiss`].includes(route)) ||
 		(method === 'PUT' && /^\/v1\/admin\/(?:track-requests\/[^/]+|plan-features\/[^/]+\/track_requests)$/.test(route));
 }
 
@@ -801,12 +831,13 @@ export class ApiClient {
 			ME_TRACK_REQUESTS, { method: 'GET', cache: 'no-store', redirect: 'error', signal }
 		);
 		const requests = toTrackRequestList(data?.requests, 100, toTrackRequest);
+		const notices = toNotices(data?.notices);
 		const quota = data?.quota === null ? null : toTrackRequestQuota(data?.quota);
 		const binding = data?.session_binding;
-		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests || !validSessionBinding(binding) ||
+		if (status !== 200 || typeof data?.eligible !== 'boolean' || !requests || !notices || !validSessionBinding(binding) ||
 			(data.quota !== null && !quota) || (data.eligible !== (quota !== null)))
 			throw invalidTrackRequests(status);
-		return { eligible: data.eligible, quota, requests, binding };
+		return { eligible: data.eligible, quota, requests, notices, binding };
 	}
 
 	/** Search mirror releases by title or artist. */
@@ -864,6 +895,16 @@ export class ApiClient {
 				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id, expected_version }) }
 		);
 		if (status !== 200 || data?.state !== 'queued') throw invalidTrackRequests(status);
+	}
+
+	/** Clear the member's own notice for one request; clearing twice is harmless. */
+	async dismissTrackRequestNotice(id: string, signal: AbortSignal): Promise<void> {
+		if (!isTrackRequestId(id)) throw new TypeError('Invalid request notice');
+		const { data, status } = await this.requestWithStatus<{ dismissed?: unknown } | null>(
+			`${TRACK_REQUESTS}/notices/dismiss`, { method: 'POST', cache: 'no-store', redirect: 'error', signal,
+				headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) }
+		);
+		if (status !== 200 || typeof data?.dismissed !== 'boolean') throw invalidTrackRequests(status);
 	}
 
 	/** The admin queue (open first, most supported first) and the session binding its writes must echo. */

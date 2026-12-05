@@ -24,6 +24,7 @@ type Page = {
 	openRelease(hit: { mbid: string }): Promise<void>;
 	ask(kind: 'release' | 'recording', mbid: string, title: string, state: object): Promise<void>;
 	backToResults(): Promise<void>;
+	dismissNotice(id: string): Promise<void>;
 	/** Type into the search field through its markup: the bound value, then its input handler. */
 	type(text: string): void;
 	/** Dispatch a `<svelte:window>` event through its markup handler. */
@@ -35,7 +36,7 @@ const RELEASE_MBID = '11111111-1111-4111-8111-111111111111';
 const TRACK_MBID = '22222222-2222-4222-8222-222222222222';
 const state = { available: false, request_id: null, request_status: null, supporting: false, open_request: false };
 const BINDING = `${'b'.repeat(42)}A`;
-const SUMMARY = { eligible: true, quota: { limit: 5, remaining: 3, resets_at: 1_796_083_200 }, requests: [], binding: BINDING };
+const SUMMARY = { eligible: true, quota: { limit: 5, remaining: 3, resets_at: 1_796_083_200 }, requests: [], notices: [], binding: BINDING };
 const SPENT = { ...SUMMARY, quota: { limit: 5, used: 5, remaining: 0, resets_at: 1_796_083_200 } };
 const RELEASE = {
 	release: { mbid: RELEASE_MBID, title: 'Low Tide', artist_name: 'North Harbor', year: 2001, ...state },
@@ -100,7 +101,7 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 	const page = new Function(...Object.keys(bindings), `
 		${compiled}
 		return {
-			search, openRelease, ask, backToResults,
+			search, openRelease, ask, backToResults, dismissNotice,
 			type: (text) => { eval(field.bound + ' = text'); eval(field.onInput)(); },
 			window: (name, event = {}) => eval(handlers[name])(event),
 			read: () => ({ summary, error, release, results, actionError, notice, queryError, limitHit, query })
@@ -112,6 +113,19 @@ async function mount(api: Record<string, Call>, extra: Record<string, unknown> =
 }
 
 describe('member track-request page', () => {
+	it('dismisses one update under the session binding and keeps the rest', async () => {
+		const update = (request_id: string, outcome: string) =>
+			({ request_id, kind: 'recording', mbid: TRACK_MBID, title: 'Coral', artist_name: null, outcome, created_at: 1 });
+		const notices = [update('r1', 'ready'), update('r2', 'not_found')];
+		const { page, sent } = await mount({
+			readTrackRequests: () => Promise.resolve({ ...SUMMARY, notices }),
+			dismissTrackRequestNotice: () => Promise.resolve()
+		});
+		await page.dismissNotice('r1');
+		expect(page.read().summary?.notices.map((item) => item.request_id)).toEqual(['r2']);
+		expect(sent.filter(([name]) => name === 'dismissTrackRequestNotice')).toEqual([['dismissTrackRequestNotice', BINDING, 'r1']]);
+	});
+
 	it('clears to “not available” when the flag is switched off after a write, sending it once', async () => {
 		let enabled = true;
 		const { page, calls } = await mount({

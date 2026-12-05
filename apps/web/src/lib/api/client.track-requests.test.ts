@@ -26,6 +26,10 @@ const row = (over: Record<string, unknown> = {}) => ({
 	id: ID, kind: 'release', mbid: RELEASE, title: 'Album', artist_name: 'Artist', status: 'open',
 	created_at: 1_790_000_000, resolved_at: null, supporters: 2, ...over
 });
+const notice = (over: Record<string, unknown> = {}) => ({
+	request_id: ID, kind: 'recording', mbid: RECORDING, title: 'Song', artist_name: null, outcome: 'ready',
+	created_at: 1_790_000_100, ...over
+});
 const expectInvalid = async (promise: Promise<unknown>, status: number) => {
 	const error = await promise.catch((cause: unknown) => cause);
 	expect(error).toBeInstanceOf(ApiError);
@@ -40,7 +44,7 @@ describe('readTrackRequests', () => {
 	it('returns eligibility, quota, rows and the session binding from a bound GET, without member revisions', async () => {
 		const { api, calls } = client(200, { eligible: true, quota, requests: [row({ extra: 1, revision: 3 })], session_binding: BINDING });
 		const summary = await api.readTrackRequests(signal());
-		expect(summary).toEqual({ eligible: true, quota, requests: [row()], binding: BINDING });
+		expect(summary).toEqual({ eligible: true, quota, requests: [row()], notices: [], binding: BINDING });
 		expect(calls[0].url).toBe('https://api.example.com/v1/me/track-requests');
 		expect(calls[0].init.method).toBe('GET');
 		expect(bindingOf(calls[0])).toBe(BINDING);
@@ -70,7 +74,7 @@ describe('readTrackRequests', () => {
 		const lowered = { limit: 2, used: 5, remaining: 0, resets_at: 1_796_083_200 };
 		await expect(read({ eligible: true, quota: lowered, requests: [] })).resolves.toMatchObject({ quota: lowered });
 		await expect(read({ eligible: false, quota: null, requests: [] }))
-			.resolves.toEqual({ eligible: false, quota: null, requests: [], binding: BINDING });
+			.resolves.toEqual({ eligible: false, quota: null, requests: [], notices: [], binding: BINDING });
 	});
 
 	it('refuses every member read without a binding', async () => {
@@ -93,10 +97,20 @@ describe('readTrackRequests', () => {
 		['bad mbid', { eligible: true, quota, requests: [row({ mbid: 'nope' })] }],
 		['duplicate ids', { eligible: true, quota, requests: [row(), row()] }],
 		['missing requests', { eligible: true, quota }],
+		['unknown notice outcome', { eligible: true, quota, requests: [], notices: [notice({ outcome: 'queued' })] }],
+		['duplicate notices', { eligible: true, quota, requests: [], notices: [notice(), notice()] }],
+		['notices not a list', { eligible: true, quota, requests: [], notices: 'ready' }],
 		['missing binding', { eligible: true, quota, requests: [], session_binding: null }],
 		['malformed binding', { eligible: true, quota, requests: [], session_binding: 'b'.repeat(43) }]
 	])('rejects %s', async (_name, body) => {
 		await expectInvalid(client(200, { session_binding: BINDING, ...body }).api.readTrackRequests(signal()), 200);
+	});
+
+	it('returns each notice outcome and drops unknown fields', async () => {
+		const sent = [notice({ extra: 1 }), notice({ request_id: 'Other_1', outcome: 'not_found', artist_name: 'Artist' })];
+		const { api } = client(200, { eligible: true, quota, requests: [], notices: sent, session_binding: BINDING });
+		const { notices } = await api.readTrackRequests(signal());
+		expect(notices).toEqual([notice(), notice({ request_id: 'Other_1', outcome: 'not_found', artist_name: 'Artist' })]);
 	});
 
 	it('surfaces the switched-off 404 as a typed error', async () => {
@@ -296,5 +310,21 @@ describe('admin track requests', () => {
 			.api.writeAdminPlanFeature('plus', { enabled: false, monthly_quota: 7, expected_revision: 3 }, signal())
 			.catch((cause: unknown) => cause);
 		expect(stale).toMatchObject({ status: 409, code: 'conflict' });
+	});
+});
+
+describe('dismissTrackRequestNotice', () => {
+	it('posts the request id under the session binding', async () => {
+		const { api, calls } = client(200, { dismissed: true });
+		await expect(api.dismissTrackRequestNotice(ID, signal())).resolves.toBeUndefined();
+		expect(calls[0].url).toBe('https://api.example.com/v1/track-requests/notices/dismiss');
+		expect([calls[0].init.method, calls[0].init.body, bindingOf(calls[0])]).toEqual(['POST', JSON.stringify({ id: ID }), BINDING]);
+	});
+
+	it('rejects a bad id before sending and a malformed answer after', async () => {
+		const bad = client(200, { dismissed: true });
+		await expect(bad.api.dismissTrackRequestNotice('a b', signal())).rejects.toThrow(TypeError);
+		expect(bad.fetchFn).not.toHaveBeenCalled();
+		await expectInvalid(client(200, { dismissed: 'yes' }).api.dismissTrackRequestNotice(ID, signal()), 200);
 	});
 });

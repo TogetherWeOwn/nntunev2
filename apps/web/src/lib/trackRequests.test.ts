@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint } from './trackRequests.js';
+import {
+	formatTrackDuration, markRequested, noticeMessage, noticePlayHref, quotaSpent, quotaSummary, spentMessage, trackRequestAction,
+	trackRequestHint
+} from './trackRequests.js';
+import type { RequestNotice } from './api/client.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -76,5 +80,25 @@ describe('markRequested', () => {
 	it('returns the release unchanged when nothing matches', () => {
 		expect(markRequested(release, { id: 'r1', kind: 'recording', mbid: 'rel' })).toBe(release);
 		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'a' })).toBe(release);
+	});
+});
+
+describe('request notices', () => {
+	const MBID = 'a1b2c3d4-e5f6-4789-8abc-def012345678';
+	const base: RequestNotice = {
+		request_id: 'r1', kind: 'recording', mbid: MBID, title: 'Coral', artist_name: 'North Harbor', outcome: 'ready', created_at: 1
+	};
+
+	it('says plainly that a request is ready or could not be found, and that the unit came back', () => {
+		expect(noticeMessage(base)).toBe('Coral by North Harbor is ready to play.');
+		expect(noticeMessage({ ...base, artist_name: null })).toBe('Coral is ready to play.');
+		expect(noticeMessage({ ...base, outcome: 'not_found' }))
+			.toBe('We couldn’t find Coral by North Harbor. Your request was returned to your allowance.');
+		expect(noticeMessage({ ...base, outcome: 'not_found' }).toLowerCase()).not.toContain('sonari');
+	});
+
+	it('links a track to its library entry and a release to its album', () => {
+		expect(noticePlayHref(base)).toBe(`/library?track=${MBID}&t=0`);
+		expect(noticePlayHref({ ...base, kind: 'release', title: 'Low Tide & Co' })).toBe('/library?album=Low%20Tide%20%26%20Co');
 	});
 });

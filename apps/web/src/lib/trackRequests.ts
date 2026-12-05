@@ -5,9 +5,10 @@
  */
 
 import type {
-	CreatedTrackRequest, RequestProgress, TrackRequestQuota, TrackRequestRelease, TrackRequestState, TrackRequestStatus
+	CreatedTrackRequest, RequestNotice, RequestProgress, TrackRequestQuota, TrackRequestRelease, TrackRequestState, TrackRequestStatus
 } from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
+import { buildShareQuery } from './player/shareTimestamp.js';
 
 /**
  * - `available`: playable now, no action.
@@ -72,6 +73,21 @@ export const TRACK_REQUEST_PROGRESS_LABELS: Record<RequestProgress, string> = {
 	ready: 'Ready to play',
 	not_found: 'Couldn’t find this one'
 };
+
+/** One plain sentence for a notice; a missing request never names where it was looked for. */
+export function noticeMessage(notice: RequestNotice): string {
+	const what = notice.artist_name ? `${notice.title} by ${notice.artist_name}` : notice.title;
+	return notice.outcome === 'ready'
+		? `${what} is ready to play.`
+		: `We couldn’t find ${what}. Your request was returned to your allowance.`;
+}
+
+/** Where a ready notice plays: a track is selected in the library; a release shows its album there. */
+export function noticePlayHref(notice: RequestNotice): string {
+	return notice.kind === 'recording'
+		? `/library?${buildShareQuery(notice.mbid, 0)}`
+		: `/library?album=${encodeURIComponent(notice.title)}`;
+}
 
 export const TRACK_REQUEST_STATUS_LABELS: Record<TrackRequestStatus, string> = {
 	open: 'Open',

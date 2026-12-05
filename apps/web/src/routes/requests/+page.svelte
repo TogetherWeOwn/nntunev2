@@ -13,7 +13,8 @@
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
+		formatTrackDuration, markRequested, noticeMessage, noticePlayHref, quotaSpent, quotaSummary, spentMessage,
+		trackRequestAction, trackRequestHint,
 		TRACK_REQUEST_PROGRESS_LABELS, TRACK_REQUEST_STATUS_LABELS
 	} from '#lib/trackRequests.js';
 
@@ -304,6 +305,15 @@
 		}
 	}
 
+	/** Clear one update; the list shrinks here, and the next read refreshes the allowance. */
+	async function dismissNotice(id: string) {
+		if (request || !owner || !summary) return;
+		actionError = '';
+		await run(owner, (client, signal) => client.dismissTrackRequestNotice(id, signal), () => {
+			if (summary) summary = { ...summary, notices: summary.notices.filter((item) => item.request_id !== id) };
+		}, (cause) => inlineFailure(cause, 'Couldn’t clear this update.'));
+		if (document.activeElement === document.body) document.getElementById('mine-heading')?.focus();
+	}
 </script>
 
 <svelte:window onpagehide={() => clear()} onpageshow={({ persisted }) => { if (persisted) { clear(''); void load(undefined); } }} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
@@ -401,6 +411,22 @@
 				{/if}
 			</section>
 		{/if}
+	{/if}
+
+	{#if summary?.notices.length && !error}
+		<section aria-labelledby="updates-heading">
+			<h2 class="nt-workbench-heading" id="updates-heading">Updates</h2>
+			<ul class="nt-signed-list" role="list">
+				{#each summary.notices as item (item.request_id)}
+					<li class="row">
+						<span class="title">{noticeMessage(item)}</span>
+						{#if item.outcome === 'ready'}<a class="nt-button" href={noticePlayHref(item)}>Play</a>{/if}
+						<button type="button" class="nt-button nt-button--ghost" aria-label={`Dismiss: ${item.title}`}
+							aria-disabled={!!request} onclick={() => dismissNotice(item.request_id)}>Dismiss</button>
+					</li>
+				{/each}
+			</ul>
+		</section>
 	{/if}
 
 	{#if summary && !error}
