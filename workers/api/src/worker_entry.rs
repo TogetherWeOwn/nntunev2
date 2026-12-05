@@ -101,7 +101,7 @@ fn trial_database_armed(env: &Env) -> Option<bool> {
                 == Some("staging")
                 && env_string(env, "RP_ORIGIN").as_deref() == Some("https://staging.nntune.com");
             #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-            if !staging && handlers::private_trial::production_smoke_deadline(env).is_some() {
+            if !staging && crate::production_smoke::production_smoke_deadline(env).is_some() {
                 return Some(true);
             }
             (staging
@@ -298,7 +298,7 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         config.private_listening = Some(crate::private_listening::PrivateListening::parse(&raw)?);
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-    if let Some(deadline) = handlers::private_trial::production_smoke_deadline(env) {
+    if let Some(deadline) = crate::production_smoke::production_smoke_deadline(env) {
         let cohort = config.private_listening.as_ref()?;
         if cohort.expires_at != deadline
             || cohort.library_scope.is_none()
@@ -2472,7 +2472,7 @@ impl PgStore {
                     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
                     {
                         reached.set("api.db.connect_failed.trial_identity");
-                        let smoke_role = handlers::private_trial::production_smoke_deadline(env)
+                        let smoke_role = crate::production_smoke::production_smoke_deadline(env)
                             .map(|_| {
                                 env_string_raw(env, "PRIVATE_TRIAL_APP_DB_ROLE").ok_or(StoreError)
                             })
