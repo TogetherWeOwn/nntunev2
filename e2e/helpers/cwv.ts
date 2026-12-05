@@ -47,7 +47,7 @@ export function emptyCwvSample() {
   };
 }
 
-type CwvSample = ReturnType<typeof emptyCwvSample>;
+type CwvSample = Omit<ReturnType<typeof emptyCwvSample>, 'byType'> & { byType?: Record<string, number> };
 type ProxyResponses = WeakMap<Request, Pick<APIResponse, 'body' | 'status'>>;
 
 export function cwvSampleResult(sample: CwvSample) {
