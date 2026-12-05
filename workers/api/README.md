@@ -648,7 +648,7 @@ python3 scripts/check-subsonic-fixtures.py
 ```
 
 These commands mirror the `api` job and the “Validate golden fixtures and
-exercise synthetic DNS” step of `nzb-guard`. `fmt` resolves no dependencies.
+exercise synthetic DNS” step of `public-text`. `fmt` resolves no dependencies.
 `cargo test -p nntune-subsonic` also runs under `rust-test --workspace`.
 [CI workflow](../../.github/workflows/ci.yml)
 
