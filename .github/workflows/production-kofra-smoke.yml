@@ -12,9 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: production-kofra-smoke
+  group: deploy-production
   cancel-in-progress: false
-
 jobs:
   preflight:
     name: Verify the protected smoke dispatch
@@ -26,11 +25,12 @@ jobs:
       - name: Require exact protected main with green CI
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_KOFRA_SMOKE_SHA != '' }}
           DEPLOY_SHA: ${{ inputs.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
+          [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$GITHUB_RUN_ATTEMPT" == 1 && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
@@ -46,7 +46,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Install pinned probe dependencies
+        env:
+          ACCEPTED_SHA: ${{ vars.PRODUCTION_KOFRA_SMOKE_SHA }}
         run: |
+          set -euo pipefail
+          [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" ]]
           python3 -m venv "$RUNNER_TEMP/kofra"
           "$RUNNER_TEMP/kofra/bin/python" -I -m pip --isolated install --require-hashes --no-deps \
             --only-binary=:all: -r ci/production-kofra-smoke-requirements.lock

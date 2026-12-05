@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import http.client
-import io
 import math
 import os
 import random
@@ -12,7 +11,6 @@ import signal
 import sys
 import time
 import uuid
-import wave
 from urllib.parse import quote, urlencode, urlsplit
 from xml.etree import ElementTree as ET
 
@@ -20,8 +18,8 @@ HOST = "s3.kofra.app"
 ORIGIN = f"https://{HOST}"
 BUCKET, REGION = "nntune-prod", "us-east-1"
 PART_SIZE = 5 * 1024 * 1024
-OBJECTS = ("single.wav", "multi.wav.enc", "ro-write-denial")
-CONTENT_TYPE = "audio/wav"
+OBJECTS = ("single.bin", "multi.bin.enc", "ro-write-denial")
+CONTENT_TYPE = "application/octet-stream"
 SAMPLES = 40
 
 
@@ -56,14 +54,6 @@ def credentials(env):
                 "A production S3 pair is missing or malformed")
     require(all(a != b for a, b in zip(pairs["RW"], pairs["RO"])), "Production S3 pairs must be distinct")
     return pairs
-
-
-def fixture():
-    output = io.BytesIO()
-    with wave.open(output, "wb") as audio:
-        audio.setparams((2, 2, 96000, 0, "NONE", "not compressed"))
-        audio.writeframes(random.Random(912).randbytes(11 * 1024 * 1024))
-    return output.getvalue()
 
 
 def signed_request(method, url, body, headers, pair, presigned):
@@ -126,8 +116,13 @@ class Probe:
         return root.findall(f"{{*}}{item}")
 
     def empty(self):
-        objects, uploads = self.listing(), self.listing(uploads=True)
-        return not (objects or uploads)
+        return not (self.listing() or self.listing(uploads=True))
+
+    def unversioned(self):
+        _, body, _ = self.call("GET", 200, query={"versioning": ""})
+        config = ET.fromstring(body)
+        require(config.tag.split("}")[-1] == "VersioningConfiguration" and len(config) == 0,
+                "Bucket versioning must be confirmed unset before writing synthetic objects")
 
     def abort_uploads(self):
         for upload in self.listing(uploads=True):
@@ -148,15 +143,13 @@ class Probe:
                 self.call("HEAD", 404, name, role="RO")
             except ProofError:
                 failed = True
-        empty = self.empty()
-        require(not failed and empty, "Cleanup could not verify zero fixtures and multipart uploads")
+        require(self.empty() and not failed, "Cleanup could not verify zero fixtures and multipart uploads")
 
     def multipart(self):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
         name = OBJECTS[1]
-        _, data, _ = self.call("POST", 200, name, query={"uploads": ""},
-                               headers={"Content-Type": "application/octet-stream"})
+        _, data, _ = self.call("POST", 200, name, query={"uploads": ""}, headers={"Content-Type": CONTENT_TYPE})
         upload_id = ET.fromstring(data).findtext("{*}UploadId")
         require(upload_id, "Multipart initiation did not return an upload ID")
         manifest = ET.Element("CompleteMultipartUpload")
@@ -216,10 +209,13 @@ class Probe:
         step("RO PUT 403 AccessDenied", self.call, "PUT", 403, denied,
              body=b"read-only write must fail", headers=conditional, role="RO", error="AccessDenied")
         step("HEAD 404 for the denied write", self.call, "HEAD", 404, denied)
+        step("RO DELETE 403 AccessDenied", self.call, "DELETE", 403, single, role="RO", error="AccessDenied")
+        step("RO multipart initiation 403 AccessDenied", self.call, "POST", 403, multi, query={"uploads": ""},
+             role="RO", error="AccessDenied")
         cipher, parts = step("AES-256-GCM multipart with per-part SHA-256", self.multipart)
         encrypted = b"".join(parts)
         before, after = PART_SIZE - 32768, PART_SIZE + 32767
-        fixtures = ((single, CONTENT_TYPE, self.audio), (multi, "application/octet-stream", encrypted))
+        fixtures = ((single, CONTENT_TYPE, self.audio), (multi, CONTENT_TYPE, encrypted))
         checks, timings = [], {}
         for name, content_type, expected in fixtures:
             ranges = [(0, 1, "bytes=0-1"), (before, after, f"bytes={before}-{after}"),
@@ -241,6 +237,7 @@ class Probe:
 
 
 def measure(probe):
+    step("Bucket versioning unset", probe.unversioned)
     require(probe.empty(), "Probe prefix was not empty before mutation")
     try:
         return probe.exercise()
@@ -249,26 +246,21 @@ def measure(probe):
 
 
 def print_timings(timings):
-    rows = timings | {"All": [ms for samples in timings.values() for ms in samples]}
     print("\n| Warm range | Requests | p50 ms | p95 ms |\n| --- | ---: | ---: | ---: |")
-    for label, samples in rows.items():
+    for label, samples in timings.items():
         ordered = sorted(samples)
         p50, p95 = (ordered[math.ceil(p * len(ordered)) - 1] for p in (0.50, 0.95))
         print(f"| {label} | {len(ordered)} | {p50:.1f} | {p95:.1f} |")
 
 
-def stop(_signum, _frame):
-    raise KeyboardInterrupt
-
-
 def main():
-    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     pairs = credentials(os.environ)
     prefix = f"lanes/nntunesmoke{uuid.uuid4().hex}/outside-cloudflare/"
     print(f"## Production Kofra smoke\n\n`{ORIGIN}/{BUCKET}` · path-style SigV4 · `{REGION}`"
           f"\n\nSynthetic fixture prefix `{prefix}`\n\n| Check | Status | Elapsed ms |"
           "\n| --- | --- | ---: |", flush=True)
-    probe = Probe(pairs, prefix, fixture())
+    probe = Probe(pairs, prefix, random.Random(912).randbytes(11 * 1024 * 1024))
     try:
         timings = measure(probe)
     finally:

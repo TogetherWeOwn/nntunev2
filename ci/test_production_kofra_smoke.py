@@ -17,8 +17,12 @@ class ProductionKofraSmokeTest(unittest.TestCase):
 
     def test_proof_preserves_occupied_prefix_and_cleans_failed_mutation(self):
         probe = Probe({}, "lanes/synthetic/", b"abcd")
-        probe.empty, probe.exercise, probe.call = Mock(return_value=False), Mock(), Mock()
+        probe.empty, probe.exercise = Mock(return_value=False), Mock()
+        probe.call = Mock(return_value=({}, b"<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>", 0))
         probe.connection, probe.abort_uploads = Mock(), Mock()
+        with self.assertRaisesRegex(ProofError, "versioning"):
+            measure(probe)
+        probe.call.return_value = ({}, b"<VersioningConfiguration/>", 0)
         with self.assertRaises(ProofError):
             measure(probe)
         probe.exercise.assert_not_called()
@@ -34,12 +38,12 @@ class ProductionKofraSmokeTest(unittest.TestCase):
         probe = Probe({}, "lanes/synthetic/", b"abcd")
         headers = {"Content-Range": "bytes 1-2/4", "Content-Length": "2", "Accept-Ranges": "bytes"}
         with patch.object(probe, "call", return_value=(headers, b"bc", 1.5)) as call:
-            self.assertEqual(probe.ranged("single.wav", b"abcd", 1, 2, "bytes=1-2", presigned=True), (b"bc", 1.5))
-            call.assert_called_once_with("GET", 206, "single.wav", headers={"Range": "bytes=1-2"},
+            self.assertEqual(probe.ranged("single.bin", b"abcd", 1, 2, "bytes=1-2", presigned=True), (b"bc", 1.5))
+            call.assert_called_once_with("GET", 206, "single.bin", headers={"Range": "bytes=1-2"},
                                          role="RO", presigned=True)
             call.return_value = (headers, b"xy", 1.5)
             with self.assertRaises(ProofError):
-                probe.ranged("single.wav", b"abcd", 1, 2, "bytes=1-2")
+                probe.ranged("single.bin", b"abcd", 1, 2, "bytes=1-2")
 
 
 if __name__ == "__main__":
