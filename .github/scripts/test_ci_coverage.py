@@ -90,8 +90,9 @@ class CoverageTests(unittest.TestCase):
                 (["containers/mb-import/etl.py"],
                  {"e2e-lint", "mb-import", "mb-import-etl", "rust-test", "rust-mb"}),
                 (["containers/genre-extract/extract.py"], {"mb-import-etl"}),
-                (["apps/web/tests/new.spec.ts", "apps/web/src/routes/(app)/[id]/+page.svelte"], WEB),
-                (["apps/web/package.json"], WEB | {"worker-release-builds"}),
+                (["apps/web/tests/new.spec.ts"], WEB),
+                (["apps/web/src/routes/(app)/[id]/+page.svelte"], WEB | {"e2e-lint"}),
+                (["apps/web/package.json"], WEB | {"e2e-lint", "worker-release-builds"}),
                 (["e2e/tests/staging.spec.ts"], {"e2e-lint"}),
                 *[([path], WEB | {"e2e-lint"}) for path in
                   ("e2e/helpers/shared.ts", "e2e/package.json", "e2e/tsconfig.json",
@@ -194,6 +195,9 @@ class CoverageTests(unittest.TestCase):
             "workers/ingest/README.md": "e2e-lint",
             "workers/ingest/scripts/search_rate_limit_burst.sh": "e2e-lint",
             "containers/mb-import/Dockerfile": "e2e-lint",
+            # E2E lint verifies the smoke route inventory and Playwright version.
+            "apps/web/src/routes/login/+page.svelte": "e2e-lint",
+            "apps/web/package.json": "e2e-lint",
         }
         for path, job in cases.items():
             with self.subTest(path=path):

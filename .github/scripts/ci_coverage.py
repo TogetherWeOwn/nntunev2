@@ -71,9 +71,12 @@ def consumers(path):
         return "lockfile", SELECTABLE
     # SvelteKit route segments use +, [], () and @ in file and directory names.
     if re.fullmatch(r"apps/web/(src|tests|static)/(?:[^/]+/)*[^/]+", path):
-        return "apps/web", WEB
+        # E2E lint checks the route inventory used by the post-deploy smoke test.
+        suites = WEB | {"e2e-lint"} if path.startswith("apps/web/src/routes/") else WEB
+        return "apps/web", suites
     if path == "apps/web/package.json":
-        return "web dependencies and Worker upload tooling", WEB | {"worker-release-builds"}
+        # E2E lint compares the Playwright version against the harness pin.
+        return "web dependencies and Worker upload tooling", WEB | {"e2e-lint", "worker-release-builds"}
     area = "e2e" if path.startswith("e2e/") else "/".join(path.split("/")[:2])
     if path.startswith(area + "/") and area in AREAS and re.fullmatch(PATH, path):
         return area, AREAS[area] | ({"cargo-deny"} if name == "Cargo.toml" else set())
