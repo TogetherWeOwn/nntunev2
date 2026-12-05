@@ -87,10 +87,13 @@ sweep. Member rows carry no `revision`.
 | `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, or join its open request. Session-bound. A 409 `conflict` "could not find this one" refuses, without charge, to join a request whose fetch failed or awaits review |
 | `POST /v1/track-requests/notices/dismiss` `{id}` | Clear the caller's own notice for one request; `{dismissed}` says whether one was removed |
 
-When a paid member's fulfilment job fails for good the request becomes `declined`, so the
-monthly quota refunds it, and each supporter gets a `not_found` notice. A job that becomes
-playable fulfils the request and gives each supporter a `ready` notice. The owner's own
-requests stay open for retry.
+When a member's fulfilment job fails for good the store marks its open requests `declined`
+and each supporter gets a `not_found` notice. A job that becomes playable fulfils the
+requests and gives each supporter a `ready` notice. The quota refund is the quota ledger
+leaving declined requests out of `used`; that rule arrives with the quota ledger change, not
+with this one. The owner's own requests stay open for retry. No member fulfilment runtime
+exists yet (only owner-scoped stores run in production), so the decline and notice writes are
+dormant until one is added; admin status changes do not create notices.
 
 Request outcomes:
 
