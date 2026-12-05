@@ -55,6 +55,13 @@ jobs:
       main_evidence: ${{ steps.main-evidence.outputs.receipt }}
       tested_tree: ${{ steps.tested-tree.outputs.tree }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve tested commit and comparison range
+        id: commits
+        run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
       - name: Warn when the staging release hold needs attention
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && vars.RELEASE_STAGING_HOLD_SHA != ''
         env:
@@ -64,13 +71,6 @@ jobs:
           if [[ ! "$HOLD_STARTED_AT" =~ ^[1-9][0-9]{9}$ ]] || (( HOLD_STARTED_AT > now || now - HOLD_STARTED_AT >= 7200 )); then
             echo '::warning::Staging release hold is two hours old or has an invalid timestamp. Check handback.'
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Resolve tested commit and comparison range
-        id: commits
-        run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
       - name: Find full PR CI evidence for this squash
         id: main-evidence
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && !github.event.forced
