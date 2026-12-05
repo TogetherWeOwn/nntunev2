@@ -42,6 +42,18 @@ test('new plays use the acknowledged mode in the same tab and continuations keep
 	expect(requests().map((body) => body.session_id)).toEqual(Array(8).fill(tab));
 });
 
+test('account retirement during the first toggle prevents private session construction', async () => {
+	const { player, lifetime, fetchFn } = setup();
+	const allocateSession = vi.spyOn(crypto, 'randomUUID');
+	onTestFinished(() => allocateSession.mockRestore());
+	const toggling = player.setPrivateListening(true);
+	lifetime.abort();
+	await toggling;
+	expect(allocateSession).not.toHaveBeenCalled();
+	expect(fetchFn).not.toHaveBeenCalled();
+	expect(player.privateListening).toBeUndefined();
+});
+
 test('a settled zero position takes precedence over a later failed decoder reading', async () => {
 	const { media, src, play, attach } = setup();
 	await play(0);
