@@ -1491,7 +1491,13 @@ test('[NAV-16 v2] landing has two actions and login uses the public header', asy
 			'Builder: public routes render the public header, not the app shell.'
 	).toHaveCount(0);
 	await expect(page.getByTestId('shell-topbar')).toHaveCount(0);
-	await expect(page.getByRole('link')).toHaveText(['Log in', 'Register']);
+	const landingHero = page.getByRole('region', { name: 'NNTune', exact: true });
+	await expect(landingHero.getByRole('link')).toHaveText(['Log in', 'Register']);
+	const lyricsTerms = page.getByRole('region', { name: 'Lyrics terms', exact: true });
+	await expect(lyricsTerms.getByRole('link', { name: 'support@nntune.com' })).toHaveAttribute(
+		'href',
+		'mailto:support@nntune.com'
+	);
 
 	await page.goto('/library');
 	await expectShellPresent(page, '/library');

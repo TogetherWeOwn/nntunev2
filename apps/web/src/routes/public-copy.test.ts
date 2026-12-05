@@ -11,11 +11,26 @@ function expectInviteOnlyCopy(copy: string) {
 }
 
 describe('public account-plan copy', () => {
-	it('explains invite-only registration and offers only Log in and Register on the homepage', () => {
+	it('explains invite-only registration and offers sign-in, registration and lyrics contact links', () => {
 		const { head, body } = render(Home);
 		expectInviteOnlyCopy(head);
 		expectInviteOnlyCopy(body);
-		expect([...body.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((match) => match[1])).toEqual(['/login', '/signup']);
+		expect([...body.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g)].map((match) => match[1])).toEqual([
+			'/login',
+			'/signup',
+			'mailto:support@nntune.com'
+		]);
+	});
+
+	it('publishes the lyrics removal procedure in the public terms', () => {
+		const { body } = render(Home);
+		const terms = body.match(/<section[^>]*id="lyrics-terms"[^>]*>[\s\S]*?<\/section>/)?.[0] ?? '';
+		expect(terms).toContain('Lyrics terms');
+		expect(terms).toMatch(
+			/Lyrics are community-submitted\. Rights holders can ask us to remove lyrics at\s+<a href="mailto:support@nntune\.com">support@nntune\.com<\/a>\./
+		);
+		expect(terms).toContain('Include the track title and artist');
+		expect(terms).not.toMatch(/lrclib/i);
 	});
 
 	it('describes account creation and plan selection in signup metadata without promising playback', () => {
