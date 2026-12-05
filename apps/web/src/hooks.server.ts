@@ -1,8 +1,8 @@
-import { SECURITY_HEADERS } from '#lib/security/headers.js';
 import { BUILD_SHA } from '#lib/build.js';
-import { rayReference, REQUEST_ID_HEADER } from '#lib/shell/toasts.js';
+import { startWebRequest, finishWebRequest } from '#lib/observability/web-request.js';
 import { webAnalyticsBeacon, withWebAnalytics } from '#lib/observability/web-analytics.js';
 import { memberPageDenial } from '#lib/server/member-session.js';
+import { building } from '$app/env';
 import { CF_WEB_ANALYTICS_TOKEN } from '$app/env/private';
 
 import type { Handle, HandleServerError } from '@sveltejs/kit/hooks';
@@ -30,37 +30,13 @@ export const handleError: HandleServerError = ({ event }) => ({
  * beacon when `CF_WEB_ANALYTICS_TOKEN` holds a site token.
  */
 export const handle: Handle = async ({ event, resolve }) => {
-	const start = Date.now();
-	const ray = rayReference(event.request.headers.get('cf-ray'));
-	const traceId = ray ? ray + '0000000000000000' : crypto.randomUUID().replaceAll('-', '');
-	const requestId = traceId.slice(0, 16);
-	event.locals.traceId = traceId;
+	if (building) return resolve(event);
+	const request = startWebRequest(event.request);
+	event.locals.traceId = request.traceId;
 	const beacon = webAnalyticsBeacon(CF_WEB_ANALYTICS_TOKEN);
 	const denial = await memberPageDenial(event);
 	const response = denial ?? (beacon
 		? await resolve(event, { transformPageChunk: ({ html }) => withWebAnalytics(html, beacon) })
 		: await resolve(event));
-	for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-		response.headers.set(name, value);
-	}
-	response.headers.set(REQUEST_ID_HEADER, requestId);
-	const status = response.status;
-	if (status >= 400) response.headers.set('cache-control', 'no-store');
-	const end = Date.now();
-	console.log({
-		ts: new Date(end).toISOString(),
-		level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
-		worker: 'web',
-		trace_id: traceId,
-		event: 'web.request.served',
-		fields: {
-			request_id: requestId,
-			route: event.route.id ?? 'unknown',
-			build_sha: BUILD_SHA,
-			status_code: status,
-			duration_ms: end - start,
-			error_class: status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : null
-		}
-	});
-	return response;
+	return finishWebRequest(response, request, event.route.id ?? 'unknown', BUILD_SHA);
 };

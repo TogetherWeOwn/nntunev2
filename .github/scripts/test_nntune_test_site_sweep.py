@@ -20,7 +20,7 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertEqual(list(site.Databases(query).inventory(NOW)), [
             {"kind": "postgres", "name": NAME, "id": 12, "created": NOW, "modified": None},
         ])
-        self.assertIn("datdba = current_user::regrole", query.call_args.args[0])
+        self.assertIn("pg_get_userbyid(datdba) = current_user", query.call_args.args[0])
         self.assertIn("json_build_array(oid::bigint,", query.call_args.args[0])
 
     def test_inventory_marks_database_left_before_provisioning_finished(self):
@@ -30,15 +30,16 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertIn("IS NULL", query.call_args.args[0])
 
     def test_drop_checks_owned_oid_and_reads_back_absence(self):
-        query = Mock(side_effect=["", ""])
+        query = Mock(side_effect=["", "", ""])
         self.assertTrue(site.Databases(query).remove({"id": 12, "name": NAME})[0])
         ddl = query.call_args_list[0].args[0]
-        self.assertIn(f'DROP DATABASE "{NAME}"', ddl)
+        self.assertIn(f'DROP DATABASE "{NAME}" WITH (FORCE)', ddl)
         self.assertIn("oid = 12", ddl)
-        self.assertIn("datdba = current_user::regrole", ddl)
+        self.assertIn("pg_get_userbyid(datdba) = current_user", ddl)
         self.assertIn("pg_advisory_lock", ddl)
         self.assertIn("\\gexec", ddl)
-        self.assertIn("SELECT 1 FROM pg_database", query.call_args.args[0])
+        self.assertIn("SELECT 1 FROM pg_database", query.call_args_list[1].args[0])
+        self.assertIn('DROP ROLE IF EXISTS "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
 
     def test_drop_refuses_non_site_or_remaining_database(self):
         query = Mock(side_effect=["", "1\n"])

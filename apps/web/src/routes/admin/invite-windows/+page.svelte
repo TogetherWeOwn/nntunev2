@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, INVITE_WINDOW_LIMIT, type InviteWindow, type InviteWindowSchedule } from '#lib/api/client.js';
@@ -138,15 +139,15 @@
 <svelte:window onpagehide={() => clear()} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Invite windows</title></svelte:head>
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Invite windows</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Invite windows</h1>
 	{#if !access && !error}<p role="status">Checking access…</p>{/if}
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if access}
 		<p><a href="/admin/invite-policy">Invite policy</a></p>
 		<p><a href="/admin/invites">Invite ledger</a></p>
 		<section aria-labelledby="schedule-heading">
-			<h2 id="schedule-heading">Schedule a window</h2>
+			<h2 class="nt-workbench-heading" id="schedule-heading">Schedule a window</h2>
 			<p>Enter times in UTC. Member invites can only be created and redeemed while the window is open.</p>
 			<form onsubmit={schedule}>
 				<label>Start (UTC)<input type="datetime-local" name="start" required /></label>
@@ -157,10 +158,10 @@
 		</section>
 		<div role="status">{request ? 'Saving change…' : notice}</div>
 		<section aria-labelledby="windows-heading">
-			<h2 id="windows-heading">Recent windows</h2>
-			{#if !access.windows.length}<p>No invite windows yet.</p>{:else}
+			<h2 class="nt-workbench-heading" id="windows-heading">Recent windows</h2>
+			{#if !access.windows.length}<p class="nt-signed-empty">No invite windows yet.</p>{:else}
 				{#if access.windows.length === INVITE_WINDOW_LIMIT}<p>Showing up to {INVITE_WINDOW_LIMIT} recent windows.</p>{/if}
-				<ul>
+				<ul class="nt-signed-list" role="list">
 					{#each access.windows as row (row.id)}
 						{@const state = stateOf(row, now)}
 						<li tabindex="-1" aria-labelledby={`window-${row.id}`}>

@@ -185,9 +185,21 @@ test('login: after the empty-email prompt, entering an email and retrying signs 
 }) => {
 	await installGetDouble(page);
 	const traffic = await routeLogin(page);
+	const hydration = Promise.withResolvers<void>();
+	await page.route('**/_app/immutable/entry/start.*.js', async (route) => {
+		await hydration.promise;
+		await route.continue();
+	});
 
-	await page.goto('/login');
 	const button = page.getByRole('button', { name: /sign in with passkey/i });
+	try {
+		await page.goto('/login', { waitUntil: 'domcontentloaded' });
+		await expect(button).toBeDisabled();
+		await expect(page.getByRole('button', { name: 'Email me a sign-in link' })).toBeDisabled();
+	} finally {
+		hydration.resolve();
+	}
+
 	await button.click();
 	await expect(page.getByText(LOGIN_GENERIC)).toHaveCount(0);
 	await expect(

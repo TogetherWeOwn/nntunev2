@@ -1,4 +1,5 @@
 <script lang="ts">
+	import '#lib/design/signed-in.css';
 	import { onMount } from 'svelte';
 	import { PUBLIC_API_BASE_URL } from '$app/env/public';
 	import { ApiClient, ApiError, INVITE_POLICY_BOUNDS, isInvitePolicyValue, type InvitePolicyKey } from '#lib/api/client.js';
@@ -100,15 +101,15 @@
 <svelte:window onpagehide={() => clear()} onstorage={({ key }) => { if (key === LIBRARY_AUTH_TRANSITION_KEY) clear(); }} />
 <svelte:head><title>NNTune — Invite policy</title></svelte:head>
 
-<main class="nt-wrap">
-	<h1 tabindex="-1" bind:this={heading}>Invite policy</h1>
+<main class="nt-workbench-page nt-signed-page nt-signed-page--compact">
+	<h1 class="nt-workbench-title" tabindex="-1" bind:this={heading}>Invite policy</h1>
 	{#if error}<p role="alert">{error}</p>{/if}
 	{#if rows.length}
 		<p><a href="/admin/invite-windows">Invite windows</a></p>
 		<p>Save each setting separately.</p>
 		{#each rows as row (row.key)}
 			{@const [min, max] = INVITE_POLICY_BOUNDS[row.key]}
-			<form aria-labelledby={`${row.key}-label`} onsubmit={(event) => save(event, row)}>
+			<form class="nt-signed-card" aria-labelledby={`${row.key}-label`} onsubmit={(event) => save(event, row)}>
 				<label id={`${row.key}-label`} for={row.key}>{row.label} ({row.unit})</label>
 				<div id={`${row.key}-help`}>{row.help} Range: {min}–{max}.</div>
 				<div class="controls">

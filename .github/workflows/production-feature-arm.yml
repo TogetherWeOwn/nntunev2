@@ -44,7 +44,7 @@ jobs:
           DEPLOY_SHA: ${{ inputs.sha }}
           UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
-          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -81,7 +81,6 @@ jobs:
       PRODUCTION_REQUEST_FULFILMENT_DB_ID: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_DB_ID }}
       PRODUCTION_REQUEST_FULFILMENT_SHA: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA }}
       REQUEST_FULFILMENT_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED || 'false' }}
-      PRODUCTION_MB_HYPERDRIVE_ID: ${{ inputs.phase == 'api-arm' && vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && vars.PRODUCTION_MB_HYPERDRIVE_ID || '' }}
       MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: ${{ inputs.phase == 'api-arm' && vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED || 'false' }}
       PRODUCTION_DB_HOST: ${{ secrets.PRODUCTION_DB_HOST }}
       PRODUCTION_DB_RUNTIME_LOGIN: ${{ secrets.PRODUCTION_DB_RUNTIME_LOGIN }}
@@ -192,13 +191,17 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
-          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
-          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
           STATE: ${{ inputs.phase == 'api-arm' && 'arm' || 'off' }}
           # The ingest arm installs the shared native REST keyring, which also enables the
           # owner's /v1/credentials endpoints, so it needs its own exact-SHA approval.
           KEYRING_SHA: ${{ vars.PRODUCTION_NATIVE_REST_KEYRING_SHA }}
           HEADLESS_PLAYBACK_PRODUCTION_ENABLED: ${{ inputs.phase == 'api-arm' && vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED || '' }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
+          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
+          PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
+          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
+          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_AUTH_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_WRITER_PASSWORD || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_SEED: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_SEED || '' }}
@@ -252,6 +255,7 @@ jobs:
           PRIOR_VERSION: ${{ steps.prior.outputs.version }}
           PRODUCTION_INVITES_REQUIRED: "true"
           PRODUCTION_SUBSONIC_ENABLED: ${{ vars.PRODUCTION_SUBSONIC_ENABLED || 'false' }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
           KOFRA_S3_RW_ACCESS_KEY_ID: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_ACCESS_KEY_ID || '' }}
           KOFRA_S3_RW_SECRET_ACCESS_KEY: ${{ inputs.phase == 'api-arm' && secrets.KOFRA_S3_RW_SECRET_ACCESS_KEY || '' }}
           PRODUCTION_PROGRAMMATIC_INGEST_POLICY: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PROGRAMMATIC_INGEST_POLICY || '' }}
@@ -277,7 +281,7 @@ jobs:
           PRODUCTION_ACCESS_CLIENT_SECRET: ${{ secrets.PRODUCTION_ACCESS_CLIENT_SECRET }}
         run: |
           set -euo pipefail
-          # The owner queue uses the mirror verified before this deploy. Subsonic has its own lane.
+          # Keep the separate Subsonic arm off in this lane.
           # verify:arm already required the same-build armed Stream when playback is enabled.
           [[ "$PRODUCTION_SUBSONIC_ENABLED" == false ]]
           [[ "$PRIOR_VERSION" =~ ^[0-9a-f-]{36}$ ]]
@@ -290,6 +294,9 @@ jobs:
           secrets="$RUNNER_TEMP/production-feature-secrets.json"
           trap 'rm -- "$config"; if [[ -e "$secrets" ]]; then rm -- "$secrets"; fi' EXIT
           verified=(--verified-hyperdrive-id "$PRODUCTION_API_HYPERDRIVE_ID")
+          if [[ -n "$PRODUCTION_MB_HYPERDRIVE_ID" ]]; then
+            verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")
+          fi
           deploy=()
           if [[ "$STATE" == arm ]]; then
             export PROGRAMMATIC_INGEST_PRODUCTION_ENABLED=true
@@ -297,9 +304,6 @@ jobs:
                        --verified-hyperdrive-id "$PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID")
             if [[ "${REQUEST_FULFILMENT_PRODUCTION_ENABLED:-}" == true || "${MUSIC_P1_PRODUCTION_FIXTURE_ENABLED:-}" == true ]]; then
               verified+=(--verified-hyperdrive-id "$PRODUCTION_REQUEST_FULFILMENT_DB_ID")
-            fi
-            if [[ "${REQUEST_FULFILMENT_PRODUCTION_ENABLED:-}" == true ]]; then
-              verified+=(--verified-hyperdrive-id "$PRODUCTION_MB_HYPERDRIVE_ID")
             fi
             python3 -I ci/production-launch-config.py api "${verified[@]}" --kofra-secrets-file "$secrets" > "$config"
           else
@@ -310,8 +314,8 @@ jobs:
             PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT PRODUCTION_NATIVE_REST_PEPPER_BASE64 PRODUCTION_PROGRAMMATIC_INGEST_SEED \
             PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET PRODUCTION_PLAY_GRANT_SECRET PRODUCTION_METER_SINK_SECRET \
             PRODUCTION_PRIVATE_LISTENING_COHORT PRODUCTION_MUSIC_SOURCE_BASE_URL PRODUCTION_MUSIC_SOURCE_API_KEY \
-            PRODUCTION_MUSIC_SOURCE_CALLBACK PRODUCTION_ACCESS_OWNER_EMAIL \
-            PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID
+            PRODUCTION_MUSIC_SOURCE_CALLBACK PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER \
+            PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID PRODUCTION_ACCESS_OWNER_EMAIL
           # The readback requires the keyed custody fingerprint this job rendered.
           EXPECTED_CUSTODY_FINGERPRINT="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["vars"].get("PRIVATE_PLAYBACK_CUSTODY_FINGERPRINT", ""))' "$config")"
           export EXPECTED_CUSTODY_FINGERPRINT
@@ -375,6 +379,18 @@ jobs:
             echo '::error::The prior version is not confirmed serving after reconciliation. Reconcile immediately.'
           fi
           exit 1
+      - name: Verify the serving API MusicBrainz reader and its live Hyperdrive
+        if: (inputs.phase == 'api-arm' || inputs.phase == 'api-disarm') && vars.PRODUCTION_MB_HYPERDRIVE_ID != ''
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
+          PRODUCTION_MB_HYPERDRIVE_ID: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ID }}
+          PRODUCTION_MB_DB_NAME: ${{ vars.PRODUCTION_MB_DB_NAME }}
+          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
+          PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT: ${{ vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT }}
+          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
+          PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
+        run: timeout 60 node ci/production-feature-arm.mjs api-mb-readback >> "$GITHUB_STEP_SUMMARY"
       - name: Check the Stream playback order and record the serving rollback version
         id: stream-prior
         if: inputs.phase == 'stream-arm' || inputs.phase == 'stream-disarm'
