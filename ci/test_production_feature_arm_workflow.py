@@ -47,6 +47,7 @@ case "$2" in
   smoke:*) [[ "$SCENARIO" != smoke-fail ]] ;;
   custody:*) ;;
   drop-cohort:*) [[ "$SCENARIO" != drop-cohort-fail ]] ;;
+  drop-music-fixture:*) [[ "$SCENARIO" != drop-music-fixture-fail ]] ;;
   restore-fulfilment-cron) [[ "$PRIOR_VERSION" == "$(cat "$STUB/serving")" ]] ;;
   prior-mb) echo "MB_VERSION=$(cat "$STUB/serving")" ;;
   prior) n=$(( $(cat "$STUB/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB/reads"
@@ -166,7 +167,7 @@ class FeatureArmReconciliationTest(unittest.TestCase):
 
     def test_every_unconfirmed_activation_restores_the_prior_version(self):
         for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation",
-                         "drop-cohort-fail"):
+                         "drop-cohort-fail", "drop-music-fixture-fail"):
             with self.subTest(scenario=scenario):
                 code, serving, calls, leftover, out = self.run_step(scenario)
                 self.assertEqual(code, 1)
@@ -237,7 +238,7 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                                        "${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || "
                                        "secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || "
                                        "secrets.PRODUCTION_DATABASE_ADMISSION != '' || "
-                                       "secrets.PRODUCTION_MIGRATOR_URL != '' }}"})
+            "secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' }}"})
         for present, ok in (("true", False), ("false", True)):
             result = subprocess.run(["bash", "-c", step["run"]], env={"FALLBACK_CUSTODY": present},
                                     capture_output=True, timeout=30)

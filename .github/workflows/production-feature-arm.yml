@@ -13,7 +13,7 @@ on:
         description: Protected phase identified in the release approval
         required: true
         type: choice
-        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
+        options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, music-fixture-scope, music-fixture-admit, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
       sha:
         description: Full protected main SHA
         required: true
@@ -64,7 +64,7 @@ jobs:
     steps:
       - name: Require no repository or organization database custody
         env:
-          FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' }}
+          FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' }}
         run: '[[ "$FALLBACK_CUSTODY" == false ]]'
 
   production:
@@ -117,16 +117,17 @@ jobs:
           HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}
           HAS_OWNER_INVITE: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' }}
           HAS_INVITE_ROTATION: ${{ secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' }}
+          HAS_MUSIC_ADMISSION: ${{ secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' }}
         run: |
           set -euo pipefail
           [[ "$ACCEPTED_SHA" == "$DEPLOY_SHA" && "$ACCEPTED_MODE" == "$PHASE" && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           owner=false
           [[ "$PHASE" != owner-bootstrap && "$PHASE" != owner-bootstrap-restore ]] || owner=true
-          rotation=false
-          [[ "$PHASE" != owner-invite-reissue && "$PHASE" != owner-invite-revoke ]] || rotation=true
-          want="$owner"; [[ "$PHASE" != app-migrate && "$rotation" != true ]] || want=true
+          rotation=false; [[ "$PHASE" != owner-invite-reissue && "$PHASE" != owner-invite-revoke ]] || rotation=true
+          music=false; [[ "$PHASE" != music-fixture-admit ]] || music=true
+          want="$owner"; [[ "$PHASE" != app-migrate && "$PHASE" != music-fixture-scope && "$music" != true && "$rotation" != true ]] || want=true
           [[ "$HAS_MIGRATOR" == "$want" && "$HAS_ADMISSION" == "$want" &&
-             "$HAS_OWNER_INVITE" == "$owner" && "$HAS_INVITE_ROTATION" == "$rotation" ]]
+             "$HAS_OWNER_INVITE" == "$owner" && "$HAS_INVITE_ROTATION" == "$rotation" && "$HAS_MUSIC_ADMISSION" == "$music" ]]
           # Job deadline, so activation can prove its recovery window still remains.
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,7 +147,7 @@ jobs:
         run: ci/production-kofra-probe.sh >> "$GITHUB_STEP_SUMMARY"
       # The admission pins the provider backup taken for this window, the exact SHA and manifest.
       - name: Apply the authorized app database change inside the reviewed backup window
-        if: contains(fromJSON('["app-migrate","owner-bootstrap","owner-bootstrap-restore","owner-invite-reissue","owner-invite-revoke"]'), inputs.phase)
+        if: contains(fromJSON('["app-migrate","owner-bootstrap","owner-bootstrap-restore","owner-invite-reissue","owner-invite-revoke","music-fixture-scope","music-fixture-admit"]'), inputs.phase)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_EDGE_API_TOKEN }}
@@ -154,6 +155,7 @@ jobs:
           PRODUCTION_DATABASE_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION }}
           PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 }}
           PRODUCTION_OWNER_INVITE_ROTATION_SHA256: ${{ secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 }}
+          PRODUCTION_MUSIC_P1_ADMISSION: ${{ inputs.phase == 'music-fixture-admit' && secrets.PRODUCTION_MUSIC_P1_ADMISSION || '' }}
         run: |
           set -euo pipefail
           node ci/production-feature-arm.mjs verify:off  # the pinned API Hyperdrive's live origin is this host and login
@@ -162,12 +164,13 @@ jobs:
             sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
           fi
           case "$PHASE" in
-            app-migrate) operation=successor ;;
-            owner-bootstrap|owner-bootstrap-restore) operation="$PHASE" ;;
-            owner-invite-reissue|owner-invite-revoke) operation=owner-invite ;;
+            app-migrate) set -- production_migrate.py successor ;;
+            owner-bootstrap|owner-bootstrap-restore) set -- production_migrate.py "$PHASE" ;;
+            owner-invite-reissue|owner-invite-revoke) set -- production_migrate.py owner-invite ;;
+            music-fixture-scope|music-fixture-admit) set -- production_music_fixture.py ;;
             *) exit 1 ;;
           esac
-          python3 -EsB .github/scripts/production_migrate.py "$operation" >> "$GITHUB_STEP_SUMMARY"
+          python3 -EsB ".github/scripts/$1" "${@:2}" >> "$GITHUB_STEP_SUMMARY"
       - name: Install the overlay, owner namespace and credential row, then verify both logins
         if: inputs.phase == 'ingest-database'
         env:
@@ -297,6 +300,7 @@ jobs:
           PRODUCTION_PLAY_GRANT_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PLAY_GRANT_SECRET || '' }}
           PRODUCTION_METER_SINK_SECRET: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_METER_SINK_SECRET || '' }}
           PRODUCTION_PRIVATE_LISTENING_COHORT: ${{ inputs.phase == 'api-arm' && secrets.PRODUCTION_PRIVATE_LISTENING_COHORT || '' }}
+          PRODUCTION_MUSIC_P1_FIXTURE_PLAN: ${{ env.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_P1_FIXTURE_PLAN || '' }}
           PRODUCTION_MUSIC_SOURCE_BASE_URL: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_BASE_URL || '' }}
           PRODUCTION_MUSIC_SOURCE_API_KEY: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_API_KEY || '' }}
           PRODUCTION_MUSIC_SOURCE_CALLBACK: ${{ env.REQUEST_FULFILMENT_PRODUCTION_ENABLED == 'true' && secrets.PRODUCTION_MUSIC_SOURCE_CALLBACK || '' }}
@@ -341,7 +345,8 @@ jobs:
           unset KOFRA_S3_RW_ACCESS_KEY_ID KOFRA_S3_RW_SECRET_ACCESS_KEY PRODUCTION_PROGRAMMATIC_INGEST_POLICY \
             PRODUCTION_PROGRAMMATIC_INGEST_MEDIA_ROOT PRODUCTION_NATIVE_REST_PEPPER_BASE64 PRODUCTION_PROGRAMMATIC_INGEST_SEED \
             PRODUCTION_PRIVATE_PLAYBACK_ROOT_KEY PRODUCTION_PRIVATE_PLAYBACK_CUSTODY_SECRET PRODUCTION_PLAY_GRANT_SECRET PRODUCTION_METER_SINK_SECRET \
-            PRODUCTION_PRIVATE_LISTENING_COHORT PRODUCTION_MUSIC_SOURCE_BASE_URL PRODUCTION_MUSIC_SOURCE_API_KEY \
+            PRODUCTION_PRIVATE_LISTENING_COHORT PRODUCTION_MUSIC_P1_FIXTURE_PLAN \
+            PRODUCTION_MUSIC_SOURCE_BASE_URL PRODUCTION_MUSIC_SOURCE_API_KEY \
             PRODUCTION_MUSIC_SOURCE_CALLBACK PRODUCTION_REQUEST_FULFILMENT_INGEST_BEARER \
             PRODUCTION_REQUEST_FULFILMENT_CREDENTIAL_ID PRODUCTION_ACCESS_OWNER_EMAIL
           # The readback requires the keyed custody fingerprint this job rendered.
@@ -372,6 +377,9 @@ jobs:
           # Without playback, drop any cohort Wrangler kept from an earlier arm.
           if [[ "$deployed" == true && "$playback" == false ]]; then
             DEPLOY_API_TOKEN="$deploy_token" timeout 120 node ci/production-feature-arm.mjs drop-cohort:off || deployed=false
+          fi
+          if [[ "$deployed" == true && "${MUSIC_P1_PRODUCTION_FIXTURE_ENABLED:-}" != true ]]; then
+            DEPLOY_API_TOKEN="$deploy_token" timeout 120 node ci/production-feature-arm.mjs drop-music-fixture:off || deployed=false
           fi
           # Wrangler can activate the new version before a later failure, so every outcome is reconciled
           # against the serving deployment rather than the CLI exit code.

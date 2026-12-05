@@ -206,6 +206,9 @@ class Workflow(unittest.TestCase):
         block = step("Recheck protected authorization under the mutation lock")
         self.assertIn("HAS_MIGRATOR: ${{ secrets.PRODUCTION_MIGRATOR_URL != '' }}\n"
                       "          HAS_ADMISSION: ${{ secrets.PRODUCTION_DATABASE_ADMISSION != '' }}", block)
+        self.assertIn("HAS_MUSIC_ADMISSION: ${{ secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' }}", block)
+        self.assertIn("secrets.PRODUCTION_MUSIC_P1_ADMISSION != ''",
+                      step("Require no repository or organization database custody"))
         base = {"ACCEPTED_SHA": SHA, "DEPLOY_SHA": SHA, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ENV": os.devnull}
         cases = (
             ("app-migrate", "true", "true", "false", True),
@@ -221,27 +224,37 @@ class Workflow(unittest.TestCase):
             ("api-disarm", "false", "false", "false", True),
             ("api-disarm", "true", "false", "false", False),
             ("ingest-database", "false", "true", "false", False),
+            ("music-fixture-scope", "true", "true", "false", True),
+            ("music-fixture-admit", "true", "true", "false", True),
+            ("music-fixture-admit", "true", "false", "false", False),
+            ("music-fixture-admit", "true", "true", "true", False),
         )
         for phase, migrator, admitted, invite, ok in cases:
+            music = phase == "music-fixture-admit"
             rotation = phase in {"owner-invite-reissue", "owner-invite-revoke"}
             env = {**base, "PHASE": phase, "ACCEPTED_MODE": phase, "HAS_MIGRATOR": migrator,
                    "HAS_ADMISSION": admitted, "HAS_OWNER_INVITE": invite,
-                   "HAS_INVITE_ROTATION": str(rotation).lower()}
+                   "HAS_MUSIC_ADMISSION": str(music).lower(), "HAS_INVITE_ROTATION": str(rotation).lower()}
             with self.subTest(**env), tempfile.TemporaryDirectory() as tmp:
                 self.assertEqual(run_script(block, env, tmp).returncode == 0, ok)
+                self.assertNotEqual(run_script(block, env | {"HAS_MUSIC_ADMISSION": str(not music).lower()}, tmp).returncode, 0)
                 self.assertNotEqual(run_script(block, env | {"HAS_INVITE_ROTATION": str(not rotation).lower()}, tmp).returncode, 0)
 
     def test_database_change_runs_only_the_admitted_operation(self):
         block = step("Apply the authorized app database change inside the reviewed backup window")
-        for phase, operation in (("app-migrate", "successor"), ("owner-bootstrap", "owner-bootstrap"),
-                                 ("owner-bootstrap-restore", "owner-bootstrap-restore"),
-                                 ("owner-invite-reissue", "owner-invite"), ("owner-invite-revoke", "owner-invite")):
+        for phase, command in (("app-migrate", "production_migrate.py successor"),
+                               ("owner-bootstrap", "production_migrate.py owner-bootstrap"),
+                               ("owner-bootstrap-restore", "production_migrate.py owner-bootstrap-restore"),
+                               ("owner-invite-reissue", "production_migrate.py owner-invite"),
+                               ("owner-invite-revoke", "production_migrate.py owner-invite"),
+                               ("music-fixture-scope", "production_music_fixture.py"),
+                               ("music-fixture-admit", "production_music_fixture.py")):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
                 self.assertIn(f'"{phase}"', block.split("env:", 1)[0])
                 (Path(tmp) / "node").symlink_to(Path(tmp) / "python3")
                 self.assertEqual(run_script(block, {"PHASE": phase}, tmp).returncode, 0)
                 self.assertEqual((Path(tmp) / "calls").read_text(), "ci/production-feature-arm.mjs verify:off\n"
-                                 f"-EsB .github/scripts/production_migrate.py {operation}\n")
+                                 f"-EsB .github/scripts/{command}\n")
 
 
 if __name__ == "__main__":

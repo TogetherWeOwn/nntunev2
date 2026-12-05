@@ -191,8 +191,8 @@ def bounded_apply(root, env, url, deadline, *, now=time.time, command=None):  # 
         raise ValueError("Successor migration refused by the shared runner")
 
 
-def successor_target(env, now, query):
-    root = Path(__file__).resolve().parents[2]
+def successor_target(env, now, query, *, root=None):
+    root = root or Path(__file__).resolve().parents[2]
     receipt = json.loads(env["PRODUCTION_DATABASE_ADMISSION"], object_pairs_hook=unique_fields)
     backup, window = receipt["backup"], receipt["window"]
     stamps = (backup["created_at"], backup["completed_at"], backup["expires_at"], window["start"], window["end"])
