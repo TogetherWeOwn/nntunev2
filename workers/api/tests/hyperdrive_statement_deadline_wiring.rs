@@ -353,15 +353,12 @@ fn every_store_method_races_its_statements_through_the_shared_seam() {
                 .strip_suffix("lookup.resolve(&mutclient).await}")
                 .expect("lookup must end by handing off to the bounded expiry resolver");
             assert_bounded(lookup, name);
-            assert_eq!(
-                function_body(&source, "implInviteLookup{asyncfnresolve("),
-                concat!(
-                    "{matchself{Self::Active(row)=>invite_from_row(&row).map(Some),",
-                    "Self::Expired(id)=>{try_observe_invite_expiry(client,id).await;Ok(None)}",
-                    "Self::Refused=>Ok(None),}}",
-                ),
-                "the expiry resolver must await only the best-effort audit"
+            let resolver = function_body(&source, "implInviteLookup{asyncfnresolve(");
+            assert!(
+                resolver.contains("try_observe_invite_expiry(client,invite.id).await;"),
+                "the expiry resolver must hand its only awaited operation to the best-effort audit"
             );
+            assert_eq!(resolver.matches(".await").count(), 1);
             assert_bounded(
                 function_body(&source, "asyncfntry_observe_invite_expiry("),
                 "try_observe_invite_expiry",
@@ -600,6 +597,7 @@ fn signup_path_statements_run_unnamed_through_query_typed() {
             body.contains(match *name {
                 "invite_by_hash" => "invite_by_hash_on(&client,code_hash).await",
                 "owner_bootstrap_available" => ".query_typed_one(",
+                "invite_by_hash_on" => ".query_typed_opt(",
                 _ => ".query_typed(",
             }),
             "{name} must run its statements unnamed via a typed query"

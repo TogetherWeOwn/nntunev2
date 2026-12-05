@@ -2939,6 +2939,15 @@ fn postgres_admin_invite_ledger_uses_effective_expiry_before_limit() {
     });
 }
 
+fn lookup_status(invite: Option<InviteRecord>) -> Option<&'static str> {
+    invite.map(|invite| invite.status(invite.signup_checked_at.unwrap()))
+}
+
+async fn signup_invite_status(client: &mut Client, code_hash: &str) -> Option<&'static str> {
+    let lookup = super::invite_by_hash_on(client, code_hash).await.unwrap();
+    lookup_status(lookup.resolve(client).await.unwrap())
+}
+
 async fn seed_member_window(client: &Client, duration: i64) -> (i64, i64) {
     let row = client
         .query_one(
@@ -3383,7 +3392,8 @@ fn postgres_member_invite_requires_its_own_open_window_and_unexpired_code() {
                 .await
                 .unwrap();
             assert!(
-                preflight.resolve(&mut client).await.unwrap().is_none(),
+                lookup_status(preflight.resolve(&mut client).await.unwrap())
+                    == (case != "future").then_some("expired"),
                 "preflight: {case}"
             );
             assert_expiry_audits(&client, fixture.invite.id, usize::from(case != "future")).await;
@@ -3545,8 +3555,7 @@ fn postgres_signup_expiry_audit_failure_and_timeout_are_retryable() {
             "ALTER TABLE audit_log ADD CONSTRAINT signup_expiry_fault CHECK (action <> 'invite.expired') NOT VALID",
         ).await.unwrap();
         assert!(finish_with_invite(&mut db, &fixture).await.is_err());
-        let lookup = invite_by_hash_on(&db, hash).await.unwrap();
-        assert!(lookup.resolve(&mut db).await.unwrap().is_none());
+        assert_eq!(signup_invite_status(&mut db, hash).await, Some("expired"));
         fixture.assert_state(&db, (false, false, false, 0)).await;
         assert_expiry_audits(&db, id, 0).await;
         db.batch_execute("ALTER TABLE audit_log DROP CONSTRAINT signup_expiry_fault")
@@ -3559,16 +3568,13 @@ fn postgres_signup_expiry_audit_failure_and_timeout_are_retryable() {
             .unwrap();
         let lookup = invite_by_hash_on(&db, hash).await.unwrap();
         let denial = tokio::time::timeout(CLEANUP_BOUND, lookup.resolve(&mut db)).await;
-        assert!(denial
-            .expect("audit wait must be bounded")
-            .unwrap()
-            .is_none());
+        let invite = denial.expect("audit wait must be bounded").unwrap();
+        assert_eq!(lookup_status(invite), Some("expired"));
         assert_expiry_audits(&db, id, 0).await;
         holder.batch_execute("COMMIT").await.unwrap();
 
         assert!(finish_with_invite(&mut db, &fixture).await.is_err());
-        let lookup = invite_by_hash_on(&db, hash).await.unwrap();
-        assert!(lookup.resolve(&mut db).await.unwrap().is_none());
+        assert_eq!(signup_invite_status(&mut db, hash).await, Some("expired"));
         fixture.assert_state(&db, (false, false, false, 0)).await;
         assert_expiry_audits(&db, id, 1).await;
         remove_expiry_audit(&db, id).await;
@@ -3591,6 +3597,8 @@ fn postgres_invite_revocation_wins_against_stale_redemption_snapshot() {
             )
             .await
             .expect("a revocation commits after the snapshot");
+        let status = signup_invite_status(&mut client, &fixture.invite.code_hash).await;
+        assert_eq!(status, Some("revoked"));
         assert!(
             complete_registration_on(
                 &mut client,
@@ -3723,6 +3731,8 @@ fn postgres_registration_invite_claim_stamps_spend_and_invited_by() {
         .await
         .expect("registration with invite commits");
         fixture.assert_state(&client, (true, true, true, 1)).await;
+        let status = signup_invite_status(&mut client, &fixture.invite.code_hash).await;
+        assert_eq!(status, Some("redeemed"));
 
         let row = client
             .query_one(
