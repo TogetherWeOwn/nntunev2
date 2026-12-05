@@ -1719,6 +1719,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p test_deploy_test_site.py
           node --check .github/scripts/test_site_gateway.mjs
           node --check .github/scripts/test_site_app.mjs
+          node --check .github/scripts/fixtures/subsonic_origin.mjs
   # Production Worker secret-shape guard (deploy-production.yml upload
   # gate): the checker stays dependency-free, so node --test runs it with
   # no install. The suite pins every refusal spelling (quoted/spaced

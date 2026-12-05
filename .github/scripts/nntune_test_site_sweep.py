@@ -19,6 +19,7 @@ PROJECT = "nntunev2"
 DATABASE = re.compile(r"ts-nntunev2-[a-z0-9]{1,32}-db", re.ASCII)
 MARKER = "nntune-test-site:"
 FIXTURE_NAMES = ("tone-a.flac", "tone-b.flac")
+SUBSONIC_FIXTURE_NAMES = ("subsonic-media", "subsonic-page", "subsonic-cover")
 
 
 class NNTuneCloudflare(sweep.Cloudflare):
@@ -28,7 +29,7 @@ class NNTuneCloudflare(sweep.Cloudflare):
 
     def delete(self, path):
         if re.fullmatch(r"r2/buckets/ts-nntunev2-[a-z0-9]{1,32}-audio", path):
-            for name in FIXTURE_NAMES:
+            for name in FIXTURE_NAMES + SUBSONIC_FIXTURE_NAMES:
                 result = super().delete(f"{path}/objects/{name}")
                 if not result[0]:
                     return result
@@ -122,16 +123,32 @@ def connect():
     return Databases(query)
 
 
+def assert_absent(site, cloud, databases):
+    if not DATABASE.fullmatch(f"{site}-db"):
+        raise ValueError("Invalid site name")
+    identities = (("workers/scripts", "id"), ("r2/buckets", "name"), ("queues", "queue_name"),
+                  ("storage/kv/namespaces", "title"), ("hyperdrive/configs", "name"))
+    if any(row[field].startswith(site + "-") for path, field in identities for row in cloud.get_all(path)):
+        raise RuntimeError("Selected disposable Cloudflare site is still present")
+    absent = databases.query(f"""SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{site}-db')
+        AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{site}-runtime');""").strip()
+    if absent != "t":
+        raise RuntimeError("Selected disposable site is still present")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--only", help="site name, without a role suffix")
     parser.add_argument("--expire-now", action="store_true", help="clean the selected site immediately")
+    parser.add_argument("--verify-absent", action="store_true", help="verify the selected site has been removed")
     args = parser.parse_args(argv)
     if args.only and not DATABASE.fullmatch(f"{args.only}-db"):
         parser.error("--only must be a complete NNTune site name")
     if args.expire_now and not args.only:
         parser.error("--expire-now requires --only")
+    if args.verify_absent and (not args.only or args.apply or args.expire_now):
+        parser.error("--verify-absent requires --only without a deletion request")
     sweep_args = ["--project", PROJECT]
     if args.apply:
         sweep_args.append("--apply")
@@ -141,6 +158,10 @@ def main(argv):
         sweep_args.extend(("--max-hours", "-1"))
     databases = connect()
     cloud = NNTuneCloudflare(os.environ["CLOUDFLARE_API_TOKEN"], os.environ["CLOUDFLARE_ACCOUNT_ID"])
+    if args.verify_absent:
+        assert_absent(args.only, cloud, databases)
+        print(json.dumps({"cleanup": "absent", "site": args.only}))
+        return 0
     return sweep.main(sweep_args, cf=cloud,
                       extra_inventory=databases.inventory, remove_extra=databases.remove)
 
