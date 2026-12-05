@@ -420,7 +420,7 @@
 				{#each summary.notices as item (item.request_id)}
 					<li class="row">
 						<span class="title">{noticeMessage(item)}</span>
-						{#if item.outcome === 'ready'}<a class="nt-button" href={noticePlayHref(item)}>Play</a>{/if}
+						{#if item.outcome === 'ready'}<a class="nt-button" href={noticePlayHref(item)} aria-label={`Play: ${item.title}`}>Play</a>{/if}
 						<button type="button" class="nt-button nt-button--ghost" aria-label={`Dismiss: ${item.title}`}
 							aria-disabled={!!request} onclick={() => dismissNotice(item.request_id)}>Dismiss</button>
 					</li>
