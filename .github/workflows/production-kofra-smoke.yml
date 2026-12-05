@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read
+      actions: read # Verify CI runs and job results for the exact dispatch SHA.
     steps:
       - name: Require exact protected main with green CI
         env:
