@@ -4,7 +4,9 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { invalidateLibraryCache } from '#lib/library/cache.js';
-	import { ApiClient, ApiError, isMemberInviteCode, type RegisterStartResponse } from '#lib/api/client.js';
+	import type { RegisterStartResponse } from '#lib/api/client.js';
+	import { ApiError } from '#lib/api/errors.js';
+	import { isMemberInviteCode } from '#lib/api/invites.js';
 	import { stashSignedInEmail } from '#lib/signed-in-email.js';
 	import {
 		serializePublicKeyCredential,
@@ -12,7 +14,6 @@
 		toRegistrationOptions
 	} from '#lib/webauthn.js';
 
-	const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 	// Teardown is permanent even when a transport or authenticator ignores abort.
 	const attempt = new AbortController();
 	onDestroy(() => attempt.abort());
@@ -92,11 +93,16 @@
 		}
 		status = 'working';
 		inviteError = '';
+		const attemptedEmail = email.trim();
+		const attemptedInvite = inviteCode.trim() || undefined;
 		try {
 			// The API answers the same shape for every email (never an
 			// existence oracle) and mails an inbox-proof code when the
 			// address can still enroll.
-			const options = await client.registerStart(email.trim(), attempt.signal, inviteCode.trim() || undefined);
+			const { ApiClient } = await import('#lib/api/client.js');
+			if (attempt.signal.aborted) return;
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
+			const options = await client.registerStart(attemptedEmail, attempt.signal, attemptedInvite);
 			if (attempt.signal.aborted) return;
 			pending = options;
 			status = 'code-sent';
@@ -180,6 +186,9 @@
 			}
 			// Exact finish shape (the API rejects unknown fields): the
 			// emailed code proves inbox control before the key enrolls.
+			const { ApiClient } = await import('#lib/api/client.js');
+			if (attempt.signal.aborted) return;
+			const client = new ApiClient({ baseUrl: PUBLIC_API_BASE_URL });
 			const result = await client.registerFinish(
 				{
 					challenge: pending.challenge,

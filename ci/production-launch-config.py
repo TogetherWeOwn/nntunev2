@@ -162,7 +162,9 @@ def api_config(env, *, verified_hyperdrive_ids):
         "name": API,
         "main": "build/worker/shim.mjs",
         "compatibility_date": "2026-10-01",
-        "compatibility_flags": ["enable_request_signal"],
+        # The production mailer and Stripe client use redirect "error", which needs fetch_redirect_error;
+        # the mail relay is a same-account workers.dev host, which needs global_fetch_strictly_public.
+        "compatibility_flags": ["enable_request_signal", "fetch_redirect_error", "global_fetch_strictly_public"],
         "workers_dev": False,
         "preview_urls": False,
         "observability": {

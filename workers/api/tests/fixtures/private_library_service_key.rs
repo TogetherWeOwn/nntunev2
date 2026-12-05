@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio_postgres::Client;
 
 use crate::private_catalogue_read::{lookup_scoped, resolve, PublicationPins};
+use crate::private_library::{service_tracks, ServiceTrackQuery};
 use crate::private_playback::{
     browser::{BrowserScope, ServiceOpen},
     PrivatePlayback,
@@ -19,9 +20,15 @@ pub(super) async fn exercise(
     service: &PrivatePlayback<'_>,
     scope: BrowserScope<'_>,
     (bot, other): (&str, &str),
-    (track, unadmitted): (&str, &str),
+    (track, recording): (&str, &str),
 ) {
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap();
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
     for (id, user) in [(BOT_KEY, bot), (OTHER_KEY, other), (NEXT_KEY, bot)] {
         writer
             .execute(
@@ -35,7 +42,16 @@ pub(super) async fn exercise(
     }
     let open = async |writer: &mut Client, user, key, track, session, renewal| {
         service
-            .open_service_key(writer, user, key, track, session, renewal, scope, SystemTime::now)
+            .open_service_key(
+                writer,
+                user,
+                key,
+                track,
+                session,
+                renewal,
+                scope,
+                SystemTime::now,
+            )
             .await
             .unwrap()
     };
@@ -60,20 +76,78 @@ pub(super) async fn exercise(
         open(writer, bot, BOT_KEY, track, "guild-1", true).await,
         ServiceOpen::Renewal
     ));
-    // Another member's grant, an unadmitted track and a borrowed key refuse.
+    let catalogue = async |db: &Client, user, key, recording, cursor, limit| {
+        service_tracks(
+            db,
+            user,
+            key,
+            service.policy.unwrap(),
+            scope,
+            ServiceTrackQuery {
+                recording,
+                cursor,
+                limit,
+            },
+        )
+        .await
+        .unwrap()
+    };
+    let page = catalogue(writer, bot, BOT_KEY, None, None, None).await;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].0, track);
+    assert_eq!(page[0].1.recording_mbid, recording);
+    assert_eq!(
+        catalogue(writer, bot, BOT_KEY, Some(recording), None, Some(1)).await,
+        page
+    );
+    let cursor = crate::catalogue::TrackCursor::after(&page[0].1).unwrap();
+    assert!(
+        catalogue(writer, bot, BOT_KEY, None, Some(&cursor), Some(1))
+            .await
+            .is_empty()
+    );
+    assert!(catalogue(writer, other, OTHER_KEY, None, None, None)
+        .await
+        .is_empty());
+    assert!(catalogue(writer, bot, OTHER_KEY, None, None, None)
+        .await
+        .is_empty());
+    let unadmitted_recording = "00000000-0000-4000-8000-000000000001";
+    let unadmitted: String = writer
+        .query_one(
+            "INSERT INTO public.tracks (release_id, mbid, title, medium_no, track_no, duration_ms)
+             SELECT release_id, $2::text::uuid, 'Unadmitted synthetic track', 1, 299, 1000
+             FROM public.tracks WHERE id = $1::text::uuid RETURNING id::text",
+            &[&track, &unadmitted_recording],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // Another member's grant, a real unadmitted track and a borrowed key refuse.
     for (user, key, track) in [
-        (other, OTHER_KEY, track),
-        (bot, BOT_KEY, unadmitted),
-        (bot, OTHER_KEY, track),
+        (other, OTHER_KEY, recording),
+        (bot, BOT_KEY, &unadmitted),
+        (bot, BOT_KEY, unadmitted_recording),
+        (bot, BOT_KEY, "00000000-0000-4000-8000-000000000000"),
+        (bot, OTHER_KEY, recording),
     ] {
         assert!(matches!(
             open(writer, user, key, track, "guild-1", false).await,
             ServiceOpen::Refused
         ));
     }
+    writer
+        .execute(
+            "DELETE FROM public.tracks WHERE id = $1::text::uuid",
+            &[&unadmitted],
+        )
+        .await
+        .unwrap();
     // Slot 0 still holds the live Subsonic play: two more fill the plan's 3.
     let first = opened(open(writer, bot, BOT_KEY, track, "guild-1", false).await);
-    let second = opened(open(writer, bot, BOT_KEY, track, "guild-2", false).await);
+    let second = opened(open(writer, bot, BOT_KEY, recording, "guild-2", false).await);
+    assert_eq!(second.relay().lease.track_id, track);
+    assert_eq!(second.relay().public_track_id(), recording);
     assert!(matches!(
         open(writer, bot, BOT_KEY, track, "guild-3", false).await,
         ServiceOpen::Held { max_streams: 3, .. }
@@ -115,8 +189,22 @@ pub(super) async fn exercise(
         bucket: scope.publication.bucket,
         version: music.locator.binding().storage_pin().unwrap(),
     };
-    let resolved = resolve(writer, second.relay(), &pins, service.grant_secret, SystemTime::now);
-    assert!(resolved.await.unwrap().is_some(), "an extra-slot grant resolves");
+    let resolved = resolve(
+        writer,
+        second.relay(),
+        &pins,
+        service.grant_secret,
+        SystemTime::now,
+    );
+    assert!(
+        resolved.await.unwrap().is_some(),
+        "an extra-slot grant resolves"
+    );
+    let aliased = load(writer, &second.relay().grant.token, true)
+        .await
+        .unwrap();
+    assert_eq!(aliased.relay().public_track_id(), recording);
+    assert_eq!(aliased.relay().lease.track_id, track);
     let grant = first.relay().grant.token.clone();
     assert!(load(writer, &grant, false).await.is_none(), "headless off");
     let loaded = load(writer, &grant, true).await.unwrap();
@@ -136,6 +224,9 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert!(load(writer, &grant, true).await.is_none());
+    assert!(catalogue(writer, bot, BOT_KEY, None, None, None)
+        .await
+        .is_empty());
     // The revoked key's streams are freed for its replacement at once.
     for session in ["guild-3", "guild-4"] {
         opened(open(writer, bot, NEXT_KEY, track, session, false).await);
@@ -150,7 +241,10 @@ pub(super) async fn exercise(
         .unwrap();
     let zero = opened(open(writer, bot, NEXT_KEY, track, "guild-5", false).await);
     let grant = zero.relay().grant.token.clone();
-    assert_eq!(load(writer, &grant, true).await.unwrap().relay().lease, zero.relay().lease);
+    assert_eq!(
+        load(writer, &grant, true).await.unwrap().relay().lease,
+        zero.relay().lease
+    );
     // A start waits on an uncommitted cap cut and is held under the new cap.
     writer
         .execute(
@@ -161,12 +255,16 @@ pub(super) async fn exercise(
         .unwrap();
     let mut owner = super::connect().await;
     let cut = owner.transaction().await.unwrap();
-    let lowered = "UPDATE public.service_accounts SET max_concurrent_streams = 2 WHERE user_id = $1";
+    let lowered =
+        "UPDATE public.service_accounts SET max_concurrent_streams = 2 WHERE user_id = $1";
     cut.execute(lowered, &[&bot]).await.unwrap();
-    let (start, committed) = tokio::join!(open(writer, bot, NEXT_KEY, track, "guild-6", false), async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        cut.commit().await
-    });
+    let (start, committed) = tokio::join!(
+        open(writer, bot, NEXT_KEY, track, "guild-6", false),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            cut.commit().await
+        }
+    );
     committed.unwrap();
     assert!(matches!(start, ServiceOpen::Held { max_streams: 2, .. }));
     // Deletion holds the users-row fence, then cascades to the plan row. A
@@ -184,12 +282,15 @@ pub(super) async fn exercise(
     let deletion = owner.transaction().await.unwrap();
     let fence = "SELECT id FROM public.users WHERE id = $1 FOR UPDATE";
     deletion.query_one(fence, &[&gone]).await.unwrap();
-    let (start, deleted) = tokio::join!(open(writer, gone, NEXT_KEY, track, "guild-7", false), async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let removed = "DELETE FROM public.users WHERE id = $1";
-        deletion.execute(removed, &[&gone]).await?;
-        deletion.commit().await
-    });
+    let (start, deleted) = tokio::join!(
+        open(writer, gone, NEXT_KEY, track, "guild-7", false),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let removed = "DELETE FROM public.users WHERE id = $1";
+            deletion.execute(removed, &[&gone]).await?;
+            deletion.commit().await
+        }
+    );
     deleted.unwrap();
     assert!(matches!(start, ServiceOpen::Refused));
 }

@@ -5,7 +5,7 @@
  */
 
 import type {
-	CreatedTrackRequest, TrackRequestQuota, TrackRequestRelease, TrackRequestState, TrackRequestStatus
+	CreatedTrackRequest, RequestProgress, TrackRequestQuota, TrackRequestRelease, TrackRequestState, TrackRequestStatus
 } from './api/client.js';
 import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js';
 
@@ -65,6 +65,13 @@ export function resetDate(quota: Pick<TrackRequestQuota, 'resets_at'>): Date {
 export function spentMessage(quota: TrackRequestQuota | null, fallback: Date): string {
 	return trackRequestsSpentMessage(quota ? resetDate(quota) : fallback);
 }
+
+export const TRACK_REQUEST_PROGRESS_LABELS: Record<RequestProgress, string> = {
+	queued: 'Queued',
+	fetching: 'Fetching',
+	ready: 'Ready to play',
+	not_found: 'Couldn’t find this one'
+};
 
 export const TRACK_REQUEST_STATUS_LABELS: Record<TrackRequestStatus, string> = {
 	open: 'Open',

@@ -398,7 +398,8 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .ok()
         .map(|value| value.to_string());
     config.track_requests_owner = track_requests_owner(enabled, owner);
-    config.track_requests = config.track_requests_owner.is_some();
+    config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
+    config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
@@ -411,6 +412,10 @@ fn track_requests_owner(enabled: bool, owner: Option<String>) -> Option<String> 
 fn track_requests_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup("TRACK_REQUESTS_ENABLED").as_deref() == Some("1")
         || lookup(crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
+}
+
+fn track_requests_paid(enabled: bool, lookup: impl Fn(&str) -> Option<String>) -> bool {
+    enabled && lookup("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
 }
 
 fn apply_paid_billing_config(
@@ -7213,6 +7218,76 @@ impl Store for PgStore {
         .await
     }
 
+    async fn service_catalogue_tracks(
+        &self,
+        user_id: &str,
+        credential: &str,
+        policy: &crate::private_listening::PrivateListening,
+        query: crate::private_library::ServiceTrackQuery<'_>,
+    ) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+        use crate::{catalogue, private_library};
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                if crate::private_playback::browser::service_streams(&db, user_id, false)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                let Some(settings) = self
+                    .env
+                    .as_ref()
+                    .and_then(private_browser_worker::Settings::load)
+                else {
+                    return Ok(Some(catalogue::TrackPage {
+                        rows: Vec::new(),
+                        next: None,
+                    }));
+                };
+                let mut rows: Vec<_> = private_library::service_tracks(
+                    &db,
+                    user_id,
+                    credential,
+                    policy,
+                    settings.scope(),
+                    private_library::ServiceTrackQuery {
+                        limit: query.limit.map(|limit| limit + 1),
+                        ..query
+                    },
+                )
+                .await?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect();
+                if self.mirror_binding == MirrorBinding::Configured && !rows.is_empty() {
+                    let pairs = rows
+                        .iter()
+                        .map(|row| (row.release_mbid.clone(), row.recording_mbid.clone()))
+                        .collect::<Vec<_>>();
+                    if let Ok(metadata) = self.mirror_track_page(&pairs, None, rows.len()).await {
+                        for row in &mut rows {
+                            if let Some(found) = metadata.rows.iter().find(|found| {
+                                found.release_mbid == row.release_mbid
+                                    && found.recording_mbid == row.recording_mbid
+                            }) {
+                                row.release_title.clone_from(&found.release_title);
+                                row.artist_mbid.clone_from(&found.artist_mbid);
+                                row.artist_name.clone_from(&found.artist_name);
+                            }
+                        }
+                    }
+                }
+                let page_size = query.limit.unwrap_or(rows.len());
+                catalogue::cut_track_page(rows, page_size)
+                    .map(Some)
+                    .ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     #[cfg(target_arch = "wasm32")]
     async fn track_lyrics(
         &self,
@@ -8057,6 +8132,20 @@ impl Store for PgStore {
                 crate::request_fulfilment::owner_progress(&client, owner)
                     .await
                     .map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn member_request_job_states(
+        &self,
+        user_id: &str,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::member_job_states_on(&client, user_id).await
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -13153,6 +13242,14 @@ mod tests {
             for owner in [None, Some(""), Some(" "), Some("owner")] {
                 let configured = track_requests_owner(enabled, owner.map(str::to_owned));
                 assert_eq!(configured.is_some(), expected && owner == Some("owner"));
+            }
+            for switched_on in [true, false] {
+                let paid = track_requests_paid(switched_on, |name| {
+                    (name == "REQUEST_FULFILMENT_PAID_MEMBERS")
+                        .then(|| value.map(str::to_owned))
+                        .flatten()
+                });
+                assert_eq!(paid, switched_on && expected, "paid {value:?}");
             }
         }
         assert!(track_requests_enabled(|name| {

@@ -216,7 +216,7 @@ jobs:
       # verifies the native-only stampede guard remains cfg'd out.
       - run: cargo check -p nntune-stream --target wasm32-unknown-unknown
       - run: cargo clippy -p nntune-stream --target wasm32-unknown-unknown -- -D warnings
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Exercise version-pinned playback against disposable HTTPS
@@ -959,6 +959,11 @@ jobs:
       - name: Exercise read-only invoice history preflight on disposable PostgreSQL
         if: matrix.leg == 'schema'
         run: python3 .github/scripts/test_billing_history_preflight_postgres.py
+      - name: Exercise the offline plan_prices seed on disposable PostgreSQL
+        if: matrix.leg == 'schema'
+        run: python3 -B .github/scripts/test_plan_prices_seed.py -v
+        env:
+          NNTUNE_PLAN_PRICES_SEED_PG: "1"
       - name: Run migration tests and verify the scoped reservation fixture
         if: matrix.leg == 'schema'
         run: |
@@ -1073,6 +1078,7 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_member_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
           prefix='track_requests::postgres_tests::'
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")
@@ -1084,7 +1090,7 @@ jobs:
           cargo test "${args[@]}" | tee "$RUNNER_TEMP/track-requests-test.log"
           grep -F 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/track-requests-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::postgres_tests:: | tee "$RUNNER_TEMP/fulfilment-test.log"
-          grep -F 'test result: ok. 4 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
+          grep -F 'test result: ok. 5 passed; 0 failed;' "$RUNNER_TEMP/fulfilment-test.log"
           cargo test "${args[@]:0:5}" --lib popular_feed_history::postgres_tests:: | tee "$RUNNER_TEMP/feed-history-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/feed-history-test.log"
           cargo test "${args[@]:0:5}" --lib request_fulfilment::mirror_postgres_tests:: | tee "$RUNNER_TEMP/mirror-test.log"
@@ -1391,6 +1397,7 @@ jobs:
       # The Worker deploys to wasm32: the crate must check on that target
       # (native-only CI once missed a getrandom/RNG breakage there).
       - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown
+      - run: cargo check --locked --manifest-path workers/mb/Cargo.toml --target wasm32-unknown-unknown --features snapshot-spike
 
   rust-ingest:
     needs: [ci-commits, public-text]
@@ -1650,14 +1657,33 @@ jobs:
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
         run: python3 -B containers/mb-import/tests/test_refresh.py
-      - name: Prove packed track membership on a disposable mirror
+      - name: Prove compact mirror destination guard and lookups
         env:
           PGHOST: localhost
           PGPORT: '5432'
           PGUSER: postgres
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          createdb --maintenance-db=postgres nntune_mb_prune_rehearsal
-          psql -X -v ON_ERROR_STOP=1 -d nntune_mb_prune_rehearsal -f containers/mb-import/tests/test_pruned_mirror.sql
+          docker exec --user root "$POSTGRES_CONTAINER" bash -ec '
+            apt-get update -qq
+            cd /tmp
+            apt-get download postgresql-18-roaringbitmap
+            dpkg-deb -x postgresql-18-roaringbitmap_*.deb /
+          '
+          assert_refused() {
+            local refusal
+            if refusal=$(psql -X -v ON_ERROR_STOP=1 "$@" -f containers/mb-import/prune-mirror.sql 2>&1); then
+              echo 'Compact mirror accepted an unexpected destination or checkpoint' >&2
+              return 1
+            fi
+            printf '%s\n' "$refusal" | grep -F 'expected the rehearsal database or the exact live mirror checkpoint'
+          }
+          assert_refused -d nntune_mb_import_ci
+          snapshot_sha256=$(printf 'a%.0s' {1..64})
+          psql -X -v ON_ERROR_STOP=1 -d postgres -v compact_expected_checkpoint="100|31|$snapshot_sha256" -f containers/mb-import/tests/test_pruned_mirror.sql
+          psql -X -v ON_ERROR_STOP=1 -d postgres -c 'DROP SCHEMA mb_pruned CASCADE'
+          assert_refused -d postgres
+          assert_refused -d postgres -v compact_expected_checkpoint="101|31|$snapshot_sha256"
       - name: Prove Live Data Feed replay on a disposable mirror
         env:
           MB_REFRESH_TEST_POSTGRES: disposable-ci
@@ -1694,7 +1720,7 @@ jobs:
         run: python3 .github/scripts/test_archive_manifest_byte_paths.py
       - name: Unit-test the guard case folding
         run: python3 .github/scripts/test_archive_binding_casefold.py
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Test isolated test-site configuration and smoke
@@ -1702,6 +1728,7 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p test_deploy_test_site.py
           node --check .github/scripts/test_site_gateway.mjs
           node --check .github/scripts/test_site_app.mjs
+          node --check .github/scripts/fixtures/subsonic_origin.mjs
   # Production Worker secret-shape guard (deploy-production.yml upload
   # gate): the checker stays dependency-free, so node --test runs it with
   # no install. The suite pins every refusal spelling (quoted/spaced
@@ -1727,7 +1754,7 @@ jobs:
   # path goes red. The parse step executes no network calls but runs each
   # entry point the same way CI does, so a broken entrypoint goes red too.
       - name: Verify the production Hyperdrive target guard
-        run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs ci/test-production-stream-deploy.mjs
+        run: node --test ci/test-production-first-launch-provider.mjs ci/test-production-feature-arm.mjs ci/test-production-stream-deploy.mjs ci/test-production-subsonic.mjs
       - name: Exercise protected mirror reader provisioning
         run: node --test ci/test-production-mb-reader.mjs
       - name: Unit-test the promotion receipt proof
@@ -1914,7 +1941,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Keep in sync with @types/node major in e2e/package.json.
           node-version: 26
@@ -2025,7 +2052,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -2067,7 +2094,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -2205,7 +2232,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -2343,7 +2370,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -2391,7 +2418,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -2422,14 +2449,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # The trial cleanup fixture resolves Miniflare through Wrangler.
-      NEEDS_WRANGLER: ${{ matrix.leg != 'boundary' }}
       SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     permissions:
       contents: read
     services:
       postgres:
-        image: ${{ contains(fromJSON('["bundles","s3","trial"]'), matrix.leg) && 'postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
+        image: ${{ contains(fromJSON('["bundles","s3","boundary","trial"]'), matrix.leg) && 'postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci
@@ -2520,13 +2545,13 @@ jobs:
             (cd "workers/$worker" && worker-build --release -- --locked "${features[@]}") 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
             python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$worker.log"
             (cd "workers/$worker" && git diff --exit-code -- Cargo.lock)
+            wasm="workers/$worker/build/index_bg.wasm"
+            raw=$(wc -c < "$wasm")
+            compressed=$(gzip -9nc "$wasm" | wc -c)
+            sha=$(sha256sum "$wasm")
+            printf '%s release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
+              "${worker^^}" "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
           done
-          wasm=workers/api/build/index_bg.wasm
-          raw=$(wc -c < "$wasm")
-          compressed=$(gzip -9nc "$wasm" | wc -c)
-          sha=$(sha256sum "$wasm")
-          printf 'API release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
-            "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Enforce the browser playback API Wasm ceiling
         if: matrix.leg == 'bundles'
         run: |
@@ -2539,7 +2564,6 @@ jobs:
           printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 900000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$compressed" -le 900000
       - id: pnpm-setup
-        if: env.NEEDS_WRANGLER == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true
         with:
@@ -2549,11 +2573,11 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-          cache: ${{ env.NEEDS_WRANGLER == 'true' && matrix.leg != 'bundles' && 'pnpm' || '' }}
+          cache: ${{ matrix.leg != 'bundles' && 'pnpm' || '' }}
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Exercise construction ledger on wasm32 release
         if: matrix.leg == 'ledger'
@@ -2565,7 +2589,7 @@ jobs:
           python3 -I .github/scripts/test_worker_sealed_bindgen.py
           python3 -I .github/scripts/check_worker_sealed_bindgen.py "$RUNNER_TEMP/ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm" "$RUNNER_TEMP/sealed-ledger-js"
       - name: Exercise fresh ledger build through sealed consumer (compatibility only)
-        if: matrix.leg == 'boundary'
+        if: matrix.leg == 'trial'
         run: |
           python3 -I .github/scripts/test_worker_build_sealed.py
           python3 -I .github/scripts/check_worker_build_sealed.py "$RUNNER_TEMP/fresh-sealed-ledger-js"
@@ -2686,10 +2710,8 @@ jobs:
         run: |
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_readiness.py
           python3 -B ops/staging-s3-boundary/fixtures/qualify.py --bundle "$RUNNER_TEMP/preflight-js/nntune_ingest.js"
-      # Reuse the existing locked Wrangler dependency. No root prepare or
-      # dependency install scripts are needed for upload-only dry-runs.
+      # Use the same locked Wrangler for dry-runs and local Worker fixtures.
       - name: Install locked upload CLI without lifecycle scripts
-        if: env.NEEDS_WRANGLER == 'true'
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
       - name: Exercise browser playback API routing in workerd
@@ -2697,6 +2719,21 @@ jobs:
         env:
           BROWSER_PLAYBACK_API_BUNDLE: ${{ runner.temp }}/browser-playback-api
         run: node --test workers/api/tests/browser_playback_worker.cjs
+      - name: Smoke Ingest and MusicBrainz release bundles in workerd
+        if: matrix.leg == 'bundles'
+        run: node --test .github/scripts/test_upload_worker_bundles.cjs
+      - name: Publish tested upload Worker bundles for startup measurement
+        if: matrix.leg == 'bundles' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upload-worker-bundles-${{ github.run_attempt }}
+          path: |
+            workers/ingest/build/index.js
+            workers/ingest/build/index_bg.wasm
+            workers/mb/build/index.js
+            workers/mb/build/index_bg.wasm
+          retention-days: 1
+          if-no-files-found: error
       # Reads the cohort the catalogue step seeded, so it runs in that leg
       # against its own release API bundle.
       - name: Exercise the Subsonic playback relay through the release Worker
@@ -2706,6 +2743,15 @@ jobs:
           (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-api-relay.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api-relay.log"
           node --test workers/ingest/tests/fixtures/subsonic_playback_fetch.cjs
+      - name: Exercise owned transport in a separate test Worker
+        if: matrix.leg == 'boundary'
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/api-owned-test-build"
+          (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
+          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
+          git diff --exit-code -- workers/api/Cargo.lock
+          OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       - name: Check the private trial cleanup report with synthetic receipts
         if: matrix.leg == 'trial'
         run: node --test workers/api/tests/fixtures/private_trial_cleanup_report.cjs .github/scripts/test_staging_trial_cleanup_transport.cjs
@@ -2779,15 +2825,6 @@ jobs:
           else
             test "$?" -eq 1
           fi
-      - name: Exercise owned transport in a separate test Worker
-        if: matrix.leg == 'trial'
-        run: |
-          set -euo pipefail
-          bundle="$RUNNER_TEMP/api-owned-test-build"
-          (cd workers/api && worker-build --release --out-dir "$bundle" -- --locked --features billing-owned-wasm-test) 2>&1 | tee "$RUNNER_TEMP/worker-owned-test.log"
-          python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
-          git diff --exit-code -- workers/api/Cargo.lock
-          OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
       # Real workerd (pinned Wrangler, loopback, no credentials): concurrent
       # Worker 0.9 Rust span identity/restoration plus a must-fail control.
       # Builds the test feature into isolated output after the release checks.
@@ -2811,27 +2848,27 @@ jobs:
             --outdir "$RUNNER_TEMP/worker-transcode-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-transcode.log"
           python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-transcode.log"
           git diff --exit-code -- Cargo.lock
-      # Select the shared Stream and Repair pins after the ordinary builds and smoke tests.
+      # Switch profiles after the ordinary smoke tests. The staging upload check
+      # consumes the Stream build, so run the independent Repair build on S3.
       - name: Prepare pinned Stream and Repair tools
-        if: matrix.leg == 'bundles'
+        if: matrix.leg == 'bundles' || matrix.leg == 's3'
         run: python3 -I .github/scripts/worker_tools.py install stream
-      - name: Build Stream and Repair through Wrangler dry-run
-        if: matrix.leg == 'bundles'
+      - name: Build Stream or Repair through Wrangler dry-run
+        if: matrix.leg == 'bundles' || matrix.leg == 's3'
         env:
           WRANGLER_SEND_METRICS: 'false'
+          WORKER: ${{ matrix.leg == 's3' && 'repair' || 'stream' }}
         run: |
           set -euo pipefail
-          for worker in stream repair; do
-            (
-              cd "workers/$worker"
-              cargo metadata --locked --format-version 1 > /dev/null
-              test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"
-              worker-build --version
-              node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
-                --outdir "$RUNNER_TEMP/worker-$worker-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
-              python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$worker.log" "$worker"
-            )
-          done
+          (
+            cd "workers/$WORKER"
+            cargo metadata --locked --format-version 1 > /dev/null
+            test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"
+            worker-build --version
+            node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
+              --outdir "$RUNNER_TEMP/worker-$WORKER-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-$WORKER.log"
+            python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$WORKER.log" "$WORKER"
+          )
           git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock
       - name: Dry-run generated staging upload configs without rebuilding
         if: matrix.leg == 'bundles'

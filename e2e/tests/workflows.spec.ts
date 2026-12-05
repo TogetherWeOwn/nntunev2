@@ -968,7 +968,8 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
 
   test('post-deploy smoke and journey share one runner and block qualification on failure', () => {
     const jobs = stagingWorkflow.split('\njobs:\n')[1]!;
-    expect([...jobs.matchAll(/^  ([\w-]+):/gm)].map((m) => m[1])).toEqual(['e2e']);
+    expect([...jobs.matchAll(/^  ([\w-]+):/gm)].map((m) => m[1])).toEqual(['e2e', 'production-public-smoke']);
+    expect(jobSection(stagingWorkflow, 'production-public-smoke')).toMatch(/^    if: github.event_name == 'schedule' && vars.PRODUCTION_PUBLIC_EDGE_OPEN == 'true'$/m);
     const job = jobSection(stagingWorkflow, 'e2e');
     expect(job).toContain("name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }}");
     expect(job).not.toMatch(/^    (if|needs):/m);
@@ -1551,9 +1552,14 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     // the same guard as the live workflow. A stale replacement cannot pass
     // just because another command already violates the policy.
     const replaceCommand = (command: string, replacement: string, workflow = ciCode): string => {
-      expect(workflow.split(command), `unique mutation target: ${command}`).toHaveLength(2);
+      const target = `run: ${command}`;
+      const lines = workflow.split('\n');
+      const matchesTarget = (line: string) => line.trim().replace(/^- /, '') === target;
+      expect(lines.filter(matchesTarget), `unique mutation target: ${command}`).toHaveLength(1);
       expect(replacement).not.toBe(command);
-      return workflow.replace(command, () => replacement);
+      return lines
+        .map((line) => matchesTarget(line) ? line.replace(target, () => `run: ${replacement}`) : line)
+        .join('\n');
     };
     // Wrappers must not hide an unlocked sibling while a plain locked
     // command still satisfies verb presence. Correctly locked wrappers
@@ -1600,21 +1606,26 @@ test.describe('locked-dependency ci builds (static pin)', () => {
     for (const { job, crate } of LOCKED_JOBS) {
       assertJobLocked(ciCode, job, crate);
       const manifest = `--manifest-path workers/${crate}/Cargo.toml`;
-      const testCommand = `cargo test --locked ${manifest} --all-targets`;
+      const allTargets = `cargo test --locked ${manifest} --all-targets`;
+      const testCommand = jobCargoSteps(ciCode, job, 'test')
+        .map((step) => step.trim().replace(/^(?:- )?run: /, ''))
+        .find((command) => command === allTargets || command.startsWith(`${allTargets} -- `))!;
       const lockedCommand = `cargo test --locked ${manifest} --lib`;
       const unlockedCommand = `cargo test ${manifest} --doc`;
       const typedDoctests = `cargo test --locked ${manifest} --doc 'postgres::'`;
+      const wasmCheck = `cargo check --locked ${manifest} --target wasm32-unknown-unknown`;
       const singleTestWorkflow =
         crate === 'api' ? replaceCommand(typedDoctests, 'echo omit doctests in this control') : ciCode;
       const assertLocked = (workflow: string) => assertJobLocked(workflow, job, crate);
 
-      // Mutate every compiling invocation independently. In repair this
-      // includes BOTH clippy invocations, not just the first/native one.
+      // Mutate every compiling invocation independently, including Repair's
+      // second clippy invocation and MusicBrainz's snapshot feature check.
       const compilingCommands = [
         testCommand,
         ...(crate === 'api' ? [typedDoctests] : []),
         `cargo clippy --locked ${manifest} --all-targets -- -D warnings`,
-        `cargo check --locked ${manifest} --target wasm32-unknown-unknown`,
+        wasmCheck,
+        ...(crate === 'mb' ? [`${wasmCheck} --features snapshot-spike`] : []),
         ...(crate === 'repair'
           ? [`cargo clippy --locked ${manifest} --target wasm32-unknown-unknown -- -D warnings`]
           : []),
@@ -1925,6 +1936,58 @@ ${mbMirror}`);
       expect(bad.status, value).not.toBe(0);
       expect(bad.output).toContain('HEADLESS_PLAYBACK_STAGING_ENABLED must be empty, false or true');
       expect(bad.toml, 'no config is written for an invalid arm').toBeUndefined();
+    }
+  });
+
+  test('generated TOML arms staging paid billing only when enabled with a test portal', () => {
+    const generator = jobSection(deployWorkflow, 'staging-api')
+      .split('      - name: Generate staging wrangler.toml\n')[1]!.split('\n      - ')[0]!;
+    for (const name of ['PAID_BILLING_STAGING_ENABLED', 'STRIPE_PORTAL_CONFIGURATION_STAGING']) {
+      expect(generator, 'the generator reads the repository variable').toContain(
+        `          ${name}: \${{ vars.${name} }}\n`,
+      );
+    }
+    const paidKeys = ['INVITES_REQUIRED', 'PAID_INVITE_BILLING', 'STRIPE_PORTAL_CONFIGURATION'];
+    const varsOf = (out: { toml?: string }) =>
+      (parseToml(out.toml!) as { env: { staging: { vars: Record<string, string> } } }).env.staging.vars;
+    const armed = generateConfig({
+      PAID_BILLING_STAGING_ENABLED: 'true',
+      STRIPE_PORTAL_CONFIGURATION_STAGING: 'bpc_1Fixture',
+    });
+    expect(armed.status, armed.output).toBe(0);
+    expect(varsOf(armed)).toMatchObject({
+      INVITES_REQUIRED: 'true',
+      PAID_INVITE_BILLING: '1',
+      STRIPE_PORTAL_CONFIGURATION: 'bpc_1Fixture',
+    });
+    const portal = { STRIPE_PORTAL_CONFIGURATION_STAGING: 'bpc_1Fixture' };
+    for (const value of [undefined, '', 'false']) {
+      const off = generateConfig(value === undefined ? portal : { ...portal, PAID_BILLING_STAGING_ENABLED: value });
+      expect(off.status, off.output).toBe(0);
+      for (const key of paidKeys) expect(varsOf(off), `${value}`).not.toHaveProperty(key);
+    }
+    for (const value of ['TRUE', '1', 'yes', 'true ']) {
+      const bad = generateConfig({ ...portal, PAID_BILLING_STAGING_ENABLED: value });
+      expect(bad.status, value).not.toBe(0);
+      expect(bad.output).toContain('PAID_BILLING_STAGING_ENABLED must be empty, false or true');
+      expect(bad.toml, 'no config is written for an invalid arm').toBeUndefined();
+    }
+    for (const id of [undefined, '', 'bpc_', 'bpc_a"b', 'bpc_a b', 'prtl_1Fixture', 'bpc_1\nX', 'bpc_é1']) {
+      const refused = generateConfig({
+        PAID_BILLING_STAGING_ENABLED: 'true',
+        ...(id === undefined ? {} : { STRIPE_PORTAL_CONFIGURATION_STAGING: id }),
+      });
+      expect(refused.status, `${id}`).not.toBe(0);
+      expect(refused.output).toContain('requires STRIPE_PORTAL_CONFIGURATION_STAGING');
+      expect(refused.toml, 'no config is written without a test portal id').toBeUndefined();
+    }
+    for (const file of ['.github/workflows/deploy-production.yml', '.github/workflows/production-first-launch.yml',
+      '.github/workflows/production-feature-arm.yml', 'ci/production-launch-config.py']) {
+      const production = readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+      // Production already sets INVITES_REQUIRED itself; only billing keys are barred.
+      for (const key of [...paidKeys.slice(1), 'PAID_BILLING_STAGING_ENABLED']) {
+        expect(production, `${key} is never set by ${file}`).not.toContain(key);
+      }
     }
   });
 

@@ -274,6 +274,8 @@ pub struct Config {
     /// Requests are off until a flag and the owner secret are both set.
     pub(crate) track_requests: bool,
     pub(crate) track_requests_owner: Option<String>,
+    /// Paid members may request (`REQUEST_FULFILMENT_PAID_MEMBERS`, ADR 0018).
+    pub(crate) track_requests_paid: bool,
     /// Play-grant HMAC secret shared with the stream Worker
     /// (`PLAY_GRANT_SECRET`, [`crate::play_grant`]): the RAW string
     /// bytes, never base64-decoded — the stream side keys its verifier
@@ -398,6 +400,7 @@ impl Config {
             stripe_portal_configuration: None,
             track_requests: false,
             track_requests_owner: None,
+            track_requests_paid: false,
             play_grant_secret: None,
             meter_sink_secret: None,
             rate_limits: crate::rate_limit::RateLimitConfig::default(),
@@ -1672,6 +1675,13 @@ pub trait Store {
     ) -> impl Future<Output = Result<crate::request_fulfilment::OwnerProgress, StoreError>> {
         async { Ok(Default::default()) }
     }
+    /// Fulfilment job state per request id, for the member's own requests.
+    fn member_request_job_states(
+        &self,
+        _user_id: &str,
+    ) -> impl Future<Output = Result<std::collections::HashMap<String, String>, StoreError>> {
+        async { Ok(Default::default()) }
+    }
     fn retry_owner_request(
         &self,
         _owner: &str,
@@ -2338,6 +2348,15 @@ pub trait Store {
                 recording_mbid,
             ))
         }
+    }
+    fn service_catalogue_tracks(
+        &self,
+        _user_id: &str,
+        _credential: &str,
+        _policy: &crate::private_listening::PrivateListening,
+        _query: crate::private_library::ServiceTrackQuery<'_>,
+    ) -> impl Future<Output = Result<Option<crate::catalogue::TrackPage>, StoreError>> {
+        async { Ok(None) }
     }
     fn track_lyrics(
         &self,
@@ -5590,12 +5609,12 @@ where
     }
 }
 
-/// `GET /v1/tracks`: the bare first-page array, or keyset pages with
+/// `GET /v1/tracks`: the bare array, or keyset pages with
 /// `cursor`/`limit` (README; 422 when malformed, after authentication).
 async fn catalogue_tracks<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    bearer: Option<&str>,
+    bearer: Option<(&str, &str)>,
     query: &str,
 ) -> Response
 where
@@ -5604,7 +5623,7 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
@@ -5612,24 +5631,43 @@ where
         |rows: &[crate::catalogue::TrackDbRow]| -> Vec<crate::catalogue::TrackResponse> {
             rows.iter().map(crate::catalogue::track_response).collect()
         };
-    if query.is_empty() {
-        return match ctx.store.catalogue_tracks(&user_id).await {
-            Ok(rows) => catalogue_response(&track_items(&rows)),
-            Err(_) => unavailable(),
-        };
-    }
-    let Some(parsed) = crate::catalogue::parse_tracks_query(query) else {
+    let (cursor, limit) = if query.is_empty() {
+        (None, None)
+    } else if let Some(parsed) = crate::catalogue::parse_tracks_query(query) {
+        (parsed.cursor, Some(parsed.limit))
+    } else {
         return validation_failed("invalid tracks query");
     };
-    let page = match ctx
-        .store
-        .catalogue_tracks_page(&user_id, parsed.cursor.as_ref(), parsed.limit)
-        .await
-    {
-        Ok(page) => page,
-        Err(_) => return unavailable(),
+    let service_query = crate::private_library::ServiceTrackQuery {
+        recording: None,
+        cursor: cursor.as_ref(),
+        limit,
+    };
+    let Ok(service) = catalogue_service_query(ctx.store, ctx.cfg, bearer, service_query).await
+    else {
+        return unavailable();
+    };
+    let page = match (service, limit) {
+        (Some(page), _) => page,
+        (None, Some(limit)) => match ctx
+            .store
+            .catalogue_tracks_page(&user_id, cursor.as_ref(), limit)
+            .await
+        {
+            Ok(page) => page,
+            Err(_) => return unavailable(),
+        },
+        (None, None) => {
+            return match ctx.store.catalogue_tracks(&user_id).await {
+                Ok(rows) => catalogue_response(&track_items(&rows)),
+                Err(_) => unavailable(),
+            }
+        }
     };
     let items = track_items(&page.rows);
+    if limit.is_none() {
+        return catalogue_response(&items);
+    }
     catalogue_response(&serde_json::json!({
         "items": items,
         "next_cursor": page.next.as_ref().map(crate::catalogue::TrackCursor::encode),
@@ -5644,7 +5682,7 @@ where
 async fn catalogue_track<S, M, D, N>(
     ctx: &Ctx<'_, S, M, D, N>,
     req: &Request,
-    bearer: Option<&str>,
+    bearer: Option<(&str, &str)>,
     mbid: &str,
 ) -> Response
 where
@@ -5653,18 +5691,45 @@ where
     D: Dialer,
     N: AsyncDns,
 {
-    let user_id = match catalogue_caller(ctx, req, bearer).await {
+    let user_id = match catalogue_caller(ctx, req, bearer.map(|(user, _)| user)).await {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
     };
     if !crate::catalogue::is_catalogue_mbid(mbid) {
         return not_found();
     }
-    match ctx.store.catalogue_track(&user_id, mbid).await {
+    let query = crate::private_library::ServiceTrackQuery {
+        recording: Some(mbid),
+        cursor: None,
+        limit: Some(1),
+    };
+    let row = match catalogue_service_query(ctx.store, ctx.cfg, bearer, query).await {
+        Ok(Some(page)) => Ok(page.rows.into_iter().next()),
+        Ok(None) => ctx.store.catalogue_track(&user_id, mbid).await,
+        Err(err) => Err(err),
+    };
+    match row {
         Ok(Some(row)) => catalogue_response(&crate::catalogue::track_response(&row)),
         Ok(None) => not_found(),
         Err(_) => unavailable(),
     }
+}
+
+async fn catalogue_service_query(
+    store: &impl Store,
+    cfg: &Config,
+    bearer: Option<(&str, &str)>,
+    query: crate::private_library::ServiceTrackQuery<'_>,
+) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+    let Some(((user, credential), policy)) = bearer
+        .zip(cfg.private_listening.as_ref())
+        .filter(|_| cfg.headless_playback)
+    else {
+        return Ok(None);
+    };
+    store
+        .service_catalogue_tracks(user, credential, policy, query)
+        .await
 }
 
 async fn track_lyrics<S, M, D, N>(
@@ -7627,7 +7692,7 @@ where
                     "expires_at": receipt.grant.exp_unix,
                     "lease_expires_at": receipt.lease.expires_at,
                     "heartbeat_interval_secs": null,
-                    "stream_url": ctx.cfg.stream_url(&receipt.lease.track_id),
+                    "stream_url": ctx.cfg.stream_url(receipt.public_track_id()),
                 }),
             );
             response
@@ -10219,7 +10284,8 @@ where
         }
         // The entry preserves this list's query string (cursor, limit).
         ("GET", _) if bare_path == "/v1/tracks" => {
-            return heap_route(|| catalogue_tracks(ctx, req, bearer_user.as_deref(), query)).await;
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_tracks(ctx, req, bearer, query)).await;
         }
         ("GET", path)
             if path
@@ -10227,7 +10293,8 @@ where
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
         {
             let mbid = &path["/v1/tracks/".len()..];
-            return heap_route(|| catalogue_track(ctx, req, bearer_user.as_deref(), mbid)).await;
+            let bearer = bearer_user.as_deref().zip(bearer_credential.as_deref());
+            return heap_route(|| catalogue_track(ctx, req, bearer, mbid)).await;
         }
         // Unserved nested release paths never reach authentication or stores.
         ("GET", path)
@@ -10773,6 +10840,8 @@ pub(crate) mod tests {
         track_plan_features: RefCell<Vec<crate::track_requests::PlanFeatureRow>>,
         track_requests: RefCell<Vec<crate::track_requests::TrackRequestRow>>,
         track_supporters: RefCell<Vec<(String, String, u64)>>,
+        /// Fulfilment job state by request id.
+        track_job_states: RefCell<HashMap<String, String>>,
         track_shared_audio: RefCell<HashSet<String>>,
         track_own_audio: RefCell<HashSet<(String, String)>>,
         track_mirror: RefCell<HashMap<String, (crate::track_requests::TargetKind, String)>>,
@@ -10825,6 +10894,7 @@ pub(crate) mod tests {
         catalogue_artists: RefCell<Vec<crate::catalogue::ArtistDbRow>>,
         catalogue_releases: RefCell<Vec<crate::catalogue::ReleaseDbRow>>,
         catalogue_tracks: RefCell<Vec<crate::catalogue::TrackDbRow>>,
+        service_catalogue: ServiceCatalogueFixture,
         lyrics_fixture: RefCell<Option<(String, String, crate::lyrics::Lookup)>>,
         catalogue_release_tracks:
             RefCell<HashMap<String, Vec<crate::catalogue::ReleaseTrackDbRow>>>,
@@ -13216,6 +13286,15 @@ pub(crate) mod tests {
                 .cloned()
                 .collect())
         }
+        async fn service_catalogue_tracks(
+            &self,
+            user: &str,
+            credential: &str,
+            _: &crate::private_listening::PrivateListening,
+            query: crate::private_library::ServiceTrackQuery<'_>,
+        ) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+            self.service_catalogue.fetch(user, credential, query)
+        }
         async fn catalogue_release(
             &self,
             user_id: &str,
@@ -13425,6 +13504,19 @@ pub(crate) mod tests {
                 })
                 .collect())
         }
+        async fn member_request_job_states(
+            &self,
+            user_id: &str,
+        ) -> Result<HashMap<String, String>, StoreError> {
+            let supporters = self.track_supporters.borrow();
+            Ok(self
+                .track_job_states
+                .borrow()
+                .iter()
+                .filter(|(id, _)| supporters.iter().any(|s| &s.0 == *id && s.1 == user_id))
+                .map(|(id, state)| (id.clone(), state.clone()))
+                .collect())
+        }
         async fn create_track_request(
             &self,
             user_id: &str,
@@ -13463,6 +13555,10 @@ pub(crate) mod tests {
                 }
                 if mine {
                     return Ok(CreateOutcome::AlreadySupporting(id.clone()));
+                }
+                let state = self.track_job_states.borrow().get(id).cloned();
+                if matches!(state.as_deref(), Some("failed" | "needs_review")) {
+                    return Ok(CreateOutcome::NotFindable);
                 }
             }
             if self.track_shared_audio.borrow().contains(&target.mbid)
@@ -23841,6 +23937,7 @@ pub(crate) mod tests {
 
     include!("../tests/fixtures/private_media_relay.rs");
     include!("../tests/fixtures/service_key_playback.rs");
+    include!("../tests/fixtures/service_key_catalogue.rs");
 
     #[test]
     fn private_media_entry_requires_a_lease_capped_grant_and_defaults_off() {

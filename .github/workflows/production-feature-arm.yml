@@ -137,7 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -361,6 +361,7 @@ jobs:
           if [[ "$STATE" == arm && "$PRIVATE_PLAYBACK_PRODUCTION_ENABLED" == true ]]; then playback=true; fi
           # Refuse before any traffic moves if the serving Stream holds different custody.
           if [[ "$playback" == true ]]; then timeout 120 node ci/production-feature-arm.mjs custody:arm; fi
+          timeout 120 node ci/production-feature-arm.mjs subsonic-off
           # Recheck the stream host's mapping and route state as late as possible before activation.
           if [[ "$STATE" == arm && "${HEADLESS_PLAYBACK_PRODUCTION_ENABLED:-}" == true ]]; then
             timeout 120 node ci/production-feature-arm.mjs stream-domain:arm
@@ -601,7 +602,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false

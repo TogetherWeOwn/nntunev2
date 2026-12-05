@@ -63,9 +63,9 @@ def workflows(text):
 
 def compiler_cache_findings(doc):
     for job_id, job in doc.get("jobs", {}).items():
-        job_env = {**doc.get("env", {}), **job.get("env", {})}
+        job_env = {**(doc.get("env") or {}), **(job.get("env") or {})}
         for index, step in enumerate(job.get("steps", []), start=1):
-            env = {**job_env, **step.get("env", {})}
+            env = {**job_env, **(step.get("env") or {})}
             run = "\n".join(line for line in step.get("run", "").splitlines()
                             if not line.lstrip().startswith("#"))
             location = f"{job_id} / {step.get('name', f'step {index}')}"
