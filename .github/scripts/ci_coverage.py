@@ -57,6 +57,7 @@ CI_READERS = {"rust-test", "worker-release-builds"}
 # against every repository path those jobs name.
 WEB_SUPPORT = (
     "ci/production-maintenance/", "ci/locked-wrangler/",
+    ".github/scripts/archive_staging_web.sh",
     ".github/scripts/check_web_bundle_budget.py",
     ".github/scripts/test_check_web_bundle_budget.py",
     ".github/scripts/check_web_initial_js.py",

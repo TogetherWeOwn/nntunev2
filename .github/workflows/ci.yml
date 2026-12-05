@@ -2112,6 +2112,18 @@ jobs:
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/check_web_initial_js.py"
       - name: Initial-JS self-tests
         run: python3 "$GITHUB_WORKSPACE/.github/scripts/test_check_web_initial_js.py"
+      - name: Archive the staging Web build
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/archive_staging_web.sh" "$RUNNER_TEMP/staging-web.tar"
+      - name: Dry-run the staging Web archive
+        timeout-minutes: 1
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          # Remove the build tree from Wrangler's resolution path before extraction.
+          mv .svelte-kit "$RUNNER_TEMP/staging-web-build-output"
+          mkdir .svelte-kit
+          tar -xf "$RUNNER_TEMP/staging-web.tar" -C .svelte-kit
+          pnpm exec wrangler deploy --env staging --dry-run --outdir "$RUNNER_TEMP/staging-web-dry-run"
 
   web-e2e:
     needs: [ci-commits, public-text, nzb-guard, web-build, web-checks]

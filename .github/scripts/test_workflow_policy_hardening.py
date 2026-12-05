@@ -175,9 +175,13 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
         deploy = (WORKFLOWS / "deploy.yml").read_text()
         build = job(deploy, "staging-web-build")
         web = job(deploy, "staging-web")
+        ci_build = job((WORKFLOWS / "ci.yml").read_text(), "web-build")
+        pack = 'bash "$GITHUB_WORKSPACE/.github/scripts/archive_staging_web.sh" "$RUNNER_TEMP/staging-web.tar"'
+        self.assertIn(pack, build)
+        self.assertIn(pack, ci_build)
         self.assertIn(
-            'tar -C .svelte-kit -cf "$RUNNER_TEMP/staging-web.tar" cloudflare cloudflare-tmp output/server',
-            build,
+            'tar -C .svelte-kit -cf "$1" cloudflare cloudflare-tmp output/server',
+            (ROOT / ".github/scripts/archive_staging_web.sh").read_text(),
         )
         unpack = web.index('tar -xf "$RUNNER_TEMP/staging-web/staging-web.tar" -C .svelte-kit')
         deploy_step = web.index("command: deploy --env staging")

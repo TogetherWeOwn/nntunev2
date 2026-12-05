@@ -459,8 +459,7 @@ jobs:
           PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}
         run: pnpm build
       - name: Archive the staging Web build
-        # The Worker imports cloudflare-tmp/server.js, which loads output/server.
-        run: tar -C .svelte-kit -cf "$RUNNER_TEMP/staging-web.tar" cloudflare cloudflare-tmp output/server
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/archive_staging_web.sh" "$RUNNER_TEMP/staging-web.tar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: bundle
         with:
