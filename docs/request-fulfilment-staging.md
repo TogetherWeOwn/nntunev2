@@ -3,7 +3,9 @@
 The five-minute cron runs only during the protected staging Kofra window.
 It uses the shared feed lease, one concurrent source job and the full-album rule
 when `REQUEST_FULFILMENT_FULL_ALBUM=true`. Requests must have the configured active
-admin as their sole supporter. Production and paid-member fulfilment stay off.
+admin as their sole supporter, unless `REQUEST_FULFILMENT_PAID_MEMBERS=true` admits
+every supporter's requests by fair share within the key's cap
+([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Production stays off.
 
 Use **Track requests** to submit, follow and retry requests as the configured admin.
 For authorized Sonari audio in staging, set `REQUEST_FULFILMENT_SOURCE_AUDIO=true`.

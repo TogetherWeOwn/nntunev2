@@ -14,7 +14,7 @@
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
 		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
-		TRACK_REQUEST_STATUS_LABELS
+		TRACK_REQUEST_PROGRESS_LABELS, TRACK_REQUEST_STATUS_LABELS
 	} from '#lib/trackRequests.js';
 
 	const account = observeAccountSession(clear);
@@ -420,7 +420,8 @@
 									<td>{row.artist_name ?? '—'}</td>
 									<td>{row.kind === 'release' ? 'Release' : 'Track'}</td>
 									<td>
-										{row.fulfilment ? fulfilmentLabels[row.fulfilment.state] : TRACK_REQUEST_STATUS_LABELS[row.status]}
+										{row.fulfilment ? fulfilmentLabels[row.fulfilment.state]
+											: row.progress ? TRACK_REQUEST_PROGRESS_LABELS[row.progress] : TRACK_REQUEST_STATUS_LABELS[row.status]}
 										{#if row.fulfilment?.reason}
 											<div>{row.fulfilment.reason.replaceAll('_', ' ')}</div>
 										{/if}

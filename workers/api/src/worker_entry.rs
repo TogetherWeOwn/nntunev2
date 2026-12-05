@@ -398,7 +398,9 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .ok()
         .map(|value| value.to_string());
     config.track_requests_owner = track_requests_owner(enabled, owner);
-    config.track_requests = config.track_requests_owner.is_some();
+    config.track_requests_paid =
+        enabled && env_string(env, "REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1");
+    config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
@@ -8057,6 +8059,20 @@ impl Store for PgStore {
                 crate::request_fulfilment::owner_progress(&client, owner)
                     .await
                     .map_err(|_| StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn member_request_job_states(
+        &self,
+        user_id: &str,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::member_job_states_on(&client, user_id).await
             },
             TOTAL_TIMEOUT_MS,
         )

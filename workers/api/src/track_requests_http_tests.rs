@@ -854,3 +854,40 @@ fn configured_owner_gate_cannot_be_opened_by_a_paid_plan() {
     assert_eq!(ask(&h, &owner, "release", RELEASE).status, 201);
     assert_eq!(ask(&h, &owner, "recording", SONG_A).status, 201);
 }
+
+#[test]
+fn paid_mode_opens_requests_to_paid_members_and_counts_them_down() {
+    let mut h = enabled();
+    h.config.track_requests_owner = Some("owner".into());
+    h.config.track_requests_paid = true;
+    seed_user(&h, "plus", "paid@example.test");
+    paid(&h, "plus", "plus");
+    let member = magic_login(&h, "paid@example.test");
+    let summary = |h: &Harness| body(&send(h, "GET", "/v1/me/track-requests", None, &member));
+    assert_eq!(summary(&h)["quota"]["remaining"], 1);
+    assert_eq!(ask(&h, &member, "recording", SONG_A).status, 201);
+    let me = summary(&h);
+    assert_eq!((me["quota"]["used"].clone(), me["quota"]["remaining"].clone()), (json!(1), json!(0)));
+    assert_eq!(me["requests"][0]["progress"], "queued");
+    let spent = ask(&h, &member, "recording", SONG_B);
+    assert_eq!((spent.status, body(&spent)["code"].clone()), (402, json!("plan_limit_exceeded")));
+    // Retry stays the owner's alone.
+    let retry = json!({"id": me["requests"][0]["id"], "expected_version": 1});
+    assert_eq!(send(&h, "POST", "/v1/track-requests/retry", Some(retry), &member).status, 404);
+}
+
+#[test]
+fn members_see_four_plain_progress_stages() {
+    use crate::track_requests::member_stage;
+    assert_eq!(member_stage("open", None), "queued");
+    for state in ["queued", "matching", "needs_review"] {
+        assert_eq!(member_stage("open", Some(state)), "queued", "{state}");
+    }
+    for state in ["fetching", "pulling", "ingesting"] {
+        assert_eq!(member_stage("open", Some(state)), "fetching", "{state}");
+    }
+    assert_eq!(member_stage("open", Some("playable")), "ready");
+    assert_eq!(member_stage("fulfilled", None), "ready");
+    assert_eq!(member_stage("open", Some("failed")), "not_found");
+    assert_eq!(member_stage("declined", Some("fetching")), "not_found");
+}
