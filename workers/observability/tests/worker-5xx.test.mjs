@@ -85,7 +85,7 @@ test('playback canary validates the grant destination, measures body bytes and a
       alerts.push(JSON.parse(options.body));
       return new Response(null);
     }
-    assert.equal(options.redirect, 'error');
+    assert.equal(options.redirect, 'manual');
     if (target === streamUrl) {
       streamCalls += 1;
       assert.deepEqual(options.headers, { authorization: 'Bearer v4.synthetic', range: 'bytes=0-1023' });

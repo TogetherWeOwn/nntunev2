@@ -64,7 +64,7 @@ async function probe(env) {
   const settings = config(env);
   if (settings === null) return { failure: 'configuration' };
   const { api, stream, track, headers } = settings;
-  const options = { signal: AbortSignal.timeout(DEADLINE_MS), redirect: 'error', cache: 'no-store' };
+  const options = { signal: AbortSignal.timeout(DEADLINE_MS), redirect: 'manual', cache: 'no-store' };
   let failure = 'catalogue';
   try {
     const page = await json(await fetch(`${api}/v1/tracks?limit=1`, { ...options, headers }));
