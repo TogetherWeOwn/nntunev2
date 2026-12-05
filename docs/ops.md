@@ -1194,6 +1194,30 @@ cohort setting absent, since it expects the Billing destination. Preserve the
 same serving build identity when qualifying the two configurations.
 Apply the existing staging promotion checklist to any release candidate.
 
+## Isolated PR test sites
+
+Label the same-repository PR `test-site-build` and record its current head and
+successful `deploy-test-site` build run. The artifact expires after one day.
+The deployment requires an exact-head GitHub approval from an organization
+member or a reviewed entry in [the test-site policy](../ci/test-site-admission.json)
+on protected `main`. A policy entry records the independent review and binds
+the PR number, full head SHA, lane and build run. A new head or build requires
+fresh admission. An unresolved member change request blocks either path.
+
+Dispatch `deploy-test-site.yml` on `main` for the reviewed source:
+
+```sh
+gh workflow run deploy-test-site.yml -R TogetherWeOwn/nntunev2 --ref main \
+  -f lane="pr${pr}" -f pr="$pr" -f sha="$head_sha" -f build_run="$build_run"
+```
+
+Keep the deploy job's `SMOKE PASS` line with the PR evidence. It identifies the
+`workers.dev` site and deployed SHA. After recording proof, dispatch
+`test-site-sweep.yml` on `main` with `only=ts-nntunev2-pr<N>` and verify the
+removal log. The hourly sweep also cleans up closed, merged, idle or expired
+sites. Each NNTune site has a disposable PlanetScale database and runtime
+login, Hyperdrive, R2, a queue, KV and Worker-local secrets.
+
 ## Staging promotion checklist
 
 Promotion is `main` HEAD → staging. Production promotion is a later gated

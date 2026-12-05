@@ -3,7 +3,7 @@ name: deploy-test-site
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled]
-    paths: ['apps/web/**', 'workers/api/**', 'crates/**', 'Cargo.*', 'migrations/**', 'ci/locked-wrangler/**', 'fixtures/**', '.github/scripts/**', '.github/workflows/deploy-test-site.yml']
+    paths: ['apps/web/**', 'workers/api/**', 'crates/**', 'Cargo.*', 'migrations/**', 'ci/locked-wrangler/**', 'ci/test-site-admission.json', 'fixtures/**', '.github/scripts/**', '.github/workflows/deploy-test-site.yml']
   workflow_dispatch:
     inputs:
       lane: {description: 'Site key (pr<number> or lowercase row slug)', required: true, type: string}
@@ -99,10 +99,9 @@ jobs:
             select(.state == "open" and .base.ref == "main" and .head.sha == $sha and .head.repo.full_name == $repo) | .head.ref')
           gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls" -f state=all -f "head=$GITHUB_REPOSITORY_OWNER:$branch" |
             jq -e --argjson pr "$PR" 'flatten | map(.number) == [$pr]' >/dev/null
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" | jq -e --arg sha "$SHA" '
-            flatten | map(select((.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED") and
-              (.author_association == "OWNER" or .author_association == "MEMBER"))) | group_by(.user.login) | map(max_by(.id)) |
-            any(.[]; .state == "APPROVED" and .commit_id == $sha) and all(.[]; .state != "CHANGES_REQUESTED")' >/dev/null
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" |
+            jq -e --argjson pr "$PR" --arg sha "$SHA" --arg lane "$SITE_KEY" --arg build_run "$BUILD_RUN" \
+              --slurpfile policy ci/test-site-admission.json -f .github/scripts/test_site_review.jq >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" | jq -e --arg sha "$SHA" --argjson pr "$PR" --arg branch "$branch" --arg repo "$GITHUB_REPOSITORY" '
             .head_sha == $sha and .head_branch == $branch and .head_repository.full_name == $repo and
             .event == "pull_request" and .conclusion == "success" and .path == ".github/workflows/deploy-test-site.yml" and
