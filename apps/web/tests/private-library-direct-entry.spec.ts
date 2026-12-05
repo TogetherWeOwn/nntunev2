@@ -85,6 +85,8 @@ test('Library reserves the toolbar and rows while cold assets load', async ({ pa
 	await page.route(rowAsset, async (route) => { await rowChunk.promise; await route.continue(); });
 	await page.route(menuAsset, async (route) => { await menuStyles.promise; await route.continue(); });
 
+	// The idle warm-up requests the menu styles during hydration, before any click.
+	const menuRequest = page.waitForRequest(menuAsset);
 	await page.goto(`${origin}/library`);
 	await expect(page.getByText('Loading your library…', { exact: true })).toBeVisible();
 	await page.evaluate(() => document.fonts.ready);
@@ -108,9 +110,8 @@ test('Library reserves the toolbar and rows while cold assets load', async ({ pa
 	expect(filled.height).toBeCloseTo(reserved.height);
 
 	const actions = row.getByRole('button', { name: `More actions for ${track.title}` });
-	const menuRequest = page.waitForRequest(menuAsset);
-	await actions.press('Enter');
 	await menuRequest;
+	await actions.press('Enter');
 	await page.keyboard.press('Escape');
 	menuStyles.resolve();
 	await expect(page.getByRole('menu')).toBeHidden();
