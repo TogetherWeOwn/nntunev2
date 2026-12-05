@@ -2457,14 +2457,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      # The trial cleanup fixture resolves Miniflare through Wrangler.
-      NEEDS_WRANGLER: ${{ matrix.leg != 'boundary' }}
       SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
     permissions:
       contents: read
     services:
       postgres:
-        image: ${{ contains(fromJSON('["bundles","s3","trial"]'), matrix.leg) && 'postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
+        image: ${{ contains(fromJSON('["bundles","s3","boundary","trial"]'), matrix.leg) && 'postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336' || '' }}
         env:
           POSTGRES_PASSWORD: ci-throwaway
           POSTGRES_DB: nntune_ci
@@ -2574,7 +2572,6 @@ jobs:
           printf 'Browser playback API Wasm: %s bytes gzip-9 (limit 900000 B)\n' "$compressed" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$compressed" -le 900000
       - id: pnpm-setup
-        if: env.NEEDS_WRANGLER == 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         continue-on-error: true
         with:
@@ -2588,7 +2585,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-          cache: ${{ env.NEEDS_WRANGLER == 'true' && matrix.leg != 'bundles' && 'pnpm' || '' }}
+          cache: ${{ matrix.leg != 'bundles' && 'pnpm' || '' }}
           cache-dependency-path: apps/web/pnpm-lock.yaml
       - name: Exercise construction ledger on wasm32 release
         if: matrix.leg == 'ledger'
@@ -2600,7 +2597,7 @@ jobs:
           python3 -I .github/scripts/test_worker_sealed_bindgen.py
           python3 -I .github/scripts/check_worker_sealed_bindgen.py "$RUNNER_TEMP/ledger-target/wasm32-unknown-unknown/release/nntune_api.wasm" "$RUNNER_TEMP/sealed-ledger-js"
       - name: Exercise fresh ledger build through sealed consumer (compatibility only)
-        if: matrix.leg == 'boundary'
+        if: matrix.leg == 'trial'
         run: |
           python3 -I .github/scripts/test_worker_build_sealed.py
           python3 -I .github/scripts/check_worker_build_sealed.py "$RUNNER_TEMP/fresh-sealed-ledger-js"
@@ -2721,10 +2718,8 @@ jobs:
         run: |
           python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_readiness.py
           python3 -B ops/staging-s3-boundary/fixtures/qualify.py --bundle "$RUNNER_TEMP/preflight-js/nntune_ingest.js"
-      # Reuse the existing locked Wrangler dependency. No root prepare or
-      # dependency install scripts are needed for upload-only dry-runs.
+      # Use the same locked Wrangler for dry-runs and local Worker fixtures.
       - name: Install locked upload CLI without lifecycle scripts
-        if: env.NEEDS_WRANGLER == 'true'
         working-directory: apps/web
         run: pnpm install --frozen-lockfile --ignore-scripts --config.minimumReleaseAge=4320
       - name: Exercise browser playback API routing in workerd
@@ -2741,9 +2736,8 @@ jobs:
           (cd workers/api && worker-build --release -- --locked) 2>&1 | tee "$RUNNER_TEMP/worker-api-relay.log"
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-api-relay.log"
           node --test workers/ingest/tests/fixtures/subsonic_playback_fetch.cjs
-      # Reuse the relay's release dependencies while trial cleanup runs in parallel.
       - name: Exercise owned transport in a separate test Worker
-        if: matrix.leg == 's3'
+        if: matrix.leg == 'boundary'
         run: |
           set -euo pipefail
           bundle="$RUNNER_TEMP/api-owned-test-build"
@@ -2847,27 +2841,27 @@ jobs:
             --outdir "$RUNNER_TEMP/worker-transcode-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-transcode.log"
           python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-transcode.log"
           git diff --exit-code -- Cargo.lock
-      # Select the shared Stream and Repair pins after the ordinary builds and smoke tests.
+      # Switch profiles after the ordinary smoke tests. The staging upload check
+      # consumes the Stream build, so run the independent Repair build on S3.
       - name: Prepare pinned Stream and Repair tools
-        if: matrix.leg == 'bundles'
+        if: matrix.leg == 'bundles' || matrix.leg == 's3'
         run: python3 -I .github/scripts/worker_tools.py install stream
-      - name: Build Stream and Repair through Wrangler dry-run
-        if: matrix.leg == 'bundles'
+      - name: Build Stream or Repair through Wrangler dry-run
+        if: matrix.leg == 'bundles' || matrix.leg == 's3'
         env:
           WRANGLER_SEND_METRICS: 'false'
+          WORKER: ${{ matrix.leg == 's3' && 'repair' || 'stream' }}
         run: |
           set -euo pipefail
-          for worker in stream repair; do
-            (
-              cd "workers/$worker"
-              cargo metadata --locked --format-version 1 > /dev/null
-              test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"
-              worker-build --version
-              node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
-                --outdir "$RUNNER_TEMP/worker-$worker-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-$worker.log"
-              python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$worker.log" "$worker"
-            )
-          done
+          (
+            cd "workers/$WORKER"
+            cargo metadata --locked --format-version 1 > /dev/null
+            test "$(command -v worker-build)" = "${WASM_BINDGEN_BIN%/*}/worker-build"
+            worker-build --version
+            node ../../apps/web/node_modules/wrangler/bin/wrangler.js deploy --dry-run --containers-rollout=none \
+              --outdir "$RUNNER_TEMP/worker-$WORKER-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-$WORKER.log"
+            python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$WORKER.log" "$WORKER"
+          )
           git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock
       - name: Dry-run generated staging upload configs without rebuilding
         if: matrix.leg == 'bundles'
