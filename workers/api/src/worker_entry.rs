@@ -9094,7 +9094,7 @@ fn render_header_pairs(
     if !response
         .extra_headers
         .iter()
-        .any(|(name, _)| name == "etag")
+        .any(|(name, _)| name == "cache-control")
     {
         pairs.push(("cache-control".into(), "no-store".into()));
     }
@@ -9388,12 +9388,15 @@ where
     }
     let mut response =
         handlers::handle_with_session_binding(ctx, &request, expected_session_binding).await;
-    if headers.get("if-none-match").is_some_and(|tags| {
-        response
-            .extra_headers
-            .iter()
-            .any(|(name, tag)| name == "etag" && crate::lyrics::matches_etag(tags, tag))
-    }) {
+    if request.method == "GET"
+        && response.status == 200
+        && headers.get("if-none-match").is_some_and(|tags| {
+            response
+                .extra_headers
+                .iter()
+                .any(|(name, tag)| name == "etag" && crate::lyrics::matches_etag(tags, tag))
+        })
+    {
         response.status = 304;
         response.body.clear();
     }

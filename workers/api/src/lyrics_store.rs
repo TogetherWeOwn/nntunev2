@@ -220,11 +220,18 @@ async fn fetch(signature: &Signature<'_>, search: bool) -> Result<Option<Lyrics>
         429 | 503 => {
             let delay = response
                 .header("Retry-After")
-                .and_then(|value| value.trim().parse::<i64>().ok())
-                .filter(|seconds| *seconds > 0)
-                .unwrap_or(60);
+                .map(str::trim)
+                .and_then(|value| {
+                    if let Ok(seconds) = value.parse::<u32>() {
+                        return Some(f64::from(seconds) * 1000.0);
+                    }
+                    let date = worker::js_sys::Date::parse(value);
+                    date.is_finite().then(|| date - worker::js_sys::Date::now())
+                })
+                .unwrap_or(60_000.0)
+                .clamp(750.0, 31_536_000_000.0);
             let jitter = worker::js_sys::Math::random() * 3000.0;
-            Err(delay.min(31_536_000) * 1000 + jitter as i64)
+            Err((delay + jitter) as i64)
         }
         _ => Err(FAILURE_BACKOFF_MS),
     }
