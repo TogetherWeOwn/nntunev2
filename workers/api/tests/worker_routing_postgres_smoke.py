@@ -89,7 +89,7 @@ compatibility_date = "2026-10-01"
 RP_ID = "{RP_ID}"
 RP_ORIGIN = "{ORIGIN}"
 BUILD_SHA = "{sha}"
-INVITES_REQUIRED = "1"
+# Omit INVITES_REQUIRED to verify that the release Worker enforces invites by default.
 # Local stand-in only: the real Hyperdrive cache gate is not exercised here.
 HYPERDRIVE_CACHING_DISABLED = "1"
 {vars_block}
