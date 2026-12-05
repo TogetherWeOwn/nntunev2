@@ -190,8 +190,8 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   const grantKey = 'fixture-only-play-grant-key-material';
   const custodyKey = 'fixture-only-transport-authentication-key';
   const play = 'private_1234567890abcdefghijkl';
-  function grant(track, playId, epoch) {
-    const payload = Buffer.from(`member|${track}|${playId}|${epoch}|${expires}|${hash(plaintext)}`).toString('base64url');
+  function grant(track, playId, epoch, expiry = expires) {
+    const payload = Buffer.from(`member|${track}|${playId}|${epoch}|${expiry}|${hash(plaintext)}`).toString('base64url');
     const signed = `v4.${payload}`;
     return `${signed}.${mac(grantKey, signed).toString('base64url')}`;
   }
@@ -365,6 +365,7 @@ test('Stream fetch serves a pinned encrypted seek and settles only written bytes
   assert.match(missingBody.toString(), new RegExp(reference));
   assert.equal(await status({}, '/play/other'), 403);
   assert.equal(await status({}, '/play/track', 'v4.invalid'), 401);
+  assert.equal(await status({}, '/play/track', grant('track', play, 42, expires - 120)), 401);
   for (const binding of Object.keys(env).filter(x => x.startsWith('PRIVATE_PLAYBACK_')).concat('API', 'NNTP_POOL')) {
     assert.equal(await status({ [binding]: undefined }), 404, binding);
   }
