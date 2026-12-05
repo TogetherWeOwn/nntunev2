@@ -10014,6 +10014,61 @@ where
         })
         .await;
     }
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/healthz") => {
+            return json_response(
+                200,
+                serde_json::json!({"ok": true, "build_sha": ctx.cfg.build_sha}),
+            );
+        }
+        ("POST", "/v1/session/refresh") => {
+            return heap_route(|| session_refresh(ctx, req)).await;
+        }
+        ("GET", "/v1/me/likes/session") => {
+            return heap_route(|| me_likes_session(ctx, req)).await;
+        }
+        // Catalogue slice 1: session-or-bearer reads over the
+        // ingest ledger plus the MusicBrainz mirror.
+        ("GET", "/v1/library") => {
+            return heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await;
+        }
+        // Legacy alias the M1 journey owns: the same entries as
+        // `/v1/library`, never a reshaped contract — but outside the
+        // bearer scope map, so its handler owns authentication (the
+        // `/api/ingest` precedent): a presented `Authorization` header is
+        // verified as a session with no cookie rescue, a header-absent
+        // call falls back to the session cookie.
+        ("GET", "/api/library") => {
+            return heap_route(|| catalogue_library_alias(ctx, req)).await;
+        }
+        ("GET", "/v1/artists") => {
+            return heap_route(|| catalogue_artists(ctx, req, bearer_user.as_deref())).await;
+        }
+        ("GET", "/v1/releases") => {
+            return heap_route(|| catalogue_releases(ctx, req, bearer_user.as_deref())).await;
+        }
+        // The entry preserves this list's query string (cursor, limit).
+        ("GET", _) if bare_path == "/v1/tracks" => {
+            return heap_route(|| catalogue_tracks(ctx, req, bearer_user.as_deref(), query)).await;
+        }
+        ("GET", path)
+            if path
+                .strip_prefix("/v1/tracks/")
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
+        {
+            let mbid = &path["/v1/tracks/".len()..];
+            return heap_route(|| catalogue_track(ctx, req, bearer_user.as_deref(), mbid)).await;
+        }
+        // Unserved nested release paths never reach authentication or stores.
+        ("GET", path)
+            if path
+                .strip_prefix("/v1/releases/")
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
+        {
+            return heap_route(|| catalogue_release(ctx, req, bearer_user.as_deref())).await;
+        }
+        _ => {}
+    }
     use listen_history_controls as listens;
     use track_requests_http as requests;
     if let ("GET", Some(user_id)) = (
@@ -10029,10 +10084,6 @@ where
         ("POST", path) if admin_invite_window_close_id(path).is_some() => {
             heap_route(|| admin_invite_windows(ctx, req)).await
         }
-        ("GET", "/healthz") => json_response(
-            200,
-            serde_json::json!({"ok": true, "build_sha": ctx.cfg.build_sha}),
-        ),
         ("POST", "/v1/auth/passkey/register/start") => {
             heap_route(|| register_start(ctx, req)).await
         }
@@ -10049,7 +10100,6 @@ where
         }
         ("POST", "/v1/auth/magic/start") => heap_route(|| magic_start(ctx, req)).await,
         ("POST", "/v1/auth/magic/finish") => heap_route(|| magic_finish(ctx, req)).await,
-        ("POST", "/v1/session/refresh") => heap_route(|| session_refresh(ctx, req)).await,
         ("POST", "/v1/session/logout") => heap_route(|| session_logout(ctx, req)).await,
         ("POST", "/v1/session/revoke-all") => heap_route(|| session_revoke_all(ctx, req)).await,
         ("GET", "/v1/plans") => heap_route(|| plans_list(ctx, req)).await,
@@ -10065,7 +10115,6 @@ where
             heap_route(|| member_invite_issue(ctx, req)).await
         }
         ("GET", "/v1/me/likes") => heap_route(|| me_likes_list(ctx, req)).await,
-        ("GET", "/v1/me/likes/session") => heap_route(|| me_likes_session(ctx, req)).await,
         ("GET", "/v1/me/history") => heap_route(|| me_history_list(ctx, req)).await,
         ("POST", QA_TEST_CODES_PATH) => heap_route(|| qa_test_codes(ctx, req)).await,
         ("POST", QA_TEST_ACCOUNTS_PATH) => heap_route(|| qa_test_accounts(ctx, req)).await,
@@ -10106,44 +10155,6 @@ where
         {
             heap_route(|| paid_invite_billing::browser_purchase(ctx, req, expected_session_binding))
                 .await
-        }
-        // Catalogue slice 1: session-or-bearer reads over the
-        // ingest ledger plus the MusicBrainz mirror.
-        ("GET", "/v1/library") => {
-            heap_route(|| catalogue_library(ctx, req, bearer_user.as_deref())).await
-        }
-        // Legacy alias the M1 journey owns: the same entries as
-        // `/v1/library`, never a reshaped contract — but outside the
-        // bearer scope map, so its handler owns authentication (the
-        // `/api/ingest` precedent): a presented `Authorization` header is
-        // verified as a session with no cookie rescue, a header-absent
-        // call falls back to the session cookie.
-        ("GET", "/api/library") => heap_route(|| catalogue_library_alias(ctx, req)).await,
-        ("GET", "/v1/artists") => {
-            heap_route(|| catalogue_artists(ctx, req, bearer_user.as_deref())).await
-        }
-        ("GET", "/v1/releases") => {
-            heap_route(|| catalogue_releases(ctx, req, bearer_user.as_deref())).await
-        }
-        // The entry preserves this list's query string (cursor, limit).
-        ("GET", _) if bare_path == "/v1/tracks" => {
-            heap_route(|| catalogue_tracks(ctx, req, bearer_user.as_deref(), query)).await
-        }
-        ("GET", path)
-            if path
-                .strip_prefix("/v1/tracks/")
-                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
-        {
-            let mbid = &path["/v1/tracks/".len()..];
-            heap_route(|| catalogue_track(ctx, req, bearer_user.as_deref(), mbid)).await
-        }
-        // Unserved nested release paths never reach authentication or stores.
-        ("GET", path)
-            if path
-                .strip_prefix("/v1/releases/")
-                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/')) =>
-        {
-            heap_route(|| catalogue_release(ctx, req, bearer_user.as_deref())).await
         }
         // Single-segment credential ids only; deeper shapes 404 inside
         // the handler. `options_preflight_served` keeps browser preflights

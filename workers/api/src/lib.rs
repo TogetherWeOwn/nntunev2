@@ -94,6 +94,8 @@ pub mod private_playback;
 ))]
 #[path = "../tests/fixtures/private_trial_dispatch_wasm.rs"]
 mod private_trial_dispatch_wasm;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "encrypted-upload-caller")))]
+mod production_smoke;
 pub mod random;
 pub mod rate_limit;
 pub mod realtime_presence;
