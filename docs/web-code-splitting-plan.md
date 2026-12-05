@@ -92,6 +92,28 @@ future comparisons and repeat the cold-route readback after the next
 protected production release. The earlier ~205 kB estimate covered all
 emitted JS chunks. [Previous route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47366097067/job/145162343175)
 
+### Staging cold load at `af26bbb8c` (CX-CWV, 2026-12-05)
+
+The staging cold-load step in `tests/cwv-staging.spec.ts` measured the build
+after #2832, verified before and after collection. Targets: page gzip
+100,000 B, LCP 1,000 ms, INP 100 ms, CLS 0.02. [Staging run](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47556749324/job/145793414162)
+
+| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `/` | 119,897 | 75,402 | 360 | 24 | 0.002 |
+| `/login` | 121,986 | 77,746 | 364 | 24 | 0.0004 |
+| `/signup` | 123,152 | 79,066 | 292 | 8 | 0.0006 |
+| `/pricing` | 124,027 | 78,858 | 260 | 16 | 0.016 |
+| `/demo/player` | 414,022 | 97,897 | 340 | 16 | 0.002 |
+| `/home` | 135,935 | 91,619 | 500 | 16 | 0.0001 |
+| `/library` | 194,971 | 145,890 | 808 | 16 | 0.0004 |
+| `/now-playing` | 150,428 | 116,241 | 436 | 0 | 0.0003 |
+
+LCP, INP and CLS meet their targets on all eight routes. Only page weight is
+over target on every route, by 20 kB (`/`) to 315 kB (`/demo/player`, which
+includes its audio preload). The step now also prints gzip bytes by resource
+type per route, so the next run shows what the non-script weight is.
+
 Follow-up after the shell, public-page, and member-screen redesigns land:
 
 - Extract context access from the player wrapper. Defer its presentation on
