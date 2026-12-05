@@ -10,17 +10,22 @@ SET LOCAL lock_timeout = '5s';
 SELECT set_config('nntune.compact_expected_checkpoint', :'compact_expected_checkpoint', true) IS NOT NULL AS checkpoint_set \gset
 \endif
 DO $$
+DECLARE
+    refusal CONSTANT text := 'expected the rehearsal database or the exact live mirror checkpoint';
 BEGIN
     IF current_database() = 'nntune_mb_prune_rehearsal'
         OR current_database() ~ '^ts-nntunev2-[a-z0-9]{1,32}-db$' THEN
         RETURN;
     END IF;
-    IF current_database() <> 'postgres' OR NOT EXISTS (
+    IF current_database() <> 'postgres' OR to_regclass('public.mb_cc0_refresh_state') IS NULL THEN
+        RAISE EXCEPTION '%', refusal;
+    END IF;
+    IF NOT EXISTS (
         SELECT FROM public.mb_cc0_refresh_state
         WHERE singleton AND concat_ws('|', sequence, schema_sequence, snapshot_sha256)
             = current_setting('nntune.compact_expected_checkpoint', true)
     ) THEN
-        RAISE EXCEPTION 'expected the rehearsal database or the exact live mirror checkpoint';
+        RAISE EXCEPTION '%', refusal;
     END IF;
 END
 $$;
