@@ -97,7 +97,7 @@ test('cold-load probe explains a page without interactive controls and keeps its
   const url = 'http://cwv.test/static';
   await page.route(url, (route) => route.fulfill({
     contentType: 'text/html',
-    body: '<h1>Static page</h1><button disabled>Open</button><script src="/probe.js"></script>',
+    body: '<h1 tabindex="-1">Static page</h1><button disabled>Open</button><script src="/probe.js"></script>',
   }));
   await page.route('http://cwv.test/probe.js', (route) => route.fulfill({
     contentType: 'text/javascript', body: 'document.title = "Static";',

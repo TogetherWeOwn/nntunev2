@@ -16,7 +16,7 @@ declare global {
 const maxRequests = 256;
 const maxBodyBytes = 16 * 1024 * 1024;
 const interactiveControl = ':is(a[href], button, input:not([type=hidden]), select, textarea, summary, ' +
-  'audio[controls], video[controls], [tabindex], [contenteditable=true], [role=button], [role=link], ' +
+  'audio[controls], video[controls], [tabindex]:not([tabindex^="-"]), [contenteditable=true], [role=button], [role=link], ' +
   '[role=checkbox], [role=radio], [role=switch], [role=slider], [role=combobox])' +
   ':visible:not(:disabled, [aria-disabled=true], [inert], [inert] *)';
 
