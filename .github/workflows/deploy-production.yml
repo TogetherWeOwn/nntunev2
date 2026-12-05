@@ -13,11 +13,11 @@ name: deploy-production
 # production migration or binding enablement happens here).
 #
 # Shape (modeled on the proven single-Worker production lane):
-# - workflow_dispatch on protected main with an explicit full 40-hex SHA.
+# - workflow_dispatch with an explicit full 40-hex main SHA.
 # - preflight resolves and validates the SHA, the enabled flag, and the
 #   production hostname variable.
 # - staging-evidence: application promotion after launch requires green
-#   exact-SHA CI (ci-ok), one attempt of the exact main push deploy run whose
+#   exact-SHA CI (ci-ok), one attempt of the held candidate's staging run whose
 #   Web and API deploys and full journey passed in order, no other staging
 #   writer since, and staging still serving the SHA (verify-release). The
 #   protected PRODUCTION_PROMOTE_ADMISSION selects it over the first-launch smoke
@@ -48,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: "Full 40-hex main commit to promote, bootstrap, or recover from"
+        description: "Full 40-hex main commit to deploy or recover from"
         required: false
         type: string
         default: ""
@@ -63,6 +63,10 @@ on:
         type: string
       staging_restoration_run_id:
         description: "Same-SHA protected staging restoration run before the fresh release journey, if restored"
+        required: false
+        type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
         required: false
         type: string
       production_smoke_run_id:
@@ -146,7 +150,6 @@ jobs:
               { echo '::error::Application promotion is disabled'; exit 1; }
             [[ "$TRUSTED_MAIN" == true && "$GITHUB_RUN_ATTEMPT" == 1 ]]
             git merge-base --is-ancestor "$INPUT_SHA" "$GITHUB_SHA"
-            # Sealed recovery authenticates the same workflow bytes on the rollout and candidate.
             git diff --quiet "$INPUT_SHA" "$GITHUB_SHA" -- .github/workflows/deploy-production.yml
           elif [ "$DEPLOY_MODE" = bootstrap-maintenance ]; then
             [ "$INPUT_SHA" = "${GITHUB_SHA:-}" ] ||
@@ -168,8 +171,8 @@ jobs:
       name: staging
       deployment: false
     steps:
-      # The first-launch smoke verifier uses the candidate checkout.
-      # Ordinary staging admission runs from the trusted dispatch checkout.
+      # Use the verified main ancestor for a first launch and the dispatch
+      # commit for ordinary staging admission.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.mode != 'recover-worker'
         with:
@@ -293,6 +296,8 @@ jobs:
           PRODUCTION_SMOKE_RUN_ID: ${{ inputs.production_smoke_run_id }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |

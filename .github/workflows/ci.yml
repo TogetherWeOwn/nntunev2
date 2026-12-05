@@ -55,6 +55,20 @@ jobs:
       main_evidence: ${{ steps.main-evidence.outputs.receipt }}
       tested_tree: ${{ steps.tested-tree.outputs.tree }}
     steps:
+      - name: Warn when the staging release hold needs attention
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && vars.RELEASE_STAGING_HOLD_SHA != ''
+        env:
+          HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+          HOLD_STARTED_AT: ${{ vars.RELEASE_STAGING_HOLD_STARTED_AT }}
+        run: |
+          set -euo pipefail
+          now=$(date +%s)
+          if [[ ! "$HOLD_SHA" =~ ^[0-9a-f]{40}$ || ! "$HOLD_STARTED_AT" =~ ^[1-9][0-9]{9}$ ]] ||
+             (( HOLD_STARTED_AT > now )); then
+            echo '::warning::Staging release hold is missing a valid SHA or start timestamp.'
+          elif (( now - HOLD_STARTED_AT >= 7200 )); then
+            echo "::warning::Staging release hold for $HOLD_SHA is at least two hours old. Check its release handback."
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0

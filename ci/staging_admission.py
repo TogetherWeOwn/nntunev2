@@ -93,6 +93,8 @@ PENDING_RUN_STATES = ("queued", "in_progress", "waiting", "pending", "requested"
 TERMINAL_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "timed_out",
                         "action_required", "neutral", "stale", "startup_failure")
 JOURNEY_GATES = ("Run full journey", "Enforce journey evidence gate (all-skipped must fail)")
+RELEASE_ADMISSION = "Admit held staging release"
+RELEASE_PRODUCER_FILES = (WORKFLOW, ".github/workflows/e2e-staging.yml", "ci/staging_admission.py", POLICY)
 DEPLOY_STEPS = {"staging-web": "Deploy to staging", "staging-api": "Deploy api to staging"}
 PRIVATE_DEPLOY_STEPS = {**DEPLOY_STEPS, "staging-stream": "Deploy stream to staging"}
 
@@ -812,8 +814,10 @@ def verified_restore(actions, restore_id, *, workflow_id, repo, repository_id, s
 
 
 def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifest_hash,
-           producer_source_ok, private_track_sha256=None, restoration_run=None, release=False):
+           producer_source_ok, private_track_sha256=None, restoration_run=None, release=False, release_run=None):
     require(isinstance(sha, str) and SHA.fullmatch(sha), "invalid selected candidate")
+    require(release_run is None or release and re.fullmatch(r"[1-9][0-9]{0,15}", release_run),
+            "invalid held staging release run")
     # Approval absence is a refusal even when every legacy job is green. A
     # post-launch release uses the public journey without a receipt.
     contract_journey = None if release else approved_contract(policy, contract_bytes).get("journey")
@@ -826,19 +830,27 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     require(workflow.get("path") == WORKFLOW and workflow.get("state") == "active",
             "wrong staging workflow")
     workflow_id = decimal(workflow.get("id"))
-    runs = actions.runs(f"workflows/{workflow_id}/runs?branch=main&event=push&head_sha={sha}")
-    same = [r for r in runs if r.get("head_sha") == sha and r.get("event") == "push"]
-    require(same, "no candidate main-push staging run")
-    selected = max(same, key=lambda r: int(decimal(r.get("id"))))
-    run_id = decimal(selected.get("id"))
-    attempt = decimal(selected.get("run_attempt"))
+    if release_run:
+        run_id = release_run
+        attempt = "1"
+    else:
+        runs = actions.runs(f"workflows/{workflow_id}/runs?branch=main&event=push&head_sha={sha}")
+        same = [r for r in runs if r.get("head_sha") == sha and r.get("event") == "push"]
+        require(same, "no candidate main-push staging run")
+        selected = max(same, key=lambda r: int(decimal(r.get("id"))))
+        run_id = decimal(selected.get("id"))
+        attempt = decimal(selected.get("run_attempt"))
     wrong_attempt = "wrong, superseded or unsuccessful staging attempt"
 
-    def run_identity(run):
+    def run_identity(run, source):
         require(decimal(run.get("id")) == run_id and decimal(run.get("run_attempt")) == attempt
                 and decimal(run.get("workflow_id")) == workflow_id and run.get("path") == WORKFLOW
-                and run.get("head_sha") == sha and run.get("head_branch") == "main"
-                and run.get("event") == "push", wrong_attempt)
+                and run.get("head_sha") == source and run.get("head_branch") == "main", wrong_attempt)
+        if release_run:
+            require(run.get("event") == "workflow_dispatch" and run.get("display_title") == f"Stage release {sha}",
+                    "staging dispatch does not bind the held SHA")
+        else:
+            require(run.get("event") == "push", wrong_attempt)
         for key in ("repository", "head_repository"):
             require(run.get(key, {}).get("full_name") == repo
                     and decimal(run.get(key, {}).get("id")) == repository_id, "foreign repository producer")
@@ -847,20 +859,23 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         return run.get("status") == "completed" and run.get("conclusion") == "success"
 
     run = actions.api(f"runs/{run_id}")
-    run_identity(run)
+    source = run.get("head_sha", "") if release_run else sha
+    require(isinstance(source, str) and SHA.fullmatch(source), "invalid staging producer source")
+    run_identity(run, source)
     status, conclusion = run.get("status"), run.get("conclusion")
     active = status in PENDING_RUN_STATES and conclusion is None
     terminal = status == "completed" and conclusion in TERMINAL_CONCLUSIONS
     require(run_succeeded(run) or (private and (active or terminal)), wrong_attempt)
-    producer_source_ok(run["head_sha"])
+    producer_source_ok(source)
     jobs = actions.attempt_jobs(run_id, attempt)
     selected_jobs = {}
-    for name in (*deploy_steps, journey_job):
+    gate = ("gate",) if release_run else ()
+    for name in (*deploy_steps, journey_job, *gate):
         matches = [j for j in jobs if j.get("name") == name]
         require(len(matches) == 1, "missing or ambiguous required staging job")
         job = matches[0]
         require(decimal(job.get("run_id")) == run_id and decimal(job.get("run_attempt")) == attempt
-                and job.get("head_sha") == sha, "required job did not pass in selected attempt")
+                and job.get("head_sha") == source, "required job did not pass in selected attempt")
         selected_jobs[name] = job
     if private:
         completed = [job for job in selected_jobs.values() if job.get("status") == "completed"
@@ -873,7 +888,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         if failed or waiting:
             # A rerun can start while its previous attempt's jobs are being read.
             latest = actions.api(f"runs/{run_id}")
-            run_identity(latest)
+            run_identity(latest, source)
             require((latest.get("status"), latest.get("conclusion")) == (status, conclusion), wrong_attempt)
             job = failed or waiting[0]
             raise PrivateJobRefused(job["name"], run_id, attempt, pending=failed is None)
@@ -888,6 +903,10 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
             require_steps(selected_jobs[lane], (step,), "required staging deploy step did not pass")
         require_steps(journey, JOURNEY_GATES, "journey and evidence gate steps must succeed in order")
         opening = min(timestamp(selected_jobs[lane].get("started_at")) for lane in deploy_steps)
+        if release_run:
+            admission = selected_jobs["gate"]
+            require_steps(admission, (RELEASE_ADMISSION,), "held staging dispatch was not admitted")
+            require(timestamp(admission.get("completed_at")) <= opening, "staging deploy preceded release admission")
         require(max(timestamp(selected_jobs[lane].get("completed_at")) for lane in deploy_steps)
                 <= timestamp(journey.get("started_at")), "journey preceded candidate deployment")
         receipt = None
@@ -986,7 +1005,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     require(comparison.get("path") == COMPARISON_WORKFLOW, "wrong private staging comparison workflow")
     comparison_runs = actions.conflicts(decimal(comparison.get("id")), opening, ("workflow_dispatch",))
     # A verified release restoration can close earlier comparisons. Ordinary
-    # release admission still requires a new push deploy and live identity.
+    # release admission still requires a new deploy and live identity.
     clean_baseline = restored_at if release and restored is not None else None
     for other in sorted(comparison_runs, key=lambda run: timestamp(run.get("updated_at")), reverse=True):
         updated = timestamp(other.get("updated_at"))
@@ -1012,7 +1031,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
             clean_baseline = captured if clean_baseline is None else max(clean_baseline, captured)
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
-    run_identity(latest)
+    run_identity(latest, source)
     require(run_succeeded(latest), wrong_attempt)
     if restored is not None:
         require(actions.api(f"runs/{restoration_run}") == restored, "restoration changed during verification")
@@ -1072,6 +1091,9 @@ def main():
     git("merge-base", "--is-ancestor", sha, main_tip)
     private = contract.get("journey") == PRIVATE
     restoration_run = env.get("STAGING_RESTORATION_RUN_ID") or None
+    release_run = env.get("STAGING_RELEASE_RUN_ID") or None
+    if release and ("RELEASE_STAGING_HOLD_SHA" in env or release_run):
+        require(env.get("RELEASE_STAGING_HOLD_SHA") == sha, "selected candidate does not own the staging release hold")
     require(restoration_run is None or mode == "promote", "restoration is only for app promotion")
     trees = TRUSTED_TREES + (("fixtures/synthetic-flac/private-staging",) if private else ())
     def source_binding(source):
@@ -1084,6 +1106,16 @@ def main():
                 "missing or unsupported producer dependency source")
         return records
     def producer_source_ok(source):
+        if release_run:
+            # The protected dispatch selects the checkout for deploy and journey.
+            # Later application changes cannot change that checkout or its evidence.
+            git("merge-base", "--is-ancestor", sha, source)
+            git("merge-base", "--is-ancestor", source, main_tip)
+            for name in RELEASE_PRODUCER_FILES:
+                require(git_file(sha, name) == git_file(source, name)
+                        == git_file(trusted, name) == git_file(main_tip, name),
+                        "held staging producer or policy drift; new evidence required")
+            return
         require(source_binding(source) == source_binding(trusted) == source_binding(main_tip),
                 "relevant producer or trusted policy drift; new evidence required")
     manifest = git_file(sha, "migrations/manifest.toml")
@@ -1093,7 +1125,8 @@ def main():
                      repository_id=decimal(env["GITHUB_REPOSITORY_ID"]), sha=sha, policy=policy,
                      contract_bytes=contract_bytes, manifest_hash=digest(manifest), producer_source_ok=producer_source_ok,
                      private_track_sha256=digest(git_file(sha, PRIVATE_TRACK_FILE)) if private else None,
-                     release=release, **({"restoration_run": restoration_run} if restoration_run else {}))
+                     release=release, release_run=release_run,
+                     **({"restoration_run": restoration_run} if restoration_run else {}))
     if release:
         # Staging must still serve the SHA that its journey qualified.
         current_identity(env, sha)

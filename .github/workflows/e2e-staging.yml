@@ -31,8 +31,7 @@ on:
         type: boolean
         required: true
       expected_sha:
-        # Promotion SHA from the push-triggered deploy run (deploy.yml passes
-        # github.sha). The build-identity spec compares GET /api/build with
+        # Promotion SHA from deploy.yml. The build-identity spec compares GET /api/build with
         # this value; a source checkout is never consulted. Optional so
         # monitoring triggers (which never call this workflow) keep working;
         # the spec fails closed when it is absent on a configured run.
@@ -113,6 +112,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 10
         with:
+          ref: ${{ inputs.post_deploy && inputs.expected_sha || github.sha }}
           persist-credentials: false
 
       - name: Check staging configuration
@@ -232,8 +232,7 @@ jobs:
           # production): at most 2 connections per run, 8+ stay free.
           # Legs read it via e2e/helpers/provider-budget.ts (hard max 10).
           E2E_NNTP_MAX_CONNECTIONS: '2'
-          # Promotion SHA from the push-triggered deploy run (inputs.expected_sha,
-          # set by deploy.yml from github.sha) — never a source checkout. The
+          # Promotion SHA supplied by deploy.yml as inputs.expected_sha. The
           # build-identity spec fails closed when it is absent or malformed.
           EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
@@ -266,7 +265,7 @@ jobs:
       # raw JUnit, account data and failure diagnostics stay out of this artifact.
       - name: Record candidate admission receipt
         id: receipt
-        if: ${{ !cancelled() && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
+        if: ${{ !cancelled() && github.event_name == 'push' && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
         env:
           API_DEPLOYED: ${{ inputs.api_deployed }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}

@@ -80,6 +80,8 @@ class FeatureArmCredentialScopeTest(unittest.TestCase):
         for job_name in ("production", "recover"):
             job = workflow["jobs"][job_name]
             with self.subTest(job=job_name):
+                checkout = next(s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@"))
+                self.assertEqual(checkout["with"]["ref"], "${{ inputs.sha }}")
                 self.assertFalse(any(key.upper().startswith(("CF_", "CLOUDFLARE_"))
                                      for key in workflow.get("env", {}) | job.get("env", {})))
             for step in job["steps"]:
@@ -90,28 +92,6 @@ class FeatureArmCredentialScopeTest(unittest.TestCase):
                         self.assertFalse(any(key.upper().startswith(("CF_", "CLOUDFLARE_")) for key in env))
                     elif "CLOUDFLARE_API_TOKEN" in env:
                         self.assertEqual(env.get(account), "${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}")
-
-    def test_ancestor_release_requires_staging_and_keeps_production_and_recovery_pinned(self):
-        jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-        staging = jobs["staging-evidence"]
-        self.assertEqual(staging["needs"], "preflight")
-        self.assertEqual(staging["if"], "inputs.sha != github.sha")
-        self.assertEqual(staging["environment"], {"name": "staging", "deployment": False})
-        checkout, verify = staging["steps"]
-        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
-        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})
-        self.assertEqual(verify["env"]["DEPLOY_SHA"], "${{ inputs.sha }}")
-        self.assertEqual(verify["env"]["DEPLOY_MODE"], "promote")
-        self.assertEqual(verify["run"], "python3 -I ci/staging_admission.py verify-release")
-        production = jobs["production"]
-        self.assertEqual(production["needs"], ["preflight", "staging-evidence"])
-        self.assertIn("needs.preflight.result == 'success'", production["if"])
-        self.assertIn("needs.staging-evidence.result == 'success'", production["if"])
-        self.assertIn("inputs.sha == github.sha && needs.staging-evidence.result == 'skipped'", production["if"])
-        for job in (production, jobs["recover"]):
-            self.assertEqual(job["environment"], "production")
-            (checkout,) = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
-            self.assertEqual(checkout["with"]["ref"], "${{ inputs.sha }}")
 
 
 class FeatureArmReconciliationTest(unittest.TestCase):

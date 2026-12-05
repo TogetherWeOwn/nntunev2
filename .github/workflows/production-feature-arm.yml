@@ -22,6 +22,10 @@ on:
         description: Same-SHA protected staging restoration before the fresh release journey, if restored
         required: false
         type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -41,6 +45,8 @@ jobs:
     name: Verify the protected feature-arm dispatch
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      verify_staging: ${{ contains(fromJSON('["app-migrate","api-arm","api-disarm"]'), inputs.phase) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: inputs.sha != github.sha
@@ -75,7 +81,7 @@ jobs:
   staging-evidence:
     name: Verify the selected release on staging
     needs: preflight
-    if: inputs.sha != github.sha
+    if: needs.preflight.outputs.verify_staging == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -92,6 +98,8 @@ jobs:
           DEPLOY_SHA: ${{ inputs.sha }}
           DEPLOY_MODE: promote
           STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
           CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
@@ -103,7 +111,7 @@ jobs:
     if: >-
       !cancelled() && needs.preflight.result == 'success' &&
       (needs.staging-evidence.result == 'success' ||
-       (inputs.sha == github.sha && needs.staging-evidence.result == 'skipped'))
+       (needs.preflight.outputs.verify_staging == 'false' && needs.staging-evidence.result == 'skipped'))
     runs-on: ubuntu-latest
     # The deploy step refuses to activate unless its full recovery reserve remains inside this limit.
     timeout-minutes: 90
