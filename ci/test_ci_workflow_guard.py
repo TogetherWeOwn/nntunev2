@@ -186,15 +186,15 @@ class TrustedPRRunnerTests(unittest.TestCase):
             ), f"{self.non_pr} || {latest}") | {
                 "ci-commits": pr_arm + " || 'ubuntu-24.04'",
                 "ci-ok": pr_arm + " || 'ubuntu-latest'",
+                "gitleaks": pinned,
+                "pr-size-gate": f"toJSON({latest})",
                 "worker-wasm-budget": (
                     f"{self.non_pr} || github.event_name == 'pull_request'"
                     " && github.event.pull_request.head.repo.full_name == github.repository"
                     " && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest'"
                 ),
             },
-            "gitleaks": {"gitleaks": latest},
             "migrations-staging": {"migrations-staging": latest},
-            "pr-lint": {"pr-lint": pinned},
             "pr-size": {"pr-size-gate": f"toJSON({latest})"},
         }
         for workflow, jobs in expected.items():
@@ -230,12 +230,19 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     self.assertIn("uses", job)
                     self.assertTrue(job["if"].startswith("github.event_name == 'pull_request' && "))
                     continue
+                if job_id == "pr-size-gate":
+                    self.assertIn("uses", job)
+                    self.assertEqual("github.event_name == 'pull_request'", job["if"])
+                    self.assertNotIn("CI_HEAVY_RUNNER", job["with"]["runs-on"])
+                    continue
                 runner = job["runs-on"]
                 if self.boat_switch in runner:
                     self.assertNotIn("environment", job)
                     self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
                 if job_id == "billing-pool-fixture":
                     self.assertEqual("ubuntu-26.04", runner)
+                elif job_id == "pr-lint":
+                    self.assertEqual("ubuntu-24.04", runner)
                 elif "environment" in job or job_id in {
                     "api-migrations", "mb-import", "worker-release-builds",
                 }:
@@ -281,33 +288,45 @@ class TrustedPRRunnerTests(unittest.TestCase):
 class RequiredLintTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.text = (ACTIONS / "pr-lint.yml").read_text()
+        cls.text = (ACTIONS / "ci.yml").read_text()
         cls.doc = yaml.load(cls.text, Loader=WorkflowLoader)
-        cls.job = cls.doc["jobs"]["pr-lint"]
-        cls.title_command = cls.job["steps"][0]["run"]
+        script = (ROOT / ".github/scripts/pr_lint.sh").read_text()
+        cls.title_command, cls.policy = script.split("# Check workflow demand policy.", 1)
 
-    def test_guard_runs_on_pinned_tree_in_existing_required_job(self):
-        title, checkout, guard = self.job["steps"]
-        self.assertEqual("Check PR title convention", title["name"])
-        self.assertIn("github.event_name == 'workflow_dispatch'", title["env"]["GH_TOKEN"])
-        self.assertEqual("pr-lint", self.job["name"])
-        self.assertEqual({"contents": "read", "pull-requests": "read"}, self.doc["permissions"])
+    def test_guard_runs_on_the_shared_pinned_tree(self):
+        jobs = self.doc["jobs"]
+        checkout, scan, lint = jobs["gitleaks"]["steps"]
+        self.assertEqual("gitleaks", jobs["gitleaks"]["name"])
+        self.assertEqual("pr-lint", jobs["pr-lint"]["name"])
+        self.assertEqual("gitleaks", jobs["pr-lint"]["needs"])
+        self.assertEqual({"contents": "read"}, jobs["gitleaks"]["permissions"])
         self.assertEqual("${{ github.sha }}", checkout["with"]["ref"])
         self.assertEqual("false", checkout["with"]["persist-credentials"])
-        self.assertNotIn("if", guard)
-        self.assertNotIn("continue-on-error", guard)
-        self.assertIn("-I ci/ci_workflow_guard.py .", guard["run"])
-        self.assertIn("--require-hashes", guard["run"])
+        self.assertEqual("0", checkout["with"]["fetch-depth"])
+        self.assertIn('git show "refs/remotes/origin/${GITHUB_BASE_REF}:.github/scripts/gitleaks_history.sh"', scan["run"])
+        self.assertIn('bash "$RUNNER_TEMP/gitleaks_history.sh"', scan["run"])
+        self.assertEqual("bash", scan["shell"])
+        self.assertNotIn("continue-on-error", scan)
+        self.assertEqual("bash .github/scripts/pr_lint.sh", lint["run"])
+        self.assertEqual("true", lint["continue-on-error"])
+        self.assertEqual("${{ steps.lint.outcome }}", jobs["gitleaks"]["outputs"]["pr_lint"])
+        self.assertEqual("${{ needs.gitleaks.outputs.pr_lint }}",
+                         jobs["pr-lint"]["steps"][0]["env"]["LINT_OUTCOME"])
+        self.assertIn('"$LINT_OUTCOME" != success', jobs["pr-lint"]["steps"][0]["run"])
+        self.assertIn("-I ci/ci_workflow_guard.py .", self.policy)
+        self.assertIn("--require-hashes", self.policy)
 
     def test_supported_events_preserve_reopen_sync_main_and_merge_group(self):
-        for name in ("migrations-staging", "pr-lint"):
-            events = workflows((ACTIONS / f"{name}.yml").read_text())
-            self.assertEqual({"types": ["opened", "synchronize", "reopened"], "branches": ["main"]},
-                             events["pull_request"])
-            self.assertIn("merge_group", events)
+        migrations = workflows((ACTIONS / "migrations-staging.yml").read_text())
+        self.assertEqual({"types": ["opened", "synchronize", "reopened"], "branches": ["main"]},
+                         migrations["pull_request"])
+        self.assertIn("merge_group", migrations)
         events = workflows(self.text)
+        self.assertIn("merge_group", events)
         self.assertEqual(["main"], events["push"]["branches"])
-        self.assertEqual("true", events["workflow_dispatch"]["inputs"]["pr_number"]["required"])
+        for name in ("gitleaks", "pr-lint"):
+            manual = workflows((ACTIONS / f"{name}.yml").read_text())
+            self.assertEqual({"workflow_dispatch"}, set(manual))
         codeql = workflows((ACTIONS / "codeql.yml").read_text())
         self.assertEqual({"pull_request", "merge_group", "schedule", "workflow_dispatch"}, set(codeql))
         self.assertNotIn("paths", codeql["pull_request"])

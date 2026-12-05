@@ -1,4 +1,3 @@
-# guards: release:staging promotion pr-lint
 name: pr-lint
 
 # PR-title conventional-commit lint; `pr-lint` is a required check on main.
@@ -6,19 +5,9 @@ name: pr-lint
 #   type(scope): summary, <= 100 chars, no trailing period.
 #   Types: feat fix perf refactor test docs build ci chore revert style security.
 # No tracker IDs (TOG-*) are required — this is a public repo.
-# Keep the JOB name `pr-lint`.
+# ci.yml reports the required check. This entry point lints a selected PR.
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    branches: [main]
-  # Merge queue validation: `pr-lint` is a required check, so it
-  # must report on merge_group. The queue run has no PR title and no
-  # commits array, so it takes the explicit merge_group branch in the run
-  # step and passes vacuously (the title was already linted on the PR).
-  merge_group:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -31,24 +20,20 @@ permissions:
   pull-requests: read # Read the title for an explicitly selected PR.
 
 concurrency:
-  group: pr-lint-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: pr-lint-manual-${{ github.ref }}-${{ inputs.pr_number }}
+  cancel-in-progress: true
 
 jobs:
   pr-lint:
     name: pr-lint
-    runs-on: >-
-      ${{ github.event_name == 'pull_request'
-      && github.run_attempt == 1
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor)
-      && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login)
-      && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404'
-      && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Check PR title convention
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check title and workflow policy
         env:
           GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
           REPO: ${{ github.repository }}
@@ -56,60 +41,4 @@ jobs:
           EVENT_TITLE: ${{ github.event.pull_request.title }}
           EVENT_COMMITS: ${{ toJSON(github.event.commits) }}
           INPUT_PR: ${{ inputs.pr_number }}
-        run: |
-          set -euo pipefail
-          # Merge queue validation runs carry no PR title and no commits
-          # array (EVENT_COMMITS is null). The title was already linted on
-          # the PR head, so pass vacuously here — an explicit branch, so a
-          # null payload can never fall through to the commit-subject path.
-          if [ "${EVENT_NAME:-}" = "merge_group" ]; then
-            echo "pr-lint: merge_group vacuous pass (title linted on PR head)"
-            exit 0
-          fi
-          if [ -n "${INPUT_PR:-}" ]; then
-            title="$(gh api "repos/$REPO/pulls/$INPUT_PR" --jq '.title')"
-          elif [ -n "${EVENT_TITLE:-}" ]; then
-            title="$EVENT_TITLE"
-          else
-            # Push to main: every commit subject must be conventional
-            # (squash-merge keeps main to one conventional commit per PR).
-            fail=0
-            while IFS= read -r subject; do
-              [ -z "$subject" ] && continue
-              if ! printf '%s' "$subject" | python3 -I -c '
-          import re, sys
-          t = sys.stdin.read()
-          sys.exit(0 if re.match(r"^(feat|fix|perf|refactor|test|docs|build|ci|chore|revert|style|security)(\(.+\))?: .*[^.]$", t) and len(t) <= 100 else 1)
-          '; then
-                echo "::error::Non-conventional commit subject on main: $subject"
-                fail=1
-              fi
-            done <<< "$(printf '%s' "$EVENT_COMMITS" | python3 -I -c 'import json,sys; print("\n".join(c["message"].split("\n")[0] for c in (json.loads(sys.stdin.read() or "[]") or [])))')"
-            [ "$fail" = 0 ] && echo "pr-lint: all main-push subjects conventional"
-            exit "$fail"
-          fi
-          echo "PR title: $title"
-          if printf '%s' "$title" | python3 -I -c '
-          import re, sys
-          t = sys.stdin.read()
-          ok = bool(re.match(r"^(feat|fix|perf|refactor|test|docs|build|ci|chore|revert|style|security)(\(.+\))?: .*[^.]$", t)) and len(t) <= 100
-          sys.exit(0 if ok else 1)
-          '; then
-            echo "pr-lint: title OK"
-          else
-            echo "::error::PR title must be 'type(scope): summary' (types: feat fix perf refactor test docs build ci chore revert style security), <=100 chars, no trailing period."
-            exit 1
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Check workflow demand policy
-        run: |
-          python3.12 -I -m venv "$RUNNER_TEMP/workflow-guard"
-          python="$RUNNER_TEMP/workflow-guard/bin/python"
-          "$python" -I -m pip --isolated install --no-deps --only-binary=:all: --require-hashes \
-            -r /dev/stdin <<<'PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc'
-          "$python" -I ci/ci_workflow_guard.py .
-          "$python" -I -m unittest discover -s ci -p test_ci_workflow_guard.py
-          "$python" -I -m unittest discover -s .github/scripts -p test_review_tier.py
+        run: bash .github/scripts/pr_lint.sh

@@ -67,7 +67,7 @@ class PublicPrSecurityTests(unittest.TestCase):
         # An exact key set prevents inherited secrets, inputs, skip/soft-fail
         # overrides or a second caller configuration from hiding in this job.
         self.assertEqual(re.findall(r"^    ([\w-]+):", caller, re.MULTILINE),
-                         ["if", "permissions", "uses"])
+                         ["needs", "if", "permissions", "uses"])
         self.assertEqual(re.findall(r"^      ([\w-]+): (\w+)(?: +#.*)?$", caller, re.MULTILINE),
                          [("actions", "read"), ("contents", "read"),
                           ("security-events", "write")])
@@ -102,10 +102,8 @@ class PublicPrSecurityTests(unittest.TestCase):
         for workflow, types in {
             "ci": "opened, synchronize, reopened, ready_for_review, converted_to_draft",
             "codeql": "opened, synchronize, reopened",
-            "gitleaks": "opened, synchronize, reopened",
             "migrations-staging": "opened, synchronize, reopened",
-            "pr-lint": "opened, synchronize, reopened",
-            "pr-size": "opened, synchronize, reopened, labeled, unlabeled",
+            "pr-size": "labeled, unlabeled",
         }.items():
             with self.subTest(workflow=workflow):
                 text = WORKFLOW.with_name(f"{workflow}.yml").read_text(encoding="utf-8")
@@ -122,8 +120,21 @@ class PublicPrSecurityTests(unittest.TestCase):
         self.assertIn("public-text", self.needs)
 
     def test_every_enforcing_job_remains_in_aggregate(self):
-        self.assertEqual(set(self.needs), set(self.jobs) - {"ci-ok"})
+        early = {"gitleaks", "pr-lint", "pr-size-gate"}
+        self.assertEqual(set(self.needs), set(self.jobs) - early - {"ci-ok"})
+        self.assertEqual(job_level_field(self.jobs["ci-commits"], "needs"),
+                         "[gitleaks, pr-lint, pr-size-gate]")
         self.assertEqual(len(self.needs), len(set(self.needs)))
+
+    def test_ci_jobs_wait_for_the_shared_gate(self):
+        early = {"gitleaks", "pr-lint", "pr-size-gate"}
+        planner = self.jobs["ci-commits"]
+        for gate in early:
+            self.assertIn(f"needs.{gate}.result == 'success'", planner)
+        for job in set(self.needs) - {"ci-commits"}:
+            with self.subTest(job=job):
+                needs = job_level_field(self.jobs[job], "needs")
+                self.assertIn("ci-commits", needs.strip("[]").split(", "))
 
     def test_worker_wasm_report_uses_the_enforcing_build(self):
         budget = "worker-wasm-budget"
