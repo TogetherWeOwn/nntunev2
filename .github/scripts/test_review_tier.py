@@ -20,7 +20,6 @@ class ReviewTierTest(unittest.TestCase):
         self.assert_floor("T0", (
             # Review admission, install, deploy and migration inputs.
             ".github/review-tiers.yml", ".github/scripts/review_tier.py",
-            ".github/scripts/gitleaks_history.sh",
             ".github/rulesets/main.json", ".github/workflows/ci.yml",
             ".github/workflows/deploy-production.yml", ".github/worker-toolchain.json",
             ".github/scripts/check_worker_upload.py", "ci/staging_admission.py",

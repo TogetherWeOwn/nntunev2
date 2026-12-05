@@ -27,7 +27,7 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
             ["pull_request", "pull_request_review", "schedule", "workflow_dispatch"],
         )
         self.assertRegex(triggers, r"(?m)^  pull_request:\n(?:    #.*\n)*"
-                         r"    types: \[labeled, unlabeled\]$")
+                         r"    types: \[opened, synchronize, reopened, labeled, unlabeled\]$")
         self.assertRegex(triggers, r"(?m)^  pull_request_review:\n(?:    #.*\n)*"
                          r"    types: \[submitted, dismissed\]$")
         self.assertIn("    - cron: '17 7 * * 1'", triggers)
@@ -272,8 +272,8 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
 
     def test_gitleaks_history_scan_uses_the_fixture_options(self):
         leaks = (ROOT / ".github/scripts/gitleaks_history.sh").read_text()
-        self.assertIn("bash .github/scripts/gitleaks_history.sh",
-                      job((WORKFLOWS / "ci.yml").read_text(), "gitleaks"))
+        self.assertIn("run: bash .github/scripts/gitleaks_history.sh",
+                      job((WORKFLOWS / "gitleaks.yml").read_text(), "gitleaks"))
         self.assertIn("GITLEAKS_LOG_OPTS='--text --diff-merges=first-parent HEAD'", leaks)
         scan_name = "# Scan the full history\n"
         fixture_name = "# Self-test history scanning\n"

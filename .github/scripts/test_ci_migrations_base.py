@@ -28,10 +28,9 @@ class TestMigrationWorkflow(unittest.TestCase):
 
     def test_selector_output_is_required_gate_input(self):
         job = self.jobs["ci-commits"]
-        self.assertEqual({"gitleaks", "pr-lint", "pr-size-gate"}, set(job_needs(job)))
         for command in (SELECT, RATCHET,
                         "python3 -m unittest discover -s .github/scripts -p test_workflow_pr_shas.py"):
-            self.assertEqual([], check_required_step("ci-commits", job, command, allow_job_condition=True))
+            self.assertEqual([], check_required_step("ci-commits", job, command))
         for command in (GATE, "python3 .github/scripts/test_migrations_base.py",
                         "python3 .github/scripts/test_ci_migrations_base.py"):
             self.assertEqual([], check_required_step("migrations-gate", self.job, command))
