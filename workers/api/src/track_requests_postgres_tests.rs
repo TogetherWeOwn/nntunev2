@@ -254,8 +254,8 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
             &mut client,
             MEMBER,
             &release,
-            monthly,
-            (NOW + 1, month.1),
+            Allowance::Unlimited,
+            month,
             NOW,
             "req-r"
         )
