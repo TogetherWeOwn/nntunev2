@@ -889,7 +889,7 @@ const mbStagingConfig = readFileSync(new URL('../../.github/scripts/staging_mb_c
 const stagingWorkerDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ github.sha }}';
 const stagingS3SecretOption = "steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp)";
 const stagingStreamDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption + " || '' }}";
-const stagingApiDeployCommand = stagingWorkerDeployCommand + ' ${{ ' + stagingS3SecretOption
+const stagingApiDeployCommand = 'deploy --env staging --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }} ${{ ' + stagingS3SecretOption
   + " || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp)"
   + " || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}";
 const PRIVATE_TRIAL_CLEANUP_JOB = 'staging-private-trial-cleanup';
@@ -980,7 +980,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const cwv = stagingStep('Enforce staging cold-load CWV');
     expect(cwv).toContain("\n        if: ${{ success() && steps.journey-gate.outcome == 'success' }}\n");
     expect(cwv.split('\n').filter((line) => line.startsWith('        run:'))).toEqual([cwvGateCommand]);
-    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && (steps.cwv-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
+    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && github.event_name == 'push' && (steps.cwv-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
     expect(stagingStep('Upload candidate admission receipt')).toContain("        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.cwv-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}\n");
   });
 
@@ -1062,7 +1062,7 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     const section = jobSection(deployWorkflow, 'post-deploy-e2e');
     // Both lanes: needing only staging-web let the journey run against the
     // previous api while the new one was still deploying.
-    expect(section).toContain('needs: [staging-web, staging-api]');
+    expect(section).toContain('needs: [gate, staging-web, staging-api]');
     expect(jobIf(deployWorkflow, 'staging-api')).toContain("github.event_name == 'push' && needs.gate.outputs.enabled == 'true'");
     expect(section).toContain('uses: $/.github/workflows/e2e-staging.yml');
     expect(section).toMatch(/post_deploy: true/);
@@ -2187,7 +2187,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(condition, 'staging-api must carry a job-level if').toBeDefined();
     expect(condition).toContain("github.event_name == 'push'");
     expect(condition).toContain("needs.gate.outputs.enabled == 'true'");
-    expect(section).toContain('command: deploy --env staging --var BUILD_SHA:${{ github.sha }}');
+    expect(section).toContain('command: ' + stagingApiDeployCommand);
     expect(section).toContain('check_hyperdrive_cache.sh');
     expect(section, 'real deploys must not pass --allow-skip').not.toContain('--allow-skip');
     expect(section, 'api lane must bind the staging GitHub environment').toContain(
@@ -2675,7 +2675,7 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     );
     // Api lane without the public BUILD_SHA var: records would render
     // "unknown" instead of the deploy SHA.
-    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ github.sha }}', '');
+    const noBuildShaMutant = jobsBody.replace(' --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }}', '');
     // Api lane without the generated-config parity pin: a mis-set
     // HYPERDRIVE_ID_STAGING (e.g. the prod value) deploys staging against
     // the wrong database with no CI failure.
@@ -3000,17 +3000,23 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
 test.describe('deployed-build identity wiring (static pin)', () => {
   // Same-build evidence: the full journey proves the serving build is the
   // promoted one by comparing GET /api/build with the promotion SHA from the
-  // push-triggered deploy run — never a source checkout. These pins keep the
+  // deploy run — never a source checkout. These pins keep the
   // chain (deploy expected_sha -> e2e-staging input -> EXPECTED_BUILD_SHA env
   // -> build-identity spec) honest offline.
   test('e2e-staging declares the expected_sha promotion input', () => {
     expect(stagingWorkflow).toContain('expected_sha:');
-    expect(stagingWorkflow).toContain('Promotion SHA from the push-triggered deploy run');
+    expect(stagingWorkflow).toContain('Promotion SHA from deploy.yml.');
   });
 
-  test('deploy passes expected_sha from github.sha (never a checkout)', () => {
+  test('the staging build and journey use the deploy gate SHA', () => {
     const section = jobSection(deployWorkflow, 'post-deploy-e2e');
-    expect(section).toContain('expected_sha: ${{ github.sha }}');
+    for (const job of ['staging-web-build', 'staging-web', 'staging-api']) {
+      expect(jobSection(deployWorkflow, job)).toContain('ref: ${{ needs.gate.outputs.staging_sha }}');
+    }
+    expect(jobSection(deployWorkflow, 'staging-web-build')).toContain('BUILD_SHA: ${{ needs.gate.outputs.staging_sha }}');
+    expect(section).toContain('expected_sha: ${{ needs.gate.outputs.staging_sha }}');
+    expect(jobSection(stagingWorkflow, 'e2e'))
+      .toContain('ref: ${{ inputs.post_deploy && inputs.expected_sha || github.sha }}');
     // The same-run api outcome reaches the build-identity verdict, so an
     // unconfigured api lane is reported as not redeployed, never held to head.
     expect(section).toContain('api_deploy_outcome: ${{ needs.staging-api.outputs.outcome }}');
