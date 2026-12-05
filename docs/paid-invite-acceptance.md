@@ -29,8 +29,8 @@ Stripe. Run both phases during one protected staging window.
 Set `EXPECTED_BUILD_SHA` from the protected staging deploy's full commit
 SHA. Supply the staging Access service token as `CF_ACCESS_CLIENT_ID` and
 `CF_ACCESS_CLIENT_SECRET`. Use an approved test-mode
-`PAID_INVITE_STRIPE_READ_KEY` with read access to Balance, Account, Checkout
-Sessions and Subscriptions. Use a restricted key where available. Feed the
+`PAID_INVITE_STRIPE_READ_KEY` with read access to Balance, Account, Prices,
+Checkout Sessions and Subscriptions. Use a restricted key where available. Feed the
 private evidence JSON on stdin.
 
     python3 -I .github/scripts/paid_invite_acceptance.py admit < admission.json
@@ -38,9 +38,13 @@ private evidence JSON on stdin.
 
 Both records contain `app` (`nntune-v2`), `environment` (`staging`),
 `origin` (`https://staging.nntune.com`), `build` (the candidate SHA),
-`stripe_account` (the independently verified Stripe test account ID) and
-`checks` (an object mapping each observed check below to its verified full
-build SHA). The operator enters a check after verifying the underlying
+`stripe_account` (the independently verified Stripe test account ID),
+`plan_prices` (the `plus`, `pro` and `max` test price IDs seeded into staging
+`plan_prices`) and `checks` (an object mapping each observed check below to its
+verified full build SHA). Both phases read each mapped price and refuse
+`price_unverified` unless it passes the [seed](../.github/scripts/plan_prices_seed.py)
+checks. `finish` also requires the subscription's single price to be mapped
+and its plan amount to equal the paid Checkout total. The operator enters a check after verifying the underlying
 evidence. Keep the source observations and input JSON in the protected
 runner. Retain only the output verdict and protected job URL in the readout.
 

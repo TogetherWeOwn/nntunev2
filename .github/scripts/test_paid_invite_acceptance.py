@@ -19,6 +19,17 @@ SUBSCRIPTION = "sub_privateSubscription"
 SUBSCRIPTION_PATH = f"/v1/subscriptions/{SUBSCRIPTION}"
 ENROLLMENT = "ad202f8f-e541-4319-8f67-5eb290101418"
 OTHER_ENROLLMENT = "62a75673-c4c7-402a-8f91-49def1d0fb45"
+EXPAND = "?expand%5B%5D=currency_options"
+PRICES = {"plus": "price_privatePlus", "pro": "price_privatePro", "max": "price_privateMax"}
+
+
+def price(plan):
+    return {
+        "object": "price", "id": PRICES[plan], "active": True, "livemode": False,
+        "type": "recurring", "billing_scheme": "per_unit", "currency": "usd",
+        "unit_amount": runner.SEED.PLAN_CENTS[plan], "currency_options": {"usd": {}},
+        "recurring": {"interval": "month", "interval_count": 1, "usage_type": "licensed"},
+    }
 ENV = {
     "NNTUNE_PAID_INVITE_ACCEPTANCE": "1", "EXPECTED_BUILD_SHA": SHA,
     "CF_ACCESS_CLIENT_ID": "privateAccessId", "CF_ACCESS_CLIENT_SECRET": "privateAccessSecret",
@@ -30,7 +41,7 @@ class AcceptanceTest(unittest.TestCase):
     def setUp(self):
         self.admission = {
             "app": "nntune-v2", "environment": "staging", "origin": "https://staging.nntune.com",
-            "build": SHA, "stripe_account": ACCOUNT,
+            "build": SHA, "stripe_account": ACCOUNT, "plan_prices": dict(PRICES),
             "checks": dict.fromkeys(runner.PREREQUISITES, SHA),
         }
         self.evidence = {
@@ -46,6 +57,7 @@ class AcceptanceTest(unittest.TestCase):
             "/healthz": {"ok": True, "build_sha": SHA},
             "/v1/balance": {"object": "balance", "livemode": False},
             "/v1/account": {"object": "account", "id": ACCOUNT},
+            **{f"/v1/prices/{PRICES[plan]}{EXPAND}": price(plan) for plan in PRICES},
             f"/v1/checkout/sessions/{SESSION}": {
                 "object": "checkout.session", "id": SESSION, "livemode": False,
                 "mode": "subscription", "status": "complete", "payment_status": "paid",
@@ -53,6 +65,7 @@ class AcceptanceTest(unittest.TestCase):
             },
             SUBSCRIPTION_PATH: {
                 "object": "subscription", "id": SUBSCRIPTION, "livemode": False, "status": "canceled",
+                "items": {"data": [{"price": {"id": PRICES["pro"]}}]},
             },
         }
         self.env = ENV.copy()
@@ -105,14 +118,14 @@ class AcceptanceTest(unittest.TestCase):
     def test_admit_checks_build_and_mode_without_checkout(self):
         self.evidence = self.admission
         self.run_case("admitted", "admit")
-        self.assertEqual([path for path, _ in self.requests], list(self.routes)[:4])
+        self.assertEqual([path for path, _ in self.requests], list(self.routes)[:7])
 
     def test_finish_verifies_payment_and_teardown_with_redacted_output(self):
         self.run_case("accepted")
         self.assertEqual([path for path, _ in self.requests],
                          list(self.routes) + ["/api/build", "/healthz"])
         self.assertEqual(self.connected,
-                         ["staging.nntune.com"] * 2 + ["api.stripe.com"] * 4
+                         ["staging.nntune.com"] * 2 + ["api.stripe.com"] * 7
                          + ["staging.nntune.com"] * 2)
         for path, headers in self.requests:
             if path.startswith("/v1/"):
@@ -154,7 +167,7 @@ class AcceptanceTest(unittest.TestCase):
             "/v1/subscriptions/sub_earlierPlayback": earlier_subscription,
         }):
             self.run_case("payment_unverified")
-            self.assertEqual([path for path, _ in self.requests], list(self.routes)[:5])
+            self.assertEqual([path for path, _ in self.requests], list(self.routes)[:8])
 
         self.requests.clear()
         self.run_case("accepted")
@@ -231,6 +244,35 @@ class AcceptanceTest(unittest.TestCase):
         ):
             with self.subTest(code=code), patch.dict(self.routes[path], override):
                 self.run_case(code)
+
+    def test_admit_verifies_each_mapped_price(self):
+        self.evidence = self.admission
+        plus = f"/v1/prices/{PRICES['plus']}{EXPAND}"
+        for path, override in (
+            (plus, {"livemode": True}),
+            (plus, {"unit_amount": 1500}),
+            (f"/v1/prices/{PRICES['max']}{EXPAND}", {"currency": "eur"}),
+            (f"/v1/prices/{PRICES['pro']}{EXPAND}", {"id": PRICES["plus"]}),
+        ):
+            with self.subTest(path=path, override=override), patch.dict(self.routes[path], override):
+                self.run_case("price_unverified", "admit")
+        for prices in ({**PRICES, "free": "price_privateFree"}, {**PRICES, "pro": PRICES["plus"]},
+                       {**PRICES, "max": "price_x/../../v1/account"}, None):
+            with self.subTest(prices=prices), patch.dict(self.evidence, plan_prices=prices):
+                self.requests.clear()
+                self.run_case("price_unverified", "admit")
+                self.assertEqual(self.requests, [])
+
+    def test_finish_binds_the_subscription_price_to_the_paid_amount(self):
+        items = self.routes[SUBSCRIPTION_PATH]
+        for override in (
+            {"items": {"data": [{"price": {"id": "price_privateUnmapped"}}]}},
+            {"items": {"data": [{"price": {"id": PRICES["max"]}}]}},
+            {"items": {"data": [{"price": {"id": PRICES["pro"]}}] * 2}},
+            {"items": None},
+        ):
+            with self.subTest(override=override), patch.dict(items, override):
+                self.run_case("price_unverified")
 
     def test_finish_requires_playback_receipt_for_the_selected_enrollment(self):
         receipt = self.evidence["playback_receipt"]
