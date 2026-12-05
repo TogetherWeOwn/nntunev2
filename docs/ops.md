@@ -1331,8 +1331,8 @@ only after an art-disarmed staging API deploy has succeeded.
 
 ### LRCLIB lyrics takedown
 
-Keep lyrics off until the release conditions and Privacy & Legal check pass.
-After migration `0074` and the API deploy, a reauthenticated administrator sends
+After applying migration `0074` and deploying the API through the protected
+production release, a reauthenticated administrator sends
 `PUT /v1/admin/settings/lyrics_enabled` with `{"value":1}` in production.
 Record the update and verify member and TWO Music reads. To disable lyrics, send
 `{"value":0}` and verify a previously cached track returns 404 on revalidation.
