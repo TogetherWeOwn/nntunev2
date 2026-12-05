@@ -260,13 +260,26 @@ jobs:
           SHARED_CATALOGUE_PUBLISHED: ${{ vars.SHARED_CATALOGUE_PUBLISHED }}
         run: node scripts/enforce-journey-evidence.mjs
 
+      - name: Enforce staging cold-load CWV
+        id: cwv-gate
+        if: ${{ success() && steps.journey-gate.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
+          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
+        run: timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"
+
       # This is a separate product predicate, not a new meaning of legacy
       # green. Empty reviewed applicability policy produces INCOMPLETE, never
       # acceptance. Only fixed labels, hashes and live identities are uploaded;
       # raw JUnit, account data and failure diagnostics stay out of this artifact.
       - name: Record candidate admission receipt
         id: receipt
-        if: ${{ !cancelled() && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.cwv-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
         env:
           API_DEPLOYED: ${{ inputs.api_deployed }}
           API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
@@ -275,7 +288,7 @@ jobs:
         run: python3 -I ci/staging_admission.py produce
 
       - name: Upload candidate admission receipt
-        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}
+        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.cwv-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: staging-admission-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -421,18 +434,3 @@ jobs:
           path: |
             e2e/test-results/
           retention-days: 7
-
-      - name: Report staging cold-load CWV
-        if: ${{ !cancelled() && (steps.journey.outcome == 'success' || steps.journey.outcome == 'failure') }}
-        timeout-minutes: 5
-        env:
-          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
-          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
-          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
-        run: |
-          if ! timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"; then
-            echo '::warning::Staging CWV collection failed or timed out.'
-          fi

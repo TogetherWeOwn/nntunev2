@@ -914,6 +914,8 @@ function stagingStep(name: string): string {
   return step!.split(/\n      - /, 1)[0]!;
 }
 
+const cwvGateCommand = '        run: timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"';
+
 const stagingOnBlock = stagingWorkflow
   .split('\non:\n')[1]!
   .split('\npermissions:\n')[0]!;
@@ -973,10 +975,13 @@ test.describe('post-deploy sequencing (deploy → full journey)', () => {
     expect(job).not.toContain('continue-on-error');
 
     expect(job.split('\n      - name: Run synthetic smoke\n')[0]!.match(/^        timeout-minutes: 10$/gm)).toHaveLength(4);
-    expect(job).toMatch(/Run synthetic smoke[\s\S]*Run full journey[\s\S]*Enforce journey evidence gate[\s\S]*Record candidate admission receipt[\s\S]*Upload candidate admission receipt/);
+    expect(job).toMatch(/Run synthetic smoke[\s\S]*Run full journey[\s\S]*Enforce journey evidence gate[\s\S]*Enforce staging cold-load CWV[\s\S]*Record candidate admission receipt[\s\S]*Upload candidate admission receipt/);
     expect(stagingStep('Run synthetic smoke')).toContain("\n        if: success() && steps.staging.outputs.configured == 'true'\n");
-    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
-    expect(stagingStep('Upload candidate admission receipt')).toContain("        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}\n");
+    const cwv = stagingStep('Enforce staging cold-load CWV');
+    expect(cwv).toContain("\n        if: ${{ success() && steps.journey-gate.outcome == 'success' }}\n");
+    expect(cwv.split('\n').filter((line) => line.startsWith('        run:'))).toEqual([cwvGateCommand]);
+    expect(stagingStep('Record candidate admission receipt')).toContain("\n        if: ${{ !cancelled() && (steps.cwv-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}\n");
+    expect(stagingStep('Upload candidate admission receipt')).toContain("        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.cwv-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}\n");
   });
 
   test('post-deploy smoke only discards JUnit after a successful smoke', () => {
@@ -2373,6 +2378,10 @@ test.describe('deploy.yml backend Worker lanes stay evidenced (web + api/mb/inge
     expect(section).toContain('test "$API_SOURCE_SHA" = "$GITHUB_SHA"');
     expect(section).toContain('test "$STREAM_SOURCE_SHA" = "$GITHUB_SHA"');
     expect(section.match(/working-directory: .*$/gm)).toEqual(['working-directory: e2e', 'working-directory: e2e']);
+    expect(section).toMatch(/Qualify private listening[\s\S]*Enforce staging cold-load CWV[\s\S]*Observe closing private staging deployments[\s\S]*Upload redacted private journey trace[\s\S]*Record candidate admission receipt[\s\S]*Upload candidate admission receipt/);
+    const cwv = section.split('      - name: Enforce staging cold-load CWV\n')[1]!.split('\n      - ')[0]!;
+    expect(cwv.split('\n').filter((line) => line.startsWith('        run:'))).toEqual([cwvGateCommand]);
+    expect(cwv).not.toMatch(/^        (if|continue-on-error):/m);
     const stream = jobSection(deployWorkflow, 'staging-stream');
     expect(stream).toContain('needs: [gate, staging-api]');
     expect(stream).toContain('test "$STREAM_DEPLOY_ENABLED" = true');

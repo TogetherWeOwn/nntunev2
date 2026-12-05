@@ -302,7 +302,9 @@ Listed so it is not mistaken for (or double-counted as) M1 coverage:
 - `e2e/tests/cwv-staging.spec.ts` reports cold-load weight and Web Vitals
   for public pages and the signed-in Home, Library and Now Playing routes.
   `e2e/tests/cwv-probe.spec.ts` checks gzip accounting and browser input
-  on a synthetic page in PR CI. The budgets are report-only.
+  on a synthetic page in PR CI and exercises the budget verdict.
+  Both post-deploy journeys require the budgets to pass before uploading
+  an admission receipt.
 - Provider connection budget (`e2e/tests/provider-budget.spec.ts`, run on
   every PR via `test:unit` with no staging) pins the per-run provider cap
   read from `E2E_NNTP_MAX_CONNECTIONS` (`e2e/helpers/provider-budget.ts`):

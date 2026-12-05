@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { stagingBaseUrl } from '../helpers/access.js';
 import { applyAccountToPage, requireApiAccount, tryMintTestAccount, waitForHydration } from '../helpers/accounts.js';
 import { assertServingBuildMatchesPromotion } from '../helpers/build-identity-live.js';
-import { cwvTargets, emptyCwvSample, measureColdPage } from '../helpers/cwv.js';
+import { cwvSampleResult, emptyCwvSample, measureColdPage } from '../helpers/cwv.js';
 
 const publicRoutes = [
   ['/', 'NNTune'],
@@ -38,30 +38,28 @@ async function exerciseControl(page: Page, member: boolean) {
   }
 }
 
-test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request }) => {
-  const baseURL = stagingBaseUrl('skip', 'cwv');
-  if (!baseURL) {
-    test.skip(true, 'STAGING_BASE_URL not configured (pre-deploy)');
-    return;
-  }
+test('enforce staging cold-load CWV budgets', { tag: '@cwv' }, async ({ browser, request }) => {
+  const baseURL = stagingBaseUrl('fail-closed', 'cwv');
+  if (!baseURL) throw new Error('Staging CWV requires a configured base URL.');
   test.setTimeout(10 * 60_000);
 
   const publish = (line: string) => {
     console.log(line);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
   };
-  publish('\n## Staging cold-load CWV (report only)\n');
+  publish('\n## Staging cold-load CWV budgets\n');
   const servingBuild = () => assertServingBuildMatchesPromotion(request, baseURL, 'cwv', () => {}).catch(() => null);
   const opening = await servingBuild();
   if (!opening) {
     publish('Sample unavailable. The opening build identity check did not pass.');
-    return;
+    throw new Error('Staging CWV requires a verified opening build.');
   }
   publish('Use these rows as a baseline only when the closing web build verification appears.\n');
   publish('| Route | Page gzip B | JS gzip B | LCP ms | INP ms | CLS | Result |');
   publish('| --- | ---: | ---: | ---: | ---: | ---: | --- |');
 
   const account = await tryMintTestAccount(request, baseURL).catch(() => null);
+  let withinTargets = true;
   for (const [member, routes] of [[false, publicRoutes], [true, memberRoutes]] as const) {
     for (const [path, heading] of routes) {
       const sample = await test.step(`measure ${path}`, async () => {
@@ -85,14 +83,17 @@ test('report staging cold-load CWV', { tag: '@cwv' }, async ({ browser, request 
         }
       });
       const metrics = [sample.pageGzip, sample.jsGzip, sample.LCP, sample.INP, sample.CLS];
-      const over = Object.entries(cwvTargets).some(([name, limit]) => (sample[name as keyof typeof cwvTargets] ?? -1) > limit);
-      const result = metrics.some((value) => value === null)
-        ? `incomplete (${sample.stage})` : over ? 'over target' : 'within targets';
-      publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${result} |`);
+      const result = cwvSampleResult(sample);
+      withinTargets &&= result === 'within targets';
+      const label = result === 'incomplete' ? `${result} (${sample.stage})` : result;
+      publish(`| ${path} | ${metrics.map((value) => value ?? 'unavailable').join(' | ')} | ${label} |`);
     }
   }
 
-  publish(await servingBuild() === opening
-    ? `\nServing web build verified before and after collection: \`${opening}\`.`
-    : '\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');
+  if (await servingBuild() !== opening) {
+    publish('\nThe closing build identity check did not pass. These numbers cannot baseline the deployed build.');
+    throw new Error('Staging CWV requires a verified closing build.');
+  }
+  publish(`\nServing web build verified before and after collection: \`${opening}\`.`);
+  if (!withinTargets) throw new Error('Staging CWV requires a complete, within-budget sample for every route.');
 });

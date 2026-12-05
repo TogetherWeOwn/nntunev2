@@ -42,6 +42,18 @@ export function emptyCwvSample() {
 
 type CwvSample = ReturnType<typeof emptyCwvSample>;
 
+export function cwvSampleResult(sample: CwvSample) {
+  const { stage, pageGzip, jsGzip, LCP, INP, CLS } = sample;
+  if (stage !== 'complete' || !pageGzip || !jsGzip || jsGzip > pageGzip ||
+      [pageGzip, jsGzip, LCP, INP, CLS].some((value) => value === null || !Number.isFinite(value) || value < 0)) {
+    return 'incomplete';
+  }
+  const overTarget = Object.entries(cwvTargets).some(([name, limit]) =>
+    (sample[name as keyof typeof cwvTargets] ?? Infinity) > limit,
+  );
+  return overTarget ? 'over target' : 'within targets';
+}
+
 async function gzipWeight(requests: readonly Request[], pageUrl: string) {
   const { pathname, origin } = new URL(pageUrl);
   let pageGzip = 0;
