@@ -175,6 +175,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	const delayed = Promise.withResolvers<void>();
 	let requests = 0;
 	let newTrackRequests = 0;
+	await mockLibraryAudio(page);
 	await page.clock.install();
 	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
 	await page.route(url(first.id), async (route) => {

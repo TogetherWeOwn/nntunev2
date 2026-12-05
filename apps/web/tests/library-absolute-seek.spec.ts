@@ -91,9 +91,9 @@ test('pointer and keyboard seek the real layout decoder and follow its readback'
 	expect(nonMedia).toEqual([]);
 	let release!: () => void;
 	const held = new Promise<void>((resolve) => { release = resolve; });
-	await page.route(/\/api\/demo\/audio\?track=seek-1$/, async (route) => {
+	await page.route(`**${items[1].streamUrl}`, async (route) => {
 		await held;
-		await route.continue();
+		await route.fallback();
 	});
 	try {
 		await page.locator('[data-testid="library-item"][data-id="seek-1"]').getByRole('button', { name: /^Pine/ }).click();
