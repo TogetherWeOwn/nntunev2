@@ -223,7 +223,10 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let states = member_job_states_on(&client, MEMBER).await.unwrap();
     assert_eq!(states.get("req-a").map(String::as_str), Some("failed"));
     assert_eq!(states.len(), 1);
-    assert!(member_job_states_on(&client, OTHER).await.unwrap().is_empty());
+    assert!(member_job_states_on(&client, OTHER)
+        .await
+        .unwrap()
+        .is_empty());
     let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';
                    DELETE FROM fulfilment_jobs WHERE request_id = 'req-a';";
     client.batch_execute(unstick).await.unwrap();
