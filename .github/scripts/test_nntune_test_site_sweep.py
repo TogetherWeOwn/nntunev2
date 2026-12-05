@@ -30,19 +30,38 @@ class PlanetScaleSweep(unittest.TestCase):
         self.assertIn("IS NULL", query.call_args.args[0])
 
     def test_drop_checks_owned_oid_and_reads_back_absence(self):
-        query = Mock(side_effect=["", "", ""])
+        query = Mock(return_value="t\n")
         self.assertTrue(site.Databases(query).remove({"id": 12, "name": NAME})[0])
-        ddl = query.call_args_list[0].args[0]
+        query.assert_called_once()
+        ddl = query.call_args.args[0]
         self.assertIn(f'DROP DATABASE "{NAME}" WITH (FORCE)', ddl)
         self.assertIn("oid = 12", ddl)
         self.assertIn("pg_get_userbyid(datdba) = current_user", ddl)
-        self.assertIn("pg_advisory_lock", ddl)
-        self.assertIn("\\gexec", ddl)
-        self.assertIn("SELECT 1 FROM pg_database", query.call_args_list[1].args[0])
-        self.assertIn('DROP ROLE IF EXISTS "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
+        self.assertEqual(ddl.count("pg_advisory_lock"), 1)
+        self.assertEqual(ddl.count("\\gexec"), 2)
+        statements = ("pg_advisory_lock", f'DROP DATABASE "{NAME}"',
+                      'DROP ROLE "ts-nntunev2-pr27-runtime"',
+                      f"SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '{NAME}')",
+                      "AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ts-nntunev2-pr27-runtime')")
+        positions = [ddl.index(statement) for statement in statements]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_sweep_retries_role_after_its_database_is_gone(self):
+        query = Mock(side_effect=[json.dumps([None, NAME, site.MARKER + NOW.isoformat()]), "t\n"])
+        database = site.Databases(query)
+        item, = database.inventory(NOW)
+        self.assertIsNone(item["id"])
+        self.assertTrue(database.remove(item)[0])
+        inventory_sql = query.call_args_list[0].args[0]
+        self.assertIn("FROM pg_roles WHERE rolname LIKE 'ts-nntunev2-%-runtime'", inventory_sql)
+        self.assertIn("shobj_description(oid, 'pg_authid') LIKE 'nntune-test-site:%'", inventory_sql)
+        self.assertIn("NOT EXISTS (SELECT FROM pg_database WHERE datname = replace(rolname, '-runtime', '-db'))",
+                      inventory_sql)
+        self.assertIn('DROP ROLE "ts-nntunev2-pr27-runtime"', query.call_args.args[0])
+        self.assertNotIn("DROP DATABASE", query.call_args.args[0])
 
     def test_drop_refuses_non_site_or_remaining_database(self):
-        query = Mock(side_effect=["", "1\n"])
+        query = Mock(return_value="f\n")
         db = site.Databases(query)
         with self.assertRaises(ValueError):
             db.remove({"id": 8, "name": "nntunev2_production"})
