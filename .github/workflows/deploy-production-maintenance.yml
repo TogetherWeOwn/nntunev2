@@ -74,7 +74,7 @@ jobs:
             name="ts-nntunev2-160dmaint$GITHUB_RUN_ID"
             sed -e 's/^name = .*/name = "'"$name"'"/' -e 's/^workers_dev = false$/workers_dev = true/' \
               ci/production-maintenance/wrangler.toml > ci/production-maintenance/rehearsal.toml
-            npx --yes wrangler@4.162.0 deploy --no-bundle --config ci/production-maintenance/rehearsal.toml
+            npx --yes wrangler@4.170.0 deploy --no-bundle --config ci/production-maintenance/rehearsal.toml
           fi
           node ci/production-maintenance/release.mjs "$mode" "$RUNNER_TEMP/maintenance.mjs"
       - name: Delete the temporary workers.dev site
@@ -85,7 +85,7 @@ jobs:
           name="ts-nntunev2-160dmaint$GITHUB_RUN_ID"
           config=ci/production-maintenance/rehearsal.toml
           [[ -s "$config" ]] || exit 0
-          npx --yes wrangler@4.162.0 delete "$name" --force --config "$config"
+          npx --yes wrangler@4.170.0 delete "$name" --force --config "$config"
           status="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$name/settings")"
           [[ "$status" == 404 ]]
   production:
