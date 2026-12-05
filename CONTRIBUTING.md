@@ -56,9 +56,8 @@ the same `main` commit passed a push run within the last day.
 
 ### Focused reproduction only
 
-The pre-push hook checks changed packages and builds the Web bundle when Web
-files change. Outside the hook, reproduce **one failing test or crate**
-selected from the Actions failure. Command listings in component
+Outside the pre-push hook, local tests reproduce **one failing test or
+crate**, selected from the Actions failure. Command listings in component
 READMEs describe coverage, not permission to run every listed command as a
 local checklist. Full workspace tests, complete frontend/E2E suites and
 CI-mirror scripts belong in Actions, including when a local pool is free.

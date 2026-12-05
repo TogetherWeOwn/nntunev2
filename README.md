@@ -52,7 +52,7 @@ apps/web/            # SvelteKit frontend (adapter-cloudflare)
 
 Set up for focused development, push a PR branch for GitHub Actions
 verification, then read the runbooks before touching staging. Full suites
-and required CI results come from GitHub Actions.
+and CI gates do not run locally.
 
 ### Prerequisites
 
@@ -66,8 +66,8 @@ and required CI results come from GitHub Actions.
 - Node 24 for `apps/web` (the CI `NODE_VERSION`) and pnpm 10 (the frontend
   pins its lockfile for pnpm); the `e2e` harness uses Node 26, kept in sync
   with `@types/node` in `e2e/package.json` (as in the CI `e2e-lint` job).
-- Python 3.11+ with PyYAML for workflow policy checks.
-- Gitleaks 8.30.1 for the pre-push secret scan.
+- Python 3.11+ (repo lint scripts).
+- PyYAML and Gitleaks 8.30.1 for pre-push checks.
 - No secrets are needed for any local test. Secret *names* are listed under
   [Secrets](#secrets-never-committed); values live in GitHub Actions secrets
   or shell exports, never in this repo.
@@ -90,8 +90,8 @@ If `NODE_ENV=production` is exported in your shell, npm silently omits the
 dev dependencies the harness needs — install it with
 `npm ci --include=dev` instead (same caveat as in `e2e/README.md`).
 
-With a clean checkout, run `scripts/prepush` or push to check the diff against
-the merge base with `origin/main`. Restore the prior `core.hooksPath` to roll back.
+Run `scripts/prepush` or push from a clean checkout to check changes since the
+merge base with `origin/main`. Restore your prior `core.hooksPath` to roll back.
 
 ### Test
 

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class PrePushTests(unittest.TestCase):
     def test_tracked_executables_and_dispatch(self):
-        for file in (".githooks/pre-push", "scripts/prepush", "scripts/setup"):
+        for file in (".githooks/install", ".githooks/pre-push", "scripts/prepush", "scripts/setup"):
             mode = subprocess.check_output(["git", "ls-files", "-s", "--", file], cwd=ROOT)
             self.assertEqual(mode.split()[:1], [b"100755"], file)
 
