@@ -463,7 +463,8 @@ jobs:
           PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}
         run: pnpm build
       - name: Archive the staging Web build
-        run: tar -C .svelte-kit -cf "$RUNNER_TEMP/staging-web.tar" cloudflare
+        # The Worker imports cloudflare-tmp/server.js, which loads output/server.
+        run: tar -C .svelte-kit -cf "$RUNNER_TEMP/staging-web.tar" cloudflare cloudflare-tmp output/server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: bundle
         with:
@@ -528,6 +529,8 @@ jobs:
           mkdir -p .svelte-kit
           tar -xf "$RUNNER_TEMP/staging-web/staging-web.tar" -C .svelte-kit
           test -s .svelte-kit/cloudflare/_worker.js
+          test -s .svelte-kit/cloudflare-tmp/server.js
+          test -s .svelte-kit/output/server/index.js
       - name: Recheck private preparation before deploy
         if: needs.gate.outputs.private_trial_prepare != '' && needs.gate.outputs.private_trial_comparison == ''
         env:
