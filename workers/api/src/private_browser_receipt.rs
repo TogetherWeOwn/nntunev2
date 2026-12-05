@@ -874,8 +874,7 @@ impl PrivatePlayback<'_> {
     }
 }
 
-/// The signed `(user, play)` of a live v4 browser-shaped grant.
-/// The verified grant's user, track and browser play.
+/// The signed `(user, track, play)` of a live v4 browser-shaped grant.
 fn stream_grant_user(secret: &[u8], bearer: &str, now: u64) -> Option<(String, String, String)> {
     if bearer.len() > 1800 {
         return None;
