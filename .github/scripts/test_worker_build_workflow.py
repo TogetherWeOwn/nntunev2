@@ -768,7 +768,10 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 )
                 self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
         owned = items["Exercise owned transport in a separate test Worker"]
-        self.assertIn("if: matrix.leg == 'trial'", owned)
+        relay = items["Exercise the Subsonic playback relay through the release Worker"]
+        self.assertIn("if: matrix.leg == 's3'", relay)
+        self.assertIn("if: matrix.leg == 's3'", owned)
+        self.assertLess(ci.index(relay), ci.index(owned))
         self.assertIn('--out-dir "$bundle" -- --locked --features billing-owned-wasm-test', owned)
         self.assertIn('OWNED_TEST_BUNDLE="$bundle"', owned)
         self.assertNotIn("workers/api/build", owned)
