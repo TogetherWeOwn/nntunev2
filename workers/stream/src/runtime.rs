@@ -12,8 +12,8 @@
 //!   lands with the operator provider wiring in the follow-up card (the
 //!   portable adapter over [`crate::play`] is fixture-proven natively);
 //!   everything else except the signed source callback is a `404`. The same
-//!   follow-up owns grant-rejection meter signals on this path: the wasm fetch has no `Meter` sink yet,
-//!   so an authenticated rejection here emits nothing, where the
+//!   follow-up owns grant-rejection meter signals on this path. The wasm fetch
+//!   has no `Meter` sink yet, so an authenticated rejection emits nothing, where the
 //!   portable core emits exactly one signal (see [`crate::play_route`]).
 //! - `POST /probe` on the Durable Object runs one ingest probe batch
 //!   ([`crate::probe`]); `POST /body` fetches one article body
@@ -130,17 +130,16 @@ async fn fetch(req: Request, env: Env, ctx: Context) -> Result<Response> {
 
 /// Pass the original signed bytes to the private API service binding.
 async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response> {
-    // Keep the relay bounded to the API receiver's maximum notice size.
-    const MAX_NOTICE_BYTES: usize = 4096;
-    if req.url()?.query().is_some() {
-        return Ok(Response::empty()?.with_status(404));
-    }
+    let signed_headers =
+        match routes::source_callback::signed_headers(req.url()?.query().is_some(), |name| {
+            req.headers().get(name).ok().flatten()
+        }) {
+            Ok(signature) => signature,
+            Err(status) => return Ok(Response::empty()?.with_status(status)),
+        };
     let headers = Headers::new();
     headers.set("content-type", "application/json")?;
-    for name in ["x-signature-timestamp", "x-signature"] {
-        let Some(value) = req.headers().get(name)? else {
-            return Ok(Response::empty()?.with_status(401));
-        };
+    for (name, value) in signed_headers {
         headers.set(name, &value)?;
     }
     let Ok(mut stream) = req.stream() else {
@@ -151,10 +150,9 @@ async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response
         let Ok(chunk) = chunk else {
             return Ok(Response::empty()?.with_status(400));
         };
-        if chunk.len() > MAX_NOTICE_BYTES - body.len() {
-            return Ok(Response::empty()?.with_status(400));
+        if let Err(status) = routes::source_callback::append_chunk(&mut body, &chunk) {
+            return Ok(Response::empty()?.with_status(status));
         }
-        body.extend_from_slice(&chunk);
     }
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
@@ -167,10 +165,8 @@ async fn forward_source_callback(mut req: Request, env: &Env) -> Result<Response
         return Ok(Response::empty()?.with_status(503));
     };
     let response = api.fetch_request(request).await;
-    let status = match response.as_ref().map(Response::status_code) {
-        Ok(status @ (204 | 400 | 401 | 404)) => status,
-        _ => 503,
-    };
+    let status =
+        routes::source_callback::reply_status(response.as_ref().ok().map(Response::status_code));
     Ok(Response::empty()?.with_status(status))
 }
 

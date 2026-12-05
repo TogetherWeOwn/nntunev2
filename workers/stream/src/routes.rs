@@ -41,9 +41,9 @@ pub const PLAY_PATH_PREFIX: &str = "/play/";
 /// Exact public path forwarded to the API's signed source callback handler.
 pub const SOURCE_CALLBACK_PATH: &str = "/v1/internal/request-fulfilment/source-callback";
 
-/// Public Worker fetch decision for every non-play request.
+/// Fallback for an unmatched public Worker request.
 pub const PUBLIC_FETCH_STATUS: u16 = 404;
-/// Public Worker fetch decision for every non-play request.
+/// Fallback body for an unmatched public Worker request.
 pub const PUBLIC_FETCH_BODY: &str = "not found";
 
 /// Off-route (or wrong-method) pool request.
@@ -212,6 +212,42 @@ pub fn decide_public_route(method: &str, path: &str) -> PublicRoute {
     }
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod source_callback {
+    const TIMESTAMP: &str = "x-signature-timestamp";
+    const SIGNATURE: &str = "x-signature";
+    // Match the API receiver's maximum notice size.
+    const MAX_NOTICE_BYTES: usize = 4096;
+
+    pub(crate) fn signed_headers(
+        has_query: bool,
+        mut header: impl FnMut(&str) -> Option<String>,
+    ) -> Result<[(&'static str, String); 2], u16> {
+        if has_query {
+            return Err(404);
+        }
+        let (Some(timestamp), Some(signature)) = (header(TIMESTAMP), header(SIGNATURE)) else {
+            return Err(401);
+        };
+        Ok([(TIMESTAMP, timestamp), (SIGNATURE, signature)])
+    }
+
+    pub(crate) fn append_chunk(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), u16> {
+        if body.len().saturating_add(chunk.len()) > MAX_NOTICE_BYTES {
+            return Err(400);
+        }
+        body.extend_from_slice(chunk);
+        Ok(())
+    }
+
+    pub(crate) fn reply_status(upstream: Option<u16>) -> u16 {
+        match upstream {
+            Some(status @ (204 | 400 | 401 | 404)) => status,
+            _ => 503,
+        }
+    }
+}
+
 /// Race a provider handshake against its operation deadline.
 pub async fn dial_before_deadline<T>(
     deadline: impl Future<Output = ()>,
@@ -267,6 +303,61 @@ mod tests {
             ("POST", "/v1/track-requests"),
         ] {
             assert_eq!(decide_public_route(method, path), PublicRoute::NotFound);
+        }
+    }
+
+    #[test]
+    fn callback_requires_both_signature_headers_and_rejects_queries() {
+        assert_eq!(
+            source_callback::signed_headers(true, |_| unreachable!()),
+            Err(404)
+        );
+        for present in ["x-signature-timestamp", "x-signature"] {
+            assert_eq!(
+                source_callback::signed_headers(false, |name| {
+                    (name == present).then(|| "value".to_owned())
+                }),
+                Err(401)
+            );
+        }
+        assert_eq!(
+            source_callback::signed_headers(false, |name| match name {
+                "x-signature-timestamp" => Some("123".to_owned()),
+                "x-signature" => Some("tag".to_owned()),
+                _ => panic!("unexpected forwarded header {name}"),
+            }),
+            Ok([
+                ("x-signature-timestamp", "123".to_owned()),
+                ("x-signature", "tag".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn callback_body_preserves_raw_chunks_and_refuses_bytes_past_4096() {
+        let mut body = Vec::new();
+        assert_eq!(
+            source_callback::append_chunk(&mut body, &[0; 4097]),
+            Err(400)
+        );
+        assert!(body.is_empty());
+
+        let first = [0xff; 2048];
+        let second = [0x00; 2048];
+        assert_eq!(source_callback::append_chunk(&mut body, &first), Ok(()));
+        assert_eq!(source_callback::append_chunk(&mut body, &second), Ok(()));
+        assert_eq!(source_callback::append_chunk(&mut body, &[0xab]), Err(400));
+        assert_eq!(&body[..2048], &first);
+        assert_eq!(&body[2048..], &second);
+    }
+
+    #[test]
+    fn callback_only_passes_through_the_receiver_statuses() {
+        for status in [204, 400, 401, 404] {
+            assert_eq!(source_callback::reply_status(Some(status)), status);
+        }
+        for upstream in [None, Some(200), Some(302), Some(500), Some(503)] {
+            assert_eq!(source_callback::reply_status(upstream), 503);
         }
     }
 
@@ -489,6 +580,7 @@ mod tests {
         assert!(body.contains("routes :: decide_public_route"));
         assert!(body.contains("routes :: decide_public_fetch"));
         assert!(body.contains("play_fetch"));
+        assert!(body.contains("forward_source_callback"));
         assert!(body.contains("finish_worker_request"));
         let event_attribute: syn::Attribute = syn::parse_quote!(#[event(fetch)]);
         assert_eq!(
@@ -496,6 +588,31 @@ mod tests {
             vec![tokens(&event_attribute)],
             "public fetch must have exactly its Worker event binding and no cfg/other attributes"
         );
+
+        let callback = parsed
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Fn(function) if function.sig.ident == "forward_source_callback" => {
+                    Some(function)
+                }
+                _ => None,
+            })
+            .expect("public callback relay");
+        let body = tokens(&callback.block);
+        for required in [
+            "source_callback :: signed_headers",
+            "source_callback :: append_chunk",
+            "source_callback :: reply_status",
+            r#""https://nntune-api{}" , routes :: SOURCE_CALLBACK_PATH"#,
+            "with_redirect (RequestRedirect :: Manual)",
+            "api_service (env)",
+        ] {
+            assert!(
+                body.contains(required),
+                "callback relay must use {required}"
+            );
+        }
 
         let durable_object_fetch = parsed
             .items
