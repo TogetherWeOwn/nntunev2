@@ -38,6 +38,7 @@ node_modules/
 /apps/*/build/
 dist/
 package-lock.json
+!scripts/prepush-tools/package-lock.json
 yarn.lock
 pnpm-lock.yaml
 # Web app ships its lockfile for reproducible installs until the monorepo

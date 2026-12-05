@@ -57,7 +57,7 @@ within the last day.
 
 ### Focused reproduction only
 
-Local test execution is limited to reproducing **one failing test or
+Outside the pre-push hook, local tests reproduce **one failing test or
 crate**, selected from the Actions failure. Command listings in component
 READMEs describe coverage, not permission to run every listed command as a
 local checklist. Full workspace tests, complete frontend/E2E suites and

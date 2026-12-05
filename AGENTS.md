@@ -105,7 +105,7 @@ defines focused reproduction, guarded Boat use and exact-head Actions
 run/job evidence for reviewers and the owner. Local transcripts
 are not CI evidence; required checks and review/release gates stay intact.
 
-Local test execution is allowed only for focused reproduction of one
+Outside the pre-push hook, local tests may reproduce one
 failing test or crate. Heavy focused work uses the guarded `boat` PATH
 wrapper with sizing/budget/security controls, `--no-env`, a source-only
 export and verified cleanup. Boat fallback never permits a full suite,

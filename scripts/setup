@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import urllib.request
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+os.chdir(git("rev-parse", "--show-toplevel"))
+scope = "--local"
+common = "--git-common-dir"
+setting = subprocess.run(["git", "config", "--show-scope", "--get", "core.hooksPath"],
+                         capture_output=True, text=True).stdout
+if setting.startswith("worktree\t"):
+    scope, common = "--worktree", "--git-dir"
+hooks = Path(git("rev-parse", "--path-format=absolute", common)) / "nntune-hooks"
+tools = hooks / "tools"
+tools.mkdir(parents=True, exist_ok=True)
+
+with (hooks / "setup.lock").open("wb") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    pin = "649943c1ed8a1af8f8760e075f3923237dd72e50"
+    url = f"https://raw.githubusercontent.com/TogetherWeOwn/.github/{pin}/.github/scripts/pr_size.py"
+    with urllib.request.urlopen(url, timeout=30) as response:
+        script = response.read(64 * 1024)
+    if hashlib.sha256(script).hexdigest() != "0325f46e76f948b66d1a4e78e14824138251f06b5da80bddf28efc0ddccd242d":
+        raise SystemExit("setup: PR size checker digest mismatch")
+
+    lockfile = Path("scripts/prepush-tools/package-lock.json")
+    installed = tools / "installed-lock.json"
+    if not installed.is_file() or installed.read_bytes() != lockfile.read_bytes():
+        installed.unlink(missing_ok=True)
+        for file in (lockfile, lockfile.with_name("package.json")):
+            shutil.copyfile(file, tools / file.name)
+        subprocess.run(["npm", "ci", "--prefix", tools, "--ignore-scripts", "--no-audit",
+                        "--no-fund"], check=True)
+        shutil.copyfile(lockfile, installed)
+
+    previous = Path(git("rev-parse", *([] if setting else ["--path-format=absolute"]),
+                        "--git-path", "hooks"))
+    if previous.resolve() == hooks:
+        previous = Path(git("config", "--path", "--get", "nntune.previousHooksPath"))
+    else:
+        git("config", scope, "nntune.previousHooksPath", str(previous))
+    for hook in previous.glob("*"):
+        if hook.name != "pre-push" and hook.is_file() and os.access(hook, os.X_OK):
+            destination = hooks / hook.name
+            destination.unlink(missing_ok=True)
+            destination.symlink_to(hook.resolve())
+    (hooks / "pr-size.py").write_bytes(script)
+    staged = hooks / "pre-push.new"
+    shutil.copy2(".githooks/pre-push", staged)
+    staged.replace(hooks / "pre-push")
+    git("config", scope, "core.hooksPath", str(hooks))
