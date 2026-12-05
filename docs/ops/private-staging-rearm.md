@@ -219,3 +219,48 @@ disposable HTTPS S3 origin with injected latency.
 `STREAM_STAGING_DEPLOY_ENABLED=true` and a fresh push instead. That path
 applies to the push-armed journey. A `restore` dispatch refuses while
 `STREAM_STAGING_DEPLOY_ENABLED` is set.
+
+## 7. One armed journey run (invite to first audio)
+
+This is the push-armed path that `deploy.yml` runs as `post-deploy private
+music journey`. It reuses the retained stock target and companion from
+sections 1–3, so it needs no `bootstrap` dispatch. The first protected
+attempt must pass, so prepare everything that can be prepared before the push.
+
+1. **Window.** Take the staging window with no other staging writer and no
+   merge but the push below. Keep the section 3 non-arm variables set and
+   the four arm variables absent until step 4.
+2. **Base Worker secrets.** Put the shared playback root and custody secrets on
+   both Workers, and the four `PRIVATE_TRIAL_*_DB_ROLE` pins and
+   `PRIVATE_TRIAL_DATABASE_OID` on the API. Run the `upload`, `all` and `app`
+   identity probes on the current `main` tip before arming.
+3. **Per-run rows and API secrets.** In the trial database, insert one
+   unredeemed email-bound admin invite for a fresh `example.test` recipient
+   (`code_hash` is the SHA-256 of the code), one `done` ingest job and one
+   `ingest:submit` credential. Put `PRIVATE_TRIAL_UPLOAD_TARGET` (that invite
+   and job, fresh object, generation, map and session IDs, the tone A title
+   and a fresh release MBID), `PRIVATE_TRIAL_UPLOAD_BEARER`,
+   `PRIVATE_TRIAL_UPLOAD_PEPPER`, `PRIVATE_TRIAL_UPLOAD_PEPPER_VERSION` and
+   `PRIVATE_TRIAL_MIRROR_EVIDENCE` (same release and title) on the API.
+4. **Arm and push.** Set the four arm variables, then merge the PR. Jobs run in
+   this order: `gate`, `staging-api`, `staging-stream`, `staging-web`, then
+   the journey job. A Worker secret write makes a new deployment, and the
+   journey compares each Worker's serving version with the one its deploy job
+   recorded at both ends. Write every Worker secret before the API deploy
+   step, including `PRIVATE_LISTENING_COHORT`.
+5. **Cohort and fixture timing.** The fixture parser accepts `expiresAt` only
+   when it is later than the job's secret read and at most eight minutes
+   after the `Qualify private listening` step starts. Set the cohort's
+   `expires_at` while `staging-api` is building, aimed at the journey job
+   start plus about six minutes, using the `staging-stream` and `staging-web`
+   durations from the previous run. The `PRIVATE_MUSIC_STAGE_FIXTURE`
+   environment secret is read when the journey job starts, so write it while
+   `staging-web` runs, with an owner session minted a minute or two earlier
+   (the upload refuses a session older than the re-authentication window).
+6. **Companion admission.** After the fresh upload is admitted to the
+   recipient, admit the retained tone B track to the same recipient and
+   invite. The journey waits up to 60 seconds for it.
+7. **Record and restore.** Record `invite_to_first_audio_ms` from the redacted
+   trace and the run, attempt and job links. Then follow section 6 steps 1–4;
+   the arm variables are cleared, so use a fresh ordinary push or the
+   `restore` dispatch, and keep the stock target for later runs.
