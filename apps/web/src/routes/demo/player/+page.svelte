@@ -108,6 +108,7 @@
 	);
 	let restored = $state(false);
 	let audioEl: HTMLAudioElement | undefined = $state();
+	let preloadMetadata = $state(false);
 	let sound = $state.raw<SoundPreference & { restricted?: boolean }>({ volume: 1, muted: false });
 	let shortcutHelp: ReturnType<typeof ShortcutHelp> | undefined;
 
@@ -618,6 +619,7 @@
 			if (!element || !resumeStore) return;
 			const saved = resumeStore.positionFor(trackId);
 			if (saved === null) return;
+			preloadMetadata = true;
 			try {
 				element.currentTime = saved;
 			} catch {
@@ -985,6 +987,7 @@
 	function seekShortcut(deltaSeconds: number): void {
 		const el = audioEl;
 		if (!el) return;
+		preloadMetadata = true;
 		const max = Number.isFinite(el.duration) ? el.duration : Number.POSITIVE_INFINITY;
 		el.currentTime = Math.min(Math.max(0, el.currentTime + deltaSeconds), max);
 	}
@@ -1487,6 +1490,7 @@
 			}
 			queue = selectTrack(queue, index);
 			const startAt = parseTimestampParam(params.get('t')) ?? 0;
+			if (startAt > 0) preloadMetadata = true;
 			void tick().then(() => {
 				if (current?.id !== shared.id || !audioEl) return;
 				try {
@@ -1625,8 +1629,9 @@
 			use:releaseAudio={current?.id}
 			data-testid="demo-audio"
 			src={current?.streamUrl}
-			preload="metadata"
+			preload={preloadMetadata ? 'metadata' : 'none'}
 			controls
+			onfocusin={() => { preloadMetadata = true; }}
 			onplay={handlePlay}
 			onplaying={handlePlaying}
 			onpause={handlePause}
@@ -1717,6 +1722,7 @@
 	<div>
 		<form
 			class="goto-form"
+			onfocusin={() => { preloadMetadata = true; }}
 			onsubmit={(event) => {
 				event.preventDefault();
 				submitGotoTime();

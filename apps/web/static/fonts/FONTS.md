@@ -9,11 +9,9 @@ the font-src self policy holds; nothing loads from a font CDN.
   notice ships beside these files in [OFL.txt](./OFL.txt), from the
   [Google Fonts Figtree release](https://github.com/google/fonts/blob/main/ofl/figtree/OFL.txt).
 - Copyright: 2022 The Figtree Project Authors
-- Source: the Google Fonts release, via the Fontsource CDN
-  (`figtree` package, latin subset, weights 400/700/800)
-- Files: `figtree-latin-400-normal.woff2` (11,384 B),
-  `figtree-latin-700-normal.woff2` (11,376 B),
-  `figtree-latin-800-normal.woff2` (11,392 B)
+- Source: the Google Fonts release via `@fontsource-variable/figtree@5.2.10`.
+- File: `figtree-latin-wght-normal.woff2` (20,156 B). The 400, 700 and
+  800 faces share this file.
 
 Latin subset only: it covers the current product language. Wider
 subsets land with the locales, through the same directory.

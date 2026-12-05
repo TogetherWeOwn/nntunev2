@@ -188,8 +188,18 @@ test('seek clamps at the media bounds instead of overshooting', async ({ page })
 	await page.addInitScript(() => {
 		sessionStorage.removeItem('nntune:demo-queue:v1');
 	});
+	const mediaRequests: string[] = [];
+	page.on('request', (request) => {
+		if (request.resourceType() === 'media') mediaRequests.push(request.url());
+	});
 	await page.goto('/demo/player');
 	const audio = page.getByTestId('demo-audio');
+	await expect(page.locator('html[data-hydrated]')).toHaveCount(1);
+	await expect(audio).toHaveAttribute('preload', 'none');
+	await page.waitForLoadState('networkidle');
+	expect(mediaRequests).toEqual([]);
+	await audio.focus();
+	await expect(audio).toHaveAttribute('preload', 'metadata');
 	await audio.evaluate((el: HTMLAudioElement) => {
 		if (el.readyState >= 1) return;
 		return new Promise<void>((resolve) =>

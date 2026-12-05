@@ -165,6 +165,7 @@
 	let staleAt: string | null = $state(null);
 	let recoveredFromStale = $state(false);
 	let loading = $state(true);
+	let initialListingSettled = $state(false);
 	let loadError: string | null = $state(null);
 	let libraryUnavailable = $state(false);
 	let retainedQueueWithoutListing = $state(false);
@@ -445,6 +446,7 @@
 				!state.libraryUnavailable && !state.loadError;
 			staleAt = state.staleAt;
 			loading = state.loading;
+			if (!loading) initialListingSettled = true;
 			loadError = state.loadError;
 			libraryUnavailable = state.libraryUnavailable;
 			// Keep the empty focus target even if the last queued row is removed during a retry.
@@ -2353,15 +2355,16 @@
 		</button>
 	{/if}
 
-	<!-- Contract placeholders from main: usage-meter deliberately carries no
-		role so the offline/timeout specs' zero-status assertions still hold;
-		the smoke contract pins it by testid. -->
-	<section aria-label="Usage">
-		<h2>Usage</h2>
-		<p data-testid="usage-meter">
-			Usage information is not available yet.
-		</p>
-	</section>
+	{#if initialListingSettled}
+		<!-- The listing grows above Usage on first load. Mount Usage at its
+			final position, then keep it visible through refreshes. -->
+		<section aria-label="Usage">
+			<h2>Usage</h2>
+			<p data-testid="usage-meter">
+				Usage information is not available yet.
+			</p>
+		</section>
+	{/if}
 
 	{#if overLimit}
 		<p data-testid="plan-limit-notice" role="alert">

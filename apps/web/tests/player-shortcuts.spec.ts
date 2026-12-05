@@ -158,6 +158,8 @@ test('l and j seek the demo audio forward and back 10 seconds', async ({ page })
 	await page.goto('/demo/player');
 	const audio = page.getByTestId('demo-audio');
 	await expect(audio).toHaveAttribute('src', '/api/demo/audio');
+	await expect(page.locator('html[data-hydrated]')).toHaveCount(1);
+	await audio.focus();
 	// Real fixture media must be seekable: wait for metadata, not a fixed sleep.
 	await audio.evaluate((el: HTMLAudioElement) => {
 		if (el.readyState >= 1) return;
