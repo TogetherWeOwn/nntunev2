@@ -23,6 +23,7 @@ WRAPPER_NAMES = ("RUSTC_WRAPPER", "FIXTURE_RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAP
 WRAPPER_ASSIGNMENT = re.compile(r"\b(?:" + "|".join(WRAPPER_NAMES) + r")=")
 FIXTURE_WRAPPER_OUTPUT = "steps.fixture-compiler.outputs.wrapper"
 SCCACHE_FALLBACK = "SCCACHE_IGNORE_SERVER_IO_ERROR"
+FALLBACK_ASSIGNMENT = re.compile(rf"\b{SCCACHE_FALLBACK}=([^\s;&|()]*)")
 
 
 class WorkflowLoader(yaml.BaseLoader):
@@ -71,7 +72,10 @@ def compiler_cache_findings(doc):
             if (any(env.get(name) for name in WRAPPER_NAMES)
                     or any(FIXTURE_WRAPPER_OUTPUT in value for value in env.values())
                     or FIXTURE_WRAPPER_OUTPUT in run or WRAPPER_ASSIGNMENT.search(run)):
-                if env.get(SCCACHE_FALLBACK) != "1":
+                overrides = FALLBACK_ASSIGNMENT.findall(run)
+                if env.get(SCCACHE_FALLBACK) != "1" or any(
+                    value not in {"1", "'1'", '"1"'} for value in overrides
+                ):
                     yield f"{location}: compiler wrapper requires {SCCACHE_FALLBACK}=1"
             if "--show-stats" in run and step.get("continue-on-error") != "true":
                 yield f"{location}: --show-stats requires step-level continue-on-error: true"

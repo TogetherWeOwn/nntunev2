@@ -111,6 +111,14 @@ class CompilerCacheTests(unittest.TestCase):
         ])
         self.assertEqual([], list(findings(workflow.replace("'0'", "'1'"))))
 
+        inline_override = workflow.replace("'0'", "'1'").replace(
+            "run: RUSTC_WRAPPER=", "run: SCCACHE_IGNORE_SERVER_IO_ERROR=0 RUSTC_WRAPPER=",
+        )
+        self.assertEqual(list(findings(inline_override)), [
+            "compile / step 1: compiler wrapper requires SCCACHE_IGNORE_SERVER_IO_ERROR=1",
+        ])
+        self.assertEqual([], list(findings(inline_override.replace("ERROR=0", 'ERROR="1"'))))
+
     def test_client_error_retries_rustc_and_preserves_its_status(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

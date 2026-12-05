@@ -853,6 +853,8 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         setup = next(step for step in items if "id: fixture-compiler\n" in step)
         self.assertIn("if: matrix.leg != 'bundles'", setup)
         self.assertLess(setup.index("sha256sum --check"), setup.index("tar -xzf"))
+        self.assertIn("install -m 755 .github/scripts/fixture-rustc-wrapper.sh", setup)
+        self.assertIn(r"wrapper=%s/fixture-rustc-wrapper\ncompiler=%s/sccache\n", setup)
         restore = next(step for step in items if "id: fixture-compiler-cache" in step)
         save = next(step for step in items if "Save Wasm fixture compiler outputs" in step)
         self.assertIn("uses: actions/cache/restore@", restore)
