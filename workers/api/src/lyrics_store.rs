@@ -233,18 +233,11 @@ mod tests {
             assert_eq!(read(&tx, track, "a").await.unwrap(), Some(Lookup::Removed));
         }
 
+        let mut late_lyrics = lyrics;
+        late_lyrics.lrclib_id = 44;
         let late_fill = tokio::spawn(async move {
             let tx = writer.read_committed().await.unwrap();
-            let result = save(
-                &tx,
-                id,
-                "racing",
-                Some(&Lyrics {
-                    lrclib_id: 44,
-                    ..lyrics
-                }),
-            )
-            .await;
+            let result = save(&tx, id, "racing", Some(&late_lyrics)).await;
             tx.commit().await.unwrap();
             result
         });
