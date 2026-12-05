@@ -32,6 +32,7 @@ fn production_smoke_requires_the_exact_origin_and_a_short_unexpired_window() {
         Some(1900)
     );
     for (origin, environment, deadline) in [
+        ("https://staging.nntune.com", "production", "200"),
         ("https://staging.example.test", "production", "200"),
         (PRODUCTION_ORIGIN, "staging", "200"),
         (PRODUCTION_ORIGIN, "production", "100"),
