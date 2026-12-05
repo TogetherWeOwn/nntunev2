@@ -2,6 +2,7 @@ import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
 import { createCurrentTrackFavorite } from '#lib/player/currentTrackFavorite.svelte.js';
 import type { TrackLyrics } from '#lib/player/LyricsPanel.svelte';
+import { activeLyricIndex, parseTrackLyrics } from '#lib/player/lyrics.js';
 import { createQueue, nextTrack, type Track } from '#lib/player/queue.js';
 import { clearMiniPlayerHint } from '#lib/shell/mini-player.js';
 import { render } from 'svelte/server';
@@ -70,6 +71,7 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 		'Last mirror'
 	]);
 	expect(html).not.toContain('<em>');
+	expect(list).toMatch(/<li\b[^>]*aria-current="true"[^>]*>Paper moon<\/li>/);
 });
 
 it('drops stale text when the queue advances or clears and accepts the new selected result', () => {
@@ -88,4 +90,34 @@ it('drops stale text when the queue advances or clears and accepts the new selec
 	const empty = body(second);
 	expectNoLyrics(empty);
 	expect(empty).not.toContain('New line');
+});
+
+it('keeps provider provenance out of the player markup', () => {
+	const { body } = draw();
+	const html = body({
+		trackId: 'first',
+		result: { source: 'lrclib', attributionId: 'lrclib', cues: [{ atMs: 0, text: 'Synthetic line' }] }
+	});
+	expect(html).toContain('Synthetic line');
+	expect(html).not.toMatch(/lrclib/i);
+});
+
+it('uses the camelCase lyrics contract and clears the highlight at an empty cue', () => {
+	const id = '11111111-2222-4333-8444-555555555555';
+	const result = {
+		trackId: id, source: 'lrclib', synced: true, instrumental: false, plain: 'First\nLast',
+		lines: [{ tMs: 500, text: 'First' }, { tMs: 1000, text: '' }, { tMs: 1500, text: 'Last' }]
+	};
+	const parsed = parseTrackLyrics(id, result);
+	expect(parsed?.lines).toEqual(result.lines);
+	expect([0, 500, 1010, 1510].map((time) => activeLyricIndex(parsed?.lines ?? [], time))).toEqual([-1, 0, 1, 2]);
+	expect(parseTrackLyrics('11111111-2222-4333-8444-555555555556', result)).toBeNull();
+	expect(parseTrackLyrics(id, { ...result, trackId: undefined, track_id: id })).toBeNull();
+});
+
+it('renders using plain text or the instrumental flag when timing is absent', () => {
+	const id = '11111111-2222-4333-8444-555555555555';
+	const result = { trackId: id, source: 'lrclib', synced: false, instrumental: false, lines: [], plain: 'Plain line' };
+	expect(parseTrackLyrics(id, result)).toEqual({ lines: [], plain: 'Plain line', instrumental: false });
+	expect(parseTrackLyrics(id, { ...result, instrumental: true })).toEqual({ lines: [], plain: null, instrumental: true });
 });

@@ -227,6 +227,7 @@ pub(crate) async fn page(
     user: &str,
     policy: &PrivateListening,
     max_title_bytes: Option<i32>,
+    track_id: Option<&str>,
 ) -> Result<Option<Vec<LibraryEntry>>, StoreError> {
     let Some(scope) = &policy.library_scope else {
         return Ok(Some(Vec::new()));
@@ -270,7 +271,7 @@ pub(crate) async fn page(
                     &i64::try_from(policy.expires_at).map_err(|_| StoreError)?,
                     Type::INT8,
                 ),
-                (&None::<&str>, Type::TEXT),
+                (&track_id, Type::TEXT),
                 (&limit, Type::INT8),
                 (&max_title_bytes, Type::INT4),
             ],
