@@ -19,20 +19,26 @@ class WorkerStartupTests(unittest.TestCase):
         workflows = SCRIPT.parent.parent / "workflows"
         for name in ("deploy.yml", "private-staging-comparison.yml"):
             with self.subTest(workflow=name):
-                lines = (workflows / name).read_text(encoding="utf-8").splitlines()
-                commands = [
-                    line for line in lines
-                    if line.lstrip().startswith("run:") and SCRIPT.name in line
-                ]
+                workflow = (workflows / name).read_text(encoding="utf-8")
+                commands = [line for line in workflow.splitlines() if SCRIPT.name in line]
                 self.assertEqual(len(commands), 1)
                 self.assertNotIn("--report-only", commands[0])
                 if name == "deploy.yml":
+                    step = workflow.split("      - &worker-startup\n", 1)[1]
+                    step = step.split("\n      - ", 1)[0]
+                    env, run = step.split("        run: |\n", 1)
                     self.assertIn(
-                        "github.job == 'staging-web' && steps.deploy.outcome == 'success'"
-                        " && '--allow-omitted'",
-                        commands[0],
+                        "ALLOW_OMITTED_STARTUP: ${{ github.job == 'staging-web' "
+                        "&& steps.deploy.outcome == 'success' }}",
+                        env,
                     )
+                    self.assertNotIn("${{", run)
+                    self.assertIn(commands[0], run)
+                    self.assertIn('if [ "$ALLOW_OMITTED_STARTUP" = true ]; then', run)
+                    self.assertIn("set -- --allow-omitted", run)
+                    self.assertTrue(commands[0].endswith(' "$@"'))
                 else:
+                    self.assertTrue(commands[0].lstrip().startswith("run:"))
                     self.assertNotIn("--allow-omitted", commands[0])
 
     def run_gate(
