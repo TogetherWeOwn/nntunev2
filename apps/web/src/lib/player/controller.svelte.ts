@@ -1,11 +1,14 @@
 import { displayArtist, displayTitle } from '../library/order.js';
+import { appendSelection } from '../library/selection.js';
 import { resolveStreamUrl } from '../library/stream-url.js';
 import { clearMiniPlayerHint, setMiniPlayerHint } from '../shell/mini-player.js';
 import { validSessionBinding, type AccountSession } from '../auth-fence.js';
 import type { BrowserPlaybackSource } from './browserPlaybackGrant.js';
 import type { createBrowserPlaybackSession, PrivateListeningState } from './browserPlaybackSession.js';
 import { createMediaController, type MediaSelection } from './mediaController.js';
-import { clearQueue, currentTrack, moveTrack, removeTrack, type QueueState, type Track } from './queue.js';
+import {
+	clearQueue, currentTrack, insertTracks, insertTracksNext, moveTrack, removeTrack, type QueueState, type Track
+} from './queue.js';
 import { createQueueController, type LibrarySources, type QueueCommitKind } from './queueController.js';
 
 type PlayerEffects = Pick<MediaSelection, 'flush'>;
@@ -241,6 +244,56 @@ export function createPlayerController(
 		return commitQueue(next, 'replace');
 	}
 
+	function appendLibraryTracks(ids: readonly string[], items: Parameters<typeof appendSelection>[2]) {
+		const result = appendSelection(queue.snapshot, ids.filter(queue.hasLibraryTrack), items);
+		if (replaceQueue(result.queue)) return { added: result.added, skipped: result.skipped };
+	}
+
+	function queueTracksNext(tracks: readonly Track[], unavailable = ''): boolean {
+		const state = queue.snapshot;
+		const next = insertTracksNext(state, tracks);
+		if (next === state || !replaceQueue(next)) return false;
+		announceQueue('Tracks placed next in the queue.' + unavailable, true);
+		return true;
+	}
+
+	function queuedTracks(ids: readonly string[]): Track[] {
+		const byId = new Map(queue.snapshot.tracks.map((track) => [track.id, track]));
+		return ids.flatMap((id) => {
+			const track = byId.get(id);
+			return track ? [track] : [];
+		});
+	}
+
+	function playQueuedTracksNext(ids: readonly string[]): boolean {
+		return queueTracksNext(queuedTracks(ids));
+	}
+
+	function playQueuedTrackNext(index: number): boolean {
+		const track = queue.snapshot.tracks[index];
+		return track !== undefined && queueTracksNext([track]);
+	}
+
+	function reorderQueuedTracks(ids: readonly string[], beforeId: string | null): boolean {
+		const state = queue.snapshot;
+		const next = insertTracks(state, queuedTracks(ids), beforeId);
+		if (next === state || !replaceQueue(next)) return false;
+		announceQueue('Queue order updated.', true);
+		return true;
+	}
+
+	function removeQueuedTracks(ids: readonly string[]): boolean {
+		const state = queue.snapshot;
+		let next = state;
+		for (const id of ids) {
+			next = removeTrack(next, next.tracks.findIndex((track) => track.id === id));
+		}
+		if (next === state || !replaceQueue(next)) return false;
+		const removed = state.tracks.length - next.tracks.length;
+		announceQueue(`${removed} selected ${removed === 1 ? 'track removed' : 'tracks removed'} from queue.`, true);
+		return true;
+	}
+
 	// These callbacks edit the live snapshot synchronously. The renderer owns
 	// gesture validation, confirmation and focus recovery.
 	function moveQueuedTrack(from: number, to: number): boolean {
@@ -275,6 +328,7 @@ export function createPlayerController(
 	}
 
 	return {
+		appendLibraryTracks, queueTracksNext, playQueuedTrackNext, playQueuedTracksNext, reorderQueuedTracks, removeQueuedTracks,
 		moveQueuedTrack, removeQueuedTrack, clearQueuedTracks,
 		streamFor, bindBrowserPlayback, get privateListening() { return privateListening; },
 		setPrivateListening,

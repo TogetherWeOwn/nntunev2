@@ -62,10 +62,14 @@
 		}
 	});
 
+	export function focusQueue(): void {
+		(projection.querySelector<HTMLElement>('[data-queue-heading]') ?? projection).focus();
+	}
+
 	export async function togglePanel(moveFocus = true): Promise<void> {
 		if (expanded) return close(true);
-		if (!available || readRightPanel()) return;
-		if (!wide) return projection.focus();
+		if (!available) return;
+		if (!wide || readRightPanel()) return focusQueue();
 		expanded = true;
 		setRightPanel(queuePanel);
 		await tick();
@@ -109,7 +113,7 @@
 	Queue in side panel
 </button>
 <div bind:this={inline}>
-	<div class="nt-library-queue" data-density={density} bind:this={projection} tabindex="-1">
+	<div id="library-playback-queue" class="nt-library-queue" data-density={density} bind:this={projection} tabindex="-1">
 		{@render children()}
 	</div>
 </div>

@@ -55,6 +55,51 @@ test('route-independent move, remove and clear preserve queue identity and repor
 	}
 });
 
+test('Library add and Play next share the session with queued Play next, reorder, remove and clear', () => {
+	const [first, second, third, fourth] = ['first', 'second', 'third', 'fourth'].map((id) => ({
+		id, title: id, artist: '', streamUrl: `/audio/${id}`
+	}));
+	const player = createPlayerController(createQueue([first]), { flush: async () => {} });
+	const { queue } = player;
+	const ids = () => queue.snapshot.tracks.map(({ id }) => id);
+	try {
+		expect(player.reconcileLibrary([first, second, third, fourth], () => true)).toBe(true);
+		expect(player.appendLibraryTracks([first.id, second.id, 'stale', third.id, second.id], [first, second, third]))
+			.toEqual({ added: 2, skipped: 1 });
+		expect(ids()).toEqual(['first', 'second', 'third']);
+		expect(queue.snapshot.tracks[1].streamUrl).toBe('');
+		expect(player.queueTracksNext([fourth])).toBe(true);
+		expect(ids()).toEqual(['first', 'fourth', 'second', 'third']);
+
+		// The queue selection is authoritative even when the Library view has been replaced.
+		expect(player.playQueuedTracksNext([second.id, 'stale', third.id])).toBe(true);
+		expect(ids()).toEqual(['first', 'second', 'third', 'fourth']);
+		expect(player.playQueuedTrackNext(3)).toBe(true);
+		expect(ids()).toEqual(['first', 'fourth', 'second', 'third']);
+		expect(player.reorderQueuedTracks([third.id, 'stale'], first.id)).toBe(true);
+		expect(ids()).toEqual(['third', 'first', 'fourth', 'second']);
+		expect(player.removeQueuedTracks([third.id, second.id, 'stale'])).toBe(true);
+		expect(ids()).toEqual(['first', 'fourth']);
+		expect(currentTrack(queue.snapshot)).toBe(first);
+		expect(player.mediaRevision).toBe(0);
+
+		const revision = queue.revision;
+		expect(player.reorderQueuedTracks([fourth.id], 'missing-anchor')).toBe(false);
+		expect(player.removeQueuedTracks(['stale'])).toBe(false);
+		expect(queue.revision).toBe(revision);
+
+		expect(player.removeQueuedTracks([first.id])).toBe(true);
+		expect(currentTrack(queue.snapshot)).toBe(fourth);
+		expect(player.mediaRevision).toBe(1);
+		expect(player.clearQueuedTracks()).toBe(true);
+		expect(queue.snapshot).toEqual(createQueue([]));
+		expect(player.mediaRevision).toBe(2);
+	} finally {
+		player.destroy();
+		clearMiniPlayerHint();
+	}
+});
+
 const editActions = {
 	move: (player: ReturnType<typeof createPlayerController>) => player.moveQueuedTrack(0, 1),
 	remove: (player: ReturnType<typeof createPlayerController>) => player.removeQueuedTrack(0),

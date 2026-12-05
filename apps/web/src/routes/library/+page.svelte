@@ -55,7 +55,6 @@
 	import { resolveStreamUrl } from '#lib/library/stream-url.js';
 	import {
 		appendResultLabel,
-		appendSelection,
 		clearSelection,
 		createSelection,
 		hiddenSelectedCount,
@@ -83,9 +82,6 @@
 		currentTrack as queueCurrentTrack,
 		keepCurrentAndUpcoming,
 		insertTracks,
-		insertTracksNext,
-		playNext,
-		removeTrack,
 		selectTrack as selectQueueIndex,
 		shuffleUpcoming,
 		type QueueState,
@@ -1362,9 +1358,8 @@
 			};
 			return;
 		}
-		const queue = queueController.snapshot;
-		const result = appendSelection(queue, selectedIds.filter(queueController.hasLibraryTrack), items);
-		if (!replaceQueue(result.queue)) return;
+		const result = player.appendLibraryTracks(selectedIds, items);
+		if (!result) return;
 		appendOutcome = { text: appendResultLabel(result.added, result.skipped) };
 	}
 
@@ -1419,11 +1414,10 @@
 	}
 
 	function appendInteractionIds(ids: readonly string[], source: readonly LibraryItem[] = items): void {
-		const queue = queueController.snapshot;
 		const surviving = availableInteractionIds(ids, false, source);
 		if (!surviving.length) return;
-		const result = appendSelection(queue, surviving, source);
-		if (!replaceQueue(result.queue)) return;
+		const result = player.appendLibraryTracks(surviving, source);
+		if (!result) return;
 		player.announceQueue(appendResultLabel(result.added, result.skipped) + missingInteractionLabel(ids, surviving), true);
 	}
 
@@ -1457,13 +1451,9 @@
 	}
 
 	function queueNextIds(ids: readonly string[], source: readonly LibraryItem[] = items): void {
-		const queue = queueController.snapshot;
 		const surviving = availableInteractionIds(ids, false, source);
 		if (!surviving.length) return;
-		const next = insertTracksNext(queue, knownTracks(surviving, source));
-		if (next === queue) return;
-		if (!replaceQueue(next)) return;
-		player.announceQueue('Tracks placed next in the queue.' + missingInteractionLabel(ids, surviving), true);
+		player.queueTracksNext(knownTracks(surviving, source), missingInteractionLabel(ids, surviving));
 	}
 
 	function insertQueuedIds(ids: readonly string[], beforeId: string | null): void {
@@ -1475,33 +1465,6 @@
 		const added = next.tracks.length - queue.tracks.length;
 		if (!replaceQueue(next)) return;
 		player.announceQueue(added ? `Added ${added} to the queue.` : 'Queue order updated.', true);
-	}
-
-	function reorderQueuedIds(ids: readonly string[], beforeId: string | null): void {
-		const queue = queueController.snapshot;
-		if (loading || libraryUnavailable) return;
-		const tracks = ids.flatMap((id) => {
-			const track = queue.tracks.find((track) => track.id === id);
-			return track ? [track] : [];
-		});
-		const next = insertTracks(queue, tracks, beforeId);
-		if (next === queue) return;
-		if (!replaceQueue(next)) return;
-		player.announceQueue('Queue order updated.', true);
-	}
-
-	function removeQueuedIds(ids: readonly string[]): void {
-		const queue = queueController.snapshot;
-		if (loading || libraryUnavailable) return;
-		let next = queue;
-		for (const id of ids) {
-			const index = next.tracks.findIndex((track) => track.id === id);
-			if (index >= 0) next = removeTrack(next, index);
-		}
-		if (next === queue) return;
-		const removed = queue.tracks.length - next.tracks.length;
-		if (!replaceQueue(next)) return;
-		player.announceQueue(`${removed} selected ${removed === 1 ? 'track removed' : 'tracks removed'} from queue.`, true);
 	}
 
 	function playbackMenuActions(ids: readonly string[], source: () => readonly LibraryItem[] = () => items): MenuAction[] {
@@ -1750,7 +1713,8 @@
 				<h1 class="nt-workbench-title">Your Library</h1>
 				<p>{albums.length} {albums.length === 1 ? 'album' : 'albums'} · {trackCountLabel(items.length)}</p>
 			</div>
-			<button class="nt-button nt-button--ghost queue-toggle" type="button" bind:this={overviewToggle} onclick={() => void queueHost?.togglePanel()}>
+			<button class="nt-button nt-button--ghost queue-toggle" type="button" bind:this={overviewToggle}
+				disabled={!showQueue} aria-controls="library-playback-queue" onclick={() => void queueHost?.togglePanel()}>
 				<Icon name="list-music" size={18} /> Queue
 			</button>
 		</header>
@@ -1764,6 +1728,12 @@
 	{#if accountTrackLikes?.feedback}<p role="status">{accountTrackLikes.feedback}</p>{/if}
 
 	{#if !memberAlbumView}<div class="nt-library-toolbar">
+		{#if showQueue}
+			<button class="nt-button nt-button--ghost queue-toggle queue-jump" type="button"
+				aria-controls="library-playback-queue" onclick={() => queueHost?.focusQueue()}>
+				<Icon name="list-music" size={18} /> Queue
+			</button>
+		{/if}
 		<div class="nt-library-density">
 			<label for="library-density">Density</label>
 			<select id="library-density" value={density} onchange={onDensityChange}>
@@ -2297,10 +2267,10 @@
 				oninsert={insertQueuedIds}
 				interactionsUnavailable={listingUnavailable}
 				onmenufocusfallback={focusLibraryRecovery}
-				onreorder={listingUnavailable ? undefined : reorderQueuedIds}
-				onplaynextids={queueNextIds}
-				onremoveids={removeQueuedIds}
-				onplaynext={(index) => replaceQueue(playNext(queueController.snapshot, index))}
+				onreorder={listingUnavailable ? undefined : player.reorderQueuedTracks}
+				onplaynextids={player.playQueuedTracksNext}
+				onremoveids={player.removeQueuedTracks}
+				onplaynext={player.playQueuedTrackNext}
 				onremove={player.removeQueuedTrack}
 				onclear={player.clearQueuedTracks}
 				onselect={selectQueuedTrack}
@@ -2418,6 +2388,9 @@
 	.queue-toggle {
 		display: inline-flex; align-items: center; gap: .48rem; min-block-size: 2.36rem;
 		padding: 0 .8rem; border-radius: .55rem; background: var(--nt-bg-raised); font: 700 .81rem var(--nt-font); cursor: pointer;
+	}
+	@container shell (min-width: max(800px, 50rem)) {
+		.queue-jump { display: none; }
 	}
 	@media (width <= 40rem) {
 		.album-page-heading { align-items: center; margin-block-end: .85rem; }
