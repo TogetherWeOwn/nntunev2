@@ -261,6 +261,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
+      staging_sha: ${{ github.sha }}
       browser_playback: ${{ steps.trial.outputs.browser_playback || '0' }}
       private_trial_upload: ${{ steps.trial.outputs.private_trial_upload || '0' }}
       private_trial_s3_scope: ${{ steps.trial.outputs.private_trial_s3_scope }}
@@ -445,6 +446,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.gate.outputs.staging_sha }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -456,6 +458,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build staging web
         env:
+          BUILD_SHA: ${{ needs.gate.outputs.staging_sha }}
           PUBLIC_BROWSER_PLAYBACK: ${{ needs.gate.outputs.browser_playback }}
         run: pnpm build
       - name: Archive the staging Web build
@@ -487,6 +490,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.gate.outputs.staging_sha }}
           persist-credentials: false
       - name: Verify armed playback deployments
         if: ${{ needs.gate.outputs.browser_playback == '1' || needs.gate.outputs.private_trial_prepare == 'restore' }}
@@ -619,6 +623,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.gate.outputs.staging_sha }}
           persist-credentials: false
       - name: Install pinned Worker Rust
         run: python3 -I .github/scripts/worker_rust_provenance.py rust
@@ -1136,10 +1141,10 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: ${{ env.WRANGLER_VERSION }}
           workingDirectory: workers/api
-          command: deploy --env staging --var BUILD_SHA:${{ github.sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}
+          command: deploy --env staging --var BUILD_SHA:${{ needs.gate.outputs.staging_sha }} ${{ steps.private-s3.outcome == 'success' && format('--secrets-file {0}/private-staging-s3.json', runner.temp) || steps.trial-identity-secret.outcome == 'success' && format('--secrets-file {0}/trial-identity-runner.json', runner.temp) || steps.music-source.outcome == 'success' && format('--secrets-file {0}/music-source.json', runner.temp) || '' }}
           # Reuse the action's existing token and JSONL directory after deploy.
           postCommands: >-
-            status=0; receipt=$(timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
+            status=0; receipt=$(GITHUB_SHA="${{ needs.gate.outputs.staging_sha }}" timeout -k 2s 30s python3 -I ../../.github/scripts/staging_api_identity.py 2>/dev/null) || status=$?;
             [ "$status" -le 1 ] && printf '%s\n' "$receipt" > "$RUNNER_TEMP/staging-api-identity.json" || true
       # Remove the deploy-only secret input before recording the result.
       - name: Remove the disarmed trial runner input
@@ -1174,7 +1179,7 @@ jobs:
           SCHEMA_OUTCOME: ${{ steps.schema.outcome }}
           DEPLOY_OUTCOME: ${{ steps.deploy.outcome }}
           JOB_STATUS: ${{ job.status }}
-          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_SHA: ${{ needs.gate.outputs.staging_sha }}
         run: |
           set -euo pipefail
           deployed=false
@@ -1887,14 +1892,14 @@ jobs:
   # serving build is the promoted one — never a source checkout.
   post-deploy-e2e:
     name: post-deploy-e2e
-    needs: [staging-web, staging-api]
+    needs: [gate, staging-web, staging-api]
     if: ${{ !cancelled() && github.event_name == 'push' && needs.staging-web.result == 'success' && needs.staging-api.result == 'success' && vars.PRIVATE_MUSIC_STAGING_JOURNEY != 'true' }}
     permissions:
       contents: read
     uses: $/.github/workflows/e2e-staging.yml
     with:
       post_deploy: true
-      expected_sha: ${{ github.sha }}
+      expected_sha: ${{ needs.gate.outputs.staging_sha }}
       # Same-run staging-api outcome, so build identity holds the API to
       # expected_sha only when it deployed this run and says web=API=head
       # is not claimed when it was unconfigured.

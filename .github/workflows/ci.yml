@@ -64,6 +64,15 @@ jobs:
       - name: Resolve tested commit and comparison range
         id: commits
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
+      - name: Warn when the staging release hold needs attention
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && vars.RELEASE_STAGING_HOLD_SHA != ''
+        env:
+          HOLD_STARTED_AT: ${{ vars.RELEASE_STAGING_HOLD_STARTED_AT }}
+        run: |
+          now=$(date +%s)
+          if [[ ! "$HOLD_STARTED_AT" =~ ^[1-9][0-9]{9}$ ]] || (( HOLD_STARTED_AT > now || now - HOLD_STARTED_AT >= 7200 )); then
+            echo '::warning::Staging release hold is two hours old or has an invalid timestamp. Check handback.'
+          fi
       - name: Find full PR CI evidence for this squash
         id: main-evidence
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && !github.event.forced
