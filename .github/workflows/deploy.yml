@@ -1116,6 +1116,7 @@ jobs:
         env:
           MUSIC_SOURCE_BASE_URL: ${{ secrets.MUSIC_SOURCE_BASE_URL }}
           MUSIC_SOURCE_API_KEY: ${{ secrets.MUSIC_SOURCE_API_KEY }}
+          MUSIC_SOURCE_CALLBACK: ${{ secrets.MUSIC_SOURCE_CALLBACK }}
           REQUEST_FULFILMENT_OWNER_ID: ${{ secrets.REQUEST_FULFILMENT_OWNER_ID }}
           REQUEST_FULFILMENT_INGEST_BEARER: ${{ secrets.REQUEST_FULFILMENT_INGEST_BEARER }}
           PRIVATE_S3_OUTCOME: ${{ steps.private-s3.outcome }}

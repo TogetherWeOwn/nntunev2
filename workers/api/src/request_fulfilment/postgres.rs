@@ -285,6 +285,20 @@ impl<C: PgConnect> FulfilmentStore for PgFulfilmentStore<C> {
     }
 
     async fn find_by_source_job(&self, id: &str) -> Result<Option<FulfilmentJob>, StoreError> {
+        if let Some(owner) = &self.owner {
+            let sql = format!(
+                "SELECT job::text FROM fulfilment_jobs WHERE source_job_id = $1 \
+                 AND {OWNER_REQUEST} ORDER BY request_id LIMIT 1"
+            );
+            let client = self.client.lock().await;
+            return Ok(jobs(
+                &*client,
+                &sql,
+                &[(&id, Type::TEXT), (&owner.as_str(), Type::TEXT)],
+            )
+            .await?
+            .pop());
+        }
         let sql = "SELECT job::text FROM fulfilment_jobs WHERE source_job_id = $1 \
                    ORDER BY request_id LIMIT 1";
         self.first(sql, id).await

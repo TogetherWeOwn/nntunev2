@@ -10158,8 +10158,11 @@ pub(crate) fn route_path(
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
-pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient), StoreError> {
-    let store = PgStore {
+fn fulfilment_store(env: &Env) -> Result<PgStore, StoreError> {
+    if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
+        return Err(StoreError);
+    }
+    Ok(PgStore {
         app_client: Default::default(),
         env: Some(env.clone()),
         trace_id: crate::logging::resolve_trace_id(None),
@@ -10168,10 +10171,17 @@ pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient)
         work_deadline_observer: None,
         #[cfg(feature = "billing-owned-wasm-test")]
         cancel_token_observer: None,
-    };
-    if !hyperdrive_caching_disabled_attested(env_string(env, "HYPERDRIVE_CACHING_DISABLED")) {
-        return Err(StoreError);
-    }
+    })
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn connect_fulfilment_app(env: &Env) -> Result<PgClient, StoreError> {
+    fulfilment_store(env)?.connect_owned().await
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+pub(crate) async fn connect_fulfilment(env: &Env) -> Result<(PgClient, PgClient), StoreError> {
+    let store = fulfilment_store(env)?;
     Ok((store.connect_owned().await?, store.connect_mirror().await?))
 }
 
@@ -10357,6 +10367,14 @@ pub async fn dispatch(mut req: Request, env: Env) -> WorkerResult<Response> {
     if path.starts_with(crate::catalogue::ART_PUBLIC_PREFIX) {
         let result = boxed(catalogue_art::public(&env, &path, req.method())).await;
         return finish_early(result, "/v1/art/{image}");
+    }
+    #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
+    if path == crate::request_fulfilment::runtime::CALLBACK_PATH {
+        let result = boxed(crate::request_fulfilment::runtime::receive_callback(
+            req, &env,
+        ))
+        .await;
+        return finish_early(result, crate::request_fulfilment::runtime::CALLBACK_PATH);
     }
     #[cfg(all(target_arch = "wasm32", feature = "encrypted-upload-caller"))]
     if crate::ingest_session_http::Route::claims(&path) {

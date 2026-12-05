@@ -44,9 +44,12 @@ impl<T: HttpTransport> MusicSource for HttpMusicSource<T> {
     }
 
     async fn start_fetch(&self, fetch: &FetchRequest) -> Result<FetchJob, MusicSourceError> {
-        if fetch.callback_url.is_some() {
-            let why = "completion callbacks are not used; poll the job";
-            return Err(MusicSourceError::InvalidInput(why));
+        if fetch
+            .callback_url
+            .as_deref()
+            .is_some_and(|url| !config::signed_url_is_safe(url))
+        {
+            return Err(MusicSourceError::InvalidInput("invalid callback URL"));
         }
         let body = serde_json::to_vec(&fetch.to_wire(self.config().quality()))
             .map_err(|_| MusicSourceError::InvalidInput("unencodable job"))?;
@@ -210,8 +213,15 @@ mod tests {
         );
 
         let s = script(vec![]);
-        let res = run(client(&s).start_fetch(&fetch(Some("https://app.example.com/cb"))));
+        let res = run(client(&s).start_fetch(&fetch(Some("http://app.example.com/cb"))));
         assert!(matches!(res, Err(MusicSourceError::InvalidInput(_))));
+
+        let s = script(vec![reply(202, JOB)]);
+        let callback = "https://app.example.com/cb";
+        run(client(&s).start_fetch(&fetch(Some(callback)))).unwrap();
+        let sent = &s.sent.borrow()[0];
+        let body: serde_json::Value = serde_json::from_slice(sent.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["callback_url"], callback);
 
         let s = script(vec![reply(202, JOB)]);
         let config = client(&s).config().clone().with_quality(7);

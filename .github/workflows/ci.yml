@@ -1009,6 +1009,7 @@ jobs:
             -c 'CREATE DATABASE nntune_track_requests_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_track_requests_race_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_fulfilment_ci TEMPLATE nntune_ci' \
+            -c 'CREATE DATABASE nntune_owner_fulfilment_ci TEMPLATE nntune_ci' \
             -c 'CREATE DATABASE nntune_feed_history_ci TEMPLATE nntune_ci'
           prefix='track_requests::postgres_tests::'
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$prefix")

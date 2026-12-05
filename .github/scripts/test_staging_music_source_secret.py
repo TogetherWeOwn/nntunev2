@@ -15,7 +15,8 @@ _SPEC.loader.exec_module(script)
 KEY = "k3y-value"
 URL = "https://catalog-api.example.com"
 SETTINGS = {script.URL_NAME: URL, script.KEY_NAME: KEY,
-            script.OWNER_NAME: "synthetic-owner", script.BEARER_NAME: "synthetic-bearer"}
+            script.OWNER_NAME: "synthetic-owner", script.BEARER_NAME: "synthetic-bearer",
+            script.CALLBACK_NAME: "{}"}
 
 
 class MusicSourceSecretTests(unittest.TestCase):

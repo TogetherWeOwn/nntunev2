@@ -218,7 +218,7 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
     plain('REQUEST_FULFILMENT_ENABLED', '1'), plain('REQUEST_FULFILMENT_SOURCE_AUDIO', '1'),
     { name: 'MB_DB', type: 'hyperdrive', id: '8'.repeat(32) },
     { name: 'REQUEST_FULFILMENT_INGEST_DB', type: 'hyperdrive', id: fulfilmentDb },
-    ...['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'REQUEST_FULFILMENT_OWNER_ID',
+    ...['MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY', 'MUSIC_SOURCE_CALLBACK', 'REQUEST_FULFILMENT_OWNER_ID',
       'REQUEST_FULFILMENT_INGEST_POLICY', 'REQUEST_FULFILMENT_INGEST_BEARER'].map(secret)];
   const settings = { ...env, ...playbackEnv, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'true',
     PRODUCTION_REQUEST_FULFILMENT_DB_ID: fulfilmentDb, PRODUCTION_MB_HYPERDRIVE_ID: '8'.repeat(32) };
@@ -226,13 +226,14 @@ test('fulfilment readback requires the scheduled owner queue, credentials and de
     ? { result: { schedules: cron ? [{ cron }] : [] } } : provider(rows, streamArmed)(path, ...args);
   await checkFeatureApi(cf(bindings, '*/5 * * * *'), settings, true);
   await assert.rejects(checkFeatureApi(cf(bindings, '*/10 * * * *'), settings, true), /cron differs/);
-  for (const missing of ['MB_DB', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER']) {
+  for (const missing of ['MB_DB', 'REQUEST_FULFILMENT_INGEST_DB', 'REQUEST_FULFILMENT_INGEST_BEARER', 'MUSIC_SOURCE_CALLBACK']) {
     await assert.rejects(checkFeatureApi(cf(bindings.filter(row => row.name !== missing), '*/5 * * * *'),
       settings, true), /(?:arm|MusicBrainz binding) differs/);
   }
   const fixture = { ...settings, REQUEST_FULFILMENT_PRODUCTION_ENABLED: 'false', MUSIC_P1_PRODUCTION_FIXTURE_ENABLED: 'true' };
   const fixtureBindings = [
-    ...bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY'].includes(row.name)),
+    ...bindings.filter(row => !['REQUEST_FULFILMENT_ENABLED', 'MUSIC_SOURCE_BASE_URL', 'MUSIC_SOURCE_API_KEY',
+      'MUSIC_SOURCE_CALLBACK'].includes(row.name)),
     plain('MUSIC_P1_FIXTURE_ENABLED', '1'), secret('MUSIC_P1_FIXTURE_PLAN'),
   ];
   await checkFeatureApi(cf(fixtureBindings), fixture, true);

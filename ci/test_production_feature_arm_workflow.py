@@ -30,6 +30,9 @@ case "$2" in
 esac
 """,
     "bin/python3": """#!/bin/bash
+if [[ "$1" == -I && "$2" == ci/production-launch-config.py ]]; then
+  printf '%s\\n' "$@" > "$STUB/renderer.args"
+fi
 for ((i = 1; i <= $#; i++)); do
   if [[ "${!i}" == --kofra-secrets-file ]]; then j=$((i + 1)); echo '{}' > "${!j}"; fi
 done
@@ -88,7 +91,7 @@ class FeatureArmCredentialScopeTest(unittest.TestCase):
 
 
 class FeatureArmReconciliationTest(unittest.TestCase):
-    def run_step(self, scenario, remaining=5400):
+    def run_step(self, scenario, remaining=5400, *, fulfilment=False):
         with tempfile.TemporaryDirectory() as tmp:
             work, stub, runner = Path(tmp, "repo"), Path(tmp, "stub"), Path(tmp, "runner")
             for path in (work / "workers/api", stub, runner):
@@ -109,8 +112,15 @@ class FeatureArmReconciliationTest(unittest.TestCase):
                 "PRODUCTION_PROGRAMMATIC_INGEST_AUTH_DB_ID": "a", "PRODUCTION_PROGRAMMATIC_INGEST_WRITER_DB_ID": "w",
                 "PRODUCTION_PROGRAMMATIC_INGEST_SMOKE_BEARER": "bearer", "PRODUCTION_ACCESS_CLIENT_SECRET": "secret",
             }
+            if fulfilment:
+                env.update(REQUEST_FULFILMENT_PRODUCTION_ENABLED="true", PRODUCTION_MB_HYPERDRIVE_ID="b" * 32,
+                           PRODUCTION_REQUEST_FULFILMENT_DB_ID="f" * 32)
             result = subprocess.run(["bash", "-c", deploy_script()], cwd=work, env=env,
                                     capture_output=True, text=True, timeout=60)
+            if fulfilment and result.returncode == 0:
+                args = (stub / "renderer.args").read_text()
+                self.assertEqual(args.count(f"--verified-hyperdrive-id\n{env['PRODUCTION_MB_HYPERDRIVE_ID']}\n"), 1)
+                self.assertIn(f"--verified-hyperdrive-id\n{env['PRODUCTION_REQUEST_FULFILMENT_DB_ID']}\n", args)
             calls = (stub / "wrangler.calls").read_text() if (stub / "wrangler.calls").exists() else ""
             return (result.returncode, (stub / "serving").read_text().strip(), calls,
                     (runner / "production-feature-secrets.json").exists(), result.stdout)
@@ -119,6 +129,11 @@ class FeatureArmReconciliationTest(unittest.TestCase):
         code, serving, calls, leftover, _ = self.run_step("ok")
         self.assertEqual((code, serving, leftover), (0, NEW, False))
         self.assertNotIn("rollback", calls)
+
+    def test_owner_arm_reaches_deploy_with_verified_mirror_and_writer(self):
+        code, serving, calls, leftover, _ = self.run_step("ok", fulfilment=True)
+        self.assertEqual((code, serving, leftover), (0, NEW, False))
+        self.assertIn("wrangler deploy", calls)
 
     def test_every_unconfirmed_activation_restores_the_prior_version(self):
         for scenario in ("unlink-fail", "wrangler-timeout", "readback-fail", "smoke-fail", "late-activation",
