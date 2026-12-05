@@ -1824,10 +1824,26 @@ promotion, smoke and receipt steps all succeeded in order) and then plans
 and publishes a calendar version (`vYYYY.MDD.P`, e.g. `v2026.1102.1`)
 through the shared `TogetherWeOwn/.github` CalVer releaser (policy
 `production-promotion`; notes grouped by `release-please-config.json`
-changelog-sections). A re-promote of an already-tagged commit skips green
-without a tag. The production deploy uses the `production` Environment and
-requires independent release approval. A push to `main` deploys to the
-`staging` Environment only.
+changelog-sections).
+
+The protected `production-feature-arm` workflow uses the same publisher for
+`app-migrate`, API and Stream arm or disarm, and MusicBrainz deploy or
+disarm. After the ledger verification or exact-build Worker readback passes,
+its separate receipt job records the phase, SHA, run and attempt. The
+publisher checks both jobs and the receipt before it can create an annotated
+tag and GitHub Release. Each SHA gets one stable tag, even if several phases
+succeed on it. The receipt and publication jobs report their own failures
+independently of the production job and its recovery.
+
+To retry publication, dispatch `release` from protected `main` with the
+original SHA, `feature_phase` when applicable, `promotion_run_id` and
+`promotion_run_attempt`. Use `dry_run` to check the plan or `repair` if
+the original attempt created its tag without the GitHub Release. Use the
+original attempt while its receipt is still retained (30 days).
+
+The production deploy uses the `production` Environment and requires
+independent release approval. A push to `main` deploys to the `staging`
+Environment only.
 
 - [ ] Exact-head CI: record the promotion SHA and GitHub Actions run/job
   URLs showing `ci-ok`, `gitleaks` and `pr-lint` green on that SHA.

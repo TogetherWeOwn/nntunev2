@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
-// Build the shared CalVer releaser's plan request for a production promote.
+// Build the shared CalVer releaser's plan request for a verified production release.
 // The release job runs this, then plans and publishes vYYYY.MDD.P through
 // TogetherWeOwn/.github/actions/calver (policy production-promotion). This
 // script decides nothing about the version: it only proves the promotion.
@@ -13,16 +13,13 @@
 // `changelog-sections`.
 //
 // Env: RELEASE_SHA (40-hex, on origin/main), GH_REPO, GH_TOKEN, GITHUB_OUTPUT,
-// optional PROMOTION_RUN_ID / PROMOTION_RUN_ATTEMPT selectors (untrusted).
+// optional FEATURE_PHASE, PROMOTION_RUN_ID / PROMOTION_RUN_ATTEMPT selectors (untrusted).
 // Needs a full-history checkout and Python 3 for bounded receipt reads.
 
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { verifyPromotion } = require("./release-promotion-proof.cjs");
-
-const WORKFLOW = ".github/workflows/deploy-production.yml";
-const JOBS = ["deploy-production"];
+const { verifyPromotion, verifyFeature } = require("./release-promotion-proof.cjs");
 
 function loadSections(file) {
   const sections = JSON.parse(fs.readFileSync(file, "utf8")).packages["."]["changelog-sections"];
@@ -33,7 +30,7 @@ function loadSections(file) {
   );
 }
 
-function buildRequest({ sha, receipt, artifact, sections }) {
+function buildRequest({ sha, receipt, artifact, jobs = [receipt.job], sections }) {
   const runId = Number(receipt.run_id);
   const attempt = Number(receipt.run_attempt);
   return {
@@ -48,8 +45,8 @@ function buildRequest({ sha, receipt, artifact, sections }) {
       evidence: {
         runId,
         attempt,
-        workflow: WORKFLOW,
-        jobs: JOBS,
+        workflow: receipt.workflow,
+        jobs,
         artifactId: artifact.id,
         artifactName: artifact.name,
         artifactDigest: artifact.digest,
@@ -71,8 +68,13 @@ function main() {
     throw new Error(`${sha} is not on origin/main; refusing to release it`);
   }
   const sections = loadSections(path.join(__dirname, "..", "release-please-config.json"));
-  const { receipt, artifact } = verifyPromotion({ repo, sha });
-  const request = JSON.stringify(buildRequest({ sha, receipt, artifact, sections }));
+  const phase = process.env.FEATURE_PHASE;
+  const evidence = phase ? verifyFeature({
+    repo, sha, phase,
+    runId: process.env.PROMOTION_RUN_ID,
+    attempt: process.env.PROMOTION_RUN_ATTEMPT,
+  }) : verifyPromotion({ repo, sha });
+  const request = JSON.stringify(buildRequest({ sha, ...evidence, sections }));
   const line = `request=${request}\n`;
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, line);
   process.stdout.write(line);

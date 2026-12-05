@@ -4,9 +4,25 @@
 // Selectors and receipt JSON are untrusted. No deploy, credential fallback or
 // unchecked publication is available here; exhausted discovery fails closed.
 const { execFileSync } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const path = require("node:path");
 
 const WORKFLOW = ".github/workflows/deploy-production.yml";
+const FEATURE_WORKFLOW = ".github/workflows/production-feature-arm.yml";
+const FEATURE_JOB = "Apply the protected production phase";
+const FEATURE_RECEIPT_JOB = "Record the production feature release";
+const API_READBACK = "Deploy the API arm state, read it back and smoke the apex";
+const STREAM_READBACK = "Deploy the Stream playback state and read it back";
+const MB_READBACK = "Deploy the private MusicBrainz Worker and verify its version";
+const FEATURE_READBACKS = new Map([
+  ["app-migrate", "Apply the authorized app database change inside the reviewed backup window"],
+  ["api-arm", API_READBACK],
+  ["api-disarm", API_READBACK],
+  ["stream-arm", STREAM_READBACK],
+  ["stream-disarm", STREAM_READBACK],
+  ["mb-deploy", MB_READBACK],
+  ["mb-disarm", MB_READBACK],
+]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // Step names pinned to the deploy-production job in this repo: the actual
 // promotion, the identity-aware post-promotion smoke, and the receipt steps
@@ -61,7 +77,7 @@ function artifactName(sha, runId, attempt) {
   return `production-promotion-${sha}-${runId}-${attempt}`;
 }
 
-function productionEvidence(repo) {
+function productionEvidence(repo, workflowPath = WORKFLOW) {
   requireProof(
     /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) &&
       repo === process.env.GITHUB_REPOSITORY &&
@@ -116,9 +132,9 @@ function productionEvidence(repo) {
     );
     return data[key];
   }
-  const workflow = api("workflows/deploy-production.yml");
+  const workflow = api(`workflows/${path.basename(workflowPath)}`);
   requireProof(
-    id(workflow.id) && workflow.path === WORKFLOW && workflow.state === "active",
+    id(workflow.id) && workflow.path === workflowPath && workflow.state === "active",
     "wrong workflow identity",
   );
 
@@ -127,7 +143,7 @@ function productionEvidence(repo) {
       id(run.id) === runId &&
         id(run.run_attempt) === attempt &&
         id(run.workflow_id) === id(workflow.id) &&
-        run.path === WORKFLOW &&
+        run.path === workflowPath &&
         run.repository?.full_name === repo &&
         id(run.repository?.id) === repositoryId &&
         run.head_repository?.full_name === repo &&
@@ -143,29 +159,32 @@ function productionEvidence(repo) {
     command("git", ["merge-base", "--is-ancestor", run.head_sha, "origin/main"], 4096);
   }
 
-  function source(runId, attempt) {
+  function source(runId, attempt, [deployName, ...otherNames] = ["deploy-production"]) {
     const run = api(`runs/${runId}/attempts/${attempt}`);
     validateRun(run, runId, attempt);
     const jobs = list(`runs/${runId}/attempts/${attempt}/jobs`, "jobs");
-    const deploys = jobs.filter((job) => job.name === "deploy-production");
-    requireProof(deploys.length === 1, "missing or ambiguous deploy-production job");
-    const job = deploys[0];
-    requireProof(
-      id(job.id) &&
-        id(job.run_id) === runId &&
-        id(job.run_attempt) === attempt &&
-        job.status === "completed" &&
-        Array.isArray(job.steps) &&
-        job.steps.length <= MAX_ITEMS,
-      "invalid deploy job in the selected attempt",
-    );
-    return { run, job };
+    function jobFor(name) {
+      const matches = jobs.filter((job) => job.name === name);
+      requireProof(matches.length === 1, `missing or ambiguous ${name} job`);
+      const job = matches[0];
+      requireProof(
+        id(job.id) &&
+          id(job.run_id) === runId &&
+          id(job.run_attempt) === attempt &&
+          job.status === "completed" &&
+          Array.isArray(job.steps) &&
+          job.steps.length <= MAX_ITEMS,
+        "invalid deploy job in the selected attempt",
+      );
+      return job;
+    }
+    return { run, job: jobFor(deployName), otherJobs: otherNames.map(jobFor) };
   }
 
-  function requirePublishedJob(job) {
+  function requirePublishedJob(job, steps = STEPS) {
     requireProof(job.conclusion === "success", "deploy job did not succeed in the selected attempt");
     let previous = 0;
-    for (const name of STEPS) {
+    for (const name of steps) {
       const matches = job.steps.filter((step) => step.name === name);
       const step = matches[0];
       requireProof(
@@ -222,32 +241,54 @@ function productionEvidence(repo) {
   return { command, list, source, artifactFor, validateRun, workflow, requirePublishedJob };
 }
 
+function readReceipt(command, { artifact, archive }) {
+  requireProof(
+    `sha256:${createHash("sha256").update(archive).digest("hex")}` === artifact.digest,
+    "receipt archive digest differs",
+  );
+  // Read a fixed member in memory. The Python helper also bounds its size and
+  // validates its CRC and JSON before returning the bytes.
+  const bytes = command("python3", [path.join(__dirname, "read-promotion-receipt.py")], MAX_RECEIPT, archive);
+  return {
+    receipt: JSON.parse(bytes.toString("utf8")),
+    artifact: { id: Number(artifact.id), name: artifact.name, digest: artifact.digest },
+  };
+}
+
+function verifyFeature({ repo, sha, phase, runId, attempt }) {
+  const readback = FEATURE_READBACKS.get(phase);
+  requireProof(readback && id(runId) && attempt === "1", "expected a supported feature phase, run ID and attempt 1");
+  const { command, source, artifactFor, requirePublishedJob } = productionEvidence(repo, FEATURE_WORKFLOW);
+  const jobs = [FEATURE_JOB, FEATURE_RECEIPT_JOB];
+  const { run, job, otherJobs: [receiptJob] } = source(runId, attempt, jobs);
+  requireProof(run.head_sha === sha, "feature release SHA differs from the protected main dispatch");
+  requirePublishedJob(job, ["Recheck protected authorization under the mutation lock", readback]);
+  requirePublishedJob(receiptJob, ["Record the verified production feature phase", "Upload production feature release proof"]);
+  const evidence = readReceipt(command, artifactFor(run, `production-feature-${phase}-${sha}-${runId}-${attempt}`));
+  const { receipt } = evidence;
+  requireProof(
+    receipt.schema === 1 &&
+      receipt.repository === repo &&
+      receipt.workflow === FEATURE_WORKFLOW &&
+      receipt.job === FEATURE_JOB &&
+      receipt.phase === phase &&
+      receipt.sha === sha &&
+      receipt.run_id === runId &&
+      receipt.run_attempt === attempt,
+    "receipt does not bind the selected SHA, production feature phase and attempt",
+  );
+  return { ...evidence, jobs };
+}
+
 function verifyPromotion({ repo, sha }) {
   const { command, list, source, artifactFor, validateRun, workflow, requirePublishedJob } = productionEvidence(repo);
   function fromRun(runId, attempt) {
     const { run, job } = source(runId, attempt);
     requirePublishedJob(job);
-    const { artifact, archive } = artifactFor(run, artifactName(sha, runId, attempt));
-    // Read a fixed bounded member in memory; never gh run download/unzip or
-    // filesystem extraction of untrusted paths. Python's stdlib checks CRC too.
-    const bytes = command(
-      "python3",
-      [path.join(__dirname, "read-promotion-receipt.py")],
-      MAX_RECEIPT,
-      archive,
-    );
-    let receipt;
-    try {
-      receipt = JSON.parse(bytes.toString("utf8"));
-    } catch {
-      throw new Error("production promotion proof refused: malformed receipt JSON");
-    }
-    validateReceipt(receipt, { repo, sha, runId, attempt });
+    const evidence = readReceipt(command, artifactFor(run, artifactName(sha, runId, attempt)));
+    validateReceipt(evidence.receipt, { repo, sha, runId, attempt });
     // The shared CalVer releaser re-reads this exact artifact by ID and digest.
-    return {
-      receipt,
-      artifact: { id: Number(artifact.id), name: artifact.name, digest: artifact.digest },
-    };
+    return evidence;
   }
 
   const hint = process.env.PROMOTION_RUN_ID || "";
@@ -288,4 +329,4 @@ function verifyPromotion({ repo, sha }) {
   );
 }
 
-module.exports = { verifyPromotion, validateReceipt, artifactName, productionEvidence, ArtifactUnavailableError };
+module.exports = { verifyPromotion, verifyFeature, validateReceipt, artifactName, productionEvidence, ArtifactUnavailableError };

@@ -1,8 +1,8 @@
 name: release
 
-# Release on production promote, with calendar versions (vYYYY.MDD.P).
-# deploy-production calls this after a successful production deploy with the
-# exact deployed SHA. ci/release-request.cjs proves the promotion from its
+# Release on verified production changes, with calendar versions (vYYYY.MDD.P).
+# The production workflows call this with the exact deployed SHA after
+# readback succeeds. ci/release-request.cjs proves the release from its
 # receipt, then the shared releaser (TogetherWeOwn/.github actions/calver,
 # policy production-promotion) allocates the version from tag history, tags
 # that commit and publishes a GitHub Release, Latest, whose notes group the
@@ -10,7 +10,7 @@ name: release
 # release-please-config.json changelog-sections. No release commit or PR.
 # A re-promote of a tagged commit or a rollback skips green without a tag.
 # Manual dispatch dry-runs a release or repairs a missing one for a deployed
-# SHA; it needs the same promotion evidence.
+# SHA; it needs the same production evidence.
 
 on:
   workflow_call:
@@ -19,6 +19,9 @@ on:
         description: Deployed commit to tag
         type: string
         required: true
+      feature_phase:
+        description: Protected feature-arm phase, empty for Web promotion
+        type: string
       promotion_run_id:
         description: Untrusted producing workflow run selector; verified against GitHub
         type: string
@@ -30,9 +33,12 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: Full 40-hex commit on main that is live in production
+        description: Full 40-hex commit recorded by the production run
         type: string
         required: true
+      feature_phase:
+        description: Protected feature-arm phase, empty for Web promotion. Requires run and attempt.
+        type: string
       promotion_run_id:
         description: Producing production workflow run ID (optional selector, not proof)
         type: string
@@ -56,6 +62,7 @@ permissions: {}
 jobs:
   tag:
     name: tag-release
+    if: github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected
     permissions:
       actions: read # Read only this repository's promotion evidence.
       contents: write # Create the tag and its GitHub Release.
@@ -68,16 +75,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.sha }}
           # Full history: the receipt check proves the run's head and the
           # deployed SHA are on main.
           fetch-depth: 0
           persist-credentials: false
-      - name: Prove the production promotion
+      - name: Prove the production release
         id: request
         run: node ci/release-request.cjs
         env:
           RELEASE_SHA: ${{ inputs.sha }}
+          FEATURE_PHASE: ${{ inputs.feature_phase }}
           PROMOTION_RUN_ID: ${{ inputs.promotion_run_id }}
           PROMOTION_RUN_ATTEMPT: ${{ inputs.promotion_run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
