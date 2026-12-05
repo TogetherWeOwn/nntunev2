@@ -31,17 +31,13 @@ locally. Fetch either pinned commit from `origin` if it is missing. Use a
 checkout with the same classifier as the approved policy commit.
 
 ```bash
-python3 -B - <<'PY'
+python3 -I -B - <<'PY'
 from collections import Counter
 from pathlib import Path
 import re
 import subprocess
-import sys
 
 import yaml
-
-sys.path.insert(0, ".github/scripts")
-from review_tier import classify
 
 sample = "6f7821b1e13af600985387af8627a3b34d3afafc"
 policy_commit = "16da247935916a241e0d8c3d98396d98d7b02e83"
@@ -49,14 +45,21 @@ ci_prefixes = (".github/workflows/", "ci/")
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args]).decode("utf-8")
+    return subprocess.check_output(["git", "--no-replace-objects", *args])
 
 
 classifier = ".github/scripts/review_tier.py"
-if Path(classifier).read_text() != git("show", f"{policy_commit}:{classifier}"):
+source = Path(classifier).read_bytes()
+if source != git("show", f"{policy_commit}:{classifier}"):
     raise SystemExit("Use the classifier from the approved policy commit")
+
+# Execute the checked bytes directly to bypass module resolution and bytecode caches.
+module = {"__name__": "review_tier"}
+exec(compile(source, classifier, "exec"), module)
+classify = module["classify"]
+
 policy = yaml.safe_load(git("show", f"{policy_commit}:.github/review-tiers.yml"))
-history = git("log", "--first-parent", "-n", "50", "--format=%H%x09%P%x09%s", sample)
+history = git("log", "--first-parent", "-n", "50", "--format=%H%x09%P%x09%s", sample).decode("utf-8")
 numbers = set()
 counts = Counter()
 downgraded = []
@@ -67,7 +70,7 @@ for line in history.splitlines():
         raise SystemExit(f"Expected a distinct squash-merged PR at {commit}")
     numbers.add(match[1])
     changed = git("diff", "--name-only", "--no-renames", "-z", parent, commit, "--")
-    paths = changed.split("\0")[:-1]
+    paths = changed.decode("utf-8").split("\0")[:-1]
     ci = [path for path in paths if path.startswith(ci_prefixes)]
     feature = [path for path in paths if not path.startswith(ci_prefixes)]
     if ci:
