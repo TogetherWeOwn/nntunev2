@@ -145,9 +145,17 @@ class TrustedPRRunnerTests(unittest.TestCase):
     boat_accounts = """fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]')"""
     boat_events = """contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)"""
     boat_actors = f"contains({boat_accounts}, github.actor) && contains({boat_accounts}, github.triggering_actor)"
+    boat_pr = (
+        "github.event_name == 'pull_request'"
+        " && github.event.pull_request.head.repo.full_name == github.repository"
+        f" && contains({boat_accounts}, github.event.pull_request.user.login)"
+    )
     boat_guard = f"{boat_events} && {boat_actors}"
     boat_switch = "vars.CI_HEAVY_RUNNER == 'boat' && 'boat'"
-    non_pr = f"{boat_guard} && {boat_switch}"
+    # Trusted push/schedule/dispatch events and same-repo PRs by trusted authors.
+    trusted_guard = f"({boat_events} || ({boat_pr})) && {boat_actors}"
+    non_pr = f"{trusted_guard} && {boat_switch}"
+    arm_boat = f"{boat_guard} && {boat_switch}"
 
     def test_planner_pins_scanner_wheels_for_both_runner_architectures(self):
         jobs = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
@@ -175,7 +183,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
         )
         latest = guard + " || 'ubuntu-latest'"
         pinned = guard + " || 'ubuntu-24.04'"
-        pr_arm = f"{self.non_pr} || {guard} || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm')"
+        pr_arm = f"{self.arm_boat} || {guard} || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm')"
         expected = {
             "ci": dict.fromkeys((
                 "rust-wasm", "cargo-deny", "public-text",
@@ -192,10 +200,10 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     " && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest'"
                 ),
             },
-            "gitleaks": {"gitleaks": latest},
+            "gitleaks": {"gitleaks": f"{self.non_pr} || {latest}"},
             "migrations-staging": {"migrations-staging": latest},
-            "pr-lint": {"pr-lint": pinned},
-            "pr-size": {"pr-size-gate": f"toJSON({latest})"},
+            "pr-lint": {"pr-lint": f"{self.non_pr} || {pinned}"},
+            "pr-size": {"pr-size-gate": f"toJSON({self.non_pr} || {latest})"},
         }
         for workflow, jobs in expected.items():
             doc = yaml.load((ACTIONS / f"{workflow}.yml").read_text(), Loader=WorkflowLoader)
@@ -246,6 +254,28 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-24.04' }}", runner)
                 elif "CI_BLACKSMITH_2VCPU" not in runner:
                     self.assertEqual("${{ " + self.non_pr + " || 'ubuntu-latest' }}", runner)
+
+    def test_boat_routing_is_limited_to_trusted_secretless_jobs(self):
+        boat_workflows = {}
+        for path in sorted(ACTIONS.glob("*.yml")):
+            doc = yaml.load(path.read_text(), Loader=WorkflowLoader)
+            for job_id, job in doc["jobs"].items():
+                runner = job.get("runs-on", job.get("with", {}).get("runs-on", ""))
+                if "'boat'" not in str(runner):
+                    continue
+                boat_workflows.setdefault(path.stem, set()).add(job_id)
+                with self.subTest(workflow=path.stem, job=job_id):
+                    for fragment in (
+                        "github.event.pull_request.head.repo.full_name == github.repository",
+                        f"contains({self.boat_accounts}, github.actor)",
+                        f"contains({self.boat_accounts}, github.triggering_actor)",
+                        self.boat_switch,
+                    ):
+                        self.assertIn(fragment, runner)
+                    self.assertNotIn("environment", job)
+                    self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
+        self.assertEqual({"ci", "gitleaks", "pr-lint", "pr-size", "test-site-sweep"}, set(boat_workflows))
+        self.assertEqual({"tests"}, boat_workflows["test-site-sweep"])
 
     def test_protected_deploy_and_release_chains_stay_on_hosted_runners(self):
         for workflow in ("deploy", "deploy-production", "e2e-staging", "release"):
