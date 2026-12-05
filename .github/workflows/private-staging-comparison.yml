@@ -141,7 +141,7 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: ${{ runner.temp }}/comparison-stream
-          wranglerVersion: 4.162.0
+          wranglerVersion: 4.170.0
           command: deploy --env staging --var BUILD_SHA:${{ github.sha }} --var PRIVATE_PLAYBACK_PIPELINED_FIRST_BYTE:true
       - name: Record and check Worker startup time
         if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
