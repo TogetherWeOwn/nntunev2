@@ -273,18 +273,23 @@ impl PrivatePlayback<'_> {
         }
         let key = derive_play_idempotency_key(user, &lease.track_id, &lease.play_id)
             .map_err(|_| StoreError)?;
-        if playback_privacy_mark(db, user, &key).await? != pins.private {
+        // After caller authorization, the privacy mark and pinned publication
+        // are independent reads on the same connection.
+        let (private, publication) = futures_util::future::join(
+            playback_privacy_mark(db, user, &key),
+            lookup_scoped(
+                db,
+                &lease.track_id,
+                scope.publication,
+                Some((pins.accepted_seq, &pins.version)),
+                None,
+            ),
+        )
+        .await;
+        if private? != pins.private {
             return Ok(None);
         }
-        let Some((mut music, row)) = lookup_scoped(
-            db,
-            &lease.track_id,
-            scope.publication,
-            Some((pins.accepted_seq, &pins.version)),
-            None,
-        )
-        .await?
-        else {
+        let Some((mut music, row)) = publication? else {
             return Ok(None);
         };
         if music.target != pins.target
