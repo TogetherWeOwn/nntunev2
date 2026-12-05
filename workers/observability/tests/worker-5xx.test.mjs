@@ -81,7 +81,7 @@ test('playback canary validates the grant destination, measures body bytes and a
   let streamCalls = 0;
   t.mock.method(performance, 'now', () => now);
   t.mock.method(globalThis, 'fetch', async (target, options) => {
-    if (target.startsWith('https://discord.com')) {
+    if (target === `${env.OPS_ALERT_WEBHOOK_URL}?wait=true`) {
       alerts.push(JSON.parse(options.body));
       return new Response(null, { status: alerts.length === 2 ? 503 : 200 });
     }
