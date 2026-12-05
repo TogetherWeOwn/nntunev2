@@ -2008,39 +2008,46 @@ class SourceBindingTests(Base):
             args.extend(["-p", parent])
         return self.git(*args).decode().strip()
 
-    def test_feature_arm_preflight_binds_ancestor_and_ci_to_the_release_sha(self):
-        path = ".github/workflows/production-feature-arm.yml"
-        workflow = (HERE.parent / path).read_text()
-        script = workflow.split("          GH_TOKEN: ${{ github.token }}\n        run: |\n", 1)[1].split(
-            "\n\n  ", 1)[0]
-        candidate = self.commit({path: ("100644", workflow.encode())})
-        dispatch = self.commit({path: ("100644", workflow.encode())}, candidate)
-        changed = self.commit({path: ("100644", b"changed workflow")}, candidate)
+    def test_production_preflights_require_protected_ancestors(self):
+        web, arm = (f".github/workflows/{name}.yml" for name in ("deploy-production", "production-feature-arm"))
+        sources = {path: ("100644", (HERE.parent / path).read_bytes()) for path in (web, arm)}
+        candidate = self.commit(sources)
+        dispatch = self.commit(sources, candidate)
+        foreign = self.commit(sources, self.commit(self.files))
+        changed = self.commit({path: ("100644", b"changed workflow") for path in sources}, candidate)
         gh = self.root / "gh"
         gh.write_text(f"""#!/bin/bash
 set -eu
 case "$2" in
-    "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={candidate}") echo 42 ;;
-    "repos/o/r/actions/runs/42/jobs?per_page=100") echo "$CI_JOB_SHA" ;;
+    "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={candidate}")
+        printf '{{"workflow_runs":[{{"id":42,"status":"completed","conclusion":"%s"}}]}}\\n' "$CI_RESULT" ;;
+    "repos/o/r/actions/runs/42/jobs?per_page=100")
+        printf '{{"jobs":[{{"name":"%s","conclusion":"success","head_sha":"%s"}}]}}\\n' "$CI_JOB" "$CI_JOB_SHA" ;;
     *) exit 1 ;;
-esac
+esac | jq -r "$4"
 """)
         gh.chmod(0o755)
-        env = dict(PATH=f"{self.root}:{os.environ['PATH']}",
-                   GITHUB_REPOSITORY="o/r", GITHUB_SHA=dispatch, GITHUB_RUN_ATTEMPT="1", DEPLOY_SHA=candidate,
-                   PHASE="api-disarm", CI_JOB_SHA=candidate, ENABLED="true", TRUSTED_MAIN="true",
-                   UNPROTECTED_APPROVAL="false", UNPROTECTED_FULFILMENT="false")
-        for overrides, approved in (
-            ({}, True),
-            ({"PHASE": "ingest-database"}, False),
-            ({"GITHUB_SHA": changed}, False),
-            ({"CI_JOB_SHA": dispatch}, False),
-            ({"GITHUB_SHA": candidate, "DEPLOY_SHA": dispatch}, False),
+        env = dict(PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_OUTPUT=str(self.root / "output"),
+                   GITHUB_REPOSITORY="o/r", GITHUB_REF="refs/heads/main", GITHUB_SHA=dispatch,
+                   GITHUB_RUN_ATTEMPT="1", TRUSTED_MAIN="true", INPUT_SHA=candidate, DEPLOY_SHA=candidate,
+                   DEPLOY_MODE="promote", PRODUCTION_DEPLOY_ENABLED="true", PRODUCTION_APP_PROMOTION_ENABLED="true",
+                   PRODUCTION_DOMAIN="nntune.com", PRODUCTION_DOMAIN_DEFAULT="example.invalid", UNPROTECTED_ACCEPTED_SHA="",
+                   ENABLED="true", UNPROTECTED_APPROVAL="false", UNPROTECTED_FULFILMENT="false",
+                   PHASE="api-disarm", CI_JOB_SHA=candidate, CI_RESULT="success", CI_JOB="ci-ok")
+        common = [({}, True), ({"GITHUB_SHA": foreign}, False), ({"GITHUB_SHA": changed}, False),
+                  ({"TRUSTED_MAIN": "false"}, False), ({"GITHUB_RUN_ATTEMPT": "2"}, False)]
+        for path, anchor, cases in (
+            (web, "        id: target\n", [({"INPUT_SHA": dispatch}, True), ({"DEPLOY_MODE": "bootstrap-maintenance"}, False)]),
+            (arm, "          GH_TOKEN: ${{ github.token }}\n", [({"PHASE": "app-migrate"}, True), ({"PHASE": "api-arm"}, True),
+             ({"PHASE": "ingest-database"}, False), ({"GITHUB_SHA": candidate, "PHASE": "ingest-database"}, True),
+             ({"CI_JOB_SHA": dispatch}, False), ({"CI_RESULT": "failure"}, False), ({"CI_JOB": "review"}, False)]),
         ):
-            with self.subTest(overrides=overrides):
-                result = subprocess.run(["bash", "-c", textwrap.dedent(script)], cwd=self.root,
-                                        env=env | overrides, capture_output=True, timeout=15)
-                self.assertEqual(result.returncode == 0, approved, result.stderr)
+            script = sources[path][1].decode().split(anchor, 1)[1].split("        run: |\n", 1)[1].split("\n\n  ", 1)[0]
+            for overrides, approved in common + cases:
+                with self.subTest(path=path, overrides=overrides):
+                    result = subprocess.run(["bash", "-c", textwrap.dedent(script)], cwd=self.root,
+                                            env=env | overrides, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode == 0, approved, result.stderr)
 
     def run_main(self, candidate_files=None, trusted_files=None, current_files=None, private=False,
                  mode="bootstrap-maintenance", world_factory=None, live_error=None, cli_refusal=None, actions_hook=None,
@@ -2766,15 +2773,15 @@ class WiringTests(Base):
             output = Path(tmp, "output")
             env = dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output), GITHUB_EVENT_NAME="workflow_dispatch",
                        GITHUB_RUN_ATTEMPT="1", HOLD_SHA=SHA, RELEASE_SHA=SHA, TRUSTED_MAIN="true", RELEASE_ONLY="true",
-                       COMPARISON_PHASE="", PRIVATE_JOURNEY="", PRIVATE_PLAYBACK="", PRIVATE_UPLOAD="", STREAM_ARM="")
+                       ORDINARY_STAGING="true")
             for overrides, approved, skip in (
                 ({}, True, False),
                 ({"GITHUB_EVENT_NAME": "push", "RELEASE_SHA": ""}, True, True),
-                    ({"RELEASE_SHA": OTHER_SHA}, False, False),
+                ({"RELEASE_SHA": OTHER_SHA}, False, False),
                 ({"HOLD_SHA": ""}, False, False),
                 ({"TRUSTED_MAIN": "false"}, False, False),
-                    ({"GITHUB_RUN_ATTEMPT": "2"}, False, False),
-                ({"PRIVATE_JOURNEY": "true"}, False, False),
+                ({"GITHUB_RUN_ATTEMPT": "2"}, False, False),
+                ({"ORDINARY_STAGING": "false"}, False, False),
             ):
                 with self.subTest(overrides=overrides):
                     output.write_text("")
@@ -2944,6 +2951,7 @@ class WiringTests(Base):
         evidence = workflow.split("  staging-evidence:\n", 1)[1].split("\n  deploy-production:", 1)[0]
         self.assertIn("persist-credentials: false", evidence)
         self.assertIn("fetch-depth: 0", evidence)
+        self.assertIn("ref: ${{ inputs.production_smoke_run_id != '' && needs.preflight.outputs.sha || github.sha }}", evidence)
         verification = evidence.split("      - name: Verify candidate deployment and accepted journey receipt\n")[1]
         verification = verification.split("      - name:")[0]
         self.assertIn("        if: inputs.mode != 'recover-worker' && inputs.production_smoke_run_id == ''\n",
@@ -2964,6 +2972,8 @@ class WiringTests(Base):
                 self.assertEqual(done.stdout, f"-I ci/staging_admission.py {argv}\n")
         self.assertIn("DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}", verification)
         self.assertIn("DEPLOY_MODE: ${{ inputs.mode }}", verification)
+        self.assertIn("RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}", verification)
+        self.assertIn("STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}", verification)
         self.assertNotIn("continue-on-error", evidence)
         self.assertIn("needs: [preflight, staging-evidence]", workflow)
         self.assertIn("PRODUCTION_DEPLOY_ENABLED", workflow)

@@ -831,8 +831,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
             "wrong staging workflow")
     workflow_id = decimal(workflow.get("id"))
     if release_run:
-        run_id = release_run
-        attempt = "1"
+        run_id, attempt = release_run, "1"
     else:
         runs = actions.runs(f"workflows/{workflow_id}/runs?branch=main&event=push&head_sha={sha}")
         same = [r for r in runs if r.get("head_sha") == sha and r.get("event") == "push"]
@@ -842,15 +841,13 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         attempt = decimal(selected.get("run_attempt"))
     wrong_attempt = "wrong, superseded or unsuccessful staging attempt"
 
-    def run_identity(run, source):
+    def run_identity(run):
         require(decimal(run.get("id")) == run_id and decimal(run.get("run_attempt")) == attempt
                 and decimal(run.get("workflow_id")) == workflow_id and run.get("path") == WORKFLOW
-                and run.get("head_sha") == source and run.get("head_branch") == "main", wrong_attempt)
+                and run.get("head_sha") == source and run.get("head_branch") == "main"
+                and run.get("event") == ("workflow_dispatch" if release_run else "push"), wrong_attempt)
         if release_run:
-            require(run.get("event") == "workflow_dispatch" and run.get("display_title") == f"Stage release {sha}",
-                    "staging dispatch does not bind the held SHA")
-        else:
-            require(run.get("event") == "push", wrong_attempt)
+            require(run.get("display_title") == f"Stage release {sha}", "staging dispatch does not bind the held SHA")
         for key in ("repository", "head_repository"):
             require(run.get(key, {}).get("full_name") == repo
                     and decimal(run.get(key, {}).get("id")) == repository_id, "foreign repository producer")
@@ -861,7 +858,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     run = actions.api(f"runs/{run_id}")
     source = run.get("head_sha", "") if release_run else sha
     require(isinstance(source, str) and SHA.fullmatch(source), "invalid staging producer source")
-    run_identity(run, source)
+    run_identity(run)
     status, conclusion = run.get("status"), run.get("conclusion")
     active = status in PENDING_RUN_STATES and conclusion is None
     terminal = status == "completed" and conclusion in TERMINAL_CONCLUSIONS
@@ -888,7 +885,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
         if failed or waiting:
             # A rerun can start while its previous attempt's jobs are being read.
             latest = actions.api(f"runs/{run_id}")
-            run_identity(latest, source)
+            run_identity(latest)
             require((latest.get("status"), latest.get("conclusion")) == (status, conclusion), wrong_attempt)
             job = failed or waiting[0]
             raise PrivateJobRefused(job["name"], run_id, attempt, pending=failed is None)
@@ -1007,7 +1004,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     require(comparison.get("path") == COMPARISON_WORKFLOW, "wrong private staging comparison workflow")
     comparison_runs = actions.conflicts(decimal(comparison.get("id")), opening, ("workflow_dispatch",))
     # A verified release restoration can close earlier comparisons. Ordinary
-    # release admission still requires a new deploy and live identity.
+    # release admission still requires a new push deploy and live identity.
     clean_baseline = restored_at if release and restored is not None else None
     for other in sorted(comparison_runs, key=lambda run: timestamp(run.get("updated_at")), reverse=True):
         updated = timestamp(other.get("updated_at"))
@@ -1033,7 +1030,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
             clean_baseline = captured if clean_baseline is None else max(clean_baseline, captured)
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
-    run_identity(latest, source)
+    run_identity(latest)
     require(run_succeeded(latest), wrong_attempt)
     if restored is not None:
         require(actions.api(f"runs/{restoration_run}") == restored, "restoration changed during verification")
@@ -1125,8 +1122,7 @@ def main():
                      repository_id=decimal(env["GITHUB_REPOSITORY_ID"]), sha=sha, policy=policy,
                      contract_bytes=contract_bytes, manifest_hash=digest(manifest), producer_source_ok=producer_source_ok,
                      private_track_sha256=digest(git_file(sha, PRIVATE_TRACK_FILE)) if private else None,
-                     release=release, release_run=release_run,
-                     **({"restoration_run": restoration_run} if restoration_run else {}))
+                     release=release, release_run=release_run, restoration_run=restoration_run)
     if release:
         # Staging must still serve the SHA that its journey qualified.
         current_identity(env, sha)

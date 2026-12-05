@@ -20,7 +20,6 @@ on:
         type: string
       staging_restoration_run_id:
         description: Same-SHA protected staging restoration before the fresh release journey, if restored
-        required: false
         type: string
       staging_release_run_id:
         description: Protected staging release dispatch run ID for the held SHA
@@ -66,10 +65,8 @@ jobs:
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$UNPROTECTED_FULFILMENT" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$DEPLOY_SHA" != "$GITHUB_SHA" ]]; then
-            case "$PHASE" in
-              app-migrate|api-arm|api-disarm) ;;
-              *) echo '::error::This phase requires the dispatched main commit'; exit 1 ;;
-            esac
+            [[ "$PHASE" =~ ^(app-migrate|api-arm|api-disarm)$ ]] ||
+              { echo '::error::This phase requires the dispatched main commit'; exit 1; }
             git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
             git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/production-feature-arm.yml
           fi
@@ -83,9 +80,7 @@ jobs:
     if: needs.preflight.outputs.verify_staging == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: staging
-      deployment: false
+    environment: {name: staging, deployment: false}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
