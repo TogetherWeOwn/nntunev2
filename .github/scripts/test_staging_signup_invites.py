@@ -44,6 +44,16 @@ class SignupFixtureTests(unittest.TestCase):
         for fixture in fixtures:
             self.assertNotIn(fixture["code"], self.sql)
 
+    def test_issuer_email_can_never_be_named_by_a_sign_in_request(self):
+        # Mirrors workers/api normalize_email: whitespace or no "@" is refused.
+        email = step.ISSUER_EMAIL
+        self.assertTrue(any(c.isspace() for c in email) or "@" not in email)
+
+    def test_issuer_is_seeded_at_most_once_ever(self):
+        sql = step.issue_sql("('a@example.test', 'h')")
+        self.assertIn("NOT EXISTS (SELECT 1 FROM public.audit_log", sql)
+        self.assertEqual(sql.count(step.SEED_MARKER), 2)
+
     def test_demoted_issuer_names_the_failed_check(self):
         with self.assertRaisesRegex(step.FixtureError, "not a live, credential-less admin"):
             self.run_main(completed("0|0\n"))

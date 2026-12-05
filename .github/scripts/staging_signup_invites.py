@@ -17,7 +17,10 @@ DATABASE = "nntunev2_staging"
 # no passkey, and its reserved `.invalid` address cannot receive sign-in
 # mail, so nobody can sign in as it. Never re-promoted once demoted.
 ISSUER_ID = "staging-signup-issuer"
-ISSUER_EMAIL = "staging-signup-issuer@nntune.invalid"
+# Not an address: normalize_email rejects whitespace and a missing "@", so no sign-in
+# request (magic link or otherwise) can ever name this account.
+ISSUER_EMAIL = "staging signup issuer (no sign-in)"
+SEED_MARKER = "staging-signup-issuer-seed"
 # Fixed client-side failure classes. Connection errors carry hosts, addresses
 # and role names, so only these phrases are ever echoed.
 CLIENT_FAILURES = (
@@ -63,12 +66,15 @@ def issue_sql(rows):
         INSERT INTO public.users (id, email, created_at, role)
         SELECT '{ISSUER_ID}', '{ISSUER_EMAIL}', floor(extract(epoch FROM statement_timestamp()))::bigint, 'admin'
         WHERE current_database() = '{DATABASE}'
+          -- Seed at most once ever: a deleted issuer is never recreated.
+          AND NOT EXISTS (SELECT 1 FROM public.audit_log
+                          WHERE action = 'user.role_changed' AND details @> '{{"seed": "{SEED_MARKER}"}}')
         ON CONFLICT DO NOTHING
         RETURNING id, created_at
       )
       INSERT INTO public.audit_log (user_id, action, ok, source_ip, at, subject_user_id, details)
       SELECT id, 'user.role_changed', TRUE, 'staging-signup-journey', created_at, id,
-             jsonb_build_object('new', 'admin', 'via', 'staging-signup-journey')
+             jsonb_build_object('new', 'admin', 'via', 'staging-signup-journey', 'seed', '{SEED_MARKER}')
       FROM seeded;
       WITH issuer AS MATERIALIZED (
         SELECT id FROM public.users

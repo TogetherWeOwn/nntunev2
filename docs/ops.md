@@ -775,13 +775,14 @@ signs in normally and every further role change goes through
 
 The protected staging signup journey doesn't need a staging owner. Its
 fixture step (`.github/scripts/staging_signup_invites.py`) creates
-`staging-signup-issuer` once, with an audit row, and issues the journey
-invites from it. This staging admin has no passkey, and its `.invalid`
-address cannot receive sign-in mail. Because it counts as an admin,
+`staging-signup-issuer` once ever, with an audit row, and issues the
+journey invites from it. This staging admin has no passkey, and its email
+field is not an address, so no sign-in request can name it. Because it
+counts as an admin,
 staging can't use the bound owner invite. Promote a staging owner with
 the operator step above. If the issuer is later demoted or deleted, or
-gets a passkey, the step fails and names that check rather than
-promoting the issuer again.
+gets a passkey, the step fails and names that check. It never promotes
+or recreates the issuer.
 
 ### Admin-issued invites
 
