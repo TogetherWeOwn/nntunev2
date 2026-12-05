@@ -72,7 +72,7 @@
 	import ShuffleUpcoming from '#lib/player/ShuffleUpcoming.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LibraryQueueHost from './LibraryQueueHost.svelte';
-	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
+	import type ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
 	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
 	import QueueExport from '#lib/player/QueueExport.svelte';
@@ -165,6 +165,7 @@
 	let staleAt: string | null = $state(null);
 	let recoveredFromStale = $state(false);
 	let loading = $state(true);
+	let initialListingSettled = $state(false);
 	let loadError: string | null = $state(null);
 	let libraryUnavailable = $state(false);
 	let retainedQueueWithoutListing = $state(false);
@@ -382,7 +383,33 @@
 	const copyFavoritesText = favoritesExport.copy;
 	const downloadFavoritesM3U = favoritesExport.downloadM3U;
 
-	let trackMenu = $state<MenuRequest | null>(null);
+	let trackMenu = $state.raw<MenuRequest | null>(null);
+	let TrackMenu = $state.raw<typeof ContextMenu>();
+	$effect(() => {
+		const request = trackMenu;
+		if (!request || TrackMenu) return;
+		const pending = new AbortController();
+		const cancel = () => { if (trackMenu === request) trackMenu = null; };
+		const options = { capture: true, signal: pending.signal };
+		document.addEventListener('focusin', cancel, options);
+		document.addEventListener('pointerdown', cancel, options);
+		document.addEventListener('keydown', (event) => { if (event.key === 'Escape') cancel(); }, options);
+		void import('#lib/interactions/ContextMenu.svelte').then(({ default: menu }) => {
+			if (pending.signal.aborted || trackMenu !== request) return;
+			if (request.invoker.getClientRects().length) TrackMenu = menu;
+			else cancel();
+		}, () => {
+			if (pending.signal.aborted || trackMenu !== request) return;
+			cancel();
+			announceBrowse('Could not open track actions. Reload to try again.');
+		});
+		return () => pending.abort();
+	});
+	// Warm the menu after hydration: the lazy queue view shares this module,
+	// so a cold queue never waits on it and a first menu usually opens at once.
+	$effect(() => {
+		void import('#lib/interactions/ContextMenu.svelte').then(({ default: menu }) => { TrackMenu ??= menu; }, () => {});
+	});
 	let libraryStorage: ReturnType<typeof browserStorage> = null;
 	let librarySession: LibraryRefreshUpdate['accountSession'];
 
@@ -445,6 +472,7 @@
 				!state.libraryUnavailable && !state.loadError;
 			staleAt = state.staleAt;
 			loading = state.loading;
+			if (!loading) initialListingSettled = true;
 			loadError = state.loadError;
 			libraryUnavailable = state.libraryUnavailable;
 			// Keep the empty focus target even if the last queued row is removed during a retry.
@@ -2353,15 +2381,16 @@
 		</button>
 	{/if}
 
-	<!-- Contract placeholders from main: usage-meter deliberately carries no
-		role so the offline/timeout specs' zero-status assertions still hold;
-		the smoke contract pins it by testid. -->
-	<section aria-label="Usage">
-		<h2>Usage</h2>
-		<p data-testid="usage-meter">
-			Usage information is not available yet.
-		</p>
-	</section>
+	{#if initialListingSettled}
+		<!-- The listing grows above Usage on first load. Mount Usage at its
+			final position, then keep it visible through refreshes. -->
+		<section aria-label="Usage">
+			<h2>Usage</h2>
+			<p data-testid="usage-meter">
+				Usage information is not available yet.
+			</p>
+		</section>
+	{/if}
 
 	{#if overLimit}
 		<p data-testid="plan-limit-notice" role="alert">
@@ -2382,9 +2411,9 @@
 	{/if}
 </main>
 
-{#if trackMenu}
+{#if trackMenu && TrackMenu}
 	{#key trackMenu}
-		<ContextMenu request={trackMenu} onclose={() => (trackMenu = null)} />
+		<TrackMenu request={trackMenu} onclose={() => (trackMenu = null)} />
 	{/key}
 {/if}
 

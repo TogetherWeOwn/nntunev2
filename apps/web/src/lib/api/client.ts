@@ -14,8 +14,12 @@ import {
 import { paywallFromResponse, type PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { parseErrorBody } from './errors.js';
+import { ApiError, parseErrorBody } from './errors.js';
+import { isMemberInviteCode } from './invites.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+
+export { ApiError } from './errors.js';
+export { isMemberInviteCode } from './invites.js';
 
 export type FetchFn = typeof fetch;
 
@@ -26,36 +30,6 @@ export interface ApiClientOptions {
 	signal?: AbortSignal;
 	/** Cookie-only account work. Supply a binding only for contracts that require it. */
 	session?: { owner: AccountSession; binding?: string };
-}
-
-export class ApiError extends Error {
-	readonly status: number;
-	/** Registry code from the error envelope (`docs/api-errors.md`). */
-	readonly code: string;
-	/**
-	 * Paywall model for 402/429 plan-limit responses (already shown via the
-	 * layout listener); null for every other failure. Callers that also
-	 * render an inline error can use this to avoid duplicating the paywall.
-	 */
-	readonly paywall: PaywallModel | null;
-	/** Whether retrying the same request may succeed (envelope flag). */
-	readonly retryable: boolean;
-	requestId?: string;
-
-	constructor(
-		status: number,
-		code: string,
-		message: string,
-		paywall: PaywallModel | null = null,
-		retryable = false
-	) {
-		super(message);
-		this.name = 'ApiError';
-		this.status = status;
-		this.code = code;
-		this.paywall = paywall;
-		this.retryable = retryable;
-	}
 }
 
 /** Documented re-auth code (S7): stale provider credential. */
@@ -354,11 +328,6 @@ function isMemberInviteHistoryRow(value: unknown): value is MemberInviteHistory[
 export interface IssuedInvite {
 	code: string;
 	expires_at: number;
-}
-
-/** The Worker issues 16 random bytes encoded as unpadded base64url. */
-export function isMemberInviteCode(code: unknown): code is string {
-	return typeof code === 'string' && code.length === 22 && /^[A-Za-z0-9_-]{22}$/.test(code);
 }
 
 // Missing-track requests (`docs/track-requests.md`). Every route answers the
