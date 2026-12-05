@@ -249,12 +249,18 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap(),
         CreateOutcome::QuotaExhausted { used: 2, limit: 2 }
     );
+    let set_quota =
+        |n: u32| format!("UPDATE plan_features SET monthly_quota = {n} WHERE plan_id = 'plus'");
+    client.batch_execute(&set_quota(3)).await.unwrap();
     assert_eq!(
         create_on(
             &mut client,
             MEMBER,
             &release,
-            Allowance::Unlimited,
+            Allowance::Monthly {
+                plan_id: "plus",
+                limit: 3,
+            },
             month,
             NOW,
             "req-r"
@@ -263,6 +269,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .unwrap(),
         CreateOutcome::Created("req-r".into())
     );
+    client.batch_execute(&set_quota(2)).await.unwrap();
     assert_eq!(
         create_on(
             &mut client,
