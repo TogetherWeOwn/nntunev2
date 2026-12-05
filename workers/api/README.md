@@ -658,7 +658,7 @@ Fixtures use synthetic credentials only (`news.example.com`, `203.0.113.7`).
 
 `GET /v1/tracks/{track_id}/lyrics` accepts a playback UUID or recording MBID in
 the caller’s library. Use a session or an `ntk_` bearer with `library:read`
-(300 requests per key per minute).
+(300 requests per key per minute). See the [OpenAPI contract](openapi.yaml).
 
 ```json
 {"trackId":"11111111-2222-4333-8444-555555555555","source":"lrclib","synced":true,"instrumental":false,"lines":[{"tMs":1500,"text":"Synthetic example"}],"plain":"Synthetic example"}
