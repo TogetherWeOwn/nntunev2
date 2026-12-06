@@ -231,6 +231,9 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap();
     assert_eq!(joined, CreateOutcome::Joined("req-a".into()));
+    // The joiner is charged like any request and counted as a requester.
+    assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 1);
+    assert_eq!(supporters_of_request(&client, "req-a").await, 2);
     let repeat = create_on(&mut client, MEMBER, &song_a, monthly, month, NOW, "req-y")
         .await
         .unwrap();
@@ -1012,6 +1015,20 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         .expect("one create");
     assert!(outcomes.contains(&CreateOutcome::Joined(created.clone())));
     assert_eq!(supporters_of_request(&client, &created).await, 2);
+    // One pool entry for the target; usage counts supporter rows, so each
+    // asker was charged one unit.
+    let entries: i64 = client
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM track_requests WHERE target_mbid = '{Z}' \
+                   AND status = 'open'"
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(entries, 1);
 
     // A billing reconcile downgrading Pro to Plus holds the per-user lock:
     // the spend waits, then resolves Plus (quota 0), not the handler's Pro.
