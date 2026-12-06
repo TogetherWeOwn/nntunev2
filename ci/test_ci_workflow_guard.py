@@ -274,6 +274,13 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
         self.assertEqual({"ci", "gitleaks", "pr-lint", "pr-size", "test-site-sweep"}, set(boat_workflows))
         self.assertEqual({"tests"}, boat_workflows["test-site-sweep"])
+        # No other test pins this runner exactly, so a stray `|| 'boat'` route
+        # ahead of the guard would pass the prefix check above.
+        sweep = yaml.load((ACTIONS / "test-site-sweep.yml").read_text(), Loader=WorkflowLoader)
+        self.assertEqual(
+            "${{ " + self.non_pr + " || 'ubuntu-latest' }}",
+            sweep["jobs"]["tests"]["runs-on"],
+        )
 
     def test_protected_deploy_and_release_chains_stay_on_hosted_runners(self):
         for workflow in ("deploy", "deploy-production", "e2e-staging", "release"):
