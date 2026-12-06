@@ -271,7 +271,12 @@ class TrustedPRRunnerTests(unittest.TestCase):
                     guard = self.arm_boat if job_id in {"ci-commits", "ci-ok"} else self.non_pr
                     self.assertIn(f"{guard} ||", runner)
                     self.assertNotIn("environment", job)
-                    self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets(?:\.|\[)")
+                    # Any use of the secrets context, plus `secrets:` passing to a
+                    # reusable workflow (including `secrets: inherit`).
+                    self.assertNotIn("secrets", job)
+                    self.assertNotRegex(str(job), r"\$\{\{[^}]*\bsecrets\b")
+                    # Workflow-level env and defaults reach every job of the workflow.
+                    self.assertNotRegex(str(doc.get("env", {})), r"\$\{\{[^}]*\bsecrets\b")
         self.assertEqual({"ci", "gitleaks", "pr-lint", "pr-size", "test-site-sweep"}, set(boat_workflows))
         self.assertEqual({"tests"}, boat_workflows["test-site-sweep"])
         # No other test pins this runner exactly, so a stray `|| 'boat'` route
