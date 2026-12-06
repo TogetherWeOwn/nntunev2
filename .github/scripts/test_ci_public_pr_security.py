@@ -138,14 +138,34 @@ class PublicPrSecurityTests(unittest.TestCase):
         legs = re.search(r"^        leg: \[(.*)\]$", job, re.MULTILINE).group(1).split(", ")
         steps = [step for step in split_steps(job) if command in step]
         self.assertEqual(self.text.count("scripts/check_worker_wasm_budget.py"), len(steps))
-        measured = {}
+        def deployed(*workers):
+            return command + " --measure ".join(f"{w}=workers/{w}/build/index_bg.wasm" for w in workers)
+
+        youtube = ("set -euo pipefail cargo build --release --target wasm32-unknown-unknown --locked "
+                   "-p nntune-youtube " + command
+                   + "youtube=target/wasm32-unknown-unknown/release/nntune_youtube.wasm")
+        # Each budget step's whole run line is pinned: the right module path per
+        # Worker, and nothing that could mask the exit code (`|| true`, `;`).
+        expected = {
+            "Enforce the API, MusicBrainz and Ingest Wasm budget": ("bundles", deployed("api", "mb", "ingest")),
+            "Enforce the Stream Wasm budget": ("bundles", deployed("stream")),
+            "Enforce the Repair Wasm budget": ("s3", deployed("repair")),
+            "Enforce the Transcode Wasm budget": ("ledger", deployed("transcode")),
+            "Build YouTube and enforce its Wasm budget": ("boundary", youtube),
+        }
+        measured, seen = {}, {}
         for step in steps:
             self.assertIsNone(step_level_field(step, "continue-on-error"))
             leg = re.fullmatch(r"matrix\.leg == '(\w+)'", step_level_field(step, "if")).group(1)
             self.assertIn(leg, legs)
+            body = [line for line in step.split("run:", 1)[1].splitlines()
+                    if not line.strip().startswith("#")]
+            run = " ".join(" ".join(body).split()).removeprefix("| ").removeprefix(">- ")
+            seen[step_level_field(step, "name")] = (leg, run)
             for worker in re.findall(r"--measure (\w+)=\S+", step):
                 self.assertNotIn(worker, measured)
                 measured[worker] = leg
+        self.assertEqual(seen, expected)
         self.assertEqual(set(measured), {spec["worker"] for spec in WORKERS})
 
     def test_successful_public_pr(self):
