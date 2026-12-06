@@ -2,6 +2,15 @@
 
 NNTune v2 is the open source code behind [nntune.com](https://nntune.com). Bug reports with a clear reproduction and small, focused fixes are the most useful help.
 
+Things we are explicitly NOT interested in (and we will auto close):
+
+- New features (vouched contributors have [an exception](#vouched-features))
+- Offline downloads or saved copies of media
+- Listener provider accounts, file uploads or URL intake
+- Public playlists or share links
+- YouTube audio-only, background or extracted playback
+- Ads, ad pixels or third-party trackers
+
 ## The best way to help
 
 Help us find things we can close.
@@ -36,7 +45,8 @@ A maintainer can ask you to open a PR that is not a bug fix. Link the request.
 <a id="vouched-features"></a>
 
 Vouched contributors in [.github/VOUCHED.td](.github/VOUCHED.td) can also open a small, focused
-feature PR without a request. Everything else on the list above is still closed: TODO(owner): what the project will not take.
+feature PR without a request. Everything else on the list above is still closed: offline downloads,
+provider accounts or file uploads, public sharing, YouTube beyond the visible embed, and ads or trackers.
 
 You can have 3 of these feature PRs open. A fourth is closed. Get one merged or closed, then open it
 again. Bug fix PRs do not count.
@@ -61,8 +71,8 @@ timing. Upload them to the PR. Do not commit them.
 
 ### Models
 
-Name the model and harness that wrote the code in the PR's closing attribution line. TODO(owner): which
-models, if any, the project will not accept code from.
+Name the model and harness that wrote the code in the PR's closing attribution line, for example
+`Claude Opus 5.5 in Claude Code`. Code from any model is reviewed the same way.
 
 <a id="open-pr-limit"></a>
 

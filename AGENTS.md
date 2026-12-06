@@ -5,7 +5,12 @@ NNTune v2 is serverless music streaming on Cloudflare from one shared, admin-cur
 
 ## What makes NNTune v2 special?
 
-- TODO(owner): the project's ranked priorities, for example reliability first.
+- **Licences are kept.** UI work is clean-room, YouTube is a visible embed only, and MetaBrainz data follows its licences. A feature that would break one is not built.
+- **Members' data stays private.** Accounts, listening history and payment details reach only the systems that need them.
+- **Playback just works.** FLAC first, then an official video where one exists, otherwise the track is unavailable and hidden. Caps refuse new playback but let the current track finish.
+- **Cheap to run.** A cost improvement that is worth doing is done now, even when today's saving is small.
+- **Measured.** Cloudflare Web Analytics on every page, an error reference on every error a member sees, and sampled telemetry that is never a billing authority.
+- TODO(owner): confirm the order of these priorities.
 
 ## A note from TODO(owner): owner first name
 
@@ -15,11 +20,11 @@ Channel both "measure twice, cut once" and "yagni". Fight scope creep. Try to ho
 
 The rest of this document is meant to help you navigate the codebase and make changes effectively. Think of these instructions less as "hard rules", more as "good defaults". The developer's preferences should be able to override anything here.
 
-TODO(owner): how the owner wants agents to work in this repo.
+Of note: Most NNTune changes come from AI agents running in T3 Code on a shared machine that also runs other projects' dev servers and agents. Be careful with processes, ports and data that are not yours. NNTune is standalone: it shares no code, bindings or databases with other projects, and reaches outside services only as an ordinary API client. When you find a problem, fix its cause instead of working around it, and write code the next agent can read and change safely.
 
 ## Terminology
 
-TODO(owner): how to refer to people (users, operators, maintainers).
+Say member for a signed-in listener with an account, owner for the admin owner, and we, us or maintainers for Ricky and the agents building NNTune.
 - Domain terms (catalogue, pool, grant, staging hold, promotion): [00_glossary.md](docs/internals/00_glossary.md).
 
 ## The ways to hurt yourself
