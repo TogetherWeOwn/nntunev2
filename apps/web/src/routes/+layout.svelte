@@ -140,7 +140,7 @@
 	$effect(() => {
 		// Remember focus before an in-flight action disables its own control.
 		const rememberFocus = (event: FocusEvent) => {
-			if (event.target instanceof HTMLElement && !event.target.closest('dialog')) {
+			if (event.target instanceof HTMLElement && event.target !== document.body && !event.target.closest('dialog')) {
 				lastFocused = event.target;
 			}
 		};
