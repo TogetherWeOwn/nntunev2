@@ -18,7 +18,7 @@ independent production release reviewer gives a separate decision under the
 [production release process](CONTRIBUTING.md#production-releases).
 The task owner acts on findings and verifies the required GitHub checks.
 
-Read `README.md` (architecture choices are normative there), `AGENTS.md`,
+Read `README.md` (architecture choices are normative there), `docs/guardrails.md`,
 `CONTRIBUTING.md`, `SECURITY.md`, and the ADRs in `docs/adr/` for the area
 changed. Do not invent conventions they do not state.
 
@@ -41,11 +41,6 @@ At the reviewed head, compare the changed instructions with the PR base,
 the PR template and any workflows they reference. For the sections touched,
 check that the rules agree across files and supported entry points:
 
-- Verify that `CLAUDE.md` contains only `@AGENTS.md` and a terminating
-  newline, and that the import resolves to the root `AGENTS.md`. Check
-  that shared instructions cover the affected roles, model selection
-  follows [the AGENTS.md policy](AGENTS.md#model-selection-and-effort),
-  and tracked harness files introduce no overrides.
 - Trace the review and release instructions from task ownership through
   Attestation, review, CI, merge and production approval. Check cited gates
   against their workflow definitions and the effective branch rules.

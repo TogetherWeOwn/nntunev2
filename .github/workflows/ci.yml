@@ -328,7 +328,7 @@ jobs:
   # Public-repo hygiene: fail on internal tracker ids (TOG-<digits>),
   # internal hostnames, instance-UI paths and agent names in tracked text.
   # CONTRIBUTING.md states the rule; this job enforces it (F-HYG-02). The
-  # clean-room lint enforces the AGENTS.md guardrails the same way:
+  # clean-room lint enforces the docs/guardrails.md guardrails the same way:
   # no extraction shapes, competitor brand/font/colour references, or
   # host evidence paths (the pre-existing youtube extraction spike is
   # allow-listed in the script until it is retired).

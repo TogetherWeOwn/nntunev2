@@ -10,7 +10,7 @@ import { cc0Track } from '../../../e2e/helpers/cc0-fixture.js';
  * The demo audio route is intercepted and answers with the real FLAC bytes,
  * honouring Range requests. Skips (never fails) when the R2 fixture store is
  * unconfigured, which is the normal case in CI. Fixture audio is CC0-only per
- * the AGENTS.md rule; see docs/fixture-audio-licences.md.
+ * the docs/guardrails.md rule; see docs/fixture-audio-licences.md.
  */
 
 const fixture = cc0Track(1);

@@ -65,7 +65,7 @@ CI-mirror scripts belong in Actions, including when a local pool is free.
 For documentation-only changes, use focused static/diff checks instead.
 
 For a small Rust reproduction, use the bounded Cargo pool from the repo
-root (see [pool rules](AGENTS.md#local-rust-builds-the-bounded-cargo-pool)):
+root:
 
 ```sh
 # Copy both the package and fully qualified harness test name from the failing Actions job.
