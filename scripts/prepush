@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -89,12 +90,21 @@ def check_rust(paths):
 
 
 def check_javascript(base, head, paths, hooks):
-    source = [p for p in paths if Path(p).suffix in {".ts", ".js", ".mjs", ".svelte", ".css"}
+    source = [p for p in paths if p.startswith(("apps/web/", "e2e/"))
+              and Path(p).suffix in {".ts", ".js", ".mjs", ".svelte", ".css"}
               and Path(p).is_file()]
-    if source:
+    tools_changed = any(p.startswith("scripts/prepush-tools/") for p in paths)
+    if source or tools_changed:
         with (hooks / "setup.lock").open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
-            run("node", "scripts/prepush-tools/check.mjs", hooks / "tools", base, head, *source)
+            lockfile = Path("scripts/prepush-tools/package-lock.json").read_bytes()
+            tools = hooks / "tools" / hashlib.sha256(lockfile).hexdigest()
+            if not (tools / "installed-lock.json").is_file():
+                raise ValueError("run scripts/setup to install the lint tools for this checkout")
+            if tools_changed:
+                run("node", "scripts/prepush-tools/check.test.mjs", tools)
+            if source:
+                run("node", "scripts/prepush-tools/check.mjs", tools, base, head, *source)
     if any(p.startswith("apps/web/") for p in paths):
         web = Path("apps/web")
         if not (web / "node_modules/.bin/svelte-check").is_file():
@@ -163,7 +173,7 @@ def main():
         run("python3", "-I", "-B", "ci/test_production_feature_arm_workflow.py")
     check_migrations(base, head, paths)
     check_rust(paths)
-    check_javascript(base, head, [p for p in paths if p.startswith(("apps/web/", "e2e/"))], hooks)
+    check_javascript(base, head, paths, hooks)
     if git("rev-parse", "HEAD").decode().strip() != head or git("status", "--porcelain"):
         raise ValueError("the checkout changed during the pre-push checks")
     print("pre-push: passed")
