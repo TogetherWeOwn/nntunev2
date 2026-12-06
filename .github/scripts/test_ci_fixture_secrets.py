@@ -101,10 +101,8 @@ class TestFixtureSecretWiring(unittest.TestCase):
         ]
         for job_id in ("rust-ingest",):
             job = self.jobs[job_id]
-            self.assertIn(
-                "    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), '" + job_id + "') }}",
-                job,
-            )
+            # No job-level condition: the Check aggregator requires the job on every run.
+            self.assertNotRegex(job, r"(?m)^    if:")
             guard = re.search(r"^      FIXTURE_SECRETS_ALLOWED: \$\{\{ (.+) \}\}$", job, re.M)
             self.assertIsNotNone(guard, job_id)
             for event, actor, head_repo, ref, expected in cases:

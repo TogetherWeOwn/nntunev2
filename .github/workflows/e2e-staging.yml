@@ -1,0 +1,451 @@
+name: e2e-staging
+
+# Staging E2E + synthetic smoke for NNTune v2.
+# Runs the Playwright suite in e2e/ against STAGING_BASE_URL (behind
+# Cloudflare Access via the QA service-token pair).
+#
+# Sequencing: this workflow no longer triggers on push. The full journey
+# (`e2e` job) runs only when deploy.yml calls this workflow with
+# `post_deploy: true` from a job that `needs` successful `staging-web` and
+# `staging-api` jobs of the same run/revision — a skipped or failed deploy therefore
+# cannot produce a full-journey PASS. Scheduled and manually dispatched
+# runs are monitoring only: they run the synthetic smoke and never the
+# full journey, so they cannot be cited as post-deploy promotion
+# evidence. Same-build evidence comes from the build-identity spec in the
+# full journey: it compares GET /api/build (baked at build time) with the
+# promotion SHA the caller passes as inputs.expected_sha (see docs/ops.md).
+#
+# Pre-deploy there is no staging yet: the synthetic smoke skips at step
+# level with a notice when secrets.STAGING_BASE_URL is unset. The full
+# journey never skips that way: it runs only after a staging deploy, so an
+# unset STAGING_BASE_URL fails it rather than minting green evidence.
+
+on:
+  workflow_call:
+    inputs:
+      post_deploy:
+        # Set only by deploy.yml, from a job that needs staging-web and staging-api.
+        # workflow_dispatch defines no such input, so a manual run cannot
+        # mint post-deploy evidence.
+        description: Run the full journey as post-deploy evidence
+        type: boolean
+        required: true
+      expected_sha:
+        # Promotion SHA from deploy.yml. The build-identity spec compares GET /api/build with
+        # this value; a source checkout is never consulted. Optional so
+        # monitoring triggers (which never call this workflow) keep working;
+        # the spec fails closed when it is absent on a configured run.
+        description: Promotion commit SHA the staging deploy was built from
+        type: string
+        required: false
+      api_deployed:
+        description: Actual same-run staging-api deployed output (not job success)
+        type: string
+        required: false
+      api_source_sha:
+        description: Actual same-run staging-api source output
+        type: string
+        required: false
+      api_deploy_outcome:
+        # Same-run staging-api outcome (deployed / skipped / unconfigured /
+        # failed / cancelled). The build-identity spec holds the API
+        # /healthz build_sha to expected_sha when deployed (or when unset),
+        # and states explicitly that web=API=head is not claimed when
+        # skipped/unconfigured.
+        description: Outcome of the same-run staging-api deploy
+        type: string
+        required: false
+      api_headless_playback:
+        # true/false from the config the same-run staging-api deployed;
+        # empty when it did not deploy, so the arm is unknown.
+        description: Headless playback arm of the same-run staging-api deploy
+        type: string
+        required: false
+    secrets:
+      STAGING_BASE_URL:
+        required: false
+      CF_ACCESS_CLIENT_ID:
+        required: false
+      CF_ACCESS_CLIENT_SECRET:
+        required: false
+      QA_AUTH_TOKEN:
+        required: false
+      SYNTHETIC_NNTP_HOST:
+        required: false
+      SYNTHETIC_NNTP_PORT:
+        required: false
+      SYNTHETIC_NNTP_USER:
+        required: false
+      SYNTHETIC_NNTP_TLS:
+        required: false
+      SYNTHETIC_NNTP_PASS:
+        required: false
+      # Issues the short-lived signup journey invites. Reusable workflows
+      # receive only declared secrets, so the caller must pass it.
+      PLANETSCALE_MIGRATOR_URL_STAGING:
+        required: false
+      # No NZB fixture secrets: the secret-held real-NZB staging leg is
+      # retired under the CC0-only fixture rule
+      # (docs/fixture-audio-licences.md) — staging ingests no NZB.
+  workflow_dispatch:
+  schedule:
+    # Synthetic monitor cadence (off-minute to avoid thundering herd).
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+# The deploy caller holds the staging write lock throughout post-deploy E2E.
+# Monitor runs only read health and can complete independently.
+concurrency:
+  group: ${{ inputs.post_deploy && 'e2e-staging-post-deploy' || 'e2e-staging-queued' }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  e2e:
+    name: ${{ inputs.post_deploy && 'full journey (signup → library → meter → limits)' || 'synthetic smoke (health)' }} # Exact name used by staging admission.
+    runs-on: ${{ inputs.post_deploy && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.post_deploy && 46 || 10 }}
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 10
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check staging configuration
+        id: staging
+        env:
+          POST_DEPLOY: ${{ inputs.post_deploy && 'true' || 'false' }}
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STAGING_BASE_URL:-}" ]; then
+            if [ "$POST_DEPLOY" = true ]; then
+              echo "::error::Post-deploy full journey requires STAGING_BASE_URL; refusing to pass without running."
+              exit 1
+            fi
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::STAGING_BASE_URL not configured (pre-deploy) — synthetic smoke skips."
+          else
+            if [ -z "${CF_ACCESS_CLIENT_ID:-}" ] || [ -z "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+              echo "::error::Configured staging requires CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET."
+              exit 1
+            fi
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure the staging fixture client is available
+        if: inputs.post_deploy && steps.staging.outputs.configured == 'true'
+        timeout-minutes: 3
+        run: |
+          psql --version
+          test -r /etc/ssl/certs/ca-certificates.crt
+
+      # This environment-only credential is available only in the trusted
+      # fixture step before the job installs or executes browser dependencies.
+      - name: Issue signup journey fixtures
+        if: inputs.post_deploy && steps.staging.outputs.configured == 'true'
+        timeout-minutes: 3
+        env:
+          PLANETSCALE_MIGRATOR_URL_STAGING: ${{ secrets.PLANETSCALE_MIGRATOR_URL_STAGING }}
+        run: python3 -EsB .github/scripts/staging_signup_invites.py
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.staging.outputs.configured == 'true'
+        timeout-minutes: 10
+        with:
+          # Keep in sync with @types/node major in e2e/package.json.
+          node-version: 26
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install dependencies
+        if: steps.staging.outputs.configured == 'true'
+        timeout-minutes: 10
+        working-directory: e2e
+        run: npm ci
+
+      - name: Install Playwright Chromium headless shell
+        if: steps.staging.outputs.configured == 'true'
+        timeout-minutes: 10
+        working-directory: e2e
+        run: |
+          set -euo pipefail
+          npx playwright install --only-shell chromium
+          node -e "require('@playwright/test').chromium.launch().then((b) => b.close())"
+
+      - name: Run synthetic smoke
+        id: smoke
+        if: success() && steps.staging.outputs.configured == 'true'
+        timeout-minutes: 10
+        working-directory: e2e
+        env:
+          POST_DEPLOY: ${{ inputs.post_deploy && 'true' || 'false' }}
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          npm run e2e:smoke
+          # A successful post-deploy smoke must leave no candidate JUnit.
+          if [ "$POST_DEPLOY" = true ] && [ -e test-results/junit.xml ]; then
+            rm -- test-results/junit.xml
+          fi
+
+      # No NZB is staged for this run: the secret-held real-NZB leg is
+      # retired under the CC0-only fixture rule
+      # (docs/fixture-audio-licences.md) and user NZB ingest itself is
+      # retired (TWO-1630), so every leg that needed an uploaded track —
+      # including the capped stream leg, which needs a pre-seeded
+      # streamable track — skips by name under TWO-1635 and reseeds when
+      # admin ingest can seed a curated track on staging. Live legs are
+      # signup, library arrival, returning-user login and the provider
+      # 430 control; the gate below budgets the parked skips.
+
+      - name: Run full journey
+        id: journey
+        if: success() && inputs.post_deploy && steps.smoke.outcome == 'success'
+        timeout-minutes: 30
+        working-directory: e2e
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          # Un-park only after admin publish; parked evidence is not acceptance.
+          SHARED_CATALOGUE_PUBLISHED: ${{ vars.SHARED_CATALOGUE_PUBLISHED }}
+          # The arm the same-run API deploy shipped (empty when it did not
+          # deploy); scoped-credentials picks the plays grant verdict from it.
+          API_HEADLESS_PLAYBACK: ${{ inputs.api_headless_playback }}
+          SYNTHETIC_NNTP_HOST: ${{ secrets.SYNTHETIC_NNTP_HOST }}
+          SYNTHETIC_NNTP_PORT: ${{ secrets.SYNTHETIC_NNTP_PORT }}
+          SYNTHETIC_NNTP_USER: ${{ secrets.SYNTHETIC_NNTP_USER }}
+          SYNTHETIC_NNTP_TLS: ${{ secrets.SYNTHETIC_NNTP_TLS }}
+          SYNTHETIC_NNTP_PASS: ${{ secrets.SYNTHETIC_NNTP_PASS }}
+          # Per-run provider connection budget (shared account with
+          # production): at most 2 connections per run, 8+ stay free.
+          # Legs read it via e2e/helpers/provider-budget.ts (hard max 10).
+          E2E_NNTP_MAX_CONNECTIONS: '2'
+          # The expected SHA comes from the deploy caller. The
+          # build-identity spec fails closed when it is absent or malformed.
+          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
+          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
+          # Preserve flaky/retry failure markers for product admission. Legacy
+          # green and expected failures are not automatically product PASS.
+          PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: 'true'
+        run: npm run e2e:staging -- --grep-invert @cwv
+
+      - name: Enforce journey evidence gate (all-skipped must fail)
+        id: journey-gate
+        # Publish counts even when the journey failed, and turn an all-skipped
+        # green run red. There is no journey evidence when smoke fails. The skip
+        # budget covers the recording_mbids test.fixme, the nine parked
+        # user-NZB legs, capped stream leg and the shared-catalogue park;
+        # the last allowance ends when publication is enabled.
+        # REQUIRE_QA_AUTH_TOKEN keeps a configured run red until the QA
+        # test-account seam pair is provisioned (presence only, never values).
+        if: ${{ !cancelled() && (steps.journey.outcome == 'success' || steps.journey.outcome == 'failure') }}
+        working-directory: e2e
+        env:
+          MAX_ALLOWED_SKIPS: '12'
+          REQUIRE_QA_AUTH_TOKEN: 'true'
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          SHARED_CATALOGUE_PUBLISHED: ${{ vars.SHARED_CATALOGUE_PUBLISHED }}
+        run: node scripts/enforce-journey-evidence.mjs
+
+      - name: Enforce staging cold-load CWV
+        id: cwv-gate
+        if: ${{ success() && steps.journey-gate.outcome == 'success' }}
+        # A cold-load miss is a warning annotation, never a release blocker.
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          EXPECTED_BUILD_SHA: ${{ inputs.expected_sha }}
+          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
+        run: |
+          status=0
+          timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv" || status=$?
+          if [ "$status" -ne 0 ]; then echo "::warning title=CWV cold-load::cold-load CWV check exited $status; see the route table in the job summary for the metric, value and budget"; fi
+          exit "$status"
+
+      # This is a separate product predicate, not a new meaning of legacy
+      # green. Empty reviewed applicability policy produces INCOMPLETE, never
+      # acceptance. Only fixed labels, hashes and live identities are uploaded;
+      # raw JUnit, account data and failure diagnostics stay out of this artifact.
+      - name: Record candidate admission receipt
+        id: receipt
+        if: ${{ !cancelled() && github.event_name == 'push' && (steps.journey-gate.outcome == 'success' || steps.journey-gate.outcome == 'failure') }}
+        env:
+          API_DEPLOYED: ${{ inputs.api_deployed }}
+          API_DEPLOY_OUTCOME: ${{ inputs.api_deploy_outcome }}
+          API_SOURCE_SHA: ${{ inputs.api_source_sha }}
+          JOURNEY_GATE: ${{ steps.journey-gate.outcome }}
+        run: python3 -I ci/staging_admission.py produce
+
+      - name: Upload candidate admission receipt
+        if: ${{ success() && steps.journey-gate.outcome == 'success' && steps.receipt.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-admission-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: staging-admission.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish signup-path evidence summary
+        id: signup-path-summary
+        if: always() && steps.staging.outputs.configured == 'true'
+        working-directory: e2e
+        run: |
+          set -euo pipefail
+          # Green runs upload nothing, and the list reporter does not print
+          # test annotations, so without this step a passing run would retain
+          # no record of which signup path produced it. Publish only the
+          # bounded signup-path labels (fixed values, never account data) plus
+          # static test names to the run summary. Whitelist-only output: even
+          # though this reads pre-sanitize junit.xml, no other file content
+          # (and no secret) can pass through. Never fails the job.
+          {
+            echo "## Signup-path evidence"
+            echo ""
+            if [ ! -f test-results/junit.xml ]; then
+              echo "No junit evidence (test-results/junit.xml absent) — no signup-path label recorded."
+            else
+              python3 - <<'PY' || echo "Could not parse junit evidence — no signup-path label recorded."
+          import xml.etree.ElementTree as ET
+          allowed = {'public-ui-signup', 'api-minted-account'}
+          rows = []
+          for case in ET.parse('test-results/junit.xml').getroot().iter('testcase'):
+              name = case.get('name', '(unnamed test)')
+              label = None
+              props = case.find('properties')
+              if props is not None:
+                  for prop in props.findall('property'):
+                      if prop.get('name') == 'signup-path' and prop.get('value') in allowed:
+                          label = prop.get('value')
+              rows.append(f"- {name}: `{label}`" if label else f"- {name}: (no signup-path label)")
+          if rows:
+              print('Signup-path labels recorded at the test-account seam branch (fixed values only):')
+              print()
+              for row in rows:
+                  print(row)
+          else:
+              print('No test cases in junit evidence — no signup-path label recorded.')
+          PY
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sanitize failure artifacts (strip credential-bearing snapshots)
+        id: sanitize
+        if: failure() && steps.staging.outputs.configured == 'true'
+        working-directory: e2e
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
+          SYNTHETIC_NNTP_HOST: ${{ secrets.SYNTHETIC_NNTP_HOST }}
+          SYNTHETIC_NNTP_USER: ${{ secrets.SYNTHETIC_NNTP_USER }}
+          SYNTHETIC_NNTP_PASS: ${{ secrets.SYNTHETIC_NNTP_PASS }}
+        run: |
+          set -euo pipefail
+          # error-context.md renders filled secrets and junit failure messages
+          # (e.g. toHaveValue Received strings) can carry the same filled
+          # values. Strip error-context.md plus the whole playwright-report/
+          # dir, then scrub secret values from test-results/ (junit.xml)
+          # before upload (junit-only evidence in test-results/).
+          # Fail closed: any cleanup/read/write failure exits nonzero, and the
+          # upload step gates on steps.sanitize.outcome == 'success', so a
+          # failed, skipped or cancelled sanitizer can never publish.
+          rm -rf playwright-report
+          if [ ! -e test-results ]; then
+            echo "test-results absent: nothing to sanitize or upload"
+            exit 0
+          fi
+          if [ ! -d test-results ]; then
+            echo "::error::test-results exists but is not a directory; failing closed"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import shutil
+          import sys
+          root = pathlib.Path("test-results")
+          values = [
+              os.environ.get("CF_ACCESS_CLIENT_ID", ""),
+              os.environ.get("CF_ACCESS_CLIENT_SECRET", ""),
+              os.environ.get("QA_AUTH_TOKEN", ""),
+              os.environ.get("SYNTHETIC_NNTP_HOST", ""),
+              os.environ.get("SYNTHETIC_NNTP_USER", ""),
+              os.environ.get("SYNTHETIC_NNTP_PASS", ""),
+          ]
+          fixtures = json.loads(os.environ.get("STAGING_SIGNUP_FIXTURES", "[]"))
+          values.extend(value for fixture in fixtures for value in fixture.values())
+          values = [v for v in values if v]
+          def fail_closed(action, path, exc):
+              # Names and error codes only — never file contents or secret values.
+              print(f"::error::sanitize {action} failed for {path} ({type(exc).__name__} errno={exc.errno}); failing closed", file=sys.stderr)
+              sys.exit(1)
+          def glob_all(pattern):
+              try:
+                  return list(root.rglob(pattern))
+              except OSError as exc:
+                  fail_closed("scan", root, exc)
+          for path in glob_all("error-context.md"):
+              try:
+                  if path.is_dir() and not path.is_symlink():
+                      shutil.rmtree(path)
+                  else:
+                      path.unlink()
+              except OSError as exc:
+                  fail_closed("cleanup", path, exc)
+          if glob_all("error-context.md"):
+              print("::error::error-context.md remains after cleanup; failing closed", file=sys.stderr)
+              sys.exit(1)
+          if pathlib.Path("playwright-report").exists():
+              print("::error::playwright-report remains after cleanup; failing closed", file=sys.stderr)
+              sys.exit(1)
+          for path in glob_all("*"):
+              if not path.is_file():
+                  continue
+              try:
+                  data = path.read_bytes()
+              except OSError as exc:
+                  fail_closed("read", path, exc)
+              for value in values:
+                  data = data.replace(value.encode(), b"***REDACTED***")
+              try:
+                  path.write_bytes(data)
+              except OSError as exc:
+                  fail_closed("write", path, exc)
+          PY
+          echo "sanitized: error-context.md and playwright-report/ removed, test-results scrubbed"
+
+      - name: Upload failure artifacts
+        if: failure() && steps.staging.outputs.configured == 'true' && steps.sanitize.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.post_deploy && steps.smoke.outcome == 'success' && 'e2e-journey-report' || 'e2e-synthetic-report' }}
+          path: |
+            e2e/test-results/
+          retention-days: 7
+
+  production-public-smoke:
+    name: Production public homepage and sign-in smoke
+    if: github.event_name == 'schedule' && vars.PRODUCTION_PUBLIC_EDGE_OPEN == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: node bin/production-public-smoke.mjs

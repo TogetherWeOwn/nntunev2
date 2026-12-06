@@ -748,7 +748,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertGreater(section.index('git diff --exit-code -- Cargo.lock'), section.index(BUILD))
         self.assertIn("worker_tools.py check-build", section)
         self.assertIn("set -euo pipefail", section)
-        self.assertIn("worker-release-builds", job(text, "ci-ok"))
+        self.assertIn("worker-release-builds", job(text, "check"))
         self.assertIn("pnpm install --frozen-lockfile --ignore-scripts", section)
         self.assertIn("--config.minimumReleaseAge=4320", section)
         self.assertIn("check_worker_upload.py --wrangler", section)

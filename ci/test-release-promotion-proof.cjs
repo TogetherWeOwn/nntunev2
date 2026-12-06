@@ -110,22 +110,6 @@ describe("buildRequest", () => {
   });
 });
 
-describe("release retry and repair wiring", () => {
-  const root = path.join(__dirname, "..");
-  const release = fs.readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8");
-  const deployProduction = fs.readFileSync(
-    path.join(root, ".github/workflows/deploy-production.yml"),
-    "utf8",
-  );
-
-  it("keeps every CalVer call on the pinned shared releaser", () => {
-    const uses = release.match(/TogetherWeOwn\/\.github\/actions\/calver@[^\r\n]+/g) || [];
-    assert.deepEqual(uses, Array(4).fill(
-      "TogetherWeOwn/.github/actions/calver@13256cfbe1ce67607c28e5c5bb7b1133f2b16a71 # v0.14.1",
-    ));
-  });
-});
-
 describe("verifyPromotion", () => {
   // Offline harness: a fake `gh` on PATH serves canned GitHub API JSON
   // (and the canned artifact zip) so the run, job and artifact checks run

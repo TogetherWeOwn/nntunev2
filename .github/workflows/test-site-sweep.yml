@@ -1,0 +1,69 @@
+# guards: paths
+name: test-site-sweep
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/*test_site_sweep.py'
+      - '.github/scripts/vendor/test_site_sweep/**'
+      - '.github/workflows/test-site-sweep.yml'
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      only:
+        description: One test site to sweep immediately (blank applies the scheduled rules)
+        type: string
+        default: ''
+
+permissions:
+  contents: read # Check out the sweep implementation.
+  pull-requests: read # Read the state of each test site's PR.
+
+concurrency:
+  group: test-site-sweep-${{ github.event.pull_request.number || 'protected' }}${{ github.event_name == 'pull_request' && (github.run_attempt == 1 && '-event' || format('-retry-{0}', github.run_id)) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Test the site sweep
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/scripts/vendor/test_site_sweep -p 'test_test_site_sweep.py'
+      - run: python3 -m unittest discover -s .github/scripts -p 'test_nntune_test_site_sweep.py'
+
+  sweep:
+    name: Sweep expired test sites
+    needs: tests
+    if: >-
+      github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.workflow_sha == github.sha &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: staging
+      deployment: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Sweep Cloudflare and PlanetScale
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TEST_SITE_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TEST_SITE_DATABASE_ADMIN_URL: ${{ secrets.TEST_SITE_DATABASE_ADMIN_URL }}
+          TEST_SITE_DATABASE_HOST: ${{ vars.TEST_SITE_DATABASE_HOST }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -euo pipefail
+          date -u +'%FT%TZ'
+          args=(--apply)
+          if [[ -n "$ONLY" ]]; then args+=(--only "$ONLY" --expire-now); fi
+          python3 .github/scripts/nntune_test_site_sweep.py "${args[@]}"
+          date -u +'%FT%TZ'

@@ -1,0 +1,94 @@
+name: production-mb-reader
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Reviewed protected main SHA for the mirror reader grant and Hyperdrive
+        required: true
+        type: string
+
+permissions:
+  contents: read # Checkout and verify the protected main tip.
+  actions: read # Verify CI and the staging journey on the approved SHA.
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Verify the protected dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require protected main and environment-only admission
+        env:
+          TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha && inputs.sha == github.sha }}
+          UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_MB_READER_SHA != '' || vars.PRODUCTION_MB_READER_WINDOW_END != '' }}
+        run: |
+          set -euo pipefail
+          [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+  provision:
+    name: Provision the production mirror reader
+    needs: preflight
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 12
+    steps:
+      - name: Verify the approved dispatch and exact main checks
+        env:
+          ACCEPTED_SHA: ${{ vars.PRODUCTION_MB_READER_SHA }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$ACCEPTED_SHA" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
+          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select((.name == "Check" or .name == "ci-ok") and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$GITHUB_SHA"
+          # The staging deploy must pass except for the Web cold-load budget, which says nothing about this reader.
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and (.conclusion == "success" or .conclusion == "failure")) | .id else empty end')"
+          [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '
+            "post-deploy-e2e / full journey (signup → library → meter → limits)" as $journey
+            | select(.total_count == (.jobs | length))
+            | select([.jobs[] | select(.name != $journey and .conclusion != "success" and .conclusion != "skipped")] | length == 0)
+            | [.jobs[] | select(.name == $journey and .status == "completed")] | select(length == 1) | .[0]
+            | select([.steps[] | select(.name == "Run full journey" and .conclusion == "success")] | length == 1)
+            | select([.steps[] | select(.name == "Enforce journey evidence gate (all-skipped must fail)" and .conclusion == "success")] | length == 1)
+            | select([.steps[] | select(.conclusion != "success" and .conclusion != "skipped")] | all(.name == "Enforce staging cold-load CWV"))
+            | .head_sha' | grep -Fx "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install the verified-TLS SQL client
+        run: |
+          if ! command -v psql >/dev/null || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client ca-certificates
+          fi
+      - name: Provision and read back the dedicated reader
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_END: ${{ vars.PRODUCTION_MB_READER_WINDOW_END }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.PRODUCTION_CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PRODUCTION_HYPERDRIVE_API_TOKEN }}
+          PRODUCTION_DB_CA_CERTIFICATE_ID: ${{ vars.PRODUCTION_DB_CA_CERTIFICATE_ID }}
+          PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
+          PRODUCTION_MB_BRANCH_ID: ${{ vars.PRODUCTION_MB_BRANCH_ID }}
+          PRODUCTION_MB_DB_OID: ${{ vars.PRODUCTION_MB_DB_OID }}
+          PRODUCTION_MB_ADMIN_LOGIN: ${{ secrets.PRODUCTION_MB_ADMIN_LOGIN }}
+          PRODUCTION_MB_ADMIN_PASSWORD: ${{ secrets.PRODUCTION_MB_ADMIN_PASSWORD }}
+          PRODUCTION_MB_STAGING_DB_LOGIN: ${{ secrets.PRODUCTION_MB_STAGING_DB_LOGIN }}
+        run: |
+          set -euo pipefail
+          [[ "$WINDOW_END" =~ ^[1-9][0-9]{9}$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          remaining=$(( WINDOW_END - $(date +%s) ))
+          [[ "$remaining" -gt 0 && "$remaining" -le 720 ]]
+          timeout --signal=TERM --kill-after=5s "${remaining}s" node ci/production-mb-reader.mjs >> "$GITHUB_STEP_SUMMARY"
