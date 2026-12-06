@@ -279,12 +279,18 @@ test('LIBNOWPLAY-LN12 stream loss and clear remove previously visible identity, 
 
 test('LIBNOWPLAY-LN13 exactly one existing announcement path; no progress/reselect chatter', async ({ libraryPage: page }, info) => {
 	await replace(page);
+	// Deferred player/queue chunks can swap the region after replace(); observe only the settled one.
+	await expect(page.getByTestId('now-playing')).toContainText('Coral Night');
+	await expect(readout(page)).toContainText('Coral Night');
+	await expect(page.getByTestId('player-next')).toBeEnabled();
+	await settle(page);
 	await page.getByTestId('now-playing').evaluate((region) => {
 		window.libraryNowPlayingAnnouncements = [];
 		new MutationObserver(() => window.libraryNowPlayingAnnouncements.push((region.textContent ?? '').replace(/\s+/g, ' ').trim()))
 			.observe(region, { childList: true, characterData: true, subtree: true });
 	});
 	await page.getByTestId('player-next').click();
+	await expect(readout(page)).toContainText('Pine Morning');
 	await settle(page);
 	const changes = await page.evaluate(() => [...window.libraryNowPlayingAnnouncements]);
 	const livePaths = await page.locator('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]').evaluateAll((nodes) =>
