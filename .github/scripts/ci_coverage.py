@@ -9,7 +9,7 @@ import sys
 
 
 WEB = {"web-checks", "web-build", "web-e2e", "history-fixture"}
-RELEASE = {"worker-wasm-budget", "worker-release-builds"}
+RELEASE = {"worker-wasm-budget", "worker-tools", "worker-release-builds"}
 WORKERS = {"api", "ingest", "mb", "repair", "stream", "transcode", "youtube"}
 # Worker suites share Cargo path dependencies, source and SQL fixtures, and
 # wire contracts. Keep the backend together for shared or unknown inputs.
@@ -29,7 +29,7 @@ API_LOCAL = BACKEND - {
 # and pinned external inputs. Main still rehearses it on the actual runner.
 SELECTABLE = WEB | BACKEND | {"billing-pool-fixture"}
 # Protected pushes also publish the staging API candidate and prime caches.
-MAIN_ALWAYS = {"billing-pool-fixture", "worker-release-builds"}
+MAIN_ALWAYS = {"billing-pool-fixture", "worker-tools", "worker-release-builds"}
 # A selected suite also needs the suites it waits on, or Actions skips it.
 # Browser suites wait on web-checks (~1.5 min), so a failing fast suite or a
 # superseding push stops them before they start. Backend suites start at once:
@@ -37,7 +37,7 @@ MAIN_ALWAYS = {"billing-pool-fixture", "worker-release-builds"}
 FAST_GATED = {
     "web-checks": {"web-e2e", "history-fixture"},
 }
-NEEDS = {"web-e2e": {"web-build"}}
+NEEDS = {"web-e2e": {"web-build"}, "worker-release-builds": {"worker-tools"}}
 for _gate, _heavy in FAST_GATED.items():
     for _job in _heavy:
         NEEDS.setdefault(_job, set()).add(_gate)

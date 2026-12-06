@@ -754,6 +754,34 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertIn("check_worker_upload.py --wrangler", section)
         self.assertLess(section.index(BUILD), section.index("check_worker_upload.py --wrangler"))
 
+    def test_release_legs_adopt_digest_checked_tools_built_once(self):
+        import yaml
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+        tools, legs = jobs["worker-tools"], jobs["worker-release-builds"]
+        self.assertIn("worker-tools", legs["needs"])
+        self.assertEqual({"contents": "read"}, tools["permissions"])
+        runs = [step.get("run", "") for step in tools["steps"]]
+        self.assertEqual([i for i, r in enumerate(runs) if "worker_tools.py install" in r], [3, 4])
+        self.assertIn("worker_rust_provenance.py rust", runs[1])
+        self.assertIn("worker_tools.py install stream", runs[4])
+        self.assertIn("tar --sort=name --mtime=@0", runs[5])
+        self.assertEqual(tools["steps"][6]["with"]["retention-days"], 1)
+        save = tools["steps"][7]
+        self.assertIn("refs/heads/main", save["if"])
+        self.assertIn("cache-hit != 'true'", save["if"])
+        steps = {step.get("name"): step for step in legs["steps"]}
+        self.assertNotIn("worker_tools.py install", str(legs["steps"]))
+        self.assertNotIn("worker-tools-target", str(legs["steps"]))
+        prepare = steps["Prepare canonical Worker tools"]
+        download = legs["steps"][legs["steps"].index(prepare) - 1]
+        self.assertEqual("${{ needs.worker-tools.outputs.artifact }}", download["with"]["name"])
+        self.assertEqual("${{ needs.worker-tools.outputs.sha256 }}", prepare["env"]["TOOLS_SHA256"])
+        run = prepare["run"]
+        self.assertLess(run.index("sha256sum --check"), run.index("tar -xf"))
+        self.assertLess(run.index("tar -xf"), run.index("worker_tools.py adopt"))
+        self.assertIn("worker_tools.py adopt stream", steps["Prepare pinned Stream and Repair tools"]["run"])
+
     def test_rebalanced_fixtures_use_separate_outputs_and_keep_bundle_checks(self):
         import yaml
 
@@ -853,7 +881,7 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
         self.assertEqual(prepare["if"], build["if"])
         self.assertEqual("matrix.leg == 'bundles'", upload["if"])
         self.assertEqual("${{ matrix.leg == 's3' && 'repair' || 'stream' }}", build["env"]["WORKER"])
-        self.assertIn("worker_tools.py install stream", prepare["run"])
+        self.assertIn("worker_tools.py adopt stream", prepare["run"])
         for earlier, later in ((smoke, transcode), (relay, prepare), (prepare, build), (build, upload)):
             self.assertLess(workflow_steps.index(earlier), workflow_steps.index(later))
         for step in (transcode, build):

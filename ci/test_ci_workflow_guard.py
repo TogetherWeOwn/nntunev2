@@ -237,7 +237,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 if job_id == "billing-pool-fixture":
                     self.assertEqual("ubuntu-26.04", runner)
                 elif "environment" in job or job_id in {
-                    "api-migrations", "mb-import", "worker-release-builds",
+                    "api-migrations", "mb-import", "worker-tools", "worker-release-builds",
                 }:
                     self.assertEqual("ubuntu-latest", runner)
                 elif job_id == "rust-test":

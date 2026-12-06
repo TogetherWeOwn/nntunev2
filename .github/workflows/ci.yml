@@ -2396,11 +2396,66 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           if-no-files-found: error
 
+  # Build the canonical Worker tools once per run. Each release-build leg
+  # checks the packed bytes against this job's digest and re-verifies every
+  # tool against the pins before use. The planner selects it with the legs.
+  # Hosted like the legs, so the tools run on the runner image they target.
+  worker-tools:
+    needs: [ci-commits, public-text]
+    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-tools') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.pack.outputs.artifact }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Worker Rust
+        run: python3 -I .github/scripts/worker_rust_provenance.py rust
+      # Tools still compile from their verified crate sources every run; the
+      # cache holds only compiled locked dependencies, saved from main.
+      - id: worker-tools-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
+      - name: Install canonical Worker tools
+        run: python3 -I .github/scripts/worker_tools.py install
+      - name: Install pinned Stream and Repair tools
+        run: python3 -I .github/scripts/worker_tools.py install stream
+      - name: Pack the verified Worker tools
+        id: pack
+        env:
+          ARTIFACT: worker-tools-${{ github.sha }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/worker-tools-pack"
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$RUNNER_TEMP" \
+            -cf "$RUNNER_TEMP/worker-tools-pack/worker-tools.tar" worker-tools/installed worker-tools-stream/installed
+          sha=$(sha256sum "$RUNNER_TEMP/worker-tools-pack/worker-tools.tar")
+          printf 'artifact=%s\nsha256=%s\n' "$ARTIFACT" "${sha%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.artifact }}
+          path: ${{ runner.temp }}/worker-tools-pack/worker-tools.tar
+          retention-days: 1
+          if-no-files-found: error
+      - name: Save Worker tool build cache from main
+        if: github.ref == 'refs/heads/main' && steps.worker-tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tools-target
+          key: ${{ steps.worker-tools-cache.outputs.cache-primary-key }}
+
   # Independent legs run in parallel under one job id, so ci-ok's needs still
   # cover every leg. The bundles leg keeps the bare name that
   # ci/staging_api_candidate.py reads.
   worker-release-builds:
-    needs: [ci-commits, public-text]
+    needs: [ci-commits, public-text, worker-tools]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-release-builds') }}
     name: worker release builds${{ matrix.leg != 'bundles' && format(' ({0})', matrix.leg) || '' }}
     strategy:
@@ -2471,13 +2526,6 @@ jobs:
           path: ${{ env.SCCACHE_DIR }}
           key: fixture-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/worker-toolchain.json') }}-${{ hashFiles('Cargo.lock', 'workers/api/Cargo.lock', 'workers/ingest/Cargo.lock') }}
           restore-keys: fixture-sccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/worker-toolchain.json') }}-
-      # Tools still compile from their verified crate sources every run; the
-      # cache holds only compiled locked dependencies, saved from main.
-      - id: worker-tools-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: worker-tools-v1-${{ runner.os }}-${{ hashFiles('.github/worker-toolchain.json') }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: matrix.leg == 'bundles'
         with:
@@ -2489,8 +2537,19 @@ jobs:
           key: worker-release-bundles
           cache-bin: 'false'
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.worker-tools.outputs.artifact }}
+          path: ${{ runner.temp }}/worker-tools-download
       - name: Prepare canonical Worker tools
-        run: python3 -I .github/scripts/worker_tools.py install
+        env:
+          TOOLS_SHA256: ${{ needs.worker-tools.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/worker-tools-download/worker-tools.tar"
+          printf '%s  %s\n' "$TOOLS_SHA256" "$tools" | sha256sum --check
+          tar -xf "$tools" -C "$RUNNER_TEMP" --no-same-owner
+          python3 -I .github/scripts/worker_tools.py adopt
       - name: Verify the staging S3 fixture port closes
         if: matrix.leg == 'boundary'
         run: python3 -I -B -m unittest discover -s ops/staging-s3-boundary/fixtures -p test_teardown_port.py
@@ -2814,7 +2873,7 @@ jobs:
       # consumes the Stream build, so run the independent Repair build on S3.
       - name: Prepare pinned Stream and Repair tools
         if: matrix.leg == 'bundles' || matrix.leg == 's3'
-        run: python3 -I .github/scripts/worker_tools.py install stream
+        run: python3 -I .github/scripts/worker_tools.py adopt stream
       - name: Build Stream or Repair through Wrangler dry-run
         if: matrix.leg == 'bundles' || matrix.leg == 's3'
         env:
@@ -2867,12 +2926,6 @@ jobs:
           path: ${{ runner.temp }}/worker-*.log
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           if-no-files-found: warn
-      - name: Save Worker tool build cache from main
-        if: matrix.leg == 'bundles' && github.ref == 'refs/heads/main' && steps.worker-tools-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tools-target
-          key: ${{ steps.worker-tools-cache.outputs.cache-primary-key }}
       - name: Report Wasm fixture compiler cache usage
         if: steps.fixture-compiler.outputs.wrapper != ''
         continue-on-error: true
@@ -2925,7 +2978,7 @@ jobs:
       contents: read
       id-token: write # GitHub-signed workflow and checkout identity.
       pull-requests: read # Live draft state.
-    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-tools, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
     timeout-minutes: 5

@@ -79,7 +79,7 @@ class ManifestAndLocks(unittest.TestCase):
               mock.patch("worker_rust_provenance.check_lock_identity") as check_lock,
               mock.patch("worker_rust_provenance.verify_rust_toolchain") as verify_rust):
             self.assertEqual(wt.main(["worker_tools.py", "install"]), 0)
-            install.assert_called_once_with()
+            install.assert_called_once_with(profile="ordinary")
             check_lock.assert_called_once_with(manifest)
             verify_rust.assert_called_once_with(manifest)
             install.reset_mock()
@@ -88,13 +88,17 @@ class ManifestAndLocks(unittest.TestCase):
             self.assertEqual(wt.main(["worker_tools.py", "install", "unknown"]), 2)
             check_lock.assert_called_once()
             verify_rust.assert_called_once()
+            with mock.patch.object(wt, "adopt") as adopt:
+                self.assertEqual(wt.main(["worker_tools.py", "adopt", "stream"]), 0)
+                adopt.assert_called_once_with(profile="stream")
+                self.assertEqual(wt.main(["worker_tools.py", "adopt", "unknown"]), 2)
             with mock.patch.object(wt, "check_build") as check_build:
                 self.assertEqual(wt.main(["worker_tools.py", "check-build", "log"]), 0)
                 self.assertEqual(wt.main(["worker_tools.py", "check-build", "log", "repair"]), 0)
                 self.assertEqual(wt.main(["worker_tools.py", "check-build", "log", "unknown"]), 2)
                 self.assertEqual(check_build.call_count, 2)
-                self.assertEqual(check_lock.call_count, 2)
-                self.assertEqual(verify_rust.call_count, 2)
+                self.assertEqual(check_lock.call_count, 3)
+                self.assertEqual(verify_rust.call_count, 3)
 
     def test_repair_lock_selection_and_mismatch(self):
         pins, workers = wt.select_profile(wt.load_pins(), "repair")
@@ -143,7 +147,7 @@ class ManifestAndLocks(unittest.TestCase):
             def run(cmd, **kwargs):
                 version = {
                     "wasm-bindgen": pins["wasm-bindgen-cli"]["version"],
-                    "tool": "0.28.2 version 132",
+                    "esbuild": "0.28.2", "wasm-opt": "version 132",
                     "worker-build": pins["worker-build"]["version"],
                 }[Path(cmd[0]).name]
                 return mock.Mock(stdout=version)
@@ -163,6 +167,55 @@ class ManifestAndLocks(unittest.TestCase):
                 [(name, pins[name]) for name in ("worker-build", "wasm-bindgen-cli")],
             )
             self.assertIn("WASM_OPT_BIN=", (root / "env").read_text())
+
+    def adopt_env(self, tmp, versions=None, build=True):
+        pins, _ = wt.select_profile(wt.load_pins(), "stream")
+        root = Path(tmp) / "worker-tools-stream"
+        versions = versions or {"wasm-bindgen": pins["wasm-bindgen-cli"]["version"], "esbuild": "0.28.2",
+                                "wasm-opt": "version 132", "worker-build": pins["worker-build"]["version"]}
+        if build:
+            (root / "installed/bin").mkdir(parents=True)
+            for name in versions:
+                (root / "installed/bin" / name).write_text("")
+                (root / "installed/bin" / name).chmod(0o755)
+        env = {**GOOD_ENV, "RUNNER_TEMP": tmp, "GITHUB_ENV": f"{tmp}/env", "GITHUB_PATH": f"{tmp}/path"}
+        run = lambda cmd, **kwargs: mock.Mock(stdout=versions[Path(cmd[0]).name])  # noqa: E731
+        return env, run, root
+
+    def test_adopt_reverifies_prepared_tools_and_exposes_them(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(wt, "require_actions") as actions:
+            env, run, root = self.adopt_env(tmp)
+            wt.adopt(env, run=run, profile="stream")
+            actions.assert_called_once_with(env)
+            self.assertEqual(Path(tmp, "env").read_text(), "".join(
+                f"{name}={root}/installed/bin/{tool}\n" for name, tool in (
+                    ("WASM_BINDGEN_BIN", "wasm-bindgen"), ("ESBUILD_BIN", "esbuild"), ("WASM_OPT_BIN", "wasm-opt"))
+            ) + f"XDG_CACHE_HOME={root}/empty-cache\n")
+            self.assertEqual(Path(tmp, "path").read_text(), f"{root}/installed/bin\n")
+            self.assertEqual(list((root / "empty-cache").iterdir()), [])
+
+    def test_adopt_refuses_missing_tools(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(wt, "require_actions"):
+            env, run, _ = self.adopt_env(tmp, build=False)
+            with self.assertRaisesRegex(ValueError, "prepared worker tools are missing"):
+                wt.adopt(env, run=run, profile="stream")
+            self.assertFalse(Path(tmp, "env").exists())
+
+    def test_adopt_refuses_wrong_versions(self):
+        pins, _ = wt.select_profile(wt.load_pins(), "stream")
+        good = {"wasm-bindgen": pins["wasm-bindgen-cli"]["version"], "esbuild": "0.28.2",
+                "wasm-opt": "version 132", "worker-build": pins["worker-build"]["version"]}
+        for tool in good:
+            with (self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp,
+                  mock.patch.object(wt, "require_actions")):
+                env, run, _ = self.adopt_env(tmp, {**good, tool: "0.0.1"})
+                with self.assertRaisesRegex(ValueError, "version disagrees"):
+                    wt.adopt(env, run=run, profile="stream")
+                self.assertFalse(Path(tmp, "env").exists())
+
+    def test_adopt_refuses_outside_actions(self):
+        with self.assertRaises(RuntimeError):
+            wt.adopt({}, run=lambda *a, **k: self.fail("ran a tool"))
 
     def test_repository_locks_agree(self):
         manifest = wt.load_pins()

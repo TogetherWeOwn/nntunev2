@@ -3,6 +3,7 @@
 
 Usage:
   worker_tools.py install [repair|stream]
+  worker_tools.py adopt [repair|stream]
   worker_tools.py check-build <worker-build-log> [repair|stream]
 
 Pins live in .github/worker-toolchain.json, the single manifest. The install and
@@ -11,6 +12,8 @@ uses the same pins. Repair and Stream share a profile with different pins.
 
 worker-build resolves each tool from a <NAME>_BIN override first, then its
 cache, then a download. `check-build` proves every build used the overrides.
+`adopt` re-verifies tools that an earlier job of the same run installed and
+extracted under RUNNER_TEMP, then exposes them exactly as `install` does.
 """
 
 from __future__ import annotations
@@ -262,19 +265,29 @@ def install(env=os.environ, dl=download, run=subprocess.run, profile: str = "ord
     require_actions(env)
     pins, workers = select_profile(load_pins(), profile)
     check_locks(pins, workers=workers)
-    root_name = "worker-tools" if profile == "ordinary" else f"worker-tools-{profile}"
-    root = Path(env["RUNNER_TEMP"]) / root_name
+    root = tool_root_for(env, profile)
     root.mkdir()  # A reused or nonempty root is not admissible.
     tool_root = root / "installed"
     for name in ("worker-build", "wasm-bindgen-cli"):
         install_crate(name, pins[name], dl, root, tool_root, run)
         print(f"verified {name} {pins[name]['version']} crate sha256", flush=True)
-    wasm_opt = install_wasm_opt(pins, dl, root, tool_root)
-    esbuild = install_esbuild(pins, dl, root, tool_root)
+    install_wasm_opt(pins, dl, root, tool_root)
+    install_esbuild(pins, dl, root, tool_root)
+    activate(env, pins, root, run)
+
+
+def tool_root_for(env, profile: str) -> Path:
+    root_name = "worker-tools" if profile == "ordinary" else f"worker-tools-{profile}"
+    return Path(env["RUNNER_TEMP"]) / root_name
+
+
+def activate(env, pins: dict, root: Path, run=subprocess.run) -> None:
+    """Verify every installed tool against the pins, then expose it to later steps."""
+    tool_root = root / "installed"
     paths = {
         "WASM_BINDGEN_BIN": tool_root / "bin/wasm-bindgen",
-        "ESBUILD_BIN": esbuild,
-        "WASM_OPT_BIN": wasm_opt,
+        "ESBUILD_BIN": tool_root / "bin/esbuild",
+        "WASM_OPT_BIN": tool_root / "bin/wasm-opt",
     }
     expected = {
         "WASM_BINDGEN_BIN": pins["wasm-bindgen-cli"]["version"],
@@ -288,8 +301,10 @@ def install(env=os.environ, dl=download, run=subprocess.run, profile: str = "ord
         print(f"{name}: {result.stdout.strip()}", flush=True)
         if not version_matches(result.stdout, expected[name]):
             raise ValueError("tool executable version disagrees with selection")
-    built = run([str(tool_root / "bin/worker-build"), "--version"],
-                check=True, capture_output=True, text=True)
+    worker_build = tool_root / "bin/worker-build"
+    if not worker_build.is_absolute() or not os.access(worker_build, os.X_OK):
+        raise ValueError("worker-build is not an absolute executable")
+    built = run([str(worker_build), "--version"], check=True, capture_output=True, text=True)
     if not version_matches(built.stdout, pins["worker-build"]["version"]):
         raise ValueError("worker-build version disagrees with selection")
     cache = root / "empty-cache"
@@ -300,6 +315,17 @@ def install(env=os.environ, dl=download, run=subprocess.run, profile: str = "ord
         output.write(f"XDG_CACHE_HOME={cache}\n")
     with open(env["GITHUB_PATH"], "a") as output:
         output.write(str(tool_root / "bin") + "\n")
+
+
+def adopt(env=os.environ, run=subprocess.run, profile: str = "ordinary") -> None:
+    """Re-verify tools another job of this run installed and extracted here."""
+    require_actions(env)
+    pins, workers = select_profile(load_pins(), profile)
+    check_locks(pins, workers=workers)
+    root = tool_root_for(env, profile)
+    if not (root / "installed").is_dir():
+        raise ValueError("prepared worker tools are missing")
+    activate(env, pins, root, run)
 
 
 def check_build(log_path: str, env=os.environ) -> None:
@@ -328,11 +354,11 @@ def check_build(log_path: str, env=os.environ) -> None:
 
 
 def main(argv: list[str]) -> int:
-    install_args = argv[1:] in (["install"], ["install", "stream"], ["install", "repair"])
+    install_args = argv[1:2] in (["install"], ["adopt"]) and argv[2:] in ([], ["stream"], ["repair"])
     check_args = argv[1:2] == ["check-build"] and (
         len(argv) == 3 or (len(argv) == 4 and argv[3] in ("repair", "stream"))
     )
-    repair_profile = argv[1:] == ["install", "repair"] or (check_args and len(argv) == 4 and argv[3] == "repair")
+    repair_profile = argv[2:] == ["repair"] and install_args or (check_args and len(argv) == 4 and argv[3] == "repair")
     if (install_args or check_args) and not repair_profile:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from worker_rust_provenance import check_lock_identity, verify_rust_toolchain
@@ -340,10 +366,7 @@ def main(argv: list[str]) -> int:
         check_lock_identity(pins)
         verify_rust_toolchain(pins)
     if install_args:
-        if len(argv) == 2:
-            install()
-        else:
-            install(profile=argv[2])
+        (install if argv[1] == "install" else adopt)(profile=argv[2] if len(argv) == 3 else "ordinary")
     elif check_args:
         check_build(argv[2])
     else:

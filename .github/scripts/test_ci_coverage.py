@@ -85,7 +85,8 @@ class CoverageTests(unittest.TestCase):
             base = git("rev-parse", "HEAD")
             ci = SYNTHETIC_CI.replace
             # Any ci.yml change also runs the suites whose tests read ci.yml.
-            READ = CI_READERS
+            # The release-build legs also select the job that prepares their tools.
+            READ = CI_READERS | NEEDS["worker-release-builds"]
             for files, includes, excludes, *change in (
                 (["docs/safe.md", "LICENSE"], [], SELECTABLE),
                 (["workers/stream/src/api_error.rs"], ["rust-wasm", "rust-test", "rust-mb"], WEB),
@@ -97,8 +98,8 @@ class CoverageTests(unittest.TestCase):
                  WEB | {"billing-pool-fixture", "mb-import", "mb-import-etl",
                         "repair-container", "rust-repair", "transcode-container", "rust-transcode"}),
                 (["apps/web/tests/new.spec.ts", "apps/web/src/routes/(app)/[id]/+page.svelte"], WEB, BACKEND),
-                (["apps/web/package.json", "apps/web/pnpm-lock.yaml"], WEB | {"worker-release-builds"},
-                 (BACKEND - {"worker-release-builds"}) | {"billing-pool-fixture"}),
+                (["apps/web/package.json", "apps/web/pnpm-lock.yaml"], WEB | {"worker-release-builds", "worker-tools"},
+                 (BACKEND - {"worker-release-builds", "worker-tools"}) | {"billing-pool-fixture"}),
                 (["migrations/9999_synthetic.sql"], ["api-migrations", "mb-import", "worker-release-builds"], WEB),
                 (["workers/ingest/src/new.rs", "apps/web/src/new.ts"],
                  ["api", "api-migrations", "rust-ingest", "rust-test", "rust-mb", "web-checks"], []),
