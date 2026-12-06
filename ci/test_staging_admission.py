@@ -897,8 +897,6 @@ class DraftPrivateContractTests(Base):
         self.assertEqual(coverage, dict.fromkeys(self.CASES, "passed") | {"seek": "incomplete"})
         self.assertNotIn(reason, json.dumps(receipt))
 
-class PrivateEvidenceMapTests(unittest.TestCase):
-    pass
 class ProduceTests(Base):
     def test_identity_properties_must_come_from_the_designated_ordinary_cases(self):
         xml = make_junit()

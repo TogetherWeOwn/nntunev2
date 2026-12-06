@@ -282,8 +282,5 @@ class S3SignerTest(unittest.TestCase):
         )
 
 
-class CommittedManifestTest(unittest.TestCase):
-    """The real album manifest in this directory must load and list 4 tracks."""
-
 if __name__ == "__main__":
     unittest.main()
