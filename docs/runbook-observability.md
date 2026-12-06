@@ -165,7 +165,7 @@ The generated config disables consumer observability/logs/invocation logs/traces
 workers.dev and preview URLs; it has no routes and only the `v1` SQLite
 `ErrorRateAlerts` migration. Verification lists every namespace page, matches the
 binding's namespace ID/class/script, and rejects unexpected bindings or enabled
-logging. The required `tail-projection` CI job executes the same freeze guard and
+logging. The required `release-checks` CI job executes the same freeze guard and
 offline rejection fixtures. The verifier prints IDs and binding names, not values.
 A verification failure happens **after deployment**: it does not automatically
 undo a serving version. Do not rerun a failed deployment as a diagnostic shortcut.

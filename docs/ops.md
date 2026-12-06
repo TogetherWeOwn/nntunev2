@@ -192,11 +192,7 @@ consumer removal and data-retention checks.
   (`A 135.148.42.223`, `AAAA`) were deleted and v2 replaces v1 on this
   hostname now. The v1 service is not in use; there is nothing to
   preserve.
-- Prod hostname `nntune.com` (decided 2026-10-21, repo variable
-  `PRODUCTION_DOMAIN`; no record yet): the apex attaches to the web
-  prod Worker after the staging end-to-end run passes on the new
-  hostname, with `www` redirecting to the apex (see the production
-  seed precondition).
+- After the public edge cutover, both production hosts serve the homepage. Sign-in and other `www` page requests use the apex. Confirm owner enrollment and `401 invalid_invite` before dispatching `open_public_edge=true`. The apex policy disables Access enforcement and preserves the original policies. Then set the repo variable `PRODUCTION_PUBLIC_EDGE_OPEN=true` to start the scheduled public smoke. Use `recover-public-edge` with the accepted SHA, after clearing that variable, to restore Access and remove the cutover's `www` records before withdrawing the first-launch apex.
 
 UNDO: API `DELETE /zones/<zone>/dns_records/<record_id>` for the
 superseded `v2-staging` placeholder only, after cutover verification;
@@ -1000,7 +996,7 @@ Binding names are chosen in Worker configs; resource names must match this table
 | Repair service (ingest `REPAIR_CONTAINER` target) | `nntune-repair-staging` | `nntune-repair` |
 | Transcode service (ingest `TRANSCODE_CONTAINER` target) | `nntune-transcode-staging` | `nntune-transcode` |
 | MB service (ingest `MB_API` target; per-env `name` committed in `workers/mb/wrangler.toml:24,:61,:80`) | `nntune-mb-staging` | `nntune-mb-production` |
-| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` (decided 2026-10-21; apex attach after staging E2E PASS, `www` redirects to apex) |
+| Hostname | `staging.nntune.com` (+ Access; web catch-all + api `/v1/*`, `/healthz`, `/api/library` and `/api/test-codes` routes) | `nntune.com` and `www.nntune.com` serve the public home after the public edge cutover. Other `www` page requests use the apex. |
 | App Hyperdrive variable | `HYPERDRIVE_ID_STAGING` | `HYPERDRIVE_ID_PROD` |
 | App PlanetScale branch / PostgreSQL database | `nntunev2` / `main` / `nntunev2_staging` | same `main` cluster / currently `postgres`; clean launch DB deferred |
 | MB Hyperdrive variable | `HYPERDRIVE_ID_MB` unset; MB unavailable | MB lane not enabled; shared mirror is intended topology only |
@@ -1413,6 +1409,27 @@ plan's `max_concurrent_streams`. To disarm, unset the variable and push.
 Keep the custom domain attached while `ART_STAGING_ENABLED=true`; detach it
 only after an art-disarmed staging API deploy has succeeded.
 
+### Paid billing staging (Stripe test mode)
+
+Set the repository variables `PAID_BILLING_STAGING_ENABLED=true` and
+`STRIPE_PORTAL_CONFIGURATION_STAGING=bpc_...` to arm the
+[paid-invite journey](paid-invite-acceptance.md) on staging. The next protected
+`deploy.yml` push deploys the staging API with `INVITES_REQUIRED = "true"`,
+`PAID_INVITE_BILLING = "1"` and that test portal configuration. An empty or
+`false` arm leaves all three unset; any other arm value, or an arm without a
+`bpc_` id, fails the job before a config is written. Nothing here selects live
+mode: the Worker accepts only `sk_test_` keys and refuses live objects.
+
+The operator puts `STRIPE_SECRET_KEY` (test mode) and `STRIPE_WEBHOOK_SECRET`
+in the staging API Worker's secret custody; the deploy never writes them. Put
+them in place and seed `plan_prices` before setting the arm: without the
+secrets, purchases refuse per request and the hourly reconcile logs
+`paid invite reconcile did not complete` each hour. Arming also turns on the
+paid plan list, the paid webhook handler and `canChangePlan: false` for staging
+accounts. Signup is already invite-only. To disarm, unset the arm variable and
+push. Production workflows never set these; production billing needs its own
+reviewed live-mode slice.
+
 ### LRCLIB lyrics takedown
 
 Verify the [approved clean database and production Hyperdrive target](#planetscale-postgres).
@@ -1641,6 +1658,20 @@ run's approval check in step 3 and record verified seed readback on completion.
 The release outcome stays pending until the existing release procedure has
 complete evidence. See the [first private release handoff](#first-private-release-handoff).
 
+### Maintenance page releases after first launch
+
+The styled candidate is `ci/production-maintenance/release-worker.mjs`.
+Rehearsals of older commits without that module use the pinned first-launch `worker.mjs`.
+Dispatch `deploy-production-maintenance` on protected `main` with the full candidate SHA.
+Both `test` (disposable workers.dev) and `staging` (existing `nntune-maintenance-staging`)
+verify the 503 and restore the seed. `deploy` needs `PRODUCTION_DEPLOY_ENABLED=true` and serves maintenance at 100%.
+Exclude other Worker and route writers through readback. In the production Environment, pin
+`PRODUCTION_MAINTENANCE_RELEASE_SHA`, `PRODUCTION_MAINTENANCE_RELEASE_MODE=deploy` and
+`PRODUCTION_MAINTENANCE_BASE_DEPLOYMENT` (the current deployment ID).
+Record the resulting deployment ID. To roll back, retain the SHA and baseline, set the mode to
+`rollback` and pin that deployed ID in `PRODUCTION_MAINTENANCE_LIVE_DEPLOYMENT`.
+Verify restored health and clear the pins before app promotion. Reconcile ambiguous writes against provider history.
+
 ### Production Worker secret-shape gate
 
 The production lane allows the Worker name and the reviewed observability
@@ -1770,6 +1801,10 @@ temporary production Environment authority that is withdrawn afterwards.
    deploy run whose Web and API deploy steps, journey and evidence gate passed in
    order. No other staging writer may finish after those deploys start, and
    staging must still serve the SHA, so promote before the next main push.
+   A release also accepts a push deploy run that failed only at the journey
+   job's `Enforce staging cold-load CWV` step, after the journey and its
+   evidence gate passed, with every other job successful or skipped. Any other
+   failure refuses.
    The admission gate accepts `staging_restoration_run_id` when a comparison
    failed to restore itself. Use the same-SHA protected `restore` dispatch
    that completed after the comparison, then rerun all jobs on the staging

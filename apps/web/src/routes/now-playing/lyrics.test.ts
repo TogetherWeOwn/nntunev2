@@ -1,4 +1,4 @@
-import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 import { createPlayerController } from '#lib/player/controller.svelte.js';
 import { createCurrentTrackFavorite } from '#lib/player/currentTrackFavorite.svelte.js';
 import type { TrackLyrics } from '#lib/player/LyricsPanel.svelte';
@@ -11,7 +11,7 @@ import NowPlaying from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({ afterNavigate: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { state: {} } }));
-vi.mock('#lib/player/AppPlayer.svelte', () => ({ getAppPlayer: vi.fn() }));
+vi.mock('#lib/player/appPlayerContext.js', () => ({ getAppPlayer: vi.fn() }));
 
 // These tracks deliberately share display metadata: only the selected ID counts.
 const tracks: Track[] = ['first', 'second'].map((id) => ({
@@ -41,8 +41,10 @@ function supplied(trackId: string, ...texts: string[]): TrackLyrics {
 	};
 }
 
+const lyricSummary = /<summary\b[^>]*>(?:<!--[^>]*-->|<svg\b[^>]*aria-hidden="true"[^>]*>.*?<\/svg>|\s)*Lyrics<\/summary>/s;
+
 function expectNoLyrics(body: string) {
-	expect(body).not.toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
+	expect(body).not.toMatch(lyricSummary);
 }
 
 it('omits Lyrics without a matching non-empty result', () => {
@@ -61,9 +63,10 @@ it('renders supplied lines in order as text in a closed native disclosure', () =
 	const html = body(
 		supplied('first', 'Paper moon', '', '<em>Blue signal\nNorth window</em>', 'Last mirror')
 	);
-	const [, attributes = '', content = ''] = html.match(/<details\b([^>]*)>\s*(<summary\b[^>]*>Lyrics<\/summary>.*?)<\/details>/s) ?? [];
+	const [, attributes = '', content = ''] = [...html.matchAll(/<details\b([^>]*)>(.*?)<\/details>/gs)]
+		.find(([, , panel]) => lyricSummary.test(panel)) ?? [];
 	expect(attributes).not.toMatch(/\sopen\b/);
-	expect(content).toMatch(/<summary\b[^>]*>Lyrics<\/summary>/);
+	expect(content).toMatch(lyricSummary);
 	const list = content.match(/<ol\b[^>]*>(.*?)<\/ol>/s)?.[1] ?? '';
 	expect(Array.from(list.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs), ([, text]) => text)).toEqual([
 		'Paper moon',

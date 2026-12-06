@@ -40,11 +40,10 @@ pub mod art;
 use api_error::ApiError;
 
 pub mod replication;
+#[cfg(any(not(target_arch = "wasm32"), feature = "snapshot-spike"))]
 pub mod snapshot;
 
-/// Backend selector var. Unset (every deployed environment) keeps the
-/// Hyperdrive repository; `r2snapshot` routes to the phase 0 spike backend
-/// ([`snapshot`]), which only the spike measurement Worker sets.
+/// Backend selector for the retired R2 snapshot benchmark.
 pub const MB_BACKEND_VAR: &str = "MB_BACKEND";
 pub const MB_BACKEND_R2_SNAPSHOT: &str = "r2snapshot";
 
@@ -3047,7 +3046,10 @@ async fn dispatch(
             .ok()
             .as_deref(),
     ) {
+        #[cfg(any(not(target_arch = "wasm32"), feature = "snapshot-spike"))]
         return snapshot::spike_fetch(req, env).await;
+        #[cfg(all(target_arch = "wasm32", not(feature = "snapshot-spike")))]
+        return http_layer::not_found(&req, &env).await;
     }
     if req.path() == "/internal/art/colors" {
         return match art::colors(&req, &env).await {

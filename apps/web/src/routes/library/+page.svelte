@@ -5,15 +5,13 @@
 	import { page } from '$app/state';
 	import { buildShareQuery, resolveShareTarget } from '#lib/player/shareTimestamp.js';
 	import { createQueueShare } from '#lib/player/queueShare.js';
-	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import type { FavoriteWrite } from '#lib/player/currentTrackFavorite.svelte.js';
 	import { createFavoritesExport } from './favoritesExport.js';
 	import { projectInteractionIds, survivingInteractionIds } from './interactionSelection.js';
 	import { selectedRowRecoveryIds } from './selectedRowRecovery.js';
 	import TrackRows from './TrackRows.svelte';
-	import CollectionBrowser from '#lib/library/CollectionBrowser.svelte';
 	import { memberAlbums } from '#lib/library/member-albums.js';
-	import AlbumWorkbench from './AlbumWorkbench.svelte';
 	import Icon from '#lib/design/Icon.svelte';
 	import type { CollectionFilter } from '#lib/library/collections.js';
 	import {
@@ -69,13 +67,14 @@
 		toggleSelected
 	} from '#lib/library/selection.js';
 	import { clearSignedInEmail } from '#lib/signed-in-email.js';
-	import PlayerQueue from '#lib/player/PlayerQueue.svelte';
+	import type PlayerQueue from '#lib/player/PlayerQueue.svelte';
+	import QueueFilter from '#lib/player/QueueFilter.svelte';
+	import ShuffleUpcoming from '#lib/player/ShuffleUpcoming.svelte';
 	import Artwork from '#lib/player/Artwork.svelte';
 	import LibraryQueueHost from './LibraryQueueHost.svelte';
-	import ContextMenu from '#lib/interactions/ContextMenu.svelte';
+	import type ContextMenu from '#lib/interactions/ContextMenu.svelte';
 	import { contextMenu, menuAt, unavailablePlaylistAction, type MenuRequest, type MenuAction } from '#lib/interactions/context-menu.js';
-	import { startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
-	import SelectionExport from '#lib/library/SelectionExport.svelte';
+	import { activeTrackDrag, droppedTrackDrag, startTrackDrag, endTrackDrag } from '#lib/interactions/track-drag.js';
 	import QueueExport from '#lib/player/QueueExport.svelte';
 	import {
 		addTrack,
@@ -166,6 +165,7 @@
 	let staleAt: string | null = $state(null);
 	let recoveredFromStale = $state(false);
 	let loading = $state(true);
+	let initialListingSettled = $state(false);
 	let loadError: string | null = $state(null);
 	let libraryUnavailable = $state(false);
 	let retainedQueueWithoutListing = $state(false);
@@ -278,6 +278,41 @@
 	 */
 	let queueFilterQuery = $state('');
 	let playerQueue = $state<ReturnType<typeof PlayerQueue>>();
+	let QueueView = $state.raw<typeof PlayerQueue>();
+	let queueLoadFailed = $state(false);
+	$effect(() => {
+		// Once mounted, the panel owns focus recovery when the last row is cleared.
+		if (!queue.tracks.length || QueueView) return;
+		let current = true;
+		queueLoadFailed = false;
+		void import('#lib/player/PlayerQueue.svelte').then(async ({ default: view }) => {
+			if (!current) return;
+			const active = document.activeElement;
+			const target = ['#queue-filter-input', '#queue-filter-input + button', '[data-queue-heading]']
+				.find((selector) => active?.matches(selector));
+			QueueView = view;
+			await tick();
+			if (target && shareAlive && !active?.isConnected && document.activeElement === document.body) {
+				document.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+			}
+		}, () => { if (current) queueLoadFailed = true; });
+		return () => { current = false; };
+	});
+	const queuePending = $derived(queue.tracks.length > 0 && !QueueView);
+	function dragOverEmptyQueue(event: DragEvent): void {
+		const drag = activeTrackDrag(event);
+		if (listingUnavailable || drag?.queue !== null) return;
+		event.preventDefault();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+	}
+
+	function dropOnEmptyQueue(event: DragEvent): void {
+		const drag = droppedTrackDrag(event);
+		if (listingUnavailable || drag?.queue !== null) return;
+		event.preventDefault();
+		insertQueuedIds(drag.ids, null);
+		endTrackDrag();
+	}
 	const showQueue = $derived(queue.tracks.length > 0 || retainedQueueWithoutListing || (!libraryUnavailable && items.length > 0));
 	/**
 	 * True only when a refresh starts while the filter input holds focus.
@@ -348,7 +383,33 @@
 	const copyFavoritesText = favoritesExport.copy;
 	const downloadFavoritesM3U = favoritesExport.downloadM3U;
 
-	let trackMenu = $state<MenuRequest | null>(null);
+	let trackMenu = $state.raw<MenuRequest | null>(null);
+	let TrackMenu = $state.raw<typeof ContextMenu>();
+	$effect(() => {
+		const request = trackMenu;
+		if (!request || TrackMenu) return;
+		const pending = new AbortController();
+		const cancel = () => { if (trackMenu === request) trackMenu = null; };
+		const options = { capture: true, signal: pending.signal };
+		document.addEventListener('focusin', cancel, options);
+		document.addEventListener('pointerdown', cancel, options);
+		document.addEventListener('keydown', (event) => { if (event.key === 'Escape') cancel(); }, options);
+		void import('#lib/interactions/ContextMenu.svelte').then(({ default: menu }) => {
+			if (pending.signal.aborted || trackMenu !== request) return;
+			if (request.invoker.getClientRects().length) TrackMenu = menu;
+			else cancel();
+		}, () => {
+			if (pending.signal.aborted || trackMenu !== request) return;
+			cancel();
+			announceBrowse('Could not open track actions. Reload to try again.');
+		});
+		return () => pending.abort();
+	});
+	// Warm the menu after hydration: the lazy queue view shares this module,
+	// so a cold queue never waits on it and a first menu usually opens at once.
+	$effect(() => {
+		void import('#lib/interactions/ContextMenu.svelte').then(({ default: menu }) => { TrackMenu ??= menu; }, () => {});
+	});
 	let libraryStorage: ReturnType<typeof browserStorage> = null;
 	let librarySession: LibraryRefreshUpdate['accountSession'];
 
@@ -411,6 +472,7 @@
 				!state.libraryUnavailable && !state.loadError;
 			staleAt = state.staleAt;
 			loading = state.loading;
+			if (!loading) initialListingSettled = true;
 			loadError = state.loadError;
 			libraryUnavailable = state.libraryUnavailable;
 			// Keep the empty focus target even if the last queued row is removed during a retry.
@@ -1768,13 +1830,22 @@
 		</section>
 	{/if}
 	{#if memberAlbumView}
-		<AlbumWorkbench {albums} favorites={favoriteTracks} {density} bind:query={albumQuery}
-			onchangeDensity={onDensityChange} showTracks={() => { collectionFilter = 'tracks'; }}
-			play={(tracks) => void playLibraryItems(tracks)} add={appendInteractionIds} like={(ids) => favoriteInteractionIds(ids, false, false)} />
+		{#await import('./AlbumWorkbench.svelte') then { default: AlbumWorkbench }}
+			<AlbumWorkbench {albums} favorites={favoriteTracks} {density} bind:query={albumQuery}
+				onchangeDensity={onDensityChange} showTracks={() => { collectionFilter = 'tracks'; }}
+				play={(tracks) => void playLibraryItems(tracks)} add={appendInteractionIds} like={(ids) => favoriteInteractionIds(ids, false, false)} />
+		{:catch}
+			<p role="alert">Could not load your albums.</p>
+			<button class="nt-button" type="button" onclick={() => { collectionFilter = 'tracks'; }}>Show tracks</button>
+		{/await}
 		<p class="nt-visually-hidden" aria-live="polite">{favoritesAnnouncement}</p>
 	{:else if collectionFilter !== 'tracks' && collectionFilter !== 'saved-albums' && (collectionReceipt || requiresSignIn)}
-		<CollectionBrowser filter={collectionFilter} {requiresSignIn}
-			runIfCurrent={collectionReceipt} accountSession={collectionAccount} reverify={refreshFromButton} />
+		{#await import('#lib/library/CollectionBrowser.svelte') then { default: CollectionBrowser }}
+			<CollectionBrowser filter={collectionFilter} {requiresSignIn}
+				runIfCurrent={collectionReceipt} accountSession={collectionAccount} reverify={refreshFromButton} />
+		{:catch}
+			<p role="alert">Could not load your collections.</p>
+		{/await}
 	{:else if !showingTracks && (loading ? items.length > 0 : libraryUnavailable || staleAt)}
 		{#if loading}
 			<p role="status">Loading your library…</p>
@@ -2164,7 +2235,11 @@
 				>
 					Append selected
 				</button>
-				<SelectionExport {items} {selectedIds} />
+				{#await import('#lib/library/SelectionExport.svelte') then { default: SelectionExport }}
+					<SelectionExport {items} {selectedIds} />
+				{:catch}
+					<p role="alert">Could not load selection export.</p>
+				{/await}
 				<p aria-live="polite" aria-atomic="true" role={appendFeedback ? 'status' : undefined}
 					data-testid={appendFeedback ? 'append-result' : undefined}
 					class:nt-visually-hidden={!appendFeedback}>{appendFeedback}</p>
@@ -2222,7 +2297,7 @@
 		{:else}<p>Queue is empty</p>{/each}
 	{/snippet}
 	<LibraryQueueHost bind:this={queueHost} overview={memberAlbumView ? queueOverview : undefined} {overviewToggle} available={showQueue} {density} dismissMenu={() => playerQueue?.dismissTrackMenu()}>
-		{#if showQueue}
+		{#if showQueue && QueueView}
 			<!--
 				The queue panel stays mounted across background refreshes (its
 				rows remain readable while the new list loads), but its four
@@ -2231,7 +2306,7 @@
 				pin with an unfiltered role query. Content, controls and
 				focus are untouched; the roles return with the fresh list.
 			-->
-			<PlayerQueue
+			<QueueView
 				bind:this={playerQueue}
 				state={queue}
 				announcement={player.queueAnnouncement.text}
@@ -2262,6 +2337,33 @@
 				onkeepcurrentandupcoming={trimPreviousTracks}
 				onclearupcoming={trimUpcomingTracks}
 			/>
+		{:else if showQueue}
+			<h2 tabindex="-1" data-queue-heading>Queue</h2>
+			{#if queuePending && queueLoadFailed}
+				<p role="alert">Could not load the queue controls. Reload to try again.</p>
+			{:else}
+				<p data-testid="now-playing" role={!loading ? 'status' : undefined}>
+					{queuePending ? 'Loading queue…' : 'Queue is empty'}
+				</p>
+			{/if}
+			{#if !queuePending}<p data-testid="queue-position">Queue selection: Queue is empty</p>{/if}
+			<p data-testid="queue-announcement" role={!loading ? 'status' : undefined}>
+				{#key player.queueAnnouncement.version}{player.queueAnnouncement.text}{/key}
+			</p>
+			<button type="button" data-testid="player-next" disabled>Next</button>
+			<button type="button" data-testid="queue-reveal-current" disabled>Show current track</button>
+			<ShuffleUpcoming state={queue} liveRegions={!loading} />
+			<QueueFilter bind:filterQuery={queueFilterQuery} />
+			{#if !queuePending}<p data-testid="queue-filter-count" role={!loading ? 'status' : undefined}>
+					0 of 0 tracks
+				</p>{/if}
+			<ol class="nt-empty-queue" aria-label="Playback queue" data-testid="queue-drop-target"
+				data-accepts-tracks="" ondragover={dragOverEmptyQueue} ondrop={dropOnEmptyQueue}></ol>
+			<button type="button" disabled>Keep current and upcoming</button>
+			<button type="button" disabled>Clear upcoming</button>
+			{#if !queuePending}<p data-testid="queue-empty-focus" tabindex="-1">Queue is empty</p>{/if}
+			<button type="button" disabled>Clear queue</button>
+			<p data-testid="queue-confirm-feedback" aria-live={!loading ? 'polite' : undefined}></p>
 		{/if}
 		{@render queueShareFeedback()}
 		{#if showQueue}<QueueExport {queue} authGeneration={queueExportAuthGeneration} {loading} />{/if}
@@ -2279,15 +2381,16 @@
 		</button>
 	{/if}
 
-	<!-- Contract placeholders from main: usage-meter deliberately carries no
-		role so the offline/timeout specs' zero-status assertions still hold;
-		the smoke contract pins it by testid. -->
-	<section aria-label="Usage">
-		<h2>Usage</h2>
-		<p data-testid="usage-meter">
-			Usage information is not available yet.
-		</p>
-	</section>
+	{#if initialListingSettled}
+		<!-- The listing grows above Usage on first load. Mount Usage at its
+			final position, then keep it visible through refreshes. -->
+		<section aria-label="Usage">
+			<h2>Usage</h2>
+			<p data-testid="usage-meter">
+				Usage information is not available yet.
+			</p>
+		</section>
+	{/if}
 
 	{#if overLimit}
 		<p data-testid="plan-limit-notice" role="alert">
@@ -2308,9 +2411,9 @@
 	{/if}
 </main>
 
-{#if trackMenu}
+{#if trackMenu && TrackMenu}
 	{#key trackMenu}
-		<ContextMenu request={trackMenu} onclose={() => (trackMenu = null)} />
+		<TrackMenu request={trackMenu} onclose={() => (trackMenu = null)} />
 	{/key}
 {/if}
 
@@ -2330,6 +2433,8 @@
 {/snippet}
 
 <style>
+	.nt-empty-queue { min-height: 48px; }
+	:global(html[data-track-dragging='library']) .nt-empty-queue { outline: 2px dashed var(--nt-accent); }
 	.queue-preview { display: flex; align-items: center; gap: .52rem; inline-size: 100%; padding: .42rem; border: 1px solid transparent; border-radius: .51rem; background: transparent; color: var(--nt-fg); text-align: start; cursor: pointer; }
 	.queue-preview.current { background: var(--nt-accent-tint); border-color: color-mix(in srgb, var(--nt-accent) 25%, var(--nt-border)); }
 	.queue-preview:hover { background: var(--nt-surface-hover); }

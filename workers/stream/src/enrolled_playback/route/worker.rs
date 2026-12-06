@@ -23,13 +23,14 @@ pub(crate) async fn serve(
     secret: String,
 ) -> Result<Response> {
     let now = || UNIX_EPOCH + Duration::from_millis(Date::now().as_millis());
-    let Ok((grant, _)) = grant::verify_private(
+    let Ok(verified) = grant::verify_private(
         request.token.as_deref().unwrap_or(""),
         secret.as_bytes(),
         Date::now().as_millis() / 1000,
     ) else {
         return api_error_response(&ApiError::unauthorized(), None);
     };
+    let (grant, _) = &verified;
     let mut control = WorkerOriginalControl::until(grant.exp_unix, &req)?;
     let observation = ReadObservation::from_env(&env, &req, &grant.track_id).map(Rc::new);
     let (ready, response) = oneshot::channel();
@@ -43,9 +44,9 @@ pub(crate) async fn serve(
         let mut ready = Some(ready);
         let mut delivered = None;
         let result = {
-            let play = super::serve(
+            let play = super::serve_verified(
                 &request,
-                secret.as_bytes(),
+                verified,
                 source.as_ref(),
                 now,
                 |range| {

@@ -7,12 +7,9 @@
 	import Artwork from '#lib/player/Artwork.svelte';
 	import FormatBadge, { sourceIsFlac } from '#lib/player/FormatBadge.svelte';
 	import PlaybackView from '#lib/player/AudioPlaybackView.svelte';
-	import { getAppPlayer } from '#lib/player/AppPlayer.svelte';
+	import { getAppPlayer } from '#lib/player/appPlayerContext.js';
 	import PlayerTransport from '#lib/player/PlayerTransport.svelte';
 	import PlayerSeek from '#lib/player/PlayerSeek.svelte';
-	import PlaybackSpeedControl from '#lib/player/PlaybackSpeedControl.svelte';
-	import SleepTimerControls from '#lib/player/SleepTimerControls.svelte';
-	import CurrentTrackFavorite from '#lib/player/CurrentTrackFavorite.svelte';
 	import LyricsPanel, { type TrackLyrics } from '#lib/player/LyricsPanel.svelte';
 	import { currentTrack, shuffleUpcoming } from '#lib/player/queue.js';
 	import { getShellAppearance } from '#lib/shell/appearance.js';
@@ -22,13 +19,26 @@
 
 	const player = getAppPlayer();
 	const appearanceControl = getShellAppearance()?.();
-	const { queue, media, currentFavorite } = player;
+	const { queue, media } = player;
 	const { absoluteSeek, playbackStatus, repeat, speed, sleepTimer } = media;
 	const speedState = speed.state;
 	const track = $derived(currentTrack($queue));
 	const streamUrl = $derived(player.streamFor(track));
+	const hasPlaybackControls = $derived(Boolean(track && (streamUrl || player.privateListening)));
 	const lossless = $derived(sourceIsFlac(streamUrl));
 	const artist = $derived(track ? displayArtist(track) : null);
+	let controls = $state.raw<typeof import('#lib/player/appPlayerControls.js')>();
+	let controlsUnavailable = $state(false);
+	$effect(() => {
+		if (!hasPlaybackControls || controls) return;
+		controlsUnavailable = false;
+		let active = true;
+		void import('#lib/player/appPlayerControls.js').then(
+			(view) => { if (active) controls = view; },
+			() => { if (active) controlsUnavailable = true; }
+		);
+		return () => { active = false; };
+	});
 	let heading: HTMLHeadingElement | undefined = $state();
 	let fullscreenButton: HTMLButtonElement | undefined = $state();
 	let fullscreenAvailable = $state(false);
@@ -153,11 +163,11 @@
 								{#if artist}<strong>{artist}</strong>{/if}{#if track.album}{artist ? ' · ' : ''}{track.album}{/if}
 							</p>
 						{/if}
-						{#if streamUrl || player.privateListening}
-							<div class="favorite"><CurrentTrackFavorite {currentFavorite} snapshot={$queue} compact /></div>
+						{#if hasPlaybackControls && controls}
+							<div class="favorite"><controls.ExpandedTrackFavorite /></div>
 						{/if}
 					</div>
-					{#if streamUrl || player.privateListening}
+					{#if hasPlaybackControls}
 						<div class="expanded-controls" data-testid="expanded-controls">
 							{#key $absoluteSeek.attachment}<PlayerSeek state={$absoluteSeek} seek={media.seek} compact stacked />{/key}
 							<PlayerTransport playbackStatus={streamUrl ? $playbackStatus : 'paused'}
@@ -179,14 +189,17 @@
 									<span id="nt-repeat-mode" hidden>{$repeat === 'one' ? 'Current track' : 'Entire queue'}</span>
 								{/snippet}
 							</PlayerTransport>
-							{#if streamUrl}
+							{#if streamUrl && controls}
 								<div class="playback-settings">
-									<PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
+									<controls.PlaybackSpeedControl value={$speedState.rate === null ? null : String($speedState.rate)}
 										feedback={$speedState.feedback} onchange={(control) => { control.value = String(speed.set(Number(control.value)) ?? ''); }} />
 									<section aria-label="Sleep timer">
-										<SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
+										<controls.SleepTimerControls {...$sleepTimer} start={sleepTimer.start} cancel={sleepTimer.cancel} collapsible />
 									</section>
 								</div>
+							{/if}
+							{#if controlsUnavailable}
+								<p role="status">Some playback controls could not load. Reload to try again.</p>
 							{/if}
 						</div>
 					{/if}

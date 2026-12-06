@@ -66,7 +66,12 @@ class TestPlaywrightImage(unittest.TestCase):
         self.assertNotIn("playwright install", self.job)
         self.assertNotIn("apt-get", self.job)
         self.assertIn("npm run typecheck", self.job)
-        self.assertIn("npm run e2e:list", self.job)
+        traceability = next(step for step in steps
+                            if step_field(step, "name") == "Check traceability matrix cites every spec (offline)")
+        self.assertEqual(self.job.count("run e2e:list"), 1)
+        self.assertIn("npm --prefix e2e run e2e:list", traceability)
+        self.assertIsNone(step_field(traceability, "if"))
+        self.assertIsNone(step_field(traceability, "continue-on-error"))
         # No checked-in NZB fixtures (TWO-1169): the retired two-track
         # self-check must not reappear in e2e-lint.
         self.assertNotIn("two-track-self-check", self.job)

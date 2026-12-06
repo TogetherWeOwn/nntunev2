@@ -58,6 +58,24 @@ async function queueState(page: Page) {
 	}));
 }
 
+test('Usage appears once the first Library listing settles', async ({ page }) => {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	await page.route('**/api/library', async (route) => {
+		await held;
+		await route.fulfill({ json: [] });
+	});
+	await page.goto('/library');
+	const usage = page.getByTestId('usage-meter');
+	try {
+		await expect(page.getByText('Loading your library…', { exact: true })).toBeVisible();
+		await expect(usage).toHaveCount(0);
+	} finally {
+		release();
+	}
+	await expect(usage).toBeVisible();
+});
+
 for (const colorScheme of ['light', 'dark'] as const) {
 	test(`[FM-R01:${colorScheme}] keyboard main-row unstar and zero-match reset retain focus without queue/network edits`, async ({ page }) => {
 		await page.setViewportSize({ width: 390, height: 844 });
@@ -124,6 +142,7 @@ test('[FM-R02] held background refresh exposes loading, suspends all four queue 
 		await expect(page.locator('main').getByRole('status')).toHaveCount(1);
 		await expect(page.getByTestId('library-item')).toHaveCount(3);
 		await expect(page.getByTestId('queue-item')).toHaveCount(3);
+		await expect(page.getByTestId('usage-meter')).toBeVisible();
 		for (const region of await regions.all()) {
 			await expect(region).not.toHaveAttribute('role', 'status');
 			await expect(region).not.toHaveAttribute('aria-live', 'polite');

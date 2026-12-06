@@ -14,8 +14,12 @@ import {
 import { paywallFromResponse, type PaywallModel } from '../billing/planLimit.js';
 import { parseApiBaseUrl } from '../security/headers.js';
 import { isJsonBodyTooLarge, readCappedJson } from './cappedJson.js';
-import { parseErrorBody } from './errors.js';
+import { ApiError, parseErrorBody } from './errors.js';
+import { isMemberInviteCode } from './invites.js';
 import { responseReference, showRequestReference } from '#lib/shell/toasts.js';
+
+export { ApiError } from './errors.js';
+export { isMemberInviteCode } from './invites.js';
 
 export type FetchFn = typeof fetch;
 
@@ -26,36 +30,6 @@ export interface ApiClientOptions {
 	signal?: AbortSignal;
 	/** Cookie-only account work. Supply a binding only for contracts that require it. */
 	session?: { owner: AccountSession; binding?: string };
-}
-
-export class ApiError extends Error {
-	readonly status: number;
-	/** Registry code from the error envelope (`docs/api-errors.md`). */
-	readonly code: string;
-	/**
-	 * Paywall model for 402/429 plan-limit responses (already shown via the
-	 * layout listener); null for every other failure. Callers that also
-	 * render an inline error can use this to avoid duplicating the paywall.
-	 */
-	readonly paywall: PaywallModel | null;
-	/** Whether retrying the same request may succeed (envelope flag). */
-	readonly retryable: boolean;
-	requestId?: string;
-
-	constructor(
-		status: number,
-		code: string,
-		message: string,
-		paywall: PaywallModel | null = null,
-		retryable = false
-	) {
-		super(message);
-		this.name = 'ApiError';
-		this.status = status;
-		this.code = code;
-		this.paywall = paywall;
-		this.retryable = retryable;
-	}
 }
 
 /** Documented re-auth code (S7): stale provider credential. */
@@ -356,11 +330,6 @@ export interface IssuedInvite {
 	expires_at: number;
 }
 
-/** The Worker issues 16 random bytes encoded as unpadded base64url. */
-export function isMemberInviteCode(code: unknown): code is string {
-	return typeof code === 'string' && code.length === 22 && /^[A-Za-z0-9_-]{22}$/.test(code);
-}
-
 // Missing-track requests (`docs/track-requests.md`). Every route answers the
 // plain 404 while the Worker's `TRACK_REQUESTS_ENABLED` switch is off.
 const ME_TRACK_REQUESTS = '/v1/me/track-requests';
@@ -386,6 +355,9 @@ export function isTrackRequestQuery(query: string): boolean {
 const FULFILMENT_STATES = ['queued', 'matching', 'needs_review', 'fetching', 'pulling', 'ingesting', 'failed', 'playable'] as const;
 type FulfilmentState = (typeof FULFILMENT_STATES)[number];
 export type RequestFulfilment = { state: FulfilmentState; reason: string | null; retry_version: number | null };
+const REQUEST_PROGRESS = ['queued', 'fetching', 'ready', 'not_found'] as const;
+/** The member's plain view of a request; it never names the music source. */
+export type RequestProgress = (typeof REQUEST_PROGRESS)[number];
 
 export type TrackRequest = {
 	id: string;
@@ -398,6 +370,7 @@ export type TrackRequest = {
 	resolved_at: number | null;
 	supporters: number;
 	fulfilment?: RequestFulfilment;
+	progress?: RequestProgress;
 };
 /** `limit` and `remaining` are null for admins, who have no monthly cap. */
 export type TrackRequestQuota = { limit: number | null; used: number; remaining: number | null; resets_at: number };
@@ -458,8 +431,9 @@ function toTrackRequest(value: unknown): TrackRequest | null {
 	if (row == null || !isTrackRequestId(row.id) || !isKind(row.kind) || !isTrackRequestMbid(row.mbid) ||
 		!isText(row.title) || !isNullableText(row.artist_name) || !isStatus(row.status) || !isEpoch(row.created_at) ||
 		(row.resolved_at !== null && !isEpoch(row.resolved_at)) || !isCount(row.supporters)) return null;
-	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment } = row;
-	const request = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+	const { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters, fulfilment, progress } = row;
+	const request: TrackRequest = { id, kind, mbid, title, artist_name, status, created_at, resolved_at, supporters };
+	if (progress && REQUEST_PROGRESS.includes(progress)) request.progress = progress;
 	if (!fulfilment || !FULFILMENT_STATES.includes(fulfilment.state) ||
 		(fulfilment.retry_version !== null && !isCount(fulfilment.retry_version))) return request;
 	return { ...request, fulfilment: {

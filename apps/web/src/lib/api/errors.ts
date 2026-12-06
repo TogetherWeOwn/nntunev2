@@ -10,6 +10,38 @@
  * is then derived from the HTTP status.
  */
 
+import type { PaywallModel } from '../billing/planLimit.js';
+
+export class ApiError extends Error {
+	readonly status: number;
+	/** Registry code from the error envelope (`docs/api-errors.md`). */
+	readonly code: string;
+	/**
+	 * Paywall model for 402/429 plan-limit responses (already shown via the
+	 * layout listener); null for every other failure. Callers that also
+	 * render an inline error can use this to avoid duplicating the paywall.
+	 */
+	readonly paywall: PaywallModel | null;
+	/** Whether retrying the same request may succeed (envelope flag). */
+	readonly retryable: boolean;
+	requestId?: string;
+
+	constructor(
+		status: number,
+		code: string,
+		message: string,
+		paywall: PaywallModel | null = null,
+		retryable = false
+	) {
+		super(message);
+		this.name = 'ApiError';
+		this.status = status;
+		this.code = code;
+		this.paywall = paywall;
+		this.retryable = retryable;
+	}
+}
+
 /** Every code in the `docs/api-errors.md` registry. */
 export const KNOWN_ERROR_CODES = new Set([
 	'unauthorized',

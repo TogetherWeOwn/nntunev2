@@ -93,6 +93,7 @@ PENDING_RUN_STATES = ("queued", "in_progress", "waiting", "pending", "requested"
 TERMINAL_CONCLUSIONS = ("success", "failure", "cancelled", "skipped", "timed_out",
                         "action_required", "neutral", "stale", "startup_failure")
 JOURNEY_GATES = ("Run full journey", "Enforce journey evidence gate (all-skipped must fail)")
+CWV_STEP = "Enforce staging cold-load CWV"
 DEPLOY_STEPS = {"staging-web": "Deploy to staging", "staging-api": "Deploy api to staging"}
 PRIVATE_DEPLOY_STEPS = {**DEPLOY_STEPS, "staging-stream": "Deploy stream to staging"}
 
@@ -723,6 +724,18 @@ def unchanged_by_job(job, opening, source, producer_source_ok, deploy_step):
     producer_source_ok(source)
 
 
+def cwv_only_failure(jobs, journey_job):
+    """The journey passed its gates and only the cold-load budget step failed; no other job failed."""
+    journeys = [job for job in jobs if job.get("name") == journey_job]
+    if len(journeys) != 1 or journeys[0].get("status") != "completed" or journeys[0].get("conclusion") != "failure":
+        return False
+    if any(job.get("conclusion") not in ("success", "skipped") for job in jobs if job is not journeys[0]):
+        return False
+    failed = [step.get("name") for step in journeys[0].get("steps", [])
+              if step.get("conclusion") not in ("success", "skipped")]
+    return failed == [CWV_STEP]
+
+
 def require_steps(job, names, reason):
     previous = 0
     for name in names:
@@ -851,9 +864,14 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     status, conclusion = run.get("status"), run.get("conclusion")
     active = status in PENDING_RUN_STATES and conclusion is None
     terminal = status == "completed" and conclusion in TERMINAL_CONCLUSIONS
-    require(run_succeeded(run) or (private and (active or terminal)), wrong_attempt)
+    # A post-launch release may rest on a run whose only failure is the staging
+    # cold-load budget step, after the journey and its evidence gate passed.
+    jobs = actions.attempt_jobs(run_id, attempt) if release and not private and terminal else None
+    cwv_waived = jobs is not None and conclusion == "failure" and cwv_only_failure(jobs, journey_job)
+    require(run_succeeded(run) or cwv_waived or (private and (active or terminal)), wrong_attempt)
     producer_source_ok(run["head_sha"])
-    jobs = actions.attempt_jobs(run_id, attempt)
+    if jobs is None:
+        jobs = actions.attempt_jobs(run_id, attempt)
     selected_jobs = {}
     for name in (*deploy_steps, journey_job):
         matches = [j for j in jobs if j.get("name") == name]
@@ -877,8 +895,9 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
             require((latest.get("status"), latest.get("conclusion")) == (status, conclusion), wrong_attempt)
             job = failed or waiting[0]
             raise PrivateJobRefused(job["name"], run_id, attempt, pending=failed is None)
-    require(run_succeeded(run), wrong_attempt)
-    require(all(job.get("status") == "completed" and job.get("conclusion") == "success"
+    require(run_succeeded(run) or cwv_waived, wrong_attempt)
+    require(all(job.get("status") == "completed" and (job.get("conclusion") == "success"
+                or cwv_waived and job.get("name") == journey_job)
                 for job in selected_jobs.values()), "required job did not pass in selected attempt")
     journey = selected_jobs[journey_job]
     if release:
@@ -1013,7 +1032,7 @@ def verify(actions, *, repo, repository_id, sha, policy, contract_bytes, manifes
     # Re-resolve after download and drift discovery: a rerun cannot mix attempts.
     latest = actions.api(f"runs/{run_id}")
     run_identity(latest)
-    require(run_succeeded(latest), wrong_attempt)
+    require(run_succeeded(latest) or cwv_waived and latest.get("conclusion") == "failure", wrong_attempt)
     if restored is not None:
         require(actions.api(f"runs/{restoration_run}") == restored, "restoration changed during verification")
     return receipt

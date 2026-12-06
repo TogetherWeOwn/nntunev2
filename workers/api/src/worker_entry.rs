@@ -398,7 +398,8 @@ pub(crate) fn config_from_env(env: &Env) -> Option<Config> {
         .ok()
         .map(|value| value.to_string());
     config.track_requests_owner = track_requests_owner(enabled, owner);
-    config.track_requests = config.track_requests_owner.is_some();
+    config.track_requests_paid = track_requests_paid(enabled, |name| env_string(env, name));
+    config.track_requests = config.track_requests_owner.is_some() || config.track_requests_paid;
     Some(apply_rate_limit_overlay(config, |name| {
         env_string(env, name)
     }))
@@ -411,6 +412,10 @@ fn track_requests_owner(enabled: bool, owner: Option<String>) -> Option<String> 
 fn track_requests_enabled(lookup: impl Fn(&str) -> Option<String>) -> bool {
     lookup("TRACK_REQUESTS_ENABLED").as_deref() == Some("1")
         || lookup(crate::music_source_runtime::FLAG_VAR).as_deref() == Some("1")
+}
+
+fn track_requests_paid(enabled: bool, lookup: impl Fn(&str) -> Option<String>) -> bool {
+    enabled && lookup("REQUEST_FULFILMENT_PAID_MEMBERS").as_deref() == Some("1")
 }
 
 fn apply_paid_billing_config(
@@ -720,18 +725,20 @@ pub(crate) async fn seal_lapsed_leases(
     user_id: &str,
     now: u64,
 ) -> Result<(), StoreError> {
-    for statement in [
-        crate::playback::playback_lease_seal_statement(),
-        crate::playback::playback_lease_slots_seal_statement(),
-    ] {
-        client
-            .execute_typed(
-                statement,
-                &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-    }
+    let now = i64_of(now)?;
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+        [(&user_id, Type::TEXT), (&now, Type::INT8)];
+    // Both tables in one flight, slot 0 first.
+    let (zero, extra) = futures_util::future::join(
+        client.execute_typed(crate::playback::playback_lease_seal_statement(), &params),
+        client.execute_typed(
+            crate::playback::playback_lease_slots_seal_statement(),
+            &params,
+        ),
+    )
+    .await;
+    zero.map_err(|_| StoreError)?;
+    extra.map_err(|_| StoreError)?;
     Ok(())
 }
 
@@ -986,10 +993,43 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     max_streams: u32,
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
-    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
     seal_lapsed_leases(client, user_id, now).await?;
     let slots = query_playback_lease_slots(client, user_id).await?;
-    let slot = match choose_lease_slot(&slots, session_id, max_streams, takeover, now) {
+    acquire_chosen_lease_slot(
+        client,
+        &slots,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        expires_at,
+        max_streams,
+        takeover,
+    )
+    .await
+}
+
+/// The second half of [`acquire_slotted_playback_lease_with_expiry`]: pick
+/// a slot from `slots`, read after the seal under the account lock, and
+/// acquire it. Callers that pipeline the seal and slot read use this.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_chosen_lease_slot(
+    client: &impl PgQuery,
+    slots: &[crate::playback::SlotRow],
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    expires_at: u64,
+    max_streams: u32,
+    takeover: bool,
+) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
+    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
+    let slot = match choose_lease_slot(slots, session_id, max_streams, takeover, now) {
         SlotChoice::Held { retry_after_secs } => {
             return Ok((LeaseAcquire::Held { retry_after_secs }, 0))
         }
@@ -1107,21 +1147,36 @@ pub(crate) async fn classify_play_privacy(
         .try_get(0)
         .map_err(|_| StoreError)?;
     if private {
-        db.query_typed_one(
-            crate::preference_rows::private_play_mark_statement(),
-            &[
-                (&user, Type::TEXT),
-                (&key, Type::TEXT),
-                (&i64_of(now)?, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-        if !playback_privacy_mark(db, user, key).await? {
-            return Err(StoreError);
-        }
+        mark_private_play(db, user, key, now).await?;
     }
     Ok(private)
+}
+
+/// Write the private-play mark and read it back in one flight. Call under
+/// the account lock, inside the lease's transaction.
+pub(crate) async fn mark_private_play(
+    db: &impl PgQuery,
+    user: &str,
+    key: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    let now = i64_of(now)?;
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] =
+        [(&user, Type::TEXT), (&key, Type::TEXT), (&now, Type::INT8)];
+    let (marked, probed) = futures_util::future::join(
+        db.query_typed_one(
+            crate::preference_rows::private_play_mark_statement(),
+            &params,
+        ),
+        playback_privacy_mark(db, user, key),
+    )
+    .await;
+    marked.map_err(|_| StoreError)?;
+    if probed? {
+        Ok(())
+    } else {
+        Err(StoreError)
+    }
 }
 
 /// Durable-slot budgets are bounded: a zero limit/window admits
@@ -1178,7 +1233,18 @@ async fn claim_rate_limit_slot(
     now: u64,
     now_i: i64,
 ) -> Result<Option<i32>, StoreError> {
-    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
+    if rate_limit_exhausted(client, budget, now_i).await? {
+        return Ok(None);
+    }
+    claim_open_rate_limit_slot(client, budget, now, now_i).await
+}
+
+/// Whether `budget` has no free slot left at `now_i`.
+async fn rate_limit_exhausted(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now_i: i64,
+) -> Result<bool, StoreError> {
     // O(1) fast-fail on the exhausted path (single source of truth:
     // `handlers::RATE_LIMIT_EXHAUSTED_SQL`, pinned by statement-shape
     // test): without this guard every denied request pays one DELETE
@@ -1199,9 +1265,17 @@ async fn claim_rate_limit_slot(
         .ok_or(StoreError)?
         .try_get::<_, i64>(0)
         .map_err(|_| StoreError)?;
-    if exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)? {
-        return Ok(None);
-    }
+    Ok(exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)?)
+}
+
+/// Claim a free-or-expired slot after [`rate_limit_exhausted`] reported room.
+async fn claim_open_rate_limit_slot(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now: u64,
+    now_i: i64,
+) -> Result<Option<i32>, StoreError> {
+    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
     // One statement per attempt, never one per occupied slot: the
     // `generate_series` anti-join selects a free-or-expired slot pool-wide
     // from a per-attempt rotated start, so an admitted request costs O(1)
@@ -2803,6 +2877,16 @@ fn taste_row_from_row(
         snooze_until: row.try_get("snooze_until").map_err(|_| StoreError)?,
         created_at: row.try_get("created_at").map_err(|_| StoreError)?,
         updated_at: row.try_get("updated_at").map_err(|_| StoreError)?,
+    })
+}
+
+fn like_row_from_row(
+    row: &tokio_postgres::Row,
+) -> Result<crate::preference_rows::LikeRow, StoreError> {
+    Ok(crate::preference_rows::LikeRow {
+        created_at: row.try_get(0).map_err(|_| StoreError)?,
+        kind: row.try_get(1).map_err(|_| StoreError)?,
+        target_id: row.try_get(2).map_err(|_| StoreError)?,
     })
 }
 
@@ -4940,7 +5024,7 @@ impl Store for PgStore {
     async fn likes_list(
         &self,
         user_id: &str,
-    ) -> Result<Vec<crate::preference_rows::TasteDbRow>, StoreError> {
+    ) -> Result<Vec<crate::preference_rows::LikeRow>, StoreError> {
         Self::bounded(
             async {
                 let client = self.connect().await?;
@@ -4951,7 +5035,7 @@ impl Store for PgStore {
                     )
                     .await
                     .map_err(|_| self.statement_failed("api.db.statement_failed.likes_list"))?;
-                rows.iter().map(taste_row_from_row).collect()
+                rows.iter().map(like_row_from_row).collect()
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -7203,6 +7287,76 @@ impl Store for PgStore {
         .await
     }
 
+    async fn service_catalogue_tracks(
+        &self,
+        user_id: &str,
+        credential: &str,
+        policy: &crate::private_listening::PrivateListening,
+        query: crate::private_library::ServiceTrackQuery<'_>,
+    ) -> Result<Option<crate::catalogue::TrackPage>, StoreError> {
+        use crate::{catalogue, private_library};
+        Self::bounded(
+            async {
+                let db = self.connect().await?;
+                if crate::private_playback::browser::service_streams(&db, user_id, false)
+                    .await?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                let Some(settings) = self
+                    .env
+                    .as_ref()
+                    .and_then(private_browser_worker::Settings::load)
+                else {
+                    return Ok(Some(catalogue::TrackPage {
+                        rows: Vec::new(),
+                        next: None,
+                    }));
+                };
+                let mut rows: Vec<_> = private_library::service_tracks(
+                    &db,
+                    user_id,
+                    credential,
+                    policy,
+                    settings.scope(),
+                    private_library::ServiceTrackQuery {
+                        limit: query.limit.map(|limit| limit + 1),
+                        ..query
+                    },
+                )
+                .await?
+                .into_iter()
+                .map(|(_, row)| row)
+                .collect();
+                if self.mirror_binding == MirrorBinding::Configured && !rows.is_empty() {
+                    let pairs = rows
+                        .iter()
+                        .map(|row| (row.release_mbid.clone(), row.recording_mbid.clone()))
+                        .collect::<Vec<_>>();
+                    if let Ok(metadata) = self.mirror_track_page(&pairs, None, rows.len()).await {
+                        for row in &mut rows {
+                            if let Some(found) = metadata.rows.iter().find(|found| {
+                                found.release_mbid == row.release_mbid
+                                    && found.recording_mbid == row.recording_mbid
+                            }) {
+                                row.release_title.clone_from(&found.release_title);
+                                row.artist_mbid.clone_from(&found.artist_mbid);
+                                row.artist_name.clone_from(&found.artist_name);
+                            }
+                        }
+                    }
+                }
+                let page_size = query.limit.unwrap_or(rows.len());
+                catalogue::cut_track_page(rows, page_size)
+                    .map(Some)
+                    .ok_or(StoreError)
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     #[cfg(target_arch = "wasm32")]
     async fn track_lyrics(
         &self,
@@ -8053,6 +8207,20 @@ impl Store for PgStore {
         .await
     }
 
+    async fn member_request_job_states(
+        &self,
+        user_id: &str,
+    ) -> Result<HashMap<String, String>, StoreError> {
+        Self::bounded(
+            async {
+                let client = self.connect().await?;
+                crate::track_requests::member_job_states_on(&client, user_id).await
+            },
+            TOTAL_TIMEOUT_MS,
+        )
+        .await
+    }
+
     async fn retry_owner_request(
         &self,
         owner: &str,
@@ -8573,10 +8741,14 @@ impl Store for PgStore {
                 }
                 let client = self.connect().await?;
                 let now_i = i64_of(now)?;
-                delete_expired_rate_limit_slots(&client, now_i).await?;
-                Ok(claim_rate_limit_slot(&client, &budget, now, now_i)
-                    .await?
-                    .is_some())
+                // The sweep and the exhausted count share one flight.
+                let (swept, claimed) = futures_util::future::join(
+                    delete_expired_rate_limit_slots(&client, now_i),
+                    claim_rate_limit_slot(&client, &budget, now, now_i),
+                )
+                .await;
+                swept?;
+                Ok(claimed?.is_some())
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8607,15 +8779,35 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 let now_i = i64_of(now)?;
                 let transaction = client.transaction().await.map_err(|_| StoreError)?;
-                delete_expired_rate_limit_slots(&transaction, now_i).await?;
-                if claim_rate_limit_slot(&transaction, &first, now, now_i)
+                // One flight: the sweep, then both exhausted counts (they
+                // run in this order on the connection). Nothing is written
+                // for a denied request. The claims follow one after the
+                // other, as before, so same-scope transactions lock the
+                // two budgets in one order.
+                let (swept, first_full, second_full) = futures_util::future::join3(
+                    delete_expired_rate_limit_slots(&transaction, now_i),
+                    rate_limit_exhausted(&transaction, &first, now_i),
+                    rate_limit_exhausted(&transaction, &second, now_i),
+                )
+                .await;
+                swept?;
+                let (first_full, second_full) = (first_full?, second_full?);
+                if first_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedFirst);
+                }
+                if second_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedSecond);
+                }
+                if claim_open_rate_limit_slot(&transaction, &first, now, now_i)
                     .await?
                     .is_none()
                 {
                     transaction.rollback().await.map_err(|_| StoreError)?;
                     return Ok(PairAdmission::DeniedFirst);
                 }
-                if claim_rate_limit_slot(&transaction, &second, now, now_i)
+                if claim_open_rate_limit_slot(&transaction, &second, now, now_i)
                     .await?
                     .is_some()
                 {
@@ -8656,6 +8848,7 @@ impl Store for PgStore {
             TOTAL_TIMEOUT_MS,
         )
         .await
+        .map_err(|_| self.statement_failed("api.db.statement_failed.reap_unverified_users"))
     }
 }
 
@@ -11399,7 +11592,7 @@ mod tests {
 
     /// Every names-only database failure event PgStore can emit beyond
     /// `api.db.connection_error`.
-    const DB_FAILURE_EVENTS: [&str; 25] = [
+    const DB_FAILURE_EVENTS: [&str; 26] = [
         "api.db.mirror_unconfigured",
         "api.db.connect_failed.binding",
         "api.db.connect_failed.socket",
@@ -11413,6 +11606,7 @@ mod tests {
         "api.db.connect_failed.mirror_set_timeout",
         "api.db.statement_failed.user_by_email",
         "api.db.statement_failed.insert_user",
+        "api.db.statement_failed.reap_unverified_users",
         "api.db.statement_failed.insert_session",
         "api.db.statement_failed.claim_webhook_event",
         "api.db.statement_failed.release_webhook_event",
@@ -13141,6 +13335,14 @@ mod tests {
             for owner in [None, Some(""), Some(" "), Some("owner")] {
                 let configured = track_requests_owner(enabled, owner.map(str::to_owned));
                 assert_eq!(configured.is_some(), expected && owner == Some("owner"));
+            }
+            for switched_on in [true, false] {
+                let paid = track_requests_paid(switched_on, |name| {
+                    (name == "REQUEST_FULFILMENT_PAID_MEMBERS")
+                        .then(|| value.map(str::to_owned))
+                        .flatten()
+                });
+                assert_eq!(paid, switched_on && expected, "paid {value:?}");
             }
         }
         assert!(track_requests_enabled(|name| {
