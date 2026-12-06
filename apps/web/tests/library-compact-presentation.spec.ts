@@ -1,11 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const track = {
 	id: 'compact-coral', title: 'Coral Night', artist: 'Fixture Artist',
-	streamUrl: '/api/demo/audio?track=compact-coral'
+	streamUrl: libraryAudioUrl('compact-coral')
 };
 
 async function openPlayer(page: Page, width: number, theme: 'dark' | 'light' = 'light', fixture = track) {
+	await mockLibraryAudio(page);
 	await page.setViewportSize({ width, height: 900 });
 	await page.emulateMedia({ colorScheme: theme });
 	await page.route('**/api/library', (route) => route.fulfill({ json: [fixture] }));
@@ -83,7 +85,8 @@ for (const width of [320, 390, 799, 800, 1024, 1280]) {
 }
 
 async function openStickyQueue(page: Page) {
-	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: '/api/demo/audio?track=compact-moss' };
+	await mockLibraryAudio(page);
+	const next = { id: 'compact-moss', title: 'Moss Valley', streamUrl: libraryAudioUrl('compact-moss') };
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, next] }));
 	await page.goto('/library');
 	await page.getByRole('button', { name: 'Play displayed from the top' }).click();

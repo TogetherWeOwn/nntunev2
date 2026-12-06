@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
+import { libraryAudioUrl, mockLibraryAudio } from './helpers/library-test-audio.js';
 
 const track = {
 	id: 'expanded-coral',
 	title: 'Expanded Coral',
 	artist: 'Fixture Artist',
-	streamUrl: '/api/demo/audio?track=coral'
+	streamUrl: libraryAudioUrl('coral')
 };
 const nextTrack = { id: 'expanded-moss', title: 'Expanded Moss' };
 const lastTrack = { id: 'expanded-stone', title: 'Expanded Stone' };
@@ -18,6 +19,7 @@ const heading = (page: Page) =>
 	page.getByRole('main').getByRole('heading', { name: 'Now Playing', exact: true });
 
 async function serveLibrary(page: Page) {
+	await mockLibraryAudio(page);
 	await page.route('**/api/library', (route) => route.fulfill({ json: [track, nextTrack, lastTrack] }));
 }
 
@@ -173,6 +175,7 @@ test('open lyrics revalidate and discard the previous track’s response', async
 	const delayed = Promise.withResolvers<void>();
 	let requests = 0;
 	let newTrackRequests = 0;
+	await mockLibraryAudio(page);
 	await page.clock.install();
 	await page.route('**/api/library', (route) => route.fulfill({ json: [first, second] }));
 	await page.route(url(first.id), async (route) => {
