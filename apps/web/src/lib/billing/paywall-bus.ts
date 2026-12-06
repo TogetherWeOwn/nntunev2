@@ -11,7 +11,10 @@ const withdrawals = new Set<(dimension?: string) => void>();
 let pendingModel: PaywallModel | null = null;
 
 /** Subscribe to paywall displays (root layout), and with `withdraw` to {@link withdrawPaywall}. Returns the unsubscribe. */
-export function onPaywall(listener: PaywallListener, withdraw?: (dimension?: string) => void): () => void {
+export function onPaywall(
+	listener: PaywallListener,
+	withdraw?: (dimension?: string) => void
+): () => void {
 	listeners.add(listener);
 	if (withdraw) withdrawals.add(withdraw);
 	if (pendingModel !== null) {
