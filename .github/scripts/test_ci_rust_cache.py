@@ -37,7 +37,6 @@ REQUIRED_CACHE_JOBS = {
     *STANDALONE_WORKSPACES,
     "rust-test",
     "rust-wasm",
-    "worker-wasm-budget",
 }
 
 

@@ -186,11 +186,6 @@ class TrustedPRRunnerTests(unittest.TestCase):
             ), f"{self.non_pr} || {latest}") | {
                 "ci-commits": pr_arm + " || 'ubuntu-24.04'",
                 "ci-ok": pr_arm + " || 'ubuntu-latest'",
-                "worker-wasm-budget": (
-                    f"{self.non_pr} || github.event_name == 'pull_request'"
-                    " && github.event.pull_request.head.repo.full_name == github.repository"
-                    " && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest'"
-                ),
             },
             "gitleaks": {"gitleaks": latest},
             "migrations-staging": {"migrations-staging": latest},

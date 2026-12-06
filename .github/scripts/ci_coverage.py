@@ -9,7 +9,7 @@ import sys
 
 
 WEB = {"web-checks", "web-build", "web-e2e", "history-fixture"}
-RELEASE = {"worker-wasm-budget", "worker-release-builds"}
+RELEASE = {"worker-release-builds"}
 WORKERS = {"api", "ingest", "mb", "repair", "stream", "transcode", "youtube"}
 # Worker suites share Cargo path dependencies, source and SQL fixtures, and
 # wire contracts. Keep the backend together for shared or unknown inputs.
