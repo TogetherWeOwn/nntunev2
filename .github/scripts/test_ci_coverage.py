@@ -8,7 +8,7 @@ import textwrap
 import unittest
 from unittest import mock
 
-from ci_coverage import BACKEND, CI_READERS, FAST_GATED, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
+from ci_coverage import BACKEND, CI_READERS, EARLY_START, FAST_GATED, NEEDS, SELECTABLE, WEB, WEB_SUPPORT, plan
 from test_ci_pnpm_retry import job_level_field, split_jobs, split_steps, step_field
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -194,7 +194,12 @@ class CoverageTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"'{job}'", job_level_field(jobs[job], "if"))
                 needs = set(re.findall(r"[\w-]+", job_level_field(jobs[job], "needs")))
-                self.assertEqual(needs, {"ci-commits", "public-text"} | NEEDS.get(job, set()))
+                gates = {"ci-commits"} if job in EARLY_START else {"ci-commits", "public-text"}
+                self.assertEqual(needs, gates | NEEDS.get(job, set()))
+        # Early starters feed only jobs that still wait on public-text.
+        for job in EARLY_START:
+            for user in (j for j, n in NEEDS.items() if job in n):
+                self.assertIn("public-text", re.findall(r"[\w-]+", job_level_field(jobs[user], "needs")))
         # A heavy suite starts only after its fast gate passed: its `if` keeps the
         # implicit success() and never overrides it with a status function.
         self.assertEqual(set().union(*FAST_GATED.values()) & set(FAST_GATED), set())

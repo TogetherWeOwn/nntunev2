@@ -2401,7 +2401,8 @@ jobs:
   # tool against the pins before use. The planner selects it with the legs.
   # Hosted like the legs, so the tools run on the runner image they target.
   worker-tools:
-    needs: [ci-commits, public-text]
+    # Overlaps public-text; every leg that adopts these tools still waits on it.
+    needs: [ci-commits]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-tools') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

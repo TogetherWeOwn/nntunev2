@@ -38,6 +38,9 @@ FAST_GATED = {
     "web-checks": {"web-e2e", "history-fixture"},
 }
 NEEDS = {"web-e2e": {"web-build"}, "worker-release-builds": {"worker-tools"}}
+# Tool preparation reads no PR text and only feeds suites that still wait on
+# public-text, so it overlaps that gate instead of lengthening the release path.
+EARLY_START = {"worker-tools"}
 for _gate, _heavy in FAST_GATED.items():
     for _job in _heavy:
         NEEDS.setdefault(_job, set()).add(_gate)
