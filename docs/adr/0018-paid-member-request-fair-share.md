@@ -18,17 +18,17 @@ source's name.
 whatever its size: a release (full album) is 1 and each recording is 1.
 When `REQUEST_FULFILMENT_FULL_ALBUM` makes the queue fetch a whole album
 for one recording, the member still pays only for the recording.
-Supporting someone else's open request for the same target costs that
-member one unit too. Asking again for a request you already support is
-free. The quota resets at the start of each UTC month. A request whose
-fetch failed, or whose match awaits a review no one will give, cannot be
-joined: the asker is told the song could not be found and pays nothing.
+Pressing Request on a target already in the library or already open
+(anyone's request) adds nothing and is free (amended 2026-12-06, owner
+order: no duplicate request and no charge). The quota resets at the start of each UTC month. A request whose
+fetch failed, or whose match awaits a review no one will give, is
+reported to a second asker as not found; nothing is spent.
 The unit is spent when the request is made, so admission later serves it
 even if the member's plan has since lapsed.
 
-**Deduplication.** One fetch serves every request on a target. Each
-supporter is charged under the rule above and gets a notice when it is
-ready.
+**Deduplication.** One fetch serves every request on a target. A
+second asker is not added as a supporter. Each supporter gets a notice
+when it is ready.
 
 **Member status.** Members see only `queued`, `fetching`, `ready` or
 `not_found` (shown as "Couldn't find this one"); a match awaiting review

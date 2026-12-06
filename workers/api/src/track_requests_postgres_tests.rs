@@ -188,7 +188,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         [SONG_A, SONG_B]
     );
 
-    // First ask creates; a second member joins; a repeat is free.
+    // First ask creates; a second member finds it queued; a repeat is free.
     let song_a = target(TargetKind::Recording, SONG_A);
     client
         .batch_execute(
@@ -204,7 +204,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
         .await
         .unwrap();
     assert_eq!(created, CreateOutcome::Created("req-a".into()));
-    // A failed fetch is not joined or charged; once it is gone, joining works.
+    // A failed fetch is reported as not findable and not charged.
     let failed = serde_json::json!({
         "request_id": "req-a", "target": {"kind": "recording", "mbid": SONG_A},
         "origin": "human", "priority": 100, "state": {"state": "failed", "reason": "x"},
@@ -227,10 +227,21 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let unstick = "DELETE FROM fulfilment_job_requests WHERE request_id = 'req-a';
                    DELETE FROM fulfilment_jobs WHERE request_id = 'req-a';";
     client.batch_execute(unstick).await.unwrap();
-    let joined = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x")
+    let queued = create_on(&mut client, OTHER, &song_a, monthly, month, NOW, "req-x")
         .await
         .unwrap();
-    assert_eq!(joined, CreateOutcome::Joined("req-a".into()));
+    assert_eq!(queued, CreateOutcome::AlreadyQueued("req-a".into()));
+    assert_eq!(usage_on(&client, OTHER, month).await.unwrap(), 0);
+    assert_eq!(supporters_of_request(&client, "req-a").await, 1);
+    // Joiners from before this rule are still supporters of their request;
+    // the notice, sweep and erasure checks below read that second row.
+    client
+        .batch_execute(&format!(
+            "INSERT INTO track_request_supporters (request_id, user_id, requested_at) \
+             VALUES ('req-a', '{OTHER}', {NOW})"
+        ))
+        .await
+        .unwrap();
     let repeat = create_on(&mut client, MEMBER, &song_a, monthly, month, NOW, "req-y")
         .await
         .unwrap();
@@ -994,7 +1005,7 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
         .any(|o| matches!(o, CreateOutcome::Created(id) if id.starts_with("race-"))));
 
     // Two members ask for one target at once: the target lock makes the
-    // second join the first's open row.
+    // second see the first's open row and add nothing.
     let outcomes = hold_then_release(
         &format!("SELECT pg_advisory_xact_lock(hashtext('track_request:recording:{Z}'))"),
         vec![
@@ -1010,8 +1021,8 @@ async fn concurrent_spends_serialize_on_user_and_target_locks() {
             _ => None,
         })
         .expect("one create");
-    assert!(outcomes.contains(&CreateOutcome::Joined(created.clone())));
-    assert_eq!(supporters_of_request(&client, &created).await, 2);
+    assert!(outcomes.contains(&CreateOutcome::AlreadyQueued(created.clone())));
+    assert_eq!(supporters_of_request(&client, &created).await, 1);
 
     // A billing reconcile downgrading Pro to Plus holds the per-user lock:
     // the spend waits, then resolves Plus (quota 0), not the handler's Pro.

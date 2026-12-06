@@ -251,8 +251,9 @@ pub struct RequestTarget {
 pub enum CreateOutcome {
     /// A new open request with the caller as its first supporter.
     Created(String),
-    /// The caller joined an existing open request (one quota unit).
-    Joined(String),
+    /// Another member's request for the target is already open. The caller
+    /// is not added and no quota is spent.
+    AlreadyQueued(String),
     /// The caller already supports the open request; nothing changed and
     /// no quota was spent.
     AlreadySupporting(String),
@@ -589,8 +590,9 @@ const AVAILABLE_SQL: &str = "SELECT EXISTS (SELECT 1 FROM library l \
 const TARGET_LOCK_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtext('track_request:' || $1 || ':' || $2))";
 
-/// Create a request or join the open one, spending one quota unit, in one
-/// transaction. Lock order: (members) the billing reconcile's per-user
+/// Create a request, spending one quota unit, in one transaction. A target
+/// already in the library or already open (anyone's) is never added again
+/// and spends nothing. Lock order: (members) the billing reconcile's per-user
 /// advisory lock, shared, so the live plan read below cannot interleave
 /// with a reconcile write; the caller's `users` row (serializes the
 /// caller's quota); the per-target advisory lock; the open request row;
@@ -718,6 +720,7 @@ pub async fn create_on(
         if get::<bool>(&stuck, "stuck")? {
             return Ok(CreateOutcome::NotFindable);
         }
+        return Ok(CreateOutcome::AlreadyQueued(id.clone()));
     }
     if let Allowance::Monthly { .. } = allowance {
         // Resolve the live plan again under the billing lock: a downgrade
@@ -778,37 +781,28 @@ pub async fn create_on(
         }
     }
     let at = i64_of(now)?;
-    let (id, outcome) = match open {
-        Some((id, _, _)) => (id.clone(), CreateOutcome::Joined(id)),
-        None => {
-            tx.execute_typed(
-                "INSERT INTO track_requests (id, target_kind, target_mbid, title, artist_name, \
-                   status, created_at) VALUES ($1, $2, $3, $4, $5, 'open', $6)",
-                &[
-                    (&new_id, Type::TEXT),
-                    (&kind, Type::TEXT),
-                    (&target.mbid, Type::TEXT),
-                    (&target.title, Type::TEXT),
-                    (&target.artist_name, Type::TEXT),
-                    (&at, Type::INT8),
-                ],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-            (
-                new_id.to_string(),
-                CreateOutcome::Created(new_id.to_string()),
-            )
-        }
-    };
+    tx.execute_typed(
+        "INSERT INTO track_requests (id, target_kind, target_mbid, title, artist_name, \
+           status, created_at) VALUES ($1, $2, $3, $4, $5, 'open', $6)",
+        &[
+            (&new_id, Type::TEXT),
+            (&kind, Type::TEXT),
+            (&target.mbid, Type::TEXT),
+            (&target.title, Type::TEXT),
+            (&target.artist_name, Type::TEXT),
+            (&at, Type::INT8),
+        ],
+    )
+    .await
+    .map_err(|_| StoreError)?;
     tx.execute_typed(
         "INSERT INTO track_request_supporters (request_id, user_id, requested_at) VALUES ($1, $2, $3)",
-        &[(&id, Type::TEXT), (&user_id, Type::TEXT), (&at, Type::INT8)],
+        &[(&new_id, Type::TEXT), (&user_id, Type::TEXT), (&at, Type::INT8)],
     )
     .await
     .map_err(|_| StoreError)?;
     tx.commit().await.map_err(|_| StoreError)?;
-    Ok(outcome)
+    Ok(CreateOutcome::Created(new_id.to_string()))
 }
 
 const TARGET_STATES_SQL: &str = "WITH wanted AS (\

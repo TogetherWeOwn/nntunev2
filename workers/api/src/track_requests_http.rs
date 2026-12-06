@@ -454,8 +454,9 @@ where
     };
     let (status, id, label) = match outcome {
         CreateOutcome::Created(id) => (201, id, "created"),
-        CreateOutcome::Joined(id) => (200, id, "joined"),
-        CreateOutcome::AlreadySupporting(id) => (200, id, "already_requested"),
+        CreateOutcome::AlreadySupporting(id) | CreateOutcome::AlreadyQueued(id) => {
+            (200, id, "already_requested")
+        }
         CreateOutcome::AlreadyAvailable => return coded("conflict", "already available"),
         CreateOutcome::SharedRequest => {
             return coded("conflict", "an earlier shared request is still open")
