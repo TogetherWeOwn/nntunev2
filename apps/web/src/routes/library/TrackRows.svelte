@@ -126,7 +126,7 @@
 </ul>
 
 <style>
-	.track-thumbnail { object-fit: cover; vertical-align: middle; margin-inline-end: var(--nt-space-2); }
+	.track-thumbnail { inline-size: 32px; block-size: 32px; object-fit: cover; vertical-align: middle; margin-inline-end: var(--nt-space-2); }
 	.nt-library-item[data-selected] { background: var(--nt-bg-raised); outline: 1px solid var(--nt-accent); }
 	.nt-track-list { padding: 0; list-style: none; }
 	.nt-library-more { flex: 0 0 2.75rem; min-height: 40px; padding: 0.25rem; font: inherit; }
@@ -153,7 +153,7 @@
 		display: block;
 		flex: 1 1 auto;
 		min-width: 0;
-		min-height: 2.75rem;
+		min-block-size: var(--nt-library-track-content-height, 3rem);
 		overflow-wrap: anywhere;
 		width: 100%;
 		text-align: left;
