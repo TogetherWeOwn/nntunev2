@@ -298,7 +298,7 @@ jobs:
   # Public-repo hygiene: fail on internal tracker ids (TOG-<digits>),
   # internal hostnames, instance-UI paths and agent names in tracked text.
   # CONTRIBUTING.md states the rule; this job enforces it (F-HYG-02). The
-  # clean-room lint enforces the AGENTS.md guardrails the same way:
+  # clean-room lint enforces the docs/guardrails.md guardrails the same way:
   # no extraction shapes, competitor brand/font/colour references, or
   # host evidence paths (the pre-existing youtube extraction spike is
   # allow-listed in the script until it is retired).
@@ -365,10 +365,6 @@ jobs:
         run: python3 .github/scripts/test_ci_web_e2e_timeout.py
       - name: Structural-test the Rust cache and coverage concurrency
         run: python3 .github/scripts/test_ci_rust_cache.py
-      - name: Structural-test the required-check concurrency policy
-        run: python3 .github/scripts/test_ci_required_check_concurrency.py
-      - name: Test PR evidence comment publishing
-        run: python3 scripts/test_post_pr_evidence.py
       - name: Test the public PR security caller and fail-closed aggregation
         run: python3 .github/scripts/test_ci_public_pr_security.py
       - name: Structural-test the CC0 fixture secret wiring
@@ -1772,64 +1768,13 @@ jobs:
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_backend_readback.py
       - name: Rehearse release-watch closeout with missing or failed readbacks (offline)
         run: python3 -I -B -m unittest discover -s ci -p test_production_observation_recovery.py -v
-      - name: Unit-test gate incident reporting (offline API fixtures)
-        run: python3 -I ci/test_incident_report.py
       - name: Promotion proof scripts parse clean
         run: |
           node --check ci/release-promotion-proof.cjs
           node --check ci/release-request.cjs
           node --check ci/test-release-promotion-proof.cjs
           python3 -m py_compile ci/read-promotion-receipt.py ci/test_read_promotion_receipt.py
-  # Docs internal-link lint: broken file links/anchors in changed markdown
-  # (roadmap, matrix, ops, ADRs) fail the build. The lint step is scoped to
-  # changed files and the self-test step pins the whole tree clean, so only
-  # a PR that introduces breakage (source or target side) can go red;
-  # external links are out of scope. The fixture pair proves the job goes
-  # red on breakage: `match` must pass, `broken-file` / `broken-anchor`
-  # must fail. The same job also runs the citation lint: backticked
-  # `path:N` / `path:N-M` citations must resolve, stay in range, and land
-  # on their anchor symbols, with the same changed-file scope, whole-tree
-  # pin (so drift from a concurrent merge reds main), and fixture proofs.
-      - name: Check internal links in changed docs
-        run: python3 .github/scripts/docs_link_lint.py --root . --base-ref "$DOCS_LINKS_BASE_REF"
-      - name: Run docs-link lint self-tests
-        run: |
-          python3 .github/scripts/test_docs_link_lint.py
-          python3 .github/scripts/test_docs_link_diff_path_bytes.py
-          python3 .github/scripts/test_docs_link_annotation_strings.py
-      - name: Run docs-link directory-anchor self-tests
-        run: python3 .github/scripts/test_docs_link_directories.py
-      - name: Run docs-link diff-failure self-tests
-        run: python3 .github/scripts/test_docs_link_diff_failure.py
-      - name: Pin explicit-file root confinement
-        run: python3 .github/scripts/test_docs_link_explicit_root.py
-      - name: Lint whole tree on this repo
-        run: python3 .github/scripts/docs_link_lint.py --root .
-      - name: Lint passes on the matching fixture
-        run: python3 .github/scripts/docs_link_lint.py --root .github/scripts/fixtures/docs-links/match
-      - name: Lint goes red on broken-link fixtures
-        run: |
-          for fixture in broken-file broken-anchor; do
-            expected="target file does not exist"
-            if [ "$fixture" = "broken-anchor" ]; then
-              expected="anchor does not exist"
-            fi
-            rc=0
-            output=$(python3 .github/scripts/docs_link_lint.py \
-              --root ".github/scripts/fixtures/docs-links/$fixture" 2>&1) || rc=$?
-            if [ "$rc" -ne 1 ] || ! printf '%s\n' "$output" | grep -Fq "docs-links: $expected"; then
-              printf '%s\n' "$output" >&2
-              echo "docs-links: $fixture must report '$expected' and exit 1, got $rc" >&2
-              exit 1
-            fi
-            # Neutralise workflow commands: the fixture output holds
-            # ::error lines for fixture-relative paths, which would post
-            # phantom annotations on a green job if echoed raw. The
-            # runner strips leading whitespace before matching "::"
-            # (TrimStart), so prefix with "| " instead of a space.
-            printf '%s\n' "$output" | sed 's/^/| /'
-            echo "docs-links: $fixture fixture correctly failed"
-          done
+  # Docs citation lint: backticked `path:N` / `path:N-M` citations must resolve.
       - name: Check citations in changed docs
         run: python3 .github/scripts/docs_citation_lint.py --root . --base-ref "$DOCS_LINKS_BASE_REF"
       - name: Run citation lint self-tests

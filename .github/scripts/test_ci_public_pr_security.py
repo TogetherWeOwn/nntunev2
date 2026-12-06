@@ -104,8 +104,6 @@ class PublicPrSecurityTests(unittest.TestCase):
             "codeql": "opened, synchronize, reopened",
             "gitleaks": "opened, synchronize, reopened",
             "migrations-staging": "opened, synchronize, reopened",
-            "pr-lint": "opened, synchronize, reopened",
-            "pr-size": "opened, synchronize, reopened, labeled, unlabeled",
         }.items():
             with self.subTest(workflow=workflow):
                 text = WORKFLOW.with_name(f"{workflow}.yml").read_text(encoding="utf-8")

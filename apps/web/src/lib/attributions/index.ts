@@ -55,7 +55,7 @@ export const attributionInventory: AttributionInventory = {
 			licenseUrl: 'https://musicbrainz.org/doc/About/Data_License',
 			notice: 'MusicBrainz core catalogue data is planned, not yet consumed by product reads; the replacement mirror has not completed import or activated reads.',
 			obligations: 'Inactive. CC0 does not require attribution. Core data only, including URL relationships; supplementary tags, genres, ratings, annotations and hourly Live Data Feed packets are not covered by this entry and must not enter the paid product mirror. Recheck the consumed dataset and mirror activation before activation; serve product reads from the mirror.',
-			evidence: ['workers/mb/src/lib.rs', 'docs/adr/0007-mb-mirror.md', 'AGENTS.md']
+			evidence: ['workers/mb/src/lib.rs', 'docs/adr/0007-mb-mirror.md', 'docs/guardrails.md']
 		},
 		{
 			id: 'cover-art', name: 'Referenced cover art', kind: 'artwork', status: 'planned', license: 'third-party-rights',
@@ -63,14 +63,14 @@ export const attributionInventory: AttributionInventory = {
 			licenseUrl: 'https://musicbrainz.org/doc/Cover_Art_Archive',
 			notice: 'Cover art has separate third-party rights; catalogue availability is not a redistribution licence. Not yet consumed; the catalogue mirror has not activated reads.',
 			obligations: 'Inactive. Rights-flagged references only in this inventory, not a licence grant. No new caching, copying or redistribution is authorized; review rights and any new cache separately.',
-			evidence: ['workers/mb/src/lib.rs', 'apps/web/src/lib/player/artwork.ts', 'AGENTS.md']
+			evidence: ['workers/mb/src/lib.rs', 'apps/web/src/lib/player/artwork.ts', 'docs/guardrails.md']
 		},
 		{
 			id: 'listenbrainz', name: 'ListenBrainz dumps', kind: 'data', status: 'planned', license: 'CC0-1.0',
 			sourceUrl: 'https://listenbrainz.org/data/', licenseUrl: 'https://listenbrainz.org/data/',
 			notice: 'ListenBrainz dumps are planned, not integrated or consumed by this feature.',
 			obligations: 'Inactive. Recheck the integrated dataset and its CC0 terms before activation; this entry does not authorize integration.',
-			evidence: ['AGENTS.md', 'docs/attributions.md']
+			evidence: ['docs/guardrails.md', 'docs/attributions.md']
 		}
 	]
 };

@@ -185,7 +185,7 @@ handler tests in `src/handlers.rs`, and the offline deployment workflow tests in
 `e2e/tests/api-deploy-outcome.spec.ts`. CI runs these on GitHub Actions; no local
 full-suite transcript substitutes for exact-head Actions evidence.
 
-This follows [AGENTS.md Clean-room, YouTube and MetaBrainz guardrails](../../AGENTS.md#clean-room-youtube-and-metabrainz-guardrails):
+This follows [Clean-room, YouTube and MetaBrainz guardrails](../../docs/guardrails.md):
 CC0 core only, no NC enrichment, no new art caching, and no YouTube playback or
 clean-room UI changes. The M1 contract remains additive and unchanged.
 
