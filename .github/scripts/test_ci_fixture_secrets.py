@@ -21,14 +21,12 @@ import os
 import re
 import unittest
 
-from test_ci_pnpm_retry import check_required_step, split_jobs
+from test_ci_pnpm_retry import split_jobs
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CI_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "ci.yml")
 E2E_STAGING_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "e2e-staging.yml")
 DEPLOY_PATH = os.path.join(REPO_ROOT, ".github", "workflows", "deploy.yml")
-
-SELF_COMMAND = "python3 .github/scripts/test_ci_fixture_secrets.py"
 
 FIXTURE_SECRET_NAMES = (
     "NNTUNE_FIXTURE_R2_ACCESS_KEY_ID",
@@ -46,10 +44,7 @@ def _read(path):
 
 def check_fixture_step_bindings(job_id, job):
     steps = re.split(r"(?m)(?=^      - )", job)[1:]
-    command = (
-        "cargo test --locked --manifest-path workers/ingest/Cargo.toml --all-targets"
-        if job_id == "rust-ingest" else 'pnpm test:e2e --shard="$PLAYWRIGHT_SHARD" --workers=4'
-    )
+    command = "cargo test --locked --manifest-path workers/ingest/Cargo.toml --all-targets"
     selectors = (
         rf"^      - name: {re.escape(FETCH_STEP)}$",
         rf"^\s+(?:- )?run: {re.escape(command)}$",

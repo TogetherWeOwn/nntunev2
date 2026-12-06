@@ -309,15 +309,59 @@ fn assert_hit(route: Route, mut body: Value) {
     assert!(cache.puts.borrow().is_empty(), "valid hit is not rewritten");
 }
 
+fn changed(route: Route, field: &str, value: Value) -> String {
+    let mut body = seed(route);
+    target(&mut body, route)[field] = value;
+    body.to_string()
+}
+
+/// An incompatible cached DTO is a miss: the repo is consulted once, the fresh
+/// DTO replaces the poison, and the replacement is itself a hit.
+fn assert_rejected(route: Route, body: String) {
+    let repo = FakeRepo::new(Outcome::Success);
+    let cache = MemoryCache::seeded(body.clone());
+    let response = route.run(&repo, &cache);
+    assert_eq!(response.status, 200, "{route:?}");
+    assert_ne!(
+        response.body, body,
+        "incompatible cached DTO must be a miss: {route:?}"
+    );
+    assert_eq!(
+        *repo.calls.borrow(),
+        vec![route.call()],
+        "exact repo fallback"
+    );
+    assert_eq!(
+        *cache.gets.borrow(),
+        vec![route.key()],
+        "canonical cache read key"
+    );
+    let parsed: Value = serde_json::from_str(&response.body).unwrap();
+    assert_eq!(parsed, expected_success(route), "fresh DTO replaces poison");
+    assert_eq!(response.cache_ttl, Some(route.ttl()));
+    assert_eq!(
+        *cache.puts.borrow(),
+        vec![(route.key(), response.body.clone(), route.ttl())]
+    );
+    // The replacement itself must be a hit, not rejected and refetched forever.
+    assert_eq!(route.run(&repo, &cache), response);
+    assert_eq!(*repo.calls.borrow(), vec![route.call()]);
+    assert_eq!(cache.puts.borrow().len(), 1);
+}
+
 macro_rules! rejection_case {
     ($name:ident, $route:expr, $field:literal, $($value:tt)+) => {
-        mod $name {}
+        #[test]
+        fn $name() {
+            assert_rejected($route, changed($route, $field, json!($($value)+)));
+        }
     };
 }
 
 macro_rules! numeric_contract {
     ($name:ident, $route:expr, $field:literal, $min:expr, $max:expr, $below:expr, $above:expr) => {
         mod $name {
+            use super::*;
             rejection_case!(below_signed_min, $route, $field, $below);
             rejection_case!(above_signed_max, $route, $field, $above);
             rejection_case!(
@@ -339,6 +383,15 @@ macro_rules! numeric_contract {
                 -9_223_372_036_854_775_808_i64
             );
             rejection_case!(fractional, $route, $field, 1.5);
+
+            #[test]
+            fn boundaries_negative_zero_and_null_remain_hits() {
+                for value in [json!($min), json!($max), json!(-1), json!(0), Value::Null] {
+                    let mut body = seed($route);
+                    target(&mut body, $route)[$field] = value;
+                    assert_hit($route, body);
+                }
+            }
         }
     };
 }
@@ -408,7 +461,7 @@ numeric_contract!(
 );
 
 mod release_search_artist_mbid {
-
+    use super::*;
     rejection_case!(object, Route::Search(Kind::Release), "artist_mbid", {"id": MBID});
     rejection_case!(number, Route::Search(Kind::Release), "artist_mbid", 42);
     rejection_case!(boolean, Route::Search(Kind::Release), "artist_mbid", false);
@@ -416,7 +469,7 @@ mod release_search_artist_mbid {
 }
 
 mod release_search_artist_name {
-
+    use super::*;
     rejection_case!(object, Route::Search(Kind::Release), "artist_name", {"name": "Artist"});
     rejection_case!(number, Route::Search(Kind::Release), "artist_name", 42);
     rejection_case!(boolean, Route::Search(Kind::Release), "artist_name", false);

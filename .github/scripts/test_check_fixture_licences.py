@@ -131,7 +131,5 @@ class TestTrackedFiles(unittest.TestCase):
         self.assertEqual(["audio-key-unlisted"], rules(violations))
         self.assertEqual(("e2e/tests/play.spec.ts", 1), violations[0][:2])
 
-class TestCommittedManifest(unittest.TestCase):
-    pass
 if __name__ == "__main__":
     unittest.main()

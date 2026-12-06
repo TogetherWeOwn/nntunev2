@@ -159,8 +159,6 @@ def run_check(root):
     )
 
 
-class TestFixtureRepos(unittest.TestCase):
-    pass
 class TestOpsInventoryParsing(unittest.TestCase):
     def test_matrix_columns_follow_reordered_header(self):
         ops = OPS_MD.replace(

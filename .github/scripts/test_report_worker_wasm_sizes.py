@@ -29,10 +29,6 @@ from report_worker_wasm_sizes import (
 )
 
 
-class FormatBytesTests(unittest.TestCase):
-    pass
-class WorkerTableTests(unittest.TestCase):
-    pass
 class MeasureTests(unittest.TestCase):
     def _write_wasm(self, root: Path, spec: dict, data: bytes) -> Path:
         path = wasm_path(root, spec)
@@ -40,8 +36,6 @@ class MeasureTests(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-class SummarizeFailureTests(unittest.TestCase):
-    pass
 class RenderTests(unittest.TestCase):
     def test_pipe_status_does_not_split_cells(self):
         rows = [
@@ -107,8 +101,6 @@ class CollectRowsFailureIsolationTests(unittest.TestCase):
                 self.assertIsNotNone(by_worker[spec["worker"]]["raw"])
                 self.assertIsNotNone(by_worker[spec["worker"]]["compressed"])
 
-class PublishSummaryTests(unittest.TestCase):
-    pass
 class MainWarningOnlyTests(unittest.TestCase):
     def _write_wasm(self, root: Path, spec: dict, data: bytes) -> Path:
         path = wasm_path(root, spec)

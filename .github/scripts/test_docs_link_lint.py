@@ -48,10 +48,6 @@ def check(root, source):
     return check_source(Path(source), root, {})
 
 
-class TestGitHubSlug(unittest.TestCase):
-    pass
-class TestLinkTargets(unittest.TestCase):
-    pass
 class TestCheckSource(unittest.TestCase):
     def test_broken_file_link_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -279,8 +275,6 @@ class TestChangedScope(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(0, main(["--root", str(root), "--base-ref", "HEAD"]))
 
-class TestMainExitCodes(unittest.TestCase):
-    pass
 class TestReadFailures(unittest.TestCase):
     """Pin read-failure exits: unreadable inputs fail closed, never clean.
 

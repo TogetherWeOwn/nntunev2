@@ -100,8 +100,6 @@ class TestAgentNames(unittest.TestCase):
     def test_bare_env_names_are_documentable(self):
         self.assertEqual([], find_violations("set PAPERCLIP_API_URL in the environment"))
 
-class TestCaseSensitivityVerdicts(unittest.TestCase):
-    pass
 class TestHostFixtureExclusions(unittest.TestCase):
     # SSRF-guard negative tests must name RFC-reserved ranges to assert
     # rejection. Without a path-scoped exemption those tests are

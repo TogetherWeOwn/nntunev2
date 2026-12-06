@@ -116,8 +116,6 @@ def rglob_failing_on_call(fail_on_call, exc):
     return _rglob
 
 
-class TestRootIsNotDirectory(RootTraversalBase):
-    pass
 class TestTraversalErrorClassification(RootTraversalBase):
     def assert_gate_error(self, code, stdout, stderr, sentinel):
         output = stdout + stderr
@@ -136,7 +134,6 @@ class TestTraversalErrorClassification(RootTraversalBase):
 
         self.assert_gate_error(code, stdout, stderr, SQL_FAILURE_SENTINEL)
 
-class TestExitControls(RootTraversalBase):
-    pass
+
 if __name__ == "__main__":
     unittest.main()

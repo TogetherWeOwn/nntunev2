@@ -14,8 +14,6 @@ import migration_history as history
 from test_migration_snapshot import GitCase, sha
 
 
-class UnconfinedObjectStoreControl(GitCase):
-    pass
 class SyntheticAcquisitionAdmission(unittest.TestCase):
     def test_proposal_cannot_broaden_base_declaration(self):
         base = admission.Declaration(1, "o/r", sha(1), sha(2), "refs/heads/fence")
@@ -78,8 +76,6 @@ class SyntheticAcquisitionAdmission(unittest.TestCase):
                                           "refs/heads/fence", sha(2))
 
 
-class SyntheticTransportPolicy(unittest.TestCase):
-    pass
 class SyntheticBaseSelection(GitCase):
     def test_selected_declaration_with_loopback_git_observation(self):
         # A local HTTP fixture only: no authenticated origin or HTTPS guarantee.

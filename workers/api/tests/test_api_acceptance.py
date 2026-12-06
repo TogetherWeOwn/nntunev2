@@ -12,8 +12,6 @@ GRANT, TRACK = "grant-fake", "track-1"
 AUDIO = bytes(range(256)) * 12
 
 
-class CatalogueCursorTest(unittest.TestCase):
-    pass
 class FakeStream(BaseHTTPRequestHandler):
     seen, content_range = [], None
 
