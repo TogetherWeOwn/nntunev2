@@ -50,8 +50,6 @@
 //! cargo test -p nntune-stream --test id_cap_agreement_acceptance
 //! ```
 
-use nntune_stream::meter::derive_play_idempotency_key;
-
 /// Ledger source, read as text (NOT a crate import — see module docs for why
 /// a `nntune-api` dev-dependency is forbidden here).
 const LEDGER_RS: &str = include_str!("../../api/src/ledger.rs");

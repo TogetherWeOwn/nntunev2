@@ -39,8 +39,7 @@
 //! ```
 
 use nntune_api::auth::{
-    invite_attempt_allowed, invite_attempt_retention_cutoff, INVITE_REDEMPTION_MAX_ATTEMPTS,
-    INVITE_REDEMPTION_WINDOW_SECS,
+    invite_attempt_retention_cutoff, INVITE_REDEMPTION_MAX_ATTEMPTS, INVITE_REDEMPTION_WINDOW_SECS,
 };
 
 const NOW: u64 = 1_700_000_000;

@@ -29,19 +29,7 @@
 //! cargo test -p nntune-api --test vault_port_allowlist_acceptance
 //! ```
 
-use nntune_api::vault::{
-    authorize_pool_dial, nntp_port_allowed, DnsResolver, ProviderConfig, VaultError,
-    ALLOWED_NNTP_PORTS,
-};
-use std::net::IpAddr;
-
-struct PublicDns;
-
-impl DnsResolver for PublicDns {
-    fn resolve(&self, _host: &str) -> Vec<IpAddr> {
-        vec!["93.184.216.34".parse().unwrap()]
-    }
-}
+use nntune_api::vault::ALLOWED_NNTP_PORTS;
 
 #[test]
 fn allowlist_is_exactly_119_and_563() {

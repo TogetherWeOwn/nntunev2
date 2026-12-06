@@ -26,9 +26,7 @@
 //! cd workers/ingest && cargo test --locked --test retry_budget_literals_acceptance
 //! ```
 
-use nntune_ingest::retry::{
-    retry_delay_secs, CONSUMER_MAX_RETRIES, DLQ_QUEUE_NAME, MAX_RETRY_DELAY_SECS,
-};
+use nntune_ingest::retry::{retry_delay_secs, MAX_RETRY_DELAY_SECS};
 
 #[test]
 fn retry_delay_ceiling_holds_at_u32_max() {

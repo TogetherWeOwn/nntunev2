@@ -17,7 +17,7 @@
 //! mutating it (0/101 limit, 10_001 offset, 17 categories, wrapping offset)
 //! and observing a failure.
 
-use nntune_ingest::newznab::{page_offset, MAX_CATEGORIES, MAX_LIMIT, MAX_OFFSET, MAX_PAGE};
+use nntune_ingest::newznab::{page_offset, MAX_LIMIT, MAX_OFFSET, MAX_PAGE};
 
 #[test]
 fn page_offset_saturates_at_u32_max() {

@@ -20,7 +20,7 @@
 //! cd workers/ingest && cargo test --locked --test checkpoint_ttl_window_acceptance
 //! ```
 
-use nntune_ingest::checkpoint::{CHECKPOINT_TTL_SECS, KV_SAME_KEY_WRITE_WINDOW_MS};
+use nntune_ingest::checkpoint::CHECKPOINT_TTL_SECS;
 
 #[test]
 fn checkpoint_ttl_is_30_days() {

@@ -278,12 +278,6 @@ ORDER BY cache_status;";
 mod tests {
     use super::*;
 
-    // Request ids deliberately contain neither "hit" nor "miss", so only the
-    // status column itself can satisfy the status assertions.
-    fn hit() -> CacheObserveEvent {
-        CacheObserveEvent::new("req-001", "user-1", CacheStatus::Hit, 12, 40_000, None)
-    }
-
     #[test]
     fn json_log_redacts_freeform_labels() {
         let ev = CacheObserveEvent::new(

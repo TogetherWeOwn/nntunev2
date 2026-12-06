@@ -28,7 +28,6 @@ use nntune_ingest::matching::{
     parse_mb_recordings_detailed, parse_mb_recordings_response, pick_release_mbid, MbSearchHit,
 };
 use serde_json::{json, Value};
-use sha2::Digest;
 
 const MANIFEST: &str =
     include_str!("../../../fixtures/cc0/holiznacc0-busted-guitar-jazz-66ef0593/manifest.json");

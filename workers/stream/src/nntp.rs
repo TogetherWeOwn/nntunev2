@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn warm_connection_matches_its_peer_and_uses_current_read_timeout() {
-        use std::io::Write;
+        use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind warm NNTP");

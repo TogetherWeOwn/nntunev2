@@ -25,7 +25,6 @@
 use std::path::PathBuf;
 
 use nntune_stream::grant::{self, GrantError};
-use nntune_stream::play::play;
 
 const SECRET: &[u8] = b"grant-ttl-acceptance-secret";
 /// Fake clock: every case is expressed relative to this instant.

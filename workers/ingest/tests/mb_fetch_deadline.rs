@@ -86,9 +86,8 @@ use std::task::{Context, Poll};
 
 use futures_util::stream::{self, Stream};
 use futures_util::StreamExt;
-use nntune_ingest::indexer_fetch::FETCH_TIMEOUT_MS;
 use nntune_ingest::matching::MatchFailure;
-use nntune_ingest::queue_consumer::{collect_mb_body, MbFetchFailure, MB_FETCH_DEADLINE_MS};
+use nntune_ingest::queue_consumer::{collect_mb_body, MbFetchFailure};
 use nntune_ingest::retry::{JobError, ERR_MATCH_FAILED};
 
 /// Deadline that never fires: the pre-deadline behavior controls.

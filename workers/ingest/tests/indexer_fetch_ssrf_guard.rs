@@ -212,7 +212,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use nntune_ingest::indexer_fetch::{
     fetch_indexer, url_host_for_log, validate_indexer_url, BodyChunk, DnsResolver, FetchConfig,
     FetchRejection, IndexerTransport, PinnedRequest, RawResponse, ALLOWED_INDEXER_PORT,
-    DIAL_TIMEOUT_MS, FETCH_TIMEOUT_MS, MAX_REDIRECTS,
 };
 use nntune_ingest::newznab::{build_search_url, inject_api_key, SearchParams};
 use nntune_ssrf_guard::PUBLIC_CONTROL_VECTORS;

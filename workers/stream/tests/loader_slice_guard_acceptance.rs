@@ -11,6 +11,7 @@
 //! one test passes with nothing to fence while the missing-seam RED
 //! preflight (see the oracle doc) records the absent module.
 
+use quote::ToTokens;
 use std::path::{Path, PathBuf};
 
 // ---- Fail-closed runtime posture (mirrors the inert L0 guard) ----

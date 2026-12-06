@@ -3265,16 +3265,6 @@ mod tests {
         }
     }
 
-    fn artist() -> Entity {
-        Entity::Artist(Artist {
-            mbid: MBID.to_string(),
-            name: "Test Artist".to_string(),
-            sort_name: "Artist, Test".to_string(),
-            artist_type: Some("Group".to_string()),
-            country: Some("US".to_string()),
-        })
-    }
-
     fn hit(n: u32) -> SearchHit {
         SearchHit {
             mbid: format!("123e4567-e89b-12d3-a456-42661417{n:04}"),
@@ -3483,17 +3473,6 @@ mod tests {
         assert_eq!(resp.status, 404);
         assert_eq!(resp.cache_ttl, None);
         assert!(cache.puts.borrow().is_empty());
-    }
-
-    fn recording(n: u32, track_no: Option<i16>) -> Recording {
-        Recording {
-            mbid: format!("123e4567-e89b-12d3-a456-42661417{n:04}"),
-            release_mbid: Some(MBID.to_string()),
-            title: format!("Track {n}"),
-            track_no,
-            duration_ms: Some(180_000),
-            medium_no: Some(1),
-        }
     }
 
     #[test]
@@ -3925,8 +3904,6 @@ mod tests {
         assert!(!is_valid_mbid("gggggggg-hhhh-iiii-jjjj-kkkkkkkkkkkk"));
     }
 
-    const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-
     /// Negative privacy coverage: the only shapes routes emit are kinds and
     /// status codes plus the build identity — entity content (names, titles)
     /// and raw query text never reach the emitter, and
@@ -3958,11 +3935,4 @@ mod tests {
             );
         }
     }
-}
-
-#[cfg(test)]
-mod build_sha_tests {
-    use super::*;
-
-    const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 }

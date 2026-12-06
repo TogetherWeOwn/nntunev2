@@ -34,7 +34,7 @@
 
 use nntune_mb::{
     handle_release_recordings, handle_search_paged, ApiResponse, Entity, Kind, MbRepo, Recording,
-    RepoError, RepoStage, SearchHit, SuccessCache,
+    RepoError, SearchHit, SuccessCache,
 };
 use std::cell::RefCell;
 use std::future::Future;
@@ -71,14 +71,12 @@ const RECORDINGS_CAP: usize = 1000;
 #[derive(Clone)]
 enum SearchOutcome {
     Hits(Vec<SearchHit>),
-    Fail,
 }
 
 #[derive(Clone)]
 enum RecordingsOutcome {
     Some(Vec<Recording>),
     Missing,
-    Fail,
 }
 
 struct FakeRepo {
@@ -112,17 +110,6 @@ impl FakeRepo {
             last_recordings_mbid: RefCell::new(None),
         }
     }
-
-    fn failing() -> Self {
-        Self {
-            search_outcome: SearchOutcome::Fail,
-            recordings_outcome: RecordingsOutcome::Fail,
-            search_calls: RefCell::new(0),
-            recordings_calls: RefCell::new(0),
-            last_search: RefCell::new(None),
-            last_recordings_mbid: RefCell::new(None),
-        }
-    }
 }
 
 impl MbRepo for FakeRepo {
@@ -141,7 +128,6 @@ impl MbRepo for FakeRepo {
         *self.last_search.borrow_mut() = Some((kind, normalized_q.to_string(), limit, offset));
         match &self.search_outcome {
             SearchOutcome::Hits(hits) => Ok(hits.clone()),
-            SearchOutcome::Fail => Err(RepoError::new(RepoStage::Query)),
         }
     }
 
@@ -154,7 +140,6 @@ impl MbRepo for FakeRepo {
         match &self.recordings_outcome {
             RecordingsOutcome::Some(rows) => Ok(Some(rows.clone())),
             RecordingsOutcome::Missing => Ok(None),
-            RecordingsOutcome::Fail => Err(RepoError::new(RepoStage::Query)),
         }
     }
 }

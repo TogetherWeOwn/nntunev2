@@ -12,7 +12,7 @@
 //! mutant (0, `CIRCUIT_OPEN_MS`, or a computed remainder) trips the
 //! half-open denial tests. Implementation unchanged by this pin.
 
-use nntune_stream::pool::{CircuitState, Pool, CIRCUIT_OPEN_MS, CIRCUIT_WINDOW_MS};
+use nntune_stream::pool::{CircuitState, Pool, CIRCUIT_WINDOW_MS};
 
 #[test]
 fn two_close_failures_then_window_expiry_restarts_streak() {

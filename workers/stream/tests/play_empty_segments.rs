@@ -20,7 +20,6 @@
 //! diagnostic); re-mapping the empty verdict to `Upstream` must fail the
 //! envelope asserts below.
 
-use std::io::{BufRead, Write};
 use std::net::{SocketAddr, TcpListener};
 
 use nntune_stream::cache::ContentCache;

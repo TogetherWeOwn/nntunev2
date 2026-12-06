@@ -64,9 +64,8 @@
 //! IPs, no credential material anywhere in this file.
 
 use nntune_ingest::rate_limit::{
-    check_search_throttle, search_rate_limited_body, search_retry_after_header, PlanLimits,
-    SearchDecision, SearchRateLimitConfig, SearchThrottleKey, TokenBucket, PLAN_BASE,
-    RETRY_AFTER_HEADER, SEARCH_MAX_ATTEMPTS, SEARCH_RATE_LIMIT_STATUS, SEARCH_WINDOW_SECS,
+    check_search_throttle, search_retry_after_header, SearchDecision, SearchRateLimitConfig,
+    SearchThrottleKey, TokenBucket, RETRY_AFTER_HEADER, SEARCH_RATE_LIMIT_STATUS,
 };
 use std::collections::HashMap;
 

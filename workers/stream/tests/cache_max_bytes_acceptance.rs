@@ -63,9 +63,7 @@
 
 use std::sync::Arc;
 
-use nntune_stream::cache::{
-    CacheServe, ContentCache, CACHE_FRESH_TTL_SECS, MAX_CONTENT_CACHE_BYTES,
-};
+use nntune_stream::cache::{ContentCache, CACHE_FRESH_TTL_SECS, MAX_CONTENT_CACHE_BYTES};
 
 /// Distinct `len`-byte plaintext filled with `fill` (distinct fill bytes give
 /// distinct blob hashes; equal fills dedup to one shared blob).

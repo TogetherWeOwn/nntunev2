@@ -38,6 +38,8 @@ class TestPreservedSourceGraphWorkflow(unittest.TestCase):
         controls = next(step for step in split_steps(jobs["migrations-gate"])
                         if step_field(step, "name") == "Run migration gate self-tests")
         self.assertIn("\n          python3 .github/scripts/test_migrations_rename_check.py\n", controls)
+        self.assertIn("\n          python3 .github/scripts/test_graph_qualification_context.py && "
+                      "python3 .github/scripts/graph_control_accounting.py || exit $?\n", controls)
         self.assertIsNone(step_field(controls, "if"))
         self.assertIsNone(step_field(controls, "continue-on-error"))
         self.assertIn("ci-commits", job_needs(jobs["migrations-gate"]))

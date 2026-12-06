@@ -38,10 +38,6 @@ impl FakeStream {
             chunks: chunks.into_iter().map(<[u8]>::to_vec).collect(),
         }
     }
-
-    fn empty() -> Self {
-        Self::of_chunks(Vec::new())
-    }
 }
 
 impl BodyChunkStream for FakeStream {

@@ -89,9 +89,7 @@ use std::collections::HashSet;
 
 use nntune_api::api_error::ApiError;
 use nntune_api::b64;
-use nntune_api::ledger::{
-    derive_play_idempotency_key, new_idempotency_key, prepare_ledger_row, LedgerError,
-};
+use nntune_api::ledger::{new_idempotency_key, prepare_ledger_row, LedgerError};
 
 const LEDGER_SRC: &str = include_str!("../src/ledger.rs");
 

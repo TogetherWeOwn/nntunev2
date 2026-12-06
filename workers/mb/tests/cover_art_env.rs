@@ -13,7 +13,7 @@
 //! No production writes, no secrets, no staging dependency: pure unit and
 //! source-text assertions only.
 
-use nntune_mb::{art_bucket_for_env, caa_url_for_art, ART_BUCKET_PROD, ART_BUCKET_STAGING};
+use nntune_mb::{art_bucket_for_env, ART_BUCKET_PROD, ART_BUCKET_STAGING};
 
 #[test]
 fn unknown_and_empty_env_resolves_to_none() {

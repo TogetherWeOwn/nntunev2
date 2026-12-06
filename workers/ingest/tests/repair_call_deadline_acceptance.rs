@@ -107,9 +107,7 @@ use std::task::{Context, Poll};
 
 use futures_util::stream::{self, Stream};
 use futures_util::StreamExt;
-use nntune_ingest::repair::{
-    classify_repair_reply, settle_repair_call, RepairCall, REPAIR_CALL_DEADLINE_MS,
-};
+use nntune_ingest::repair::{classify_repair_reply, settle_repair_call, RepairCall};
 
 /// Reply cap under test: `MAX_REPAIR_REPLY_BYTES == 64 << 10`.
 const CAP_BYTES: usize = 64 << 10;

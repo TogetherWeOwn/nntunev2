@@ -90,7 +90,6 @@ impl Route {
 #[derive(Clone, Copy, Debug)]
 enum Outcome {
     Success,
-    Missing,
     Error,
 }
 
@@ -133,7 +132,6 @@ impl MbRepo for FakeRepo {
             .push(Call::Lookup(kind, mbid.to_owned()));
         match self.outcome {
             Outcome::Error => Err(RepoError::new(RepoStage::Query)),
-            Outcome::Missing => Ok(None),
             Outcome::Success => Ok(Some(match kind {
                 Kind::Release => Entity::Release(Release {
                     mbid: MBID.to_owned(),
@@ -155,7 +153,6 @@ impl MbRepo for FakeRepo {
             .push(Call::Recordings(mbid.to_owned()));
         match self.outcome {
             Outcome::Error => Err(RepoError::new(RepoStage::Query)),
-            Outcome::Missing => Ok(None),
             Outcome::Success => Ok(Some(vec![fresh_recording(ROW_MBID)])),
         }
     }
@@ -172,7 +169,6 @@ impl MbRepo for FakeRepo {
             .push(Call::Search(kind, q.to_owned(), limit, offset));
         match self.outcome {
             Outcome::Error => Err(RepoError::new(RepoStage::Query)),
-            Outcome::Missing => Ok(vec![]),
             Outcome::Success => Ok(vec![SearchHit {
                 mbid: ROW_MBID.to_owned(),
                 label: "Fresh Release".to_owned(),
@@ -265,7 +261,7 @@ fn target(body: &mut Value, route: Route) -> &mut Value {
     }
 }
 
-fn expected_success(route: Route, outcome: Outcome) -> Value {
+fn expected_success(route: Route) -> Value {
     match route {
         Route::Release => json!({
             "kind": "release", "mbid": MBID, "title": "Fresh Release",
@@ -283,10 +279,10 @@ fn expected_success(route: Route, outcome: Outcome) -> Value {
         }),
         Route::Search(Kind::Release) => json!({
             "q": "blue monday", "type": "release", "limit": 25, "offset": 20,
-            "results": if matches!(outcome, Outcome::Missing) { json!([]) } else { json!([{
+            "results": [{
                 "mbid": ROW_MBID, "title": "Fresh Release", "score": 0.5,
                 "artist_mbid": MBID, "artist_name": "Fresh Artist",
-            }]) },
+            }],
         }),
         Route::Search(_) => panic!("fresh-search assertions are release-only"),
     }
@@ -315,16 +311,13 @@ fn assert_hit(route: Route, mut body: Value) {
 
 macro_rules! rejection_case {
     ($name:ident, $route:expr, $field:literal, $($value:tt)+) => {
-        mod $name {
-            use super::*;
-        }
+        mod $name {}
     };
 }
 
 macro_rules! numeric_contract {
     ($name:ident, $route:expr, $field:literal, $min:expr, $max:expr, $below:expr, $above:expr) => {
         mod $name {
-            use super::*;
             rejection_case!(below_signed_min, $route, $field, $below);
             rejection_case!(above_signed_max, $route, $field, $above);
             rejection_case!(
@@ -415,7 +408,7 @@ numeric_contract!(
 );
 
 mod release_search_artist_mbid {
-    use super::*;
+
     rejection_case!(object, Route::Search(Kind::Release), "artist_mbid", {"id": MBID});
     rejection_case!(number, Route::Search(Kind::Release), "artist_mbid", 42);
     rejection_case!(boolean, Route::Search(Kind::Release), "artist_mbid", false);
@@ -423,7 +416,7 @@ mod release_search_artist_mbid {
 }
 
 mod release_search_artist_name {
-    use super::*;
+
     rejection_case!(object, Route::Search(Kind::Release), "artist_name", {"name": "Artist"});
     rejection_case!(number, Route::Search(Kind::Release), "artist_name", 42);
     rejection_case!(boolean, Route::Search(Kind::Release), "artist_name", false);
@@ -510,7 +503,7 @@ fn uncached_successes_still_use_existing_keys_coordinates_and_ttls() {
         assert_eq!(response.status, 200);
         assert_eq!(
             serde_json::from_str::<Value>(&response.body).unwrap(),
-            expected_success(route, Outcome::Success)
+            expected_success(route)
         );
         assert_eq!(response.cache_ttl, Some(route.ttl()));
         assert_eq!(*repo.calls.borrow(), vec![route.call()]);

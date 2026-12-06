@@ -25,7 +25,6 @@ use std::sync::{mpsc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nntune_stream::cache::REVALIDATE_CLAIM_TTL_SECS;
 use nntune_stream::stampede::{flight_key, Singleflight};
 
 /// Bounded wait on a registration signal: the only way this file waits

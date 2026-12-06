@@ -47,7 +47,7 @@
 use nntune_mb::{
     db_failed_fields, handle_lookup, handle_release_recordings, handle_search_paged,
     with_db_deadline, Entity, Kind, MbRepo, Recording, RepoError, RepoStage, SearchHit,
-    SuccessCache, DB_FAILED_EVENT, DB_OPERATION_DEADLINE_MS,
+    SuccessCache, DB_FAILED_EVENT,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -179,9 +179,6 @@ fn fast_failure_keeps_its_own_stage_and_returns_promptly() {
         );
     }
 }
-
-#[test]
-#[allow(clippy::assertions_on_constants)] // const range pin folds to true under clippy; allow keeps the SLO failure messages
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 

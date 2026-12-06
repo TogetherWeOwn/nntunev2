@@ -2,7 +2,6 @@ use nntune_subsonic::construction_budget::{BudgetExceeded, ConstructionBudget};
 use nntune_subsonic::envelope::{code, error_document};
 use nntune_subsonic::staging_browse::MemberBrowse;
 use nntune_subsonic::staging_endpoints::basic_document;
-use nntune_subsonic::staging_rejection::StagingRejection;
 use nntune_subsonic::value::Value;
 use nntune_subsonic::{Library, MemStore, Params};
 

@@ -82,7 +82,7 @@ use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
 use nntune_stream::play::{play, PlayInput, PlayResponse, PlayStream, StreamPool};
 use nntune_stream::pool::Pool;
-use nntune_stream::yenc::{self, PartSpec, YencError};
+use nntune_stream::yenc::{self, PartSpec};
 use quote::ToTokens;
 
 const SECRET: &[u8] = b"play-slice-u64-secret";

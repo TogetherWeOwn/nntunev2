@@ -16,7 +16,6 @@
 
 use nntune_ingest::rate_limit::{
     SearchDecision, SearchRateLimitConfig, SearchThrottleKey, SearchThrottleStore,
-    SEARCH_THROTTLE_MAX_KEYS,
 };
 
 /// Cap under test: `SEARCH_THROTTLE_MAX_KEYS == 4096`.

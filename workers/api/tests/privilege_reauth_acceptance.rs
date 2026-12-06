@@ -71,8 +71,6 @@
 //!
 //! Fixtures are synthetic only. No network, database, or secrets.
 
-use base64::Engine as _;
-use hmac::{KeyInit, Mac};
 use nntune_api::session::{
     self, SessionError, SessionKeys, SessionRecord, PRIVILEGE_REAUTH_WINDOW_SECS,
     REAUTH_REQUIRED_CODE,

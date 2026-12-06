@@ -62,7 +62,6 @@ fn fixture_track(tag: &str, len: usize, seg_len: usize) -> (Vec<u8>, Vec<String>
 struct Server {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
-    bodies: Arc<AtomicUsize>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
@@ -90,7 +89,6 @@ impl Server {
         Self {
             addr,
             stop,
-            bodies,
             handle: Some(handle),
         }
     }
@@ -142,10 +140,6 @@ impl Server {
                 let _ = writer.write_all(b"500 unknown command\r\n");
             }
         }
-    }
-
-    fn bodies(&self) -> usize {
-        self.bodies.load(Ordering::SeqCst)
     }
 }
 

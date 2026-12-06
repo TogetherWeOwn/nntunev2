@@ -220,13 +220,6 @@ mod tests {
         );
     }
 
-    fn read(chunks: Vec<Result<Vec<u8>, ()>>, cap: usize) -> Result<Vec<u8>, TransportError> {
-        crate::request_fulfilment::fixtures::block_on(read_capped(
-            futures_util::stream::iter(chunks),
-            cap,
-        ))
-    }
-
     #[test]
     fn builds_the_config_when_switched_on() {
         let key = "key-value-never-shown";

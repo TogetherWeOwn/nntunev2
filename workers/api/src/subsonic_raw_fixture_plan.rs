@@ -153,24 +153,4 @@ fn plan(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn limits() -> Limits {
-        Limits {
-            rows_per_kind: MAX_ROWS,
-            text_bytes: MAX_TEXT,
-            aggregate_bytes: MAX_AGGREGATE,
-        }
-    }
-
-    fn fixture(optional: OptionalText) -> Fixture {
-        Fixture {
-            artists: 1,
-            releases: 1,
-            tracks: 1,
-            empty_text: false,
-            optional,
-        }
-    }
-}
+mod tests {}

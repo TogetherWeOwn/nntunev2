@@ -35,25 +35,7 @@
 //! cargo test -p nntune-stream --test probe_bound_literals_acceptance
 //! ```
 
-use nntune_core::nntp::NntpClient;
-use nntune_core::transports::NativeTlsTransport;
-use nntune_stream::probe::{
-    parse_request, ProbeError, ProbeRequest, LANE_FULL_RETRY_MS, MAX_PROBE_BODY_BYTES,
-    MAX_PROBE_SEGMENTS,
-};
-
-type Client = NntpClient<NativeTlsTransport>;
-
-/// A probe envelope for `user`'s pool carrying `ids`.
-fn request(user: &str, ids: &[String]) -> ProbeRequest {
-    ProbeRequest {
-        job_id: "job_01".into(),
-        user_id: user.into(),
-        idempotency_key: "idem_01".into(),
-        batch_index: 0,
-        segment_ids: ids.to_vec(),
-    }
-}
+use nntune_stream::probe::{parse_request, ProbeError, MAX_PROBE_BODY_BYTES, MAX_PROBE_SEGMENTS};
 
 /// An ingest-shaped envelope body for `user` carrying `ids`.
 fn body(user: &str, ids: &[String]) -> Vec<u8> {

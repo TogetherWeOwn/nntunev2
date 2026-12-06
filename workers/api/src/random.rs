@@ -75,7 +75,6 @@ pub fn secure_random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     /// Structural pin: the single audited `getrandom` call site must
     /// propagate failure as `RandomnessUnavailable` — never panic

@@ -40,8 +40,6 @@
 //! cargo test --locked -p nntune-ingest --test repair_reply_retention
 //! ```
 
-use nntune_ingest::repair::{classify_repair_reply, RepairCall};
-
 /// The crate source under test. Sliced to the pre-`#[cfg(test)]` production
 /// half per assertion so this file's own literals cannot satisfy the pins.
 const REPAIR_RS: &str = include_str!("../src/repair.rs");

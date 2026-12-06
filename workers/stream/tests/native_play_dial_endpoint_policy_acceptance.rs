@@ -50,8 +50,8 @@
 //! `cargo test -p nntune-stream --test native_play_dial_endpoint_policy_acceptance`
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
@@ -66,7 +66,7 @@ use nntune_core::pinned_transport::{
 use nntune_stream::cache::ContentCache;
 use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
-use nntune_stream::nntp::{NntpClient, UpstreamTimeouts};
+use nntune_stream::nntp::UpstreamTimeouts;
 use nntune_stream::play::{play_with_timeouts, PlayError, PlayInput, StreamPool};
 use nntune_stream::pool::Pool;
 use nntune_stream::yenc::{self, PartSpec};
@@ -86,78 +86,6 @@ fn play_rendering(err: &PlayError) -> String {
         err.api_error().code,
         err.pool_error_code()
     )
-}
-
-/// A counting NNTP-ish server: accepts, greets `200`, answers one `BODY`
-/// with `430`, then closes. Used as the tripwire behind a refused dial —
-/// if the dial happens at all, `accepted` moves.
-struct TripwireServer {
-    port: u16,
-    accepted: Arc<AtomicUsize>,
-    stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
-}
-
-impl TripwireServer {
-    fn start_on_first_free(ports: &[u16]) -> Self {
-        let mut last_err = None;
-        for &port in ports {
-            match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
-                Ok(listener) => return Self::serve(listener, port),
-                Err(e) => last_err = Some(e),
-            }
-        }
-        panic!("no tripwire port bindable from {ports:?}: {last_err:?}");
-    }
-
-    fn serve(listener: TcpListener, port: u16) -> Self {
-        listener
-            .set_nonblocking(true)
-            .expect("nonblocking tripwire");
-        let accepted = Arc::new(AtomicUsize::new(0));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (accepted_c, stop_c) = (Arc::clone(&accepted), Arc::clone(&stop));
-        let handle = thread::spawn(move || {
-            while !stop_c.load(Ordering::SeqCst) {
-                let (mut stream, _) = match listener.accept() {
-                    Ok(pair) => pair,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                accepted_c.fetch_add(1, Ordering::SeqCst);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let _ = stream.write_all(b"200 tripwire ready\r\n");
-                let mut reader = BufReader::new(stream);
-                let mut line = Vec::new();
-                if reader.read_until(b'\n', &mut line).is_ok() {
-                    let mut writer = reader.into_inner();
-                    let _ = writer.write_all(b"430 no such article\r\n");
-                }
-            }
-        });
-        Self {
-            port,
-            accepted,
-            stop,
-            handle: Some(handle),
-        }
-    }
-
-    fn accepted(&self) -> usize {
-        self.accepted.load(Ordering::SeqCst)
-    }
-}
-
-impl Drop for TripwireServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
 }
 
 /// Vault-ack cohort semantics on the shared policy the native dial must

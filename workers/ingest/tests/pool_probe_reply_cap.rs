@@ -43,7 +43,7 @@
 //! ```
 
 use nntune_ingest::pool_probe::{check_outcome, classify_reply, PoolProbeError};
-use nntune_ingest::probe::{ProbeRequest, MAX_PROBE_SEGMENTS};
+use nntune_ingest::probe::ProbeRequest;
 
 /// Expected reply cap: `MAX_PROBE_REPLY_BYTES = 1024 * 1024` (1 MiB).
 const EXPECTED_CAP_BYTES: usize = 1024 * 1024;

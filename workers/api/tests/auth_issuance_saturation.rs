@@ -10,7 +10,7 @@
 //! - `now = MAX - MAGIC_LINK_TTL_SECS` yields exactly `u64::MAX` (magic link).
 //! - Small-`now` control keeps exact `now + TTL` (both).
 
-use nntune_api::auth::{issue_magic_link, new_registration_challenge, MAGIC_LINK_TTL_SECS};
+use nntune_api::auth::issue_magic_link;
 
 #[test]
 fn magic_link_at_max_saturates_to_max() {

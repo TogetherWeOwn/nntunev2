@@ -43,7 +43,7 @@
 
 use std::path::PathBuf;
 
-use nntune_stream::grant::{self, GrantError};
+use nntune_stream::grant::{self};
 
 const SECRET: &[u8] = b"grant-ttl-contract-secret";
 const NOW: u64 = 1_700_000_000;

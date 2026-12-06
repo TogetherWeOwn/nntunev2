@@ -25,7 +25,7 @@ use std::time::Duration;
 use nntune_stream::cache::ContentCache;
 use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
-use nntune_stream::play::{play, PlayError, PlayInput, PlayStream, StreamPool};
+use nntune_stream::play::{play, PlayInput, PlayStream, StreamPool};
 use nntune_stream::pool::Pool;
 use nntune_stream::yenc::{self, PartSpec};
 
@@ -191,9 +191,7 @@ struct Outcome {
     body_len: u64,
     body: Vec<u8>,
     cached: Option<Vec<u8>>,
-    stream_error_is_bad_part: bool,
     finalize_ok: bool,
-    finalize_error_is_bad_part: bool,
 }
 
 fn run(
@@ -226,22 +224,14 @@ fn run(
     for chunk in stream.by_ref() {
         body.extend_from_slice(&chunk);
     }
-    let stream_error_is_bad_part = matches!(
-        stream.error(),
-        Some(PlayError::Decode(yenc::YencError::BadPart))
-    );
     let finalize = stream.finalize(&mut pool, &mut cache, &mut meter);
-    let finalize_error_is_bad_part =
-        matches!(finalize, Err(PlayError::Decode(yenc::YencError::BadPart)));
     Outcome {
         status,
         content_range,
         body_len,
         body,
         cached: cache.get_track("track-a").map(|b| b.to_vec()),
-        stream_error_is_bad_part,
         finalize_ok: finalize.is_ok(),
-        finalize_error_is_bad_part,
     }
 }
 

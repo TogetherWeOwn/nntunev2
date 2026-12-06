@@ -27,7 +27,6 @@
 //! cargo test --locked -p nntune-ingest --test pool_retry_clamp_acceptance
 //! ```
 
-use nntune_ingest::pool_body::classify_body_reply;
 use nntune_ingest::pool_probe::{classify_reply, PoolProbeError as ProbeError};
 use nntune_ingest::probe::ProbeRequest;
 

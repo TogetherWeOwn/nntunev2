@@ -58,7 +58,7 @@
 use std::net::SocketAddr;
 
 use nntune_stream::cache::ContentCache;
-use nntune_stream::grant::{self, GrantError};
+use nntune_stream::grant;
 use nntune_stream::meter::{MemoryMeter, MeterEvent, MeterKind};
 use nntune_stream::play::{play, PlayError, PlayInput, StreamPool};
 use nntune_stream::pool::Pool;
@@ -68,11 +68,6 @@ const SECRET: &[u8] = b"grant-rejection-acceptance-secret";
 const NOW: u64 = 1_700_000_000;
 /// Within the 900s cap + 60s skew bound: must verify before and after S13.
 const GOOD_EXP: u64 = NOW + 600;
-/// Beyond cap + skew (960s): rejected once the TTL cap lands; the S13 signal
-/// rides on top of that rejection.
-const EXCESSIVE_EXP: u64 = NOW + 3_600;
-/// Verified at `NOW`, so `now >= exp` stays `Expired`.
-const EXPIRED_EXP: u64 = NOW;
 
 const STEADY_KINDS: [MeterKind; 6] = [
     MeterKind::PlayStart,

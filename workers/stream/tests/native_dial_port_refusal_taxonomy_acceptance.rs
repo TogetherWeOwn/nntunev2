@@ -56,9 +56,8 @@
 //! Failing command on the base code:
 //! `cargo test -p nntune-stream --test native_dial_port_refusal_taxonomy_acceptance`
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
@@ -370,93 +369,4 @@ fn repeated_play_port_refusals_never_quarantine_or_meter_provider_error() {
         "the pool must stay healthy after repeated policy refusals"
     );
     assert_eq!(pool.in_use(), 0, "refused plays must not leak pool leases");
-}
-
-/// Loopback NNTP stub serving `BODY` articles until stopped.
-struct LoopbackNntp {
-    addr: SocketAddr,
-    stop: Arc<AtomicBool>,
-    handle: Option<thread::JoinHandle<()>>,
-}
-
-impl LoopbackNntp {
-    fn start(articles: HashMap<String, Vec<u8>>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback NNTP");
-        let addr = listener.local_addr().expect("loopback NNTP addr");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_c = Arc::clone(&stop);
-        let handle = thread::spawn(move || {
-            while !stop_c.load(Ordering::SeqCst) {
-                let (stream, _) = match listener.accept() {
-                    Ok(pair) => pair,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                Self::serve(stream, &articles);
-            }
-        });
-        Self {
-            addr,
-            stop,
-            handle: Some(handle),
-        }
-    }
-
-    fn serve(stream: TcpStream, articles: &HashMap<String, Vec<u8>>) {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-        let mut reader = BufReader::new(stream.try_clone().expect("clone conn"));
-        let mut writer = stream;
-        let _ = writer.write_all(b"200 synthetic NNTP ready\r\n");
-        let mut raw = Vec::new();
-        loop {
-            raw.clear();
-            match reader.read_until(b'\n', &mut raw) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-            while raw.last() == Some(&b'\n') || raw.last() == Some(&b'\r') {
-                raw.pop();
-            }
-            let cmd = String::from_utf8_lossy(&raw).into_owned();
-            let Some(mid) = cmd
-                .strip_prefix("BODY ")
-                .map(|s| s.trim().trim_matches(|c| c == '<' || c == '>'))
-            else {
-                let _ = writer.write_all(b"500 unknown command\r\n");
-                continue;
-            };
-            let full_mid = format!("<{mid}>");
-            match articles.get(mid) {
-                Some(article) => {
-                    let _ = writer.write_all(format!("222 0 {full_mid} follows\r\n").as_bytes());
-                    for raw_line in article.split(|&b| b == b'\n') {
-                        let text_line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-                        if text_line.first() == Some(&b'.') {
-                            let _ = writer.write_all(b".");
-                        }
-                        let _ = writer.write_all(text_line);
-                        let _ = writer.write_all(b"\r\n");
-                    }
-                    let _ = writer.write_all(b".\r\n");
-                }
-                None => {
-                    let _ = writer.write_all(b"430 no such article\r\n");
-                }
-            }
-        }
-    }
-}
-
-impl Drop for LoopbackNntp {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
 }

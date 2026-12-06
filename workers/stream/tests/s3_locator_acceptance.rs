@@ -35,20 +35,6 @@ fn context() -> EnvelopeContext {
     }
 }
 
-struct FakeTransport<'a> {
-    objects: Vec<(S3Locator, &'a [u8])>,
-    calls: Cell<usize>,
-}
-
-impl<'a> FakeTransport<'a> {
-    fn get(&self, locator: &S3Locator) -> Option<&'a [u8]> {
-        self.calls.set(self.calls.get() + 1);
-        self.objects
-            .iter()
-            .find_map(|(expected, bytes)| (expected == locator).then_some(*bytes))
-    }
-}
-
 #[test]
 fn rejects_invalid_and_ambiguous_locator_json() {
     use S3LocatorError::{Binding, Bucket, Key, Shape};

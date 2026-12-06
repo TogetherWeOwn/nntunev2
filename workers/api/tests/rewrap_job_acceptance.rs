@@ -144,15 +144,6 @@ impl TrialKeks {
         let keys = HashMap::from([(V1, first), (V2, second), (TARGET, third)]);
         (Self { keys }, first, second, third)
     }
-
-    /// Ends only: the middle version is well-formed in fixtures but has no
-    /// provisioned key, so rows at it fail per-row below the target.
-    fn ends() -> (Self, [u8; 32], [u8; 32]) {
-        let first = fresh_key();
-        let third = fresh_key();
-        let keys = HashMap::from([(V1, first), (TARGET, third)]);
-        (Self { keys }, first, third)
-    }
 }
 
 impl KekSource for TrialKeks {

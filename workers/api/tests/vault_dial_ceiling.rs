@@ -26,9 +26,7 @@
 //! unit test (5 answers): this file pins 6 answers through the public
 //! `ProviderConfig::validate` surface plus the ceiling boundary.
 
-use nntune_api::vault::{
-    DnsResolver, ProviderConfig, VaultError, MAX_CONNECTIONS_CEILING, MAX_DIAL_ADDRESSES,
-};
+use nntune_api::vault::{DnsResolver, ProviderConfig, VaultError};
 use std::net::IpAddr;
 
 struct ListDns(Vec<IpAddr>);

@@ -17,9 +17,9 @@
 //! Standalone integration target: no existing suite is edited.
 
 use nntune_mb::{
-    budgeted, handle_artist_urls, handle_group_releases, handle_recording_isrcs,
-    handle_recording_videos, handle_release_group, ArtistUrl, Entity, Kind, MbRepo, RecordingVideo,
-    Release, ReleaseGroup, RepoError, RepoStage, SearchHit, SuccessCache, DB_OPERATION_DEADLINE_MS,
+    handle_artist_urls, handle_group_releases, handle_recording_isrcs, handle_recording_videos,
+    handle_release_group, ArtistUrl, Entity, Kind, MbRepo, RecordingVideo, Release, ReleaseGroup,
+    RepoError, RepoStage, SearchHit, SuccessCache,
 };
 use std::cell::RefCell;
 use std::future::Future;
@@ -51,34 +51,6 @@ fn block_on<F: Future>(future: F) -> F::Output {
 
 const MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 const LIB_RS: &str = include_str!("../src/lib.rs");
-
-/// Fake implementing ONLY the original three repository methods. It
-/// compiles precisely because the W6b methods default, and every new
-/// handler must read it as "missing" (404) without touching a W6b call.
-struct BareRepo;
-
-impl MbRepo for BareRepo {
-    async fn lookup(&self, _kind: Kind, _mbid: &str) -> Result<Option<Entity>, RepoError> {
-        Ok(None)
-    }
-
-    async fn search(
-        &self,
-        _kind: Kind,
-        _normalized_q: &str,
-        _limit: u32,
-        _offset: u32,
-    ) -> Result<Vec<SearchHit>, RepoError> {
-        Ok(vec![])
-    }
-
-    async fn release_recordings(
-        &self,
-        _release_mbid: &str,
-    ) -> Result<Option<Vec<nntune_mb::Recording>>, RepoError> {
-        Ok(None)
-    }
-}
 
 #[derive(Default)]
 struct FakeCache {

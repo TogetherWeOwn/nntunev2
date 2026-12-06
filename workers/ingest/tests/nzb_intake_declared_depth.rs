@@ -25,8 +25,7 @@
 //! default-cap + depth-bound pin.
 
 use nntune_ingest::nzb_intake::{
-    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_DECLARED_BYTES,
-    MAX_NZB_BYTES,
+    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_NZB_BYTES,
 };
 
 const FORTY_GIB: u64 = 40 * 1024 * 1024 * 1024;

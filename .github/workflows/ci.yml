@@ -531,7 +531,7 @@ jobs:
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
           python3 .github/scripts/test_migrations_rename_check.py
-          python3 .github/scripts/test_graph_qualification_context.py
+          python3 .github/scripts/test_graph_qualification_context.py && python3 .github/scripts/graph_control_accounting.py || exit $?
           GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_object_guard.py
           GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_integration_identity.py
           python3 .github/scripts/test_migration_snapshot.py
@@ -1298,6 +1298,35 @@ jobs:
           log="$RUNNER_TEMP/native-billing-reconciliation.log"
           cargo test "${test_args[@]}" -- --exact --ignored | tee "$log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$log"
+      # The preparation entry point creates its own isolated PostgreSQL
+      # container, migrates each store, runs the schema test and removes it.
+      - name: Reject externally supplied store targets
+        if: matrix.leg == 'retry'
+        run: |
+          set -euo pipefail
+          docker run --rm --network none \
+            -v "$PWD/workers/api/tests/prepare_migrated_stores.sh:/input/script:ro" \
+            --entrypoint bash postgres:18@sha256:74935e72241653ca55e0414067e6d8763aceb8a810eb51b452253ec3dcfc4336 -c '
+              set -euo pipefail
+              # No socket or network: even a broken guard cannot reach Docker or a database.
+              printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
+              chmod +x /usr/bin/docker
+              for mode in url argument; do
+                if [ -e /tmp/docker-called ]; then rm -- /tmp/docker-called; fi
+                if [ "$mode" = url ]; then
+                  if env DATABASE_URL=invalid bash /input/script 2>/tmp/error; then exit 1; fi
+                else
+                  if env -u DATABASE_URL bash /input/script unexpected 2>/tmp/error; then exit 1; fi
+                fi
+                grep -q "external database targets and arguments are not accepted" /tmp/error
+                test ! -e /tmp/docker-called
+              done
+              # Removing the guard must reach the safe stub, proving the control is sensitive.
+              test "$(sed -n 6p /input/script)" = '\''if [ "$#" -ne 0 ] || [ "${DATABASE_URL+x}" = x ]; then'\''
+              sed "6,9d" /input/script > /tmp/mutant
+              if env DATABASE_URL=invalid bash /tmp/mutant; then exit 1; fi
+              test -e /tmp/docker-called
+            '
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
         run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
@@ -2135,7 +2164,6 @@ jobs:
       deployment: false
     env:
       PLAYWRIGHT_SHARDS: 8
-      FIXTURE_SECRETS_ALLOWED: ${{ github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     # Budget measured 2026-10-26/27: suite (1,425-1,613 tests) reports
     # 18.8-20.6 minutes; container setup (image pull + pnpm install)
@@ -2181,44 +2209,6 @@ jobs:
           const browser = await chromium.launch();
           await browser.close();
           JS
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        # CC0 fixture audio (docs/fixture-audio-licences.md): the player
-        # spec shells out to the stdlib-only fixture fetcher, and the
-        # Playwright image does not promise Python (same provisioning as
-        # e2e-lint).
-        with:
-          python-version: '3.13'
-      - name: Fetch CC0 fixture track 1 (R2, sha256-verified against the manifest)
-        # Exits 0 only when track 1 matches the manifest bytes + sha256,
-        # pre-warming the cache the player spec reuses; fork PRs receive
-        # no secrets, so the step notices and the spec skips cleanly.
-        # The toolcache Python in this container cannot import ssl
-        # (urllib: "unknown url type: https"), so the download prefers
-        # the image's SSL-capable system python; the suite then only
-        # needs the pre-warmed cache.
-        working-directory: ${{ github.workspace }}
-        env:
-          NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
-          NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY || '' }}
-          NNTUNE_FIXTURE_R2_ACCOUNT_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCOUNT_ID || '' }}
-        run: |
-          set -eu
-          if [ -z "${NNTUNE_FIXTURE_R2_ACCESS_KEY_ID:-}" ]; then
-            echo "::notice::CC0 fixture R2 secrets unavailable (fork PR) — fixture tests skip."
-            exit 0
-          fi
-          fetcher=python3
-          if ! python3 -c 'import ssl' >/dev/null 2>&1; then
-            if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import ssl' >/dev/null 2>&1; then
-              fetcher=/usr/bin/python3
-            else
-              echo "::error::no SSL-capable python3 available for the fixture fetch"
-              exit 1
-            fi
-          fi
-          fetched="$("$fetcher" fixtures/cc0/fetch_fixture.py --position 1)"
-          echo "CC0 fixture fetched and sha256-verified against the manifest:"
-          sha256sum "$fetched"
       - name: Verify web Playwright shard coverage
         if: matrix.shard == 1
         # Discovery only: compare the same config without running browsers or a build.
@@ -2257,9 +2247,6 @@ jobs:
           PLAYWRIGHT_SHARD: ${{ matrix.shard }}/8
           NNTUNE_E2E_HTML_REPORT: 'true'
           PLAYWRIGHT_HTML_OPEN: never
-          NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
-          NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY || '' }}
-          NNTUNE_FIXTURE_R2_ACCOUNT_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCOUNT_ID || '' }}
       - name: Upload Playwright report
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

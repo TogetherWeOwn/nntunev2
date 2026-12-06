@@ -35,7 +35,7 @@
 //!
 //! Synthetic fixtures only: no network, mail, database or provider.
 
-use nntune_api::logging::{is_valid_trace_id, resolve_trace_id, Worker, TRACE_HEADER};
+use nntune_api::logging::{is_valid_trace_id, resolve_trace_id};
 
 #[test]
 fn resolver_replaces_absent_and_hostile_inbound_traces_without_echoing_them() {

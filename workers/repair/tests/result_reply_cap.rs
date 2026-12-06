@@ -60,11 +60,6 @@ use nntune_repair::contract::{
     MAX_RESULT_BYTES,
 };
 
-/// `runtime.rs` source, read as text (NOT a crate import — the
-/// module is `cfg(target_arch = "wasm32")` and unreachable from
-/// native tests).
-const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
-
 fn valid_result_bytes() -> Vec<u8> {
     let result = RepairResult {
         status: RepairStatus::Repaired,

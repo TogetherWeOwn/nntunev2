@@ -69,9 +69,8 @@
 
 use nntune_api::auth::AuthError;
 use nntune_api::rate_limit::{
-    check_dual_throttle, rate_limited_body, retry_after_header_value, RateLimitConfig,
-    ThrottleDecision, ThrottleKey, TokenBucket, AUTH_MAX_ATTEMPTS, AUTH_WINDOW_SECS,
-    RATE_LIMIT_STATUS, RETRY_AFTER_HEADER, VAULT_TEST_MAX_ATTEMPTS, VAULT_TEST_WINDOW_SECS,
+    check_dual_throttle, rate_limited_body, RateLimitConfig, ThrottleDecision, ThrottleKey,
+    TokenBucket,
 };
 use std::collections::HashMap;
 

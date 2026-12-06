@@ -86,7 +86,7 @@
 
 use nntune_stream::meter::{
     derive_play_idempotency_key, reconcile, CompletePlay, LedgerEntry, MemoryMeter, MeterKind,
-    RecordOutcome, UsageLedger, RECONCILE_MISMATCH_METRIC,
+    RecordOutcome, UsageLedger,
 };
 
 fn play(user: &str, track: &str, play_id: &str, bytes: u64) -> CompletePlay {

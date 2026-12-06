@@ -396,11 +396,6 @@ mod tests {
             artist_name: None,
         }
     }
-    fn total(a: &[ArtistDbRow], r: &[ReleaseDbRow], t: &[TrackDbRow]) -> usize {
-        let mut b = ConstructionBudget::new(usize::MAX);
-        plan_snapshot_output(&mut b, a, r, t).unwrap();
-        b.charged()
-    }
 
     #[test]
     fn owned_copy_rejects_each_unproven_nonempty_input_without_charging() {

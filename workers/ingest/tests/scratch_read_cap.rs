@@ -63,9 +63,6 @@
 //! cd workers/ingest && cargo test --locked --test scratch_read_cap
 //! ```
 
-use nntune_ingest::pool_body::MAX_BODY_REPLY_BYTES;
-use nntune_ingest::verify::{VerifyCaps, VerifyError};
-
 /// The crate source under test. Sliced to the pre-`#[cfg(test)]` production
 /// half per assertion so this file's own literals cannot satisfy the pins.
 const CONSUMER_RS: &str = include_str!("../src/queue_consumer.rs");

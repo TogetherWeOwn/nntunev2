@@ -31,7 +31,7 @@
 //! ```
 
 use nntune_ingest::nzb_intake::{
-    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS, MAX_NZB_BYTES,
+    estimate_nzb, estimate_nzb_with_limits, IntakeRejection, DEFAULT_LIMITS,
 };
 
 /// Byte cap under test: `MAX_NZB_BYTES = 2 * 1024 * 1024`.

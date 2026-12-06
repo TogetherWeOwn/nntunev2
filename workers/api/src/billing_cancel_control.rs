@@ -51,14 +51,6 @@ pub(crate) async fn observe_no_cancel(
     Ok(())
 }
 
-pub(crate) fn require_blocked<E>(observed: Result<bool, E>) -> Result<(), &'static str> {
-    match observed {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("negative control backend did not remain blocked"),
-        Err(_) => Err("negative control observation failed"),
-    }
-}
-
 /// A successful send is not an acknowledgement; the caller must independently
 /// observe the target backend and rollback inside `within_blocked_window`.
 #[cfg(target_arch = "wasm32")]

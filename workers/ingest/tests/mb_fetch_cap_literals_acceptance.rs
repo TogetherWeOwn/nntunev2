@@ -43,9 +43,6 @@
 //! cd workers/ingest && cargo test --locked --test mb_fetch_cap_literals_acceptance
 //! ```
 
-use nntune_ingest::matching::MatchFailure;
-use nntune_ingest::retry::{JobError, ERR_MATCH_FAILED};
-
 /// The crate source under test. Sliced to the pre-`#[cfg(test)]` production
 /// half per assertion so this file's own literals cannot satisfy the pins.
 const CONSUMER_RS: &str = include_str!("../src/queue_consumer.rs");

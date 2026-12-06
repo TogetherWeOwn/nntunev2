@@ -72,7 +72,6 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context as TaskContext, Poll};
 
-use nntune_api::api_error::spec;
 use nntune_api::worker_entry::{
     collect_body, dispatch_collected, BodyChunkStream, BodyReadError, BodySource, CollectedBody,
 };

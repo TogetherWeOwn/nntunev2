@@ -23,10 +23,7 @@
 //! Lowering `INVITE_REDEMPTION_MAX_ATTEMPTS` to 9 flips the 9-fresh control
 //! denied.
 
-use nntune_api::auth::{
-    invite_attempt_allowed, invite_attempt_retention_cutoff, INVITE_REDEMPTION_MAX_ATTEMPTS,
-    INVITE_REDEMPTION_WINDOW_SECS,
-};
+use nntune_api::auth::{invite_attempt_allowed, invite_attempt_retention_cutoff};
 
 const NOW: u64 = 1_700_000_000;
 

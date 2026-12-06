@@ -283,15 +283,6 @@ mod tests {
         build_probe_request(&msg, 1, &SMALL_NZB_SEGMENTS).unwrap()
     }
 
-    /// The pool's 200 body for `request()` with the second segment gone, in
-    /// the stream side's serialization.
-    fn pool_body(req: &ProbeRequest) -> String {
-        format!(
-            r#"{{"batch_index":1,"present":["{}"],"missing":["{}"]}}"#,
-            req.segment_ids[0], req.segment_ids[1]
-        )
-    }
-
     #[test]
     fn request_serializes_to_the_envelope_the_pool_parses() {
         let req = request();

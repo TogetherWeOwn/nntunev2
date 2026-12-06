@@ -11,7 +11,7 @@
 //! worker-logging runtime and pass with it. Static fixtures only: no live
 //! database, no network.
 
-use nntune_logging::{fields_from_json, resolve_trace_id, Level, LogRecord, Worker, TRACE_HEADER};
+use nntune_logging::{fields_from_json, Level, LogRecord, Worker, TRACE_HEADER};
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 /// The fixture instant from the logging standard: `2026-10-15T20:00:00.123Z`.

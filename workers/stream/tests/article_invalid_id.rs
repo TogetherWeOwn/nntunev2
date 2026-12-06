@@ -8,7 +8,7 @@
 //! well-formed control id must proceed to normal handling (the server sees
 //! the `BODY` command and the client surfaces the scripted reply).
 
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;
 use std::thread;

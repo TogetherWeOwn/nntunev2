@@ -131,7 +131,7 @@
 use nntune_api::native_rest::{
     authorize, credential_hmac, extract_bearer_key, issue_credential, revoke_all_for_user,
     revoke_credential, scope_for_operation, CredentialError, IssuedCredential, Pepper,
-    RouteDecision, Scope, ALL_SCOPES, CREDENTIAL_PREFIX, KEY_PREFIX_LEN, MAX_CREDENTIAL_TTL_SECS,
+    RouteDecision, Scope, ALL_SCOPES, CREDENTIAL_PREFIX, MAX_CREDENTIAL_TTL_SECS,
     SCOPE_INGEST_SUBMIT, SCOPE_LIBRARY_READ, SCOPE_PLAYLISTS_WRITE, SCOPE_PLAYS_WRITE,
     SCOPE_STREAM_READ,
 };

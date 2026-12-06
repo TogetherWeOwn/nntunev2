@@ -41,10 +41,6 @@
 //! cargo test --locked -p nntune-ingest --test pool_body_reply_retention
 //! ```
 
-use nntune_ingest::pool_body::{
-    classify_body_reply, BodyFetch, PoolBodyError, MAX_BODY_REPLY_BYTES,
-};
-
 /// Production source before the unit-test module, so helper bodies in
 /// `#[cfg(test)]` cannot satisfy the wiring pins.
 fn production_source() -> &'static str {

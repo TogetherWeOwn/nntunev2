@@ -119,8 +119,6 @@ use nntune_api::worker_entry::{
 };
 use nntune_api::{auth, handlers, session, vault};
 
-type SeenBodies = Rc<RefCell<Vec<(String, String, Vec<u8>)>>>;
-
 // --- Constants -------------------------------------------------------------
 
 const NOW: u64 = 1_700_000_000;
