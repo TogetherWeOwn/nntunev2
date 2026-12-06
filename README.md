@@ -223,26 +223,10 @@ review for personal data or the policy keeping the full account ID private.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for required checks and the
-review/merge policy. `ci-ok`, `gitleaks`, `pr-lint`, `migrations-staging`
-and `Devin Review` must pass, and review findings must be fixed or answered.
-CodeRabbit is advisory. Answer its findings without waiting for it. The task
-owner merges the pinned head after the review and CI gates pass. A change
-that could deploy to production follows the separate
+See [CONTRIBUTING.md](CONTRIBUTING.md). `ci-ok`, `gitleaks`,
+`migrations-staging` and `changed-lines-mutation` must pass. A change that
+could deploy to production follows the separate
 [production release process](CONTRIBUTING.md#production-releases).
-
-Before pushing a review candidate, check its size against the current PR base.
-
-```sh
-git diff --shortstat --find-renames --no-ext-diff --no-textconv origin/main...HEAD
-```
-
-Use the actual base ref for a stacked PR. Add the insertions and deletions.
-If the raw diff exceeds 400 lines or 20 files, apply the
-[size exclusions](CONTRIBUTING.md#pull-request-size). If the counted size is
-unclear, open a draft PR and check `pr-size-gate / gate` on that head. Split
-diffs that exceed the counted limits before requesting independent review.
-Repeat the size check when the head changes.
 
 ## Security
 

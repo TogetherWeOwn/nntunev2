@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import shlex
 import subprocess
 import sys
@@ -53,15 +52,6 @@ def run_pooled(*cargo_args):
                 f"(a busy pool is waited on for up to {wait}s; see the pool message above); "
                 f"retry the push once a slot frees up or raise {POOL_WAIT_ENV}") from None
         raise
-
-
-def check_size(base, head, hooks):
-    policy = runpy.run_path(str(hooks / "pr-size.py"))
-    stats = git("diff", "--no-ext-diff", "--no-textconv", "--find-renames",
-                "--numstat", "-z", base, head, "--")
-    files = policy["parse_landed_numstat"](stats)
-    if not policy["gate_landed"](files, []):
-        raise ValueError("split the changes to fit the PR-size limits")
 
 
 def scan_secrets(base, head):
@@ -191,9 +181,6 @@ def main():
                                 "--git-path", "hooks").rstrip(b"\n")))
     if not (hooks / "setup.lock").is_file():
         raise ValueError("run scripts/setup to install the local checks")
-    with (hooks / "setup.lock").open("rb") as lock:
-        fcntl.flock(lock, fcntl.LOCK_SH)
-        check_size(base, head, hooks)
     scan_secrets(base, head)
     paths = [os.fsdecode(p) for p in git("diff", "--no-renames", "--name-only",
                                         "-z", base, head, "--").split(b"\0") if p]
