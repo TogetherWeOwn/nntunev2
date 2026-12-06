@@ -725,18 +725,20 @@ pub(crate) async fn seal_lapsed_leases(
     user_id: &str,
     now: u64,
 ) -> Result<(), StoreError> {
-    for statement in [
-        crate::playback::playback_lease_seal_statement(),
-        crate::playback::playback_lease_slots_seal_statement(),
-    ] {
-        client
-            .execute_typed(
-                statement,
-                &[(&user_id, Type::TEXT), (&i64_of(now)?, Type::INT8)],
-            )
-            .await
-            .map_err(|_| StoreError)?;
-    }
+    let now = i64_of(now)?;
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 2] =
+        [(&user_id, Type::TEXT), (&now, Type::INT8)];
+    // Both tables in one flight, slot 0 first.
+    let (zero, extra) = futures_util::future::join(
+        client.execute_typed(crate::playback::playback_lease_seal_statement(), &params),
+        client.execute_typed(
+            crate::playback::playback_lease_slots_seal_statement(),
+            &params,
+        ),
+    )
+    .await;
+    zero.map_err(|_| StoreError)?;
+    extra.map_err(|_| StoreError)?;
     Ok(())
 }
 
@@ -991,10 +993,43 @@ pub(crate) async fn acquire_slotted_playback_lease_with_expiry(
     max_streams: u32,
     takeover: bool,
 ) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
-    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
     seal_lapsed_leases(client, user_id, now).await?;
     let slots = query_playback_lease_slots(client, user_id).await?;
-    let slot = match choose_lease_slot(&slots, session_id, max_streams, takeover, now) {
+    acquire_chosen_lease_slot(
+        client,
+        &slots,
+        user_id,
+        session_id,
+        track_id,
+        play_id,
+        now,
+        continuation_deadline,
+        expires_at,
+        max_streams,
+        takeover,
+    )
+    .await
+}
+
+/// The second half of [`acquire_slotted_playback_lease_with_expiry`]: pick
+/// a slot from `slots`, read after the seal under the account lock, and
+/// acquire it. Callers that pipeline the seal and slot read use this.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn acquire_chosen_lease_slot(
+    client: &impl PgQuery,
+    slots: &[crate::playback::SlotRow],
+    user_id: &str,
+    session_id: &str,
+    track_id: &str,
+    play_id: &str,
+    now: u64,
+    continuation_deadline: u64,
+    expires_at: u64,
+    max_streams: u32,
+    takeover: bool,
+) -> Result<(crate::playback::LeaseAcquire, u32), StoreError> {
+    use crate::playback::{choose_lease_slot, LeaseAcquire, SlotChoice};
+    let slot = match choose_lease_slot(slots, session_id, max_streams, takeover, now) {
         SlotChoice::Held { retry_after_secs } => {
             return Ok((LeaseAcquire::Held { retry_after_secs }, 0))
         }
@@ -1112,21 +1147,36 @@ pub(crate) async fn classify_play_privacy(
         .try_get(0)
         .map_err(|_| StoreError)?;
     if private {
-        db.query_typed_one(
-            crate::preference_rows::private_play_mark_statement(),
-            &[
-                (&user, Type::TEXT),
-                (&key, Type::TEXT),
-                (&i64_of(now)?, Type::INT8),
-            ],
-        )
-        .await
-        .map_err(|_| StoreError)?;
-        if !playback_privacy_mark(db, user, key).await? {
-            return Err(StoreError);
-        }
+        mark_private_play(db, user, key, now).await?;
     }
     Ok(private)
+}
+
+/// Write the private-play mark and read it back in one flight. Call under
+/// the account lock, inside the lease's transaction.
+pub(crate) async fn mark_private_play(
+    db: &impl PgQuery,
+    user: &str,
+    key: &str,
+    now: u64,
+) -> Result<(), StoreError> {
+    let now = i64_of(now)?;
+    let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 3] =
+        [(&user, Type::TEXT), (&key, Type::TEXT), (&now, Type::INT8)];
+    let (marked, probed) = futures_util::future::join(
+        db.query_typed_one(
+            crate::preference_rows::private_play_mark_statement(),
+            &params,
+        ),
+        playback_privacy_mark(db, user, key),
+    )
+    .await;
+    marked.map_err(|_| StoreError)?;
+    if probed? {
+        Ok(())
+    } else {
+        Err(StoreError)
+    }
 }
 
 /// Durable-slot budgets are bounded: a zero limit/window admits
@@ -1183,7 +1233,18 @@ async fn claim_rate_limit_slot(
     now: u64,
     now_i: i64,
 ) -> Result<Option<i32>, StoreError> {
-    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
+    if rate_limit_exhausted(client, budget, now_i).await? {
+        return Ok(None);
+    }
+    claim_open_rate_limit_slot(client, budget, now, now_i).await
+}
+
+/// Whether `budget` has no free slot left at `now_i`.
+async fn rate_limit_exhausted(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now_i: i64,
+) -> Result<bool, StoreError> {
     // O(1) fast-fail on the exhausted path (single source of truth:
     // `handlers::RATE_LIMIT_EXHAUSTED_SQL`, pinned by statement-shape
     // test): without this guard every denied request pays one DELETE
@@ -1204,9 +1265,17 @@ async fn claim_rate_limit_slot(
         .ok_or(StoreError)?
         .try_get::<_, i64>(0)
         .map_err(|_| StoreError)?;
-    if exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)? {
-        return Ok(None);
-    }
+    Ok(exhausted >= i64::try_from(budget.limit).map_err(|_| StoreError)?)
+}
+
+/// Claim a free-or-expired slot after [`rate_limit_exhausted`] reported room.
+async fn claim_open_rate_limit_slot(
+    client: &impl PgQuery,
+    budget: &RateLimitBudget<'_>,
+    now: u64,
+    now_i: i64,
+) -> Result<Option<i32>, StoreError> {
+    let expires_at = i64_of(now.saturating_add(budget.window_secs))?;
     // One statement per attempt, never one per occupied slot: the
     // `generate_series` anti-join selects a free-or-expired slot pool-wide
     // from a per-attempt rotated start, so an admitted request costs O(1)
@@ -8672,10 +8741,14 @@ impl Store for PgStore {
                 }
                 let client = self.connect().await?;
                 let now_i = i64_of(now)?;
-                delete_expired_rate_limit_slots(&client, now_i).await?;
-                Ok(claim_rate_limit_slot(&client, &budget, now, now_i)
-                    .await?
-                    .is_some())
+                // The sweep and the exhausted count share one flight.
+                let (swept, claimed) = futures_util::future::join(
+                    delete_expired_rate_limit_slots(&client, now_i),
+                    claim_rate_limit_slot(&client, &budget, now, now_i),
+                )
+                .await;
+                swept?;
+                Ok(claimed?.is_some())
             },
             TOTAL_TIMEOUT_MS,
         )
@@ -8706,15 +8779,35 @@ impl Store for PgStore {
                 let mut client = self.connect().await?;
                 let now_i = i64_of(now)?;
                 let transaction = client.transaction().await.map_err(|_| StoreError)?;
-                delete_expired_rate_limit_slots(&transaction, now_i).await?;
-                if claim_rate_limit_slot(&transaction, &first, now, now_i)
+                // One flight: the sweep, then both exhausted counts (they
+                // run in this order on the connection). Nothing is written
+                // for a denied request. The claims follow one after the
+                // other, as before, so same-scope transactions lock the
+                // two budgets in one order.
+                let (swept, first_full, second_full) = futures_util::future::join3(
+                    delete_expired_rate_limit_slots(&transaction, now_i),
+                    rate_limit_exhausted(&transaction, &first, now_i),
+                    rate_limit_exhausted(&transaction, &second, now_i),
+                )
+                .await;
+                swept?;
+                let (first_full, second_full) = (first_full?, second_full?);
+                if first_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedFirst);
+                }
+                if second_full {
+                    transaction.rollback().await.map_err(|_| StoreError)?;
+                    return Ok(PairAdmission::DeniedSecond);
+                }
+                if claim_open_rate_limit_slot(&transaction, &first, now, now_i)
                     .await?
                     .is_none()
                 {
                     transaction.rollback().await.map_err(|_| StoreError)?;
                     return Ok(PairAdmission::DeniedFirst);
                 }
-                if claim_rate_limit_slot(&transaction, &second, now, now_i)
+                if claim_open_rate_limit_slot(&transaction, &second, now, now_i)
                     .await?
                     .is_some()
                 {
