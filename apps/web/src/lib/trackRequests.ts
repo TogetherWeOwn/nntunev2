@@ -12,33 +12,45 @@ import { formatUtcDate, trackRequestsSpentMessage } from './billing/planLimit.js
 /**
  * - `available`: playable now, no action.
  * - `requested`: the caller backs an open request.
- * - `vote`: someone else's open request the caller can join.
+ * - `queued`: someone else's request is already open. Asking would add
+ *   nothing and spend nothing, so there is no button.
  * - `request`: nothing open; the caller can start a request.
  */
-export type TrackRequestAction = 'available' | 'requested' | 'vote' | 'request';
+export type TrackRequestAction = 'available' | 'requested' | 'queued' | 'request';
 
 export function trackRequestAction(state: TrackRequestState): TrackRequestAction {
 	if (state.available) return 'available';
 	if (state.supporting) return 'requested';
-	return state.open_request ? 'vote' : 'request';
+	return state.open_request ? 'queued' : 'request';
+}
+
+/** What a row says in place of a Request button; empty when the button is shown. */
+export function trackRequestStateLabel(action: TrackRequestAction): string {
+	return action === 'available' ? 'Available' : action === 'requested' ? 'Requested' : action === 'queued' ? 'Already in the queue' : '';
 }
 
 /** Context shown beside a Request button; empty when there is none. */
 export function trackRequestHint(state: TrackRequestState): string {
-	const action = trackRequestAction(state);
-	if (action === 'vote') return 'Requested by others — add your vote';
-	if (action !== 'request' || state.request_status === null) return '';
+	if (trackRequestAction(state) !== 'request' || state.request_status === null) return '';
 	return `Your last request was ${TRACK_REQUEST_STATUS_LABELS[state.request_status].toLowerCase()}`;
 }
 
+/** The sentence for a confirmed create. An already-open request is never described as the caller's own. */
+export function createdNotice(outcome: CreatedTrackRequest['outcome'], title: string): string {
+	return outcome === 'already_requested' ? `“${title}” is already in the queue. No request was used.` : `Requested “${title}”.`;
+}
+
 /**
- * Apply a confirmed create (created, joined or already requested) to the
- * matching release or track, so its Request button goes away before any
- * refresh. Returns the release unchanged when nothing matches.
+ * Apply a confirmed create to the matching release or track, so its Request
+ * button goes away before any refresh. A new request makes the caller its
+ * supporter; `already_requested` only records that one is open, because it
+ * may be another member's and the refresh settles whose. Returns the release
+ * unchanged when nothing matches.
  */
-export function markRequested(shown: TrackRequestRelease, created: Pick<CreatedTrackRequest, 'id' | 'kind' | 'mbid'>): TrackRequestRelease {
-	const mark = <T extends TrackRequestState>(state: T): T =>
-		({ ...state, request_id: created.id, request_status: 'open', supporting: true, open_request: true });
+export function markRequested(shown: TrackRequestRelease, created: Pick<CreatedTrackRequest, 'id' | 'kind' | 'mbid' | 'outcome'>): TrackRequestRelease {
+	const mark = <T extends TrackRequestState>(state: T): T => created.outcome === 'already_requested'
+		? { ...state, open_request: true }
+		: { ...state, request_id: created.id, request_status: 'open', supporting: true, open_request: true };
 	if (created.kind === 'release')
 		return shown.release.mbid === created.mbid ? { ...shown, release: mark(shown.release) } : shown;
 	if (!shown.tracks.some((track) => track.recording_mbid === created.mbid)) return shown;

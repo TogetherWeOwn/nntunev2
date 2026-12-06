@@ -13,7 +13,7 @@
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
+		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice,
 		TRACK_REQUEST_PROGRESS_LABELS, TRACK_REQUEST_STATUS_LABELS
 	} from '#lib/trackRequests.js';
 
@@ -265,9 +265,8 @@
 		let confirmed = false, check = false;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
 			confirmed = true;
-			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid });
-			notice = created.outcome === 'created' ? `Requested “${title}”.`
-				: created.outcome === 'joined' ? `Added your vote for “${title}”.` : `You’ve already requested “${title}”.`;
+			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid, outcome: created.outcome });
+			notice = createdNotice(created.outcome, title);
 		}, (cause) => {
 			check = needsRecheck(cause);
 			if (cause instanceof ApiError) {
@@ -312,10 +311,8 @@
 {#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState)}
 	{@const next = trackRequestAction(state)}
 	{@const hint = trackRequestHint(state)}
-	{#if next === 'available'}
-		<span class="state">Available</span>
-	{:else if next === 'requested'}
-		<span class="state">Requested</span>
+	{#if next !== 'request'}
+		<span class="state">{trackRequestStateLabel(next)}</span>
 	{:else}
 		<span class="request">
 			{#if hint}<span class="hint">{hint}</span>{/if}

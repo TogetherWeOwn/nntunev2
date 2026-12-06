@@ -382,7 +382,7 @@ export type TrackRequestState = {
 	request_status: TrackRequestStatus | null;
 	/** The caller backs an open request. */
 	supporting: boolean;
-	/** Someone's open request exists, so asking joins it. */
+	/** Someone's request for it is already open, so asking adds nothing. */
 	open_request: boolean;
 };
 export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };

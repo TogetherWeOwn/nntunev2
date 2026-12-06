@@ -169,8 +169,24 @@ describe('member track-request page', () => {
 		expect(release?.release).toMatchObject({ supporting: true, request_status: 'open', open_request: true, request_id: 'r1' });
 		expect(presentation.trackRequestAction(release!.release)).toBe('requested');
 		expect(actionError).toBe('Requested. Couldn’t refresh the release; try again shortly.');
-		expect(notice).toBe('Added your vote for “Low Tide”.');
+		expect(notice).toBe('Requested “Low Tide”.');
 		expect(calls.filter((name) => name === 'createTrackRequest')).toHaveLength(1);
+	});
+
+	it('says a target already in the queue is queued, with no vote, no supporter and no allowance spent', async () => {
+		const { page, calls } = await mount({
+			readTrackRequests: () => Promise.resolve(SUMMARY),
+			readTrackRequestRelease: () => calls.includes('createTrackRequest')
+				? Promise.reject(new ApiError(503, 'unavailable', 'Down')) : Promise.resolve(RELEASE),
+			createTrackRequest: () => Promise.resolve({ id: 'theirs', outcome: 'already_requested', kind: 'recording', mbid: TRACK_MBID, title: 'Coral', artist_name: null })
+		});
+		await page.openRelease({ mbid: RELEASE_MBID });
+		await page.ask('recording', TRACK_MBID, 'Coral', RELEASE.tracks[0]);
+		const { notice, release } = page.read();
+		expect(release?.tracks[0]).toMatchObject({ supporting: false, open_request: true });
+		expect(presentation.trackRequestAction(release!.tracks[0])).toBe('queued');
+		expect(notice).toBe('“Coral” is already in the queue. No request was used.');
+		expect(notice).not.toMatch(/vote|You.ve already requested/i);
 	});
 
 	it('counts the search limit in code points, sends 100 of them and shows the rule without sending', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint } from './trackRequests.js';
+import { createdNotice, formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -13,8 +13,8 @@ describe('trackRequestAction', () => {
 		const cases = [
 			[state({ available: true, ...mine('open'), open_request: true }), 'available', ''],
 			[state({ ...mine('open'), open_request: true }), 'requested', ''],
-			[state({ open_request: true }), 'vote', 'Requested by others — add your vote'],
-			[state({ ...mine('declined'), open_request: true }), 'vote', 'Requested by others — add your vote'],
+			[state({ open_request: true }), 'queued', ''],
+			[state({ ...mine('declined'), open_request: true }), 'queued', ''],
 			[state({ ...mine('declined') }), 'request', 'Your last request was declined'],
 			[state({ ...mine('fulfilled') }), 'request', 'Your last request was fulfilled'],
 			[state(), 'request', '']
@@ -23,6 +23,25 @@ describe('trackRequestAction', () => {
 			expect(trackRequestAction(input)).toBe(action);
 			expect(trackRequestHint(input)).toBe(hint);
 		}
+	});
+});
+
+describe('already-queued wording', () => {
+	it('never offers a vote or a Request button on a request someone else opened', () => {
+		const queued = state({ open_request: true });
+		expect(trackRequestAction(queued)).toBe('queued');
+		expect(trackRequestStateLabel('queued')).toBe('Already in the queue');
+		expect(trackRequestStateLabel('available')).toBe('Available');
+		expect(trackRequestStateLabel('requested')).toBe('Requested');
+		expect(trackRequestStateLabel('request')).toBe('');
+		const copy = [trackRequestHint(queued), trackRequestStateLabel('queued'), createdNotice('already_requested', 'Coral')].join(' ');
+		expect(copy).not.toMatch(/vote|add your|You.ve already requested/i);
+	});
+
+	it('words each create outcome without a vote or a claim the caller backs it', () => {
+		expect(createdNotice('created', 'Coral')).toBe('Requested “Coral”.');
+		expect(createdNotice('joined', 'Coral')).toBe('Requested “Coral”.');
+		expect(createdNotice('already_requested', 'Coral')).toBe('“Coral” is already in the queue. No request was used.');
 	});
 });
 
@@ -64,17 +83,24 @@ describe('markRequested', () => {
 		]
 	};
 	const requested = { request_id: 'r1', request_status: 'open', supporting: true, open_request: true };
+	const created = { id: 'r1', outcome: 'created' } as const;
 
 	it('marks only the matching release or track as requested by the caller', () => {
-		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'rel' }).release).toMatchObject(requested);
-		const tracks = markRequested(release, { id: 'r1', kind: 'recording', mbid: 'b' }).tracks;
+		expect(markRequested(release, { ...created, kind: 'release', mbid: 'rel' }).release).toMatchObject(requested);
+		const tracks = markRequested(release, { ...created, kind: 'recording', mbid: 'b' }).tracks;
 		expect(tracks[1]).toMatchObject(requested);
 		expect(tracks[0]).toBe(release.tracks[0]);
 		expect(trackRequestAction(tracks[1])).toBe('requested');
 	});
 
+	it('records an already-open request without making the caller its supporter', () => {
+		const track = markRequested(release, { id: 'other', outcome: 'already_requested', kind: 'recording', mbid: 'a' }).tracks[0];
+		expect(track).toMatchObject({ supporting: false, open_request: true, request_id: null, request_status: null });
+		expect(trackRequestAction(track)).toBe('queued');
+	});
+
 	it('returns the release unchanged when nothing matches', () => {
-		expect(markRequested(release, { id: 'r1', kind: 'recording', mbid: 'rel' })).toBe(release);
-		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'a' })).toBe(release);
+		expect(markRequested(release, { ...created, kind: 'recording', mbid: 'rel' })).toBe(release);
+		expect(markRequested(release, { ...created, kind: 'release', mbid: 'a' })).toBe(release);
 	});
 });
