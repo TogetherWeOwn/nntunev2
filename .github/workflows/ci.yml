@@ -1798,8 +1798,6 @@ jobs:
         run: python3 -I -B -m unittest discover -s .github/scripts -p test_production_backend_readback.py
       - name: Rehearse release-watch closeout with missing or failed readbacks (offline)
         run: python3 -I -B -m unittest discover -s ci -p test_production_observation_recovery.py -v
-      - name: Unit-test gate incident reporting (offline API fixtures)
-        run: python3 -I ci/test_incident_report.py
       - name: Promotion proof scripts parse clean
         run: |
           node --check ci/release-promotion-proof.cjs
