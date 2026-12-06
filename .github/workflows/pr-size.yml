@@ -44,7 +44,8 @@ jobs:
     with:
       pr-number: ${{ inputs.pr_number || '' }}
       runs-on: >-
-        ${{ toJSON(github.event_name == 'pull_request'
+        ${{ toJSON((contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.event.pull_request.user.login))) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' ||
+        github.event_name == 'pull_request'
         && github.run_attempt == 1
         && github.event.pull_request.head.repo.full_name == github.repository
         && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor)
