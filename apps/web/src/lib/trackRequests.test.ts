@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint } from './trackRequests.js';
+import { REQUEST_COST_NOTE, createdNotice, requestersLabel, formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel } from './trackRequests.js';
 
 const state = (over: Partial<Parameters<typeof trackRequestAction>[0]> = {}) => ({
 	available: false, request_id: null, request_status: null, supporting: false, open_request: false, ...over
@@ -13,8 +13,12 @@ describe('trackRequestAction', () => {
 		const cases = [
 			[state({ available: true, ...mine('open'), open_request: true }), 'available', ''],
 			[state({ ...mine('open'), open_request: true }), 'requested', ''],
-			[state({ open_request: true }), 'vote', 'Requested by others — add your vote'],
-			[state({ ...mine('declined'), open_request: true }), 'vote', 'Requested by others — add your vote'],
+			[state({ open_request: true }), 'request', ''],
+			[state({ ...mine('declined'), open_request: true }), 'request', 'Your last request was declined'],
+			[state({ open_request: true, requesters: 3 }), 'request', '3 members asked for this'],
+			[state({ ...mine('declined'), requesters: 1 }), 'request', 'Your last request was declined · 1 member asked for this'],
+			[state({ ...mine('open'), open_request: true, requesters: 2 }), 'requested', '2 members asked for this'],
+			[state({ available: true, requesters: 2 }), 'available', ''],
 			[state({ ...mine('declined') }), 'request', 'Your last request was declined'],
 			[state({ ...mine('fulfilled') }), 'request', 'Your last request was fulfilled'],
 			[state(), 'request', '']
@@ -23,6 +27,31 @@ describe('trackRequestAction', () => {
 			expect(trackRequestAction(input)).toBe(action);
 			expect(trackRequestHint(input)).toBe(hint);
 		}
+	});
+});
+
+describe('request wording', () => {
+	it('keeps Request on a song other members asked for, and says it costs one request', () => {
+		const crowd = state({ open_request: true, requesters: 3 });
+		expect(trackRequestAction(crowd)).toBe('request');
+		expect(requestersLabel(crowd)).toBe('3 members asked for this');
+		expect(requestersLabel(state())).toBe('');
+		expect(REQUEST_COST_NOTE).toBe('Each request uses 1 of your monthly requests, even if other members already asked for the same song.');
+	});
+
+	it('shows a library track as playable, never as a request', () => {
+		expect(trackRequestAction(state({ available: true, open_request: true, requesters: 4 }))).toBe('available');
+		expect(trackRequestStateLabel('available')).toBe('In your library');
+		expect(trackRequestStateLabel('request')).toBe('');
+	});
+
+	it('words each create outcome without promising a free vote or a skipped duplicate', () => {
+		expect(createdNotice('created', 'Coral')).toBe('Requested “Coral”. This used 1 of your requests this month.');
+		expect(createdNotice('joined', 'Coral')).toBe('Requested “Coral”. This used 1 of your requests this month.');
+		expect(createdNotice('already_requested', 'Coral')).toBe('You’ve already requested “Coral”. No request was used.');
+		const copy = [REQUEST_COST_NOTE, createdNotice('created', 'Coral'), createdNotice('joined', 'Coral'),
+			trackRequestHint(state({ open_request: true, requesters: 2 })), trackRequestStateLabel('requested')].join(' ');
+		expect(copy).not.toMatch(/vote|add your|free|already in the queue/i);
 	});
 });
 
@@ -64,17 +93,26 @@ describe('markRequested', () => {
 		]
 	};
 	const requested = { request_id: 'r1', request_status: 'open', supporting: true, open_request: true };
+	const created = { id: 'r1', outcome: 'created' } as const;
 
 	it('marks only the matching release or track as requested by the caller', () => {
-		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'rel' }).release).toMatchObject(requested);
-		const tracks = markRequested(release, { id: 'r1', kind: 'recording', mbid: 'b' }).tracks;
+		expect(markRequested(release, { ...created, kind: 'release', mbid: 'rel' }).release).toMatchObject(requested);
+		const tracks = markRequested(release, { ...created, kind: 'recording', mbid: 'b' }).tracks;
 		expect(tracks[1]).toMatchObject(requested);
 		expect(tracks[0]).toBe(release.tracks[0]);
 		expect(trackRequestAction(tracks[1])).toBe('requested');
 	});
 
+	it('counts the caller as one more asker, once', () => {
+		const counted = { ...release, tracks: [{ ...release.tracks[1], requesters: 2 }] };
+		const track = markRequested(counted, { ...created, kind: 'recording', mbid: 'b' }).tracks[0];
+		expect(track).toMatchObject({ supporting: true, requesters: 3 });
+		const again = markRequested({ ...counted, tracks: [track] }, { id: 'r1', outcome: 'already_requested', kind: 'recording', mbid: 'b' }).tracks[0];
+		expect(again).toMatchObject({ supporting: true, requesters: 3 });
+	});
+
 	it('returns the release unchanged when nothing matches', () => {
-		expect(markRequested(release, { id: 'r1', kind: 'recording', mbid: 'rel' })).toBe(release);
-		expect(markRequested(release, { id: 'r1', kind: 'release', mbid: 'a' })).toBe(release);
+		expect(markRequested(release, { ...created, kind: 'recording', mbid: 'rel' })).toBe(release);
+		expect(markRequested(release, { ...created, kind: 'release', mbid: 'a' })).toBe(release);
 	});
 });

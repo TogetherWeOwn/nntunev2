@@ -13,7 +13,7 @@
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint,
+		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice, REQUEST_COST_NOTE,
 		TRACK_REQUEST_PROGRESS_LABELS, TRACK_REQUEST_STATUS_LABELS
 	} from '#lib/trackRequests.js';
 
@@ -265,9 +265,8 @@
 		let confirmed = false, check = false;
 		await run(fence, (client, signal) => client.createTrackRequest(kind, mbid, signal), (created) => {
 			confirmed = true;
-			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid });
-			notice = created.outcome === 'created' ? `Requested “${title}”.`
-				: created.outcome === 'joined' ? `Added your vote for “${title}”.` : `You’ve already requested “${title}”.`;
+			if (release?.release.mbid === shown.mbid) release = markRequested(release, { id: created.id, kind, mbid, outcome: created.outcome });
+			notice = createdNotice(created.outcome, title);
 		}, (cause) => {
 			check = needsRecheck(cause);
 			if (cause instanceof ApiError) {
@@ -313,14 +312,17 @@
 	{@const next = trackRequestAction(state)}
 	{@const hint = trackRequestHint(state)}
 	{#if next === 'available'}
-		<span class="state">Available</span>
+		<a class="nt-button" href="/library" aria-label={`Play ${title} from your library`}>Play</a>
 	{:else if next === 'requested'}
-		<span class="state">Requested</span>
+		<span class="request">
+			{#if hint}<span class="hint">{hint}</span>{/if}
+			<span class="state">{trackRequestStateLabel(next)}</span>
+		</span>
 	{:else}
 		<span class="request">
 			{#if hint}<span class="hint">{hint}</span>{/if}
 			<button type="button" class="nt-button" aria-label={`Request: ${title}`}
-				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : undefined}
+				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : summary?.quota?.limit == null ? undefined : 'request-cost'}
 				onclick={() => ask(kind, mbid, title, state)}>Request</button>
 		</span>
 	{/if}
@@ -338,6 +340,7 @@
 	{:else if summary.quota}
 		<p>Request a missing track or release to add it to your library.</p>
 		<p>{quotaSummary(summary.quota)}</p>
+		{#if summary.quota.limit !== null}<p id="request-cost">{REQUEST_COST_NOTE}</p>{/if}
 		{#if spent}<p id="quota-spent" role="status">{spentText}</p>{/if}
 
 		<search>
