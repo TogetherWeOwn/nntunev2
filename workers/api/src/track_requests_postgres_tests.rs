@@ -513,7 +513,7 @@ async fn requests_dedupe_spend_quota_and_fulfil_on_shared_audio() {
     let state = |mbid: &str| states.iter().find(|s| s.mbid == mbid).unwrap();
     assert!(state(SONG_A).supporting && !state(SONG_A).available);
     // MEMBER sees only their own (declined) request, plus the fact that
-    // someone else's open request is joinable; never its id.
+    // someone else's open request is already queued; never its id.
     assert_eq!(state(SONG_B).request_id.as_deref(), Some("req-b"));
     assert_eq!(state(SONG_B).request_status.as_deref(), Some("declined"));
     assert!(!state(SONG_B).supporting && state(SONG_B).open_request);

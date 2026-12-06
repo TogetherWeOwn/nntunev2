@@ -84,8 +84,8 @@ sweep. Member rows carry no `revision`.
 |---|---|
 | `GET /v1/me/track-requests` | Eligibility, this month's quota (`limit`, `used`, `remaining`, `resets_at`), the caller's requests and `session_binding`. Each request has `progress`: `queued`, `fetching`, `ready` or `not_found`, which never names the music source |
 | `POST /v1/track-requests/search` `{query}` | Mirror releases by title or artist (3–100 characters with a 3-character alphanumeric run, 20 results, 2 s deadline) |
-| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's open request can be joined) |
-| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`, Session-bound. A target already in the library is a 409 "already available" (play it). One already open returns `200 already_requested` and is not added again. A 409 `conflict` "could not find this one" answers, without charge, for an open request whose fetch failed or awaits review |
+| `POST /v1/track-requests/release` `{mbid}` | One release and its tracklist. Each item has `available`, the caller's own `request_id`/`request_status`, `supporting` (the caller backs an open request) and `open_request` (someone's request for it is already open, so asking adds nothing) |
+| `POST /v1/track-requests` `{kind, mbid}` | Request a `recording` or `release`. Session-bound. A target already in the library is a 409 "already available" (play it). One already open returns `200 already_requested` and is not added again. A 409 `conflict` "could not find this one" answers, without charge, for an open request whose fetch failed or awaits review |
 
 Request outcomes:
 
