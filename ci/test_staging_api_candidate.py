@@ -145,6 +145,7 @@ class ApiCandidateTests(unittest.TestCase):
             ("0", lambda a: a.jobs[0]["steps"].append(None), "invalid candidate CI step metadata"),
             ("0", lambda a: a.jobs[2].update(conclusion="failure"), r"worker release builds \(s3\) did not pass"),
             ("0", lambda a: a.jobs[1].update(status="in_progress", conclusion=None), r"\(ledger\) did not pass"),
+            ("0", lambda a: a.jobs.pop(), "rust test .native. did not pass"),
             ("0", lambda a: a.jobs[5].update(run_attempt=2), "rust test .native. did not pass"),
             ("0", lambda a: a.artifacts.clear(), "missing or ambiguous API build artifact"),
             ("0", lambda a: a.artifacts.extend(a.artifacts[:]), "missing or ambiguous API build artifact"),
