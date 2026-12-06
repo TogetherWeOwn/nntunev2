@@ -207,11 +207,11 @@ class TestPathScan(unittest.TestCase):
         )
 
     def test_definitional_files_skip_content_scan(self):
-        # AGENTS.md states the ban list and so necessarily names the
+        # docs/guardrails.md states the ban list and so necessarily names the
         # banned things; its content must not fail the gate.
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = main(["clean_room_lint.py", "AGENTS.md"])
+            rc = main(["clean_room_lint.py", "docs/guardrails.md"])
         self.assertEqual(0, rc)
 
 

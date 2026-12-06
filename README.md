@@ -109,7 +109,7 @@ suite or CI mirror. Mark the PR ready once the work is complete.
 
 Local test execution is limited to focused reproduction of **one failing
 test or crate** from Actions. Small Rust reproductions use the
-[bounded pool](AGENTS.md#local-rust-builds-the-bounded-cargo-pool);
+bounded pool (`scripts/cargo_cache.py`);
 missing/refused pools never permit bare compiling Cargo or a per-worktree
 `target/`. Heavy focused work uses the guarded `boat` PATH wrapper with
 `--no-env`, source-only export and verified cleanup. Boat fallback does not
