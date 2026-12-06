@@ -14,7 +14,6 @@ spec = importlib.util.spec_from_file_location(
     "test_api_acceptance", Path(__file__).resolve().parent / "test_api_acceptance.py")
 api_acceptance_tests = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(api_acceptance_tests)
-CatalogueCursorTest = api_acceptance_tests.CatalogueCursorTest
 StreamLegTest = api_acceptance_tests.StreamLegTest
 SHA = "0123456789abcdef0123456789abcdef01234567"
 ENV = {"NNTUNE_SMOKE_PG_PASSWORD": "p@ss/w"}
