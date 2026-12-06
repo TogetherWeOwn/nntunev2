@@ -279,6 +279,8 @@ test('LIBNOWPLAY-LN12 stream loss and clear remove previously visible identity, 
 
 test('LIBNOWPLAY-LN13 exactly one existing announcement path; no progress/reselect chatter', async ({ libraryPage: page }, info) => {
 	await replace(page);
+	// The queue view loads lazily; observe its region, not the loading placeholder it replaces.
+	await expect(page.locator('[data-testid="queue-item"]')).toHaveCount(TRACKS.length);
 	await page.getByTestId('now-playing').evaluate((region) => {
 		window.libraryNowPlayingAnnouncements = [];
 		new MutationObserver(() => window.libraryNowPlayingAnnouncements.push((region.textContent ?? '').replace(/\s+/g, ' ').trim()))
