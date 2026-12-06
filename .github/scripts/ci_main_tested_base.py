@@ -5,7 +5,7 @@ run and some main commits never get their own run. Per-push gates (migration
 gate, workflow SHA ratchet, changed-lines mutation, docs links) must then
 compare against the last main commit CI actually passed, not the previous
 commit. Walk the first-parent chain from the push's `before` and return the
-newest commit with a successful ci.yml run on main. Fail closed: an API error
+newest commit with a successful ci.yml push run on main. Fail closed: an API error
 or no green commit in the window emits nothing and exits 2.
 """
 
@@ -21,7 +21,9 @@ from migrations_base import BaseError, event_sha, git
 WORKFLOW = ".github/workflows/ci.yml"
 WINDOW = 200
 PAGES = 5
-EVENTS = {"push", "schedule", "workflow_dispatch"}
+# Only push runs: schedule and dispatch runs compare main with itself, so
+# their per-push gates check an empty range.
+EVENTS = {"push"}
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 

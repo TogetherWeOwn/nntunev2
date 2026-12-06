@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -68,6 +69,8 @@ class TestedBaseTests(unittest.TestCase):
         sha = self.chain[3]
         for label, foreign in (
             ("pull request", run(sha, event="pull_request")),
+            ("schedule", run(sha, event="schedule")),
+            ("dispatch", run(sha, event="workflow_dispatch")),
             ("other branch", run(sha, head_branch="feature")),
             ("fork", run(sha, head_repository=dict(full_name="fork/repo"))),
             ("other workflow", run(sha, path=".github/workflows/deploy.yml")),
@@ -87,12 +90,17 @@ class TestedBaseTests(unittest.TestCase):
 
     def test_api_failure_emits_no_base(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "GH_", "CI_"))}
-        env.update(GITHUB_REPOSITORY=REPO, CI_PUSH_BEFORE=self.chain[-1], PATH=str(self.root))
+        # git is on PATH and gh is not, so the API call itself fails.
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").symlink_to(shutil.which("git"))
+        env.update(GITHUB_REPOSITORY=REPO, CI_PUSH_BEFORE=self.chain[-1], PATH=str(bin_dir))
         result = subprocess.run([sys.executable, "-B", str(SCRIPT)], cwd=ROOT, env=env,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(2, result.returncode, result.stderr)
         self.assertEqual("", result.stdout)
         self.assertIn("CI_MAIN_PUSH_SHARING=off", result.stderr)
+        self.assertIn("'gh'", result.stderr)  # Reached the API call, not a git failure.
         env["CI_PUSH_BEFORE"] = "0" * 40
         result = subprocess.run([sys.executable, "-B", str(SCRIPT)], cwd=ROOT, env=env,
                                 capture_output=True, text=True, timeout=60)
