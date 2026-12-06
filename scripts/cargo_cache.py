@@ -47,6 +47,9 @@ class Refusal(Exception):
 class PoolBusy(Refusal):
     """Every usable slot is held by a live run: transient, so waiting can help.
 
+    `slots` lists the slot numbers that were flock-busy, so a waiter re-probes
+    only those and never re-reads a slot that needs the Operator.
+
     Other refusals (bad pool, over-budget slot, interrupted lease, low
     filesystem headroom) need the Operator and are never waited out.
     """
@@ -234,10 +237,12 @@ def warn_provisioning_mismatch(pool, policy):
                          sort_keys=True), file=sys.stderr)
 
 
-def acquire(pool, policy, workspace):
+def acquire(pool, policy, workspace, only=None):
     ws_name = workspace_subdir_name(workspace)
-    busy = False
+    busy = []
     for number in range(policy['slots']):
+        if only is not None and number not in only:
+            continue
         slot = real_directory(pool / f'slot-{number}')
         if {p.name for p in slot.iterdir()} - {'lock', 'target', 'scratch', 'lease.json'}:
             raise Refusal(f'unexpected slot contents: {slot}')
@@ -248,7 +253,7 @@ def acquire(pool, policy, workspace):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             os.close(fd)
-            busy = True
+            busy.append(number)
             continue
         try:
             try:
@@ -301,7 +306,11 @@ def acquire(pool, policy, workspace):
             os.close(fd)
             raise
     message = 'no idle, below-budget slot; no per-worktree fallback'
-    raise PoolBusy(message) if busy else Refusal(message)
+    if busy:
+        error = PoolBusy(message)
+        error.slots = frozenset(busy)
+        raise error
+    raise Refusal(message)
 
 
 def acquire_waiting(pool, policy, workspace, wait=0, poll=2.0,
@@ -317,10 +326,14 @@ def acquire_waiting(pool, policy, workspace, wait=0, poll=2.0,
             print(text, file=sys.stderr, flush=True)
     start = monotonic()
     announced = None
+    only = None
     while True:
         try:
-            return acquire(pool, policy, workspace)
+            return acquire(pool, policy, workspace, only=only)
         except PoolBusy as busy:
+            # Re-probe only the flock-busy slots: a slot that needs the
+            # Operator is neither re-read nor re-reported on every poll.
+            only = getattr(busy, 'slots', None)
             elapsed = monotonic() - start
             if wait <= 0:
                 raise busy
@@ -408,6 +421,11 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
     if available(pool) < policy['min_available_bytes']:
         raise Refusal('backing filesystem has insufficient user-available bytes')
     slot, target, fd = acquire_waiting(pool, policy, workspace, wait=wait)
+    if available(pool) < policy['min_available_bytes']:
+        # The admission check above can be up to --wait seconds old: repeat it
+        # now that the slot is held, before any lease is written.
+        os.close(fd)
+        raise Refusal('backing filesystem has insufficient user-available bytes')
     ws_name = workspace_subdir_name(workspace)
     scratch_dir = real_directory(slot / 'scratch' / ws_name)
     child = None

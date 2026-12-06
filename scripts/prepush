@@ -31,7 +31,7 @@ def pool_wait_seconds(environ=os.environ):
     raw = environ.get(POOL_WAIT_ENV, "").strip()
     if not raw:
         return POOL_WAIT_DEFAULT
-    if not raw.isdigit() or not 0 < int(raw) <= 86400:
+    if not (raw.isascii() and raw.isdigit()) or not 0 < int(raw) <= 86400:
         raise ValueError(f"{POOL_WAIT_ENV} must be whole seconds between 1 and 86400")
     return int(raw)
 

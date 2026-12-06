@@ -27,7 +27,7 @@ class PrePushTests(unittest.TestCase):
         env = prepush.POOL_WAIT_ENV
         self.assertEqual(prepush.pool_wait_seconds({}), prepush.POOL_WAIT_DEFAULT)
         self.assertEqual(prepush.pool_wait_seconds({env: "90"}), 90)
-        for bad in ("0", "-5", "abc", "1.5", "86401"):
+        for bad in ("0", "-5", "abc", "1.5", "86401", "²", "٣٠"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 prepush.pool_wait_seconds({env: bad})
         calls = []

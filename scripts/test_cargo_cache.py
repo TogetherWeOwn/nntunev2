@@ -153,7 +153,9 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 75, error.decode())
         self.assertIn('no idle', error.decode())
         waiter = self.start_cli('--wait', '30')
-        time.sleep(1.5)
+        # Wait for the announcement, which proves the waiter reached acquire()
+        # and found both slots busy (no sleep-based timing).
+        self.assertIn('every pool slot is busy; waiting', waiter.stderr.readline().decode())
         self.assertIsNone(waiter.poll(), 'waiter must queue, not refuse, while both slots are busy')
         self.release_fakes()
         for child in (first, second):
@@ -161,7 +163,6 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(child.returncode, 0, error.decode())
         _, error = waiter.communicate(timeout=20)
         self.assertEqual(waiter.returncode, 0, error.decode())
-        self.assertIn('every pool slot is busy; waiting', error.decode())
         self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
 
     def test_wait_timeout_is_loud_exit_75(self):
@@ -217,6 +218,60 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(cache.Refusal) as caught:
             cache.acquire(self.pool, self.policy, self.root)
         self.assertNotIsInstance(caught.exception, cache.PoolBusy)
+
+    def hold_slot(self, number):
+        fd = os.open(self.pool / f'slot-{number}' / 'lock', os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+
+    def test_operator_blocked_slot_alone_is_never_busy(self):
+        # Stale/live lease and unmeasurable/oversize slots all `continue`
+        # without flock contention: none may be classified as waitable.
+        for number in range(2):
+            (self.pool / f'slot-{number}' / 'lease.json').write_text('{"cargo_pgid": 1}')
+        with self.assertRaises(cache.Refusal) as caught:
+            cache.acquire(self.pool, self.policy, self.root)
+        self.assertNotIsInstance(caught.exception, cache.PoolBusy)
+
+    def test_mixed_busy_and_blocked_waits_and_reprobes_only_busy_slot(self):
+        # slot-0 is held by a live run, slot-1 needs the Operator (live
+        # lease). Waiting is right: the held slot will free. The blocked slot
+        # is probed once, not on every poll.
+        self.hold_slot(0)
+        (self.pool / 'slot-1' / 'lease.json').write_text('{"cargo_pgid": 1}')
+        with self.assertRaises(cache.PoolBusy) as caught:
+            cache.acquire(self.pool, self.policy, self.root)
+        self.assertEqual(caught.exception.slots, frozenset({0}))
+        calls = []
+        real = cache.acquire
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs.get('only'))
+            return real(*args, **kwargs)
+
+        clock = [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        with patch.object(cache, 'acquire', spy):
+            with self.assertRaises(cache.PoolWaitTimeout):
+                cache.acquire_waiting(self.pool, self.policy, self.root, wait=6, poll=2,
+                                      sleep=sleep, monotonic=lambda: clock[0],
+                                      log=lambda text: None)
+        self.assertEqual(calls[0], None)
+        self.assertTrue(len(calls) > 2 and all(c == frozenset({0}) for c in calls[1:]), calls)
+
+    def test_headroom_is_rechecked_after_the_wait(self):
+        # Admission passes, the pool is busy for a while, headroom then falls
+        # below the floor: the waiter must refuse before writing a lease.
+        values = iter([10 ** 12, 0])
+        with patch.object(cache, 'available', side_effect=lambda path: next(values)):
+            with patch.object(cache, 'acquire', return_value=(self.pool / 'slot-0', self.root, os.open(
+                    self.pool / 'slot-0' / 'lock', os.O_RDWR))):
+                with self.assertRaisesRegex(cache.Refusal, 'insufficient user-available'):
+                    cache.run_cargo(self.pool, ['check'], cargo=str(self.fake), wait=5)
+        self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
 
     def test_negative_or_nonfinite_wait_refused(self):
         for value in ('-1', 'nan', 'inf'):
