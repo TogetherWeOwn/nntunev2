@@ -158,8 +158,12 @@ class PublicPrSecurityTests(unittest.TestCase):
             self.assertIsNone(step_level_field(step, "continue-on-error"))
             leg = re.fullmatch(r"matrix\.leg == '(\w+)'", step_level_field(step, "if")).group(1)
             self.assertIn(leg, legs)
+            # Only YAML comments after the step (indented at most 8) are dropped;
+            # a `#` line inside the run scalar stays and breaks the pin.
             body = [line for line in step.split("run:", 1)[1].splitlines()
-                    if not line.strip().startswith("#")]
+                    if not re.match(r" {0,8}#", line)]
+            # Exactly name, if and run: no shell, env or working-directory override.
+            self.assertEqual(re.findall(r"^        ([\w-]+):", step, re.MULTILINE), ["if", "run"])
             run = " ".join(" ".join(body).split()).removeprefix("| ").removeprefix(">- ")
             seen[step_level_field(step, "name")] = (leg, run)
             for worker in re.findall(r"--measure (\w+)=\S+", step):
