@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-WEB = {"web-checks", "web-build", "web-e2e", "web-a11y", "history-fixture"}
+WEB = {"web-checks", "web-build", "web-e2e", "history-fixture"}
 RELEASE = {"worker-wasm-budget", "worker-release-builds"}
 WORKERS = {"api", "ingest", "mb", "repair", "stream", "transcode", "youtube"}
 # Worker suites share Cargo path dependencies, source and SQL fixtures, and
@@ -35,7 +35,7 @@ MAIN_ALWAYS = {"billing-pool-fixture", "worker-release-builds"}
 # superseding push stops them before they start. Backend suites start at once:
 # waiting on rust-test (~5 min) put it on the critical path of every run.
 FAST_GATED = {
-    "web-checks": {"web-e2e", "web-a11y", "history-fixture"},
+    "web-checks": {"web-e2e", "history-fixture"},
 }
 NEEDS = {"web-e2e": {"web-build"}}
 for _gate, _heavy in FAST_GATED.items():

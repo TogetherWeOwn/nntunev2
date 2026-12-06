@@ -121,8 +121,7 @@ Follow-up after the shell, public-page, and member-screen redesigns land:
 ## Related gates
 
 - Accessibility: `apps/web/tests/accessibility-axe.spec.ts` (axe, zero
-  serious/critical per route) runs in the `web-a11y` CI job and inside
-  the full `web-e2e` suite. Splitting must not hide content from that
+  serious/critical per route) runs in the full `web-e2e` suite. Splitting must not hide content from that
   scan; lazy chunks still render before the scan's readiness checks.
 - Visual screenshot baselines are deferred until the next shell rebuild;
   when they land, add them per route so a split does not silently change
