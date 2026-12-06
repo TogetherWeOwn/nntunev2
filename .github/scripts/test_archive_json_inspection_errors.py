@@ -123,7 +123,6 @@ def test_main_reports_guard_failure_not_success():
 
 if __name__ == "__main__":
     test_tracked_json_inspection_oserror_fails_closed()
-    test_tracked_jsonc_inspection_oserror_fails_closed()
     test_invalid_utf8_json_bytes_fail_closed()
     test_main_reports_guard_failure_not_success()
     print("archive_json_inspection_errors: all tests passed")

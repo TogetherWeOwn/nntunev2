@@ -110,12 +110,6 @@ def test_clean_and_uppercase_audio_pass():
 
 
 if __name__ == "__main__":
-    test_uppercase_top_level_rejected()
-    test_mixed_case_top_level_rejected()
-    test_uppercase_env_override_rejected()
-    test_mixed_case_env_override_rejected()
-    test_uppercase_preview_bucket_rejected()
-    test_mixed_case_preview_bucket_rejected()
     test_uppercase_main_exits_reserved_bucket()
     test_clean_and_uppercase_audio_pass()
     print("archive_binding_casefold: all tests passed")

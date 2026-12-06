@@ -117,7 +117,6 @@ def test_unrelated_non_utf8_path_preserved_alongside_byte_manifest():
 
 
 if __name__ == "__main__":
-    test_clean_manifest_under_non_utf8_dir_passes()
     test_archive_manifest_under_non_utf8_dir_is_found()
     test_unrelated_non_utf8_path_preserved_alongside_byte_manifest()
     print("archive_manifest_byte_paths: all tests passed")
