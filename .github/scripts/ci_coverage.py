@@ -48,6 +48,7 @@ FULL = {
     ".github/scripts/ci_coverage.py", ".github/scripts/test_ci_coverage.py",
     ".github/scripts/migrations_base.py",
     ".github/scripts/ci_main_reuse.py", ".github/scripts/test_ci_main_reuse.py",
+    ".github/scripts/ci_main_tested_base.py", ".github/scripts/test_ci_main_tested_base.py",
 }
 # Jobs that plan, gate or aggregate the run. Changing them selects full coverage.
 CONTROL = {"ci-commits", "public-text", "ci-ok"}

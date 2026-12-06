@@ -1664,8 +1664,9 @@ temporary production Environment authority that is withdrawn afterwards.
    Environment, then dispatch `deploy-production` `promote` without a smoke run.
    (`first-launch-smoke` selects the retired first-launch smoke receipt, whose
    enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
-   verify-release`) needs green exact-SHA CI and one attempt of the same-SHA push
-   deploy run whose Web and API deploy steps, journey and evidence gate passed in
+   verify-release`) needs green exact-SHA CI (if the shared main CI slot
+   replaced that commit's run, re-run its cancelled `ci` run first) and one
+   attempt of the same-SHA push deploy run whose Web and API deploy steps, journey and evidence gate passed in
    order. No other staging writer may finish after those deploys start, and
    staging must still serve the SHA, so promote before the next main push.
    A release also accepts a push deploy run that failed only at the journey

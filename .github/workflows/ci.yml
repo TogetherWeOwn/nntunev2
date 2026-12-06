@@ -23,7 +23,13 @@ permissions:
 concurrency:
   # Scope PR CI to the tested merge SHA so stale reruns cannot replace it.
   # T3 handles cleanup after verifying a replacement head or a closed PR.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.sha }}
+  # First-attempt main pushes share one slot: one run at a time, and a newer
+  # push replaces a waiting one. ci-commits then compares per-push gates with
+  # the last green-tested main commit. Re-runs keep their own slot, so
+  # re-running a replaced push gives that exact commit its own CI.
+  # Set the repository variable CI_MAIN_PUSH_SHARING=off to give every push
+  # its own run again.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && vars.CI_MAIN_PUSH_SHARING != 'off' && 'main-shared' || format('{0}-{1}', github.event.pull_request.number || github.run_id, github.sha) }}
   cancel-in-progress: false
 
 env:
@@ -61,8 +67,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Find the last green-tested main commit
+        id: main-base
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_PUSH_SHARING != 'off'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_PUSH_BEFORE: ${{ github.event.before }}
+        run: python3 -B .github/scripts/ci_main_tested_base.py >> "$GITHUB_OUTPUT"
       - name: Resolve tested commit and comparison range
         id: commits
+        env:
+          CI_MAIN_TESTED_BASE: ${{ steps.main-base.outputs.base }}
         run: python3 -I .github/scripts/migrations_base.py >> "$GITHUB_OUTPUT"
       - name: Warn when the staging release hold needs attention
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && vars.RELEASE_STAGING_HOLD_SHA != ''
@@ -79,6 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CI_PUSH_BEFORE: ${{ github.event.before }}
+          CI_MAIN_TESTED_BASE: ${{ steps.main-base.outputs.base }}
         run: python3 -B .github/scripts/ci_main_reuse.py >> "$GITHUB_OUTPUT"
       # An initial dispatch runs the full suite on main. Pushes can attest
       # from PR CI, so they cannot suppress the nightly main run.
@@ -131,6 +147,8 @@ jobs:
         run: python3 -m unittest discover -s .github/scripts -p test_ci_coverage.py
       - name: Test main CI evidence reuse
         run: python3 -m unittest discover -s .github/scripts -p test_ci_main_reuse.py
+      - name: Test the last green-tested main base
+        run: python3 -m unittest discover -s .github/scripts -p test_ci_main_tested_base.py
 
   # PR-only public security caller; never scan push/queue/dispatch events.
   # Keep this in the ci-ok dependency graph rather than waiting across workflows.

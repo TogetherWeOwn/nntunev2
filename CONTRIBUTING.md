@@ -20,6 +20,16 @@ The full test suites run on GitHub Actions
 the required jobs. Push to a branch and open a PR (a draft PR runs only the
 planner and static guards; mark it ready to run the full suite).
 
+First-attempt `main` push runs share one CI slot: one runs at a time, and a
+newer push replaces a waiting one, whose run then shows as cancelled. Each
+run compares its per-push gates and PR evidence with the last `main` commit
+whose CI passed, so a replaced commit's changes are still checked. A
+production gate that needs green CI on a replaced commit gets it by
+re-running that commit's cancelled `ci` run; re-runs keep their own slot.
+`deploy-production-mail` accepts only a green first-attempt run. Set the
+repository variable `CI_MAIN_PUSH_SHARING=off` to give every push its own
+run again.
+
 ### Focused reproduction only
 
 Locally, reproduce a single failing test or crate from the failing Actions
