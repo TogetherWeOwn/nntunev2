@@ -25,8 +25,8 @@ request always uses the requester's allowance, with no duplicate skip).
 Asking again for a request you already support is a no-op: it is not
 charged again or counted twice, because a member is one requester per
 target. A target already in the library cannot be requested (409
-`already available`; the UI shows Play). The quota resets at the start of each UTC month. A request whose
-fetch failed, or whose match awaits a review no one will give, cannot be
+`already available`; the UI shows Play). The quota resets at the start
+of each UTC month. A request whose fetch failed, or whose match awaits a review no one will give, cannot be
 joined: the asker is told the song could not be found and pays nothing.
 The unit is spent when the request is made, so admission later serves it
 even if the member's plan has since lapsed.
@@ -45,9 +45,14 @@ job queue (`request_fulfilment::postgres::member_admissions`). Order is
 requester count descending, then oldest `created_at` first. A requester is
 a supporter not scheduled for deletion; a request with none is skipped.
 This replaces the earlier per-member fair share (amended 2026-12-06,
-owner order). A member's monthly quota bounds how many requests one
-member can put ahead of others, and the short pipeline below bounds the
-backlog behind the slots.
+owner order). Trade-offs, accepted: a light member's single-requester
+request can wait behind older requests from a heavy member (bounded by
+that member's monthly quota) and behind any request that more members have
+asked for; a steady flow of multi-requester requests can delay
+single-requester ones. Each ask costs a unit, so pushing a request ahead
+is paid and bounded. The short pipeline below bounds the backlog behind
+the slots. The cron counts requesters per open request each tick, which is
+cheap while the open pool is small.
 
 **Global budget.** The source key's cap is the budget, read from Worker
 vars, not code:
