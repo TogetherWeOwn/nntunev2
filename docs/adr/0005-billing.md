@@ -88,6 +88,12 @@ plan in effect. The UI completes the invoice PaymentIntent action flow before
 claiming success. Never create a second subscription (Checkout or otherwise)
 beside a live one.
 
+The request builder and response classifier for this call live in
+`workers/api/src/stripe/plan_upgrade.rs`. They are not wired to a route or the
+store yet, so no upgrade can be started. Stripe records a pending update only
+when the change creates an invoice. Test mode must show these parameters do
+that before upgrades are enabled; an `Applied` result is never proof of payment.
+
 Persist the pending invoice id and Stripe's `pending_update.expires_at` on the
 same `billing_operations` row; keep it unresolved until confirmed paid/applied
 or voided/expired. Stripe sets that deadline to the earlier item period end
