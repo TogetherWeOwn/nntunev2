@@ -715,6 +715,15 @@ class WorkerBuildWorkflowTests(unittest.TestCase):
                 self.assertNotIn("worker-build", generate)
                 self.assertNotIn("--no-build", items[upload])
 
+    def test_staging_api_runs_beside_the_postgres_origin(self):
+        workflow = (ROOT / ".github/workflows/deploy.yml").read_text()
+        generate = next(s for s in steps(job(workflow, "staging-api"))
+                        if "name: Generate staging wrangler.toml" in s)
+        block = re.search(r"^ +\[env\.staging\.placement\]\n((?: +\w+ = .*\n)+)", generate, re.M)
+        self.assertIsNotNone(block)
+        self.assertEqual(tomllib.loads(dedent(block.group(1))), {"region": "aws:us-east-1"})
+        self.assertIn("region: AWS `us-east-1`", (ROOT / "docs/ops.md").read_text())
+
     def test_committed_configs_keep_the_local_build_command(self):
         paths = subprocess.check_output(
             ["git", "ls-files", "-z", "--", ":(glob)**/wrangler*.toml*"], cwd=ROOT, text=True

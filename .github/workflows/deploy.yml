@@ -1039,6 +1039,11 @@ jobs:
           [env.staging.triggers]
           crons = ${request_crons}
 
+          # Run fetch handlers beside the AWS us-east-1 Postgres origin
+          # (docs/ops.md). Requests make sequential Hyperdrive round trips.
+          [env.staging.placement]
+          region = "aws:us-east-1"
+
           [env.staging.observability]
           enabled = true
           head_sampling_rate = 1.0
