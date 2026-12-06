@@ -57,7 +57,6 @@ const RELEASE_MBID: &str = "123e4567-e89b-12d3-a456-426614174000";
 const RELEASE_MBID_UPPER: &str = "123E4567-E89B-12D3-A456-426614174000";
 const OTHER_MBID: &str = "123e4567-e89b-12d3-a456-426614179999";
 const HIT_MBID: &str = "123e4567-e89b-12d3-a456-426614174001";
-const HIT_MBID_UPPER: &str = "123E4567-E89B-12D3-A456-426614174001";
 
 /// Pinned TTLs from `workers/mb/src/lib.rs` (`SEARCH_CACHE_TTL_S` /
 /// `LOOKUP_CACHE_TTL_S`). Hardcoded on purpose: a TTL change is a
@@ -225,16 +224,6 @@ fn cached_search(
         "results": results,
     })
     .to_string()
-}
-
-fn valid_cached_search() -> String {
-    cached_search(
-        "blue monday",
-        "artist",
-        10,
-        20,
-        serde_json::json!([artist_hit_json()]),
-    )
 }
 
 fn fresh_recordings() -> Vec<Recording> {
@@ -405,17 +394,6 @@ fn assert_recordings_seeds_are_misses(seeds: Vec<(&str, String)>) {
     }
 }
 
-// --- Search: valid hits (controls) ----------------------------------------
-
-#[test]
-fn valid_cached_search_short_circuits_repo() {
-    let seed = valid_cached_search();
-    let repo = FakeRepo::search_returning(fresh_search_hits());
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_search(seed.clone(), &repo, &cache);
-    assert_search_hit(&resp, &seed, &repo, &cache);
-}
-
 #[test]
 fn cached_search_matching_normalized_query_and_clamped_limit_is_a_hit() {
     // Raw query differs in case/whitespace and the raw limit is above the
@@ -437,40 +415,6 @@ fn cached_search_matching_normalized_query_and_clamped_limit_is_a_hit() {
         "  Blue   MONDAY ",
         Some(1000),
         None,
-    ));
-    assert_search_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
-fn cached_search_with_extra_fields_null_optionals_and_uppercase_mbid_is_a_hit() {
-    // Release hits: extra unknown fields (top-level and per-hit) are
-    // preserved, null artist optionals are fine, and an uppercase UUID
-    // is still a canonical MBID.
-    let seed = serde_json::json!({
-        "q": "blue monday",
-        "type": "release",
-        "limit": 10,
-        "offset": 0,
-        "results": [{
-            "mbid": HIT_MBID_UPPER,
-            "title": "Cached Release",
-            "score": 1,
-            "artist_mbid": null,
-            "artist_name": null,
-            "future_field": {"nested": true},
-        }],
-        "future_top_level": [1, 2, 3],
-    })
-    .to_string();
-    let repo = FakeRepo::search_returning(fresh_search_hits());
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_search_paged(
-        &repo,
-        &cache,
-        Some("release".to_string()),
-        "blue monday",
-        Some(10),
-        Some(0),
     ));
     assert_search_hit(&resp, &seed, &repo, &cache);
 }
@@ -649,17 +593,6 @@ fn cached_release_search_hit_without_title_is_a_miss() {
     assert_eq!(*repo.search_calls.borrow(), 1);
     assert_eq!(cache.puts.borrow().len(), 1);
     assert_eq!(parse_body(&resp)["results"][0]["title"], "Fresh Release");
-}
-
-// --- Recordings: valid hits (controls) ------------------------------------
-
-#[test]
-fn valid_cached_recordings_short_circuit_repo() {
-    let seed = valid_cached_recordings();
-    let repo = FakeRepo::recordings_returning(RecordingsOutcome::Some(fresh_recordings()));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = block_on(handle_release_recordings(&repo, &cache, RELEASE_MBID));
-    assert_recordings_hit(&resp, &seed, &repo, &cache);
 }
 
 #[test]

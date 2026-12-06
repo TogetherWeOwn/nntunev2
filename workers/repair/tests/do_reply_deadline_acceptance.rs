@@ -479,17 +479,6 @@ fn deadline_future_is_dropped_on_success_and_on_expiry() {
 
 const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
 
-fn fn_slice<'a>(source: &'a str, start: &str, next: &str) -> &'a str {
-    let after = source
-        .split_once(start)
-        .unwrap_or_else(|| panic!("{start} must exist"))
-        .1;
-    after
-        .split_once(next)
-        .unwrap_or_else(|| panic!("{next} must bound {start}"))
-        .0
-}
-
 fn const_value_ms(source: &str, name: &str) -> u64 {
     let needle = format!("const {name}: u64 = ");
     let after = source

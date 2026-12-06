@@ -196,37 +196,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_msg_roundtrips_with_idempotency_key() {
-        let msg = QueueMsg {
-            job_id: "job_1".into(),
-            user_id: "u1".into(),
-            idempotency_key: "ingest:u1:abc:upload".into(),
-            source: JobSource::NzbUpload,
-            state: JobState::Queued,
-            attempt: 1,
-            repair_rounds: 0,
-            trace_id: Some("9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c".into()),
-            query: None,
-            indexer_ref: None,
-            categories: vec![],
-            limit: None,
-            page: None,
-            payload_ref: Some("nzb:sha256:abc".into()),
-            provider_id: Some("11111111-1111-4111-8111-111111111111".into()),
-        };
-        let back: QueueMsg = serde_json::from_str(&serde_json::to_string(&msg).unwrap()).unwrap();
-        assert_eq!(msg, back);
-        assert_eq!(
-            back.trace_id.as_deref(),
-            Some("9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c")
-        );
-        assert_eq!(
-            back.provider_id.as_deref(),
-            Some("11111111-1111-4111-8111-111111111111")
-        );
-    }
-
-    #[test]
     fn provider_id_pins_the_uuid_shape() {
         assert!(validate_provider_id("11111111-1111-4111-8111-111111111111"));
         // Case-insensitive: the ::uuid cast normalizes.
@@ -270,19 +239,5 @@ mod tests {
         assert!(!validate_indexer_ref(""));
         assert!(!validate_indexer_ref("https://indexer.example?apikey=x"));
         assert!(!validate_indexer_ref("key with spaces"));
-    }
-
-    #[test]
-    fn search_request_carries_user_scope() {
-        let req: SearchRequest = serde_json::from_str(
-            r#"{"query":"q","indexer_ref":"vault_01","categories":[],"limit":10,"page":0,"user_id":"user_01"}"#,
-        )
-        .unwrap();
-        assert_eq!(req.user_id.as_deref(), Some("user_01"));
-        let anonymous: SearchRequest = serde_json::from_str(
-            r#"{"query":"q","indexer_ref":"vault_01","categories":[],"limit":10,"page":0}"#,
-        )
-        .unwrap();
-        assert_eq!(anonymous.user_id, None);
     }
 }

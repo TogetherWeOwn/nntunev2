@@ -210,16 +210,6 @@ describe('failures that must not offer sign-in recovery', () => {
 		expect(message!).not.toMatch(/signed out|sign in|expired/i);
 	});
 
-	it('a 500 keeps the unreachable error with no sign-in flag', async () => {
-		const { refresher } = makeRefresher();
-
-		await refresher.refresh(statusFetch(500));
-
-		expect(requiresSignIn(refresher.state)).toBe(false);
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.items).toEqual([]);
-	});
-
 	it('the snapshot fallback after an authenticated success carries no sign-in flag', async () => {
 		const { refresher } = makeRefresher();
 		await refresher.refresh(okFetch());

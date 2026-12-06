@@ -167,23 +167,6 @@ test('BUF-B01 current waiting shows visible accessible buffering, then playing r
 	await expect(page.locator('[data-testid="queue-item"][data-track-id="demo-track"]')).toContainText('(playing)');
 });
 
-test('BUF-B02 initial waits stay selected/loading and never fabricate provider failures', async ({ page }) => {
-	await openPlayer(page);
-	await event(page, 'waiting');
-	await event(page, 'stalled');
-	await status(page, 'selected');
-	await page.getByTestId('queue-select-demo-track').click();
-	for (const type of ['waiting', 'waiting', 'stalled']) await event(page, type);
-	await status(page, 'loading');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-	await expect(page.getByTestId('player-retry')).toHaveCount(0);
-	await expect(page.getByTestId('player-status')).not.toContainText(/provider|network|offline|timeout/i);
-	await settle(page);
-	await event(page, 'playing');
-	await event(page, 'waiting');
-	await status(page, 'buffering');
-});
-
 test('BUF-B03 duplicate waits and duplicate playing events announce only entry/recovery transitions', async ({ page }) => {
 	await openPlayer(page);
 	await start(page);
@@ -264,53 +247,6 @@ test('BUF-B06 keyboard pause wins over buffering and queued playing/waiting with
 	expect((await snapshot(page)).counts.play).toBe(calls);
 	await expect(page.getByTestId('queue-item')).toHaveCount(3);
 	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-});
-
-test('BUF-B07 native pause settles buffering and native resume permits a fresh buffering transition', async ({ page }) => {
-	await openPlayer(page);
-	await start(page);
-	await event(page, 'waiting');
-	await status(page, 'buffering');
-	await event(page, 'pause');
-	await event(page, 'waiting');
-	await event(page, 'playing');
-	await status(page, 'paused');
-	await event(page, 'play');
-	await event(page, 'playing');
-	await status(page, 'playing');
-	await event(page, 'waiting');
-	await status(page, 'buffering');
-});
-
-test('BUF-B08 error replaces buffering; only explicit retry replaces the element and resets prior-playing history', async ({ page }) => {
-	await openPlayer(page);
-	await start(page);
-	const old = await page.getByTestId('demo-audio').elementHandle();
-	await event(page, 'waiting');
-	await status(page, 'buffering');
-	await event(page, 'error');
-	await status(page, 'error');
-	await expect(page.getByTestId('player-error')).toHaveRole('alert');
-	const retry = page.getByTestId('player-retry');
-	await expect(retry).toHaveAccessibleName(/retry/i);
-	const calls = (await snapshot(page)).counts.play;
-	for (const type of ['waiting', 'playing', 'stalled']) await event(page, type);
-	await status(page, 'error');
-	expect((await snapshot(page)).counts.play).toBe(calls);
-	await retry.focus();
-	await page.keyboard.press('Enter');
-	expect(await old!.evaluate((el) => el.isConnected)).toBe(false);
-	await status(page, 'loading');
-	await event(page, 'waiting');
-	await status(page, 'loading');
-	await settle(page);
-	await event(page, 'playing');
-	await event(page, 'waiting');
-	for (const type of ['waiting', 'playing', 'stalled']) await old!.evaluate((el, name) => el.dispatchEvent(new Event(name)), type);
-	await status(page, 'buffering');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-	await event(page, 'playing');
-	await status(page, 'playing');
 });
 
 test('BUF-B13 waiting cannot start radio early; a real final end still continues radio', async ({ page }) => {

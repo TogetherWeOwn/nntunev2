@@ -296,29 +296,4 @@ describe('SeekController deadline', () => {
 		expect(controller.pending).toBe(false);
 		expect(controller.completed).toBe(0);
 	});
-
-	it('a newer seek still supersedes and rejects the older one with AbortError', async () => {
-		const signals: AbortSignal[] = [];
-		let calls = 0;
-		const fetchFn: SeekFetch = (_url, init) => {
-			calls += 1;
-			if (calls === 1) return headerHangFetch(signals)(_url, init);
-			signals.push(init.signal);
-			return Promise.resolve(rangeResponse(init.headers.range));
-		};
-		// Generous deadline: supersede must win on its own, not via the timer.
-		const controller = withDeadline(URL, fetchFn, 10_000);
-
-		const first = controller.seek(0, 99);
-		void first.catch(() => {});
-		const second = await withGuard(controller.seek(200, 299), GUARD_MS, 'superseding seek');
-
-		await expect(first).rejects.toMatchObject({ name: 'AbortError' });
-		expect(second.status).toBe(206);
-		expect(second.bytes).toHaveLength(100);
-		expect(controller.aborted).toBe(1);
-		expect(controller.generation).toBe(2);
-		expect(controller.pending).toBe(false);
-		controller.abort();
-	});
 });

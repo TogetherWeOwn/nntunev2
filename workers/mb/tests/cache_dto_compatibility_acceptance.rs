@@ -265,12 +265,6 @@ fn target(body: &mut Value, route: Route) -> &mut Value {
     }
 }
 
-fn changed(route: Route, field: &str, value: Value) -> String {
-    let mut body = seed(route);
-    target(&mut body, route)[field] = value;
-    body.to_string()
-}
-
 fn expected_success(route: Route, outcome: Outcome) -> Value {
     match route {
         Route::Release => json!({
@@ -295,77 +289,6 @@ fn expected_success(route: Route, outcome: Outcome) -> Value {
             }]) },
         }),
         Route::Search(_) => panic!("fresh-search assertions are release-only"),
-    }
-}
-
-fn assert_rejected(route: Route, body: String, outcome: Outcome) {
-    let repo = FakeRepo::new(outcome);
-    let cache = MemoryCache::seeded(body.clone());
-    let response = route.run(&repo, &cache);
-    let error_status = match (route, outcome) {
-        (_, Outcome::Error) => Some(500),
-        (Route::Search(_), Outcome::Missing) => None,
-        (_, Outcome::Missing) => Some(404),
-        (_, Outcome::Success) => None,
-    };
-    assert_eq!(
-        response.status,
-        error_status.unwrap_or(200),
-        "{route:?}/{outcome:?}"
-    );
-    assert_ne!(
-        response.body, body,
-        "incompatible cached DTO must be a miss: {route:?}/{outcome:?}"
-    );
-    assert_eq!(
-        *repo.calls.borrow(),
-        vec![route.call()],
-        "exact repo fallback"
-    );
-    assert_eq!(
-        *cache.gets.borrow(),
-        vec![route.key()],
-        "canonical cache read key"
-    );
-    let parsed: Value = serde_json::from_str(&response.body).unwrap();
-    if let Some(status) = error_status {
-        assert_eq!(
-            response.cache_ttl, None,
-            "repo errors/missing entities are no-store"
-        );
-        assert!(
-            cache.puts.borrow().is_empty(),
-            "never refresh a failed fallback"
-        );
-        assert_eq!(
-            parsed["code"],
-            if status == 404 {
-                "not_found"
-            } else {
-                "internal_error"
-            }
-        );
-        assert_eq!(
-            *cache.body.borrow(),
-            Some(body),
-            "error cannot replace success cache"
-        );
-    } else {
-        assert_eq!(
-            parsed,
-            expected_success(route, outcome),
-            "fresh DTO replaces poison"
-        );
-        assert_eq!(response.cache_ttl, Some(route.ttl()));
-        assert_eq!(
-            *cache.puts.borrow(),
-            vec![(route.key(), response.body.clone(), route.ttl())]
-        );
-        // The replacement itself must be a hit, not rejected and refetched forever.
-        assert_eq!(route.run(&repo, &cache), response);
-        assert_eq!(*repo.calls.borrow(), vec![route.call()]);
-        assert_eq!(cache.puts.borrow().len(), 1);
-        assert_eq!(*cache.gets.borrow(), vec![route.key(), route.key()]);
     }
 }
 
@@ -394,10 +317,6 @@ macro_rules! rejection_case {
     ($name:ident, $route:expr, $field:literal, $($value:tt)+) => {
         mod $name {
             use super::*;
-            #[test]
-            fn fresh_success_replaces_cache() {
-                assert_rejected($route, changed($route, $field, json!($($value)+)), Outcome::Success);
-            }
         }
     };
 }

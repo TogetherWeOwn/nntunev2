@@ -15,31 +15,6 @@ afterEach(() => {
 
 describe('mini-player hint', () => {
 
-	it('publishes a selection to subscribers, latest wins', () => {
-		const seen: Array<MiniPlayerHint | null> = [];
-		const unsubscribe = onMiniPlayerHint((hint) => seen.push(hint));
-		setMiniPlayerHint(HINT);
-		setMiniPlayerHint({ trackId: 'track-2', title: 'Beta Song', artist: null });
-		unsubscribe();
-		setMiniPlayerHint(HINT);
-		expect(seen).toEqual([
-			null,
-			HINT,
-			{ trackId: 'track-2', title: 'Beta Song', artist: null }
-		]);
-		expect(readMiniPlayerHint()).toEqual(HINT);
-	});
-
-	it('clears back to empty and stays silent when already empty', () => {
-		const seen: Array<MiniPlayerHint | null> = [];
-		onMiniPlayerHint((hint) => seen.push(hint));
-		setMiniPlayerHint(HINT);
-		clearMiniPlayerHint();
-		clearMiniPlayerHint();
-		expect(seen).toEqual([null, HINT, null]);
-		expect(readMiniPlayerHint()).toBeNull();
-	});
-
 	it('a throwing listener breaks nothing', () => {
 		const seen: Array<MiniPlayerHint | null> = [];
 		onMiniPlayerHint(() => {

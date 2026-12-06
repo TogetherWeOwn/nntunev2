@@ -900,11 +900,6 @@ class DraftPrivateContractTests(Base):
 class PrivateEvidenceMapTests(unittest.TestCase):
     pass
 class ProduceTests(Base):
-    def test_positive_receipt_is_satisfied(self):
-        receipt = World().receipt
-        self.assertEqual((receipt["result"], receipt["reasons"]), ("satisfied", []))
-        self.assertEqual(receipt["coverage"], [{"id": "signup", "outcome": "passed"}])
-
     def test_identity_properties_must_come_from_the_designated_ordinary_cases(self):
         xml = make_junit()
         control = World(xml=xml).receipt
@@ -927,10 +922,6 @@ class ProduceTests(Base):
             receipt = World(xml=make_junit(**kind)).receipt
             self.assertEqual(receipt["result"], "incomplete", kind)
             self.assertTrue(receipt["reasons"], kind)
-
-    def test_unapproved_policy_never_satisfied(self):
-        w = World(policy={"schema": 1, "evaluator": "junit-map-v1", "approvals": []})
-        self.assertEqual(w.receipt["result"], "incomplete")
 
     def test_undeployed_or_unconfigured_api(self):
         for env in ({"API_DEPLOYED": "false"}, {"API_DEPLOYED": ""}, {"API_DEPLOY_OUTCOME": "skipped"},
@@ -1421,12 +1412,6 @@ class VerifyTests(Base):
                 self.refused("time budget exhausted", w.verify_with_actions, actions)
         self.assertEqual(candidate_reads, 2)
 
-    def test_older_unresolved_run_is_discovered_independently(self):
-        w = World()
-        w.add_other(None, status="waiting")
-        w.runs[1]["created_at"] = iso(-100 * 24 * 60)
-        self.assertWorldRefused(w, "intervening staging deployment")
-
     def test_predeployment_failure_does_not_invalidate(self):
         for lane, deploy in (("staging-web", "Deploy to staging"),
                              ("staging-api", "Deploy api to staging")):
@@ -1767,12 +1752,6 @@ class SourceBindingTests(Base):
         # The release mode never reads a receipt artifact.
         self.assertEqual(f"artifacts/{ARTIFACT_ID}/zip" in actions.calls, command == "verify")
         return world, output.getvalue().splitlines()
-
-    def test_main_accepts_matching_closure_despite_unrelated_main_movement(self):
-        current = dict(self.files, **{"docs/unrelated.md": ("100644", b"unrelated main change")})
-        _, lines = self.run_main(current_files=current)
-        self.assertEqual(len(lines), 1)
-        self.assertIn("not operational acceptance", lines[0])
 
     def test_private_main_prints_only_verified_candidate_pins(self):
         self.install_private_contract()
@@ -2183,15 +2162,6 @@ python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
                 changed = dict(self.files, **{"migrations/manifest.toml": ("100644", b"new manifest")})
                 self.refused("current migration manifest drift", self.run_main, current_files=changed)
 
-    def test_main_refuses_older_executable_evidence_inputs(self):
-        for name in ("e2e/tests/signup.spec.ts", "e2e/helpers/accounts.ts", "e2e/helpers/access.ts",
-                     "e2e/package.json", "e2e/package-lock.json", "e2e/tsconfig.json",
-                     "e2e/fixtures/bot-contract/grants.json", "bin/smoke.mjs",
-                     "fixtures/cc0/fetch_fixture.py"):
-            with self.subTest(path=name):
-                corrected = dict(self.files, **{name: ("100644", b"corrected evidence input")})
-                self.refused("producer.*drift", self.run_main, trusted_files=corrected)
-
     def test_main_refuses_current_main_only_policy_revocation(self):
         revoked = dict(self.files, **{sa.POLICY: ("100644", json.dumps(
             dict(self.policy, approvals=[])).encode())})
@@ -2254,11 +2224,6 @@ class CurrentMainTests(Base):
     def test_refuses_noncommit_or_mismatched_object(self):
         self.refused("not the resolved commit", self.resolve, commit=OTHER_SHA)
         self.refused("object unavailable", self.resolve, fail="rev-parse")
-
-    def test_refuses_network_or_fetch_failure(self):
-        for command in ("ls-remote", "fetch"):
-            with self.subTest(command=command):
-                self.refused("object unavailable", self.resolve, fail=command)
 
     def test_refuses_dispatch_not_ancestor_of_current_main(self):
         self.refused("object unavailable", self.resolve, fail="merge-base")

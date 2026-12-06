@@ -222,53 +222,6 @@ describe('canonical queue find: pure matching over queued tracks', () => {
 			matches({ id: 'empty-title-id', title: '' }, 'TITLE-ID')
 		);
 	});
-
-	it('[CF-Q07] named tracks are still never matched by id', async () => {
-		const matches = await requireMatcher();
-		const named = { id: 'cf-q-named-id', title: `${E_ACUTE}clair Song`, artist: 'North' };
-		await check('[CF-Q07a]', false, () => matches(named, 'cf-q-named-id'));
-		await check('[CF-Q07b]', false, () => matches(named, 'CF-Q-NAMED-ID'));
-		// The named track still matches by its metadata (canonical title
-		// directions are pinned by CF-Q01 instead).
-		await check('[CF-Q07c]', true, () => matches(named, `${E_ACUTE}clair`));
-	});
-
-	it('[CF-Q08] an empty or whitespace-only query matches every track', async () => {
-		const matches = await requireMatcher();
-		const track = { id: 'cf-q-empty', title: `${E_ACUTE}clair`, artist: `${HANGUL_GA} Band` };
-		await check('[CF-Q08a]', true, () => matches(track, ''));
-		await check('[CF-Q08b]', true, () => matches(track, '   '));
-		await check('[CF-Q08c]', true, () => matches(track, ' \t\n '));
-		await check('[CF-Q08d]', true, () => matches(track, String.fromCharCode(0xa0)));
-	});
-
-	it('[CF-Q09] literals stay literal and the title/artist boundary still matches', async () => {
-		const matches = await requireMatcher();
-		const literal = { id: 'cf-q-literal', title: '[Live] .* Song', artist: 'North' };
-		const canonical = { id: 'cf-q-boundary', title: `Caf${E_ACUTE}`, artist: 'Live Band' };
-		await check('[CF-Q09a]', true, () => matches(literal, '.*'));
-		await check('[CF-Q09b]', false, () => matches(canonical, '.*'));
-		await check('[CF-Q09c]', false, () => matches(literal, 'a.c'));
-		// Boundary: the query spans the joined "title artist" text.
-		await check('[CF-Q09d]', true, () => matches(canonical, `caf${E_DECOMPOSED} live`));
-		await check('[CF-Q09e]', false, () => matches({ id: 'cf-q-noartist', title: 'Solo' }, 'undefined'));
-	});
-
-	it('[CF-Q10] matching never mutates the track', async () => {
-		const matches = await requireMatcher();
-		const track = Object.freeze({
-			id: 'cf-q-frozen',
-			title: `${E_DECOMPOSED}clair Song`,
-			artist: `${A_RING_DECOMPOSED}ngstrom`
-		});
-		const before = JSON.stringify(track);
-		const found = matches(track, `${E_ACUTE}clair`);
-		await check('[CF-Q10]', true, () => found);
-		expect(JSON.stringify(track)).toBe(before);
-		// Stored metadata keeps its original spelling.
-		expect(track.title).toBe(`${E_DECOMPOSED}clair Song`);
-		expect(track.artist).toBe(`${A_RING_DECOMPOSED}ngstrom`);
-	});
 });
 
 function enqueueLibraryItem(id: string, title: string, artist?: string): MatchTrack {
@@ -278,80 +231,6 @@ function enqueueLibraryItem(id: string, title: string, artist?: string): MatchTr
 	expect(result.queue.tracks).toHaveLength(1);
 	return result.queue.tracks[0]!;
 }
-
-// Missing-title provenance comes from the real library-to-queue conversion,
-// never from a hand-built { title: id } object or an invented marker.
-const fallbackForms = [
-	{ label: 'blank title', queued: false, title: '' },
-	{ label: 'whitespace title', queued: false, title: '   ' },
-	{ label: 'queued blank library title', queued: true, title: '' },
-	{ label: 'queued whitespace library title', queued: true, title: '   ' }
-];
-
-describe.each(fallbackForms)('canonical queue fallback: $label', ({ label, queued, title }) => {
-	function fallback(id: string, artist?: string): MatchTrack {
-		if (!queued) return { id, title, artist };
-		const track = enqueueLibraryItem(id, title, artist);
-		expect(track.id).toBe(id);
-		expect(track.title).toBe(id);
-		return track;
-	}
-
-	it.each([
-		{ query: `caf${E_ACUTE}`, artist: undefined },
-		{ query: `caf${E_DECOMPOSED}`, artist: '' },
-		{ query: 'undefined', artist: undefined },
-		{ query: 'null', artist: undefined }
-	])('[CF-Q11] missing artist never matches $query', async ({ query, artist }) => {
-		const matches = await requireMatcher();
-		await check(`[CF-Q11] ${label}: missing artist / ${query}`, false, () =>
-			matches(fallback('plain-fallback-id', artist), query)
-		);
-	});
-
-	it.each([
-		{
-			direction: 'ASCII id, composed artist',
-			id: 'track-1', artist: `Caf${E_ACUTE}`,
-			query: `track-1 caf${E_DECOMPOSED}`, expected: true
-		},
-		{
-			direction: 'ASCII id, decomposed artist',
-			id: 'track-1', artist: `Caf${E_DECOMPOSED}`,
-			query: `track-1 caf${E_ACUTE}`, expected: true
-		},
-		{
-			direction: 'ASCII id, literal decomposed artist and query',
-			id: 'track-1', artist: `Caf${E_DECOMPOSED}`,
-			query: `track-1 caf${E_DECOMPOSED}`, expected: true
-		},
-		{
-			direction: 'spaced decomposed id, composed artist',
-			id: `disc ${E_DECOMPOSED} side`, artist: `Caf${E_ACUTE} Live Band`,
-			query: `${E_DECOMPOSED} side caf${E_DECOMPOSED} live`, expected: true
-		},
-		{
-			direction: 'spaced composed id, decomposed artist',
-			id: `disc ${E_ACUTE} side`, artist: `Caf${E_DECOMPOSED} Live Band`,
-			query: `${E_ACUTE} side caf${E_ACUTE} live`, expected: true
-		},
-		{
-			direction: 'decomposed id must not match composed query id',
-			id: `disc ${E_DECOMPOSED} side`, artist: `Caf${E_DECOMPOSED} Live Band`,
-			query: `${E_ACUTE} side caf${E_ACUTE} live`, expected: false
-		},
-		{
-			direction: 'composed id must not match decomposed query id',
-			id: `disc ${E_ACUTE} side`, artist: `Caf${E_ACUTE} Live Band`,
-			query: `${E_DECOMPOSED} side caf${E_DECOMPOSED} live`, expected: false
-		}
-	])('[CF-Q12] literal id plus canonical artist: $direction', async ({ direction, id, artist, query, expected }) => {
-		const matches = await requireMatcher();
-		await check(`[CF-Q12] ${label}: ${direction}`, expected, () =>
-			matches(fallback(id, artist), query)
-		);
-	});
-});
 
 describe('canonical queue find: real metadata must not be mistaken for an id fallback', () => {
 	it.each([

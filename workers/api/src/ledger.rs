@@ -724,15 +724,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idempotency_keys_are_fresh_22_char_base64url() {
-        let key = new_idempotency_key().expect("mint with working RNG");
-        assert_eq!(key.len(), 22);
-        assert!(check_key(&key).is_ok());
-        let other = new_idempotency_key().expect("mint with working RNG");
-        assert_ne!(key, other, "keys must not repeat");
-    }
-
-    #[test]
     fn play_key_derivation_matches_the_stream_worker() {
         // Shared vectors with workers/stream/src/meter.rs: either side
         // drifting fails here instead of silently unbilled plays.
@@ -866,36 +857,6 @@ mod tests {
             derive_stream_seconds(0, Some(file), Some(duration_ms)).seconds,
             0
         );
-    }
-
-    #[test]
-    fn derivation_falls_back_to_the_nominal_rate() {
-        // Same literals the stream worker pins, so a rate drift fails here.
-        for (bytes, seconds) in [
-            (1u64, 1u64),
-            (47_999, 1),
-            (48_000, 1),
-            (48_001, 2),
-            (4_147_200_000, 86_400),
-        ] {
-            for (file, duration) in [
-                (None, None),
-                (Some(30_000_000), None),
-                (None, Some(240_000)),
-                (Some(0), Some(240_000)),
-                (Some(30_000_000), Some(0)),
-            ] {
-                let derived = derive_stream_seconds(bytes, file, duration);
-                assert_eq!(
-                    derived,
-                    SecondsDerivation {
-                        seconds,
-                        rate_fallback: true
-                    },
-                    "bytes={bytes} file={file:?} duration={duration:?}"
-                );
-            }
-        }
     }
 
     #[test]

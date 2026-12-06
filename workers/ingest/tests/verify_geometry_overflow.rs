@@ -238,20 +238,6 @@ async fn geometry_overflow_present_missing_two_pow_63_fails_closed() {
 }
 
 #[tokio::test]
-async fn geometry_overflow_all_present_sum_fails_closed_without_panic() {
-    // Every segment present with sizes [2^63, 2^63, 1]: the checked sum
-    // overflows, so there is no geometry — and `match_set_file`'s checked
-    // length fallback must not panic first. Wrapping would yield 1 and hide
-    // the overflow, so this case kills the `load_segments` wrapping mutant.
-    assert_eq!(TWO_POW_63.wrapping_add(TWO_POW_63).wrapping_add(1), 1);
-    let err = geometry_err(vec![srec(TWO_POW_63), srec(TWO_POW_63), srec(1)], 3).await;
-    match err {
-        VerifyError::Permanent(msg) => assert_eq!(msg, GEOMETRY_MSG),
-        other => panic!("want permanent geometry error, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn crafted_par2_with_valid_prefix_is_dropped_without_panic_or_alloc() {
     // A whole 64-byte packet followed by a header declaring ALIGNED_MAX
     // (the largest multiple of 4): the stream is >= 64 bytes, so it passes

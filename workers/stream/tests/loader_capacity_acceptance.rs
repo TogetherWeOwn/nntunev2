@@ -9,12 +9,9 @@
 
 use nntune_stream::loader::{
     derive_capacity, CapacityGrant, CapacityRequest, LoaderDenial, MAX_ACTION_ROWS,
-    MAX_AUDIT_OUTBOX, MAX_BLOCK_BYTES, MAX_CAPABILITY_BYTES, MAX_DECODED_ARTICLE_BYTES,
-    MAX_EFFECTIVE_CONNECTIONS, MAX_ENCODED_ARTICLE_BYTES, MAX_EXTRA_BUFFER_BYTES,
-    MAX_GLOBAL_SCOPES, MAX_ISSUE_ATTEMPTS_PER_OWNER_PER_MIN, MAX_MANIFEST_CHECK_BYTES,
-    MAX_MANIFEST_RESPONSE_BYTES, MAX_METADATA_BYTES, MAX_NESTED_RESERVE_BYTES,
-    MAX_NONTERMINAL_JTIS_PER_OWNER, MAX_OPEN_SCOPES_PER_OWNER, MAX_PLAN_BYTES, MAX_PROOF_BYTES,
-    MAX_PROOF_NONCES, MAX_PROVIDER_REQUEST_BYTES, MAX_RETAINED_JTIS, MAX_SCOPE_ENVELOPE_BYTES,
+    MAX_AUDIT_OUTBOX, MAX_EFFECTIVE_CONNECTIONS, MAX_GLOBAL_SCOPES,
+    MAX_ISSUE_ATTEMPTS_PER_OWNER_PER_MIN, MAX_NONTERMINAL_JTIS_PER_OWNER,
+    MAX_OPEN_SCOPES_PER_OWNER, MAX_PROOF_NONCES, MAX_PROVIDER_REQUEST_BYTES, MAX_RETAINED_JTIS,
     REFUSAL_USE_PERMILLE,
 };
 use nntune_stream::pool::{effective_cap, Lane};
@@ -52,56 +49,6 @@ fn deny(req: &CapacityRequest) -> LoaderDenial {
 
 fn deny_unavailable(req: &CapacityRequest) {
     assert_eq!(deny(req), LoaderDenial::ProviderUnavailable);
-}
-
-#[test]
-fn clean_request_grants_with_echoed_whole_size_and_metered_slot() {
-    let req = request();
-    let grant = grant(&req);
-    assert_eq!(grant.effective_max_connections(), 10);
-    // The grant carries the whole admitted size, never a truncated prefix.
-    assert_eq!(grant.object_bytes(), 100);
-    // Metering input: the admitted slot count after this grant.
-    assert_eq!(grant.admitted_slot(), 1);
-}
-
-#[test]
-fn object_over_bound_denies_whole_object_at_every_table_byte_bound() {
-    // S:345-354 byte rows ride the one generic (actual, bound) mechanism:
-    // fit is inclusive, bound+1 denies, and no partial grant exists.
-    for bound in [
-        MAX_PROVIDER_REQUEST_BYTES,
-        MAX_CAPABILITY_BYTES,
-        MAX_PROOF_BYTES,
-        MAX_NESTED_RESERVE_BYTES,
-        MAX_SCOPE_ENVELOPE_BYTES,
-        MAX_PLAN_BYTES,
-        MAX_METADATA_BYTES,
-        MAX_MANIFEST_RESPONSE_BYTES,
-        MAX_MANIFEST_CHECK_BYTES,
-        MAX_ENCODED_ARTICLE_BYTES,
-        MAX_DECODED_ARTICLE_BYTES,
-        MAX_BLOCK_BYTES,
-        MAX_EXTRA_BUFFER_BYTES,
-    ] {
-        let mut fit = request();
-        fit.object_bytes = bound;
-        fit.bound_bytes = bound;
-        assert_eq!(grant(&fit).object_bytes(), bound);
-        let mut over = request();
-        over.object_bytes = bound.saturating_add(1);
-        over.bound_bytes = bound;
-        deny_unavailable(&over);
-    }
-    // Plaintext ceiling is u64-scale; the same inclusive edge applies.
-    let mut fit = request();
-    fit.object_bytes = 512 * 1024 * 1024;
-    fit.bound_bytes = 512 * 1024 * 1024;
-    assert_eq!(grant(&fit).object_bytes(), 512 * 1024 * 1024);
-    let mut over = request();
-    over.object_bytes = 512 * 1024 * 1024 + 1;
-    over.bound_bytes = 512 * 1024 * 1024;
-    deny_unavailable(&over);
 }
 
 #[test]

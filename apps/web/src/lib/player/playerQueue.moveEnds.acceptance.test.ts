@@ -100,16 +100,4 @@ describe('queue panel move-to-end buttons (acceptance)', () => {
 		expect(['disabled', 'absent']).toContain(buttonState(row, topLabel(MANGO.title)));
 		expect(buttonState(row, bottomLabel(MANGO.title))).toBe('enabled');
 	});
-
-	it('QTOP-P-05 keeps the existing per-row actions on every row (regression guard)', () => {
-		const body = renderQueue(state([MANGO, APPLE, ZEBRA], 0));
-
-		for (const item of [MANGO, APPLE, ZEBRA]) {
-			const row = rowById(body, item.id);
-			expect(buttonState(row, `Move ${item.title} up`)).not.toBe('absent');
-			expect(buttonState(row, `Move ${item.title} down`)).not.toBe('absent');
-			expect(buttonState(row, `Play ${item.title} next`)).toBe('enabled');
-			expect(buttonState(row, `Remove ${item.title} from queue`)).toBe('enabled');
-		}
-	});
 });

@@ -34,8 +34,6 @@ use std::task::{Context, Poll};
 use futures_util::stream::{self, Stream};
 use nntune_transcode::contract::{settle_do_reply, transcode_unavailable_fault, MAX_RESULT_BYTES};
 
-const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
-
 fn drive<F: Future>(future: F) -> F::Output {
     let mut future = Box::pin(future);
     let waker = futures_util::task::noop_waker();

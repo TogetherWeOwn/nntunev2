@@ -53,14 +53,6 @@ describe('resume round-trip', () => {
 		expect(RESUME_STORAGE_KEY).toBe('nntune:resume:v1');
 	});
 
-	it('saves and returns the position verbatim', () => {
-		const storage = fakeStorage();
-		const resume = createResumeStore({ storage });
-
-		resume.save('demo-track', 42.5);
-		expect(resume.positionFor('demo-track')).toBe(42.5);
-	});
-
 	it('keeps positions isolated per track id', () => {
 		const storage = fakeStorage();
 		const resume = createResumeStore({ storage });

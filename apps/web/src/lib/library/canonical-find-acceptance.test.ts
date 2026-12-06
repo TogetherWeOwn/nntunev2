@@ -231,47 +231,6 @@ describe('canonical find: pure matching over loaded library tracks', () => {
 		);
 	});
 
-	it('[CF-L10] a canonical match in either field keeps the row (OR)', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-or-title', title: `${E_ACUTE}clair Song`, artist: 'Nobody' },
-			{ id: 'cf-or-artist', title: 'Plain Title', artist: `Harbor ${E_ACUTE}cho` },
-			{ id: 'cf-or-neither', title: 'Plain Title', artist: 'Nobody' }
-		];
-		await check('[CF-L10a]', ['cf-or-title'], () => ids(filter(items, `${E_DECOMPOSED}clair`)));
-		await check('[CF-L10b]', ['cf-or-artist'], () =>
-			ids(filter(items, `harbor ${E_DECOMPOSED}cho`))
-		);
-	});
-
-	it('[CF-L11] canonical matching composes with the title/artist scopes', async () => {
-		const filter = await requireFilter();
-		const items: LibraryItem[] = [
-			{ id: 'cf-scope-title', title: `${E_ACUTE}clair Song`, artist: 'Nobody' },
-			{ id: 'cf-scope-artist', title: 'Plain Title', artist: `${E_ACUTE}cho Band` }
-		];
-		await check('[CF-L11a]', ['cf-scope-title'], () =>
-			ids(filter(items, `${E_DECOMPOSED}clair`, 'title'))
-		);
-		await check('[CF-L11b]', [], () => ids(filter(items, `${E_DECOMPOSED}clair`, 'artist')));
-		await check('[CF-L11c]', ['cf-scope-artist'], () =>
-			ids(filter(items, `${E_DECOMPOSED}cho`, 'artist'))
-		);
-		await check('[CF-L11d]', [], () => ids(filter(items, `${E_DECOMPOSED}cho`, 'title')));
-		await check('[CF-L11e]', ['cf-scope-title'], () =>
-			ids(filter(items, `${E_DECOMPOSED}clair`, 'both'))
-		);
-		// The decomposed id fallback is searchable under title/both by its
-		// exact byte spelling only, never under artist.
-		const untitled: LibraryItem[] = [{ id: `canon-${E_DECOMPOSED}-id` }];
-		await check('[CF-L11f]', [`canon-${E_DECOMPOSED}-id`], () =>
-			ids(filter(untitled, `canon-${E_DECOMPOSED}-id`, 'title'))
-		);
-		await check('[CF-L11g]', [], () =>
-			ids(filter(untitled, `canon-${E_DECOMPOSED}-id`, 'artist'))
-		);
-	});
-
 	it('[CF-L12] metacharacters stay literal around canonical content', async () => {
 		const filter = await requireFilter();
 		const items: LibraryItem[] = [

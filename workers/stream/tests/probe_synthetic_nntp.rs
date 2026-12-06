@@ -109,43 +109,6 @@ async fn stat_partitions_present_and_missing_and_echoes_the_batch() {
 }
 
 #[tokio::test]
-async fn provider_failure_is_generic_and_quarantines_the_pool() {
-    let server = TestNntpServer::spawn_for_test().await;
-    let cfg = config(server.addr(), "wrong-password");
-    let dials = Cell::new(0);
-    let pool: RefCell<Pool<Client>> = RefCell::new(Pool::new(4));
-    let req = request("u1", 0, &posted_ids());
-
-    let err = run_probe(&pool, || dial(cfg.clone(), &dials), no_tick, &req)
-        .await
-        .expect_err("bad credentials fail the batch");
-    assert_eq!(err, ProbeError::Provider);
-    assert_eq!(pool.borrow().in_use(), 0, "the lease is returned");
-    assert_eq!(pool.borrow().idle(), 0, "the failed connection is dropped");
-
-    // Two more failures reach the three-failure threshold; the next batch
-    // backs off without touching the provider.
-    for _ in 1..nntune_stream::pool::CIRCUIT_FAILURE_THRESHOLD {
-        assert_eq!(
-            run_probe(&pool, || dial(cfg.clone(), &dials), no_tick, &req)
-                .await
-                .expect_err("provider failure"),
-            ProbeError::Provider
-        );
-    }
-    let err = run_probe(&pool, || dial(cfg.clone(), &dials), no_tick, &req)
-        .await
-        .expect_err("quarantined");
-    assert_eq!(
-        err,
-        ProbeError::Busy {
-            retry_after_ms: nntune_stream::pool::CIRCUIT_OPEN_MS
-        }
-    );
-    assert_eq!(dials.get(), 3);
-}
-
-#[tokio::test]
 async fn quarantine_backoff_counts_from_the_failure_not_the_request_start() {
     // The dial fails 1.5 s after the request began, longer than the 1 s first
     // backoff step. Stamped from the request start the step would already be

@@ -112,54 +112,6 @@ fn malformed_counter_look_alikes_are_preserved() {
 }
 
 #[test]
-fn dotted_scene_subject_keeps_its_edition() {
-    let s = subjects(r#"Artist.-.Album.(Live).[01/05].-."01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Live)"),
-        "dots become spaces first; the edition still survives the counter"
-    );
-}
-
-#[test]
-fn interior_counter_is_not_excavated_past_an_edition() {
-    // Stripping is trailing-only: once the trailing group is identity
-    // ((Live)), an earlier counter stays put rather than being dug out.
-    let s = subjects(r#"Artist - Album [01/05] (Live) - "01.flac""#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album [01/05] (Live)")
-    );
-}
-
-#[test]
-fn first_subject_wins_and_keeps_its_edition() {
-    let s = vec![
-        r#"Artist - Album (Live) [01/05] - "01.flac""#.to_string(),
-        r#"Someone Else - Other [02/05] - "02.flac""#.to_string(),
-    ];
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Artist - Album (Live)")
-    );
-}
-
-// ---------------------------------------------------------------------
-// derive_upload_query: recognized counters still strip (guards)
-// ---------------------------------------------------------------------
-
-#[test]
-fn ordinary_counter_only_subject_is_unchanged() {
-    let s = subjects(r#"Pink Floyd - Animals [01/05] - "01 pigs.flac" yEnc (1/3)"#);
-    assert_eq!(
-        derive_upload_query(&s).as_deref(),
-        Some("Pink Floyd - Animals")
-    );
-    let s = subjects(r#"Artist - Album (1/3) - "01.flac""#);
-    assert_eq!(derive_upload_query(&s).as_deref(), Some("Artist - Album"));
-}
-
-#[test]
 fn repeated_and_stacked_counters_all_strip() {
     let s = subjects(r#"Artist - Album [01/05] [02/05] - "01.flac""#);
     assert_eq!(

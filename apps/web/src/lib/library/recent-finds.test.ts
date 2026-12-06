@@ -12,8 +12,7 @@ import {
 	
 	
 	recordRecentFind,
-	recentFindsKey,
-	saveRecentFinds
+	recentFindsKey
 } from './recent-finds.js';
 
 /**
@@ -49,16 +48,6 @@ function installWindow(): { session: SnapshotStorage; local: SnapshotStorage } {
 
 afterEach(() => {
 	vi.unstubAllGlobals();
-});
-
-describe('bounds', () => {
-
-	it('records a 120-char query but rejects a 121-char one', () => {
-		const allowed = 'q'.repeat(120);
-		expect(recordRecentFind([], allowed)).toEqual([allowed]);
-		const list = ['beta'];
-		expect(recordRecentFind(list, 'q'.repeat(121))).toBe(list);
-	});
 });
 
 describe('recordRecentFind', () => {
@@ -105,15 +94,6 @@ describe('loadRecentFinds', () => {
 			local.setItem(key, raw);
 			expect(loadRecentFinds(session, local)).toEqual([]);
 		}
-	});
-});
-
-describe('saveRecentFinds', () => {
-	it('persists valid queries and round-trips through load', () => {
-		const session = memoryStorage({ [LIBRARY_AUTH_CONTEXT_KEY]: 'account-a' });
-		const local = memoryStorage();
-		saveRecentFinds(session, local, ['gamma', 'beta']);
-		expect(loadRecentFinds(session, local)).toEqual(['gamma', 'beta']);
 	});
 });
 

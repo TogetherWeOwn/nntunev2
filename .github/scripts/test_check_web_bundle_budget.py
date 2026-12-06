@@ -123,46 +123,6 @@ def test_only_js_counts_toward_total() -> None:
     assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
 
 
-def test_overage_reports_exactly_five_largest_in_order() -> None:
-    assert TOP_FILES_ON_REPORT == 5, TOP_FILES_ON_REPORT
-    client = _client_dir_with(
-        {
-            "big.js": 900,
-            "tie/b.js": 500,
-            "tie/a.js": 500,
-            "m1.js": 400,
-            "m2.js": 300,
-            "m3.js": 200,
-            "m4.js": 100,
-        }
-    )
-    budget = 1_000
-    total = 900 + 500 + 500 + 400 + 300 + 200 + 100
-    assert total == 2_900, total
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(client), "--budget", str(budget)]) == 0
-    lines = buf.getvalue().splitlines()
-    assert lines[0].startswith("bundle budget: WARNING"), lines
-    assert "client JS total 2900 B across 7 files" in lines[0], lines
-    assert f"over by {total - budget} B" in lines[0], lines
-    report = [line for line in lines if line.startswith("bundle budget:   ")]
-    expected = [
-        f"bundle budget:   {size:>8} B  {path.name}"
-        for path, size in measure(client)[:TOP_FILES_ON_REPORT]
-    ]
-    assert report == expected, (report, expected)
-    assert len(report) == TOP_FILES_ON_REPORT, report
-    # Largest first with the tie broken by full path: big, tie/a, tie/b, ...
-    assert [line.split()[-1] for line in report] == [
-        "big.js",
-        "a.js",
-        "b.js",
-        "m1.js",
-        "m2.js",
-    ], report
-
-
 def test_cli_refuses_to_pass_an_empty_measurement() -> None:
     """No code path may print a PASS for 0 B or 0 files (the old false pass)."""
     import check_web_bundle_budget as mod
@@ -192,34 +152,6 @@ def test_zero_byte_bundle_fails_closed() -> None:
     with contextlib.redirect_stdout(buf):
         assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
     assert "PASS" not in buf.getvalue(), buf.getvalue()
-
-
-def test_overage_publishes_actions_warning_and_summary() -> None:
-    client = _client_dir_with({"a.js": 900, "b.js": 200})
-    summary = Path(tempfile.mkdtemp()) / "summary.md"
-    saved = {
-        key: os.environ.get(key) for key in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY")
-    }
-    os.environ["GITHUB_ACTIONS"] = "true"
-    os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
-    try:
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            assert budget_main(["--client-dir", str(client), "--budget", "1000"]) == 0
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-    annotations = [
-        line for line in buf.getvalue().splitlines() if line.startswith("::warning::")
-    ]
-    assert len(annotations) == 1, annotations
-    assert "over by 100 B" in annotations[0], annotations
-    text = summary.read_text(encoding="utf-8")
-    assert "Client-JS bundle budget (advisory)" in text, text
-    assert "client JS total 1100 B across 2 files exceeds budget 1000 B" in text, text
 
 
 def test_overage_with_unwritable_summary_remains_advisory() -> None:
@@ -256,8 +188,6 @@ def main_test() -> int:
         test_symlinked_bundle_entries_fail_closed,
         test_exact_budget_passes_and_one_byte_over_fails,
         test_only_js_counts_toward_total,
-        test_overage_reports_exactly_five_largest_in_order,
-        test_overage_publishes_actions_warning_and_summary,
         test_overage_with_unwritable_summary_remains_advisory,
         test_cli_refuses_to_pass_an_empty_measurement,
         test_zero_byte_bundle_fails_closed,

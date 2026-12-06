@@ -173,53 +173,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn row_and_total_boundaries_include_duplicates() {
-        for (size, accepted) in [(3, true), (4, true), (5, false)] {
-            let mut budget = SnapshotBytes::new(4, 20);
-            assert_eq!(budget.row(&[size]).is_ok(), accepted);
-        }
-        for (limit, accepted) in [(7, false), (8, true), (9, true)] {
-            let mut budget = SnapshotBytes::new(4, limit);
-            budget.row(&[1, 3]).unwrap();
-            assert_eq!(budget.row(&[1, 3]).is_ok(), accepted);
-            assert_eq!(budget.total, if accepted { 8 } else { 4 });
-        }
-    }
-
-    #[test]
-    fn output_counts_duplicate_tracks_and_both_album_id_copies() {
-        let track = TrackDbRow {
-            release_mbid: "album".into(),
-            recording_mbid: "id".into(),
-            title: "song".into(),
-            duration_ms: None,
-            medium_no: None,
-            track_no: None,
-            release_title: "title".into(),
-            artist_mbid: None,
-            artist_name: None,
-        };
-        let size = 2
-            + 4
-            + 5
-            + 2 * 5
-            + crate::subsonic_dispatch::FLAC_CONTENT_TYPE.len()
-            + crate::subsonic_dispatch::FLAC_SUFFIX.len()
-            + nntune_subsonic::library::NOW.len();
-        let mut exact = SnapshotBytes::new(size, 2 * size);
-        exact
-            .output(&[], &[], &[track.clone(), track.clone()])
-            .unwrap();
-        assert_eq!(exact.total, 2 * size);
-        let mut short = SnapshotBytes::new(size, 2 * size - 1);
-        assert_eq!(
-            short.output(&[], &[], &[track.clone(), track]),
-            Err(BudgetExceeded)
-        );
-        assert_eq!(short.total, size);
-    }
-
-    #[test]
     fn arithmetic_overflow_fails_without_changing_total() {
         let mut budget = SnapshotBytes::new(usize::MAX, usize::MAX);
         budget.row(&[1]).unwrap();

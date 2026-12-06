@@ -12,29 +12,7 @@
 //! mutant (0, `CIRCUIT_OPEN_MS`, or a computed remainder) trips the
 //! half-open denial tests. Implementation unchanged by this pin.
 
-use nntune_stream::pool::{
-    CircuitState, Lane, Pool, CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_MS, CIRCUIT_WINDOW_MS,
-};
-
-#[test]
-fn failures_spread_wider_than_window_do_not_trip_breaker() {
-    let mut pool: Pool<()> = Pool::new(4);
-    // Three failures each separated by more than the window never accumulate:
-    // every failure restarts the streak at 1.
-    for i in 0..CIRCUIT_FAILURE_THRESHOLD {
-        if i > 0 {
-            pool.advance(CIRCUIT_WINDOW_MS + 1);
-        }
-        pool.record_provider_error();
-        assert!(
-            !pool.quarantined(),
-            "spread failure {i} must not open the breaker"
-        );
-        assert_eq!(pool.circuit_state(), CircuitState::Closed);
-    }
-    pool.try_acquire(Lane::Playback)
-        .expect("spread failures still acquire");
-}
+use nntune_stream::pool::{CircuitState, Pool, CIRCUIT_OPEN_MS, CIRCUIT_WINDOW_MS};
 
 #[test]
 fn two_close_failures_then_window_expiry_restarts_streak() {

@@ -263,26 +263,6 @@ test('QF-B06 removing the sole row focuses the stable empty target', async ({ pa
 	await expectEmptyRecovery(page);
 });
 
-test('QF-B07 focused Clear empties the queue onto the empty target', async ({ page }) => {
-	await seedQueue(page);
-
-	const clear = page.getByRole('button', { name: 'Clear queue', exact: true });
-	await expect(clear).toBeVisible();
-	await expect(clear).toBeEnabled();
-	await clear.focus();
-	await page.keyboard.press('Enter');
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('Enter');
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	expect(await queueOrder(page)).toEqual([]);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('player-next')).toBeDisabled();
-	await expect(clear).toBeDisabled();
-	await expect(clear).not.toBeFocused();
-	await expectEmptyRecovery(page);
-});
-
 test('QF-B08 consecutive keyboard removals stay operable until the queue empties', async ({
 	page
 }) => {

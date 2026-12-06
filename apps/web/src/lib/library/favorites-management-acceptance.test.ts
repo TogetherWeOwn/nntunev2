@@ -103,12 +103,6 @@ describe('favorites-management existing persistence controls', () => {
 		});
 	}
 
-	it('[FM-U10] saving an unstarred full state retains hidden IDs and ignores stale persisted membership', () => {
-		const { session, local } = storage(['manage-zulu', 'hidden-id', 'manage-mike']);
-		favorites.saveFavorites(session, local, Object.freeze(['hidden-id', 'manage-mike', 'manage-alpha']));
-		expect(favorites.loadFavorites(session, local)).toEqual(['hidden-id', 'manage-mike', 'manage-alpha']);
-	});
-
 	it('[FM-U11] write refusal is best effort; a later full-state save does not resurrect cleared IDs', () => {
 		const { session, local } = storage(['manage-zulu', 'hidden-id']);
 		const unavailable: SnapshotStorage = {

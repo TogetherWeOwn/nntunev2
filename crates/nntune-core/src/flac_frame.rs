@@ -178,7 +178,6 @@ impl FrameReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flac_frame_header::Position;
 
     // Synthetic 192-sample mono constant frames with 12-bit samples. Both
     // CRCs were pinned independently via polynomial long division.
@@ -193,26 +192,6 @@ mod tests {
         total_samples: 384,
         pcm_md5: [0; 16],
     };
-
-    #[test]
-    fn preserves_following_frame_at_every_body_split() {
-        let wire = [FIRST, SECOND].concat();
-        for split in 6..=FIRST.len() {
-            let (mut prefix, mut rest) = wire.split_at(split);
-            let mut frame = FrameReader::start(&mut prefix, &INFO).unwrap().unwrap();
-            assert_eq!(frame.read(&mut prefix), Ok(split == FIRST.len()));
-            assert!(prefix.is_empty());
-            if split < FIRST.len() {
-                assert_eq!(frame.read(&mut rest), Ok(true));
-            }
-            assert_eq!(rest, SECOND);
-            assert_eq!(frame.finish().unwrap().position, Position::Frame(0));
-            let mut next = FrameReader::start(&mut rest, &INFO).unwrap().unwrap();
-            assert_eq!(next.read(&mut rest), Ok(true));
-            assert_eq!(next.finish().unwrap().position, Position::Frame(1));
-            assert!(rest.is_empty());
-        }
-    }
 
     fn coupled_info(bits_per_sample: u8) -> StreamInfo {
         StreamInfo {

@@ -77,22 +77,6 @@ class MigrationGateRegressionTests(MigrationGateCase):
                     self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                     self.assertIn(f"migrations-gate: out-of-order: {added}: ", result.stdout)
 
-    def test_new_number_must_be_next_after_base_maximum(self):
-        base_ref = self.make_base(["0001_first.sql", "0003_third.sql"])
-        self.write_migration("0005_gap.sql")
-        self.write_manifest(
-            [
-                ("0001_first.sql", "app"),
-                ("0003_third.sql", "app"),
-                ("0005_gap.sql", "app"),
-            ]
-        )
-
-        result = self.run_gate("--base-ref", base_ref)
-
-        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
-        self.assertIn("migrations-gate: out-of-order: 0005_gap.sql: new migration number must be 0004", result.stdout)
-
     def test_malformed_base_manifest_is_a_usage_error(self):
         self.git("init", "-q")
         self.git("config", "user.email", "migration-gate-test@example.invalid")

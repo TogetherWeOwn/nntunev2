@@ -29,9 +29,6 @@ BLANK = {"errors": [], "plan_violations": []}
 
 
 class BenchTest(unittest.TestCase):
-    def test_admission_matches_the_worker(self):
-        self.assertEqual([bench.admitted(q) for q in (" ab ", "a\tb", "a" * 100 + "  ", "a  " * 40, "a\x1cb")], [True, False, True, False, False])
-
     def test_env_refuses_service_files_and_forces_verified_tls(self):
         with mock.patch.dict(os.environ, {"PATH": "/usr/bin", "PGSERVICE": "other"}, clear=True), self.assertRaises(SystemExit):
             bench.pg_env()

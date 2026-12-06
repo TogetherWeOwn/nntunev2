@@ -35,41 +35,14 @@
 //! cargo test -p nntune-stream --test probe_bound_literals_acceptance
 //! ```
 
-use std::cell::Cell;
-use std::net::SocketAddr;
-use std::time::Duration;
-
-use nntune_core::nntp::{NntpClient, NntpConfig};
-use nntune_core::transports::{connect_native, NativeTlsTransport};
-use nntune_stream::pool::Pool;
+use nntune_core::nntp::NntpClient;
+use nntune_core::transports::NativeTlsTransport;
 use nntune_stream::probe::{
     parse_request, ProbeError, ProbeRequest, LANE_FULL_RETRY_MS, MAX_PROBE_BODY_BYTES,
     MAX_PROBE_SEGMENTS,
 };
 
 type Client = NntpClient<NativeTlsTransport>;
-
-/// Plain-TCP config for the synthetic server at `addr` with the given password.
-fn config(addr: SocketAddr, password: &str) -> NntpConfig {
-    NntpConfig {
-        host: addr.ip().to_string(),
-        port: addr.port(),
-        tls: false,
-        username: Some("testuser".into()),
-        password: Some(password.into()),
-        timeout: Duration::from_secs(5),
-        ..NntpConfig::default()
-    }
-}
-
-/// Dials and authenticates a client, counting the attempt in `dials`.
-async fn dial(config: NntpConfig, dials: &Cell<u32>) -> nntune_core::Result<Client> {
-    dials.set(dials.get() + 1);
-    let transport = connect_native(&config)
-        .await
-        .map_err(nntune_core::Error::Io)?;
-    NntpClient::connect(transport, &config).await
-}
 
 /// A probe envelope for `user`'s pool carrying `ids`.
 fn request(user: &str, ids: &[String]) -> ProbeRequest {
@@ -81,9 +54,6 @@ fn request(user: &str, ids: &[String]) -> ProbeRequest {
         segment_ids: ids.to_vec(),
     }
 }
-
-/// The pool's virtual clock stays where it is; these tests do not move time.
-fn no_tick(_: &mut Pool<Client>) {}
 
 /// An ingest-shaped envelope body for `user` carrying `ids`.
 fn body(user: &str, ids: &[String]) -> Vec<u8> {

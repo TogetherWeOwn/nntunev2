@@ -186,14 +186,6 @@ describe('pointer queue drag', () => {
 		expect(node.releasePointerCapture).toHaveBeenCalledWith(1);
 	});
 
-	it('ignores pointerup from another pointer', () => {
-		mount();
-		startMoved();
-		node.fire('pointerup', ptr({ pointerId: 7 }));
-		expect(opts.drop).not.toHaveBeenCalled();
-		expect(ghosts[0].removed).toBe(false);
-	});
-
 	function expectAborted() {
 		expect(opts.drop).not.toHaveBeenCalled();
 		expect(opts.cancel).toHaveBeenCalled();

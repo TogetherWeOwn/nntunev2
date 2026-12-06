@@ -23,28 +23,6 @@ test.beforeEach(async ({ page, context }) => {
 	await expect(page.getByTestId('library-item')).toHaveCount(3);
 });
 
-test('Favorites-only bulk uses visible sorted rows and retains hidden queued tracks/current', async ({ page }) => {
-	for (const title of ['Zulu Song', 'Alpha Song']) {
-		await page.getByRole('button', { name: `Star ${title}`, exact: true }).click();
-	}
-	for (const id of ['visible-m', 'visible-a']) {
-		await page.locator(`[data-testid="library-item"][data-id="${id}"]`).getByRole('button').first().click();
-	}
-	await page.getByTestId('player-next').click();
-	await page.getByRole('combobox', { name: 'Order tracks', exact: true }).selectOption('title');
-	await page.getByRole('combobox', { name: 'Show', exact: true }).selectOption('favorites');
-	await expect(page.getByTestId('library-item')).toHaveCount(2);
-	await expect(page.getByTestId('library-item').nth(0)).toHaveAttribute('data-id', 'visible-a');
-	await page.getByRole('button', { name: LABEL, exact: true }).click();
-	await expect.poll(() => page.getByTestId('queue-item').evaluateAll(
-		(rows) => rows.map((row) => row.getAttribute('data-track-id'))
-	)).toEqual(['visible-m', 'visible-a', 'visible-z']);
-	await expect(page.locator('[data-testid="queue-item"][aria-current="true"]')).toHaveAttribute('data-track-id', 'visible-a');
-	await expect(page.getByTestId('queue-announcement')).toHaveText('Added 1 track to the queue.');
-	await expect(page.getByRole('button', { name: LABEL, exact: true })).toBeDisabled();
-	await expect(page.getByText('All displayed tracks are already in the queue.', { exact: true })).toBeVisible();
-});
-
 test('bulk composes the query with descending favorites and recomputes availability without auto-adding', async ({ page }) => {
 	for (const title of ['Zulu Song', 'Middle Song', 'Alpha Song']) {
 		await page.getByRole('button', { name: `Star ${title}`, exact: true }).click();

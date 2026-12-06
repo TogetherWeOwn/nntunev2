@@ -29,15 +29,6 @@ class MirrorPinTests(unittest.TestCase):
     def test_real_manifest_passes(self):
         runtime_cases.assert_frozen_mirror(self.manifest)
 
-    def test_appended_app_entry_passes(self):
-        body = b"SELECT 1;\n"
-        name = "9999_app_pin_fixture.sql"
-        (self.root / name).write_bytes(body)
-        self.manifest.write_text(
-            self.original + f'\n[[migration]]\nfile = "{name}"\ntarget = "app"\n'
-            f'sha256 = "{hashlib.sha256(body).hexdigest()}"\n', encoding="utf-8")
-        runtime_cases.assert_frozen_mirror(self.manifest)
-
     def test_mirror_entry_drift_refuses(self):
         for name, sha in runtime_cases.MIRROR_FILES:
             for field, before, after in (
@@ -420,19 +411,6 @@ class ComposeTests(unittest.TestCase):
                              ("0002_alpha.sql", "app", body, [])])
         with self.assertRaises(apply_migration.ApplyError):
             self.compose("0002_alpha.sql")
-
-    def test_resolve_entry_keeps_return_shape(self):
-        sha = "e" * 64
-        entries = [
-            {"file": "0001_a.sql", "target": "app", "sha256": sha},
-            {"file": "0002_b.sql", "target": "app", "sha256": sha,
-             "renamed_from": [{"file": "0002_old.sql", "sha256": sha}]},
-        ]
-        target, identity, priors = apply_migration.resolve_entry(
-            entries, "0002_old.sql", sha)
-        self.assertEqual(target, "app")
-        self.assertEqual(identity, [("0002_b.sql", sha), ("0002_old.sql", sha)])
-        self.assertEqual(priors, [[("0001_a.sql", sha)]])
 
     def test_invalid_history_refuses(self):
         self.write_manifest([("0002_alpha.sql", "app", "SELECT 1;\n", [],

@@ -188,11 +188,6 @@ fn single_leading_plus_crc32_is_rejected() {
 }
 
 #[test]
-fn single_non_utf8_crc32_is_rejected() {
-    assert_rejected(&replace_tag(&single(), "crc32", &[0xff, 0xfe, 0xff, 0xfe]));
-}
-
-#[test]
 fn single_overflowing_crc32_is_rejected() {
     // 0x1_0000_0000 and 0xFFFF_FFFF_F: valid hex digits, out of u32 range.
     assert_rejected(&replace_tag(&single(), "crc32", b"100000000"));

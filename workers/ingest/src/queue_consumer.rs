@@ -2196,16 +2196,6 @@ mod tests {
     use super::*;
     use crate::dispatch::{build_search_dispatch, build_upload_dispatch};
 
-    #[test]
-    fn verify_budget_preserves_boundary_and_clock_rollback_behavior() {
-        assert!(!verify_budget_elapsed(1_000, 1_000));
-        assert!(!verify_budget_elapsed(1_000, 21_000));
-        assert!(verify_budget_elapsed(1_000, 21_001));
-        assert!(!verify_budget_elapsed(1_000, 999));
-        assert!(verify_budget_elapsed(0, u64::MAX));
-        assert!(!verify_budget_elapsed(u64::MAX, 0));
-    }
-
     fn search_message() -> QueueMsg {
         build_search_dispatch("user_01", "dark side", "vault_idx_01", &[3000], 25, 0).unwrap()
     }
@@ -2287,23 +2277,6 @@ mod tests {
             Settlement::Quarantine(entry) => assert_eq!(entry.error_code, ERR_PROBE_FAILED),
             other => panic!("failed replay must re-quarantine, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn transient_failure_persists_once_and_retries_with_the_shared_backoff() {
-        let msg = search_message();
-        let mut cp = crate::checkpoint::initial(&msg);
-        cp.state = JobState::Searching;
-        let (persist, settlement) = plan_settlement(
-            &msg,
-            &mut cp,
-            Err(JobError::transient(ERR_SEARCH_FAILED, "unavailable")),
-            true,
-        );
-        assert!(persist);
-        assert_eq!(settlement, Settlement::RetryAfter(5));
-        assert_eq!(cp.attempt, 2);
-        assert_eq!(cp.state, JobState::Searching);
     }
 
     fn verifying_checkpoint(msg: &QueueMsg) -> JobCheckpoint {

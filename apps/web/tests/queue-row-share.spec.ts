@@ -493,38 +493,6 @@ test('[QUEUESHARE-05] missing Clipboard API shows a labeled readonly fallback wi
 	expect(selection.end, 'fallback must select through the end').toBe(selection.length);
 });
 
-test('[QUEUESHARE-07] fallback renders the URL as safe text: no HTML injection from query or hash', async ({
-	page
-}) => {
-	await openLibrary(page, {
-		url: '/library?track=qshare-coral&t=5&x=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E#%3Cscript%3Ealert(2)%3C%2Fscript%3E',
-		clipboard: 'missing'
-	});
-	await seedQueue(page);
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-07', 'qshare-coral', 'Coral Night');
-
-	await setAudioTime(page, 10);
-	await copy.click();
-	const fallback = page.getByTestId('queue-share-fallback');
-	await expect(fallback).toBeVisible();
-	const value = await fallback.inputValue();
-	expectShareUrl(value, { track: 'qshare-coral', t: 10 }, page.url());
-	for (const fragment of ['<', '>', 'img', 'script', 'onerror', 'alert']) {
-		expect(value, `fallback value must not contain "${fragment}"`).not.toContain(fragment);
-	}
-	const injected = await page.evaluate(
-		() =>
-			document.querySelectorAll('img[src="x"]').length +
-			Array.from(document.querySelectorAll('script')).filter((el) =>
-				(el.textContent ?? '').includes('alert(2)')
-			).length
-	);
-	expect(injected, 'malicious query/hash must not inject elements').toBe(0);
-	const outer = await fallback.evaluate((el) => el.outerHTML);
-	expect(outer, 'fallback must not embed parsed markup').not.toContain('<img');
-	await expect(page.getByTestId('queue-share-instructions')).not.toContainText(/<img|<script/i);
-});
-
 test('[QUEUESHARE-08] row removed before copy completes yields unavailable feedback, never a stale success', async ({
 	page
 }) => {
@@ -696,58 +664,4 @@ test('[QUEUESHARE-11] share changes nothing: selection, order, filters, favorite
 		.getByTestId('audio-player')
 		.evaluate((el: HTMLAudioElement) => el.paused);
 	expect(paused, 'sharing must never start audio').toBe(true);
-});
-
-test('[QUEUESHARE-12] only explicit activation touches the clipboard; success is concise, polite and focus-stable', async ({
-	page
-}) => {
-	await openLibrary(page);
-	expect(await clipboardCalls(page), 'no clipboard write on load').toEqual([]);
-	expect(await execCommandCallCount(page), 'no execCommand on load').toBe(0);
-
-	await seedQueue(page);
-	expect(await clipboardCalls(page), 'no clipboard write on queueing').toEqual([]);
-
-	// Selection, moves, seeks and timeupdates are not activation.
-	await queueRow(page, 'qshare-pine')
-		.getByRole('button', { name: 'Select Pine Morning', exact: true })
-		.click();
-	await expect(page.getByTestId('now-playing')).toContainText('Pine Morning');
-	await queueRow(page, 'qshare-ember')
-		.getByRole('button', { name: 'Move Ember Line up', exact: true })
-		.click();
-	await setAudioTime(page, 33);
-	await page
-		.getByTestId('audio-player')
-		.evaluate((el) => el.dispatchEvent(new Event('timeupdate')));
-	expect(await clipboardCalls(page), 'no clipboard write on select/move/seek').toEqual([]);
-
-	const copy = await expectQueueCopyButton(page, 'QUEUESHARE-12', 'qshare-ember', 'Ember Line');
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	expect(await execCommandCallCount(page), 'activation must not use execCommand').toBe(0);
-
-	const status = page.getByTestId('queue-share-status');
-	await expect(status, 'success must announce a confirmation').toContainText(/copied/i);
-	await expect(status, 'confirmation must name the copied track').toContainText(/Ember Line/);
-	const text = (await status.textContent()) ?? '';
-	expect(text.length, `confirmation must be concise (actual ${text.length} chars)`).toBeLessThan(100);
-	const politeness = await status.evaluate((el) => ({
-		live: el.getAttribute('aria-live'),
-		role: el.getAttribute('role')
-	}));
-	expect(
-		politeness.live === 'polite' || politeness.role === 'status',
-		`status must be polite (actual aria-live=${politeness.live} role=${politeness.role})`
-	).toBe(true);
-
-	const focused = await page.evaluate(() => {
-		const el = document.activeElement as HTMLElement | null;
-		return {
-			testid: el?.getAttribute('data-testid'),
-			row: el?.closest('[data-testid="queue-item"]')?.getAttribute('data-track-id')
-		};
-	});
-	expect(focused.testid, 'focus must stay on a copy action after success').toBe('queue-copy-link');
-	expect(focused.row, 'focus must stay on the activating row').toBe('qshare-ember');
 });

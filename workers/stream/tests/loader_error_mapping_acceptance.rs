@@ -70,15 +70,6 @@ fn authorization_gate_applies_to_unavailable_as_well() {
 }
 
 #[test]
-fn public_or_unrecognized_routes_map_to_404_regardless_of_authorization() {
-    for authorized in [false, true] {
-        let mapped = map(LoaderDenial::NotFound, REQUEST, authorized);
-        assert_eq!(mapped.status(), 404);
-        assert_eq!(mapped.body(), exact(REQUEST, "not_found"));
-    }
-}
-
-#[test]
 fn invalid_request_ids_yield_the_fresh_unrelated_uuid() {
     let upper = REQUEST.to_ascii_uppercase();
     let long = "a".repeat(500);

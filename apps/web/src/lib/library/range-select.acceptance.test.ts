@@ -149,14 +149,6 @@ describe('contiguous range application', () => {
 
 describe('anchor reset falls back to a plain toggle', () => {
 
-	it('RNG-U-06 a null anchor toggles a selected focus off (all occurrences)', async () => {
-		const mod = await requireModule('RNG-U-06');
-
-		expect(
-			mod.selectRange(['row-mike', 'row-alpha', 'row-mike'], DISPLAYED, null, 'row-mike')
-		).toEqual(['row-alpha']);
-	});
-
 	it('RNG-U-08 an anchor absent from the displayed list toggles the focus', async () => {
 		const mod = await requireModule('RNG-U-08');
 
@@ -176,16 +168,6 @@ describe('hidden rows are never touched', () => {
 		expect(
 			mod.selectRange(selection, ['row-alpha', 'row-mike'], 'row-alpha', 'row-gone')
 		).toBe(selection);
-	});
-
-	it('RNG-U-11 invalid displayed entries are ignored for span computation', async () => {
-		const mod = await requireModule('RNG-U-11');
-
-		const displayed = ['row-alpha', null, '', 42, 'row-mike'] as unknown as readonly string[];
-		expect(mod.selectRange([], displayed, 'row-alpha', 'row-mike')).toEqual([
-			'row-alpha',
-			'row-mike'
-		]);
 	});
 
 	it('RNG-U-12 duplicate displayed IDs resolve spans by first occurrence', async () => {

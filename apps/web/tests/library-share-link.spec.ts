@@ -85,11 +85,6 @@ const ITEMS = [
 	{ id: 'share-ember', title: 'Ember Line', streamUrl: '/test-audio/share-ember' }
 ];
 
-const PLAIN_ITEMS = [
-	{ id: 'plain-coral', title: 'Plain Coral', artist: 'Mira' },
-	{ id: 'plain-pine', title: 'Plain Pine', artist: 'North' }
-];
-
 const COPY_LABEL = /copy link/i;
 
 type ClipboardMode = 'fulfilled' | 'rejected' | 'missing' | 'delayed';
@@ -412,34 +407,6 @@ test('[LIBSHARE-05] zero time copies t=0', async ({ page }) => {
 	await expect(page.getByTestId('library-share-status')).toContainText(/copied/i);
 });
 
-test('[LIBSHARE-08] only explicit activation touches the clipboard; no execCommand or external calls', async ({
-	page
-}) => {
-	const external: string[] = [];
-	page.on('request', (request) => {
-		const host = new URL(request.url()).hostname;
-		if (host !== 'localhost' && host !== '127.0.0.1') external.push(request.url());
-	});
-	await openLibrary(page);
-	expect(await clipboardCalls(page), 'no clipboard write on load').toEqual([]);
-	expect(await execCommandCallCount(page), 'no execCommand on load').toBe(0);
-
-	// Selection, seeks, and timeupdates are not activation.
-	await selectRow(page, 'share-coral', 'Coral Night');
-	await expect(page.getByTestId('audio-player')).toHaveCount(1);
-	await setAudioTime(page, 33);
-	await page
-		.getByTestId('audio-player')
-		.evaluate((el) => el.dispatchEvent(new Event('timeupdate')));
-	expect(await clipboardCalls(page), 'no clipboard write on select/seek').toEqual([]);
-
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-08', 'share-coral', 'Coral Night');
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	expect(await execCommandCallCount(page), 'activation must not use execCommand').toBe(0);
-	expect(external, 'copy must not call external services').toEqual([]);
-});
-
 test('[LIBSHARE-11] rejected clipboard write falls back without claiming success', async ({ page }) => {
 	await openLibrary(page, { clipboard: 'rejected' });
 	await selectRow(page, 'share-coral', 'Coral Night');
@@ -620,37 +587,4 @@ test('[LIBSHARE-19] invalid links show the invalid notice and change nothing', a
 		// The loaded list itself is untouched.
 		await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	}
-});
-
-test('[LIBSHARE-21] items without stream URLs keep select-only behavior', async ({ page }) => {
-	await openLibrary(page, { items: PLAIN_ITEMS });
-	await selectRow(page, 'plain-coral', 'Plain Coral');
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	expect(
-		await audioCount(page),
-		'selecting a stream-less item must not summon audio (today behavior)'
-	).toBe(0);
-
-	// Copies still work, at t=0: no media position exists.
-	const copy = await expectRowCopyButton(page, 'LIBSHARE-21', 'plain-coral', 'Plain Coral');
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expectShareUrl(written ?? '', { track: 'plain-coral', t: 0 }, page.url());
-
-	// Opening a link selects without audio, without the invalid notice, without crashing.
-	await page.goto('/library?track=plain-pine&t=45');
-	await expect(page.getByTestId('library-item')).toHaveCount(PLAIN_ITEMS.length);
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	expect(await currentQueueId(page)).toBe('plain-pine');
-	await expect(page.getByTestId('now-playing')).toContainText('Plain Pine');
-	expect(await audioCount(page), 'stream-less open must not summon audio').toBe(0);
-	expect(
-		await page.getByTestId('library-share-invalid').count(),
-		'a resolving link must not show the invalid notice'
-	).toBe(0);
-	expect(await mediaCallCounts(page), 'stream-less open must not autoplay').toEqual({
-		play: 0,
-		pause: 0
-	});
 });

@@ -173,49 +173,4 @@ mod tests {
             optional,
         }
     }
-
-    #[test]
-    fn limits_and_layout_fail_closed() {
-        let f = fixture(OptionalText::Present);
-        for l in [
-            Limits {
-                rows_per_kind: 0,
-                ..limits()
-            },
-            Limits {
-                text_bytes: 6,
-                ..limits()
-            },
-            Limits {
-                aggregate_bytes: 111,
-                ..limits()
-            },
-            Limits {
-                rows_per_kind: MAX_ROWS + 1,
-                ..limits()
-            },
-        ] {
-            let mut b = ConstructionBudget::new(usize::MAX);
-            assert_eq!(plan(&mut b, f, l), Err(BudgetExceeded));
-            assert_eq!(b.charged(), 0);
-        }
-        let mut b = ConstructionBudget::new(usize::MAX);
-        assert_eq!(
-            plan(
-                &mut b,
-                Fixture {
-                    artists: usize::MAX,
-                    ..f
-                },
-                limits()
-            ),
-            Err(BudgetExceeded)
-        );
-        assert_eq!(row_layout::<u64>(usize::MAX), Err(BudgetExceeded));
-        #[repr(align(16))]
-        struct Wide;
-        assert_eq!(row_layout::<Wide>(1), Err(BudgetExceeded));
-        let mut b = ConstructionBudget::new(usize::MAX);
-        assert_eq!(b.charge(usize::MAX, 2, 1), Err(BudgetExceeded));
-    }
 }

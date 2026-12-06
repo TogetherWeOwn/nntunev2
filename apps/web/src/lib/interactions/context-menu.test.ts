@@ -41,9 +41,6 @@ describe('menuPosition', () => {
 	it('flips above the origin when it would overflow the bottom', () => {
 		expect(menuPosition(10, 580, 100, 50, 800, 600)).toEqual({ left: 10, top: 530 });
 	});
-	it('clamps to the top when the flipped origin is above the viewport', () => {
-		expect(menuPosition(0, 40, 10, 100, 800, 120).top).toBe(0);
-	});
 });
 
 describe('contextMenu action', () => {

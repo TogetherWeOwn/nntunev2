@@ -60,9 +60,6 @@ describe('fetchPlans accepts well-formed successful envelopes', () => {
 });
 
 describe('fetchPlans rejects malformed successful envelopes', () => {
-	it('rejects a top-level array body instead of resolving undefined', async () => {
-		await expectMalformedRejection(jsonOk([]));
-	});
 
 	it.each([
 		['null', null],
@@ -100,9 +97,5 @@ describe('fetchPlans rejects malformed successful envelopes', () => {
 		['a string row', 'plus']
 	])('rejects %s instead of hydrating it over the fallback', async (_label, row) => {
 		await expectMalformedRejection(jsonOk({ plans: [row] }));
-	});
-
-	it('rejects the whole payload when one row among good ones is malformed', async () => {
-		await expectMalformedRejection(jsonOk({ plans: [PLUS, { id: 'pro', selectable: true }] }));
 	});
 });

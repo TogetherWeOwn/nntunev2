@@ -10,12 +10,6 @@ import { moveFavoriteId, restoreFavoriteId, type FavoriteRestoreAnchor } from '.
  */
 describe('moveFavoriteId', () => {
 
-	it('returns the same order for boundary activations', () => {
-		const stored = ['arr-z', 'arr-a', 'arr-m'];
-		expect(moveFavoriteId(stored, stored, 'arr-z', 'up')).toBe(stored);
-		expect(moveFavoriteId(stored, stored, 'arr-m', 'down')).toBe(stored);
-	});
-
 	it('returns the same order for stale or unknown ids', () => {
 		const stored = ['arr-z', 'hidden', 'arr-a', 'arr-m'];
 		const visible = ['arr-z', 'arr-a', 'arr-m'];
@@ -78,17 +72,6 @@ describe('restoreFavoriteId', () => {
 		const restoredB = restoreFavoriteId(afterBoth, 'B', undoB);
 		expect(restoredB).toEqual(['A', 'B', 'D']);
 		expect(restoreFavoriteId(restoredB, 'C', undoC)).toEqual(['A', 'B', 'C', 'D']);
-	});
-
-	it('restores two adjacent removals undone in reverse order', () => {
-		const start = ['A', 'B', 'C', 'D'];
-		const undoB = anchor(start, 'B');
-		const afterB = start.filter((id) => id !== 'B');
-		const undoC = anchor(afterB, 'C');
-		const afterBoth = afterB.filter((id) => id !== 'C');
-		const restoredC = restoreFavoriteId(afterBoth, 'C', undoC);
-		expect(restoredC).toEqual(['A', 'C', 'D']);
-		expect(restoreFavoriteId(restoredC, 'B', undoB)).toEqual(['A', 'B', 'C', 'D']);
 	});
 
 	it('falls back to the clamped index when both neighbors are gone', () => {

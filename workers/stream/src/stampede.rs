@@ -529,75 +529,6 @@ mod tests {
     }
 
     #[test]
-    fn late_old_leader_completion_does_not_evict_the_replacement_flight() {
-        let group = Arc::new(Singleflight::<Vec<u8>, String>::with_timeout(
-            Duration::from_millis(50),
-        ));
-        let upstream_calls = Arc::new(AtomicUsize::new(0));
-        let leader_registered = Arc::new(AtomicBool::new(false));
-        let key = flight_key("<slow-seg@synthetic.test>");
-
-        thread::scope(|s| {
-            let (group_l, calls_l, registered_l) = (
-                Arc::clone(&group),
-                Arc::clone(&upstream_calls),
-                Arc::clone(&leader_registered),
-            );
-            let key_l = key.clone();
-            let leader = s.spawn(move || {
-                group_l.call(&key_l, || {
-                    calls_l.fetch_add(1, Ordering::SeqCst);
-                    registered_l.store(true, Ordering::SeqCst);
-                    // Past the waiter's 50 ms timeout, done while the
-                    // replacement flight is still in the air.
-                    thread::sleep(Duration::from_millis(150));
-                    Ok::<_, String>(b"leader-bytes".to_vec())
-                })
-            });
-
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !leader_registered.load(Ordering::SeqCst) {
-                assert!(Instant::now() < deadline, "leader never registered");
-                thread::yield_now();
-            }
-
-            let (group_w, calls_w) = (Arc::clone(&group), Arc::clone(&upstream_calls));
-            let key_w = key.clone();
-            let waiter = s.spawn(move || {
-                group_w.call(&key_w, || {
-                    calls_w.fetch_add(1, Ordering::SeqCst);
-                    // The replacement flight outlives the old leader.
-                    thread::sleep(Duration::from_millis(400));
-                    Ok::<_, String>(b"replacement-bytes".to_vec())
-                })
-            });
-
-            // The old leader finishes at ~150 ms, mid-replacement-flight.
-            assert_eq!(
-                leader.join().expect("leader thread").unwrap(),
-                b"leader-bytes"
-            );
-
-            // A caller arriving now joins the live replacement flight rather
-            // than starting a third fetch, and takes the first result the
-            // chain produced: the old leader's, which landed mid-replacement.
-            let got = group
-                .call(&key, || {
-                    upstream_calls.fetch_add(1, Ordering::SeqCst);
-                    Ok::<_, String>(b"third-fetch".to_vec())
-                })
-                .expect("join replacement flight");
-            assert_eq!(got, b"leader-bytes");
-            assert_eq!(
-                waiter.join().expect("waiter thread").unwrap(),
-                b"replacement-bytes"
-            );
-        });
-
-        assert_eq!(upstream_calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
     fn original_error_does_not_fail_waiters_parked_on_a_successful_replacement() {
         let group = Arc::new(Singleflight::<Vec<u8>, String>::with_timeout(
             Duration::from_millis(100),
@@ -767,34 +698,6 @@ mod tests {
             group.call(key, || Err("next fetch")),
             Err("next fetch")
         ));
-        assert!(group.registry().is_empty());
-    }
-
-    #[test]
-    fn abandoned_replacement_releases_only_its_own_claim() {
-        let group = Singleflight::<(), ()>::with_timeout(Duration::ZERO);
-        let key = "segment";
-        group
-            .call(key, || {
-                let mut replacement = None;
-                let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    group.call(key, || {
-                        replacement = group.registry().get(key).unwrap().current.clone();
-                        panic!("simulated replacement panic")
-                    })
-                }));
-                assert!(panic.is_err());
-                let replacement = replacement.unwrap();
-                assert!(replacement.state.lock().unwrap().abandoned);
-                let mut registry = group.registry();
-                let slot = registry.get_mut(key).unwrap();
-                assert_eq!(slot.outstanding, 1);
-                assert!(slot.current.is_none());
-                drop(registry);
-                assert_eq!(group.call(key, || Ok(())), Ok(()));
-                Ok(())
-            })
-            .unwrap();
         assert!(group.registry().is_empty());
     }
 

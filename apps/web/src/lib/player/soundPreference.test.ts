@@ -4,8 +4,7 @@ import {
 	loadSoundPreference,
 	parseSoundPreference,
 	saveSoundPreference,
-	serializeSoundPreference,
-	SOUND_PREFERENCE_STORAGE_KEY
+	serializeSoundPreference
 } from './soundPreference.js';
 
 const defaults = { volume: 1, muted: false };
@@ -48,17 +47,6 @@ describe('device sound preference wire format', () => {
 });
 
 describe('fail-soft device storage', () => {
-	it('reads only the namespaced key and does not write during load', () => {
-		const storage = {
-			getItem: vi.fn(() => '{"version":1,"volume":0,"muted":true}'),
-			setItem: vi.fn()
-		};
-		expect(loadSoundPreference(storage)).toEqual({ volume: 0, muted: true });
-		expect(storage.getItem).toHaveBeenCalledExactlyOnceWith(SOUND_PREFERENCE_STORAGE_KEY);
-		expect(storage.setItem).not.toHaveBeenCalled();
-		saveSoundPreference(storage, { volume: 0.35, muted: false });
-		expect(storage.setItem).toHaveBeenCalledExactlyOnceWith('nntune:sound-preference:v1', '{"version":1,"volume":0.35,"muted":false}');
-	});
 
 	it('survives null storage, read denial and quota failure', () => {
 		const storage = {

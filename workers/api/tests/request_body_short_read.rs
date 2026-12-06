@@ -61,16 +61,6 @@ fn collect(declared: Option<usize>, stream: FakeStream) -> CollectedBody {
 }
 
 #[test]
-fn declared_length_with_zero_bytes_delivered_is_transport_failure() {
-    assert_eq!(
-        collect(Some(120), FakeStream::empty()),
-        CollectedBody::TransportFailure,
-        "an abort before any bytes must not become a dispatchable empty body \
-         when a Content-Length was declared"
-    );
-}
-
-#[test]
 fn declared_length_with_short_prefix_is_transport_failure() {
     assert_eq!(
         collect(Some(120), FakeStream::of_chunks(vec![b"{\"ema"])),

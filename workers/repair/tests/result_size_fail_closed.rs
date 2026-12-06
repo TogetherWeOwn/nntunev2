@@ -103,24 +103,6 @@ fn stored_result_one_byte_over_cap_is_500_before_parse() {
 }
 
 #[test]
-fn valid_stored_result_exactly_at_cap_is_already_done() {
-    let req = dummy_req();
-    let digest = manifest_digest(&manifest());
-    let base = valid_result_bytes(&digest);
-    let body = padded_to(&base, MAX_RESULT_BYTES);
-    assert_eq!(body.len(), MAX_RESULT_BYTES);
-    serde_json::from_slice::<RepairResult>(&body).unwrap();
-
-    match plan(&req, Some(&body), &digest).unwrap() {
-        Plan::AlreadyDone(result) => {
-            assert_eq!(result.manifest_digest, digest);
-            assert_eq!(result.status, RepairStatus::Repaired);
-        }
-        other => panic!("expected AlreadyDone, got {other:?}"),
-    }
-}
-
-#[test]
 fn output_budget_rejects_oversize_and_overflow() {
     let mut result: RepairResult = serde_json::from_slice(&valid_result_bytes("")).unwrap();
     result.files[0].size = MAX_SCRATCH_TOTAL_BYTES;

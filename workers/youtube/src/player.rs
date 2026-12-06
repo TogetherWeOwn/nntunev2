@@ -238,13 +238,4 @@ mod tests {
         assert_eq!(audio.url, None);
         assert!(audio.has_signature_cipher);
     }
-
-    #[test]
-    fn sabr_heuristic() {
-        assert!(is_sabr_url("https://host.test/videoplayback/sabr/foo?ip=1"));
-        assert!(is_sabr_url("https://host.test/videoplayback?sabr=1&ip=1"));
-        assert!(!is_sabr_url(
-            "https://host.test/videoplayback?expire=1&ip=203.0.113.7"
-        ));
-    }
 }

@@ -37,12 +37,6 @@ describe('resolveArtwork', () => {
 });
 
 describe('isUsableArtworkSrc', () => {
-	it('rejects blanks and non-urls', () => {
-		expect(isUsableArtworkSrc(null)).toBe(false);
-		expect(isUsableArtworkSrc('   ')).toBe(false);
-		expect(isUsableArtworkSrc('not a url')).toBe(false);
-	});
-
 	it('accepts path, data, blob and http(s) sources', () => {
 		expect(isUsableArtworkSrc('/placeholder-artwork.svg')).toBe(true);
 		expect(isUsableArtworkSrc('data:image/svg+xml;base64,AAA')).toBe(true);

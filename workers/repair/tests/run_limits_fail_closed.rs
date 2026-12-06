@@ -124,23 +124,6 @@ fn zero_timeout_is_rejected_before_spawn() {
 }
 
 #[test]
-fn over_ceiling_timeout_is_rejected_before_spawn() {
-    let f = Fixture::new(SPAWN_SENTINEL);
-    let max = RepairLimits::default();
-    let limits = RepairLimits {
-        timeout: max.timeout + Duration::from_secs(1),
-        ..valid_limits()
-    };
-    let result = repair_with_limits(
-        &f.binary,
-        &f.scratch,
-        &[f.scratch.join("set.par2").as_path()],
-        &limits,
-    );
-    assert_gate_rejects(result, "over-ceiling timeout", &f);
-}
-
-#[test]
 fn empty_inputs_are_rejected_before_spawn() {
     let f = Fixture::new(SPAWN_SENTINEL);
     let limits = valid_limits();

@@ -145,12 +145,3 @@ fn recordings_parse_in_track_order_from_a_shuffled_body() {
 
     assert_eq!(parse_mb_recordings_response(200, &body), Ok(expected));
 }
-
-/// Canonical MusicBrainz UUID shape: lowercase hex with hyphens at 8/13/18/23.
-fn is_mbid(v: &str) -> bool {
-    v.len() == 36
-        && v.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
-        })
-}

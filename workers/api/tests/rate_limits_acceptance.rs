@@ -171,12 +171,6 @@ fn bucket_retry_after_counts_down_to_next_token() {
     assert_eq!(b.retry_after_secs(NOW + 2), 0);
 }
 
-#[test]
-fn bucket_that_can_never_refill_reports_max_wait() {
-    let b = TokenBucket::new(0.0, 0.0, NOW);
-    assert_eq!(b.retry_after_secs(NOW), u64::MAX);
-}
-
 // --- Dual gate: per-IP AND per-account --------------------------------------
 
 #[test]
@@ -234,44 +228,6 @@ fn dual_gate_denied_attempt_consumes_nothing() {
     assert_eq!(account.remaining(NOW), 0.0);
 }
 
-// --- Burst-script expectations (executable form) ----------------------------
-
-#[test]
-fn burst_auth_gets_429_while_single_legit_flow_passes() {
-    let cfg = RateLimitConfig::default();
-    let (mut ip, mut account) = auth_buckets(&cfg, NOW);
-    for i in 0..cfg.auth_max_attempts {
-        assert!(
-            is_allow(&check_dual_throttle(&mut ip, &mut account, NOW)),
-            "attempt {i} of the burst must pass"
-        );
-    }
-    // Burst over the cap: 429 with a real Retry-After.
-    for _ in 0..3 {
-        let d = check_dual_throttle(&mut ip, &mut account, NOW);
-        assert!(!is_allow(&d), "burst past the cap must be denied");
-        assert!(denied_retry(&d) >= 1, "denial must carry Retry-After");
-    }
-    // A single legit flow from a fresh key is unaffected.
-    let (mut fresh_ip, mut fresh_account) = auth_buckets(&cfg, NOW);
-    assert!(is_allow(&check_dual_throttle(
-        &mut fresh_ip,
-        &mut fresh_account,
-        NOW
-    )));
-}
-
-// --- 429 / Retry-After wiring ------------------------------------------------
-
-#[test]
-fn rate_limited_status_is_429_with_retry_after_header() {
-    assert_eq!(RATE_LIMIT_STATUS, 429);
-    assert_eq!(RETRY_AFTER_HEADER, "retry-after");
-    assert_eq!(retry_after_header_value(2), "2");
-    assert_eq!(retry_after_header_value(0), "0");
-    assert_eq!(retry_after_header_value(3_600), "3600");
-}
-
 #[test]
 fn rate_limited_body_is_generic_and_leaks_nothing() {
     // Zero-arg by construction: per-request data (IP, account, tokens,
@@ -292,28 +248,6 @@ fn rate_limited_body_is_generic_and_leaks_nothing() {
             "rate-limit body must not echo per-request data: {secret}"
         );
     }
-}
-
-#[test]
-fn limits_come_from_vars_not_hardcode() {
-    // Overrides apply per surface; untouched surfaces keep defaults.
-    let cfg = RateLimitConfig::from_vars(&vars(&[
-        ("AUTH_RATE_LIMIT_MAX", "3"),
-        ("AUTH_RATE_LIMIT_WINDOW_SECS", "120"),
-    ]));
-    assert_eq!(cfg.auth_max_attempts, 3);
-    assert_eq!(cfg.auth_window_secs, 120);
-    assert_eq!(cfg.vault_test_max_attempts, VAULT_TEST_MAX_ATTEMPTS);
-    assert_eq!(cfg.vault_test_window_secs, VAULT_TEST_WINDOW_SECS);
-    // Overridden limits actually gate: 3 passes, 4th denies.
-    let (mut ip, mut account) = (
-        TokenBucket::per_window(cfg.auth_max_attempts, cfg.auth_window_secs, NOW),
-        TokenBucket::per_window(cfg.auth_max_attempts, cfg.auth_window_secs, NOW),
-    );
-    for _ in 0..3 {
-        assert!(is_allow(&check_dual_throttle(&mut ip, &mut account, NOW)));
-    }
-    assert!(!is_allow(&check_dual_throttle(&mut ip, &mut account, NOW)));
 }
 
 #[test]

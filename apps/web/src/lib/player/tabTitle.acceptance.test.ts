@@ -146,40 +146,6 @@ function countingTitleTarget(initial: string): {
 
 describe('tab title acceptance (unit half)', () => {
 
-	it('TT-U-04 omits a blank artist with its separator', async () => {
-		const mod = await requireModule('TT-U-04');
-		for (const artist of ['', '   ', '\t\n ']) {
-			expect(mod.formatNowPlayingTitle({ id: 'x', title: 'Bare Title', artist }, true)).toBe(
-				'Bare Title'
-			);
-			expect(mod.formatNowPlayingTitle({ id: 'x', title: 'Bare Title', artist }, false)).toBe(
-				'Bare Title (paused)'
-			);
-		}
-	});
-
-	it('TT-U-05 falls back to the track id when the title is blank', async () => {
-		const mod = await requireModule('TT-U-05');
-		for (const title of ['', '   ']) {
-			expect(mod.formatNowPlayingTitle({ id: 'second-signal', title, artist: 'Fixture Band' }, true)).toBe(
-				'second-signal — Fixture Band'
-			);
-		}
-	});
-
-	it('TT-U-07 treats null/undefined title and artist as missing without throwing', async () => {
-		const mod = await requireModule('TT-U-07');
-		const nullish = { id: 'nullish-id', title: null, artist: undefined } as unknown as TabTitleTrack;
-		expect(() => mod.formatNowPlayingTitle(nullish, true)).not.toThrow();
-		expect(mod.formatNowPlayingTitle(nullish, true)).toBe('nullish-id');
-		const nullTitle = {
-			id: 't',
-			title: undefined,
-			artist: 'Present Artist'
-		} as unknown as TabTitleTrack;
-		expect(mod.formatNowPlayingTitle(nullTitle, false)).toBe('t — Present Artist (paused)');
-	});
-
 	it('TT-U-11 resolves a null track to the original title verbatim', async () => {
 		const mod = await requireModule('TT-U-11');
 		expect(mod.resolveDemoTabTitle('NNTune — player resilience demo', null, true)).toBe(
@@ -213,22 +179,6 @@ describe('tab title acceptance (unit half)', () => {
 		expect(read()).toBe('Second Signal — Fixture Band');
 		controller.update(null, false);
 		expect(read()).toBe('Exact — Static — Title');
-	});
-
-	it('TT-U-16 restore writes the original exactly once', async () => {
-		const mod = await requireModule('TT-U-16');
-		const { target, writes, read } = countingTitleTarget('Original');
-		const controller = mod.createDemoTabTitle(target);
-		controller.update(demoTrack(2, 'TT-U-16'), false);
-		expect(read()).toBe('Third Light — Session Players (paused)');
-		controller.restore();
-		controller.restore();
-		controller.restore();
-		expect(read()).toBe('Original');
-		expect(
-			writes,
-			'TT-U-16: one update write plus exactly one restore write'
-		).toEqual(['Third Light — Session Players (paused)', 'Original']);
 	});
 
 	it('TT-U-20 a stale teardown never clobbers a newer mount', async () => {

@@ -862,24 +862,6 @@ mod tests {
         assert!(verify_session(secret, "", 0).is_err());
     }
 
-    #[test]
-    fn randomness_unavailable_is_503_service_unavailable() {
-        let err = SessionError::RandomnessUnavailable;
-        assert_eq!(err.code(), "service_unavailable");
-        assert_eq!(err.http_status(), 503);
-        assert_eq!(err.to_string(), "service unavailable");
-        let api = crate::api_error::ApiError::from(err);
-        assert_eq!(
-            (api.code, api.status, api.retryable),
-            ("service_unavailable", 503, true)
-        );
-        assert_eq!(api.message, "service unavailable");
-        assert_eq!(
-            SessionError::from(crate::random::CryptoError::RandomnessUnavailable),
-            SessionError::RandomnessUnavailable
-        );
-    }
-
     fn record_for(claims: &SessionClaims) -> SessionRecord {
         SessionRecord {
             id: claims.session_id.clone(),

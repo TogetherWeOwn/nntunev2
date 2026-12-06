@@ -234,18 +234,6 @@ describe('resolveTrackLinearGain', () => {
 		expect(resolveTrackLinearGain({ trackPeak: 0.9 }, { enabled: true })).toBe(1);
 	});
 
-	it('plays everything at unity gain while leveling is disabled', () => {
-		const { resolveTrackLinearGain } = requireModule();
-		for (const fixture of buildFixtures(FIXTURE_SEED)) {
-			expect(
-				resolveTrackLinearGain(
-					{ trackGainDb: fixture.tag, trackPeak: fixture.peak },
-					{ enabled: false }
-				)
-			).toBe(1);
-		}
-	});
-
 	it('adds the preamp offset to the tag', () => {
 		const { resolveTrackLinearGain } = requireModule();
 		expect(

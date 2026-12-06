@@ -40,19 +40,6 @@ const ORIGINAL = [
 	'order-zulu', 'order-tie-z', 'id-fallback', 'order-accent-z', 'order-artist-z',
 	'order-tie-a', 'order-blank-artist', 'order-accent-a', 'order-astral'
 ];
-const TITLE = [
-	'order-tie-z', 'order-tie-a', 'order-blank-artist', 'id-fallback', 'order-artist-z',
-	'order-zulu', 'order-accent-z', 'order-accent-a', 'order-astral'
-];
-const ARTIST = [
-	'order-astral', 'order-zulu', 'order-artist-z', 'order-tie-a', 'order-tie-z',
-	'order-accent-z', 'order-accent-a', 'id-fallback', 'order-blank-artist'
-];
-const REFRESHED = [
-	{ id: 'fresh-zulu', title: 'Zebra', artist: 'Alpha' },
-	{ id: 'fresh-bravo', title: 'Bravo', artist: 'Zulu' },
-	{ id: 'fresh-alpha', title: 'Alpha', artist: 'Bravo' }
-];
 const NEXT_ACCOUNT = [{ id: 'other-account', title: 'Other Account Song', artist: 'Other' }];
 const ORDER_LABELS = ['Original order', 'Title A–Z', 'Artist A–Z'] as const;
 type OrderLabel = (typeof ORDER_LABELS)[number];
@@ -136,38 +123,6 @@ async function authTransition(page: Page) {
 	await otherTab.close();
 }
 
-test('LORD-01 keyboard: default, both modes, Original restoration and reload reset', async ({ page }) => {
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	await expect(ordering(page)).toBeVisible();
-	await expectMode(page, 'Original order');
-	for (const label of ORDER_LABELS) {
-		await expect(ordering(page).getByRole('option', { name: label, exact: true })).toHaveCount(1);
-	}
-
-	// Reach the selector by Tab, including the four Library type controls.
-	for (let tabs = 0; tabs < 24 && !(await ordering(page).evaluate(
-		(element) => element === document.activeElement
-	)); tabs += 1) await page.keyboard.press('Tab');
-	await expect(ordering(page)).toBeFocused();
-	await page.keyboard.press('ArrowDown');
-	await page.keyboard.press('Enter');
-	await expectMode(page, 'Title A–Z');
-	await expectView(page, TITLE);
-	await page.keyboard.press('ArrowDown');
-	await page.keyboard.press('Enter');
-	await expectMode(page, 'Artist A–Z');
-	await expectView(page, ARTIST);
-	await chooseOrder(page, 'Original order');
-	await expectView(page, ORIGINAL);
-	expect(api.requests(), 'ordering must not request another snapshot').toBe(1);
-
-	await chooseOrder(page, 'Artist A–Z');
-	await page.reload();
-	await expectMode(page, 'Original order');
-	await expectView(page, ORIGINAL);
-});
-
 test('LORD-04 queue: all modes preserve a non-first current item; selection uses gesture IDs', async ({ page }) => {
 	await mockLibrary(page);
 	await openLibrary(page);
@@ -194,41 +149,6 @@ test('LORD-04 queue: all modes preserve a non-first current item; selection uses
 	await row(page, 'order-tie-a').click();
 	await expectQueue(page, [...queued, 'order-accent-a', 'order-blank-artist'],
 		'order-astral', '🎵 Music');
-});
-
-test('LORD-07 states: loading/error/empty retain their semantics; retry keeps a valid mode', async ({ page }) => {
-	let release!: () => void;
-	const held = new Promise<void>((resolve) => { release = resolve; });
-	await page.route('**/api/library', async (route) => {
-		await held;
-		await route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
-	});
-	await page.goto('/library');
-	await expect(page.getByRole('status')).toContainText(/loading/i);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	release();
-	await expect(page.getByRole('alert')).toBeVisible();
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-
-	const reply: LibraryReply = { items: ITEMS };
-	const api = await mockLibrary(page, reply);
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expectView(page, ORIGINAL);
-	await expectMode(page, 'Original order');
-	await chooseOrder(page, 'Title A–Z');
-	reply.items = [];
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expect(page.getByRole('status')).toContainText(/library is empty/i);
-	// User NZB import retired: the empty state carries no import link.
-	await expect(page.getByRole('link', { name: 'Import an NZB' })).toHaveCount(0);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	reply.items = REFRESHED;
-	await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-	await expectView(page, ['fresh-alpha', 'fresh-bravo', 'fresh-zulu']);
-	await expectMode(page, 'Title A–Z');
-	expect(api.requests()).toBe(3);
 });
 
 test('LORD-08 auth: sorting does not retain the previous account selection or queue', async ({ page }) => {

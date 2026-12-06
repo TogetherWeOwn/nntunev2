@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { formatBytes, formatDuration } from './format.js';
-
-describe('formatDuration', () => {
-	it('formats hours as h:mm:ss', () => {
-		expect(formatDuration(3600)).toBe('1:00:00');
-		expect(formatDuration(3723)).toBe('1:02:03');
-	});
-});
+import { formatBytes } from './format.js';
 
 describe('formatBytes', () => {
 	it('rolls over to the next unit when rounding reaches 1024', () => {

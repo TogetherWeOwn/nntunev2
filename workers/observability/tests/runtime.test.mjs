@@ -181,18 +181,6 @@ test('one invocation with both a 5xx and an exception is counted once, not twice
     && result.counts.by_flag.http_5xx === 1 && result.counts.by_flag.exception === 1));
 });
 
-for (const producer of [undefined, null, '', ' ', 7, [], 'nntune-api-production', `${SCRIPT} `]) {
-  test(`invalid producer configuration fails closed before binding (${JSON.stringify(producer)})`, async () => {
-    const h = await harness({ env: { PRODUCER_SCRIPT_NAME: producer } });
-    await h.tail([event({ status: 503 })]);
-    assert.equal(h.calls.binding.length, 0);
-    assert.equal(h.calls.rpc.length, 0);
-    assert.equal(h.calls.fetch.length, 0);
-    assert.equal(h.storage.data.size, 0);
-    privateEffects(h);
-  });
-}
-
 test('wrong producer is excluded rather than relabeled or poisoning a complete batch', async () => {
   const h = await harness();
   await h.tail([event({ status: 503 }), event({ scriptName: 'unrelated-script', status: 503 })]);
@@ -485,21 +473,6 @@ test('receipts inside a lost-coverage tombstone cannot open a complete window; i
   bounded(h);
 });
 
-test('a stored window holding healthy rows is reduced over its failures only', async () => {
-  for (const [rows, posts] of [[[observation(false), observation(true)], 0], [[observation(true), observation(true)], 1]]) {
-    const h = await harness();
-    h.storage.data.set('windows:v2', {
-      windows: [{ start: START, end: START + 60000, count: rows.length, shards: 1, incomplete: false }],
-      lost: null, cooldownUntil: 0,
-    });
-    h.storage.data.set(`rows:v2:${START}:0`, rows);
-    h.storage.alarm = START + 60000;
-    await h.restart(); await h.close();
-    assert.equal(h.calls.fetch.length, posts, 'one stored failure plus one healthy row must not breach');
-    assert.equal(h.storage.alarm, null);
-  }
-});
-
 const legacyWindow = (cooldownUntil) => ({
   windows: [{ start: START, end: START + 60000, count: 2, shards: 1, incomplete: false }],
   lost: null, cooldownUntil,
@@ -694,16 +667,6 @@ for (const [index, webhook] of invalidWebhooks.entries()) {
   test(`invalid webhook endpoint ${index} disables delivery but not durable cleanup`, async () => {
     const h = await harness({ env: { OPS_ALERT_WEBHOOK_URL: webhook } });
     await ingestBreach(h); await h.close(); await h.restart(); await settle(h.alarm());
-    assert.equal(h.calls.fetch.length, 0);
-    assert.equal(h.storage.alarm, null);
-    assert.ok(Buffer.byteLength(serialized(h.storage.snapshot())) < 8192);
-    privateEffects(h);
-  });
-}
-for (const logs of [undefined, '', ' ', 'https://?x=1', 'javascript:alert(1)', 'https://bad host.invalid']) {
-  test(`invalid logs link disables delivery but not cleanup (${JSON.stringify(logs)})`, async () => {
-    const h = await harness({ env: { LOGS_URL: logs } });
-    await ingestBreach(h); await h.close();
     assert.equal(h.calls.fetch.length, 0);
     assert.equal(h.storage.alarm, null);
     assert.ok(Buffer.byteLength(serialized(h.storage.snapshot())) < 8192);

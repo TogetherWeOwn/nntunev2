@@ -398,15 +398,6 @@ fn purity_fence_skips_prose_but_trips_on_code_idents() {
     }
 }
 
-// ---- Tracked acceptance files stay free of tracker IDs, UI paths and
-// ---- private-IPv4 literals (the public-text lint enforces this in CI) ----
-
-const ACCEPTANCE_FILES: &[&str] = &[
-    "tests/choose_profile_acceptance.rs",
-    "tests/choose_slice_guard_acceptance.rs",
-    "tests/choose-slice-acceptance.md",
-];
-
 fn has_tracker_id(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.windows(4).enumerate().any(|(i, w)| {

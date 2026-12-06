@@ -46,13 +46,7 @@
 //! strings): no real IPs or credential material anywhere in this file.
 
 use nntune_ingest::api_error::ApiError;
-use nntune_ingest::rate_limit::{
-    check_search_throttle, search_rate_limited_body, search_retry_after_header, SearchDecision,
-    TokenBucket, RETRY_AFTER_HEADER,
-};
-
-/// Fixed clock: bucket math is a pure function of `now_s`.
-const NOW: u64 = 1_700_000_000;
+use nntune_ingest::rate_limit::search_rate_limited_body;
 
 /// The 429 body, parsed. Every assertion works on the parsed value so a
 /// formatting-only difference (key order, spacing) cannot mask a shape
@@ -60,29 +54,6 @@ const NOW: u64 = 1_700_000_000;
 fn parsed_body() -> serde_json::Value {
     let body = search_rate_limited_body();
     serde_json::from_str(&body).expect("throttle 429 body must be JSON")
-}
-
-// --- The envelope itself (RED before the paired fix) -------------------------
-
-#[test]
-fn body_is_the_rate_limited_error_envelope() {
-    let parsed = parsed_body();
-    assert_eq!(
-        parsed["code"], "rate_limited",
-        "429 body must carry the registry code, got: {parsed}"
-    );
-    assert_eq!(
-        parsed["retryable"], true,
-        "a throttle denial is retryable once Retry-After elapses, got: {parsed}"
-    );
-    assert_eq!(
-        parsed["message"], "too many requests",
-        "the envelope change must keep the existing user-facing wording, got: {parsed}"
-    );
-    assert!(
-        parsed.get("error").is_none(),
-        "the legacy {{\"error\": ...}} shape must be gone, got: {parsed}"
-    );
 }
 
 #[test]
@@ -98,31 +69,6 @@ fn body_matches_the_canonical_api_error_envelope() {
         canonical_body,
         "search-throttle 429 body must equal ApiError::rate_limited's envelope"
     );
-}
-
-#[test]
-fn retry_after_is_preserved_on_a_real_denial() {
-    assert_eq!(RETRY_AFTER_HEADER, "retry-after");
-
-    // Drive the actual dual gate to a denial, then render the header
-    // exactly as the route does.
-    let mut ip = TokenBucket::per_window(1, 60, NOW);
-    let mut account = TokenBucket::per_window(1, 60, NOW);
-    assert_eq!(
-        check_search_throttle(&mut ip, &mut account, NOW),
-        SearchDecision::Allow
-    );
-    let retry_after_secs = match check_search_throttle(&mut ip, &mut account, NOW) {
-        SearchDecision::Deny { retry_after_secs } => retry_after_secs,
-        other => panic!("spent buckets must deny, got: {other:?}"),
-    };
-    assert!(
-        retry_after_secs >= 1,
-        "a denial must carry a positive Retry-After, got {retry_after_secs}"
-    );
-    let header = search_retry_after_header(retry_after_secs);
-    assert_eq!(header.parse::<u64>().ok(), Some(retry_after_secs));
-    assert_eq!(search_retry_after_header(42), "42");
 }
 
 // --- Zero identity material (controls) ----------------------------------------

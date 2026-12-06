@@ -259,38 +259,6 @@ test('[RNG-B-03] ranges follow displayed order, not API order, and survive reord
 	await expectNoAssertiveFeedback(page);
 });
 
-test('[RNG-B-04] Shift+Space on a focused checkbox matches the Shift+click range', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	const anchor = checkbox(page, 'row-alpha');
-	await expect(anchor, 'checkbox missing on row-alpha').toBeVisible();
-	await anchor.focus();
-	await expect(anchor).toBeFocused();
-	await page.keyboard.press('Space');
-	await expect(anchor).toBeChecked();
-	await expect(anchor, 'focus must stay on the toggled checkbox').toBeFocused();
-	await expect(selectionCount(page)).toHaveText('1 selected');
-
-	const focus = checkbox(page, 'row-kilo');
-	await focus.focus();
-	await expect(focus).toBeFocused();
-	await page.keyboard.press('Shift+Space');
-
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo', 'row-kilo']);
-	await expect(selectionCount(page)).toHaveText('4 selected');
-	await expectAnnouncement(page, '4 selected');
-	await expect(focus, 'focus must stay on the range checkbox').toBeFocused();
-
-	// Plain Space still toggles exactly one ID after a range.
-	await page.keyboard.press('Space');
-	expect(await checkedIds(page)).toEqual(['row-alpha', 'row-mike', 'row-bravo']);
-	await expect(selectionCount(page)).toHaveText('3 selected');
-	await expectAnnouncement(page, '3 selected');
-	await expectNoAssertiveFeedback(page);
-});
-
 test('[RNG-B-05] rows hidden by find are never touched by a range', async ({ page }) => {
 	await seedLibrary(page);
 

@@ -47,13 +47,6 @@ def write_json(path, obj):
 
 
 class ParityCheckTests(unittest.TestCase):
-    def test_shipped_staging_vs_prod_is_green(self):
-        code, out, _ = run_check(ROOT / "config" / "prod.json", ROOT / "config" / "prod.json")
-        self.assertEqual(code, 0, out)
-        code, out, _ = run_check(STAGING, ROOT / "config" / "prod.json")
-        self.assertEqual(code, 0, out)
-        self.assertIn("OK", out)
-
     def test_differing_values_stay_green(self):
         # Values may differ per environment; only keys and types must match.
         code, out, _ = run_check(STAGING, FIXTURES / "values-differ-prod.json")

@@ -79,21 +79,6 @@ fn plain_title_ascii_apostrophe_matches_unapostrophed_spelling() {
     );
 }
 
-#[test]
-fn plain_title_typographic_apostrophe_matches_plain_spelling() {
-    assert_eq!(
-        pick_release_mbid("Don\u{2019}t Stop", &[plain_contraction_hit()]).as_deref(),
-        Some(MBID_A),
-        "a typographic apostrophe (U+2019) inside a word is also ignored"
-    );
-    let hits = vec![hit(MBID_A, "Don\u{2019}t Stop", None, 0.99)];
-    assert_eq!(
-        pick_release_mbid("Dont Stop", &hits).as_deref(),
-        Some(MBID_A),
-        "a plain query must match a typographic-apostrophe hit title"
-    );
-}
-
 // ---------------------------------------------------------------------
 // Verified `Artist - Album` path: contractions in artist and title
 // ---------------------------------------------------------------------

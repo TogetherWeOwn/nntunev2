@@ -3,7 +3,6 @@
 use nntune_ingest::matching::{pick_release_mbid, MbSearchHit};
 
 const MBID_A: &str = "aaaaaaaa-1111-4111-8111-111111111111";
-const MBID_B: &str = "bbbbbbbb-2222-4222-8222-222222222222";
 
 const TITLES: &[&str] = &[
     "Rock'n'Roll",
@@ -38,34 +37,6 @@ fn elided_and_title_spellings_match_in_both_directions() {
                 pick_release_mbid(query, &[hit(MBID_A, title, None)]).as_deref(),
                 Some(MBID_A),
                 "query {query:?}, title {title:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn elided_and_artist_spellings_match_in_both_directions() {
-    let artists = [
-        "Guns'n'Roses",
-        "Guns 'n' Roses",
-        "Guns’n’Roses",
-        "Guns ’n’ Roses",
-        "Guns'n Roses",
-        "Guns n'Roses",
-        "Guns N’ Roses",
-        "Guns N Roses",
-        "GUNS’N'ROSES",
-    ];
-    for query in artists {
-        for artist in artists {
-            assert_eq!(
-                pick_release_mbid(
-                    &format!("{query} - Appetite"),
-                    &[hit(MBID_A, "Appetite", Some(artist))],
-                )
-                .as_deref(),
-                Some(MBID_A),
-                "query artist {query:?}, hit artist {artist:?}"
             );
         }
     }

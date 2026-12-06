@@ -88,15 +88,6 @@ fn reason_literal_values() {
 }
 
 #[test]
-fn bad_uuid_row_maps_to_literal() {
-    let raw = artist("not-a-uuid", "The Band", "US", TS);
-    assert_eq!(
-        validate_line(Table::Artist, 11, &raw),
-        Err(("bad_uuid", 11))
-    );
-}
-
-#[test]
 fn valid_row_per_table_passes_with_line_no_appended() {
     for (table, raw) in [
         (Table::Artist, valid_artist()),

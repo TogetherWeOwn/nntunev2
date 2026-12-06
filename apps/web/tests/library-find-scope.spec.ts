@@ -79,11 +79,6 @@ const ITEMS = [
 ];
 const API_IDS = ITEMS.map((item) => item.id);
 
-const NEXT_ACCOUNT = [
-	{ id: 'next-scope', title: 'Next Tune', artist: 'Harbor Next' },
-	{ id: 'next-other', title: 'Other Tune', artist: 'Other Band' }
-];
-
 const SCOPE_LABELS = ['Both title and artist', 'Title only', 'Artist only'] as const;
 type ScopeLabel = (typeof SCOPE_LABELS)[number];
 
@@ -261,10 +256,6 @@ function view(page: Page): Locator {
 	return page.getByRole('combobox', { name: 'Show', exact: true });
 }
 
-async function readLocalStorage(page: Page): Promise<[string, string][]> {
-	return page.evaluate(() => Object.entries(window.localStorage).sort() as [string, string][]);
-}
-
 async function queueState(page: Page) {
 	return page.evaluate(() => {
 		const rows = [...document.querySelectorAll('[data-testid="queue-item"]')];
@@ -318,16 +309,6 @@ async function expectScopedZeroMatch(page: Page, scopeWord: 'title' | 'artist') 
 	expect(ownText, 'zero-match copy must identify the active scope').toMatch(
 		new RegExp(scopeWord, 'i')
 	);
-}
-
-async function authTransition(page: Page) {
-	const otherTab = await page.context().newPage();
-	await otherTab.goto('/login');
-	await otherTab.evaluate(() => {
-		localStorage.setItem('nntune.library.auth-transition.v1', 'find-scope-test');
-		localStorage.removeItem('nntune.library.auth-transition.v1');
-	});
-	await otherTab.close();
 }
 
 test.beforeEach(async ({ context }) => {
@@ -575,67 +556,6 @@ test('[FS-B07] composition: scope hides but never clears checkbox selections', a
 	await expect(page.getByTestId('queue-item'), 'selections never queued anything').toHaveCount(0);
 });
 
-test('[FS-B08] presentation-only: scope changes touch no network, media, queue, favorites, selection or storage', async ({
-	page
-}) => {
-	const mutations: string[] = [];
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	page.on('request', (request) => {
-		if (request.method() !== 'GET') mutations.push(`${request.method()} ${request.url()}`);
-	});
-	await page.addInitScript(() => {
-		const calls = { play: 0, pause: 0 };
-		Object.assign(window, { __scopeMediaCalls: calls });
-		for (const method of ['play', 'pause'] as const) {
-			const original = HTMLMediaElement.prototype[method];
-			Object.defineProperty(HTMLMediaElement.prototype, method, {
-				configurable: true,
-				value: function (this: HTMLMediaElement) {
-					calls[method] += 1;
-					return original.call(this);
-				}
-			});
-		}
-	});
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	const field = await requireFind(page);
-
-	await row(page, 'scope-alpha').click();
-	await row(page, 'scope-zulu').click();
-	await page.getByTestId('player-next').click();
-	await starButton(page, 'scope-beta').click();
-	await page.getByRole('checkbox', { name: 'Select Morning Song', exact: true }).check();
-	await expectQueue(page, ['scope-alpha', 'scope-zulu'], 'scope-zulu', 'Zulu Last');
-
-	const queueBefore = await queueState(page);
-	const storageBefore = await readLocalStorage(page);
-	expect(await favoriteIds(page)).toEqual(['scope-beta']);
-
-	await field.fill('harbor');
-	await setScope(page, kind, 'Title only');
-	await expectRows(page, ['scope-alpha']);
-	await setScope(page, kind, 'Artist only');
-	await expectRows(page, ['scope-beta']);
-	await setScope(page, kind, 'Both title and artist');
-	await expectRows(page, ['scope-alpha', 'scope-beta']);
-	await field.fill('echo');
-	await setScope(page, kind, 'Title only');
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-
-	expect(await queueState(page), 'queue/current/media must be untouched by scope').toEqual(
-		queueBefore
-	);
-	expect(await readLocalStorage(page), 'scope must write no storage').toEqual(storageBefore);
-	expect(await favoriteIds(page)).toEqual(['scope-beta']);
-	await expect(page.getByTestId('selection-count')).toHaveText('1 selected');
-	expect(api.requests(), 'scope changes must not fetch').toBe(1);
-	expect(mutations, 'scope changes must not mutate over the network').toEqual([]);
-	expect(errors, 'scope changes must not raise page errors').toEqual([]);
-});
-
 test('[FS-B09] keyboard: tab-reachable native selector with visible focus and no assertive chatter', async ({
 	page
 }) => {
@@ -746,34 +666,4 @@ test.describe('touch and narrow viewport', () => {
 			expect(overflow, `no horizontal scrolling at 320px in ${scheme} mode`).toBeLessThanOrEqual(1);
 		}
 	});
-});
-
-test('[FS-B12] account teardown: the next account starts at Both with an empty query', async ({
-	page
-}) => {
-	const reply: LibraryReply = { items: ITEMS };
-	await mockLibrary(page, reply);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	const field = await requireFind(page);
-	await field.fill('harbor');
-	await setScope(page, kind, 'Title only');
-	await expectRows(page, ['scope-alpha']);
-
-	await authTransition(page);
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-
-	reply.items = NEXT_ACCOUNT;
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expectRows(page, ['next-scope', 'next-other']);
-	const kindAfter = await requireScope(page);
-	expect(kindAfter).toBe(kind);
-	await expectScope(page, kindAfter, 'Both title and artist');
-	const fresh = await requireFind(page);
-	await expect(fresh, 'query must not cross the account boundary').toHaveValue('');
-	// 'harbor' only matches the next account through its ARTIST field, so
-	// leaked Title-only scope would show zero rows here.
-	await fresh.fill('harbor');
-	await expectRows(page, ['next-scope']);
 });

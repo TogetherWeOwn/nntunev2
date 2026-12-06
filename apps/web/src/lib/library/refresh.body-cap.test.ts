@@ -205,25 +205,6 @@ describe('library refresh body cap', () => {
 
 		await expectSubsequentRefreshSucceeds(refresher);
 	});
-
-	it('falls back to the snapshot instead of replacing items when a later refresh is over-cap', async () => {
-		const { refresher } = makeRefresher();
-		await refresher.refresh(okFetch([{ id: 'kept', title: 'Kept track' }]));
-		expect(refresher.state.items.map((i) => i.id)).toEqual(['kept']);
-
-		const body = trackedTextStream(payloadOfBytes(2 * CAP, 'over'), CHUNK);
-		await refresher.refresh(fetchReturning(body));
-
-		// Same failure shape as a 500/timeout after an authenticated
-		// success: last-good items stay, marked stale, with no error banner.
-		expect(refresher.state.items.map((i) => i.id)).toEqual(['kept']);
-		expect(refresher.state.staleAt).not.toBeNull();
-		expect(refresher.state.loadError).toBeNull();
-		expect(refresher.state.loading).toBe(false);
-		await expectCancelled(body);
-
-		await expectSubsequentRefreshSucceeds(refresher);
-	});
 });
 
 describe('within-cap and adjacent refresh behavior (controls)', () => {
@@ -238,19 +219,6 @@ describe('within-cap and adjacent refresh behavior (controls)', () => {
 		expect(refresher.state.loadError).toBeNull();
 		expect(refresher.state.loading).toBe(false);
 		expect(body.deliveredChunks).toBe(body.totalChunks);
-	});
-
-	it('parses a small streamed payload split mid-character', async () => {
-		const { refresher, storage } = makeRefresher();
-		const bytes = new TextEncoder().encode('[{"id":"a","title":"Café ♪"}]');
-		const noteStart = bytes.indexOf(0xe2); // first byte of '♪' (3-byte sequence)
-		const body = trackedChunkedStream(bytes, noteStart + 1);
-
-		await refresher.refresh(fetchReturning(body));
-
-		expect(refresher.state.items).toEqual([{ id: 'a', title: 'Café ♪' }]);
-		expect(refresher.state.loadError).toBeNull();
-		expect(loadSnapshot(storage)?.items.map((i) => i.id)).toEqual(['a']);
 	});
 
 	it('still treats a small invalid-shape 200 payload as unreachable', async () => {

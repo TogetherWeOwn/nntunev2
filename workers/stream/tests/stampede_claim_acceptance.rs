@@ -28,8 +28,6 @@ use std::time::{Duration, Instant};
 use nntune_stream::cache::REVALIDATE_CLAIM_TTL_SECS;
 use nntune_stream::stampede::{flight_key, Singleflight};
 
-const SECRET: &[u8] = b"stampede-claim-acceptance-secret";
-
 /// Bounded wait on a registration signal: the only way this file waits
 /// for another thread to start. Fails fast instead of hanging the
 /// suite if the thread never registers.

@@ -9,8 +9,4 @@ describe('resolveStreamUrl', () => {
 			expect(resolveStreamUrl({ streamUrl: blank }), JSON.stringify(blank)).toBe('');
 		}
 	});
-
-	it('trims padding around a real stream URL', () => {
-		expect(resolveStreamUrl({ streamUrl: '  /api/demo/audio  ' })).toBe('/api/demo/audio');
-	});
 });

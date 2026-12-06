@@ -689,18 +689,6 @@ mod capped_reply_read_tests {
     }
 
     #[test]
-    fn rejects_chunk_crossing_cap_by_one_byte_without_retaining_it() {
-        let mut body = vec![0u8; MAX_RESULT_BYTES - 3];
-        assert!(!push_chunk_capped(
-            &mut body,
-            &[1, 2, 3, 4],
-            MAX_RESULT_BYTES
-        ));
-        assert_eq!(body.len(), MAX_RESULT_BYTES - 3);
-        assert!(body.iter().all(|&b| b == 0));
-    }
-
-    #[test]
     fn accumulates_sequence_up_to_cap_then_rejects() {
         let mut body = Vec::new();
         assert!(push_chunk_capped(

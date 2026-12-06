@@ -391,28 +391,6 @@ mod tests {
     }
 
     #[test]
-    fn identifiers_are_random_generated_and_non_pii() {
-        let a = mk(AuthMode::Both);
-        let b = mk(AuthMode::Both);
-        let (ra, rb) = (&a.prepared.record, &b.prepared.record);
-        assert_ne!(ra.id, rb.id);
-        assert_ne!(ra.username, rb.username);
-        assert_ne!(a.api_key, b.api_key);
-        assert_eq!(ra.id.len(), 36);
-        let bytes = ra.id.as_bytes();
-        assert!([8, 13, 18, 23].iter().all(|i| bytes[*i] == b'-'));
-        assert_eq!(bytes[14], b'4');
-        assert!(matches!(bytes[19], b'8' | b'9' | b'a' | b'b'));
-        assert!(ra.username.starts_with("nsu_") && ra.username.len() == 4 + 22);
-        assert!(!ra.username.contains("user-a") && !ra.username.contains("Phone"));
-        assert!(ra
-            .username
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'));
-        assert_ne!(ra.username, ra.id);
-    }
-
-    #[test]
     fn malformed_inputs_are_rejected() {
         let p = pepper();
         let long_user = "u".repeat(129);

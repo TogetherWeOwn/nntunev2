@@ -22,14 +22,12 @@
 //! clamping issuer are pinned in `grant_ttl_contract_acceptance.rs`.
 //! Do not edit these tests to make them pass: implement the cap.
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use nntune_stream::grant::{self, GrantError};
-use nntune_stream::play::{play, PlayInput};
+use nntune_stream::play::play;
 
 const SECRET: &[u8] = b"grant-ttl-acceptance-secret";
-const OTHER_SECRET: &[u8] = b"grant-ttl-other-secret";
 /// Fake clock: every case is expressed relative to this instant.
 const NOW: u64 = 1_700_000_000;
 /// 15 minutes, in seconds.
@@ -136,22 +134,6 @@ fn tampered_over_cap_token_is_bad_signature_not_a_ttl_rejection() {
         grant::verify(&tampered, SECRET, NOW),
         Err(GrantError::BadSignature)
     );
-}
-
-fn play_input<'a>(token: &'a str, track_id: &'a str) -> PlayInput<'a> {
-    PlayInput {
-        trace_id: None,
-        token,
-        track_id,
-        range: None,
-        // Never dialed in these cases: authorization fails first.
-        server_addr: "127.0.0.1:119".parse::<SocketAddr>().unwrap(),
-        segments: &[],
-        cipher_key: 0,
-        now_unix: NOW,
-        up_next: None,
-        segment_ranges: None,
-    }
 }
 
 fn stream_readme() -> String {

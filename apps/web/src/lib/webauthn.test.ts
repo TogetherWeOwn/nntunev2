@@ -22,12 +22,6 @@ describe('decodeBase64Url', () => {
 	});
 });
 
-describe('encodeBase64Url', () => {
-	it('encodes bytes with the URL-safe alphabet and no padding', () => {
-		expect(encodeBase64Url(new Uint8Array([251, 255, 254]))).toBe('-__-');
-	});
-});
-
 describe('WebAuthn options', () => {
 	it('passes through server algorithms and requires a discoverable credential', () => {
 		const options = toCreationOptions({

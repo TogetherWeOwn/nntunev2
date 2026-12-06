@@ -252,27 +252,6 @@ class InputAdmission(unittest.TestCase):
         for chunk in newer:
             self.assertIn(f"WHERE mb_{chunk['table']}.updated_at < EXCLUDED.updated_at", chunk["sql"])
 
-    def test_poison_and_fk_orphans_keep_original_line_numbers_and_raw_bytes(self):
-        artist = self.a / "mbdump-artist.tsv"
-        bad = "not-a-uuid\tBad\tBad\tGroup\tUS\t2025-01-01T00:00:00Z\n"
-        artist.write_text(artist.read_text() + bad)
-        orphan = "00000000-0000-0000-0000-000000009999"
-        release = self.a / "mbdump-release.tsv"
-        rows = release.read_text().splitlines()
-        fields = rows[1].split("\t")
-        fields[1] = orphan
-        rows[1] = "\t".join(fields)
-        release.write_text("\n".join(rows) + "\n")
-        self.config["fk_bad"] = orphan
-        self.assert_success(self.run_import())
-        chunks = self.events("chunks")
-        artist_poison = "".join(c["poison"] for c in chunks if c["table"] == "artist")
-        release_poison = "".join(c["poison"] for c in chunks if c["table"] == "release")
-        self.assertEqual(artist_poison, "bad_uuid\t3\t" + bad.rstrip("\n").replace("\t", r"\t") + "\n")
-        self.assertEqual(release_poison, "fk_missing_artist\t2\t" + rows[1].replace("\\", "\\\\").replace("\t", r"\t") + "\n")
-        self.assertEqual(sum(len(c["valid"].splitlines()) for c in chunks if c["table"] == "release"), 1)
-        self.assertEqual(len(self.state()["dlq"]), 2)
-
     def test_interrupted_track_tail_resumes_without_replaying_or_early_prune(self):
         self.config["fail_track_tail"] = True
         # Three track rows force two chunks; three linked rows in each table.

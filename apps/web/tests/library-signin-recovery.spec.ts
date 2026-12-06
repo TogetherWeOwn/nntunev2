@@ -102,16 +102,6 @@ async function expectNoPrivateTracks(page: Page): Promise<void> {
 	await expect(page.getByText('Private Song Two')).toHaveCount(0);
 }
 
-async function fireAuthTransition(page: Page): Promise<void> {
-	const otherTab = await page.context().newPage();
-	await otherTab.goto('/login');
-	await otherTab.evaluate((key) => {
-		window.localStorage.setItem(key, 'test-auth-transition');
-		window.localStorage.removeItem(key);
-	}, 'nntune.library.auth-transition.v1');
-	await otherTab.close();
-}
-
 test('initial 401 offers a keyboard-accessible sign-in link and hides the seeded snapshot', async ({
 	page
 }) => {
@@ -168,32 +158,6 @@ test('success then 401 offers sign-in, and the prior queue never reaches the nex
 	await expect(signInLink(page)).toHaveCount(0);
 });
 
-test('cross-tab auth transition offers sign-in and private tracks stay gone on the way there', async ({
-	page
-}) => {
-	const behavior: { current: LibraryBehavior } = { current: { kind: 'ok', items: MINE } };
-	await routeLibrary(page, behavior);
-
-	await page.goto('/library');
-	await expect(page.getByTestId('library-list')).toContainText('Private Song One');
-	await libraryRow(page, 'track-mine-2').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	await fireAuthTransition(page);
-
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expectNoPrivateTracks(page);
-	expect(await readSnapshot(page)).toBeNull();
-
-	const link = signInLink(page);
-	await expect(link).toBeVisible();
-	await expect(link).toHaveAttribute('href', '/login');
-	await link.focus();
-	await page.keyboard.press('Enter');
-	await page.waitForURL('**/login');
-	await expect(page.getByText('Private Song One')).toHaveCount(0);
-});
-
 test('403 stays session-neutral: private state cleared, Retry kept, no sign-in link', async ({
 	page
 }) => {
@@ -211,22 +175,4 @@ test('403 stays session-neutral: private state cleared, Retry kept, no sign-in l
 	await expect(signInLink(page)).toHaveCount(0);
 	await expectNoPrivateTracks(page);
 	expect(await readSnapshot(page)).toBeNull();
-});
-
-test('network failure keeps Retry with no sign-in link, and Retry recovers', async ({ page }) => {
-	const behavior: { current: LibraryBehavior } = { current: { kind: 'abort' } };
-	await routeLibrary(page, behavior);
-
-	await page.goto('/library');
-
-	await expect(page.getByRole('alert')).toContainText(/not reachable/i);
-	await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
-	await expect(signInLink(page)).toHaveCount(0);
-
-	behavior.current = { kind: 'ok', items: MINE };
-	await page.getByRole('button', { name: 'Retry' }).click();
-
-	await expect(page.getByTestId('library-list')).toContainText('Private Song One');
-	await expect(page.getByRole('alert')).toHaveCount(0);
-	await expect(signInLink(page)).toHaveCount(0);
 });

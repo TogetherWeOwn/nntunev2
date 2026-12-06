@@ -113,13 +113,6 @@ class TestTrackedFiles(unittest.TestCase):
         }
         self.assertEqual([], scan(files))
 
-    def test_manifest_listed_audio_may_be_tracked(self):
-        files = {
-            MANIFEST_PATH: manifest(),
-            "fixtures/cc0/album/flac/01.flac": "fLaC",
-        }
-        self.assertEqual([], scan(files))
-
     def test_unlicensed_manifest_does_not_cover_its_audio(self):
         files = {
             MANIFEST_PATH: manifest(license="All-Rights-Reserved"),

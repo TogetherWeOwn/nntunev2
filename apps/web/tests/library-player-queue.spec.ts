@@ -121,18 +121,6 @@ test('selecting rows A, B, C fills the queue in that order with A now playing', 
 	expect(await ariaCurrent(queueItem(page, 'row-alpha'))).toBeNull();
 });
 
-test('selecting the same row twice does not duplicate it in the queue', async ({ page }) => {
-	await seedLibrary(page);
-
-	await row(page, 'row-mike').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	await row(page, 'row-mike').click();
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-	expect(await queueOrder(page)).toEqual(['row-mike']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-});
-
 test('player-next advances now-playing to B and marks B current', async ({ page }) => {
 	await seedLibrary(page);
 

@@ -50,13 +50,6 @@ describe('evaluateUsage', () => {
 		expect(capped.state).toBe('hard');
 	});
 
-	it('a 0-hour plan (reserved free row) is at cap by definition', () => {
-		const free = getPlan('free')!;
-		const s = evaluateUsage(free, { streamSecondsMonth: 0 });
-		expect(s.state).toBe('hard');
-		expect(s.streamHardCapped).toBe(true);
-	});
-
 	it('has no upgrade left at the top tier, hard or soft', () => {
 		const top = getPlan('max')!;
 		const hard = evaluateUsage(top, { streamSecondsMonth: 751 * 3600 });

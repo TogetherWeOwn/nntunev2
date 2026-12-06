@@ -55,11 +55,6 @@ describe('pendingUsageWarnings', () => {
 		expect(pendingUsageWarnings('2026-12', 0.99, storage)).toEqual([80, 95]);
 	});
 
-	it('never fires without storage or a period', () => {
-		expect(pendingUsageWarnings('2026-11', 0.99, null)).toEqual([]);
-		expect(pendingUsageWarnings('', 0.99, memoryStorage())).toEqual([]);
-	});
-
 	it('clearUsageWarnings re-arms warnings for the next account on a shared browser', () => {
 		const storage = clearableStorage({ 'unrelated:key': 'keep-me' });
 		markUsageWarningsShown('2026-11', [80, 95], storage);

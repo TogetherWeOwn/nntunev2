@@ -76,18 +76,6 @@ fn fn_body(source: &str, name: &str, next: &str) -> String {
         .to_string()
 }
 
-/// Mirror of the `fetch_mb_body` accumulation gate
-/// (`queue_consumer.rs:1007-1014`): the chunk that would push the running
-/// buffered total over `max_bytes` fails closed. Length-only so the 1 MiB
-/// recordings boundary is exercised without a 1 MiB allocation; the
-/// predicate is transcribed exactly (plain `+`, strict `>`).
-fn gate_push_chunk(buf_len: usize, chunk_len: usize, max_bytes: usize) -> Result<(), ()> {
-    if buf_len + chunk_len > max_bytes {
-        return Err(());
-    }
-    Ok(())
-}
-
 #[test]
 fn routes_enforce_caps_via_fetch_mb_body() {
     let source = production_source();

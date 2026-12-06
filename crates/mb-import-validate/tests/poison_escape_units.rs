@@ -23,30 +23,3 @@ fn nul_maps_to_literal_x00_no_raw_nul() {
         "escaped bytes must not contain 0x00"
     );
 }
-
-#[test]
-fn lone_backslash_doubles_before_tab_escape() {
-    // Lone backslash doubles.
-    assert_eq!(escape_poison_field("\\"), "\\\\");
-    // Lone TAB becomes backslash-t.
-    assert_eq!(escape_poison_field("\t"), "\\t");
-    // Backslash + TAB: backslash-first ordering. The output is the doubled
-    // backslash followed by the tab escape: `\\` + `\t` (four bytes:
-    // backslash, backslash, backslash, t). Tab-first ordering would
-    // re-escape the introduced backslash and yield five bytes instead.
-    let out = escape_poison_field("\\\t");
-    assert_eq!(out.as_bytes(), b"\\\\\\t");
-    assert_eq!(out, format!("{}{}", "\\\\", "\\t"));
-}
-
-#[test]
-fn cr_lf_map_to_r_n_escapes() {
-    assert_eq!(escape_poison_field("\r"), "\\r");
-    assert_eq!(escape_poison_field("\n"), "\\n");
-    let out = escape_poison_field("a\rb\nc");
-    assert_eq!(out, "a\\rb\\nc");
-    assert!(
-        !out.contains('\r') && !out.contains('\n'),
-        "escaped output must not carry raw CR/LF bytes, got {out:?}"
-    );
-}

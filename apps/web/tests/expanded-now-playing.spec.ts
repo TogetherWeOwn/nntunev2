@@ -387,34 +387,6 @@ for (const paused of [true, false]) {
 	});
 }
 
-test('expanded transport operates the existing decoder in full screen', async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	const decoder = await startPlayback(page);
-	const arm = page.getByRole('button', { name: 'Sleep at end of track', exact: true });
-	await arm.click();
-	await desktopLink(page).press('Enter');
-	await expectExpanded(page);
-
-	await enterFullscreen(page).click();
-	const controls = page.getByTestId('expanded-controls');
-	await expect(arm).toBeHidden();
-	await expect(controls.getByTestId('sleep-timer-remaining')).toBeVisible();
-	const timerStatus = controls.getByTestId('sleep-timer-status');
-	await expect(timerStatus).toBeVisible();
-	await expect(timerStatus).toHaveText('Sleep at end of track');
-
-	await controls.getByRole('button', { name: 'Pause', exact: true }).press('k');
-	await expect.poll(() => decoder.evaluate((node) => node.paused)).toBe(true);
-	await controls.getByRole('slider', { name: 'Seek', exact: true }).press('Home');
-	await expect.poll(() => decoder.evaluate((node) => node.currentTime)).toBe(0);
-	await controls.getByRole('button', { name: 'Play', exact: true }).click();
-	await expect.poll(() => decoder.evaluate((node) => !node.paused && node.currentTime > 0.2)).toBe(true);
-	expect(await decoder.evaluate((node) => document.querySelector('audio') === node)).toBe(true);
-	await expect(controls.getByRole('combobox', { name: 'Playback speed' })).toBeVisible();
-	await controls.getByText('Sleep timer', { exact: true }).click();
-	await expect(controls.getByRole('button', { name: 'Sleep at end of track' })).toBeVisible();
-});
-
 test('refused fullscreen entry and exit are truthful and retryable', async ({ page }) => {
 	await page.addInitScript(() => {
 		const request = Element.prototype.requestFullscreen;

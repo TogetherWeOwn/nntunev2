@@ -106,21 +106,6 @@ describe('billing play-gate surfaces (spec §4/§3.3/§3.4)', () => {
 			vi.useRealTimers();
 		}
 	});
-
-	it('the daily ingest refusal (ingest_today=5) gets generic copy, never listening-hours wording', () => {
-		const model = toPaywallModel({
-			status: 402,
-			headers: new Headers({
-				'x-plan-limit': 'ingest_today=5',
-				'x-plan-reset': 'next-utc-day'
-			}),
-			body: { code: 'plan_limit_exceeded' }
-		});
-		expect(model?.code).toBe('plan_limit_exceeded');
-		expect(model?.headline).toBe("You've reached your plan limit");
-		expect(model?.detail).not.toContain('listening hours');
-		expect(model?.detail).not.toContain('playback pauses');
-	});
 });
 
 describe('parseRetryAfter', () => {

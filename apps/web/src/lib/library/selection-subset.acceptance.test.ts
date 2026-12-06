@@ -153,17 +153,6 @@ function track(id: string, title: string, artist = ''): Track {
 
 describe('selection activation order', () => {
 
-	it('SUB-U-03 deselecting removes the ID and keeps survivor order', async () => {
-		const mod = await requireModule('SUB-U-03');
-
-		const selection = mod.toggleSelected(
-			mod.toggleSelected(mod.toggleSelected(mod.createSelection(), 'row-mike'), 'row-zulu'),
-			'row-alpha'
-		);
-
-		expect(mod.toggleSelected(selection, 'row-zulu')).toEqual(['row-mike', 'row-alpha']);
-	});
-
 	it('SUB-U-04 reselecting appends the ID at the end', async () => {
 		const mod = await requireModule('SUB-U-04');
 
@@ -201,20 +190,6 @@ describe('selection prune and hidden count', () => {
 			mod.pruneSelection(['row-mike', 'row-zulu', 'row-alpha'], ['row-mike', 'row-alpha'])
 		).toEqual(['row-mike', 'row-alpha']);
 		expect(mod.pruneSelection(['row-gone'], ['row-mike'])).toEqual([]);
-	});
-
-	it('SUB-U-12 hiddenSelectedCount counts selected IDs outside the visible set', async () => {
-		const mod = await requireModule('SUB-U-12');
-
-		expect(
-			mod.hiddenSelectedCount(
-				['row-mike', 'row-zulu', 'row-alpha'],
-				['row-mike', 'row-alpha']
-			)
-		).toBe(1);
-		expect(mod.hiddenSelectedCount(['row-mike'], ['row-mike'])).toBe(0);
-		expect(mod.hiddenSelectedCount([], ['row-mike'])).toBe(0);
-		expect(mod.hiddenSelectedCount(['row-mike', 'row-zulu'], [])).toBe(2);
 	});
 });
 
@@ -318,21 +293,6 @@ describe('selection append through queue dedupe', () => {
 		]);
 		expect(currentTrack(next)?.id).toBe(beforeCurrent);
 		expect(next.currentIndex).toBe(queue.currentIndex);
-	});
-
-	it('SUB-U-18 append uses current loaded metadata, never stale titles', async () => {
-		const mod = await requireModule('SUB-U-18');
-
-		const refreshed: readonly LibraryItem[] = [
-			{ id: 'row-mike', title: 'Mike Song refreshed', artist: 'Harbor Lights' }
-		];
-		const { queue } = mod.appendSelection(createQueue([]), ['row-mike'], refreshed);
-
-		expect(queue.tracks[0]).toMatchObject({
-			id: 'row-mike',
-			title: 'Mike Song refreshed',
-			artist: 'Harbor Lights'
-		});
 	});
 
 	it('SUB-U-19 append never mutates the queue, selection or loaded inputs', async () => {

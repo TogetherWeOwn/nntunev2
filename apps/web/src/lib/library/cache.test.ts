@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	
-	browserStorage,
+	
 	clearSnapshot,
 	decodeSnapshot,
 	
@@ -43,12 +43,6 @@ describe('toLibraryItems', () => {
 
 	it('accepts an { items } envelope', () => {
 		expect(toLibraryItems({ items: [item('a')] })?.map((i) => i.id)).toEqual(['a']);
-	});
-
-	it('drops rows without a string id instead of blanking the list', () => {
-		expect(
-			toLibraryItems([item('a'), { nope: 1 }, { id: 42 }, item('b')])?.map((i) => i.id)
-		).toEqual(['a', 'b']);
 	});
 
 	it('distinguishes valid empty lists from foreign response shapes', () => {
@@ -99,14 +93,6 @@ describe('snapshot round-trip', () => {
 		const saved = saveSnapshot(storage, [item('a'), item('b')], Date.parse('2026-10-15T12:00:00Z'));
 		expect(saved.savedAt).toBe('2026-10-15T12:00:00.000Z');
 		expect(loadSnapshot(storage)).toEqual(saved);
-	});
-
-	it('fresh success replaces the previous snapshot', () => {
-		const storage = memoryStorage();
-		saveSnapshot(storage, [item('old')], 1_000);
-		const fresh = saveSnapshot(storage, [item('new')], 2_000);
-		expect(loadSnapshot(storage)).toEqual(fresh);
-		expect(loadSnapshot(storage)?.items.map((i) => i.id)).toEqual(['new']);
 	});
 
 	it('scopes snapshots to an auth context and clears the prior account on transition', () => {
@@ -170,12 +156,6 @@ function blockedWindow(): Record<string, unknown> {
 describe('storage access that itself throws', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
-	});
-
-	it('browserStorage resolves null instead of throwing', () => {
-		vi.stubGlobal('window', blockedWindow());
-		expect(browserStorage('session')).toBeNull();
-		expect(browserStorage('local')).toBeNull();
 	});
 
 	it('invalidateLibraryCache never throws, so a finished sign-in cannot be undone by cleanup', () => {

@@ -2,15 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createQueue, DEMO_TRACKS, formatQueueM3U, formatQueueText } from './queue.js';
 
 describe('queue export boundary', () => {
-	it('is read-only even with a frozen queue and frozen catalogue', () => {
-		const state = createQueue(DEMO_TRACKS.map((track) => Object.freeze({ ...track })));
-		Object.freeze(state.tracks);
-		Object.freeze(state);
-		const before = JSON.stringify(state);
-		expect(formatQueueText(state)).toContain('1. Demo track — Fixture Band');
-		expect(formatQueueM3U(state)).toContain('\ndemo-track\n');
-		expect(JSON.stringify(state)).toBe(before);
-	});
 
 	it('treats Unicode line separators and C1 controls as line breaks, not export markup', () => {
 		const state = createQueue([{

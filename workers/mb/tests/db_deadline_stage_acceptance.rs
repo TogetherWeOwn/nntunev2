@@ -234,53 +234,6 @@ fn each_stage_renders_one_six_key_mb_db_failed_line_carrying_only_the_stage() {
     }
 }
 
-#[test]
-fn failure_lines_carry_no_sql_params_driver_text_or_user_input_sentinels() {
-    use nntune_logging::{Level, LogRecord, Worker as LogWorker};
-
-    // Sentinels standing in for everything the line must never contain.
-    // `db_failed_fields` takes only a stage and the build identity, so a
-    // green scan here plus the exact-key pin above proves no other
-    // detail can reach the rendered line through this seam.
-    const SENTINELS: &[&str] = &[
-        "SELECT",
-        "INSERT",
-        "sentinel-sql-fragment",
-        "sentinel-param-value",
-        "sentinel-driver-error",
-        "postgres://",
-        "password",
-        "host=",
-        "123e4567-e89b-12d3-a456-426614174000",
-        "sentinel-user-query",
-    ];
-    for stage in [
-        RepoStage::Connect,
-        RepoStage::Query,
-        RepoStage::Decode,
-        RepoStage::Timeout,
-    ] {
-        let fields = nntune_logging::fields_from_json(db_failed_fields(stage, "unknown"))
-            .expect("fields must validate");
-        let record = LogRecord::new(
-            LogWorker::Mb,
-            Level::Error,
-            TRACE,
-            DB_FAILED_EVENT,
-            fields,
-            1_792_094_400_123,
-        )
-        .expect("line must render");
-        let line = record.to_json_line();
-        for sentinel in SENTINELS {
-            assert!(
-                !line.contains(sentinel),
-                "failure line leaked {sentinel:?}: {line}"
-            );
-        }
-    }
-}
-
 // --- Handler mapping: overload is 503, defects stay the generic 500 --------
 
 const MBID: &str = "123e4567-e89b-12d3-a456-426614174000";

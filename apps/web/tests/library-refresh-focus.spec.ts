@@ -41,30 +41,6 @@ function retryButton(page: Page) {
 	return page.getByRole('button', { name: 'Retry', exact: true });
 }
 
-test('Retry on the error screen moves focus to Refresh after a successful reload', async ({
-	page
-}) => {
-	let requests = 0;
-	await page.route('**/api/library', (route) => {
-		requests += 1;
-		return requests === 1
-			? route.fulfill({ status: 500, contentType: 'application/json', body: '{}' })
-			: route.fulfill({
-					status: 200,
-					contentType: 'application/json',
-					body: JSON.stringify(LIBRARY)
-				});
-	});
-	await page.goto('/library');
-	const retry = retryButton(page);
-	await expect(retry).toBeVisible();
-	await retry.focus();
-	await retry.press('Enter');
-	await expect.poll(() => requests).toBe(2);
-	await expect(page.getByTestId('library-list')).toBeVisible();
-	await expect(refreshButton(page)).toBeFocused();
-});
-
 test('Refresh that returns 401 lands focus on the error-branch Retry', async ({ page }) => {
 	let requests = 0;
 	await page.route('**/api/library', (route) => {

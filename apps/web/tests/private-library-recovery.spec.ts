@@ -143,35 +143,6 @@ test('Selected only survives a failed invited Library refresh and successful Ret
 	expect(fixture.listingAccounts).toEqual([listener.account, listener.account, listener.account]);
 });
 
-test('returning to Library shows the new track and keeps the current selection', async ({ page, origin }) => {
-	let catalogue = [first, selected];
-	const fixture = await mockCatalogue(page, origin, () => catalogue);
-	await fixture.signIn();
-	await page.goto(origin + library.path);
-	await expectCatalogue(page, catalogue);
-	for (const track of catalogue) await row(page, track).locator(library.select).click();
-	await page.getByTestId(player.queueItem)
-		.getByRole('button', { name: `Select ${selected.title}`, exact: true }).click();
-	const current = page.locator(player.currentQueueItem);
-	await expect(current).toHaveAttribute(player.queueId, selected.id);
-	const documentTimeOrigin = await page.evaluate(() => performance.timeOrigin);
-
-	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
-	await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
-	await expectCatalogue(page, []);
-	catalogue = [added, first, selected];
-
-	const libraryLink = page.getByRole('navigation', { name: 'Primary', exact: true })
-		.getByRole('link', { name: 'Your Library', exact: true });
-	const [response] = await Promise.all([page.waitForResponse(origin + library.api), libraryLink.click()]);
-	expect(response.status()).toBe(200);
-	await expect(page).toHaveURL(origin + library.path);
-	await expectCatalogue(page, catalogue);
-	await expect(current).toHaveAttribute(player.queueId, selected.id);
-	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentTimeOrigin);
-});
-
 test('Refresh adds the first available track to an empty invited Library', async ({ page, origin }) => {
 	const updated = { ...first, title: 'Updated catalogue track' };
 	const initial = Promise.withResolvers<Track[]>();

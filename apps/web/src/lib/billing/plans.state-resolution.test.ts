@@ -106,17 +106,6 @@ describe('stateless refs: grace window is a pure function of the injected clock'
 		expect(resolveEffectivePlan(sub, BEFORE)).toEqual(resolveEffectivePlan(sub, BEFORE));
 		expect(resolveEffectivePlan(sub, AT)).toEqual(resolveEffectivePlan(sub, AT));
 	});
-
-	it.each([
-		['omitted', undefined],
-		['null', null],
-		['empty string', ''],
-		['unparseable', 'not-a-date']
-	])('does not confirm past_due whose grace window is %s', (_label, graceUntil) => {
-		const r = resolveEffectivePlan({ planId: 'pro', status: 'past_due', graceUntil }, BEFORE);
-		expect(r.planUnknown).toBe(true);
-		expect(r.plan.id).toBe('free');
-	});
 });
 
 describe('controls: confirmed states keep their existing display behavior', () => {

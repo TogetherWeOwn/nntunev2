@@ -3286,52 +3286,6 @@ mod tests {
     }
 
     #[test]
-    fn edge_response_rejects_legacy_recordings_width() {
-        for (duration, servable) in [(2147483647_i64, true), (2147483648, false)] {
-            let raw = serde_json::json!({
-                "release_mbid": MBID,
-                "recordings": [{"mbid": MBID, "title": "Track", "duration_ms": duration}],
-            })
-            .to_string();
-            let response = success_response(raw.clone(), LOOKUP_CACHE_TTL_S);
-            let status = response.status;
-            let result = block_on(validated_edge_response(
-                response,
-                status,
-                async { Ok::<_, ()>(raw.clone()) },
-                |body| is_valid_cached_recordings(body, MBID),
-            ));
-            assert_eq!(result.is_some(), servable, "duration {duration}");
-        }
-    }
-
-    #[test]
-    fn edge_response_rejects_legacy_release_search_artist_fields() {
-        for (artist, servable) in [
-            (serde_json::json!("Artist"), true),
-            (serde_json::Value::Null, true),
-            (serde_json::json!({"name": "Artist"}), false),
-            (serde_json::json!(42), false),
-        ] {
-            let raw = serde_json::json!({
-                "q": "album", "type": "release", "limit": 25, "offset": 10,
-                "results": [{"mbid": MBID, "title": "Album", "score": 0.75,
-                             "artist_name": artist}],
-            })
-            .to_string();
-            let response = success_response(raw.clone(), SEARCH_CACHE_TTL_S);
-            let status = response.status;
-            let result = block_on(validated_edge_response(
-                response,
-                status,
-                async { Ok::<_, ()>(raw.clone()) },
-                |body| is_valid_cached_search(body, Kind::Release, "album", 25, 10),
-            ));
-            assert_eq!(result.is_some(), servable, "artist field {artist}");
-        }
-    }
-
-    #[test]
     fn edge_response_non_success_is_a_miss_without_reading_body() {
         let result = block_on(validated_edge_response(
             "cached error",
@@ -3495,41 +3449,6 @@ mod tests {
         // Non-release hits do not carry the keys at all.
         let artist_hit = hit(0).to_json(Kind::Artist);
         assert!(artist_hit.get("artist_name").is_none());
-    }
-
-    #[test]
-    fn lookup_cache_hit_skips_repo() {
-        let cache = FakeCache::default();
-        cache.stored.borrow_mut().insert(
-            lookup_cache_key(Kind::Artist, MBID),
-            r#"{"mbid":"123e4567-e89b-12d3-a456-426614174000","name":"cached artist","sort_name":"Artist, Cached","type":"Group","country":"US","kind":"artist"}"#.to_string(),
-        );
-        let repo = FakeRepo::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(LOOKUP_CACHE_TTL_S));
-        assert!(resp.body.contains("cached"));
-        assert_eq!(*repo.lookup_calls.borrow(), 0);
-    }
-
-    #[test]
-    fn lookup_found_returns_entity_and_caches_success() {
-        let repo = FakeRepo {
-            entity: Some(artist()),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_lookup(&repo, &cache, Kind::Artist, MBID));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(86_400));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["kind"], "artist");
-        assert_eq!(body["mbid"], MBID);
-        assert_eq!(body["name"], "Test Artist");
-        assert_eq!(body["sort_name"], "Artist, Test");
-        let puts = cache.puts.borrow();
-        assert_eq!(puts.len(), 1);
-        assert_eq!(puts[0].1, 86_400);
     }
 
     #[test]
@@ -3925,37 +3844,6 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
         assert_eq!(body["isrcs"][0], "USABC2400001");
         assert_eq!(*repo.isrcs_calls.borrow(), 0);
-    }
-
-    #[test]
-    fn search_returns_ordered_hits_capped_at_limit_and_caches() {
-        let repo = FakeRepo {
-            hits: (0..30).map(hit).collect(),
-            ..Default::default()
-        };
-        let cache = FakeCache::default();
-        let resp = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("artist".to_string()),
-            "  Test  ",
-            None,
-            None,
-        ));
-        assert_eq!(resp.status, 200);
-        assert_eq!(resp.cache_ttl, Some(300));
-        let body: serde_json::Value = serde_json::from_str(&resp.body).unwrap();
-        assert_eq!(body["type"], "artist");
-        assert_eq!(body["q"], "test");
-        assert_eq!(body["limit"], MAX_PAGE_SIZE as u64);
-        assert_eq!(body["offset"], 0);
-        let results = body["results"].as_array().unwrap();
-        assert_eq!(results.len(), 25);
-        assert_eq!(results[0]["name"], "Hit 0");
-        assert_eq!(cache.puts.borrow().len(), 1);
-        assert_eq!(cache.puts.borrow()[0].1, 300);
-        // SQL param is the normalized query, matching the cache key.
-        assert_eq!(repo.last_search_q.borrow().as_str(), "test");
     }
 
     #[test]

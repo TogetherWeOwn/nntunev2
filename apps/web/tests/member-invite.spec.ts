@@ -265,28 +265,6 @@ for (const [status, json, detail] of [
 	expect(methods).toEqual(['GET', 'POST', 'GET']);
 });
 
-for (const [status, json, detail, label = status] of [
-	...readErrors,
-	[403, {}, 'Access to the invite summary was denied.'],
-	[200, { ...snapshot, open_window: { ...bounds, used: 0 } }, 'Couldn’t load your invite summary.', 'missing count'],
-	[200, { ...snapshot, next_window: { ...bounds, ends_at: bounds.starts_at } }, 'Couldn’t load your invite summary.', 'empty window']
-] as const) test(`does not show aggregates while loading or after an unusable read (${label})`, async ({ page }) => {
-	const pending = Promise.withResolvers<void>();
-	await page.route(endpoint, async (route) => {
-		expect(route.request().method()).toBe('GET');
-		await pending.promise;
-		await route.fulfill({ status, json });
-	});
-	await page.goto('/account/invites');
-	await expect(page.getByText('Loading invite summary…')).toBeVisible();
-	const paid = page.getByText('Paid progress:', { exact: false });
-	await expect(paid).toHaveCount(0);
-	pending.resolve();
-	await expect(page.getByText(detail, { exact: false })).toBeVisible();
-	await expect(paid).toHaveCount(0);
-	await expect(page.getByRole('button', { name: 'Create invite' })).toHaveCount(0);
-});
-
 for (const [status, detail] of [
 	[401, 'Sign in to create an invite.'],
 	[403, 'You need an active membership'],

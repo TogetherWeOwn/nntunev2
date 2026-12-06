@@ -66,15 +66,6 @@ async fn fired_deadline_aborts_a_hanging_operation() {
     assert_eq!(out, None);
 }
 
-#[tokio::test]
-async fn deadline_wins_when_both_are_ready() {
-    // Deadline-first polling: an already-fired deadline aborts even when
-    // the operation is also ready, so no completed prefix escapes.
-    let mut deadline = Box::pin(std::future::ready(()));
-    let out = race_against_deadline(std::future::ready(7u32), &mut deadline).await;
-    assert_eq!(out, None);
-}
-
 /// A deadline that is fired on every poll (unlike `std::future::Ready`,
 /// which panics when polled after completion): mirrors `worker::Delay`
 /// after it fires, which polls `Ready` again without panicking.

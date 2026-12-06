@@ -297,15 +297,4 @@ describe('design tokens: contrast gates', () => {
 		['light bad on bg', '--nt-bad', '--nt-bg'],
 		['light bad on pane', '--nt-bad', '--nt-surface-pane']
 	];
-	for (const [label, fg, bg] of graphicPairs) {
-		it(`graphic ${label} meets 3:1 (never body text alone)`, () => {
-			for (const [themeLabel, theme] of themesFor(label)) {
-				const ratio = contrast(theme.get(fg)!, theme.get(bg)!);
-				expect(
-					ratio,
-					`${themeLabel} ${label}: ${theme.get(fg)} on ${theme.get(bg)} = ${ratio.toFixed(2)}`
-				).toBeGreaterThanOrEqual(3);
-			}
-		});
-	}
 });

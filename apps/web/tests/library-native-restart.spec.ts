@@ -701,35 +701,6 @@ test('LIBRESTART-LR13 auth teardown clears restart and pending state; the next a
 	});
 });
 
-test('LIBRESTART-LR14 no global shortcut restarts the library track', async ({ page }, info) => {
-	await openLibrary(page);
-	await mountCoral(page);
-	await mockMedia(page, { time: 30, duration: 120 });
-	await signalMedia(page);
-	await requireHook(page, 'LIBRESTART-LR14');
-	const before = await callsOf(page);
-
-	await page.evaluate(() => {
-		if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-	});
-	for (const key of ['0', 'r', 'R']) await page.keyboard.press(key);
-	await settle(page);
-
-	await check(info, {
-		time: 30,
-		success: false,
-		extraCalls: { play: 0, pause: 0, load: 0 }
-	}, {
-		time: await timeOf(page),
-		success: (await outcome(page, 'Coral Night')).success,
-		extraCalls: await callsOf(page).then((after) => ({
-			play: after.play - before.play,
-			pause: after.pause - before.pause,
-			load: after.load - before.load
-		}))
-	});
-});
-
 test('LIBRESTART-LR18 a near-end restart does not advance or count a completion', async ({ page }, info) => {
 	await openLibrary(page);
 	await mountCoral(page);

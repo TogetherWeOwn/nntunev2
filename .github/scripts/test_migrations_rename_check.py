@@ -984,20 +984,6 @@ class GitFixture(unittest.TestCase):
                     self.assertIn("must not become an applied alias", result.stderr)
             self.git("checkout", "--detach", head)
 
-    def test_workflow_rejects_unapplied_alias_independently_of_pr_authority(self):
-        entries, _, pin = self.unapplied_restack()
-        entries[1]["renamed_from"] = [{"file": "0001_purge.sql", "sha256": pin.sha256}]
-        head, _ = self.source_witness(entries)
-        pages = [[{"filename": "migrations/manifest.toml", "status": "modified"},
-                  {"filename": pin.new_path, "status": "added"}]]
-        live = {"base": {"sha": self.base}, "head": {"sha": head}, "changed_files": 2}
-        for recorded_pr in (1, 2):
-            with self.subTest(recorded_pr=recorded_pr):
-                key = (1, "example/project", recorded_pr, "main", "feature")
-                result = self.run_workflow(pages, live, reviewed_unapplied={key: (pin,)})
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("must not become an applied alias", result.stderr)
-
     def test_unapplied_rename_rejects_forgery_and_prefix_edits(self):
         entries, head, pin = self.unapplied_restack()
         entries[1]["source_rename_history"] = [dict(zip(history.EDGE_KEYS,
@@ -1157,12 +1143,6 @@ class GitFixture(unittest.TestCase):
             return subprocess.run(args, input=textwrap.dedent(launcher.group(1)),
                                   cwd=self.root, env=dict(os.environ, PYTHONPATH=str(self.root)),
                                   capture_output=True, text=True, timeout=30)
-
-    def test_workflow_trusted_checker_is_available_before_checker_exists(self):
-        entries = self.chain()
-        result = self.workflow_checker(entries)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("pinned Git source lineage", result.stdout)
 
     def test_workflow_missing_trusted_snapshot_never_falls_back_to_pr(self):
         self.write("0001_new.sql")

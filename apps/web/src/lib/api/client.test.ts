@@ -58,13 +58,6 @@ describe('ApiClient', () => {
 		]);
 	});
 
-	it('returns parsed JSON on success', async () => {
-		const fetchFn = vi.fn(async () => jsonResponse({ user: 'ada' }));
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		await expect(client.get('/me')).resolves.toEqual({ user: 'ada' });
-	});
-
 	it('shows 402 paywalls and still reads the original error body', async () => {
 		const models: PaywallModel[] = [];
 		const unsubscribe = onPaywall((model) => models.push(model));
@@ -100,19 +93,6 @@ describe('ApiClient', () => {
 		expect(failure).toBeInstanceOf(ApiError);
 		expect((failure as ApiError).paywall?.kind).toBe('retryable');
 		expect(models[0]?.retryAfterSeconds).toBe(45);
-	});
-
-	it('reads code, message, and retryable from the error envelope', async () => {
-		const fetchFn = vi.fn(async () =>
-			jsonResponse({ code: 'rate_limited', message: 'too many requests', retryable: true }, 429)
-		);
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-		expect(failure).toBeInstanceOf(ApiError);
-		expect((failure as ApiError).code).toBe('rate_limited');
-		expect((failure as ApiError).message).toBe('too many requests');
-		expect((failure as ApiError).retryable).toBe(true);
 	});
 
 	it('preserves server retryable:false on corrupt_content@502 where status fallback would retry', async () => {

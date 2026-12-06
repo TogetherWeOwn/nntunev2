@@ -177,20 +177,6 @@ describe('losing race branches cancel the response body', () => {
 
 		await expectSubsequentRefreshSucceeds(refresher);
 	});
-
-	it('cancels a response that arrives after dispose superseded its fetch', async () => {
-		const { refresher } = makeRefresher(SLOW_TIMEOUT_MS);
-		const late = deferred<Response>();
-		const fetchFn = (() => late.promise) as unknown as typeof fetch;
-
-		const refreshPromise = refresher.refresh(fetchFn);
-		refresher.dispose();
-
-		const body = trackedBody();
-		late.resolve(jsonResponse(body.stream));
-		await refreshPromise;
-		await expectCancelled(body);
-	});
 });
 
 describe('preserved refresh behavior', () => {

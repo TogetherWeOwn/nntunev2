@@ -12,9 +12,6 @@
 
 use nntune_api::auth::{issue_magic_link, new_registration_challenge, MAGIC_LINK_TTL_SECS};
 
-const RP_ID: &str = "nntune.example.com";
-const ORIGIN: &str = "https://nntune.example.com";
-
 #[test]
 fn magic_link_at_max_saturates_to_max() {
     let (_, record) = issue_magic_link("u", "a@b.c", u64::MAX).expect("issue");

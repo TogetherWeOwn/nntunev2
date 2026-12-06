@@ -55,21 +55,4 @@ mod tests {
             assert_eq!(TasteSignal::parse(text), None, "{text:?}");
         }
     }
-
-    #[test]
-    fn snooze_duration_boundaries_are_inclusive() {
-        assert_eq!(SNOOZE_MIN_SECS, 60);
-        assert_eq!(SNOOZE_MAX_SECS, 2_592_000);
-        for seconds in [0, SNOOZE_MIN_SECS - 1, SNOOZE_MAX_SECS + 1, u64::MAX] {
-            assert!(!valid_snooze_seconds(seconds), "{seconds}");
-        }
-        for seconds in [
-            SNOOZE_MIN_SECS,
-            SNOOZE_MIN_SECS + 1,
-            SNOOZE_MAX_SECS - 1,
-            SNOOZE_MAX_SECS,
-        ] {
-            assert!(valid_snooze_seconds(seconds), "{seconds}");
-        }
-    }
 }

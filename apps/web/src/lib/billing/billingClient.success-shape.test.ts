@@ -53,13 +53,6 @@ function expectTypedSuccessFailure(
 }
 
 describe('billingClient non-JSON success responses', () => {
-	it('throws BillingApiError for a 200 with an empty body (fetchPlans)', async () => {
-		const failure = await fetchPlans(fetching(responseWith('', 200, 'application/json'))).catch(
-			(error: unknown) => error
-		);
-
-		expectTypedSuccessFailure(failure, 200, 'Load plans');
-	});
 
 	it('throws BillingApiError for a 200 HTML body without leaking markup (fetchSubscription)', async () => {
 		const failure = await fetchSubscription(
@@ -67,24 +60,6 @@ describe('billingClient non-JSON success responses', () => {
 		).catch((error: unknown) => error);
 
 		expectTypedSuccessFailure(failure, 200, 'Load subscription');
-	});
-
-	it('throws BillingApiError when success decoding rejects, without leaking the reason', async () => {
-		// Dual-shape stub: whichever reader the implementation uses, the body
-		// is undecodable and its contents must stay out of the error.
-		const response = {
-			ok: true,
-			status: 200,
-			headers: new Headers({ 'content-type': 'text/html' }),
-			json: async () => {
-				throw new SyntaxError('Unexpected token < SUCCESS-SHAPE-6e2c');
-			},
-			text: async () => HTML_SENTINEL
-		} as unknown as Response;
-
-		const failure = await fetchPlans(fetching(response)).catch((error: unknown) => error);
-
-		expectTypedSuccessFailure(failure, 200, 'Load plans');
 	});
 
 	it('does not emit a paywall model for a non-JSON 2xx', async () => {

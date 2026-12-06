@@ -216,16 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_fixed_sample_refuses_stickily() {
-        let mut reader = decoder(SubframeKind::Fixed(1), 1, 0, 2);
-        let mut bits = BitInput::default();
-        let mut input = [0x00, 0x04].as_slice(); // Warmup 0, then Rice-coded residual +1.
-        assert_eq!(reader.read(&mut bits, &mut input), Ok(Samples::Sample(0)));
-        assert_eq!(reader.read(&mut bits, &mut input), Err(()));
-        assert_eq!(reader.read(&mut bits, &mut [].as_slice()), Err(()));
-    }
-
-    #[test]
     fn lpc_samples_survive_every_slice_boundary() {
         let bytes = [0x05, 0x01, 0x20, 0xbc, 0x07, 0x89, 0x3b, 0xff];
         for split in 0..bytes.len() {

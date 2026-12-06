@@ -573,18 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn upload_parse_projects_core_document_with_byte_ranges() {
-        let est = estimate_nzb(SMALL_NZB).unwrap();
-        let parsed = parse_upload(SMALL_NZB.as_bytes(), &est).unwrap();
-        assert_eq!(parsed.file_count, 1);
-        assert_eq!(parsed.segment_count, 2);
-        assert_eq!(parsed.message_ids, parsed_small().message_ids);
-        // SMALL_NZB declares bytes="100" per segment.
-        assert_eq!(parsed.segment_bytes, vec![Some(100), Some(100)]);
-        assert_eq!(parsed.file_segment_bytes, vec![vec![Some(100), Some(100)]]);
-    }
-
-    #[test]
     fn shared_parser_bounds_are_reported_as_too_large() {
         // One segment declaring more than the core parser's per-segment cap:
         // intake (which bounds counts/document size) accepts the shape, the

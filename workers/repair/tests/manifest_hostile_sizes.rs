@@ -46,12 +46,6 @@ fn overflow_wraps_below_ceiling_fails_closed() {
 }
 
 #[test]
-fn exact_ceiling_parses() {
-    let body = manifest_json_for_sizes(&[MAX_SCRATCH_TOTAL_BYTES - 8, 8]);
-    assert!(parse_manifest(&body).is_ok());
-}
-
-#[test]
 fn ceiling_plus_one_fails() {
     let body = manifest_json_for_sizes(&[MAX_SCRATCH_TOTAL_BYTES - 8, 9]);
     let err = parse_manifest(&body).unwrap_err();

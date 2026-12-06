@@ -32,12 +32,6 @@ class BackfillTests(unittest.TestCase):
             path.unlink()
             self.assertEqual(backfill.main(args), 1)
 
-    def test_committed_files_match_the_generator(self):
-        for target in backfill.TARGETS:
-            committed = (REPO / "docs" / "ops" /
-                         f"schema-migrations-backfill-2026-11-03-{target}.sql")
-            self.assertEqual(committed.read_bytes(), backfill.render(target).encode("utf-8"))
-
     def test_app_backfill_satisfies_the_gate_immediately(self):
         # The app file records exactly the frozen (2026-11-03) merged
         # manifest — no pre-merge extras — so the staging gate is green

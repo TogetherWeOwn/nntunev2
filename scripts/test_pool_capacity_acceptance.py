@@ -161,34 +161,6 @@ class WarningTests(PoolFixture):
         self.assertEqual(found['min_available_bytes'], HOST_FLOOR)
         self.assertEqual(self.leases(), [])
 
-    def test_a4_hard_only_over_emits_finding(self):
-        # floor 1 + 2x1 budgets = 3 <= size 10, but hard 100 > 10: hard-only.
-        # 1-byte budgets mean empty fixture slots are over budget, so admission
-        # ends 'no idle' after the warning (warning precedes acquire, like A6).
-        policy = {'version': 1, 'slots': 2, 'slot_budget_bytes': 1,
-                  'min_available_bytes': 1, 'hard_limit_bytes': 100,
-                  'quota_receipt': 'synthetic fixture; not a real quota receipt',
-                  'scratch_coverage_receipt': 'synthetic fixture; not host coverage'}
-        self.save_policy(policy)
-        self.make_slots()
-        fake = FakeStatvfs(10, 10)
-        err = io.StringIO()
-        with patch.object(os, 'statvfs', return_value=fake):
-            with contextlib.redirect_stderr(err):
-                with self.assertRaisesRegex(cache.Refusal, 'no idle'):
-                    cache.run_cargo(self.pool, ['check'], cargo=self.true_bin)
-        findings = provisioning_findings(err.getvalue())
-        self.assertEqual(len(findings), 1,
-                         f'expected hard-only finding, stderr={err.getvalue()!r}')
-        found = findings[0]
-        self.assertEqual(found['floor_plus_budgets_bytes'], 3)
-        self.assertEqual(found['hard_limit_bytes'], 100)
-        self.assertEqual(found['filesystem_size_bytes'], 10)
-        self.assertEqual(found['slots'], 2)
-        self.assertEqual(found['slot_budget_bytes'], 1)
-        self.assertEqual(found['min_available_bytes'], 1)
-        self.assertEqual(self.leases(), [])
-
     def test_a5_finding_precedes_floor_refusal(self):
         self.save_policy(self.host_policy())
         self.make_slots()

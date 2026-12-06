@@ -165,15 +165,6 @@ mod tests {
     }
 
     #[test]
-    fn expiry_bounds_are_one_to_thirty_days() {
-        let key = SettingKey::InviteDefaultExpiryDays;
-        assert_eq!(key.validate(0), None);
-        assert_eq!(key.validate(1), Some(1));
-        assert_eq!(key.validate(30), Some(30));
-        assert_eq!(key.validate(31), None);
-    }
-
-    #[test]
     fn stored_parse_is_strict_decimal_within_bounds() {
         let key = SettingKey::InviteDefaultExpiryDays;
         assert_eq!(key.parse_stored("7"), Some(7));

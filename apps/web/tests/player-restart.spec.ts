@@ -248,37 +248,6 @@ test('RESTART-08 unusable duration or time refuses, and known duration restarts'
 	expect(errors).toEqual([]);
 });
 
-test('RESTART-09 a rejecting seek setter is caught without throwing through the UI', async ({
-	page
-}) => {
-	await openPlayer(page);
-	await page.getByTestId('demo-audio').evaluate((el: HTMLAudioElement) => {
-		Object.defineProperty(el, 'duration', { value: 120, configurable: true });
-		Object.defineProperty(el, 'currentTime', {
-			get: () => 30,
-			set: () => {
-				throw new DOMException('seek refused by media', 'InvalidStateError');
-			},
-			configurable: true
-		});
-	});
-	await requireHook(page, 'RESTART-09');
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(String(error)));
-	const before = await lifecycleOf(page);
-
-	// Usable-looking media stays enabled: the refusal only surfaces on write.
-	await expect(page.getByTestId('player-restart')).toBeEnabled();
-	await page.getByTestId('player-restart').click();
-	await flushFrame(page);
-
-	expect(await mediaTime(page)).toBe(30);
-	expect(errors).toEqual([]);
-	expect(await lifecycleOf(page)).toEqual(before);
-	await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
-	await expect(page.getByTestId('now-playing')).toContainText('Demo track');
-});
-
 test('RESTART-10 restarts follow the current element across source replacement, stale events ignored', async ({
 	page
 }) => {

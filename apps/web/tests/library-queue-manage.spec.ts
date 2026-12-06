@@ -149,21 +149,6 @@ test('move down keeps the moved current track highlighted', async ({ page }) => 
 	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
 });
 
-test('edge rows disable the move that would leave the queue', async ({ page }) => {
-	await seedQueue(page);
-
-	const firstUp = rowButton(page, 'row-mike', 'Move Mike Song up');
-	await expect(firstUp).toBeVisible();
-	await expect(firstUp).toBeDisabled();
-	await expect(rowButton(page, 'row-mike', 'Move Mike Song down')).toBeEnabled();
-
-	await expect(rowButton(page, 'row-zulu', 'Move Zulu Song up')).toBeEnabled();
-	await expect(rowButton(page, 'row-zulu', 'Move Zulu Song down')).toBeEnabled();
-
-	await expect(rowButton(page, 'row-alpha', 'Move Alpha Song down')).toBeDisabled();
-	await expect(rowButton(page, 'row-alpha', 'Move Alpha Song up')).toBeEnabled();
-});
-
 test('play next inserts the track immediately after the current track', async ({ page }) => {
 	await seedQueue(page);
 

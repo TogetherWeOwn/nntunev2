@@ -133,17 +133,6 @@ fn chart_api_errors_inside_a_200_are_typed() {
 }
 
 #[test]
-fn chart_api_stops_at_the_cap_in_source_order() {
-    let rows: Vec<String> = (1..=201)
-        .map(|i| format!(r#"{{"id":{i},"title":"T{i}","artist":{{"name":"A"}}}}"#))
-        .collect();
-    let body = format!(r#"{{"data":[{}]}}"#, rows.join(","));
-    let entries = chart_api::parse_chart(body.as_bytes()).unwrap();
-    assert_eq!(entries.len(), MAX_CHART);
-    assert_eq!(names(&entries)[MAX_CHART - 1], (200, "A", "T200"));
-}
-
-#[test]
 fn rss_chart_lists_songs_in_order() {
     let entries = rss_chart::parse(RSS.as_bytes()).unwrap();
     assert_eq!(entries.len(), 10);

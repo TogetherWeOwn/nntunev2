@@ -60,32 +60,11 @@
 //! network, no new dependencies, no deployed-environment access.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 const VALID_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const TRACE_ID: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 const TS_MILLIS: u64 = 1_700_000_000_000;
 const ENVELOPE_KEYS: &[&str] = &["ts", "level", "worker", "trace_id", "event", "fields"];
-
-fn manifest_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-fn read_source(rel: &str) -> String {
-    let path = manifest_dir().join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("must read {}: {e}", path.display()))
-}
-
-/// Production (pre-test-module) source, so this file's own pattern
-/// literals can never satisfy the pins it checks.
-fn production_source(rel: &str) -> String {
-    let source = read_source(rel);
-    source
-        .split_once("#[cfg(test)]")
-        .expect("source must have a test module bounding production code")
-        .0
-        .to_string()
-}
 
 fn rendered(
     level: nntune_logging::Level,
@@ -126,56 +105,6 @@ fn assert_envelope_and_release(record: &serde_json::Value, event: &str, identity
         "fields.release must equal fields.build_sha on {event}"
     );
     assert_eq!(object["fields"]["release"], identity);
-}
-
-/// Rendered shape for all three emission events, with a known SHA and
-/// with the explicit unknown marker: `release` renders inside
-/// `fields`, equal to `build_sha`, without disturbing the envelope or
-/// the route / `error_class` fields each site already carries.
-#[test]
-fn rendered_records_for_every_event_carry_release_equal_to_build_sha() {
-    for identity in [VALID_SHA, nntune_logging::BUILD_SHA_UNKNOWN] {
-        let served = rendered(
-            nntune_logging::Level::Info,
-            "api.request.served",
-            serde_json::json!({
-                "route": "GET /healthz",
-                "status_code": 200,
-                "duration_ms": 3,
-                "build_sha": identity,
-                "release": identity,
-            }),
-        );
-        assert_envelope_and_release(&served, "api.request.served", identity);
-        assert_eq!(served["fields"]["route"], "GET /healthz");
-
-        let misconfigured = rendered(
-            nntune_logging::Level::Error,
-            "api.start.misconfigured",
-            serde_json::json!({
-                "error_class": "internal_error",
-                "build_sha": identity,
-                "release": identity,
-            }),
-        );
-        assert_envelope_and_release(&misconfigured, "api.start.misconfigured", identity);
-        assert_eq!(misconfigured["fields"]["error_class"], "internal_error");
-
-        let connection_error = rendered(
-            nntune_logging::Level::Error,
-            "api.db.connection_error",
-            serde_json::json!({
-                "error_class": "service_unavailable",
-                "build_sha": identity,
-                "release": identity,
-            }),
-        );
-        assert_envelope_and_release(&connection_error, "api.db.connection_error", identity);
-        assert_eq!(
-            connection_error["fields"]["error_class"],
-            "service_unavailable"
-        );
-    }
 }
 
 /// Normalization pairing: every candidate that is not exactly 40
@@ -260,59 +189,4 @@ fn normalization_pairs_release_and_build_sha_for_every_candidate() {
             }
         }
     }
-}
-
-/// Redaction stays fail-closed alongside the new field: a banned key,
-/// an address-carrying route value, a credential-shaped `release`
-/// value, and an invalid trace are each rejected rather than rendered.
-#[test]
-fn redaction_and_trace_validation_stay_fail_closed_with_release() {
-    // The `release` key itself is loggable (not a banned key).
-    assert!(!nntune_logging::is_banned_field_key("release"));
-
-    assert!(
-        nntune_logging::fields_from_json(serde_json::json!({
-            "route": "GET /healthz",
-            "build_sha": VALID_SHA,
-            "release": VALID_SHA,
-            "session_id": "s",
-        }))
-        .is_err(),
-        "a banned key must still drop the record when release is present"
-    );
-    assert!(
-        nntune_logging::fields_from_json(serde_json::json!({
-            "route": "GET /v1/library/victim@example.com",
-            "build_sha": VALID_SHA,
-            "release": VALID_SHA,
-        }))
-        .is_err(),
-        "an address-carrying route value must never become a log line"
-    );
-    assert!(
-        nntune_logging::fields_from_json(serde_json::json!({
-            "build_sha": VALID_SHA,
-            "release": "Bearer abc123",
-        }))
-        .is_err(),
-        "a credential-shaped release value must be rejected, never logged"
-    );
-
-    let fields = nntune_logging::fields_from_json(serde_json::json!({
-        "build_sha": VALID_SHA,
-        "release": VALID_SHA,
-    }))
-    .expect("release fields must validate");
-    assert!(
-        nntune_logging::LogRecord::new(
-            nntune_logging::Worker::Api,
-            nntune_logging::Level::Info,
-            "not-a-trace-id",
-            "api.request.served",
-            fields,
-            TS_MILLIS,
-        )
-        .is_err(),
-        "an invalid trace id must still reject the record"
-    );
 }

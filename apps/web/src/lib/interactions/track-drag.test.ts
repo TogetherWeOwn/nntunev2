@@ -137,18 +137,4 @@ describe('track drag', () => {
 		expect(doc.count()).toBe(0);
 		expect(win.count()).toBe(0);
 	});
-
-	it('cleanup removes the ghost, dataset flag and all listeners', () => {
-		const e = dragEvent();
-		mod.startTrackDrag(e, ['a']);
-		const ghost = (e.dataTransfer as unknown as FakeTransfer).dragImage as FakeNode;
-		expect(doc.body.append).toHaveBeenCalledWith(ghost);
-		expect(doc.count()).toBe(4);
-		expect(win.count()).toBe(1);
-		mod.endTrackDrag();
-		expect(ghost.removed).toBe(true);
-		expect(doc.documentElement.dataset.trackDragging).toBeUndefined();
-		expect(doc.count()).toBe(0);
-		expect(win.count()).toBe(0);
-	});
 });

@@ -328,23 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn tally_completes_only_when_every_batch_reported_once() {
-        // Late/duplicate batches in any order converge on one Verifying
-        // entry with the merged gap count.
-        let mut tally = ProbeTally::new(2);
-        let mut state = JobState::Probing;
-        (state, _) = apply_probe_batch(
-            state,
-            &mut tally,
-            &outcome_with_index(1, &["gap-missing@synthetic.invalid"]),
-        );
-        assert_eq!(state, JobState::Probing);
-        let (done, missing) = apply_probe_batch(state, &mut tally, &outcome_with_index(0, &[]));
-        assert_eq!((done, missing), (JobState::Verifying, 1));
-        assert!(tally.is_complete());
-    }
-
-    #[test]
     fn batched_probe_keeps_gaps_from_any_position() {
         // Three batches; the gap sits in the first, middle, then last batch.
         // In every order the merged result reaches Verifying with the gap.

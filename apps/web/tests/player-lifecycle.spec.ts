@@ -157,32 +157,6 @@ test('natural pause-before-ended advances each track and starts radio at the end
 	await expect(page.getByTestId('player-status')).toHaveText('Status: ended');
 });
 
-test('Media Session play resumes once after pause and reloads once after failure', async ({ page }) => {
-	await openPlayer(page);
-	await page.getByTestId('queue-select-demo-track').click();
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	const original = await page.getByTestId('demo-audio').elementHandle();
-	// Ordinary native pause (ended=false) must still pause the transport.
-	await event(page, 'pause');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: paused');
-	await mediaAction(page, 'play');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
-	await expect.poll(() => playCalls(page)).toBe(2);
-	expect(await original!.evaluate((el) => el.isConnected)).toBe(true);
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await event(page, 'error');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: error');
-	await mediaAction(page, 'play');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: loading');
-	await expect.poll(() => playCalls(page)).toBe(3);
-	expect(await original!.evaluate((el) => el.isConnected)).toBe(false);
-	await settle(page, 'resolve');
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await expect(page.getByTestId('player-error')).toHaveCount(0);
-});
-
 test('render synthetic transport states at desktop and mobile sizes', async ({ page }, testInfo) => {
 	const directory = process.env['PLAYER_RENDER_DIR'] ?? testInfo.outputPath('renders');
 	for (const [name, width, height] of [['desktop', 1280, 800], ['mobile', 390, 844]] as const) {

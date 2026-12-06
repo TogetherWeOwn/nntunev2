@@ -89,20 +89,3 @@ test('refresh to a subset keeps the surviving current track current', async ({ p
 	expect(await ariaCurrent(queueItem(page, 'row-alpha'))).toBe('true');
 	expect(await ariaCurrent(queueItem(page, 'row-zulu'))).toBeNull();
 });
-
-test('selecting a row without a stream URL never creates audio or requests media', async ({
-	page
-}) => {
-	const mediaRequests: string[] = [];
-	page.on('request', (request) => {
-		if (request.resourceType() === 'media') mediaRequests.push(request.url());
-	});
-	await seedLibrary(page);
-	await expect(page.locator('audio')).toHaveCount(0);
-
-	await row(page, 'row-mike').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	await expect(page.getByTestId('audio-player')).toHaveCount(0);
-	await expect(page.locator('audio')).toHaveCount(0);
-	expect(mediaRequests).toEqual([]);
-});

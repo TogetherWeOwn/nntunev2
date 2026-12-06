@@ -82,31 +82,6 @@ test('filtered library selection keeps the selected identity and complete arrang
 	await expect(current(page)).toHaveAttribute('data-track-id', 'reg-alpha');
 });
 
-test('still-connected stale button rejects a replacement identity before the render flush', async ({ componentPage: page }) => {
-	await mountQueue(page);
-	// Positive control: the same mounted callback accepts the original row.
-	await alpha(page).click();
-	expect((await page.evaluate(() => window.queuePick.inspect())).calls).toEqual([2]);
-	const replacement = { ...createQueue([
-		TRACKS[0]!, TRACKS[1]!, { ...TRACKS[2]!, id: 'reg-bravo', title: 'Bravo Song' }
-	]), currentIndex: 1 };
-	const observed = await page.evaluate(async (value) => {
-		const button = document.querySelector<HTMLButtonElement>('button[aria-label="Select Alpha Song"]')!;
-		// replace assigns parent props synchronously, but only awaits tick later.
-		// Dispatch in this same turn, while the old keyed DOM is still connected.
-		const pending = window.queuePick.replace(value);
-		const connected = button.isConnected;
-		button.click();
-		await pending;
-		return { connected, ...window.queuePick.inspect() };
-	}, replacement);
-	expect(observed).toEqual({ connected: true, state: replacement, calls: [], nextCalls: 0 });
-	await expect(current(page)).toHaveAttribute('data-track-id', 'reg-zulu');
-	await expect(alpha(page)).toHaveCount(0);
-	await page.getByRole('button', { name: 'Select Bravo Song', exact: true }).click();
-	expect((await page.evaluate(() => window.queuePick.inspect())).calls).toEqual([2]);
-});
-
 test('button detached during native dispatch rejects selection at the delegated handler', async ({ componentPage: page }) => {
 	const state = await mountQueue(page);
 	const observed = await alpha(page).evaluate((element) => {

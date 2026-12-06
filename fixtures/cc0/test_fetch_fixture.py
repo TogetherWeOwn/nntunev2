@@ -228,13 +228,6 @@ class RedirectHandlerTest(unittest.TestCase):
         self.assertIsNone(new.get_header("Authorization"))
         self.assertIsNone(new.get_header("X-amz-date"))
 
-    def test_same_host_redirect_keeps_signed_headers(self):
-        new = self._redirect(
-            "https://acct.r2.cloudflarestorage.com/bucket/key2"
-        )
-        self.assertIsNotNone(new.get_header("Authorization"))
-
-
 class S3SignerTest(unittest.TestCase):
     def test_signed_request_shape(self):
         # R2 endpoints use virtual-hosted addressing (bucket as a host

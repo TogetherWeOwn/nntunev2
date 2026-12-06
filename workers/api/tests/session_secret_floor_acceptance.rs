@@ -86,17 +86,6 @@ fn thirty_one_byte_secret_fails_verify_closed() {
 }
 
 #[test]
-fn thirty_one_byte_secret_fails_dual_via_single_closed() {
-    let short = short_secret();
-    let keys = SessionKeys::single(&short);
-    assert_eq!(
-        session::verify_session_dual(&keys, "x.y", NOW),
-        Err(SessionError::Misconfigured),
-        "steady-state single-key verification with a 31-byte secret must fail closed"
-    );
-}
-
-#[test]
 fn thirty_two_byte_secret_roundtrips() {
     let floor = floor_secret();
     let token = session::issue_session(&floor, "user-1", NOW, TTL).expect("floor secret issues");

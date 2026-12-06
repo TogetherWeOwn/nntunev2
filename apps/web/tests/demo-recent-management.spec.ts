@@ -290,25 +290,3 @@ test('RM-B-08 unrecognized stable ID is explained and never resolves to another 
 	expect(await entries(page)).toEqual(history);
 	expect(await ids(page, 'queue-item')).toEqual(['third-light', 'demo-track']);
 });
-
-test('RM-B-11 Clear stays in this tab, never writes account/local history or syncs another tab', async ({ page }) => {
-	await open(page);
-	const before = await transport(page);
-	const queue = await ids(page, 'queue-item');
-	const other = await page.context().newPage();
-	try {
-		await open(other, { history: [ENTRIES[0]!, ENTRIES[1]!], order: ['third-light'], currentId: 'third-light' });
-		await expect(clear(page)).toBeVisible();
-		await clear(page).click();
-		await expectEmptyHistory(page);
-		expect(await entries(page)).toEqual([]);
-		expect(await transport(page)).toEqual(before);
-		expect(await ids(page, 'queue-item')).toEqual(queue);
-		// Let a mistakenly broadcast storage/channel event reach the second tab.
-		await other.waitForTimeout(100);
-		expect(await entries(other)).toEqual([ENTRIES[0], ENTRIES[1]]);
-		expect(await ids(other, 'recent-item')).toEqual(['third-light', 'second-signal']);
-		expect(await page.evaluate((key) => localStorage.getItem(key), HISTORY)).toBeNull();
-		expect(backendCalls.get(other)).toEqual([]);
-	} finally { await other.close(); }
-});

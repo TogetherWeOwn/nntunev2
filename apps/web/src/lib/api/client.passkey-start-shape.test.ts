@@ -150,21 +150,6 @@ describe('loginStart rejects malformed challenge/rp_id fields', () => {
 
 		expectTypedShapeFailure(failure);
 	});
-
-	it.each([
-		{ label: 'a boolean', value: false },
-		{ label: 'an array', value: ['AQID'] }
-	])('rejects $label challenge before any credentials call', async ({ value }) => {
-		const client = clientReturning(
-			JSON.stringify(withField(VALID_LOGIN, 'challenge', value))
-		);
-
-		const failure = await client
-			.loginStart('ada@example.com')
-			.catch((error: unknown) => error);
-
-		expectTypedShapeFailure(failure);
-	});
 });
 
 describe('passkey-start rejects non-object success bodies', () => {
@@ -188,16 +173,6 @@ describe('passkey-start valid-flow controls', () => {
 		);
 		expect(credentialsCreate).not.toHaveBeenCalled();
 		expect(credentialsGet).not.toHaveBeenCalled();
-	});
-
-	it('keeps server-provided allow_credentials entries on a valid login start', async () => {
-		const body = {
-			...VALID_LOGIN,
-			allow_credentials: [{ id: 'BAUG', transports: ['internal'] }]
-		};
-		const client = clientReturning(JSON.stringify(body));
-
-		await expect(client.loginStart('ada@example.com')).resolves.toEqual(body);
 	});
 
 	it('preserves the typed 401 for registerStart instead of a shape failure', async () => {

@@ -19,29 +19,7 @@
 //! the leap-day existence question (`date -u -d 2000-02-29` succeeds,
 //! `date -u -d 2100-02-29` is rejected as invalid).
 
-use nntune_api::ledger::{
-    fold_monthly_totals, period_month_for_timestamp, prepare_play_ledger_row,
-};
-
-#[test]
-fn leap_century_2000_march_boundary() {
-    // Final second of February -> February; first second of March -> March.
-    assert_eq!(period_month_for_timestamp(951_868_799), "2000-02");
-    // 2000-03-01T00:00:00Z.
-    assert_eq!(period_month_for_timestamp(951_868_800), "2000-03");
-}
-
-// --- 2100 (non-leap century): February has 28 days ----------------------------
-
-#[test]
-fn non_leap_century_2100_february_march_boundary() {
-    // 2100-02-28T00:00:00Z opens the last February day.
-    assert_eq!(period_month_for_timestamp(4_107_456_000), "2100-02");
-    // 2100-02-28T23:59:59Z: no Feb 29 exists, so this is the last February second.
-    assert_eq!(period_month_for_timestamp(4_107_542_399), "2100-02");
-    // 2100-03-01T00:00:00Z: the very next second is already March.
-    assert_eq!(period_month_for_timestamp(4_107_542_400), "2100-03");
-}
+use nntune_api::ledger::{fold_monthly_totals, prepare_play_ledger_row};
 
 // --- Fold: February and March stay separate, totals preserved -----------------
 

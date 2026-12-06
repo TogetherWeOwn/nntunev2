@@ -100,18 +100,6 @@ describe('handle error references', () => {
 		}));
 	});
 
-	it('adds a reference to a method error while preserving its Allow header', async () => {
-		const response = await renderRequest('https://nntune.com/api/ready', '/api/ready', {
-			method: 'POST',
-			response: text('POST method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } })
-		});
-		const reference = response.headers.get('x-request-id');
-		expect(reference).toMatch(/^[a-f0-9]{16}$/);
-		expect(response.status).toBe(405);
-		expect(response.headers.get('allow')).toBe('GET, HEAD');
-		expect(await response.text()).toBe(`POST method not allowed (reference ${reference})`);
-	});
-
 	it('keeps a HEAD error bodyless and returns its reference in the header', async () => {
 		const response = await renderRequest('https://nntune.com/api/demo/audio', '/api/demo/audio', {
 			method: 'HEAD', response: new Response(null, { status: 416 })

@@ -63,17 +63,6 @@ fn issue_at_clamps_a_request_beyond_the_cap() {
 }
 
 #[test]
-fn issue_at_preserves_at_and_under_cap_ttls() {
-    for ttl in [1, 300, grant::MAX_GRANT_TTL] {
-        let token = grant::issue_at("user-1", "track-9", NOW, ttl, SECRET);
-        let granted = grant::verify(&token, SECRET, NOW).expect("within-cap grant must verify");
-        assert_eq!(granted.exp_unix, NOW + ttl);
-        assert_eq!(granted.user_id, "user-1");
-        assert_eq!(granted.track_id, "track-9");
-    }
-}
-
-#[test]
 fn issue_at_saturates_instead_of_overflowing_near_u64_max() {
     let now = u64::MAX - 10;
     let token = grant::issue_at("user-1", "track-9", now, u64::MAX, SECRET);

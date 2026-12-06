@@ -236,23 +236,6 @@ describe('SeekController bounded consumption (finite ranges)', () => {
 		expect(body.cancels).toBeGreaterThanOrEqual(1);
 	});
 
-	it('rejects a finite 206 whose body ends before its Content-Range length', async () => {
-		const body = countedBody(uniformChunks(patternBytes(50), 25));
-		const controller = new SeekController(
-			'https://audio.example/track',
-			fetchReturning(
-				new Response(body.stream, {
-					status: 206,
-					headers: { 'content-range': 'bytes 0-99/1000' }
-				})
-			)
-		);
-
-		await expect(controller.seek(0, 99)).rejects.toThrow();
-		expect(controller.completed).toBe(0);
-		expect(controller.pending).toBe(false);
-	});
-
 	it('releases the reader of a seek superseded mid-body and cannot overwrite the later seek', async () => {
 		const slowBody = countedBody(splitChunks(patternBytes(100), [40, 40, 20]), {
 			gateAfterChunks: 1

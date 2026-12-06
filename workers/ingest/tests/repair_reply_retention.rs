@@ -46,9 +46,6 @@ use nntune_ingest::repair::{classify_repair_reply, RepairCall};
 /// half per assertion so this file's own literals cannot satisfy the pins.
 const REPAIR_RS: &str = include_str!("../src/repair.rs");
 
-/// Byte ceiling under test: `MAX_REPAIR_REPLY_BYTES == 64 << 10`.
-const CEILING_BYTES: usize = 64 << 10;
-
 /// Production source before the unit-test module: pins below must match the
 /// shipped code, never this file's own text.
 fn production_source() -> &'static str {
@@ -163,25 +160,6 @@ fn strip_comments(source: &str) -> String {
         i += 1;
     }
     out
-}
-
-/// Build a well-formed `{"status":"repaired","pad":"<pad>"}` body of exactly
-/// `total_len` bytes. Padding lives inside the `pad` JSON string value (plain
-/// `x` bytes, no escaping), so the body stays well-formed at any size and the
-/// only variable the classifier may react to is the byte length.
-fn repaired_body(total_len: usize) -> Vec<u8> {
-    const PREFIX: &[u8] = br#"{"status":"repaired","pad":""#;
-    const SUFFIX: &[u8] = br#""}"#;
-    assert!(
-        total_len >= PREFIX.len() + SUFFIX.len(),
-        "body must fit the repaired envelope"
-    );
-    let pad_len = total_len - PREFIX.len() - SUFFIX.len();
-    let mut body = Vec::with_capacity(total_len);
-    body.extend_from_slice(PREFIX);
-    body.extend_from_slice(&vec![b'x'; pad_len]);
-    body.extend_from_slice(SUFFIX);
-    body
 }
 
 #[test]

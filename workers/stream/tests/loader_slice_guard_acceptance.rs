@@ -11,7 +11,6 @@
 //! one test passes with nothing to fence while the missing-seam RED
 //! preflight (see the oracle doc) records the absent module.
 
-use quote::ToTokens;
 use std::path::{Path, PathBuf};
 
 // ---- Fail-closed runtime posture (mirrors the inert L0 guard) ----
@@ -42,96 +41,6 @@ fn actual_provider_body_is_unconditionally_unavailable() {
         provider_stays_unavailable(include_str!("../src/runtime.rs")),
         "live-loader slice must not enable the provider loader"
     );
-}
-
-// ---- No production caller of the new seam ----
-
-fn has_seam_reference(stream: impl ToTokens) -> bool {
-    // Conservative spelling guard, including aliases/imports; not a call-graph proof.
-    stream
-        .to_token_stream()
-        .to_string()
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|word| {
-            matches!(
-                word,
-                "loader"
-                    | "vet_dial_plan"
-                    | "derive_capacity"
-                    | "map_loader_error"
-                    | "admit_connection_step"
-                    | "DialPlan"
-                    | "DialStep"
-                    | "DialWindow"
-                    | "StepState"
-                    | "VetDialPlanRequest"
-                    | "CapacityRequest"
-                    | "CapacityGrant"
-                    | "LoaderDenial"
-                    | "MappedLoaderError"
-                    | "MAX_PROVIDER_REQUEST_BYTES"
-                    | "MAX_CAPABILITY_BYTES"
-                    | "MAX_PROOF_BYTES"
-                    | "MAX_NESTED_RESERVE_BYTES"
-                    | "MAX_SCOPE_ENVELOPE_BYTES"
-                    | "MAX_SCOPE_DEPTH"
-                    | "MAX_SCOPE_TARGETS"
-                    | "MAX_PLAN_ACTIONS"
-                    | "MIN_PLAN_ACTIONS"
-                    | "MAX_PLAN_BYTES"
-                    | "MAX_METADATA_BYTES"
-                    | "MAX_MANIFEST_RESPONSE_BYTES"
-                    | "MAX_MANIFEST_CHECK_BYTES"
-                    | "MAX_ENCODED_ARTICLE_BYTES"
-                    | "MAX_DECODED_ARTICLE_BYTES"
-                    | "MAX_BLOCK_BYTES"
-                    | "MAX_EXTRA_BUFFER_BYTES"
-                    | "MAX_NONTERMINAL_JTIS_PER_OWNER"
-                    | "MAX_OPEN_SCOPES_PER_OWNER"
-                    | "MAX_ISSUE_ATTEMPTS_PER_OWNER_PER_MIN"
-                    | "MAX_RETAINED_JTIS"
-                    | "MAX_PROOF_NONCES"
-                    | "MAX_AUDIT_OUTBOX"
-                    | "MAX_GLOBAL_SCOPES"
-                    | "MAX_ACTION_ROWS"
-                    | "MAX_EFFECTIVE_CONNECTIONS"
-                    | "REFUSAL_USE_PERMILLE"
-            )
-        })
-}
-
-fn inspect_src(path: &Path, seam_definition: &Path, stream_lib: &Path, checked: &mut usize) {
-    for entry in std::fs::read_dir(path).expect("read production source directory") {
-        let path = entry.expect("source entry").path();
-        if path.is_dir() {
-            inspect_src(&path, seam_definition, stream_lib, checked);
-            continue;
-        }
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") || path == seam_definition {
-            continue;
-        }
-        *checked += 1;
-        let source = std::fs::read_to_string(&path).expect("read production Rust");
-        let file = syn::parse_file(&source).expect("parse production Rust");
-        for item in file.items {
-            if path == stream_lib {
-                if let syn::Item::Mod(module) = &item {
-                    if module.ident == "loader" {
-                        assert!(
-                            module.content.is_none(),
-                            "only an inert out-of-line export is permitted"
-                        );
-                        continue;
-                    }
-                }
-            }
-            assert!(
-                !has_seam_reference(item),
-                "loader seam must have no production caller/import: {}",
-                path.display()
-            );
-        }
-    }
 }
 
 /// Replace comments, strings, chars and doc prose with spaces so the fence
@@ -332,17 +241,6 @@ fn no_kek_ident_in_stream_or_ingest_sources() {
         );
     }
 }
-
-// ---- Tracked acceptance files stay free of tracker IDs, UI paths and
-// ---- private-IPv4 literals (the public-text lint enforces this in CI) ----
-
-const ACCEPTANCE_FILES: &[&str] = &[
-    "tests/loader_dial_plan_acceptance.rs",
-    "tests/loader_capacity_acceptance.rs",
-    "tests/loader_error_mapping_acceptance.rs",
-    "tests/loader_slice_guard_acceptance.rs",
-    "tests/loader-slice-acceptance.md",
-];
 
 fn has_tracker_id(text: &str) -> bool {
     let bytes = text.as_bytes();

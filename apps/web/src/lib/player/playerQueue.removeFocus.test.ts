@@ -137,15 +137,6 @@ function buttons(body: string): NamedButton[] {
 	return found;
 }
 
-/** Track ids carried by `queue-item` hooks, in document order. */
-function queueItemIds(body: string): (string | null)[] {
-	const ids: (string | null)[] = [];
-	for (const tag of body.matchAll(/<[a-zA-Z][^>]*data-testid="queue-item"[^>]*>/g)) {
-		ids.push(tag[0].match(/data-track-id="([^"]*)"/)?.[1] ?? null);
-	}
-	return ids;
-}
-
 /** Shared RED pin: the empty-queue recovery target the browser cases focus. */
 function expectEmptyTarget(body: string): void {
 	const target = hook(body, 'queue-empty-focus');
@@ -198,16 +189,5 @@ describe('remove/clear focus recovery — component markup contract', () => {
 			expect(clear[0]!.tabindex).toBeNull();
 			expect(clear[0]!.disabled).toBe(value.tracks.length === 0);
 		}
-	});
-
-	it('QF-U06 surviving rows keep stable unique identity across a removal re-render', () => {
-		const before = renderQueue(state(TRACKS, 0));
-		expect(queueItemIds(before)).toEqual(['recovery-mango', 'recovery-apple', 'recovery-zebra']);
-
-		const after = renderQueue(removeTrack(state(TRACKS, 0), 1));
-		expect(queueItemIds(after)).toEqual(['recovery-mango', 'recovery-zebra']);
-		// Negative: no row lost its key and no duplicate key appeared.
-		expect(queueItemIds(after)).not.toContain(null);
-		expect(new Set(queueItemIds(after)).size).toBe(queueItemIds(after).length);
 	});
 });

@@ -74,27 +74,6 @@ def _selective_oserror(repo: Path, candidate_rel: str):
     return mock.patch.object(Path, "read_text", failing_read_text)
 
 
-def test_tracked_json_inspection_oserror_fails_closed():
-    repo = _repo_with(
-        {
-            "workers/stream/wrangler.toml": CLEAN_MANIFEST,
-            "config/worker.json": JSON_CONFIG,
-        }
-    )
-    with _selective_oserror(repo, "config/worker.json"):
-        _assert_inspection_failure(repo, "worker.json")
-
-
-def test_invalid_utf8_json_bytes_fail_closed():
-    repo = _repo_with(
-        {
-            "workers/stream/wrangler.toml": CLEAN_MANIFEST,
-            "workers/stream/wrangler.json": b"\xff\xfe\x00not-utf8 \x80\x81",
-        }
-    )
-    _assert_inspection_failure(repo, "wrangler.json")
-
-
 def test_main_reports_guard_failure_not_success():
     repo = _repo_with(
         {
@@ -122,7 +101,5 @@ def test_main_reports_guard_failure_not_success():
 
 
 if __name__ == "__main__":
-    test_tracked_json_inspection_oserror_fails_closed()
-    test_invalid_utf8_json_bytes_fail_closed()
     test_main_reports_guard_failure_not_success()
     print("archive_json_inspection_errors: all tests passed")

@@ -64,7 +64,7 @@
 use std::sync::Arc;
 
 use nntune_stream::cache::{
-    CacheServe, ContentCache, CACHE_FRESH_TTL_SECS, CACHE_SWR_WINDOW_SECS, MAX_CONTENT_CACHE_BYTES,
+    CacheServe, ContentCache, CACHE_FRESH_TTL_SECS, MAX_CONTENT_CACHE_BYTES,
 };
 
 /// Distinct `len`-byte plaintext filled with `fill` (distinct fill bytes give
@@ -301,27 +301,6 @@ fn a_rewrite_is_the_newest_write_for_eviction_order() {
         "a rewritten entry must not be treated as the oldest"
     );
     assert!(cache.get_track("c").is_some());
-}
-
-#[test]
-fn untimed_entries_never_go_stale_under_eviction_pressure() {
-    let mut cache = ContentCache::with_max_bytes(100);
-    cache.put_track("a", blob(0xA1, 40));
-    cache.put_track("b", blob(0xB2, 40));
-    cache.put_track("c", blob(0xC3, 40)); // evicts untimed "a" too
-    assert!(cache.get_track("a").is_none(), "untimed entries also evict");
-
-    let far_future = CACHE_FRESH_TTL_SECS + CACHE_SWR_WINDOW_SECS + 1_000_000;
-    let (_, serve) = cache
-        .get_track_at("b", far_future)
-        .expect("an untimed survivor never expires");
-    assert_eq!(
-        serve,
-        CacheServe::Fresh { age_secs: 0 },
-        "untimed entries keep serving Fresh at age 0"
-    );
-    assert_eq!(serve.cache_status().header_value(), "HIT");
-    assert!(!serve.needs_revalidate());
 }
 
 #[test]

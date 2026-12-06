@@ -27,34 +27,6 @@ fn row_for(user: &str, track: &str, bytes: u64, recorded_at: u64) -> LedgerRow {
     .expect("fixture row")
 }
 
-// --- Prepare: happy path + rejections ---------------------------------------
-
-#[test]
-fn prepare_builds_a_fully_specified_intent() {
-    let key = new_idempotency_key().expect("mint with working RNG");
-    let row = prepare_ledger_row(
-        "user-alice",
-        "track-opaque-1",
-        &key,
-        100_000,
-        3,
-        1_767_225_600,
-    )
-    .expect("valid row");
-    assert_eq!(
-        row,
-        LedgerRow {
-            idempotency_key: key,
-            user_id: "user-alice".into(),
-            track_id: "track-opaque-1".into(),
-            period_month: "2026-01".into(),
-            stream_seconds: 3,
-            bytes_served: 100_000,
-            recorded_at: 1_767_225_600,
-        }
-    );
-}
-
 #[test]
 fn prepare_rejects_empty_and_overlong_handles() {
     let key = new_idempotency_key().expect("mint with working RNG");

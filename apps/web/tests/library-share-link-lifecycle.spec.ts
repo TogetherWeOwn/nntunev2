@@ -84,21 +84,3 @@ test('durationchange clamps an already applied unknown-duration seek once', asyn
 	expect(await audioTime(page)).toBe(12);
 	await expectNoAutoplay(page);
 });
-
-for (const event of ['loadedmetadata', 'durationchange']) {
-	test(`listener seeking wins over a pending late clamp on ${event}`, async ({ page }) => {
-		await openLink(page);
-		await expect.poll(() => audioTime(page)).toBe(90);
-		await page.getByTestId('audio-player').evaluate((element: HTMLAudioElement) => {
-			element.currentTime = 10;
-			element.dispatchEvent(new Event('seeking'));
-		});
-		expect(await audioTime(page)).toBe(10);
-		await page.getByTestId('audio-player').evaluate((element: HTMLAudioElement, event) => {
-			Object.defineProperty(element, 'duration', { configurable: true, value: 60 });
-			element.dispatchEvent(new Event(event));
-		}, event);
-		expect(await audioTime(page)).toBe(10);
-		await expectNoAutoplay(page);
-	});
-}

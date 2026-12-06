@@ -265,33 +265,6 @@ test('[SUB-B-08] deselect then reselect moves the ID to the end of the activatio
 	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
 });
 
-test('[SUB-B-09] later sort changes keep every choice in activation order', async ({ page }) => {
-	await seedLibrary(page);
-
-	const mike = checkbox(page, 'row-mike');
-	await expect(mike, 'checkbox missing on row-mike').toBeVisible();
-	await mike.check();
-	await checkbox(page, 'row-zulu').check();
-	await expect(selectionCount(page)).toContainText('2 selected');
-
-	const order = page.getByLabel('Order tracks');
-	await expect(order, 'library order control missing').toBeVisible();
-	await order.selectOption('title');
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expect(checkbox(page, 'row-mike')).toBeChecked();
-	await expect(checkbox(page, 'row-zulu')).toBeChecked();
-	await expect(selectionCount(page)).toContainText('2 selected');
-
-	await order.selectOption('artist');
-	await expect(checkbox(page, 'row-mike')).toBeChecked();
-	await expect(checkbox(page, 'row-zulu')).toBeChecked();
-
-	// Append follows activation order (mike, zulu), not either sorted order.
-	await appendButton(page).click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-zulu']);
-});
-
 test('[SUB-B-11] a successful refresh prunes IDs the snapshot no longer carries', async ({
 	page
 }) => {

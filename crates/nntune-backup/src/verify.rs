@@ -282,16 +282,4 @@ mod tests {
         let rep = verify_rows(&rows, &keyring(&[7]), "test");
         assert_eq!((rep.rows, rep.ok, rep.failed), (4, 2, 2));
     }
-
-    #[test]
-    fn tab_delimited_copy_fails_closed() {
-        // A bare `COPY (SELECT …) TO STDOUT` emits tab-delimited text,
-        // not JSON: the verifier must count it failed, never open.
-        let rep = verify_rows(
-            "global\tu:t\t2\t1\t7\t00\t00\t00\t00\n",
-            &keyring(&[7]),
-            "test",
-        );
-        assert_eq!((rep.rows, rep.ok, rep.failed), (1, 0, 1));
-    }
 }

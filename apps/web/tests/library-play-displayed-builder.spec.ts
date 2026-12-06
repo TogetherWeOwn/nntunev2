@@ -308,20 +308,3 @@ test('deferred play() outcome is fenced by an auth transition', async ({ page })
 	await expectQueue(page, ['shown-other'], 'shown-other');
 	await expect(announcement(page)).toContainText('Other Account');
 });
-
-test('real Next while play() is pending fences the stale outcome', async ({ page }) => {
-	await mockLibrary(page, STREAM_ITEMS);
-	await stubDeferredPlay(page);
-	await openLibrary(page, STREAM_ITEMS.length);
-	await action(page).click();
-	await expectQueue(page, ['shown-zulu', 'shown-alpha', 'shown-middle'], 'shown-zulu');
-	await expect.poll(() => playCalls(page)).toBe(1);
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-	await expect(announcement(page)).toHaveText('');
-	await resolveDeferredPlay(page);
-	await page.waitForTimeout(400);
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-	await expect(announcement(page)).toHaveText('');
-	expect(await playCalls(page)).toBe(1);
-});

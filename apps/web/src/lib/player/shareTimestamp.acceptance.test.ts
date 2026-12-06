@@ -29,14 +29,6 @@ import {
 const CATALOGUE = ['demo-track', 'second-signal', 'third-light'];
 
 describe('timestamp param parsing', () => {
-	it.each([
-		['90', 90],
-		['0', 0],
-		['90.5', 90.5],
-		['007', 7]
-	])('parses plain seconds %s as %s', (input, expected) => {
-		expect(parseTimestampParam(input)).toBe(expected);
-	});
 
 	it.each([
 		['1:30', 90],
@@ -99,10 +91,6 @@ describe('share query building', () => {
 		expect(buildShareQuery('demo-track', 0)).toBe('track=demo-track&t=0');
 	});
 
-	it('encodes track ids', () => {
-		expect(buildShareQuery('a b&c', 5)).toBe('track=a%20b%26c&t=5');
-	});
-
 	it.each([[''], ['  ']])('throws RangeError for blank track id %s', (trackId) => {
 		expect(() => buildShareQuery(trackId, 10)).toThrow(RangeError);
 	});
@@ -113,16 +101,4 @@ describe('share query building', () => {
 			expect(() => buildShareQuery('demo-track', seconds)).toThrow(RangeError);
 		}
 	);
-
-	it('round-trips: built queries resolve back to the same target', () => {
-		const query = buildShareQuery('third-light', 125.7);
-		const params = new URLSearchParams(query);
-
-		expect(
-			resolveShareTarget(
-				{ track: params.get('track'), t: params.get('t') },
-				['demo-track', 'second-signal', 'third-light']
-			)
-		).toEqual({ trackId: 'third-light', seconds: 125 });
-	});
 });

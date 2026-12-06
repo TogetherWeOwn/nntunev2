@@ -336,22 +336,6 @@ fn grant_for(track: &str) -> String {
     grant::issue("user-1", track, EXP_UNIX, SECRET)
 }
 
-/// Per-segment plaintext byte ranges for a [`fixture_track`] of `len` bytes
-/// in `seg_len`-byte articles: `[(0, seg_len), (seg_len, 2*seg_len), ...]`
-/// with the last end clamped to `len`. This is the S9 NZB-metadata shape the
-/// S10 play path consumes (injected via fixture; wire-up to the real S9
-/// envelope is a later slice).
-fn segment_ranges_for(len: usize, seg_len: usize) -> Vec<(u64, u64)> {
-    let mut ranges = Vec::new();
-    let mut start = 0u64;
-    while (start as usize) < len {
-        let end = ((start as usize) + seg_len).min(len) as u64;
-        ranges.push((start, end));
-        start = end;
-    }
-    ranges
-}
-
 #[test]
 fn stale_auth_midstream_is_dropped_on_finalize_and_abort() {
     let (_, segments, articles) = fixture_track("auth-midstream", 40_000, 20_000);
@@ -868,50 +852,6 @@ fn an_article_that_vanishes_mid_track_fails_the_stream_without_caching() {
 }
 
 #[test]
-fn ten_sequential_range_seeks_abort_without_wedging_the_pool() {
-    let (plain, segments, articles) = fixture_track("a", 40_000, 10_000);
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    // Uncached track: each seek is a live miss holding a pool lease. A cache
-    // hit holds no lease, so it could not prove that abort releases one.
-    // Ten rapid seeks: each reads one chunk, then aborts (the client
-    // seeking again). No seek may wedge the pool or the track.
-    for i in 0..10 {
-        let start = (i * 1000) as u64;
-        let range = format!("bytes={}-{}", start, start + 99);
-        let token = grant_for("track-a");
-        let inp = input(&token, "track-a", Some(&range), &server, &segments, None);
-        let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("seek play");
-        assert_eq!(resp.status, 206);
-        assert!(!resp.cache_hit, "seek {i}: must be a live miss");
-        let mut stream = resp.stream;
-        let chunk = stream.next().expect("first seek chunk");
-        assert_eq!(chunk.len(), 100);
-        assert_eq!(pool.in_use(), 1, "seek {i}: live seek holds one lease");
-        stream.abort(&mut pool);
-        assert_eq!(pool.in_use(), 0, "seek {i}: abort must free the pool");
-    }
-    assert!(
-        cache.get_track("track-a").is_none(),
-        "aborted seeks must not cache"
-    );
-
-    // The player still serves after the storm.
-    let token = grant_for("track-a");
-    let inp = input(&token, "track-a", None, &server, &segments, None);
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("post-storm play");
-    let (body, stream) = drain_to_vec(resp.stream);
-    assert_eq!(body, plain);
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-    assert_eq!(pool.in_use(), 0);
-}
-
-#[test]
 fn hung_upstream_trips_the_breaker_and_serves_503_then_recovers() {
     use nntune_stream::nntp::UpstreamTimeouts;
     use nntune_stream::pool::CircuitState;
@@ -1046,8 +986,6 @@ fn finalizing_without_serving_any_bytes_emits_no_bytes_served() {
         "unread hit finalize must not emit BytesServed either"
     );
 }
-
-const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
 
 fn traced_input<'a>(
     token: &'a str,

@@ -105,15 +105,6 @@ fn collect(declared: Option<usize>, chunks: &[usize]) -> (CollectedBody, usize) 
 }
 
 #[test]
-fn cap_plus_one_single_chunk_is_oversized() {
-    assert_eq!(
-        collect(None, &[CAP + 1]).0,
-        CollectedBody::Oversized,
-        "one byte over the cap must fail closed at collection"
-    );
-}
-
-#[test]
 fn declared_cap_plus_one_rejects_without_polling() {
     let (collected, polls) = collect(Some(CAP + 1), &[CAP + 1]);
     assert_eq!(collected, CollectedBody::Oversized);

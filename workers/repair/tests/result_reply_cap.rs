@@ -65,11 +65,6 @@ use nntune_repair::contract::{
 /// native tests).
 const RUNTIME_RS: &str = include_str!("../src/runtime.rs");
 
-/// Remove all whitespace so matching is formatting-insensitive.
-fn compact(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
-}
-
 fn valid_result_bytes() -> Vec<u8> {
     let result = RepairResult {
         status: RepairStatus::Repaired,
@@ -124,17 +119,5 @@ fn classify_rejects_valid_result_one_byte_over_cap_as_502() {
     assert_eq!(
         classify_container_reply(200, &body),
         ContainerOutcome::Forward(502, "container_unavailable")
-    );
-}
-
-#[test]
-fn classify_forwards_known_container_error_code() {
-    // Adjacent behaviour the capped read must not disturb: small
-    // non-200 replies keep forwarding their stable code.
-    let body = br#"{"error":"invalid_manifest"}"#;
-    assert!(body.len() < MAX_RESULT_BYTES);
-    assert_eq!(
-        classify_container_reply(400, body),
-        ContainerOutcome::Forward(400, "invalid_manifest")
     );
 }

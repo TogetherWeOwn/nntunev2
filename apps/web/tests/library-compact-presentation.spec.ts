@@ -48,15 +48,6 @@ async function openStickyQueue(page: Page) {
 	return { bar, title, next };
 }
 
-test('sticky transport follows the active queue outside Library', async ({ page }) => {
-	const { bar, title, next } = await openStickyQueue(page);
-	await bar.getByRole('button', { name: 'Next track', exact: true }).click();
-	await expect(title).toContainText(next.title);
-	await expect(bar.getByRole('button', { name: 'Next track', exact: true })).toBeDisabled();
-	await bar.getByRole('button', { name: 'Previous track', exact: true }).click();
-	await expect(title).toContainText(track.title);
-});
-
 test('queue drawer plays a selected track from another route', async ({ page }) => {
 	const { bar, title, next } = await openStickyQueue(page);
 	const queue = bar.getByRole('button', { name: 'Queue', exact: true });

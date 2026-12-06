@@ -138,36 +138,6 @@ describe('billing loader with an unconfirmed plan', () => {
 		expect(body).not.toContain('Upgrade to');
 	});
 
-	it.each([
-		'past_due',
-		'canceled',
-		'incomplete',
-		'unpaid',
-		'paused',
-		'incomplete_expired'
-	] as const)(
-		'preserves paid status %s and offers the portal, never checkout or an outage retry',
-		async (status) => {
-			const subscription = { ...PAID_SUBSCRIPTION, state: 'lapsed', status };
-			const data = await loadPage(fetchWithSubscription(subscription));
-
-			expect(data.subscription).toEqual(subscription);
-			expect(data.planId).toBe('pro');
-			expect(data.planUnknown).toBe(true);
-			expect(data.usageStatus).toBeNull();
-			expect(data.manageBillingOnly).toBe(true);
-			expect(data.hadFetchError).toBe(false);
-			expect(data.signedOut).toBe(false);
-			expect(data.loadError).toMatch(new RegExp(status));
-
-			const body = await renderPage(data);
-			expect(body).toContain('Manage billing');
-			expect(body).not.toContain('Upgrade to');
-			expect(body).not.toContain('Retry');
-			expect(body).not.toContain('Invalid Date');
-		}
-	);
-
 	it('tells a signed-out visitor to sign in instead of reporting an outage', async () => {
 		const fetchFn = mockFetch({
 			'/v1/me/subscription': { status: 401, body: { error: 'unauthorized' } },

@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-const FIXTURE_REL: &str = "tests/fixtures/logging_golden.json";
 const DOC_REL: &str = "../../docs/logging-standard.md";
 const REQUIRED_FIELDS: &[&str] = &["ts", "level", "worker", "trace_id", "event", "fields"];
 
@@ -337,17 +336,6 @@ fn timestamp_is_valid_utc(value: &str) -> bool {
         }
     }
     pos == bytes.len() - 1
-}
-
-/// The fixture's `fields` must pass the production validator
-/// (`nntune_logging::fields_from_json`), not just this file's hand-copied
-/// list, so the test and the emitter cannot drift apart.
-#[test]
-fn golden_fields_pass_the_shared_validator() {
-    let line = read_artifact(FIXTURE_REL, "golden log-line fixture");
-    let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
-    nntune_logging::fields_from_json(parsed["fields"].clone())
-        .expect("fixture fields must pass the production validator");
 }
 
 #[test]

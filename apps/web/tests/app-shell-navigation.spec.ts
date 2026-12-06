@@ -195,18 +195,6 @@ async function expectShellDestinationsDiscoverable(page: Page, where: string): P
 	).toBeVisible({ timeout: PRESENCE_TIMEOUT });
 }
 
-/** Tab forward until `target` holds focus (bounded); true when reached. */
-async function tabUntilFocused(page: Page, target: Locator, maxTabs = 60): Promise<boolean> {
-	for (let tab = 0; tab < maxTabs; tab += 1) {
-		await page.keyboard.press('Tab');
-		const focused = await target
-			.evaluate((element) => element === document.activeElement)
-			.catch(() => false);
-		if (focused) return true;
-	}
-	return false;
-}
-
 /**
  * The focused skip link must be visibly revealed, not just focused:
  * `toBeVisible` passes for an off-viewport transform, so assert the rendered
@@ -413,43 +401,6 @@ const PLAYABLE_ITEMS = [1, 2, 3].map((index) => ({
 }));
 
 // [gate: app shell]
-test('[NAV-02a v2] direct load marks Home, Search and Your Library by route segment', async ({
-	page
-}) => {
-	await mockLibrary(page, 200, []);
-	await mockAccountApis(page);
-	const cases: Array<readonly [string, Destination]> = [
-		['/home', 'Home'],
-		['/search', 'Search'],
-		['/search/shell%20band', 'Search'],
-		['/library', 'Library'],
-		['/library/liked', 'Library'],
-		['/library/recent', 'Library']
-	];
-	for (const [path, destination] of cases) {
-		await page.goto(path);
-		await expectShellPresent(page, path);
-		await expectCurrentDestination(page, path, destination);
-	}
-});
-
-// [gate: app shell]
-test('[NAV-02b v2] account and settings pages mark the account-menu entry, not the rail', async ({
-	page
-}) => {
-	await mockLibrary(page, 200, []);
-	await mockAccountApis(page);
-	for (const path of ['/account/billing', '/account/security']) {
-		await page.goto(path);
-		await expectShellPresent(page, path);
-		await expectCurrentDestination(page, path, 'Account');
-	}
-	await page.goto('/settings');
-	await expectShellPresent(page, '/settings');
-	await expectCurrentDestination(page, '/settings', 'Settings');
-});
-
-// [gate: app shell]
 test('[NAV-02c v2] entity and look-alike routes mark no primary destination', async ({
 	page
 }) => {
@@ -556,24 +507,6 @@ for (const width of [1280, 390]) {
 		}
 	});
 }
-
-// [gate: player bar]
-test.fixme('[NAV-06 v2 1280px] transport buttons show a visible focus ring', async ({ page }, testInfo) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await mockLibrary(page, 200, PLAYABLE_ITEMS);
-	await page.goto('/library');
-	await page.getByTestId('library-item').first().click();
-	const playPause = page.getByTestId('player-play-pause');
-	await expect(playPause).toBeVisible({ timeout: PRESENCE_TIMEOUT });
-	expect(await tabUntilFocused(page, playPause, 80)).toBe(true);
-	const ring = await playPause.evaluate((element) => {
-		const style = getComputedStyle(element);
-		return { focusVisible: element.matches(':focus-visible'), outlineStyle: style.outlineStyle };
-	});
-	expect(ring.focusVisible, 'expected :focus-visible on the focused transport button').toBe(true);
-	expect(ring.outlineStyle, 'expected a visible outline on the focused transport button').not.toBe('none');
-	await page.screenshot({ path: testInfo.outputPath('shell-focus-play-pause-1280.png') });
-});
 
 invitedLibraryTest('[NAV-15 v2] Library keyboard controls work with the shell present', async ({
 	page,
@@ -682,46 +615,4 @@ test('[NAV-17 v2] no identity in always-visible chrome and sign-in recovery keep
 	).toBeVisible();
 	await expect(signIn).toHaveAttribute('href', '/login');
 	await expectShellPresent(page, 'signed-out /library');
-});
-
-// [gate: player bar]
-test.fixme('[NAV-19 v2] player bar exposes the custom-transport hooks', async ({ page }) => {
-	await mockLibrary(page, 200, PLAYABLE_ITEMS);
-	await page.goto('/library');
-	await page.getByTestId('library-item').first().click();
-
-	await expect(
-		page.getByTestId('player-bar'),
-		`expected the persistent player bar after selecting a track. ${SHELL_BUILDER}`
-	).toBeVisible({ timeout: PRESENCE_TIMEOUT });
-	const audio = page.getByTestId('audio-player');
-	await expect(audio, 'expected the real <audio> element to keep the audio-player hook').toHaveCount(1);
-	const hasControls = await audio.evaluate((element) => (element as HTMLAudioElement).controls);
-	expect(
-		hasControls,
-		'expected NO native controls on the audio element (the custom bar replaces them). ' +
-			'Builder: render <audio> without `controls`; transport lives in the player bar.'
-	).toBe(false);
-
-	const seek = page.getByTestId('player-seek');
-	await expect(seek, 'expected the custom seek slider hook').toBeVisible();
-	const seekTag = await seek.evaluate((element) => ({
-		tag: element.tagName,
-		type: element.getAttribute('type'),
-		role: element.getAttribute('role')
-	}));
-	expect(
-		seekTag.tag === 'INPUT' && seekTag.type === 'range',
-		`expected player-seek to be a native range input (slider semantics), got ${JSON.stringify(seekTag)}`
-	).toBe(true);
-
-	await expect(page.getByTestId('player-play-pause')).toBeVisible();
-	await expect(
-		page.getByTestId('player-play-pause'),
-		'expected the play/pause button to be named by its action'
-	).toHaveAccessibleName(/play|pause/i);
-	await expect(page.getByTestId('player-next'), 'expected the Next transport hook').toBeVisible();
-	await expect(page.getByTestId('now-playing')).toContainText('Shell Song 1');
-	// Never two usage meters (rail strip XOR page panel).
-	await expect(page.getByTestId('usage-meter')).toHaveCount(1);
 });

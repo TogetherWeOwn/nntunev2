@@ -13,8 +13,6 @@
 use nntune_api::logging::{fields_from_json, Level, LogRecord, Worker, TRACE_HEADER};
 
 const TRACE: &str = "9f3a4c2e1b5d4f6a8c7e9d0b1a2f4e6c";
-/// The fixture instant from the logging standard: `2026-10-15T20:00:00.123Z`.
-const FIXTURE_MILLIS: u64 = 1_792_094_400_123;
 
 #[test]
 fn api_emitter_rejects_cross_worker_events_bad_traces_and_secrets() {

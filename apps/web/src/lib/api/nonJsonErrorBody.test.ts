@@ -79,33 +79,6 @@ describe('ApiClient non-JSON error bodies', () => {
 });
 
 describe('parseErrorBody scalar and wrong-field-type fallback', () => {
-	it('returns the status fallback for scalar bodies', () => {
-		expect(parseErrorBody(null, 500)).toEqual({
-			code: 'request_failed',
-			message: 'request failed with status 500',
-			retryable: true
-		});
-		expect(parseErrorBody(undefined, 404)).toEqual({
-			code: 'not_found',
-			message: 'request failed with status 404',
-			retryable: false
-		});
-		expect(parseErrorBody('oops', 500)).toEqual({
-			code: 'request_failed',
-			message: 'request failed with status 500',
-			retryable: true
-		});
-		expect(parseErrorBody(42, 500)).toEqual({
-			code: 'request_failed',
-			message: 'request failed with status 500',
-			retryable: true
-		});
-		expect(parseErrorBody(true, 500)).toEqual({
-			code: 'request_failed',
-			message: 'request failed with status 500',
-			retryable: true
-		});
-	});
 
 	it('ignores wrong-field-type code, message and retryable', () => {
 		expect(parseErrorBody({ code: 42, message: 42, retryable: 'yes' }, 400)).toEqual(

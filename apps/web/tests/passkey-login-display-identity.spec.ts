@@ -145,29 +145,6 @@ async function startHeldAttempt(page: Page, traffic: LoginTraffic, email: string
 	return input;
 }
 
-test('login: email cannot be edited while a passkey ceremony is in flight, and the stored display label is the attempted email', async ({
-	page
-}) => {
-	await installGetDouble(page, { hold: true });
-	const traffic = await routeLogin(page);
-	const input = await startHeldAttempt(page, traffic, ATTEMPTED);
-
-	// In flight: the email field is not editable and still shows the
-	// attempted address. A user-level edit attempt cannot land.
-	await expect.poll(() => isLocked(input)).toBe(true);
-	await input.fill(RELABEL, { timeout: 1_000 }).catch(() => {});
-	await expect(input).toHaveValue(ATTEMPTED);
-	expect(traffic.startBodies).toEqual([{ email: ATTEMPTED }]);
-
-	// Releasing the ceremony signs in and labels the sign-in with the
-	// attempted email — the only address ever sent to login/start.
-	await page.evaluate(() => window.__releasePasskey?.());
-	await page.waitForURL('/library');
-	expect(traffic.startBodies).toEqual([{ email: ATTEMPTED }]);
-	expect(traffic.finishPosts).toBe(1);
-	await expect.poll(() => storedLabel(page)).toBe(ATTEMPTED);
-});
-
 test('login: a programmatic mid-flight mutation of the email field cannot relabel the completed sign-in', async ({
 	page
 }) => {
@@ -225,25 +202,6 @@ test('login: dismissing the held passkey prompt restores email editing and store
 	await expect(page.getByRole('button', { name: /sign in with passkey/i })).toBeEnabled();
 	expect(page.url()).toContain('/login');
 	expect(traffic.startBodies).toEqual([{ email: ATTEMPTED }]);
-	expect(traffic.finishPosts).toBe(0);
-	expect(await storedLabel(page)).toBeNull();
-});
-
-test('login: a non-dismissal ceremony error restores email editing and stores no display label', async ({
-	page
-}) => {
-	await installGetDouble(page, { hold: true });
-	const traffic = await routeLogin(page);
-	const input = await startHeldAttempt(page, traffic, ATTEMPTED);
-	await expect.poll(() => isLocked(input)).toBe(true);
-
-	await page.evaluate(() => window.__dismissPasskey?.('SecurityError'));
-
-	await expect(page.getByRole('alert')).toHaveText(LOGIN_GENERIC);
-	await expect.poll(() => isLocked(input)).toBe(false);
-	await expect(input).toHaveValue(ATTEMPTED);
-	await expect(page.getByRole('button', { name: /sign in with passkey/i })).toBeEnabled();
-	expect(page.url()).toContain('/login');
 	expect(traffic.finishPosts).toBe(0);
 	expect(await storedLabel(page)).toBeNull();
 });

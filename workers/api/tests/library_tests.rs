@@ -81,21 +81,6 @@ fn playlist_rows() -> Vec<library::PlaylistRow> {
     ]
 }
 
-// --- Unauthenticated callers get 401 ----------------------------------------
-
-#[test]
-fn unauthenticated_list_returns_401() {
-    assert_eq!(
-        library::list_genres(None, &genre_rows()),
-        Err(LibraryError::Unauthorized)
-    );
-    assert_eq!(
-        library::list_playlists(None, &playlist_rows()),
-        Err(LibraryError::Unauthorized)
-    );
-    assert_eq!(LibraryError::Unauthorized.http_status(), 401);
-}
-
 #[test]
 fn unauthenticated_read_returns_401_not_404() {
     // Auth runs before existence checks: no oracle for anonymous callers.

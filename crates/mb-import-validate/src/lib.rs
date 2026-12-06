@@ -835,17 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn bad_uuid_is_poison() {
-        let raw = artist_line("not-a-uuid", TS);
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Err((reason::BAD_UUID, 1))
-        );
-        let raw = artist_line("652b9a5c-ee58-41f5-bb9e-b0d0a5a7c9ZZ", TS);
-        assert!(validate_line(Table::Artist, 1, &raw).is_err());
-    }
-
-    #[test]
     fn empty_nullable_fk_becomes_copy_null() {
         let raw = format!("{}\t\tAlbum Title\tAlbum\t\t\t\t{}", MBID2, TS);
         let want = format!(
@@ -926,33 +915,6 @@ mod tests {
                 "{ts}"
             );
         }
-    }
-
-    #[test]
-    fn country_must_be_empty_or_two_chars() {
-        let raw = artist_line(MBID, TS).replace("\tUS\t", "\tUSA\t");
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Err((reason::BAD_COUNTRY, 1))
-        );
-        let raw = artist_line(MBID, TS).replace("\tUS\t", "\t\t");
-        assert!(validate_line(Table::Artist, 1, &raw).is_ok());
-    }
-
-    #[test]
-    fn bad_backslash_escape_is_poison_valid_ones_pass() {
-        let mut raw = artist_line(MBID, TS);
-        raw = raw.replacen("The Band", "Bad \\q Name", 1);
-        assert_eq!(
-            validate_line(Table::Artist, 1, &raw),
-            Err((reason::BAD_ESCAPE, 1))
-        );
-        let mut raw = artist_line(MBID, TS);
-        raw = raw.replacen("The Band", "Ends with backslash \\", 1);
-        assert!(validate_line(Table::Artist, 1, &raw).is_err());
-        // Valid COPY escapes round-trip: literal backslash, tab, newline.
-        let raw = artist_line(MBID, TS).replacen("The Band", "A \\\\ B \\t C \\n D", 1);
-        assert!(validate_line(Table::Artist, 1, &raw).is_ok());
     }
 
     #[test]

@@ -10,8 +10,6 @@ use nntune_subsonic::library::{
 };
 use nntune_subsonic::{AuthStore, Identity, MemStore};
 
-const KEY: &str = "apiKey=test-key-1&v=1.16.1&c=t";
-
 /// Store with a caller-supplied index timestamp and an empty catalogue.
 /// Sampling and history delegate to the real empty store so the seam carries
 /// no reimplemented shuffle or refusal text.

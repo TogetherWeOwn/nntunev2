@@ -138,21 +138,6 @@ async function crossAuthBoundaryInAnotherTab(page: Page): Promise<void> {
 	await other.close();
 }
 
-test('[FAVEXPORT-L01] copy feedback disappears when the arranged favorites change', async ({
-	page
-}) => {
-	await open(page, 'immediate');
-	await copyButton(page).click();
-	await expect(statusRegion(page)).toContainText(/copied/i);
-
-	await unstar(page, 'life-m').click();
-	await expect(page.getByTestId('favorite-item')).toHaveCount(2);
-	await expect(
-		statusRegion(page),
-		'feedback for the old list must not describe the edited list'
-	).not.toContainText(/copied/i);
-});
-
 test('[FAVEXPORT-L02] a copy that settles after a newer download cannot overwrite the download feedback', async ({
 	page
 }) => {

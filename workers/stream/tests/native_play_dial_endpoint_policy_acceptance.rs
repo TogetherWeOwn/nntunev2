@@ -51,13 +51,13 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nntune_core::nntp::NntpConfig;
 use nntune_core::pinned_transport::{
@@ -66,7 +66,7 @@ use nntune_core::pinned_transport::{
 use nntune_stream::cache::ContentCache;
 use nntune_stream::grant;
 use nntune_stream::meter::MemoryMeter;
-use nntune_stream::nntp::{NntpClient, NntpError, UpstreamTimeouts};
+use nntune_stream::nntp::{NntpClient, UpstreamTimeouts};
 use nntune_stream::play::{play_with_timeouts, PlayError, PlayInput, StreamPool};
 use nntune_stream::pool::Pool;
 use nntune_stream::yenc::{self, PartSpec};
@@ -77,14 +77,6 @@ const NOW_UNIX: u64 = 1_700_000_000;
 const EXP_UNIX: u64 = NOW_UNIX + 900;
 const CIPHER_KEY: u8 = 0x5A;
 const PORT_CODE: &str = "transport_port_not_allowed";
-/// RFC 5737 TEST-NET-1: documentation range, never a real provider; a
-/// dial to it can only fail at the network layer, so any fast, coded
-/// refusal must come from endpoint policy, not the peer.
-const TEST_NET_HOST: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 7);
-
-fn short_timeouts() -> UpstreamTimeouts {
-    UpstreamTimeouts::new(Duration::from_millis(600), Duration::from_millis(300))
-}
 
 /// Every public rendering of a play failure, same idea.
 fn play_rendering(err: &PlayError) -> String {
@@ -94,34 +86,6 @@ fn play_rendering(err: &PlayError) -> String {
         err.api_error().code,
         err.pool_error_code()
     )
-}
-
-fn connect_err(addr: &SocketAddr) -> (NntpError, Duration) {
-    let started = Instant::now();
-    let err = match NntpClient::connect_with_timeouts(addr, short_timeouts()) {
-        Ok(_) => panic!("dialing {addr} must fail in this harness, not connect"),
-        Err(err) => err,
-    };
-    (err, started.elapsed())
-}
-
-/// This host's primary non-loopback IPv4 address. UDP `connect` only
-/// selects a route (no traffic is sent), so this works without any
-/// reachable peer.
-fn nonloopback_local_ipv4() -> Ipv4Addr {
-    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind route-probe socket");
-    sock.connect((TEST_NET_HOST, 9))
-        .expect("UDP connect must select a route");
-    match sock.local_addr().expect("route-probe local addr").ip() {
-        IpAddr::V4(ip) => {
-            assert!(
-                !ip.is_loopback() && !ip.is_unspecified(),
-                "route probe must yield a non-loopback local address, got {ip}"
-            );
-            ip
-        }
-        other => panic!("route probe must yield IPv4 in this harness, got {other}"),
-    }
 }
 
 /// A counting NNTP-ish server: accepts, greets `200`, answers one `BODY`
@@ -248,28 +212,6 @@ fn acknowledged_plaintext_lifts_tls_only_port_allowlist_still_applies() {
             "unacknowledged plaintext on port {port} must be a TLS refusal"
         );
     }
-}
-
-/// One-shot loopback stub: `greeting` decides what (if anything) the
-/// peer hears on connect. Accepts exactly one connection.
-fn spawn_loopback_peer(greeting: Option<&'static [u8]>) -> (SocketAddr, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback peer");
-    let addr = listener.local_addr().expect("loopback peer addr");
-    let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept loopback peer");
-        if let Some(bytes) = greeting {
-            let _ = stream.write_all(bytes);
-        }
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut buf = [0u8; 256];
-        loop {
-            match stream.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-    });
-    (addr, handle)
 }
 
 /// A small valid single-segment track (multipart-shaped yEnc, whole-file

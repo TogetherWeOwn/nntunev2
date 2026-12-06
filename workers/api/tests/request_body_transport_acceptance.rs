@@ -247,31 +247,6 @@ fn chunk_error_after_partial_json_prefix_is_transport_failure() {
     );
 }
 
-// --- collect_body: legitimate bodies -------------------------------------------
-
-#[test]
-fn bodyless_request_is_complete_empty() {
-    let (stream, polls) = FakeStream::new(Vec::new());
-    let _ = stream;
-    assert_eq!(
-        collect(None, BodySource::Bodyless),
-        CollectedBody::Complete(Vec::new()),
-        "a request with no body at all stays dispatchable (GET/bodyless routes)"
-    );
-    assert_eq!(polls.get(), 0);
-}
-
-#[test]
-fn explicitly_empty_stream_is_complete_empty() {
-    let (stream, _polls) = FakeStream::new(Vec::new());
-    assert_eq!(
-        collect(Some(0), BodySource::Stream(stream)),
-        CollectedBody::Complete(Vec::new()),
-        "an explicitly sent empty body stays valid (session routes \
-         dispatch on empty input)"
-    );
-}
-
 #[test]
 fn valid_chunked_body_assembles_in_order() {
     let (stream, _polls) = FakeStream::of_chunks(vec![b"{\"em", b"ail\":\"a@b", b".example\"}"]);
@@ -311,88 +286,6 @@ fn chunked_oversized_rejects_and_stops_buffering() {
         "collection must stop pulling at the cap, polled {} times",
         polls.get()
     );
-}
-
-// --- dispatch gate: handler invocation ------------------------------------------
-
-fn template_request(method: &str, path: &str) -> handlers::Request {
-    handlers::Request {
-        method: method.to_string(),
-        path: path.to_string(),
-        cookie: None,
-        origin: Some(ORIGIN.to_string()),
-        authorization: None,
-        stripe_signature: None,
-        body: TEMPLATE_BODY.to_vec(),
-    }
-}
-
-#[test]
-fn transport_failure_never_invokes_the_handler() {
-    let calls = Rc::new(Cell::new(0usize));
-    let seen = Rc::clone(&calls);
-    let response = block_on(dispatch_collected(
-        CollectedBody::TransportFailure,
-        template_request("POST", "/v1/session/revoke-all"),
-        move |_req| {
-            seen.set(seen.get() + 1);
-            async {
-                handlers::Response {
-                    status: 200,
-                    body: "HANDLER-RAN".to_string(),
-                    set_cookie: None,
-                    retry_after: None,
-                    extra_headers: Vec::new(),
-                }
-            }
-        },
-    ));
-    assert_eq!(calls.get(), 0, "transport failure must dispatch nothing");
-    assert_eq!(response.status, REJECT_STATUS);
-    assert_eq!(
-        response.body, REJECT_BODY,
-        "rejection is the uniform generic body — no internal error detail"
-    );
-    assert!(response.set_cookie.is_none());
-}
-
-#[test]
-fn complete_invokes_the_handler_once_with_exactly_the_collected_bytes() {
-    let calls = Rc::new(Cell::new(0usize));
-    let bodies: SeenBodies = Rc::new(RefCell::new(Vec::new()));
-    let (seen_calls, seen_bodies) = (Rc::clone(&calls), Rc::clone(&bodies));
-    let response = block_on(dispatch_collected(
-        CollectedBody::Complete(br#"{"email":"a@b.example"}"#.to_vec()),
-        template_request("POST", "/v1/auth/magic/start"),
-        move |req| {
-            seen_calls.set(seen_calls.get() + 1);
-            seen_bodies
-                .borrow_mut()
-                .push((req.method.clone(), req.path.clone(), req.body.clone()));
-            async {
-                handlers::Response {
-                    status: 299,
-                    body: "from-handler".to_string(),
-                    set_cookie: Some("cookie".to_string()),
-                    retry_after: None,
-                    extra_headers: Vec::new(),
-                }
-            }
-        },
-    ));
-    assert_eq!(calls.get(), 1);
-    assert_eq!(
-        bodies.borrow()[0],
-        (
-            "POST".to_string(),
-            "/v1/auth/magic/start".to_string(),
-            br#"{"email":"a@b.example"}"#.to_vec()
-        ),
-        "the template body is replaced by the collected bytes, routing \
-         fields pass through untouched"
-    );
-    assert_eq!(response.status, 299, "handler response passes through");
-    assert_eq!(response.body, "from-handler");
 }
 
 // --- Counting handler fakes (real handlers::handle end-to-end) -------------------

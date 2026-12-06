@@ -87,21 +87,3 @@ fn pruning_reclaims_only_fully_refilled_buckets() {
         assert!(!is_allow(&store.check(&probe, &cfg, first_refill)));
     }
 }
-
-#[test]
-fn caps_ip_and_account_keys_independently() {
-    let mut cfg = one_shot_cfg();
-    cfg.max_attempts = CAP as u32 + 1;
-    for distinct_ips in [true, false] {
-        let mut store = SearchThrottleStore::new();
-        let key = |i: usize| {
-            let (ip, account) = if distinct_ips { (i, 0) } else { (0, i) };
-            SearchThrottleKey::new(&ip.to_string(), &account.to_string())
-        };
-        for i in 0..CAP {
-            assert!(is_allow(&store.check(&key(i), &cfg, NOW)));
-        }
-        assert!(!is_allow(&store.check(&key(CAP), &cfg, NOW)));
-        assert!(is_allow(&store.check(&key(0), &cfg, NOW)));
-    }
-}

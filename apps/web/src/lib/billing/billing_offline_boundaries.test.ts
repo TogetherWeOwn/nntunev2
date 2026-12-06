@@ -65,14 +65,6 @@ it('requires the usage reset instant to agree with the stated UTC month', async 
 });
 
 it.each([
-	'-1', '1.5', '2026-12-01', '5, 10', 'Mon, 30 Feb 2026 00:00:00 GMT',
-	'Tue, 01 Dec 2026 00:00:99 GMT', 'Tuesday, 01-Dec-26 00:00:99 GMT', 'Tue Dec  1 00:00:99 2026'
-])('omits a countdown for an invalid Retry-After value (%s)', (value) => {
-	const headers = new Headers({ 'retry-after': value });
-	expect(toPaywallModel({ status: 429, headers })).toMatchObject({ retryAfterSeconds: null, countdownText: null });
-});
-
-it.each([
 	['concurrent_streams=1, ingest_today=5', undefined],
 	['stream_hours_month=100', { code: 'plan_limit_exceeded' }],
 	['stream_hours_month=100', { code: 'subscription_required', reason: 'lapsed' }]

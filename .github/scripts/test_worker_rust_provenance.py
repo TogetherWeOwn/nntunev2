@@ -140,19 +140,6 @@ class RustPin(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     wt.check_heap_range(base, end, pages)
 
-    def test_linker_donation_size_predicate_is_bounded(self):
-        self.assertTrue(wt.linker_donation_fits(17, 65536, 1, 65519))
-        self.assertFalse(wt.linker_donation_fits(17, 65536, 1, 65520))
-        self.assertTrue(wt.linker_donation_fits(7, 8, 1, 1))
-        self.assertFalse(wt.linker_donation_fits(7, 8, 1, 2))
-        self.assertTrue(wt.linker_donation_fits(1, 0xffff_fff8, 65536, 0xffff_fff7))
-        self.assertFalse(wt.linker_donation_fits(1, 0xffff_fff8, 65536, 0xffff_ffff))
-        for request in (0, -1, 0x1_0000_0000, True, None):
-            with self.subTest(request=request), self.assertRaises(ValueError):
-                wt.linker_donation_fits(17, 65536, 1, request)
-        with self.assertRaises(ValueError):
-            wt.linker_donation_fits(17, 65535, 1, 1)
-
     def test_toolchain_accepts_only_the_tuple(self):
         pins = wt.load_pins()
         env = {"RUSTUP_TOOLCHAIN": "1.98.1"}

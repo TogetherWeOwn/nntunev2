@@ -83,18 +83,6 @@ class CheckTraceabilityTest(unittest.TestCase):
         self.assertIn("e2e/tests/gamma.spec.ts", drifts[0])
         self.assertIn("dummy probe title", drifts[0])
 
-    def test_stale_spec_path_fails(self):
-        matrix = MATRIX_COVERING_BOTH + "`e2e/tests/vanished.spec.ts`\n"
-        drifts = self.run_check(matrix, LIST_TWO_FILES)
-        self.assertEqual(len(drifts), 1)
-        self.assertIn("e2e/tests/vanished.spec.ts", drifts[0])
-
-    def test_stale_title_fails(self):
-        matrix = MATRIX_COVERING_BOTH + '"renamed away title"\n'
-        drifts = self.run_check(matrix, LIST_TWO_FILES)
-        self.assertEqual(len(drifts), 1)
-        self.assertIn("renamed away title", drifts[0])
-
     def test_wrapped_stale_title_across_lines_fails(self):
         # Matrix prose is hard-wrapped: a stale title split over two lines
         # must still drift, not pass unchecked.

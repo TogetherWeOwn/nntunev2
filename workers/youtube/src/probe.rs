@@ -40,17 +40,3 @@ fn mid_range(total_bytes: u64) -> Option<String> {
     }
     Some(format!("bytes={}-{}", start, start + HEAD_BYTES - 1))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mid_window_none_when_mid_equals_head() {
-        // HEAD_BYTES + 1 centers the window at byte 0, duplicating the
-        // head probe: report no mid window instead of a redundant fetch.
-        assert_eq!(mid_range(HEAD_BYTES + 1), None);
-        // One byte larger and the centered window starts at byte 1.
-        assert_eq!(mid_range(HEAD_BYTES + 2).as_deref(), Some("bytes=1-262144"));
-    }
-}

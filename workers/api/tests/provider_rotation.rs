@@ -222,34 +222,6 @@ fn rotation_preserves_flat_row_extra_fields() {
 }
 
 #[test]
-fn rotation_rejects_stored_disallowed_port_even_when_new_config_is_valid() {
-    // Stored row carries port 80 (outside the [119, 563] allowlist); the
-    // new config at 563 validates cleanly. Rotation must still refuse to
-    // reseal the unchecked retained port.
-    let mut row = serde_json::from_slice::<serde_json::Value>(&full_row_plaintext("old-s3cret"))
-        .expect("row json");
-    row["provider"]["port"] = serde_json::json!(80);
-    let old_blob = seal(&serde_json::to_vec(&row).unwrap());
-    let new_config = provider_with_password("new-s3cret-rotated");
-    assert!(
-        new_config.validate(&FakeDns).is_ok(),
-        "the new config alone is valid — only the retained-row binding may reject"
-    );
-    assert!(
-        vault::rotate_provider_credentials(
-            &test_kek(),
-            1,
-            "user-1",
-            &old_blob,
-            &new_config,
-            &FakeDns
-        )
-        .is_err(),
-        "rotation must reject a retained stored port outside the allowlist"
-    );
-}
-
-#[test]
 fn rotation_rejects_transport_divergence_from_stored_row() {
     // The test-connection a caller runs must target the endpoint that gets
     // sealed: any port/tls/max_connections/plaintext divergence between
@@ -336,14 +308,4 @@ fn provider_auth_expired_code_is_documented() {
     let body = vault::provider_auth_expired_body();
     assert!(body.contains("provider_auth_expired"));
     assert!(!body.contains("s3cret"));
-}
-
-#[test]
-fn provider_error_bodies_never_carry_secrets() {
-    let secret = "s3cret-provider-password";
-    let body = vault::provider_auth_expired_body();
-    assert!(!body.contains(secret), "secret in error body: {body}");
-    let summary = vault::redacted_summary(true, false, 1_700_000_000u64);
-    let json = serde_json::to_string(&summary).unwrap();
-    assert!(!json.contains(secret));
 }

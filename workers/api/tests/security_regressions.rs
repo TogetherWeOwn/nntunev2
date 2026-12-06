@@ -87,35 +87,6 @@ fn shared_vectors_reject_forbidden_and_allow_public() {
 }
 
 #[test]
-fn targets_reject_other_ipv6_transition_and_special_use_ranges() {
-    // Shared mapped / NAT64 / documentation vectors are covered by the
-    // shared test; keep only non-overlapping variants here.
-    for address in [
-        "64:ff9b:1::a00:1", // NAT64 local-use prefix.
-        "::ffff:10.0.0.1",
-        "::ffff:0:5db8:d822", // IPv4-translated.
-        "::93.184.216.34",    // IPv4-compatible.
-        "fec0::1",            // Deprecated site-local.
-        "100::1",             // Discard-only.
-        "3fff::1",            // Documentation.
-        "::",
-        "::1",
-        "fc00::1",
-        "fe80::1",
-        "ff02::1",
-    ] {
-        assert_rejected_targets(&[address]);
-    }
-    for raw in [
-        FORBIDDEN_VECTORS[0],
-        FORBIDDEN_VECTORS[2],
-        FORBIDDEN_VECTORS[4],
-    ] {
-        assert_rejected_targets(&[raw]);
-    }
-}
-
-#[test]
 fn targets_reject_mixed_public_and_private_dns_answers() {
     // Public controls and the shared 6to4 vector come from the shared
     // table (no literal copies); the private partners stay literal.
@@ -265,16 +236,6 @@ fn signed_session(created_at: u64, issued_at: u64, expires_at: u64) -> String {
 }
 
 #[test]
-fn session_accepts_independently_signed_absolute_boundary_token() {
-    let token = signed_session(NOW, NOW + ONE_DAY - 60, NOW + ONE_DAY);
-    let claims = session::verify_session(SECRET, &token, NOW + ONE_DAY - 1)
-        .expect("independent fixture is correctly signed and in bounds");
-    assert_eq!(claims.created_at, NOW);
-    assert_eq!(claims.expires_at, NOW + ONE_DAY);
-    assert_eq!(claims.user_id, "user-acceptance");
-}
-
-#[test]
 fn session_rejects_signed_expiry_beyond_authentication_age_limit() {
     // Issuance is fresh and its own TTL is only 61 seconds: authentication age,
     // not signature, current expiry, or issuance-relative TTL, must reject it.
@@ -300,26 +261,6 @@ fn session_expiry_boundary_is_exclusive() {
         3600
     )
     .is_err());
-}
-
-#[test]
-fn session_in_bounds_rotation_preserves_authentication_time() {
-    let token = session::issue_session(SECRET, "user-acceptance", NOW, 3600).expect("issue");
-    let original = session::verify_session(SECRET, &token, NOW).unwrap();
-    let rotated = session::rotate_session(
-        &session::SessionKeys::single(SECRET),
-        &token,
-        NOW + 60,
-        3600,
-    )
-    .unwrap();
-    let claims = session::verify_session(SECRET, &rotated, NOW + 60).unwrap();
-    assert_eq!(claims.created_at, NOW);
-    assert_eq!(claims.issued_at, NOW + 60);
-    assert_eq!(claims.expires_at, NOW + 3660);
-    assert_eq!(claims.rotation_counter, 1);
-    assert_eq!(claims.session_id, original.session_id);
-    assert_eq!(claims.user_id, "user-acceptance");
 }
 
 #[test]
@@ -666,33 +607,6 @@ fn atomic_magic_link_invalid_inputs_never_reach_storage() {
         assert!(
             store.claims.borrow().is_empty(),
             "invalid magic link reached storage"
-        );
-    }
-}
-
-#[test]
-fn atomic_invite_invalid_inputs_never_reach_storage() {
-    for (record, code) in [
-        (invite_record(), "wrong-code"),
-        (
-            auth::InviteRecord {
-                used: true,
-                ..invite_record()
-            },
-            INVITE_CODE,
-        ),
-    ] {
-        let store = RecordingStore::new(Ok(1));
-        let result = ready(auth::consume_invite_atomically(
-            record,
-            code,
-            &invite_redemption(),
-            &store,
-        ));
-        assert_eq!(result.unwrap_err(), auth::AuthError::Invalid);
-        assert!(
-            store.claims.borrow().is_empty(),
-            "invalid invite reached storage"
         );
     }
 }

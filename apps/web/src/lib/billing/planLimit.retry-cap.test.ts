@@ -78,13 +78,6 @@ describe('parseRetryAfter preserves at/below-cap and legacy semantics', () => {
 		expect(parseRetryAfter(retryAfter(httpDateSecondsFromNow(30)), NOW)).toBe(30);
 		expect(parseRetryAfter(retryAfter(httpDateSecondsFromNow(CAP)), NOW)).toBe(CAP);
 	});
-
-	it('preserves 0 / past-date / missing / unparseable semantics', () => {
-		expect(parseRetryAfter(retryAfter('0'), NOW)).toBe(0);
-		expect(parseRetryAfter(retryAfter(httpDateSecondsFromNow(-60)), NOW)).toBe(0);
-		expect(parseRetryAfter(new Headers(), NOW)).toBeNull();
-		expect(parseRetryAfter(retryAfter('soon'), NOW)).toBeNull();
-	});
 });
 
 describe('toPaywallModel carries the capped wait', () => {

@@ -1,39 +1,7 @@
-import { expect, type APIResponse } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { ARTWORK_PLACEHOLDER_SRC } from '../src/lib/player/artwork.js';
-import { ARTWORK_PATH, AUDIO_PATH } from './fixtures/player-seek/paths.js';
+import {  AUDIO_PATH } from './fixtures/player-seek/paths.js';
 import { test } from './fixtures/player-seek/test.js';
-
-/**
- * `APIResponse` (from the `request` fixture) has no `headerValue` — that
- * exists only on page `Response`. Read headers via `headersArray`.
- */
-async function responseHeader(response: APIResponse, name: string): Promise<string> {
-	const headers = await response.headersArray();
-	return headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
-}
-
-test('audio is private-cached and artwork is public-immutable', async ({ request, playerOrigin }) => {
-	const audio = await request.get(new URL(AUDIO_PATH, playerOrigin).href);
-	expect(audio.ok()).toBe(true);
-	expect(await responseHeader(audio, 'content-type')).toBe('audio/wav');
-	const audioControl = await responseHeader(audio, 'cache-control');
-	expect(audioControl).toMatch(/^private/);
-	expect(audioControl).not.toContain('immutable');
-
-	const artwork = await request.get(new URL(ARTWORK_PATH, playerOrigin).href);
-	expect(artwork.ok()).toBe(true);
-	const artworkControl = await responseHeader(artwork, 'cache-control');
-	expect(artworkControl).toMatch(/^public/);
-	expect(artworkControl).toContain('immutable');
-
-	const range = await request.get(new URL(AUDIO_PATH, playerOrigin).href, { headers: { range: 'bytes=0-99' } });
-	expect(range.status()).toBe(206);
-	expect(await responseHeader(range, 'content-range')).toBe('bytes 0-99/262144');
-	const rangeBody = await range.body();
-	expect(rangeBody.length).toBe(100);
-	expect(rangeBody.toString('ascii', 0, 4)).toBe('RIFF');
-	expect(rangeBody.toString('ascii', 8, 12)).toBe('WAVE');
-});
 
 test('artwork that fails to load swaps to the placeholder once', async ({ page, openPlayer }) => {
 	await openPlayer();

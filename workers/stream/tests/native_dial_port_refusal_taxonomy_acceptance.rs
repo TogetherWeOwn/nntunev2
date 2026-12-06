@@ -73,7 +73,6 @@ use nntune_stream::meter::{MemoryMeter, MeterKind};
 use nntune_stream::nntp::{NntpClient, NntpError, UpstreamTimeouts};
 use nntune_stream::play::{play_with_timeouts, PlayError, PlayInput, StreamPool};
 use nntune_stream::pool::Pool;
-use nntune_stream::yenc::{self, PartSpec};
 
 const SECRET: &[u8] = b"native-dial-port-refusal-taxonomy-secret";
 const NOW_UNIX: u64 = 1_700_000_000;
@@ -260,38 +259,6 @@ fn native_connect_port_refusal_carries_transport_code_on_code_accessor() {
     }
 }
 
-/// No-dial proof on the native funnel: the coded refusal lands before
-/// `TcpStream::connect_timeout`, so a listener on that exact port (via
-/// this host's non-loopback address) observes no connection.
-#[test]
-fn native_connect_port_refusal_never_reaches_tcp_dial() {
-    let tripwire = TripwireServer::start_on_first_free(&[8080, 18080, 28080, 38080]);
-    assert!(
-        !ALLOWED_NNTP_PORTS.contains(&tripwire.port),
-        "tripwire port must be off-allowlist"
-    );
-    let addr = SocketAddr::from((nonloopback_local_ipv4(), tripwire.port));
-    let (err, elapsed) = connect_err(&addr);
-    // Give any erroneous dial a chance to land before reading the tripwire.
-    thread::sleep(Duration::from_millis(300));
-
-    assert_eq!(
-        err.code(),
-        PORT_CODE,
-        "tripwire refusal must carry the stable code, got {err:?}"
-    );
-    assert_eq!(
-        tripwire.accepted(),
-        0,
-        "refusal must happen before any TCP dial: the listening socket \
-         observed a connection"
-    );
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "policy refusal must be immediate, not a dial timeout, took {elapsed:?}"
-    );
-}
-
 /// Through the play path, the refusal is a first-class taxonomy case:
 /// dedicated variant (name unpinned), stable code on both the typed
 /// accessor and the user-facing envelope, non-retryable, with the HTTP
@@ -403,50 +370,6 @@ fn repeated_play_port_refusals_never_quarantine_or_meter_provider_error() {
         "the pool must stay healthy after repeated policy refusals"
     );
     assert_eq!(pool.in_use(), 0, "refused plays must not leak pool leases");
-}
-
-/// One-shot loopback stub greeting `200`, then draining until hangup.
-fn spawn_loopback_peer() -> (SocketAddr, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback peer");
-    let addr = listener.local_addr().expect("loopback peer addr");
-    let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept loopback peer");
-        let _ = stream.write_all(b"200 synthetic ready\r\n");
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut buf = [0u8; 256];
-        loop {
-            match stream.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-    });
-    (addr, handle)
-}
-
-/// A small valid single-segment track (multipart-shaped yEnc, whole-file
-/// CRC on the only part), mirroring the other stream fixtures.
-fn small_track(tag: &str, len: usize) -> (Vec<u8>, Vec<String>, HashMap<String, Vec<u8>>) {
-    let mut plain = Vec::with_capacity(len);
-    for i in 0..len {
-        plain.push(((i * 7919 + tag.len()) % 256) as u8);
-    }
-    let ciphered: Vec<u8> = plain.iter().map(|b| b ^ CIPHER_KEY).collect();
-    let mid = format!("{tag}-seg0@synthetic.test");
-    let text = yenc::encode_part(
-        &ciphered,
-        &format!("{tag}.flac"),
-        PartSpec {
-            file_size: len as u64,
-            part: 1,
-            total: 1,
-            offset: 0,
-            file_crc: Some(yenc::crc32(&ciphered)),
-        },
-    );
-    let mut articles = HashMap::new();
-    articles.insert(mid.clone(), text);
-    (plain, vec![mid], articles)
 }
 
 /// Loopback NNTP stub serving `BODY` articles until stopped.

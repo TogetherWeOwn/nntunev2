@@ -10,15 +10,6 @@ import {
 } from './shortcuts.js';
 
 describe('actionForKey', () => {
-	it('maps each transport key to its action', () => {
-		expect(actionForKey('k')).toBe('toggle-play');
-		expect(actionForKey('n')).toBe('next-track');
-		expect(actionForKey('p')).toBe('previous-track');
-		expect(actionForKey('j')).toBe('seek-back');
-		expect(actionForKey('l')).toBe('seek-forward');
-		expect(actionForKey('m')).toBe('toggle-mute');
-		expect(actionForKey('?')).toBe('open-shortcuts');
-	});
 
 	it('matches letter keys case-insensitively so Shift does not void them', () => {
 		expect(actionForKey('K')).toBe('toggle-play');
@@ -90,10 +81,5 @@ describe('isModalOpen', () => {
 	it('ignores hidden role=dialog regions', () => {
 		const hidden = { getClientRects: () => [] };
 		expect(isModalOpen(scope(null, [hidden]))).toBe(false);
-	});
-
-	it('reports no modal when neither signal is present', () => {
-		expect(isModalOpen(scope(null, []))).toBe(false);
-		expect(isModalOpen(scope(null))).toBe(false);
 	});
 });

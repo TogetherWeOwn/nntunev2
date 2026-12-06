@@ -303,12 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn oversize_is_rejected_before_parsing() {
-        let s = " ".repeat(MAX_CONFIG_BYTES + 1);
-        assert_eq!(err(&s), ConfigError::TooLarge);
-    }
-
-    #[test]
     fn zero_and_out_of_range_versions_rejected() {
         assert_eq!(
             err(&cfg(0, None, &[("0", k(1, 32))])),

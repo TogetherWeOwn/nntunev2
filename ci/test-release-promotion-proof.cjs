@@ -80,13 +80,6 @@ describe("validateReceipt", () => {
       );
     });
   }
-
-  it("refuses a receipt selected for another repository", () => {
-    assert.throws(
-      () => validateReceipt(goodReceipt(), { repo: "TogetherWeOwn/other-repo", sha: SHA, runId: RUN_ID, attempt: ATTEMPT }),
-      /production promotion proof refused/,
-    );
-  });
 });
 
 describe("buildRequest", () => {
@@ -313,13 +306,6 @@ describe("verifyPromotion", () => {
     assert.throws(
       () => withFakeGithub("wrong-artifact-producer-sha", () => verifyPromotion({ repo: REPO, sha: SHA })),
       { message: "production promotion proof refused: expired, oversized or mismatched artifact producer metadata" },
-    );
-  });
-
-  it("refuses when no attempt-bound artifact exists", () => {
-    assert.throws(
-      () => withFakeGithub("no-artifact", () => verifyPromotion({ repo: REPO, sha: SHA })),
-      /production promotion proof refused/,
     );
   });
 

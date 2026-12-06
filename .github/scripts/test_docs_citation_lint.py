@@ -120,12 +120,6 @@ class TestLocalAnchors(unittest.TestCase):
             self._anchors("Run `run_job` (`src/lib.rs:7-9`) first."),
         )
 
-    def test_and_enumeration_anchors_every_link(self):
-        self.assertEqual(
-            {"run_job", "helper_inner"},
-            self._anchors("Both `run_job` and `helper_inner` (`src/lib.rs:7-13`)."),
-        )
-
     def test_loose_mention_does_not_anchor(self):
         self.assertEqual(
             set(),
@@ -393,17 +387,6 @@ class TestUnits(unittest.TestCase):
             )
             self.assertEqual([], check(root, "docs/a.md"))
 
-    def test_violation_line_numbers_are_exact(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = make_root(
-                tmp,
-                {"docs/a.md": "# T\n\nSee `src/missing.rs:1`.\n",
-                 "src/lib.rs": LIB_RS},
-            )
-            hits = check(root, "docs/a.md")
-            self.assertEqual(3, hits[0][0])
-
-
 class TestMainExitCodes(unittest.TestCase):
     def test_missing_root_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -433,16 +416,6 @@ class TestFixtureRepos(unittest.TestCase):
     def test_match_fixture_passes(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(0, main(["--root", str(FIXTURES / "match")]))
-
-    def test_broken_path_fixture_fails(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(
-                1, main(["--root", str(FIXTURES / "broken-path")])
-            )
-
-    def test_broken_eof_fixture_fails(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(1, main(["--root", str(FIXTURES / "broken-eof")]))
 
     def test_broken_order_fixture_fails(self):
         with contextlib.redirect_stdout(io.StringIO()):

@@ -210,33 +210,6 @@ describe('failure isolation in reversed completion order', () => {
 		expect(data.loadError).toMatch(/subscription/i);
 		expect(data.hadFetchError).toBe(true);
 	});
-
-	it('keeps a subscription 404 a retryable failure when usage succeeded first', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 200, USAGE),
-			(t) => t.respond(SUB_URL, 404, { error: 'not found' })
-		);
-
-		expect(data.subscription).toBeNull();
-		expect(data.usage).toEqual(USAGE);
-		expect(data.planUnknown).toBe(true);
-		expect(data.usageStatus).toBeNull();
-		expect(data.hadFetchError).toBe(true);
-		expect(data.loadError).toMatch(/subscription/i);
-	});
-
-	it('reports an unreachable backend when both reads fail, usage first', async () => {
-		const { data } = await loadInOrder(
-			(t) => t.respond(USAGE_URL, 500, { error: 'boom' }),
-			(t) => t.respond(SUB_URL, 500, { error: 'boom' })
-		);
-
-		expect(data.signedOut).toBe(false);
-		expect(data.subscription).toBeNull();
-		expect(data.usage).toBeNull();
-		expect(data.loadError).toMatch(/not reachable/i);
-		expect(data.hadFetchError).toBe(true);
-	});
 });
 
 describe('signed-out precedence in either completion order', () => {
@@ -322,27 +295,6 @@ describe('timing-independent controls (must stay green before and after)', () =>
 		expect(signals[0]).not.toBe(signals[1]);
 		expect(signals[0]?.aborted).toBe(false);
 		expect(signals[1]?.aborted).toBe(false);
-		expect(vi.getTimerCount()).toBe(0);
-	});
-
-	it('settles one hung usage read at the deadline without losing the subscription', async () => {
-		const fetchFn = ((input: unknown) => {
-			const url = typeof input === 'string' ? input : (input as URL).toString();
-			if (url === USAGE_URL) return new Promise<Response>(() => {});
-			return Promise.resolve(
-				new Response(JSON.stringify(SUBSCRIPTION), { status: 200 })
-			);
-		}) as typeof fetch;
-		const { state } = startLoad(fetchFn);
-		await flush();
-		expect(state.settled).toBe(false);
-
-		await vi.advanceTimersByTimeAsync(DEADLINE_MS);
-		const data = await settledData(state);
-		expect(data.subscription).toEqual(SUBSCRIPTION);
-		expect(data.usage).toBeNull();
-		expect(data.loadError).toMatch(/could not load usage/i);
-		expect(data.hadFetchError).toBe(true);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 

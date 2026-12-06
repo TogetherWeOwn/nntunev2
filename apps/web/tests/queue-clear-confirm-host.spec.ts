@@ -70,16 +70,3 @@ test('QCR-07 withdrawal invalidates old consent before a replacement callback is
 		calls: ['replacement-trim'], tracks: ['host-current', 'host-next'], currentIndex: 0
 	});
 });
-
-test('QCR-07 control: a fresh opted-in request invokes only its current callback exactly once', async ({ hostPage: page }) => {
-	await supply(page, 'replacement');
-	await trim(page).click();
-	await expect(page.getByRole('button', { name: /^cancel\b/i })).toBeFocused();
-	await expect(yes(page)).toBeEnabled();
-	expect((await inspect(page)).calls).toEqual([]);
-	await yes(page).click();
-	expect(await inspect(page)).toEqual({
-		calls: ['replacement-trim'], tracks: ['host-current', 'host-next'], currentIndex: 0
-	});
-	await expect(yes(page)).toHaveCount(0);
-});

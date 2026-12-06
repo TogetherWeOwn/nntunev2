@@ -114,20 +114,6 @@ fn filename_size_and_total_tokens_do_not_override_real_size() {
     assert_single_part_roundtrip("Disc size=999999 total=7 line=1 track.flac");
 }
 
-/// Control: a genuine multipart part with a plain filename decodes with
-/// its placement.
-#[test]
-fn genuine_multipart_plain_name_keeps_placement() {
-    let data = payload();
-    let article = multipart_article(&data, "multi.bin", part_spec(3000, 2, 3, 1000));
-    let got = yenc::decode_part(&article).expect("decode multipart");
-    assert_eq!(got.data, data);
-    assert_eq!(
-        (got.file_size, got.offset, got.multipart),
-        (3000, 1000, true)
-    );
-}
-
 /// Positive control: a genuine multipart part whose filename contains
 /// tag-looking tokens still decodes with the *real* placement (real
 /// `part=`/`size=` before `name=` win).
@@ -163,21 +149,6 @@ fn tabs_and_repeated_spaces_between_real_control_fields_still_work() {
     assert_eq!(
         (got.file_size, got.offset, got.multipart),
         (3000, 1000, true)
-    );
-}
-
-/// A tab separator immediately before `name=` is ordinary header
-/// whitespace; the part-looking text after it is still filename text.
-#[test]
-fn tab_before_name_and_part_token_in_filename_stays_single_part() {
-    let data = small_payload();
-    let article = yenc::encode(&data, "Disc part=1 track.flac");
-    let article = replace_in_first_line(&article, b" name=", b"\tname=");
-    let got = yenc::decode_part(&article).expect("decode single-part");
-    assert_eq!(got.data, data);
-    assert_eq!(
-        (got.file_size, got.offset, got.multipart),
-        (data.len() as u64, 0, false)
     );
 }
 

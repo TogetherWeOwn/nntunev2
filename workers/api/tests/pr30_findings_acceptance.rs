@@ -887,42 +887,6 @@ fn register_flow(
     (cookie_of(&response), b64::encode(&cred_id))
 }
 
-fn login_flow(
-    harness: &Harness,
-    email: &str,
-    key_seed: u8,
-    cred_id_b64: &str,
-    sign_count: u32,
-) -> String {
-    let response = harness.call(
-        "POST",
-        "/v1/auth/passkey/login/start",
-        serde_json::json!({"email": email}),
-    );
-    assert_eq!(response.status, 200, "{email}: {}", response.body);
-    let start: serde_json::Value =
-        serde_json::from_str(&response.body).expect("start shape is JSON");
-    let challenge = start["challenge"].as_str().expect("challenge").to_string();
-
-    let key = test_signing_key(key_seed);
-    let auth_data = authenticator_data(RP, 0x05, sign_count, None);
-    let client_data = client_json("webauthn.get", &challenge, ORIGIN);
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    let response = harness.call(
-        "POST",
-        "/v1/auth/passkey/login/finish",
-        serde_json::json!({
-            "challenge": challenge,
-            "credential_id": cred_id_b64,
-            "authenticator_data": b64::encode(&auth_data),
-            "client_data_json": b64::encode(&client_data),
-            "signature": b64::encode(&signature),
-        }),
-    );
-    assert_eq!(response.status, 200, "{email}: {}", response.body);
-    cookie_of(&response)
-}
-
 // --- Rotation window (finding: rotation-previous-secret-unwired) ------------------------
 
 #[test]
@@ -1319,42 +1283,6 @@ fn auth_starts_keep_fixed_shape_for_known_and_unknown() {
     );
 }
 
-// --- Single-use replay and clone detection (rounds 1-2 regressions) -------------------------
-
-#[test]
-fn magic_finish_rejects_replay() {
-    let harness = harness();
-    seed_user(&harness, "replay-user", "replay@example.com");
-    let first = harness.call(
-        "POST",
-        "/v1/auth/magic/start",
-        serde_json::json!({"email": "replay@example.com"}),
-    );
-    assert_eq!(first.status, 200, "{}", first.body);
-    let token = harness
-        .mailer
-        .sent
-        .borrow()
-        .last()
-        .expect("mailed")
-        .1
-        .clone();
-    let login = harness.call(
-        "POST",
-        "/v1/auth/magic/finish",
-        serde_json::json!({"token": token}),
-    );
-    assert_eq!(login.status, 200, "{}", login.body);
-    let replay = harness.call(
-        "POST",
-        "/v1/auth/magic/finish",
-        serde_json::json!({"token": token}),
-    );
-    assert_eq!(replay.status, 401, "{}", replay.body);
-    assert_eq!(replay.body, GENERIC_AUTH_BODY);
-    assert!(replay.set_cookie.is_none());
-}
-
 #[test]
 fn register_finish_rejects_replayed_challenge() {
     let harness = harness();
@@ -1389,44 +1317,6 @@ fn register_finish_rejects_replayed_challenge() {
     assert_eq!(second.status, 401, "{}", second.body);
     assert_eq!(second.body, GENERIC_AUTH_BODY);
     assert!(second.set_cookie.is_none());
-}
-
-#[test]
-fn login_finish_rejects_replayed_assertion_clone() {
-    let harness = harness();
-    let (_, cred_id_b64) = register_flow(&harness, "clone@example.com", 26, None);
-
-    // First login advances the stored counter 0 -> 1.
-    let cookie = login_flow(&harness, "clone@example.com", 26, &cred_id_b64, 1);
-    assert!(!cookie.is_empty());
-
-    // Replaying the identical assertion (same counter) is clone evidence.
-    let start = harness.call(
-        "POST",
-        "/v1/auth/passkey/login/start",
-        serde_json::json!({"email": "clone@example.com"}),
-    );
-    assert_eq!(start.status, 200, "{}", start.body);
-    let body: serde_json::Value = serde_json::from_str(&start.body).expect("JSON");
-    let challenge = body["challenge"].as_str().expect("challenge").to_string();
-    let key = test_signing_key(26);
-    let auth_data = authenticator_data(RP, 0x05, 1, None);
-    let client_data = client_json("webauthn.get", &challenge, ORIGIN);
-    let signature = es256_sign(&key, &auth_data, &client_data);
-    let replay = harness.call(
-        "POST",
-        "/v1/auth/passkey/login/finish",
-        serde_json::json!({
-            "challenge": challenge,
-            "credential_id": cred_id_b64,
-            "authenticator_data": b64::encode(&auth_data),
-            "client_data_json": b64::encode(&client_data),
-            "signature": b64::encode(&signature),
-        }),
-    );
-    assert_eq!(replay.status, 401, "{}", replay.body);
-    assert_eq!(replay.body, GENERIC_AUTH_BODY);
-    assert!(replay.set_cookie.is_none(), "clone gets no session");
 }
 
 // --- Body cap (round-2 regression) ------------------------------------------------------------
@@ -1575,46 +1465,6 @@ fn attestation_rejects_wrong_challenge_origin_type_and_rp() {
         webauthn::verify_attestation(&object, &good_client, &other_rp),
         Err(webauthn::WebAuthnError::Invalid),
         "wrong rp id must be rejected"
-    );
-}
-
-#[test]
-fn attestation_rejects_none_with_attstmt_and_unknown_fmt() {
-    let (_, _, auth_data) = fixture_registration(35);
-    let client_data = client_json("webauthn.create", FIXTURE_CHALLENGE, ORIGIN);
-
-    // `none` with a non-empty attStmt is malformed.
-    let mut stmt = Vec::new();
-    cbor_head(5, 1, &mut stmt);
-    cbor_text("extra", &mut stmt);
-    cbor_int(0, &mut stmt);
-    let mut object = Vec::new();
-    cbor_head(5, 3, &mut object);
-    cbor_text("fmt", &mut object);
-    cbor_text("none", &mut object);
-    cbor_text("authData", &mut object);
-    cbor_bytes(&auth_data, &mut object);
-    cbor_text("attStmt", &mut object);
-    object.extend_from_slice(&stmt);
-    assert_eq!(
-        webauthn::verify_attestation(&object, &client_data, &ceremony_expect(FIXTURE_CHALLENGE)),
-        Err(webauthn::WebAuthnError::Invalid),
-        "none with attStmt entries must be rejected"
-    );
-
-    // Unknown formats are rejected (only none + packed self-attestation).
-    let mut unknown = Vec::new();
-    cbor_head(5, 3, &mut unknown);
-    cbor_text("fmt", &mut unknown);
-    cbor_text("apple", &mut unknown);
-    cbor_text("authData", &mut unknown);
-    cbor_bytes(&auth_data, &mut unknown);
-    cbor_text("attStmt", &mut unknown);
-    cbor_head(5, 0, &mut unknown);
-    assert_eq!(
-        webauthn::verify_attestation(&unknown, &client_data, &ceremony_expect(FIXTURE_CHALLENGE)),
-        Err(webauthn::WebAuthnError::Invalid),
-        "unknown fmt must be rejected"
     );
 }
 

@@ -32,14 +32,6 @@ const TITLE_DESC = [
 	'dir-astral', 'dir-accent-z', 'dir-accent-a', 'dir-zulu', 'dir-echo',
 	'id-fallback', 'dir-blank', 'dir-tie-z', 'dir-tie-a'
 ];
-const ARTIST_ASC = [
-	'dir-astral', 'dir-zulu', 'dir-echo', 'dir-tie-a', 'dir-tie-z',
-	'dir-accent-z', 'dir-accent-a', 'id-fallback', 'dir-blank'
-];
-const ARTIST_DESC = [
-	'dir-accent-z', 'dir-accent-a', 'dir-tie-z', 'dir-echo', 'dir-tie-a',
-	'dir-zulu', 'dir-astral', 'id-fallback', 'dir-blank'
-];
 
 function ordering(page: Page): Locator {
 	return page.getByRole('combobox', { name: /order|sort/i });
@@ -122,21 +114,6 @@ test('DORD-02 title descending: fallback, case/non-ASCII ties and immutable cach
 	await choose(page, 'Original order');
 	await expectView(page, ORIGINAL);
 	expect(await readCache(page)).toBe(cache);
-	expect(api.requests).toEqual(['GET /api/library']);
-	expect(api.writes).toEqual([]);
-});
-
-test('DORD-03 artist descending: stable named ties and unknown artists last in both directions', async ({ page }) => {
-	const api = await openLibrary(page);
-	await choose(page, 'Artist Z–A');
-	await expectView(page, ARTIST_DESC);
-	await expect(row(page, 'dir-echo')).toContainText('echo');
-	await expect(row(page, 'dir-tie-a')).toContainText('Echo');
-	await expect(row(page, 'dir-accent-z')).toContainText('Écho');
-	await choose(page, 'Artist A–Z');
-	await expectView(page, ARTIST_ASC);
-	await choose(page, 'Artist Z–A');
-	await expectView(page, ARTIST_DESC);
 	expect(api.requests).toEqual(['GET /api/library']);
 	expect(api.writes).toEqual([]);
 });

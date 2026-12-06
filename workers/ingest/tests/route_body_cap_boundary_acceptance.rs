@@ -44,11 +44,6 @@ use nntune_ingest::api_error::{spec, ApiError};
 use nntune_ingest::nzb_intake::MAX_NZB_BYTES;
 use nntune_ingest::{MAX_SEARCH_BODY_BYTES, MAX_UPLOAD_BODY_BYTES};
 
-/// The crate source under test. The route call sites are pinned here because
-/// `read_capped_text` takes a live Worker `Request` (no native constructor),
-/// so the boundary itself cannot be executed outside the Worker runtime.
-const LIB_RS: &str = include_str!("../src/lib.rs");
-
 /// Documented rejection message the size gate returns at `lib.rs:389,398`.
 const TOO_LARGE_MESSAGE: &str = "request body too large";
 

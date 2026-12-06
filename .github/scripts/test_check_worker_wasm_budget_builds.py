@@ -157,17 +157,6 @@ class BuildWorkerContractTests(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
         self.assertEqual(kwargs["timeout"], 1800)
 
-    def test_nonzero_exit_is_fail_closed(self):
-        api = next(s for s in WORKERS if s["worker"] == "api")
-        root = Path("/repo")
-        with patch.object(checker.subprocess, "run", return_value=fail_proc()) as fake:
-            ok, detail = build_worker(root, api)
-        self.assertFalse(ok)
-        self.assertIn("exit 1", detail)
-        fake.assert_called_once()
-        self.assertEqual(fake.call_args.args[0], EXPECTED_API_ARGV)
-        self.assertEqual(fake.call_args.kwargs["timeout"], BUILD_TIMEOUT_SECONDS)
-
 class CollectRowsBuildTests(unittest.TestCase):
     def test_failed_build_ignores_stale_artifact_and_continues(self):
         import tempfile

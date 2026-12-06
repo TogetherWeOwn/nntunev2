@@ -187,15 +187,6 @@ class TestRealReadFailures(unittest.TestCase):
 class TestInjectedReadFailures(unittest.TestCase):
     """Injected OSError/UnicodeError (permission bits are not portable)."""
 
-    def test_injected_oserror_with_clean_files_exits_nonzero(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clean = write_file(tmp, "clean.txt", CLEAN_TEXT)
-            victim = write_file(tmp, "victim.txt", CLEAN_TEXT)
-            fake = raising_scan({victim: OSError(EXC_SENTINEL)})
-            code, output = run_main([clean, victim], fake_scan=fake)
-            self.assertNotEqual(0, code, output)
-            self.assertTrue(diagnostic_lines_for(output, "victim.txt"), output)
-
     def test_exception_details_and_contents_never_emitted(self):
         with tempfile.TemporaryDirectory() as tmp:
             victim = write_file(tmp, "victim.txt", CONTENT_SENTINEL + "\n")

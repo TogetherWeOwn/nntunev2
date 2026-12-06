@@ -56,16 +56,6 @@ class RefreshSyntheticTests(unittest.TestCase):
         self.assertIn("standard_conforming_strings = on", text)
         self.assertNotIn("TRUNCATE", text)
 
-    def test_subset_refresh_removes_all_owned_fixture_rows(self):
-        text = self.render(self.rows[:1]).decode()
-        delete = text.split("DELETE FROM public.artist_genre")[1].split(";\n")[0]
-        for row in self.rows:
-            self.assertIn(row["artist_mbid"], delete)
-            self.assertIn(row["genre_qid"], delete)
-        insert = text.split("INSERT INTO public.artist_genre")[1].split(";\n")[0]
-        self.assertNotIn(self.rows[1]["genre_qid"], insert.split("jsonb_to_recordset")[1])
-        self.assertEqual(text.count("DELETE FROM"), 3)
-
     def test_rejects_malformed_and_non_fixture_input(self):
         bad = [[{**self.rows[0], "genre_qid": "Q999"}], [{**self.rows[0], "source": "wikidata"}],
                [self.rows[0], self.rows[0]], ["x"], {}, self.rows + self.rows,

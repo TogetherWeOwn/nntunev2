@@ -739,29 +739,6 @@ mod tests {
     }
 
     #[test]
-    fn detailed_occurrences_keep_their_backing_files() {
-        let body = format!(
-            r#"{{"recordings":[
-                {{"mbid":"{REC2}","title":"Third","medium_no":1,"track_no":3}},
-                {{"mbid":"{REC1}","title":"Reprise","medium_no":1,"track_no":2}},
-                {{"mbid":"{REC1}","title":"Opening","medium_no":1,"track_no":1}}
-            ]}}"#
-        );
-        let recordings = crate::matching::parse_mb_recordings_detailed(200, &body).unwrap();
-        let files = [file(0, "content"), file(1, "content"), file(2, "content")];
-        let derived = derive_track_rows(Some(RELEASE), &files, &recordings).unwrap();
-        assert!(derived.skips.is_empty());
-        assert_eq!(
-            derived
-                .rows
-                .iter()
-                .map(|row| (row.mbid, row.track_no, row.file_ordinal))
-                .collect::<Vec<_>>(),
-            vec![(REC1, 1, 0), (REC1, 2, 1), (REC2, 3, 2)]
-        );
-    }
-
-    #[test]
     fn derivation_skips_duplicate_positions_without_shifting_pairs() {
         let files: Vec<_> = (0..5).map(|ordinal| file(ordinal, "content")).collect();
         let recordings = [

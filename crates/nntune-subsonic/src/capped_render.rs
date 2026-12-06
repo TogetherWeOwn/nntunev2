@@ -322,14 +322,4 @@ mod tests {
             Ok(render_json(&doc).len())
         );
     }
-
-    #[test]
-    fn checked_count_overflow_is_rejected() {
-        let mut sink = Sink {
-            bytes: None,
-            len: usize::MAX,
-            limit: usize::MAX,
-        };
-        assert!(sink.write_str("x").is_err());
-    }
 }

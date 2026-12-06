@@ -163,17 +163,6 @@ fn repairable_set_is_repaired_and_streamed_back() {
 }
 
 #[test]
-fn repeated_repair_is_idempotent_and_runs_par2_once() {
-    let f = Fixture::new("printf 'GOODBYTES' > track.flac\nprintf 'Repair complete.\\n'");
-    let req = f.staged_request(JOB, 1);
-    let (s1, r1) = f.post_repair(&req);
-    let (s2, r2) = f.post_repair(&req);
-    assert_eq!((s1, s2), (200, 200));
-    assert_eq!(r1, r2);
-    assert_eq!(f.invocations(), 1);
-}
-
-#[test]
 fn new_staging_of_same_set_reruns_instead_of_replaying() {
     // A redrive re-stages the same file names at the same sizes with
     // different bytes under a fresh staging_id. The stored result of

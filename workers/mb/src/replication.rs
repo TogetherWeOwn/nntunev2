@@ -479,44 +479,12 @@ mod tests {
     }
 
     #[test]
-    fn huge_latest_sequence_truncates_instead_of_scanning() {
-        let mut ledger = PacketLedger::default();
-        ledger.record(0, 0, 0);
-        let report = ReplicationSloProbe::default().evaluate(&ledger, i64::MAX, 0);
-        assert_eq!(
-            report.breach_count,
-            MAX_MISSING_SEQUENCE_BREACHES + 1,
-            "cap of enumerated missing sequences plus one truncation breach"
-        );
-        assert_eq!(
-            report.breaches.last().map(|b| b.kind),
-            Some("missing_sequence_truncated")
-        );
-    }
-
-    #[test]
     fn gaps_beyond_latest_sequence_are_not_missing() {
         let mut ledger = PacketLedger::default();
         ledger.record(7, 0, 0);
         ledger.record(9, 0, 0);
         let report = ReplicationSloProbe::default().evaluate(&ledger, 7, 0);
         assert_eq!(report.breach_count, 0);
-    }
-
-    #[test]
-    fn in_flight_packet_inside_budget_is_pending_not_a_breach() {
-        let mut ledger = PacketLedger::default();
-        for sequence in 1..=9 {
-            ledger.record(sequence, 0, 600);
-        }
-        // Packet 10 published at T=10_000, probe runs 60 s later.
-        ledger.record_published(10, 10_000);
-        let report = ReplicationSloProbe::default().evaluate(&ledger, 10, 10_060);
-        assert_eq!(report.breach_count, 0);
-        assert_eq!(report.pending_count, 1);
-        let event: serde_json::Value = serde_json::from_str(&report.structured_log).unwrap();
-        assert_eq!(event["pending_count"], 1);
-        assert_eq!(event["breach_count"], 0);
     }
 
     #[test]

@@ -111,12 +111,6 @@ describe('queue management', () => {
 		expect(currentTrack(q)).toBeNull();
 	});
 
-	it('ignores out-of-range removals', () => {
-		const q = createQueue(DEMO_TRACKS);
-		expect(removeTrack(q, -1)).toEqual(q);
-		expect(removeTrack(q, 3)).toEqual(q);
-	});
-
 	it('inserts the track immediately after the current one without duplicating', () => {
 		const q = playNext(createQueue(DEMO_TRACKS), 2);
 

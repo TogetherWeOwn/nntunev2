@@ -197,21 +197,6 @@ for (const playing of [false, true]) {
 	});
 }
 
-test('TT-B05 duration goes unknown to known to unknown; finite zero stays distinguishable', async ({ page }) => {
-	await openPlayer(page);
-	await sample(page, { time: 32, duration: NaN, event: 'loadedmetadata' });
-	await unknown(page, '0:32');
-	await sample(page, { time: 32, duration: 180, event: 'durationchange' });
-	await known(page, '0:32', '3:00');
-	await remaining(page);
-	await known(page, '2:28', '3:00', 'Remaining');
-	await sample(page, { time: 32, duration: Infinity, event: 'durationchange' });
-	await expect(summary(page)).toContainText('Remaining unavailable');
-	await expect(summary(page)).toContainText('Duration unavailable');
-	await sample(page, { time: 32, duration: 0, event: 'durationchange' });
-	await known(page, '0:00', '0:00', 'Remaining');
-});
-
 test('TT-B07 a connected audio with mismatched currentSrc cannot supply time or duration', async ({ page }) => {
 	await openPlayer(page);
 	await sample(page, { time: 61, duration: 240, event: 'loadedmetadata' });

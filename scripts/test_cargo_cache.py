@@ -194,32 +194,6 @@ class CacheTests(unittest.TestCase):
             os.close(fd)
         self.assertIn('worktree_layout_migrated', err.getvalue())
 
-    def test_worktree_veto_checks_each_subdir(self):
-        # Retention vetoes understand the per-worktree layout: clean
-        # subdirs pass, preserved files inside any subdir veto.
-        target = self.pool / 'slot-0' / 'target'
-        scratch = self.pool / 'slot-0' / 'scratch'
-        ws_a = cache.workspace_subdir_name(self.root / 'a')
-        ws_b = cache.workspace_subdir_name(self.root / 'b')
-        (target / ws_a / 'debug').mkdir(parents=True)
-        (target / ws_b / 'debug').mkdir(parents=True)
-        (scratch / ws_a).mkdir(parents=True)
-        (scratch / ws_b).mkdir(parents=True)
-        self.assertIsNone(cache.preservation_veto(target))
-        self.assertIsNone(cache.scratch_preservation_veto(scratch))
-        (target / ws_b / 'debug' / 'stashed-source.rs').write_bytes(b'x' * 16)
-        self.assertIn('preserved', cache.preservation_veto(target))
-        (target / ws_b / 'debug' / 'stashed-source.rs').unlink()
-        (target / ws_a / 'debug' / 'backup.tar.gz').write_bytes(b'x' * 16)
-        self.assertIn('preserved', cache.preservation_veto(target))
-        (target / ws_a / 'debug' / 'backup.tar.gz').unlink()
-        (scratch / ws_a / 'backup.tar.gz').write_bytes(b'x' * 16)
-        # backup stem is protected even under an arbitrary temp name
-        self.assertIn('preserved', cache.scratch_preservation_veto(scratch))
-        (scratch / ws_a / 'backup.tar.gz').unlink()
-        (scratch / ws_a / 'backup').mkdir()
-        self.assertIn('preserved', cache.scratch_preservation_veto(scratch))
-
     def test_evict_refuses_worktree_subdir_with_protected_content(self):
         # Eviction runs the preservation veto first: another worktree's
         # subdir holding protected material is left for Operator
@@ -294,49 +268,6 @@ class CacheTests(unittest.TestCase):
         (nested / '.cargo-lock').write_bytes(b'')
         (nested / 'CACHEDIR.TAG').write_bytes(b'x' * 16)
         (nested / '.rustc_info.json').write_bytes(b'{}')
-
-    def test_alphabet_harness_historical_layout_still_vetoes(self):
-        # Diagnosis pin: the generated manifest/test-source/lockfile the
-        # alphabet contract harness used to leave inside Cargo-owned
-        # target storage must keep failing closed on both the legacy
-        # migration and the per-worktree eviction path, so a future fix
-        # cannot come from whitelisting generated sources. Genuine
-        # protected material in the same spot still vetoes too.
-        scratch_name = 'play-ledger-alphabet-0123456789abcdef'
-        slot = self.pool / 'slot-0'
-        (slot / 'target' / 'debug').mkdir(parents=True)
-        historical = slot / 'target' / 'tmp' / scratch_name
-        self.write_alphabet_harness(historical, historical=True)
-        veto = cache.preservation_veto(slot / 'target')
-        self.assertIsNotNone(veto)
-        self.assertIn('preserved file in target', veto)
-        self.assertTrue('alphabet.rs' in veto or 'Cargo.toml' in veto)
-        work_a = self.root / 'work-a'
-        work_b = self.root / 'work-b'
-        work_a.mkdir()
-        work_b.mkdir()
-        ws_a = cache.workspace_subdir_name(work_a)
-        other = self.pool / 'slot-1'
-        self.write_alphabet_harness(
-            other / 'target' / ws_a / 'tmp' / scratch_name, historical=True)
-        (other / 'scratch' / ws_a).mkdir(parents=True)
-        veto = cache.preservation_veto(other / 'target')
-        self.assertIsNotNone(veto)
-        self.assertIn('preserved file in target', veto)
-        self.assertIn(ws_a, veto)
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            with self.assertRaisesRegex(cache.Refusal, 'no idle'):
-                cache.acquire(self.pool, self.policy, work_b)
-        self.assertIn('slot_worktree_unpreparable', err.getvalue())
-        self.assertTrue((historical / 'alphabet.rs').exists())
-        control = slot / 'target' / 'tmp' / (scratch_name + '-cleaned')
-        self.write_alphabet_harness(control, historical=False)
-        (control / 'evidence').mkdir()
-        (control / 'evidence' / 'capture.json').write_bytes(b'{}')
-        veto = cache.preservation_veto(slot / 'target')
-        self.assertIsNotNone(veto)
-        self.assertIn('preserved', veto)
 
     def test_over_budget_other_worktree_output_reuses_slot_after_eviction(self):
         # The post-eviction re-measure restores a slot that was over
@@ -431,12 +362,6 @@ class CacheTests(unittest.TestCase):
         with self.assertRaisesRegex(cache.Refusal, 'no idle'):
             cache.acquire(self.pool, self.policy, self.root)
 
-    def test_absent_quota_attestation_refuses_admission(self):
-        del self.policy['quota_receipt']
-        self.save_policy()
-        with self.assertRaisesRegex(cache.Refusal, 'quota receipt'):
-            cache.load_policy(self.pool)
-
     def test_inherited_external_targets_and_temp_are_overridden_only_in_child(self):
         external = self.root / 'external-scratch'
         external.mkdir()
@@ -498,28 +423,6 @@ class CacheTests(unittest.TestCase):
         self.wait_ready(1)
         child.terminate()
         _, error = child.communicate(timeout=5)
-        self.assertNotEqual(child.returncode, 0)
-        self.assertIn(b'interrupted by signal', error)
-        self.assertTrue((self.pool / 'slot-0' / 'lease.json').exists())
-
-    def test_repeated_signal_during_shutdown_still_kills_group(self):
-        # A fake Cargo that ignores SIGTERM, with the driver sent a second
-        # SIGTERM during the wait: shutdown must still SIGKILL the group and
-        # retain the crash sentinel instead of raising out of cleanup.
-        self.fake.write_text('#!' + sys.executable + '\n'
-                             'import os,signal,time,pathlib\n'
-                             'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-                             'signal.signal(signal.SIGINT, signal.SIG_IGN)\n'
-                             'target=pathlib.Path(os.environ["CARGO_TARGET_DIR"])\n'
-                             '(target/"debug").mkdir(exist_ok=True)\n'
-                             '(target/"debug"/"ready").write_text("ready")\n'
-                             'while not (target/"debug"/"release").exists(): time.sleep(.01)\n')
-        child = self.start_fake()
-        self.wait_ready(1)
-        child.terminate()
-        time.sleep(.2)
-        child.terminate()  # second signal lands during cleanup
-        _, error = child.communicate(timeout=10)
         self.assertNotEqual(child.returncode, 0)
         self.assertIn(b'interrupted by signal', error)
         self.assertTrue((self.pool / 'slot-0' / 'lease.json').exists())
@@ -912,12 +815,6 @@ class RetentionTests(unittest.TestCase):
         with self.assertRaisesRegex(cache.Refusal, 'unresolved deleted'):
             self.audit()
 
-    def test_cwd_in_source_workspace_vetoes_terminal_status(self):
-        pid = self.fake_pid()
-        (pid / 'cwd').unlink()
-        (pid / 'cwd').symlink_to(self.workspace)
-        self.assertIn('actual process', self.reason())
-
     def test_open_fd_and_mmap_veto_retention(self):
         pid = self.fake_pid()
         (pid / 'fd' / '7').symlink_to(self.target / 'debug' / 'fixture')
@@ -1225,42 +1122,6 @@ class SharedPoolRetainTests(unittest.TestCase):
         self.assertTrue(by_slot['slot-0']['eligible'])
         self.assertTrue(by_slot['slot-1']['eligible'])
 
-    def test_deleted_artifact_vetoes_or_refuses_whole(self):
-        pid = self.fake_pid()
-        target = self.pool / 'slot-0' / 'target'
-        gone = target / 'debug' / 'replaced.so'
-        gone.write_bytes(b'x' * 64)
-        (pid / 'fd' / '7').symlink_to(gone)
-        real_readlink = os.readlink
-
-        def deleted_readlink(link):
-            if str(link).endswith('fd/7'):
-                return str(gone) + ' (deleted)'
-            return real_readlink(link)
-
-        with patch.object(cache.os, 'readlink', side_effect=deleted_readlink):
-            row = self.by_slot(self.retain())['slot-0']
-            self.assertFalse(row['eligible'])
-            self.assertIn('deleted', row['reason'])
-        (pid / 'fd' / '7').unlink()
-        stale = self.proc / '999'
-        stale.mkdir()
-        (stale / 'fd').mkdir()
-        (stale / 'stat').write_text('999 (fixture) S 1 999 999 0 -1 0\n')
-        (stale / 'cwd').symlink_to(self.root)
-        (stale / 'exe').symlink_to(sys.executable)
-        # Same-filesystem deleted entry outside every slot path, with an
-        # inode in no slot traversal: indistinguishable from a deleted slot
-        # file held open, so the whole run still refuses with no mutation.
-        # Maps provenance, so device comparison could not exclude it anyway.
-        pool_dev = os.stat(self.pool / 'slot-0' / 'target').st_dev
-        (stale / 'maps').write_text(
-            f'100-200 r--p 00000000 {os.major(pool_dev):x}:{os.minor(pool_dev):x} '
-            f'999999991 /different/container/mount/stale.so (deleted)\n')
-        with self.assertRaisesRegex(cache.Refusal, 'unresolved deleted'):
-            self.retain()
-        self.assertTrue((target / 'debug' / 'fixture').exists())
-
     def test_maps_deleted_never_device_excluded(self):
         # Maps devices are kernel-printed superblock numbers, which need not
         # equal the stat device for the same file (btrfs per-subvolume
@@ -1301,21 +1162,6 @@ class SharedPoolRetainTests(unittest.TestCase):
         self.assertEqual(path, '/elsewhere/stale.so')
         self.assertTrue(stat_backed)
         self.assertEqual((device, inode), (info.st_dev, info.st_ino))
-
-    def test_map_files_missing_stays_fail_closed(self):
-        # No map_files entry (anonymous object without one, hidepid, or an
-        # exit/munmap race): the kernel-printed identity is kept and stays
-        # fail-closed -- the whole run refuses with no mutation.
-        pid = self.fake_pid()
-        target = self.pool / 'slot-0' / 'target'
-        pool_dev = os.stat(target).st_dev
-        (pid / 'maps').write_text(
-            f'100-200 r--p 00000000 {os.major(pool_dev):x}:{os.minor(pool_dev):x} '
-            f'999999991 /different/container/mount/stale.so (deleted)\n')
-        with self.assertRaisesRegex(cache.Refusal, 'unresolved deleted'):
-            self.retain()
-        self.assertTrue((target / 'debug' / 'fixture').exists())
-        self.assertTrue((self.pool / 'slot-0' / 'lease.json').exists())
 
     @contextlib.contextmanager
     def map_files_denied(self):

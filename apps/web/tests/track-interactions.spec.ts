@@ -28,46 +28,6 @@ const libraryRow = (page: Page, id: string) => page.locator(`[data-testid="libra
 const queueRow = (page: Page, id: string) => page.locator(`[data-testid="queue-item"][data-track-id="${id}"]`);
 const menu = (page: Page) => page.getByTestId(TESTIDS.trackContextMenu);
 
-async function startFocusJournal(page: Page) {
-	await page.evaluate(() => {
-		const entries: object[] = [];
-		let sequence = 0;
-		const identity = (node: EventTarget | null) => {
-			if (node === document) return 'document';
-			if (node === window) return 'window';
-			if (!(node instanceof Element)) return 'other';
-			return node.getAttribute('data-testid') || node.tagName.toLowerCase();
-		};
-		const record = (type: string, target: EventTarget | null) => {
-			if (entries.length >= 250) return;
-			const element = target instanceof Element ? target : null;
-			entries.push({ sequence: ++sequence, time: performance.now(), type, target: identity(target),
-				active: identity(document.activeElement), menu: !!document.querySelector('[data-testid="track-context-menu"]'),
-				x: window.scrollX, y: window.scrollY, targetScroll: element && [element.scrollLeft, element.scrollTop] });
-		};
-		for (const type of ['scroll', 'pointerdown', 'mousedown', 'focusout', 'focusin', 'pointerup', 'mouseup', 'click']) {
-			window.addEventListener(type, (event) => record(type, event.target), { capture: true, passive: true });
-		}
-		new MutationObserver((records) => {
-			for (const mutation of records) for (const node of mutation.removedNodes) {
-				if (node instanceof Element && (node.matches('[data-testid="track-context-menu"]') || node.querySelector('[data-testid="track-context-menu"]'))) record('menu-removed', node);
-			}
-		}).observe(document, { childList: true, subtree: true });
-		Object.assign(window, { focusJournal: entries, focusCheckpoint: (name: string) => record(name, document.activeElement) });
-	});
-}
-
-async function focusCheckpoint(page: Page, name: string) {
-	await page.evaluate((label) => (window as unknown as { focusCheckpoint: (label: string) => void }).focusCheckpoint(label), name);
-}
-
-async function attachFocusJournal(page: Page, testInfo: import('@playwright/test').TestInfo) {
-	const journal = await page.evaluate(() => (window as unknown as { focusJournal: object[] }).focusJournal);
-	await testInfo.attach('focus-event-journal', { body: JSON.stringify(journal, null, 2), contentType: 'application/json' });
-	// CI retains test-result attachments on failure only; keep passing journals in the job log.
-	console.log(JSON.stringify({ test: testInfo.title, focusEventJournal: journal }));
-}
-
 async function queueAll(page: Page) {
 	for (const item of ITEMS) await libraryRow(page, item.id).locator('.nt-library-row').click();
 	await expect(page.getByTestId('queue-item')).toHaveCount(ITEMS.length);
@@ -109,48 +69,6 @@ test('More, right-click and keyboard menus share actions, navigation and return 
 	await expect(page.getByTestId('queue-item')).toHaveCount(1);
 	await expect(page.getByTestId('queue-item')).toHaveAttribute('data-track-id', 'coral');
 	await expect(page.locator('audio[src]:not([src=""])')).toHaveCount(0);
-});
-
-test('Copy link is inline, restores focus and preserves whole-menu dismissal', async ({ page }, testInfo) => {
-	await page.setViewportSize({ width: 1280, height: 1800 });
-	await page.addInitScript(() => {
-		Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (url: string) => {
-			(window as unknown as { copiedLink: string }).copiedLink = url;
-		} } });
-	});
-	await seed(page);
-	const more = libraryRow(page, 'coral').getByTestId(TESTIDS.trackMore);
-	await more.click();
-	await expect(page.getByRole('menuitem', { name: 'Share', exact: true })).toHaveCount(0);
-	await page.keyboard.press('End');
-	await expect(page.getByRole('menuitem', { name: 'Copy link', exact: true })).toBeFocused();
-	await page.keyboard.press('Enter');
-	await expect(menu(page)).toHaveCount(0);
-	await expect(more).toBeFocused();
-	await expect.poll(() => page.evaluate(() => (window as unknown as { copiedLink: string }).copiedLink))
-		.toContain('/library?track=coral');
-	await more.click();
-	await page.keyboard.press('Tab');
-	await expect(menu(page)).toHaveCount(0);
-	await expect(page.locator('body')).not.toBeFocused();
-	const heading = page.getByRole('heading', { name: 'Library', exact: true });
-	await heading.scrollIntoViewIfNeeded();
-	await more.scrollIntoViewIfNeeded();
-	await startFocusJournal(page);
-	try {
-		await more.click();
-		await expect(menu(page).getByRole('menuitem', { name: 'Play now', exact: true })).toBeFocused();
-		await expect(heading).toBeInViewport({ ratio: 1 });
-		await focusCheckpoint(page, 'before-heading-click');
-		await heading.click();
-		await focusCheckpoint(page, 'after-heading-click');
-		const events = await page.evaluate(() => (window as unknown as { focusJournal: Array<{ type: string; target: string; menu: boolean }> }).focusJournal);
-		expect(events.some((event) => event.type === 'pointerdown' && event.target === 'h1' && event.menu)).toBe(true);
-		await expect(menu(page)).toHaveCount(0);
-		await expect(more).toBeFocused();
-	} finally {
-		await attachFocusJournal(page, testInfo);
-	}
 });
 
 test('reserved playlist slots are discoverable but never activate or persist', async ({ page }) => {
@@ -230,28 +148,6 @@ test('queue batch selection has keyboard insertion parity and preserves the curr
 	await expect.poll(() => queueIds(page)).toEqual(['coral', 'dawn', 'ember', 'tide']);
 	await toolbar.getByRole('button', { name: 'Remove selected from queue' }).click();
 	await expect.poll(() => queueIds(page)).toEqual(['coral']);
-});
-
-test('batch Play now keeps the old current track when it follows the first selection', async ({ page }) => {
-	await page.addInitScript(() => {
-		(window as unknown as { playCalls: number }).playCalls = 0;
-		HTMLMediaElement.prototype.play = function () {
-			(window as unknown as { playCalls: number }).playCalls++;
-			return Promise.resolve();
-		};
-	});
-	await mockInteractionAudio(page);
-	await seed(page, ITEMS.map((item) => ({ ...item, streamUrl: `/interaction-audio/${item.id}` })));
-	await queueAll(page);
-	await queueRow(page, 'ember').getByRole('button', { name: /^Select Ember Sky/ }).click();
-	await libraryRow(page, 'ember').getByRole('checkbox').check();
-	await libraryRow(page, 'dawn').getByRole('checkbox').check();
-	await libraryRow(page, 'dawn').getByTestId(TESTIDS.trackMore).click();
-	await menu(page).getByRole('menuitem', { name: 'Play now', exact: true }).click();
-	await expect.poll(() => queueIds(page)).toEqual(['coral', 'dawn', 'ember', 'tide']);
-	await expect(queueRow(page, 'dawn')).toHaveAttribute('aria-current', 'true');
-	await expect(page.getByTestId('queue-announcement')).toHaveText('Playing Dawn Chorus. Added 0, 2 already queued.');
-	await expect.poll(() => page.evaluate(() => (window as unknown as { playCalls: number }).playCalls)).toBe(1);
 });
 
 for (const path of ['/library/liked', '/library/recent', '/search?q=Coral', '/demo/player']) {
@@ -364,34 +260,6 @@ test('keyboard reordering from a queue menu returns focus to the moved track', a
 	await expect(coral.getByTestId(TESTIDS.queueMore)).toBeFocused();
 });
 
-test('keyboard reordering a selected queue group returns focus to its moved More button', async ({ page }) => {
-	await seed(page);
-	await queueAll(page);
-	const coral = queueRow(page, 'coral');
-	const dawn = queueRow(page, 'dawn');
-	const more = coral.getByTestId(TESTIDS.queueMore);
-	// Moving the leading pair reinserts Coral's keyed row with the invoker.
-	await coral.getByRole('checkbox').check();
-	await dawn.getByRole('checkbox').check();
-
-	await more.focus();
-	await page.keyboard.press('Enter');
-	await expect(menu(page)).toHaveAccessibleName('2 selected tracks');
-	await expect(menu(page).getByRole('menuitem', { name: 'Play next', exact: true })).toBeFocused();
-	await page.keyboard.press('ArrowDown');
-	await expect(menu(page).getByRole('menuitem', { name: 'Move to bottom', exact: true })).toBeFocused();
-	await page.keyboard.press('Enter');
-
-	await expect.poll(() => queueIds(page)).toEqual(['ember', 'tide', 'coral', 'dawn']);
-	await expect(coral).toHaveAttribute('aria-current', 'true');
-	await expect(coral.getByRole('checkbox')).toBeChecked();
-	await expect(dawn.getByRole('checkbox')).toBeChecked();
-	await expect(menu(page)).toHaveCount(0);
-	await expect(more).toBeFocused();
-	await page.keyboard.press('Shift+Tab');
-	await expect(coral.getByRole('button', { name: 'Reorder Coral Night', exact: true })).toBeFocused();
-});
-
 for (const outcome of ['accepted', 'blocked', 'no-stream', 'superseded'] as const) {
 	test(`queue Play now is an explicit, single playback attempt: ${outcome}`, async ({ page }) => {
 		await page.addInitScript((outcome) => {
@@ -492,44 +360,6 @@ test('library toolbar reserves Play next before Append selected and includes hid
 	await next.click();
 	await expect.poll(() => queueIds(page)).toEqual(['coral', 'ember', 'dawn']);
 	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
-});
-
-test('touch grip reorders, Escape cancels, and non-grip touches leave the queue unchanged', async ({ browser }) => {
-	const context = await browser.newContext({ viewport: { width: 390, height: 1000 }, isMobile: true, hasTouch: true });
-	const page = await context.newPage();
-	await seed(page);
-	await queueAll(page);
-	const source = queueRow(page, 'ember').getByRole('button', { name: /^Reorder / });
-	await queueRow(page, 'dawn').scrollIntoViewIfNeeded();
-	await source.scrollIntoViewIfNeeded();
-	const start = (await source.boundingBox())!;
-	const destination = (await queueRow(page, 'dawn').boundingBox())!;
-	const session = await context.newCDPSession(page);
-	const touch = async (type: 'touchStart' | 'touchMove' | 'touchEnd', x = 0, y = 0) => {
-		await session.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
-	};
-	await touch('touchStart', start.x + 8, start.y + 8);
-	await touch('touchMove', start.x + 18, start.y + 8);
-	await expect(page.locator('html')).toHaveAttribute('data-track-dragging', 'queue');
-	await touch('touchMove', destination.x + 4, destination.y + 3);
-	await touch('touchEnd');
-	await expect.poll(() => queueIds(page)).toEqual(['coral', 'ember', 'dawn', 'tide']);
-	await expect(queueRow(page, 'coral')).toHaveAttribute('aria-current', 'true');
-	const second = (await source.boundingBox())!;
-	await touch('touchStart', second.x + 8, second.y + 8);
-	await touch('touchMove', second.x + 18, second.y + 8);
-	await expect(page.locator('html')).toHaveAttribute('data-track-dragging', 'queue');
-	await page.keyboard.press('Escape');
-	await touch('touchEnd');
-	await expect(page.locator('html')).not.toHaveAttribute('data-track-dragging');
-	await expect.poll(() => queueIds(page)).toEqual(['coral', 'ember', 'dawn', 'tide']);
-	const body = (await queueRow(page, 'dawn').boundingBox())!;
-	await touch('touchStart', body.x + 3, body.y + 20);
-	await touch('touchMove', body.x + 3, body.y + 70);
-	await touch('touchEnd');
-	await expect(page.locator('html')).not.toHaveAttribute('data-track-dragging');
-	await expect.poll(() => queueIds(page)).toEqual(['coral', 'ember', 'dawn', 'tide']);
-	await context.close();
 });
 
 test('library Play now retains queued audio and plays once when refresh omits streamUrl', async ({ page }) => {

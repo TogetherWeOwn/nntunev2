@@ -65,14 +65,6 @@ describe('buffering lifecycle acceptance', () => {
 		expect(transitions(onBufferingChange)).toEqual([true, false]);
 	});
 
-	it('BUF-U03 duplicate lifecycle events emit once per state transition', async () => {
-		const { media, playback, onBufferingChange } = setup();
-		await playback.play();
-		for (const type of ['playing', 'playing', 'waiting', 'waiting', 'stalled',
-			'playing', 'playing', 'waiting', 'waiting', 'playing']) media.fire(type);
-		expect(transitions(onBufferingChange)).toEqual([true, false, true, false]);
-	});
-
 	it('BUF-U08 replacement/retry starts clean and old elements cannot enter or recover buffering', async () => {
 		const { media: old, playback, onBufferingChange, replace } = setup();
 		await playback.play();

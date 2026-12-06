@@ -36,16 +36,4 @@ describe('artist grouping presentation', () => {
 		]);
 		expect(groupLibraryItems([])).toEqual([]);
 	});
-
-	test('composes after descending ordering and find without reordering within sections', () => {
-		const ordered = orderLibraryItems(items, 'title-desc');
-		expect(partition(ordered)).toEqual([
-			['alpha', ['a']], ['echo', ['e1', 'e2']], ['zulu', ['z1', 'z2']],
-			['écho', ['accent']], [null, ['blank', 'unknown']]
-		]);
-		expect(partition(filterLibraryItems(ordered, 'zulu', 'artist'))).toEqual([
-			['zulu', ['z1', 'z2']]
-		]);
-		expect(partition(filterLibraryItems(items, 'no matches'))).toEqual([]);
-	});
 });

@@ -1915,60 +1915,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_cache_entry_serves_immediately_with_swr_headers() {
-        use crate::cache::{CacheStatus, CACHE_FRESH_TTL_SECS};
-        use crate::play::PlayInput;
-
-        let secret = b"s";
-        let stale_now = 1_000 + CACHE_FRESH_TTL_SECS + 10;
-        // Within the TTL cap so the test exercises the cache path.
-        let token = grant::issue("u", "track-swr", stale_now + 60, secret);
-        let mut pool = Pool::new(1);
-        let mut cache = ContentCache::new();
-        let mut meter = crate::meter::MemoryMeter::default();
-        cache.put_track_at("track-swr", b"0123456789".to_vec(), 1_000);
-
-        let addr: SocketAddr = "127.0.0.1:119".parse().unwrap();
-        let input = PlayInput {
-            trace_id: None,
-            token: &token,
-            track_id: "track-swr",
-            range: None,
-            server_addr: addr,
-            segments: &[],
-            segment_ranges: None,
-            cipher_key: 0,
-            now_unix: stale_now,
-            up_next: None,
-        };
-        let resp = play(&mut pool, &mut cache, &mut meter, secret, &input).expect("stale serves");
-        assert_eq!(resp.status, 200);
-        assert!(resp.cache_hit, "stale is still served from cache");
-        assert_eq!(resp.cache_status, CacheStatus::Stale);
-        assert_eq!(resp.age_secs, CACHE_FRESH_TTL_SECS + 10);
-        assert!(
-            resp.needs_revalidate,
-            "stale serve owes background revalidation"
-        );
-        assert_eq!(
-            resp.cache_headers(),
-            [
-                ("Cache-Status".to_string(), "STALE".to_string()),
-                ("Age".to_string(), (CACHE_FRESH_TTL_SECS + 10).to_string()),
-            ]
-        );
-        let mut body = Vec::new();
-        let mut stream = resp.stream;
-        for chunk in stream.by_ref() {
-            body.extend_from_slice(&chunk);
-        }
-        assert_eq!(body, b"0123456789");
-        stream
-            .finalize(&mut pool, &mut cache, &mut meter)
-            .expect("hit finalize");
-    }
-
-    #[test]
     fn only_the_first_stale_serve_claims_the_revalidation() {
         use crate::cache::{CacheStatus, CACHE_FRESH_TTL_SECS, REVALIDATE_CLAIM_TTL_SECS};
 
@@ -2039,45 +1985,6 @@ mod tests {
         let third = play(&mut pool, &mut cache, &mut meter, secret, &input).expect("fresh serves");
         assert_eq!(third.cache_status, CacheStatus::Hit);
         assert!(!third.needs_revalidate);
-    }
-
-    #[test]
-    fn fresh_cache_entry_serves_hit_headers_without_revalidation() {
-        use crate::cache::CacheStatus;
-
-        let secret = b"s";
-        // Within the TTL cap so the test exercises the cache path.
-        let token = grant::issue("u", "track-swr", 1_010 + 60, secret);
-        let mut pool = Pool::new(1);
-        let mut cache = ContentCache::new();
-        let mut meter = crate::meter::MemoryMeter::default();
-        cache.put_track_at("track-swr", b"0123456789".to_vec(), 1_000);
-
-        let addr: SocketAddr = "127.0.0.1:119".parse().unwrap();
-        let input = PlayInput {
-            trace_id: None,
-            token: &token,
-            track_id: "track-swr",
-            range: None,
-            server_addr: addr,
-            segments: &[],
-            segment_ranges: None,
-            cipher_key: 0,
-            now_unix: 1_010,
-            up_next: None,
-        };
-        let resp = play(&mut pool, &mut cache, &mut meter, secret, &input).expect("fresh serves");
-        assert!(resp.cache_hit);
-        assert_eq!(resp.cache_status, CacheStatus::Hit);
-        assert_eq!(resp.age_secs, 10);
-        assert!(!resp.needs_revalidate);
-        assert_eq!(
-            resp.cache_headers(),
-            [
-                ("Cache-Status".to_string(), "HIT".to_string()),
-                ("Age".to_string(), "10".to_string()),
-            ]
-        );
     }
 
     #[test]

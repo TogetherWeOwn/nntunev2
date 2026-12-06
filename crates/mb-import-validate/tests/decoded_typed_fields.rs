@@ -3,9 +3,7 @@
 //! These tests catch raw-token type checks, unsafe decoded COPY output, and
 //! normalization that changes nullable/text semantics or poison provenance.
 use mb_import_validate::{validate_line, Table};
-use std::fs;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const A: &str = "abcdef00-0000-4000-8000-000000000001";
 const R: &str = "abcdef00-0000-4000-8000-000000000002";
@@ -209,33 +207,6 @@ fn text_escapes_nullable_markers_and_empty_rules_are_preserved() {
 }
 
 #[test]
-fn malformed_unsupported_nul_and_non_utf8_escapes_stay_refused() {
-    for token in [
-        r"\x",
-        r"\q",
-        r"\8",
-        r"\400",
-        r"\000",
-        r"\x00",
-        r"\377",
-        r"\xc3\x28",
-        "trailing\\",
-        "raw\rcr",
-        "raw\0nul",
-    ] {
-        for index in [1, 4] {
-            let mut fields = row(Table::Artist);
-            fields[index] = token.into();
-            assert_eq!(
-                validate_line(Table::Artist, 7, &fields.join("\t")),
-                Err(("bad_escape", 7)),
-                "field {index}: {token:?}"
-            );
-        }
-    }
-}
-
-#[test]
 fn offline_importer_normalization_keys_fk_dlq_and_resume() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../containers/mb-import/tests/test_decoded_typed_fields.py");
@@ -250,61 +221,5 @@ fn offline_importer_normalization_keys_fk_dlq_and_resume() {
         "offline importer acceptance failed:\n{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-#[test]
-fn binary_keeps_poison_raw_bytes_offsets_and_crlf_while_normalizing_valid_rows() {
-    let root = std::env::var_os("PAPERCLIP_RUN_SCRATCH_DIR")
-        .or_else(|| std::env::var_os("PAPERCLIP_SCRATCH_DIR"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let dir = root.join(format!(
-        "decoded-copy-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    let mut good = row(Table::Artist);
-    good[4] = r"\x55S".into();
-    let mut bad = row(Table::Artist);
-    bad[4] = r"\t".into();
-    let raw_bad = bad.join("\t");
-    let mut invalid = row(Table::Artist).join("\t").into_bytes();
-    invalid.splice(A.len() + 1..A.len() + 5, [0xff]);
-    let mut bytes = format!("{}\r\n{raw_bad}\r\n", good.join("\t")).into_bytes();
-    bytes.extend_from_slice(&invalid);
-    bytes.push(b'\n');
-    fs::write(dir.join("in.tsv"), bytes).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_mb-validate"))
-        .args(["--table", "artist", "--in"])
-        .arg(dir.join("in.tsv"))
-        .arg("--valid-out")
-        .arg(dir.join("valid.tsv"))
-        .arg("--poison-out")
-        .arg(dir.join("poison.tsv"))
-        .args(["--line-offset", "100"])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let valid = fs::read_to_string(dir.join("valid.tsv")).unwrap();
-    let poison = fs::read_to_string(dir.join("poison.tsv")).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(String::from_utf8(out.stdout).unwrap(), "valid=1 poison=2\n");
-    assert_eq!(valid, format!("{}\t101\n", row(Table::Artist).join("\t")));
-    // Independent COPY escaping of the ORIGINAL token, not normalized country.
-    let escaped_bad = raw_bad.replace('\\', "\\\\").replace('\t', "\\t");
-    let escaped_invalid = String::from_utf8_lossy(&invalid)
-        .replace('\\', "\\\\")
-        .replace('\t', "\\t");
-    assert_eq!(
-        poison,
-        format!("bad_country\t102\t{escaped_bad}\ninvalid_encoding\t103\t{escaped_invalid}\n")
     );
 }

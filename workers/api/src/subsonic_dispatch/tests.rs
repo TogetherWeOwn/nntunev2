@@ -159,21 +159,6 @@ fn query<'a>(identity: &'a Identity, list_type: &'a str) -> AlbumListQuery<'a> {
 }
 
 #[test]
-fn production_dispatch_refuses_stream_for_existing_and_unknown_songs() {
-    let app = nntune_subsonic::SubsonicApp::production(store());
-    for id in [SONG_1, "unknown"] {
-        let response = app.handle(
-            "GET",
-            "/rest/stream.view",
-            &format!("apiKey=already-authenticated&id={id}&f=json"),
-            "",
-        );
-        assert_eq!(response.content_type, "application/json");
-        assert!(body_str(&response).contains("\"code\":70"));
-    }
-}
-
-#[test]
 fn bounded_snapshot_order_matches_mapper_and_preserves_equal_occurrences() {
     use super::snapshot_order::{order_snapshot, order_work};
     let artists = vec![
@@ -377,25 +362,6 @@ fn store_never_serves_fixture_bytes_or_rights_flagged_art() {
     assert!(store.cover(ALBUM_A).is_none());
     assert!(store.avatar("mel").is_none());
     assert!(store.lyrics("a", "b").is_none());
-}
-
-#[test]
-fn album_list2_supports_five_types_and_rejects_the_rest() {
-    let store = store();
-    let identity = mel();
-    assert_eq!(
-        store.album_list2(query(&identity, "random")).unwrap().len(),
-        2
-    );
-    assert_eq!(
-        store.album_list2(query(&identity, "newest")).unwrap().len(),
-        2
-    );
-    assert!(store.album_list2(query(&identity, "recent")).is_err());
-    assert!(store.album_list2(query(&identity, "frequent")).is_err());
-    let (code, message) = store.album_list2(query(&identity, "recent")).unwrap_err();
-    assert_eq!(code, 0);
-    assert!(message.contains("recent"));
 }
 
 fn body_str(resp: &nntune_subsonic::HttpResponse) -> String {

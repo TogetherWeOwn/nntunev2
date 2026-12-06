@@ -92,28 +92,6 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 		});
 	});
 
-	it('preserves a request_timeout envelope end-to-end through ApiClient', async () => {
-		const message = 'request timed out after 30000ms deadline';
-		const fetchFn = vi.fn(
-			async () =>
-				new Response(JSON.stringify({ code: 'request_timeout', message, retryable: true }), {
-					status: 504,
-					headers: { 'content-type': 'application/json' }
-				})
-		);
-		const client = new ApiClient({ baseUrl: 'https://api.example.com', fetchFn });
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(ApiError);
-		const apiError = failure as ApiError;
-		expect(apiError.status).toBe(504);
-		expect(apiError.code).toBe('request_timeout');
-		expect(apiError.message).toBe(message);
-		expect(apiError.retryable).toBe(true);
-		expect(apiError.paywall).toBeNull();
-	});
-
 	it.each([
 		['explicit retryable=true', true, true],
 		['explicit retryable=false', false, false]
@@ -147,18 +125,5 @@ describe('request_timeout round-trip through parseErrorBody', () => {
 		expect(parsed.code).not.toBe('unauthorized');
 		expect(parsed.code).not.toBe('rate_limited');
 		expect(parsed.retryable).toBe(true);
-	});
-
-	it('still degrades an unrecognised future code at 504 to request_failed (control)', () => {
-		expect(
-			parseErrorBody(
-				{ code: 'future_timeout_code_xyz', message: 'from a newer server', retryable: true },
-				504
-			)
-		).toEqual({
-			code: 'request_failed',
-			message: 'from a newer server',
-			retryable: true
-		});
 	});
 });

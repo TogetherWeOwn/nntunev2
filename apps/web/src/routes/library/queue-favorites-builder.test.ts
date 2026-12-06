@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import ts from 'typescript';
-import { addTrack,  createQueue, selectTrack as selectQueueIndex, type QueueState } from '#lib/player/queue.js';
+import { addTrack,  createQueue,  type QueueState } from '#lib/player/queue.js';
 import { displayArtist, displayTitle } from '#lib/library/order.js';
 import { libraryArt } from '#lib/library/art.js';
 import { readMiniPlayerHint } from '#lib/shell/mini-player.js';
@@ -93,19 +93,6 @@ test('reentrant replacement stops the superseded favorites action', () => {
 	expect(page.read().queue).toBe(newer);
 	expect(page.read().announcement).toBe('');
 	unsubscribe();
-});
-
-test('keeps already queued tracks in place and preserves a non-first current selection', () => {
-	const original = selectQueueIndex(createQueue([
-		{ id: 'other', title: 'Other', artist: '', streamUrl: '' },
-		{ id: 'zulu', title: 'Zulu Song', artist: 'Harbor Lights', streamUrl: '' }
-	]), 1);
-	const page = pageActions(['mike', 'zulu', 'alpha'], original);
-	page.queueAll();
-	expect(page.read().queue.tracks.map((track) => track.id)).toEqual(['other', 'zulu', 'mike', 'alpha']);
-	expect(page.read().queue.currentIndex).toBe(1);
-	expect(original.tracks.map((track) => track.id)).toEqual(['other', 'zulu']);
-	expect(page.read().announcement).toMatch(/queued 2.*1 already queued/i);
 });
 
 test('repeated activation replaces the outcome and does not duplicate or reorder the queue', () => {

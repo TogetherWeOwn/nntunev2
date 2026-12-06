@@ -14,11 +14,6 @@
 //! source-text assertions only.
 
 use nntune_mb::{art_bucket_for_env, caa_url_for_art, ART_BUCKET_PROD, ART_BUCKET_STAGING};
-use std::path::PathBuf;
-
-fn manifest_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
 
 #[test]
 fn unknown_and_empty_env_resolves_to_none() {

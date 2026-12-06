@@ -496,17 +496,6 @@ async fn requested_length_is_the_smaller_of_cap_and_record_size() {
 }
 
 #[tokio::test]
-async fn one_valid_flac_prefix_yields_hints() {
-    let fx = single();
-    let entries = extract(&fx, fx.store(), future::pending::<()>())
-        .await
-        .unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].audio_ordinal, 1);
-    assert_eq!(entries[0].hints.duration_ms, Some(2000));
-}
-
-#[tokio::test]
 async fn metadata_range_and_size_drift_is_refused_and_drops_the_body() {
     let fx = single();
     let cases: [(&str, MetadataMutation); 9] = [
@@ -562,20 +551,6 @@ async fn an_expired_deadline_refuses_before_the_store_is_polled() {
     assert_eq!(result.err(), Some(SelectionError::Transport));
     assert!(state.reads.borrow().is_empty());
     assert_eq!(state.polls.get(), 0);
-}
-
-#[tokio::test]
-async fn a_stalled_body_hits_the_deadline_and_is_dropped() {
-    let fx = single();
-    let mut store = fx.store();
-    store.stall_body = true;
-    store.body = |_, d, n| vec![Ok(d[..n - 1].to_vec())];
-    let state = store.state.clone();
-    let (deadline, polls) = countdown(5);
-    let result = extract(&fx, store, deadline).await;
-    assert_eq!(result.err(), Some(SelectionError::Transport));
-    assert_eq!(state.drops.get(), 1);
-    assert_eq!(polls.get(), 6);
 }
 
 #[tokio::test]

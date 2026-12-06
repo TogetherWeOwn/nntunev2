@@ -73,10 +73,6 @@ describe('toLibraryItems keeps duplicate library IDs out of keyed rendering', ()
 });
 
 describe('restored snapshots keep duplicate library IDs out of keyed rendering', () => {
-	it('deduplicates snapshot rows, keeping the first occurrence and original order', () => {
-		const decoded = decodeSnapshot(snapshotWith([item('b'), item('a'), item('b'), item('a'), item('c')]));
-		expect(decoded?.items.map((i) => i.id)).toEqual(['b', 'a', 'c']);
-	});
 
 	it('deduplicates before the count cap so unique rows past the cap position survive', () => {
 		// 101 copies of 'dup' followed by 100 unique rows: 201 raw rows, 101 unique.

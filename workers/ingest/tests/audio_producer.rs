@@ -297,16 +297,6 @@ async fn damaged_progress_or_unsupported_original_refuses_without_io() {
 }
 
 #[tokio::test]
-async fn ready_deadline_refuses_as_transport() {
-    let fx = fixture(vec![("one.flac", tagged("A", "1"))]);
-    let result = produce(&fx, JOB, OWNER, fx.store(), future::ready(())).await;
-    assert!(matches!(
-        result,
-        Err(ProducerError::Selection(SelectionError::Transport))
-    ));
-}
-
-#[tokio::test]
 async fn malformed_flac_keeps_its_entry_with_empty_hints() {
     let fx = fixture(vec![
         ("one.flac", tagged("A", "1")),

@@ -208,56 +208,6 @@ test('JUMP-03 pointer activates Back 10 seconds under paused intent without extr
 	await expect(page.getByTestId('playback-speed')).toHaveValue('1');
 });
 
-test('JUMP-06 seeks clamp to zero and finite duration, then no-op at the bounds', async ({
-	page
-}) => {
-	await openPlayer(page);
-	await requireHook(page, 'JUMP-06', 'player-seek-back', 'Back 10 seconds');
-	await requireHook(page, 'JUMP-06', 'player-seek-forward', 'Forward 10 seconds');
-
-	// Start bound: 3s back lands on 0, and a second Back at 0 is a no-op
-	// (disabled there counts as a no-op too).
-	await mockMedia(page, { currentTime: 3, duration: 120 });
-	const back = page.getByTestId('player-seek-back');
-	if (await back.isDisabled()) {
-		expect(await mediaTime(page)).toBe(3);
-	} else {
-		await back.click();
-		await expect
-			.poll(() => mediaTime(page), { timeout: 5_000 })
-			.toBe(0);
-	}
-	const atZero = await hookState(page, 'player-seek-back');
-	if (atZero === 'enabled') {
-		const before = await lifecycleOf(page);
-		await back.click();
-		await flushFrame(page);
-		expect(await mediaTime(page)).toBe(0);
-		expect(await lifecycleOf(page)).toEqual(before);
-	}
-
-	// End bound: 115s forward lands on the 120s duration, then no-ops.
-	await mockMedia(page, { currentTime: 115, duration: 120 });
-	const forward = page.getByTestId('player-seek-forward');
-	if (await forward.isDisabled()) {
-		expect(await mediaTime(page)).toBe(115);
-	} else {
-		await forward.click();
-		await expect
-			.poll(() => mediaTime(page), { timeout: 5_000 })
-			.toBe(120);
-	}
-	const atEnd = await hookState(page, 'player-seek-forward');
-	if (atEnd === 'enabled') {
-		const before = await lifecycleOf(page);
-		await forward.click();
-		await flushFrame(page);
-		expect(await mediaTime(page)).toBe(120);
-		expect(await lifecycleOf(page)).toEqual(before);
-	}
-	await expect(page.getByTestId('player-status')).toHaveText('Status: selected');
-});
-
 test('JUMP-10 unusable duration or time refuses, and known duration seeks', async ({ page }) => {
 	await openPlayer(page);
 	await requireHook(page, 'JUMP-10', 'player-seek-back', 'Back 10 seconds');

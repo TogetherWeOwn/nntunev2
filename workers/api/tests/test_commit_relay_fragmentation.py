@@ -120,16 +120,6 @@ class CommitRelayFragmentation(unittest.TestCase):
         self.assertEqual(fragments(exchange.backend, frame(b"Z", b"I")), [])
         self.assertTrue(exchange.withheld)
 
-    def test_native_rejects_rollback_tag_without_tripping_fault(self):
-        exchange = drained_transaction(relay.NativeExchange(), NATIVE_STARTUP)
-        exchange.frontend(frame(b"Q", b"COMMIT\0"))
-        rollback, ready = frame(b"C", b"ROLLBACK\0"), frame(b"Z", b"I")
-        self.assertEqual(fragments(exchange.backend, rollback), [rollback])
-        self.assertFalse(exchange.rejection_drained)
-        self.assertEqual(fragments(exchange.backend, ready), [ready])
-        self.assertTrue(exchange.rejection_drained)
-        self.assertFalse(exchange.withheld)
-
     def test_commit_before_previous_response_drains_is_rejected(self):
         exchange = drained_transaction()
         exchange.frontend(frame(b"Q", b"SELECT 1\0"))

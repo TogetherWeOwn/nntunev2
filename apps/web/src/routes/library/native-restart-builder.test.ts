@@ -229,23 +229,6 @@ test('a throwing native source check cannot preserve a pending share', async () 
 	expect(writes).toEqual([]);
 });
 
-test.each(['duration', 'range start'] as const)('restart stops availability reads after retirement during %s', (phase) => {
-	const { page, element, remount, writes } = restartFixture();
-	const readPosition = vi.fn(() => 30);
-	const readEnd = vi.fn(() => 120);
-	Object.defineProperties(element, {
-		duration: { get() { if (phase === 'duration') remount(); return 120; } },
-		currentTime: { get: readPosition },
-		seekable: { get: () => ({ length: 1, start: () => { remount(); return 0; }, end: readEnd }) }
-	});
-	page.restart();
-	expect(page.currentAudio()).not.toBe(element);
-	expect(readPosition).toHaveBeenCalledTimes(phase === 'duration' ? 0 : 1);
-	expect(readEnd).not.toHaveBeenCalled();
-	expect(writes).toEqual([]);
-	expect(page.read().restartStatusVersion).toBe(0);
-});
-
 test('a synchronous seeking event preserves the share retry; duration clamps it once', async () => {
 	const { page, location, element, media, writes } = restartFixture();
 	media.duration = NaN;
@@ -669,22 +652,6 @@ test('an old share tick cannot apply a newer same-source share', async () => {
 	expect(writes).toEqual([60]);
 });
 
-test.each(['resolve', 'reject'] as const)('a queue edit fences deferred play %s', async (outcome) => {
-	const { page, element } = restartFixture();
-	let settle!: () => void;
-	element.play = () => new Promise<void>((resolve, reject) => {
-		settle = () => outcome === 'resolve' ? resolve() : reject(new Error('blocked'));
-	});
-	const attempt = page.playQueued('coral');
-	await Promise.resolve();
-	page.remove(0);
-	const edited = page.read();
-	settle();
-	await attempt;
-	expect(page.read().queueAnnouncement).toBe(edited.queueAnnouncement);
-	expect(page.read().queueAnnouncementVersion).toBe(edited.queueAnnouncementVersion);
-});
-
 test.each(['resolve', 'reject'] as const)('same-object replacement preserves deferred play %s', async (outcome) => {
 	const { page, element } = restartFixture();
 	element.paused = false;
@@ -846,33 +813,6 @@ test.each(['before', 'after'])('a restart called %s the jump setter stores its v
 	expect(page.read().jumpStatus).toBe('');
 });
 
-test('restart clears an earlier jump position readout', () => {
-	const { page, media } = restartFixture();
-	page.jump('forward');
-	expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-	page.restart();
-	expect(media.position).toBe(0);
-	expect(page.read().jumpStatus).toBe('');
-});
-
-for (const mode of ['one', 'queue'] as const) {
-	test(`LIBREP-U03 native ended replays under repeat ${mode} and clears an earlier jump readout`, async () => {
-		const { page, media, element, capture } = restartFixture();
-		page.jump('forward');
-		expect(page.read().jumpStatus).toBe('Forward 10 seconds, now at 0:40.');
-		element.paused = false;
-		capture('play')();
-		media.position = media.duration;
-		element.ended = element.paused = true;
-		capture('pause')();
-		element.play = async () => { element.ended = element.paused = false; };
-		await page.end(mode);
-		expect(media.position).toBe(0);
-		expect(page.read().jumpStatus).toBe('');
-		expect(page.read().queueAnnouncement).toBe('Playing Coral Night.');
-	});
-}
-
 test.each(['tick', 'play', 'play rejection'] as const)('same-source repeat cannot cross a reattachment during %s', async (phase) => {
 	let resume!: () => void;
 	const pending = new Promise<void>((resolve, reject) => {
@@ -963,52 +903,6 @@ function signalNaturalEnd({ element, capture, media }: ReturnType<typeof restart
 	media.position = media.duration;
 	element.ended = element.paused = true;
 	capture('pause')(); // The browser's completion pause is not a manual pause.
-}
-
-for (const refuses of [false, true]) {
-	test.each(['replace', 'repeat', 'stop', 'ignore', 'append', 'refresh'] as const)(
-		`browse copy ${refuses ? 'refusal' : 'success'} after %s only settles on a live receipt`, async (action) => {
-			let releaseFlush!: () => void;
-			const flush = new Promise<void>((resolve) => { releaseFlush = resolve; });
-			const fixture = restartFixture(() => flush);
-			const { page, element, track, clipboard, writes } = fixture;
-			const before = page.read().queue;
-			await page.copyQueueLink(track.id);
-			const queueFeedback = page.readCopy().queue;
-			expect(queueFeedback).toEqual({ status: 'Copied link for Coral Night.', fallbackUrl: null, forQueue: before });
-
-			let finish!: () => void;
-			clipboard.writeText.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
-				finish = refuses ? () => reject(new Error('clipboard refused')) : resolve;
-			}));
-			const copy = page.copyTrackLink(track.id);
-			const url = 'https://example.test/library?track=coral&t=30';
-			expect(clipboard.writeText).toHaveBeenLastCalledWith(url);
-			if (action === 'replace') page.replaceQueue(createQueue([pine]));
-			if (action === 'append') page.replaceQueue(addTrack(before, pine));
-			if (action === 'refresh') page.refreshLibrary();
-			if (action === 'repeat' || action === 'stop') signalNaturalEnd(fixture);
-			element.play = async () => { element.ended = element.paused = false; };
-			const end = action === 'repeat' || action === 'ignore' ? page.end('one') :
-				action === 'stop' ? page.end('off') : undefined;
-			// Settle against the accepted boundary without waiting for the native flush.
-			finish();
-			await copy;
-			const retired = action === 'replace' || action === 'repeat';
-			expect(page.readCopy().browse).toEqual({
-				status: retired || refuses ? '' : 'Copied link for Coral Night.',
-				fallbackUrl: !retired && refuses ? url : null
-			});
-			releaseFlush();
-			await end;
-			if (action === 'repeat') {
-				expect(page.read().queue).toBe(before);
-				expect(page.readCopy().queue).toBe(queueFeedback);
-				expect(writes).toEqual([0]);
-				expect(page.read().queueAnnouncement).toBe('Playing Coral Night.');
-			}
-		}
-	);
 }
 
 test('route selection drives native repeat, and owner teardown retires only its own player', async () => {

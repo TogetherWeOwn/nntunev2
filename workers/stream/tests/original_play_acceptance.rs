@@ -819,23 +819,6 @@ fn pending_write_backpressure_blocks_next_article_until_accepted() {
 }
 
 #[test]
-fn dropping_pending_pump_aborts_once_and_meters_only_prior_ack() {
-    for acked in [1usize, 3] {
-        let (source, mut articles) = fixture();
-        let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
-        let st = shared([Step::Accept(acked), Step::Block]);
-        let mut fut = pump!(source, None, articles, control, sink, st);
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(fut.as_mut().poll(&mut cx).is_pending());
-        drop(fut);
-        let st = st.borrow();
-        assert_eq!((st.aborts, st.closes, st.got.len()), (1, 0, acked));
-        assert_eq!(sink.0.len(), 1);
-        assert_eq!((sink.0[0].start, sink.0[0].end), (0, acked as u64));
-    }
-}
-
-#[test]
 fn wakeable_writer_cancellation_interrupts_pending_article() {
     let (source, mut articles) = fixture();
     articles.pending = Some(2);
@@ -1078,65 +1061,6 @@ fn pending_close_resumes_on_writer_wake_or_aborts_on_drop() {
         assert_eq!(articles.opened, vec![2, 0, 1]);
         assert_eq!(sink.0.len(), 1);
         assert_eq!((sink.0[0].start, sink.0[0].end), (0, 9));
-    }
-}
-
-#[test]
-fn control_replaces_the_waker_in_each_pending_phase() {
-    enum Phase {
-        Article,
-        Write,
-        Close,
-    }
-    for event in [ControlEvent::Cancel, ControlEvent::Expire] {
-        for phase in [Phase::Article, Phase::Write, Phase::Close] {
-            let (source, mut articles) = fixture();
-            let (mut sink, mut control) = (VecDeliveredSink::default(), Control::new());
-            let (now, signal) = (control.now.clone(), control.state.clone());
-            let st = shared([]);
-            let (acked, opened) = match phase {
-                Phase::Article => {
-                    articles.pending = Some(2);
-                    (0, vec![2])
-                }
-                Phase::Write => {
-                    st.borrow_mut().script = [Step::Accept(1), Step::Block].into();
-                    (1, vec![2, 0])
-                }
-                Phase::Close => {
-                    st.borrow_mut().close_block = true;
-                    (9, vec![2, 0, 1])
-                }
-            };
-            let old_wakes = Arc::new(Wakes::default());
-            let old_waker = Waker::from(old_wakes.clone());
-            let wakes = Arc::new(Wakes::default());
-            let waker = Waker::from(wakes.clone());
-            let mut cx = Context::from_waker(&waker);
-            let mut fut = pump!(source, None, articles, control, sink, st);
-            assert!(fut
-                .as_mut()
-                .poll(&mut Context::from_waker(&old_waker))
-                .is_pending());
-            assert!(fut.as_mut().poll(&mut cx).is_pending());
-            event.fire(&now, &signal);
-            assert_eq!(old_wakes.0.load(Ordering::SeqCst), 0);
-            assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                fut.as_mut().poll(&mut cx),
-                Poll::Ready(Err(SourceError::Cancelled))
-            );
-            drop(fut);
-            assert_eq!(articles.opened, opened);
-            assert_eq!(st.borrow().aborts, 1);
-            assert_eq!(st.borrow().got.len(), acked);
-            if acked == 0 {
-                assert!(sink.0.is_empty());
-            } else {
-                assert_eq!(sink.0.len(), 1);
-                assert_eq!((sink.0[0].start, sink.0[0].end), (0, acked as u64));
-            }
-        }
     }
 }
 

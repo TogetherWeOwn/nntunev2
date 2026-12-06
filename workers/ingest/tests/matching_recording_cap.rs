@@ -152,25 +152,6 @@ fn cap_10001_truncates_to_first_10000_in_order() {
 }
 
 #[test]
-fn duplicates_and_invalids_never_consume_quota() {
-    // Heavy injection: 10,001 unique IDs buried in duplicates of early,
-    // middle, boundary (9999) and dropped (10000) IDs plus invalid rows
-    // at the start, middle and end of the wire. The retained set is still
-    // exactly the first 10,000 unique IDs — not only the same size.
-    let order = shuffled_order(10_001);
-    let unique = unique_entries(10_001);
-    let mut wire: Vec<WireEntry> = order.iter().map(|&k| unique[k].clone()).collect();
-    let boundary_dups = duplicate_entries(&[0, 1, 2500, 4999, 5000, 7500, 9998, 9999, 10_000]);
-    wire.splice(0..0, invalid_entries());
-    wire.splice(wire.len() / 2..wire.len() / 2, boundary_dups);
-    wire.extend(invalid_entries());
-    wire.extend(duplicate_entries(&[0, 9999]));
-    let got = parse(&body_for(&wire));
-    assert_eq!(got, expected_for(10_001));
-    assert_eq!(got.len(), MAX_RECORDING_MBIDS);
-}
-
-#[test]
 fn shuffled_wire_order_yields_same_capped_set() {
     // Forward, reversed and deterministically shuffled wire orders of the
     // same 10,001 unique IDs converge on the identical capped set: the

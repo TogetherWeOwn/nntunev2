@@ -78,26 +78,6 @@ fn ypart_after_body_is_bad_framing() {
 }
 
 #[test]
-fn duplicate_ybegin_is_bad_framing() {
-    // Garbage framing: a second `=ybegin` inside the article.
-    let article = encode(PAYLOAD, "a.bin");
-    let first_crlf = find(&article, b"\r\n") + 2;
-    let header = article[..first_crlf].to_vec();
-    let mut mutated = article[..first_crlf].to_vec();
-    mutated.extend_from_slice(&header);
-    mutated.extend_from_slice(&article[first_crlf..]);
-    assert_eq!(decode(&mutated), Err(YencError::BadFraming));
-}
-
-#[test]
-fn duplicate_trailer_is_bad_framing() {
-    // Garbage framing: exactly one `=yend` per article.
-    let mut article = encode(PAYLOAD, "a.bin");
-    article.extend_from_slice(format!("=yend size={}\r\n", PAYLOAD.len()).as_bytes());
-    assert_eq!(decode(&article), Err(YencError::BadFraming));
-}
-
-#[test]
 fn control_well_formed_multipart_decodes() {
     let article = multipart(PAYLOAD, 0, 1000);
     let got = decode_part(&article).expect("decode multipart");

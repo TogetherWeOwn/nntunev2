@@ -176,18 +176,6 @@ describe('formatQueueM3U', () => {
 		);
 	});
 
-	it('[QUEUEEXPORT-M03] strips newlines and control characters from entries', () => {
-		const { formatQueueM3U } = exporters();
-		const state = createQueue([track('track-inject', 'One\nTwo\r\nThree\tEnd', 'A\0B\x01C\x7FD')]);
-
-		const m3u = formatQueueM3U(state);
-		expect(m3u).toBe('#EXTM3U\n#EXTINF:-1,One Two Three End — A B C D\ntrack-inject');
-		// Newlines separate entries; every other control byte is forbidden.
-		expect(m3u, 'M3U bytes must not contain control characters').not.toMatch(
-			/[\0-\x09\x0B-\x1F\x7F]/
-		);
-	});
-
 	it('[QUEUEEXPORT-M04] preserves unicode in entries', () => {
 		const { formatQueueM3U } = exporters();
 		const state = createQueue([

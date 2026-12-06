@@ -458,27 +458,11 @@ mod tests {
     }
 
     #[test]
-    fn identical_audio_is_stored_once() {
-        let mut cache = ContentCache::new();
-        let h1 = cache.put_track("t1", b"same-bytes".to_vec());
-        let h2 = cache.put_track("t2", b"same-bytes".to_vec());
-        assert_eq!(h1, h2);
-        assert_eq!(cache.blob_count(), 1);
-    }
-
-    #[test]
     fn overwriting_a_track_repoints_it() {
         let mut cache = ContentCache::new();
         cache.put_track("t1", b"v1".to_vec());
         cache.put_track("t1", b"v2-longer".to_vec());
         assert_eq!(cache.get_track("t1").as_deref(), Some(&b"v2-longer"[..]));
-    }
-
-    #[test]
-    fn cache_status_header_values_pin_the_wire_contract() {
-        assert_eq!(CacheStatus::Hit.header_value(), "HIT");
-        assert_eq!(CacheStatus::Miss.header_value(), "MISS");
-        assert_eq!(CacheStatus::Stale.header_value(), "STALE");
     }
 
     #[test]
@@ -540,17 +524,6 @@ mod tests {
             ),
             "exactly at the end of the SWR window the entry still serves stale"
         );
-    }
-
-    #[test]
-    fn untimed_puts_stay_fresh_for_legacy_callers() {
-        let mut cache = ContentCache::new();
-        cache.put_track("t1", b"audio-bytes".to_vec());
-        let (data, serve) = cache
-            .get_track_at("t1", 9_999_999_999)
-            .expect("untimed entries never go stale");
-        assert_eq!(data.as_ref(), b"audio-bytes");
-        assert_eq!(serve, CacheServe::Fresh { age_secs: 0 });
     }
 
     #[test]

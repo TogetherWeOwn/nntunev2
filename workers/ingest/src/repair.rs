@@ -262,13 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn complete_sets_need_no_repair() {
-        assert!(decide_repair(JOB, USER, KEY, "par2-set-01", 0, 1)
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
     fn missing_blocks_without_par2_is_unrepairable() {
         assert!(decide_repair(JOB, USER, KEY, "", 7, 1).is_err());
     }

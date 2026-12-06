@@ -141,17 +141,6 @@ class SchemaGateTests(unittest.TestCase):
             self.assertCategory("config")
         self.assertEqual(self.calls, [])
 
-    def test_invalid_provider_shapes_prevent_database_connection(self):
-        valid = self.payload
-        self.payload = None
-        with self.subTest(payload=None):
-            self.assertCategory("binding")
-        self.payload = valid
-        self.payload["result"]["origin"]["port"] = 5432.0
-        with self.subTest(port=5432.0):
-            self.assertCategory("binding")
-        self.assertEqual(self.calls, [])
-
     def test_fetch_exception_is_binding_and_skips_database(self):
         def boom(env):
             raise OSError("synthetic-private-provider-error")

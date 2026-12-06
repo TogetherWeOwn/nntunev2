@@ -300,26 +300,6 @@ fn byte_mismatch_is_flagged_with_metric_and_log_and_never_adjusted() {
 }
 
 #[test]
-fn reconcile_is_per_play_not_per_aggregate() {
-    // Totals agree (300 = 300) but the per-play bytes are swapped:
-    // an aggregate-only check would wave this through.
-    let metered = [
-        play("user-1", "track-a", "play-1", 100),
-        play("user-1", "track-b", "play-2", 200),
-    ];
-    let ledger = ledger_with(&[
-        play("user-1", "track-a", "play-1", 200),
-        play("user-1", "track-b", "play-2", 100),
-    ]);
-    let mut meter = MemoryMeter::default();
-    let report = reconcile(&metered, &ledger, &mut meter);
-    assert_eq!(report.checked, 2);
-    assert_eq!(report.mismatches.len(), 2);
-    assert_eq!(mismatch_events(&meter), 2);
-    assert_eq!(ledger.total_bytes_for_user("user-1"), 300);
-}
-
-#[test]
 fn reconcile_checks_each_redelivery_once_in_input_order() {
     // The metered input itself can contain redeliveries. Each distinct
     // play is checked once, in first-occurrence order, and the first

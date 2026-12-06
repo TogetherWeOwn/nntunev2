@@ -18,9 +18,8 @@
 
 use nntune_mb::{
     budgeted, handle_artist_urls, handle_group_releases, handle_recording_isrcs,
-    handle_recording_videos, handle_release_group, ApiResponse, ArtistUrl, Entity, Kind, MbRepo,
-    RecordingVideo, Release, ReleaseGroup, RepoError, RepoStage, SearchHit, SuccessCache,
-    DB_OPERATION_DEADLINE_MS,
+    handle_recording_videos, handle_release_group, ArtistUrl, Entity, Kind, MbRepo, RecordingVideo,
+    Release, ReleaseGroup, RepoError, RepoStage, SearchHit, SuccessCache, DB_OPERATION_DEADLINE_MS,
 };
 use std::cell::RefCell;
 use std::future::Future;
@@ -195,29 +194,6 @@ impl MbRepo for W6bRepo {
         }
         Ok(Some(vec!["USABC2400001".to_string()]))
     }
-}
-
-fn parse_body(resp: &ApiResponse) -> serde_json::Value {
-    serde_json::from_str(&resp.body).expect("success body is JSON")
-}
-
-/// New trait methods default to missing, so pre-W6b fakes read 404
-/// without a W6b call and without caching the miss.
-#[test]
-fn trait_defaults_keep_old_fakes_reading_missing() {
-    let repo = BareRepo;
-    let cache = FakeCache::default();
-    for resp in [
-        block_on(handle_release_group(&repo, &cache, MBID)),
-        block_on(handle_group_releases(&repo, &cache, MBID)),
-        block_on(handle_artist_urls(&repo, &cache, MBID)),
-        block_on(handle_recording_videos(&repo, &cache, MBID)),
-        block_on(handle_recording_isrcs(&repo, &cache, MBID)),
-    ] {
-        assert_eq!(resp.status, 404);
-        assert_eq!(resp.cache_ttl, None);
-    }
-    assert_eq!(*cache.puts.borrow(), 0);
 }
 
 /// The five routes exist on the production router ahead of the

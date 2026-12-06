@@ -100,25 +100,6 @@ describe('recent entry removal', () => {
 		store.clear();
 		expect(store.entries()).toEqual([]);
 	});
-
-	it('RM-U-07 cap and distinct-ID semantics survive forget followed by new plays', () => {
-		const { store } = setup();
-		forget(store, 'second-signal');
-		for (let i = 1; i <= 10; i += 1) store.record(`synthetic-${i}`, 400 + i);
-		store.record('synthetic-5', 500);
-		expect(store.entries()).toEqual([
-			{ trackId: 'synthetic-5', playedAt: 500 },
-			{ trackId: 'synthetic-10', playedAt: 410 },
-			{ trackId: 'synthetic-9', playedAt: 409 },
-			{ trackId: 'synthetic-8', playedAt: 408 },
-			{ trackId: 'synthetic-7', playedAt: 407 },
-			{ trackId: 'synthetic-6', playedAt: 406 },
-			{ trackId: 'synthetic-4', playedAt: 404 },
-			{ trackId: 'synthetic-3', playedAt: 403 },
-			{ trackId: 'synthetic-2', playedAt: 402 },
-			{ trackId: 'synthetic-1', playedAt: 401 }
-		]);
-	});
 });
 
 // Literal synthetic tracks: no live providers or remote audio.

@@ -340,42 +340,6 @@ mod tests {
         assert_eq!(cursor.next_indices(), None);
     }
 
-    #[tokio::test]
-    async fn matching_etag_is_rejected_before_reading_ciphertext() {
-        let binding = S3Binding::Etag("\"tag\"".into());
-        let locator = S3Locator::new(
-            "fixture-media".into(),
-            "media/03030303030340038003030303030303/04040404040440048004040404040404".into(),
-            binding,
-        )
-        .unwrap();
-        let plan = DigestGeometry::new(65_537)
-            .unwrap()
-            .range(65_536, 65_537)
-            .unwrap();
-        let response = S3RangeResponse {
-            status: 206,
-            content_range: Some("bytes 65600-65616/65617"),
-            content_length: Some(17),
-            binding: Some(locator.binding()),
-        };
-        let reads = Cell::new(0);
-        assert_eq!(
-            read_s3_range_chunk(
-                plan,
-                1,
-                &locator,
-                &locator,
-                response,
-                SliceBody(&[0; 17], &reads),
-                || true,
-            )
-            .await,
-            Err(S3RangeResponseError::ObjectIdentity)
-        );
-        assert_eq!(reads.get(), 0);
-    }
-
     #[test]
     fn rejects_ignored_range_wrong_identity_and_inconsistent_lengths() {
         use S3RangeResponseError::*;

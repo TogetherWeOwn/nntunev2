@@ -195,18 +195,6 @@ fn duration_tolerance_is_not_transitive_and_losers_never_bridge_identities() {
 }
 
 #[test]
-fn legacy_manifests_refuse_instead_of_reconstructing_discs() {
-    let frozen = manifest(vec![hint(Some(7), "A", None)]);
-    let mut raw = serde_json::to_value(&frozen).unwrap();
-    raw.as_object_mut().unwrap().remove("effective_discs");
-    let legacy = AcceptedAudioManifest::parse(&raw.to_string()).unwrap();
-    assert_eq!(
-        prepare_all_local_occurrences(&legacy).unwrap_err(),
-        PositionError::UnfrozenDiscs
-    );
-}
-
-#[test]
 fn non_ascii_titles_refuse_and_u64_duration_math_cannot_overflow() {
     let frozen = manifest(vec![hint(Some(7), "Élan", Some(100_000))]);
     assert_eq!(

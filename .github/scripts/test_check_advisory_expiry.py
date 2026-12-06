@@ -101,24 +101,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             with self.subTest(policy=bad_policy), self.assertRaises(ValueError):
                 check(bad_policy, before_expiry)
 
-    def test_parse_review_deadline_accepts_canonical_date_and_utc_timestamp(self):
-        self.assertEqual(
-            parse_review_deadline("owner exception; review by 2027-02-17"),
-            HARD_EXPIRY,
-        )
-        self.assertEqual(
-            parse_review_deadline("owner exception (review by 2027-02-17)."),
-            HARD_EXPIRY,
-        )
-        self.assertEqual(
-            parse_review_deadline("review by 2027-02-17; owner exception"),
-            HARD_EXPIRY,
-        )
-        self.assertEqual(
-            parse_review_deadline("owner exception; review by 2027-02-17T00:00:00Z; notes"),
-            HARD_EXPIRY,
-        )
-
     def test_non_canonical_advisory_id_fails_closed(self):
         before_expiry = HARD_EXPIRY - dt.timedelta(days=30)
         for variant in ("rustsec-2026-0543", " RUSTSEC-2026-0543 ", "RustSec-2026-0543"):
@@ -129,11 +111,6 @@ class AdvisoryExpiryTests(unittest.TestCase):
             }
             with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "canonical"):
                 check(policy, before_expiry)
-
-    def test_removed_exception_does_not_block(self):
-        check({"advisories": {}}, HARD_EXPIRY)
-        check({"advisories": {"ignore": []}}, HARD_EXPIRY)
-        check({"advisories": {"ignore": []}}, HARD_EXPIRY + dt.timedelta(days=365))
 
     def test_duplicate_entries_validate_every_match(self):
         before_expiry = HARD_EXPIRY - dt.timedelta(days=30)

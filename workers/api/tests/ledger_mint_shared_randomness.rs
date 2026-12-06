@@ -79,8 +79,6 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-const LEDGER_SRC: &str = include_str!("../src/ledger.rs");
-
 const EXPECT_BAN: &[&str] = &[".expect("];
 const UNWRAP_BAN: &[&str] = &[
     ".unwrap(",
@@ -412,11 +410,6 @@ fn word_indices(haystack: &str, word: &str) -> Vec<usize> {
     out
 }
 
-/// Whole-word `getrandom` tokens in the stripped code of `source`.
-fn getrandom_word_count(source: &str) -> usize {
-    word_indices(&strip_code_for_scan(source), "getrandom").len()
-}
-
 /// Statement anchors for the offender scan: `getrandom` itself plus every
 /// alias a `use`/`extern crate` binds to it in this source (`use getrandom
 /// as gr;`, `use getrandom::fill as f;`, a bare `use getrandom::fill;`).
@@ -504,23 +497,6 @@ fn getrandom_offenders(label: &str, source: &str, banned: &[&str]) -> Vec<String
         .filter(|(_, end, _)| seen_ends.insert(*end))
         .map(|(_, _, entry)| entry)
         .collect()
-}
-
-fn normalized(source: &str) -> String {
-    source.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// The whitespace-normalized body of `new_idempotency_key`, from its
-/// signature to its closing brace at column zero.
-fn mint_body() -> String {
-    let start = LEDGER_SRC
-        .find("pub fn new_idempotency_key")
-        .expect("ledger.rs must define pub fn new_idempotency_key");
-    let rest = &LEDGER_SRC[start..];
-    let end = rest
-        .find("\n}\n")
-        .expect("new_idempotency_key must end with a closing brace at column zero");
-    normalized(&rest[..end])
 }
 
 // --- RED on the base tree: the shared-helper routing contract ----------------

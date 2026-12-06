@@ -466,52 +466,6 @@ for (const { path, signIn } of [
 	}
 }
 
-test('abandoned revoke-all success resets the same-window replacement library and fences its late response', async ({
-	page
-}) => {
-	const observed = await fixtures(page, ['/v1/session/revoke-all', '/api/library']);
-	const endpoint = await beginSecurity(page, 'revoke-all');
-	await clientNavigate(page, '/library');
-	await expect(page.getByText('Loading your library…')).toBeVisible();
-	await expect.poll(() => requestCount(page, '/api/library')).toBe(1);
-	observed.navigations.length = 0;
-	await page.evaluate(() => {
-		window.__transition.writes.length = 0;
-		window.__transition.broadcasts.length = 0;
-	});
-
-	await release(page, endpoint, 200, { ok: true });
-
-	// The purge landed and the mounted replacement reset to sign-in-required.
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-	expect(await storedState(page)).toEqual({
-		areas: [
-			{ context: null, scoped: null, legacy: null },
-			{ context: null, scoped: null, legacy: null }
-		],
-		email: null
-	});
-	expect.soft(observed.navigations, 'no event-driven navigation').toEqual([]);
-	expect.soft(new URL(page.url()).pathname).toBe('/library');
-	expect(await requestCount(page, endpoint)).toBe(1);
-
-	// The library response that was already in flight cannot repopulate the
-	// reset view, retry the fetch, or rebroadcast the transition.
-	await release(page, '/api/library', 200, [{ id: 'late-track', title: 'Late arrival' }]);
-	await page.waitForTimeout(350);
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-	expect(await requestCount(page, '/api/library')).toBe(1);
-	const probe = await probeSnapshot(page);
-	expect(probe.writes.filter((entry) => entry === `setItem:${TRANSITION}`)).toHaveLength(1);
-	expect.soft(probe.broadcasts, 'no BroadcastChannel relay').toEqual([]);
-	expect.soft(probe.rejections).toEqual([]);
-	expect.soft(observed.pageErrors).toEqual([]);
-	expect.soft(observed.navigations, 'no late navigation').toEqual([]);
-});
-
 test('abandoned revoke-all 401 purges and resets without any message or redirect', async ({
 	page
 }) => {

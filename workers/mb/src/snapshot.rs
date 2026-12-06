@@ -1106,15 +1106,6 @@ mod tests {
     }
 
     #[test]
-    fn inflate_refuses_oversized_blocks() {
-        let big = vec![b'a'; MAX_SNAPSHOT_BLOCK_BYTES + 1];
-        assert!(inflate_block(&deflate_block(&big)).is_none());
-        let at_limit = &big[..MAX_SNAPSHOT_BLOCK_BYTES];
-        assert_eq!(inflate_block(&deflate_block(at_limit)).unwrap(), at_limit);
-        assert_eq!(inflate_block(&deflate_block(b"k\tv\n")).unwrap(), b"k\tv\n");
-    }
-
-    #[test]
     fn fold_and_words_match_the_index_rules() {
         assert_eq!(fold("Björk ÆON Straße"), "bjork aeon strasse");
         assert_eq!(

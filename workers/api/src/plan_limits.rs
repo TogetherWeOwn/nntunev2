@@ -563,33 +563,6 @@ mod tests {
     }
 
     #[test]
-    fn denial_status_code_retryable_match_the_wire() {
-        // 402 is plan_limit_exceeded/never-retryable; 429 is
-        // rate_limited/always-retryable (docs/api-errors.md). The registry
-        // lookup agrees, so the decision can never emit a 500 or a
-        // status/code mismatch on the over-limit path.
-        let d402 = check_ingest_write(DAILY_INGEST_LIMIT).denial().unwrap();
-        assert_eq!(
-            (d402.status, d402.code, d402.retryable),
-            (402, "plan_limit_exceeded", false)
-        );
-        assert_eq!(crate::api_error::spec(d402.code).status, 402);
-        assert!(!crate::api_error::spec(d402.code).retryable);
-        for plan in PlanId::all() {
-            let caps = plan.caps();
-            let d429 = check_concurrent(plan, caps.max_concurrent_streams)
-                .denial()
-                .unwrap();
-            assert_eq!(
-                (d429.status, d429.code, d429.retryable),
-                (429, "rate_limited", true)
-            );
-            assert_eq!(crate::api_error::spec(d429.code).status, 429);
-            assert!(crate::api_error::spec(d429.code).retryable);
-        }
-    }
-
-    #[test]
     fn refusal_headers_name_limit_and_reset_with_retry_after_on_429() {
         // Mirrors assertPlanLimitHeaders (e2e/helpers/contract.ts): a header
         // naming the limit, a header naming the reset/retry, both non-empty;

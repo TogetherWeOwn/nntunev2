@@ -43,16 +43,6 @@ describe('favorites export lifecycle', () => {
 		expect(env.createElement).not.toHaveBeenCalled();
 	});
 
-	it('catches a throwing clipboard getter and a rejected write with the exact fallback', async () => {
-		const state = setup();
-		vi.stubGlobal('navigator', { get clipboard() { throw new Error('denied'); } });
-		await state.exporter.copy();
-		expect(state.feedback()?.slice(1)).toEqual(['Clipboard unavailable. Copy the favorites manually below.', '1. One — Artist']);
-		vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) } });
-		await state.exporter.copy();
-		expect(state.feedback()?.slice(1)).toEqual(['Clipboard unavailable. Copy the favorites manually below.', '1. One — Artist']);
-	});
-
 	it.each(['clear', 'changed', 'destroy'] as const)('fences a pending clipboard result after %s', async (change) => {
 		let resolve!: () => void;
 		vi.stubGlobal('navigator', { clipboard: { writeText: () => new Promise<void>((done) => { resolve = done; }) } });

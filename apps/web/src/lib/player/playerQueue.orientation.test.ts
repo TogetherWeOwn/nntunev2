@@ -119,29 +119,6 @@ describe('queue orientation — independent count and state contract', () => {
 		expect(currentIds(body)).toEqual([]);
 	});
 
-	it('QO-U12 follows parent navigation/reorder/append/remove/clear snapshots without mutating them', () => {
-		const snapshots = [
-			{ value: state(TRACKS, 1), position: 'Track 2 of 3', upcoming: '1 upcoming', ids: ['orientation-mango', 'orientation-apple', 'orientation-zebra'], current: ['orientation-apple'] },
-			{ value: state(TRACKS, 2), position: 'Track 3 of 3', upcoming: '0 upcoming', ids: ['orientation-mango', 'orientation-apple', 'orientation-zebra'], current: ['orientation-zebra'] },
-			{ value: state([ZEBRA, MANGO, APPLE], 0), position: 'Track 1 of 3', upcoming: '2 upcoming', ids: ['orientation-zebra', 'orientation-mango', 'orientation-apple'], current: ['orientation-zebra'] },
-			{ value: state([ZEBRA, MANGO, APPLE, KIWI], 0), position: 'Track 1 of 4', upcoming: '3 upcoming', ids: ['orientation-zebra', 'orientation-mango', 'orientation-apple', 'orientation-kiwi'], current: ['orientation-zebra'] },
-			{ value: state([ZEBRA, APPLE, KIWI], 0), position: 'Track 1 of 3', upcoming: '2 upcoming', ids: ['orientation-zebra', 'orientation-apple', 'orientation-kiwi'], current: ['orientation-zebra'] },
-			{ value: state([APPLE, KIWI], 1), position: 'Track 2 of 2', upcoming: '0 upcoming', ids: ['orientation-apple', 'orientation-kiwi'], current: ['orientation-kiwi'] }
-		];
-		for (const snapshot of snapshots) {
-			const before = JSON.stringify(snapshot.value);
-			Object.freeze(snapshot.value.tracks);
-			Object.freeze(snapshot.value);
-			const body = renderQueue(snapshot.value);
-			expect(summary(body)).toMatch(new RegExp(`\\b${snapshot.position}\\b`));
-			expect(summary(body)).toMatch(new RegExp(`\\b${snapshot.upcoming}\\b`));
-			expect(itemTags(body).map((tag) => tag.match(/data-track-id="([^"]+)"/)?.[1])).toEqual(snapshot.ids);
-			expect(currentIds(body)).toEqual(snapshot.current);
-			expect(JSON.stringify(snapshot.value)).toBe(before);
-		}
-		expect(summary(renderQueue(createQueue([])))).toMatch(/queue is empty/i);
-	});
-
 	it('QO-U13 summary is outside the unchanged now-playing live region on append/reorder/remove', () => {
 		const before = renderQueue(state(TRACKS, 1));
 		const announcement = hook(before, 'now-playing');

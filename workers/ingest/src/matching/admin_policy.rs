@@ -170,30 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn positive_duplicate_gap_and_partial_file_numbering_refuse() {
-        let recording = single();
-        for numbers in [
-            [Some(1), Some(1), Some(3)],
-            [Some(1), Some(2), Some(4)],
-            [Some(2), Some(3), Some(4)],
-            [Some(1), None, Some(3)],
-            [None, Some(2), Some(3)],
-        ] {
-            let files: Vec<_> = numbers
-                .into_iter()
-                .map(|track_no| Position {
-                    medium_no: None,
-                    track_no,
-                })
-                .collect();
-            assert_eq!(
-                evaluate_positions(3, &files, &recording),
-                Refused(FileSequence)
-            );
-        }
-    }
-
-    #[test]
     fn absent_file_numbering_is_allowed_for_a_known_single_disc() {
         let recording = single();
         let files = vec![

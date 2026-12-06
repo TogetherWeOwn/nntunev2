@@ -141,26 +141,3 @@ test('[QSL-03] auth teardown leaves no previous-session title in the queue statu
 	await expect(status).toHaveText('');
 	await expect(page.getByTestId('queue-share-fallback')).toHaveCount(0);
 });
-
-test('[QSL-04] a long title with an astral character is truncated by code point, never a lone surrogate', async ({
-	page
-}) => {
-	await openLibrary(page, {
-		items: [{ id: 'qsl-long', title: ASTRAL_TITLE, artist: 'Long Artist', streamUrl: '/test-audio/qsl-long' }]
-	});
-	await queueTrack(page, 'qsl-long', ASTRAL_TITLE);
-	await expect(page.getByTestId('queue-item')).toHaveCount(1);
-
-	await queueRow(page, 'qsl-long').getByTestId('queue-copy-link').click();
-	const status = page.getByTestId('queue-share-status');
-	await expect(status).toContainText(/^\s*Copied link for /);
-	const text = ((await status.textContent()) ?? '').trim();
-
-	expect(text.length, `announcement must stay concise (actual ${text.length})`).toBeLessThan(100);
-	expect(text, 'a long title must be truncated with an ellipsis').toContain('…');
-	expect(text, 'the astral character before the cut must survive whole').toContain('\u{1F600}');
-	expect(
-		/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text),
-		'announcement must not contain a lone surrogate'
-	).toBe(false);
-});

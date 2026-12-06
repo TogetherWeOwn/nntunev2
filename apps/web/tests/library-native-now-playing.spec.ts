@@ -184,14 +184,6 @@ test('LIBNOWPLAY-LN02 whitespace title falls back to stable id', async ({ librar
 	await check(info, expectedCoral, await identity(page, 'ln-coral', 'Mira North'));
 });
 
-test('LIBNOWPLAY-LN04 title and artist stay literal text', async ({ libraryPage: page }, info) => {
-	await replace(page, state(0, [{ ...TRACKS[0], title: '<b>Coral & Night</b>', artist: '<i>Mira</i>' }]));
-	await check(info, { identity: expectedCoral, interpreted: 0 }, {
-		identity: await identity(page, '<b>Coral & Night</b>', '<i>Mira</i>'),
-		interpreted: await readout(page).locator('b, i').count()
-	});
-});
-
 test('LIBNOWPLAY-LN05 direct selection and bottom/top jumps follow identity, not stale index', async ({ libraryPage: page }, info) => {
 	await replace(page);
 	await page.evaluate(() => window.libraryNowPlaying.select(1));

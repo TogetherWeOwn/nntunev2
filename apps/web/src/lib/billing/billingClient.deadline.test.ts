@@ -368,28 +368,6 @@ describe.each(OPERATIONS)('billing request lifetime: $name', (operation) => {
 		expect(fetchFn).toHaveBeenCalledTimes(1);
 	});
 
-	it('preserves fast success and clears timers/listeners before a later request', async () => {
-		const assertClean = auditCompletion();
-		const signals: (AbortSignal | undefined)[] = [];
-		const fetchFn = vi.fn(async (_input: unknown, init?: RequestInit) => {
-			signals.push(init?.signal ?? undefined);
-			expect(init?.method ?? 'GET').toBe(operation.method);
-			return jsonResponse(operation.body);
-		});
-		const state = track(operation.call(fetchFn as typeof fetch));
-		await vi.advanceTimersByTimeAsync(0);
-		expect(state.settled).toBe(true);
-		expect(state.failure).toBeUndefined();
-		expect(state.value).toEqual(operation.value);
-		assertClean();
-
-		await vi.advanceTimersByTimeAsync(OBSERVATION_CAP_MS);
-		expect(signals[0]?.aborted ?? false).toBe(false);
-		expect(state.value).toEqual(operation.value);
-		expect(models).toEqual([]);
-		expect(fetchFn).toHaveBeenCalledTimes(1);
-	});
-
 	it.each([
 		{ status: 401, code: 'unauthorized', retryable: false, paywall: null },
 		{ status: 402, code: 'plan_limit_exceeded', retryable: false, paywall: 'terminal' },

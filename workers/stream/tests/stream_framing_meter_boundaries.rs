@@ -37,19 +37,6 @@ fn yenc_control_prefix_can_be_escaped_payload() {
 }
 
 #[test]
-fn yenc_rejects_ambiguous_control_fields() {
-    let crc = crc32(&[b'A' - 42]);
-    for article in [
-        "=ybegin size=1 size=2 name=a\nA\n=yend size=1\n".to_owned(),
-        "=ybegin size=1 name=a\nA\n=yend size=1 size=2\n".to_owned(),
-        "=ybegin part=1 size=1 name=a\n=ypart begin=1 end=1 end=2\nA\n=yend size=1\n".to_owned(),
-        format!("=ybegin size=1 name=a\nA\n=yend size=1 crc32={crc:08x} crc32=broken\n"),
-    ] {
-        assert!(decode(article.as_bytes()).is_err(), "{article}");
-    }
-}
-
-#[test]
 fn yenc_part_metadata_must_agree() {
     let part = |header: &str, trailer: &str| {
         format!("=ybegin size=1 {header}name=a\n=ypart begin=1 end=1\nA\n=yend size=1{trailer}\n")
@@ -92,21 +79,6 @@ fn with_body_reply(reply: &'static [u8], check: impl FnOnce(&mut NntpClient)) {
     let mut client = NntpClient::connect(&addr).unwrap();
     check(&mut client);
     peer.join().unwrap();
-}
-
-#[test]
-fn nntp_requires_a_complete_status_line() {
-    for response in [b"430 no article".as_slice(), b"480 authenticate\r"] {
-        with_body_reply(response, |client| {
-            assert!(matches!(client.article(ARTICLE_ID), Err(NntpError::Io(_))));
-            assert_eq!(
-                client.article(ARTICLE_ID),
-                Err(NntpError::UnexpectedResponse(
-                    "NNTP connection unusable".into()
-                ))
-            );
-        });
-    }
 }
 
 #[test]

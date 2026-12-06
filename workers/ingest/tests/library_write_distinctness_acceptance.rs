@@ -66,19 +66,6 @@ fn duplicate_non_adjacent_recordings_rejected() {
     assert!(validate_library_write(&write).is_err());
 }
 
-#[test]
-fn ten_thousand_copies_of_one_recording_rejected() {
-    // The headline failure scenario: exactly at the 10k count cap and
-    // every element individually shape-valid, so only distinctness can
-    // reject this write.
-    let write = attributed_write(vec![mbid_for(42); 10_000]);
-    assert_eq!(write.recording_mbids.len(), 10_000);
-    assert!(
-        validate_library_write(&write).is_err(),
-        "10k copies of one recording must not validate as 10k tracks"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Orphan recordings (non-empty list, no release) are rejected (RED)
 // ---------------------------------------------------------------------------

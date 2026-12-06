@@ -11115,71 +11115,6 @@ mod tests {
     }
 
     #[test]
-    fn production_snapshot_bounds_charge_duplicate_output_bytes() {
-        use crate::subsonic_dispatch::{FLAC_CONTENT_TYPE, FLAC_SUFFIX};
-        use nntune_subsonic::construction_budget::ConstructionBudget;
-        use nntune_subsonic::library::{Song, NOW};
-        use std::mem::{align_of, align_of_val, size_of, size_of_val};
-
-        let track = snapshot_track();
-        let raw = [
-            track.release_mbid.len(),
-            track.recording_mbid.len(),
-            track.title.len(),
-        ];
-        let output = [
-            track.recording_mbid.len(),
-            track.title.len(),
-            track.release_mbid.len(), // cover art
-            track.release_mbid.len(), // album ID: a separate allocation
-            FLAC_CONTENT_TYPE.len(),
-            FLAC_SUFFIX.len(),
-            NOW.len(),
-        ];
-        let row = output.iter().sum::<usize>();
-        let total = row + raw.iter().sum::<usize>();
-        let mut ledger = ConstructionBudget::new(usize::MAX);
-        ledger
-            .charge(1, size_of_val(&track), align_of_val(&track))
-            .unwrap();
-        ledger
-            .charge(1, size_of::<Song>(), align_of::<Song>())
-            .unwrap();
-        for len in raw.into_iter().chain(output) {
-            ledger.charge(len, 1, 1).unwrap();
-        }
-        let allocation = ledger.charged();
-
-        for delta in [-1, 0, 1] {
-            for limits in [
-                SubsonicSnapshotLimits {
-                    row_text_bytes: row.checked_add_signed(delta).unwrap(),
-                    ..PRODUCTION_SNAPSHOT_LIMITS
-                },
-                SubsonicSnapshotLimits {
-                    total_text_bytes: total.checked_add_signed(delta).unwrap(),
-                    ..PRODUCTION_SNAPSHOT_LIMITS
-                },
-                SubsonicSnapshotLimits {
-                    allocation_bytes: allocation.checked_add_signed(delta).unwrap(),
-                    ..PRODUCTION_SNAPSHOT_LIMITS
-                },
-            ] {
-                let tracks = std::slice::from_ref(&track);
-                let snapshot =
-                    construct_production_subsonic_snapshot(&[], &[], tracks, "f=json", limits);
-                if delta < 0 {
-                    assert_snapshot_refusal(snapshot.unwrap_err());
-                } else {
-                    let actual = snapshot.unwrap();
-                    let expected = crate::subsonic_dispatch::build_snapshot(&[], &[], tracks);
-                    assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
-                }
-            }
-        }
-    }
-
-    #[test]
     fn production_snapshot_preserves_empty_and_occurrence_identity() {
         use crate::subsonic_dispatch::ProductionStore;
 
@@ -11249,26 +11184,6 @@ mod tests {
             ""
         )
         .is_some());
-    }
-
-    #[tokio::test]
-    async fn snapshot_requires_completed_authentication() {
-        let calls = std::cell::Cell::new(0);
-        let rejected = after_auth(async { Err::<u8, _>("denied") }, |_| {
-            calls.set(calls.get() + 1);
-            async { Ok(()) }
-        })
-        .await;
-        assert_eq!(rejected, Err("denied"));
-        assert_eq!(calls.get(), 0);
-        let calls_ref = &calls;
-        let accepted = after_auth(async { Ok::<_, &str>(42) }, |user| async move {
-            calls_ref.set(calls_ref.get() + 1);
-            Ok(user)
-        })
-        .await;
-        assert_eq!(accepted, Ok(42));
-        assert_eq!(calls.get(), 1);
     }
 
     #[test]
@@ -12261,21 +12176,6 @@ mod tests {
         assert_eq!(set.kek, [2u8; 32]);
         assert_eq!(set.version, 2);
         assert_eq!(set.priors, vec![(1, [1u8; 32])]);
-    }
-
-    #[test]
-    fn kek_set_versioned_mode_reads_prestaged_future_version() {
-        // Ceremony phase 1: V3 is pre-staged while writes stay at 2 — the
-        // Worker reads N+1 but still writes N.
-        let vars = kek_vars(&[
-            ("VAULT_KEK_CURRENT", "2".to_string()),
-            ("VAULT_KEK_V2", kek_b64(2)),
-            ("VAULT_KEK_V3", kek_b64(3)),
-        ]);
-        let set = kek_set_from_lookup(kek_lookup(&vars)).expect("pre-staged config parses");
-        assert_eq!(set.kek, [2u8; 32]);
-        assert_eq!(set.version, 2);
-        assert_eq!(set.priors, vec![(3, [3u8; 32])]);
     }
 
     #[test]

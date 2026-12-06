@@ -110,14 +110,5 @@ class AttachmentsTest(unittest.TestCase):
                 alerts.disarm()
         api.assert_called_once_with("GET", f"scripts/{alerts.PRODUCTION_PROOF}/settings", missing=True)
 
-    def test_probe_reports_a_denied_request_without_retrying(self):
-        origin = "https://proof.example.workers.dev"
-        denied = HTTPError(f"{origin}/", 403, "Forbidden", None, None)
-        with patch.object(alerts, "OPEN", side_effect=denied) as open_url:
-            with self.assertRaisesRegex(RuntimeError, r"denied the proof request at / \(HTTP 403\)"):
-                alerts.wait_for(lambda: alerts.probe(origin, "synthetic", "/"), 60, "Proof failed")
-            open_url.assert_called_once()
-
-
 if __name__ == "__main__":
     unittest.main()

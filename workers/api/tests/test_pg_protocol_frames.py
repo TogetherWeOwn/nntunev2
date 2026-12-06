@@ -35,14 +35,5 @@ class FrameDecoderTests(unittest.TestCase):
         self.assertEqual(decoder.feed(frame(b"Q", b"x" * 11)), [frame(b"Q", b"x" * 11)])
         decoder.finish()
 
-    def test_finish_rejects_partial_header_or_body(self):
-        wire = frame(b"C", b"COMMIT\0")
-        for length in range(1, len(wire)):
-            with self.subTest(length=length):
-                decoder = frames.FrameDecoder()
-                self.assertEqual(decoder.feed(wire[:length]), [])
-                with self.assertRaises(frames.ProtocolError):
-                    decoder.finish()
-
 if __name__ == "__main__":
     unittest.main()

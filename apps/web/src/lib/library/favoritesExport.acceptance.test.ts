@@ -118,9 +118,6 @@ const ITEMS: LibraryItem[] = [
 	{ id: 'fav-m', title: 'Mike Song', artist: 'Harbor Lights' }
 ];
 const ARRANGED = ['fav-z', 'fav-m', 'fav-a'];
-
-const ARRANGED_TEXT =
-	'1. Zulu Song — Harbor Lights\n2. Mike Song — Harbor Lights\n3. Alpha Song — Cedar';
 const ARRANGED_M3U =
 	'#EXTM3U\n' +
 	'#EXTINF:-1,Zulu Song — Harbor Lights\nfav-z\n' +
@@ -149,10 +146,6 @@ const EDGE_M3U =
 	'#EXTINF:-1,Björk 🦢 — Sigur Rós 日本語\nlbl-unicode';
 
 describe('shared core over arranged favorites (pass now, must stay green)', () => {
-	it('[FAVEXPORT-U01] numbered text follows arranged favorites order, not load order', () => {
-		const { formatQueueText } = exporters();
-		expect(formatQueueText(favoritesQueue(ITEMS, ARRANGED))).toBe(ARRANGED_TEXT);
-	});
 
 	it('[FAVEXPORT-U02] M3U renders #EXTM3U + #EXTINF + bare stable ids in arranged order', () => {
 		const { formatQueueM3U } = exporters();

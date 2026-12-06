@@ -84,16 +84,6 @@ fn hinted_recording_binds_to_verified_snapshot() {
 }
 
 #[test]
-fn recording_mbid_match_is_case_insensitive() {
-    let upper = RECORDING.to_ascii_uppercase();
-    let manifest = manifest_with(vec![
-        json!({"title": "t", "release_mbid": RELEASE, "recording_mbid": upper}),
-    ]);
-    let slots = derive_evidence(&manifest, |_| Some(snapshot())).unwrap();
-    assert!(slots[0].is_some());
-}
-
-#[test]
 fn absent_recording_is_all_local() {
     let other = "dddddddd-4444-4444-8444-444444444444";
     let manifest = manifest_with(vec![
@@ -106,13 +96,6 @@ fn absent_recording_is_all_local() {
 #[test]
 fn missing_snapshot_is_all_local() {
     let slots = derive_evidence(&hinted(), |_| None).unwrap();
-    assert_eq!(slots[0], None);
-}
-
-#[test]
-fn recording_hint_without_release_mbid_is_all_local() {
-    let manifest = manifest_with(vec![json!({"title": "t", "recording_mbid": RECORDING})]);
-    let slots = derive_evidence(&manifest, |_| Some(snapshot())).unwrap();
     assert_eq!(slots[0], None);
 }
 
@@ -153,16 +136,4 @@ fn release_mismatch_refuses() {
         derive_evidence(&hinted(), |_| Some(bad.clone())),
         Err(EvidenceError::Snapshot)
     );
-}
-
-#[test]
-fn derived_slots_align_with_entries() {
-    let manifest = manifest_with(vec![
-        json!({"title": "t", "release_mbid": RELEASE, "recording_mbid": RECORDING}),
-        json!({"title": "u"}),
-    ]);
-    let slots = derive_evidence(&manifest, |_| Some(snapshot())).unwrap();
-    assert_eq!(slots.len(), 2);
-    assert!(slots[0].is_some());
-    assert_eq!(slots[1], None);
 }

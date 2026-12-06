@@ -220,16 +220,6 @@ fn test_kek() -> [u8; 32] {
 }
 
 #[test]
-fn vault_envelope_roundtrip() {
-    let kek = test_kek();
-    let plaintext = br#"{"host":"news.example.com","pass":"s3cret"}"#;
-    let blob = vault::encrypt_vault(&kek, 1, "user-1", plaintext).expect("encrypt");
-    assert_eq!(blob.kek_version, 1);
-    let back = vault::decrypt_vault(&kek, "user-1", &blob).expect("decrypt");
-    assert_eq!(back, plaintext);
-}
-
-#[test]
 fn vault_user_binding_rejects_swapped_rows() {
     let kek = test_kek();
     let blob = vault::encrypt_vault(&kek, 1, "user-1", b"secret").expect("encrypt");

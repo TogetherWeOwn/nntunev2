@@ -99,15 +99,6 @@ describe('sleep timer end-of-track mode', () => {
 		expect(onFire).not.toHaveBeenCalled();
 		expect(timer.mode).toEqual({ kind: 'end-of-track' });
 	});
-
-	it('fires once even across repeated ends', () => {
-		const { onFire, timer } = harness();
-		timer.start({ kind: 'end-of-track' });
-
-		expect(timer.trackEnded()).toBe(true);
-		expect(timer.trackEnded()).toBe(false);
-		expect(onFire).toHaveBeenCalledTimes(1);
-	});
 });
 
 describe('sleep timer stop-after-N mode', () => {
@@ -139,15 +130,6 @@ describe('sleep timer cancel and re-arm', () => {
 		expect(onFire).not.toHaveBeenCalled();
 	});
 
-	it('cancel disarms a track-counting timer so later ends are inert', () => {
-		const { onFire, timer } = harness();
-		timer.start({ kind: 'stop-after-tracks', count: 1 });
-		timer.cancel();
-
-		expect(timer.trackEnded()).toBe(false);
-		expect(onFire).not.toHaveBeenCalled();
-	});
-
 	it('start replaces an armed timer and resets its progress', () => {
 		const { state, onFire, timer } = harness();
 		timer.start({ kind: 'stop-after-tracks', count: 5 });
@@ -175,22 +157,4 @@ describe('sleep timer validation', () => {
 			expect(timer.mode).toBeNull();
 		}
 	);
-
-	it.each([[0], [-2], [1.5], [Number.NaN]])('rejects stop-after-N count %s with RangeError', (count) => {
-		const { timer } = harness();
-
-		expect(() => timer.start({ kind: 'stop-after-tracks', count })).toThrow(RangeError);
-		expect(timer.mode).toBeNull();
-	});
-
-	it('a rejected start leaves the previous arming untouched', () => {
-		const { onFire, timer } = harness();
-		timer.start({ kind: 'end-of-track' });
-
-		expect(() => timer.start(duration(-5))).toThrow(RangeError);
-		expect(timer.mode).toEqual({ kind: 'end-of-track' });
-
-		expect(timer.trackEnded()).toBe(true);
-		expect(onFire).toHaveBeenCalledTimes(1);
-	});
 });

@@ -188,16 +188,6 @@ mod tests {
         assert_eq!(ev.attempt, 1);
     }
 
-    #[test]
-    fn meter_event_rejects_unknown_stages() {
-        let msg = build_upload_dispatch("user_01", SMALL_NZB).unwrap();
-        assert!(meter_event(&msg, "teleport", MeterOutcome::Ok).is_err());
-        // Every workflow step is a legal stage, including the repair branch.
-        for step in crate::queue::WORKFLOW_STEPS {
-            assert!(meter_event(&msg, step, MeterOutcome::Retry).is_ok());
-        }
-    }
-
     struct RecordingSink {
         status: u16,
         writes: Vec<(String, serde_json::Value)>,

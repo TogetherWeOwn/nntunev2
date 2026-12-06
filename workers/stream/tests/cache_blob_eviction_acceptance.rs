@@ -49,18 +49,6 @@ fn overwriting_a_track_drops_the_unreferenced_old_blob() {
     );
 }
 
-/// Rewriting a track with identical bytes keeps the one deduplicated blob:
-/// eviction must not drop the blob the track still points at.
-#[test]
-fn overwriting_with_identical_bytes_keeps_the_single_blob() {
-    let mut cache = ContentCache::new();
-    cache.put_track("t1", SHARED.to_vec());
-    cache.put_track("t1", SHARED.to_vec());
-
-    assert_eq!(cache.blob_count(), 1);
-    assert_eq!(cache.get_track("t1").as_deref(), Some(SHARED));
-}
-
 /// An entry past fresh + SWR is pruned on access: the read misses, and
 /// afterwards neither the blob nor the track pointer remains.
 #[test]

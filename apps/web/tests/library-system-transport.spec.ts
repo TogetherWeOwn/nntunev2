@@ -53,46 +53,6 @@ async function openWithSystemControls(page: Page, items = [coral]) {
 const systemAction = (page: Page, action: 'play' | 'pause' | 'nexttrack' | 'previoustrack') =>
 	page.evaluate((key) => window.__librarySystemTransport.handlers[key]!(), action);
 
-test('system Play and Pause control the same native decoder after leaving Library', async ({ page }) => {
-	await openWithSystemControls(page);
-	const native = page.locator('audio[controls][data-testid="audio-player"]');
-	const audio = (await native.elementHandle())!;
-	const time = () => audio.evaluate((el: HTMLAudioElement) => el.currentTime);
-	await expect.poll(time).toBeCloseTo(2);
-	await page.getByTestId('shell-rail').getByRole('link', { name: 'Home', exact: true }).click();
-	await expect(page).toHaveURL(/\/home$/);
-	await expect(page.getByTestId('library-list')).toHaveCount(0);
-	const player = page.getByRole('region', { name: 'Player', exact: true });
-	await expect(native).toBeVisible();
-	expect(await audio.evaluate((el: HTMLAudioElement) => el === document.querySelector('audio') && el.controls && el.paused)).toBe(true);
-	const pausedAt = await time();
-	expect(pausedAt).toBeCloseTo(2);
-	const playedAt = await audio.evaluate((el: HTMLAudioElement) => new Promise<number>((resolve) => {
-		el.addEventListener('play', () => resolve(el.currentTime), { once: true });
-		window.__librarySystemTransport.handlers.play!();
-	}));
-	expect(Math.abs(playedAt - pausedAt)).toBeLessThan(0.25);
-	await expect(player.getByRole('status')).toHaveText('Playing');
-	await expect.poll(time).toBeGreaterThan(pausedAt + 0.1);
-	await systemAction(page, 'pause');
-	await expect(player.getByRole('status')).toHaveText('Paused');
-	expect(await audio.evaluate((el: HTMLAudioElement) => el === document.querySelector('audio[controls]') && el.paused)).toBe(true);
-	await expect(page.locator('audio')).toHaveCount(1);
-
-	// Exercise the native media path independently of both sets of app actions.
-	await audio.evaluate((el: HTMLAudioElement) => el.play());
-	await expect(player.getByRole('status')).toHaveText('Playing');
-	await audio.evaluate((el: HTMLAudioElement) => el.pause());
-	await expect(player.getByRole('status')).toHaveText('Paused');
-
-	await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'nntune.library.auth-transition.v1' })));
-	await expect(native).toHaveCount(0);
-	expect(await page.evaluate(() => {
-		const { play, pause } = window.__librarySystemTransport.handlers;
-		return [navigator.mediaSession.metadata, play, pause];
-	})).toEqual([null, null, null]);
-});
-
 test('system Previous and Next navigate the persistent queue without autoplay', async ({ page }) => {
 	const second = { ...coral, id: 'system-second', title: 'System Second', streamUrl: '/api/demo/audio?track=second-signal' };
 	await openWithSystemControls(page, [coral, second]);

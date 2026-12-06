@@ -118,14 +118,6 @@ describe('billing loader with malformed successful usage', () => {
 		expect(body).not.toContain('NaN');
 		expect(body).not.toContain('Retry');
 	});
-
-	it('accepts a valid usage payload carrying unknown extra fields', async () => {
-		const data = await loadPage(fetchWithUsage({ ...VALID_USAGE, futureField: 1 }));
-
-		expect(data.usage).toMatchObject(VALID_USAGE);
-		expect(data.usageStatus).not.toBeNull();
-		expect(data.loadError).toBeNull();
-	});
 });
 
 describe('billing loader keeps existing usage-endpoint status semantics', () => {

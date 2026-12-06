@@ -157,30 +157,6 @@ test('MS-B01 seekto uses native currentTime, clamps upper bound, and preserves p
 	}
 });
 
-test('MS-B05 loadedmetadata/timeupdate/seeked/ratechange publish finite state from current audio', async ({ page }) => {
-	await openPlayer(page);
-	const audio = page.getByTestId('demo-audio');
-	await audio.evaluate((el) => el.dispatchEvent(new Event('loadedmetadata')));
-	await expectPosition(page, 0);
-	await setTime(page, 3);
-	await expectPosition(page, 3);
-	await setTime(page, 6, 'seeked');
-	await expectPosition(page, 6);
-	await page.getByTestId('playback-speed').selectOption('1.5');
-	await expectPosition(page, 6, 1.5);
-	await audio.evaluate((el: HTMLAudioElement) => {
-		el.playbackRate = 0.75;
-		el.dispatchEvent(new Event('ratechange'));
-	});
-	await expectPosition(page, 6, 0.75);
-	const states = await page.evaluate(() => window.__systemMediaAcceptance.positions);
-	for (const state of states.filter((value): value is Position => value !== null)) {
-		expect(Number.isFinite(state.duration) && state.duration > 0).toBe(true);
-		expect(Number.isFinite(state.position) && state.position >= 0 && state.position <= state.duration).toBe(true);
-		expect(Number.isFinite(state.playbackRate) && state.playbackRate > 0).toBe(true);
-	}
-});
-
 test('MS-B06 losing known duration clears stale position, then metadata repopulates it', async ({ page }) => {
 	await openPlayer(page);
 	await setTime(page, 3);

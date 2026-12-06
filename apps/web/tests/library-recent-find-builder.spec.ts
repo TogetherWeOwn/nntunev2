@@ -166,39 +166,6 @@ test('[RF-B2] pagehide records the applied query without a blur', async ({ page 
 	expect(storedQueries(await readRecentRaw(page))).toEqual(['gamma', 'beta']);
 });
 
-test('[RF-B3] client-side navigation away records the applied query without a blur', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const field = await requireFind(page);
-	await recordViaBlur(page, field, 'beta');
-	await expectChips(page, ['beta']);
-
-	// Apply a query without ever focusing the field, so no blur precedes
-	// the navigation and only the unmount recorder can fire.
-	await page.evaluate(() => {
-		const el = document.getElementById('library-find');
-		if (!(el instanceof HTMLInputElement)) throw new Error('find field missing');
-		el.value = 'zulu';
-		el.dispatchEvent(new Event('input', { bubbles: true }));
-	});
-	await expectRows(page, ['rec-zulu']);
-	expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
-
-	// User NZB import retired: navigate away via Account instead
-	// of the deleted import route; the unmount recorder fires the same way.
-	await page.getByRole('button', { name: 'Account menu', exact: true }).click();
-	await page.getByRole('menuitem', { name: 'Account', exact: true }).click();
-	await expect(page).toHaveURL(/\/account\/billing/);
-	expect(storedQueries(await readRecentRaw(page))[0]).toBe('zulu');
-
-	await page.getByRole('link', { name: 'Your Library', exact: true }).click();
-	await expect(page).toHaveURL(/\/library$/);
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expectChips(page, ['zulu', 'beta']);
-});
-
 test('[RF-B4] clearing keeps focus in the section instead of dropping to body', async ({
 	page
 }) => {

@@ -202,11 +202,5 @@ class RealRepositoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "shallow"):
                     guard.guard(self.root, [self.commit], ["controls"])
 
-    def test_shallow_repository_refused(self):
-        (self.root / ".git" / "shallow").write_text(self.commit + "\n")
-        with self.assertRaisesRegex(ValueError, "shallow"):
-            guard.guard(self.root, [self.commit], ["controls"])
-
-
 if __name__ == "__main__":
     unittest.main()

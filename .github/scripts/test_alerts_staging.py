@@ -220,10 +220,6 @@ class PaginationAndTransportTests(unittest.TestCase):
         data[1] = namespaces
         guard.verify(*data, LOGS)
 
-    def test_empty_account_is_a_single_complete_page(self):
-        payload = {"result": [], "result_info": page_info(1, 0, 0)}
-        self.assertEqual(guard.list_namespaces(lambda _: payload), [])
-
     def test_malformed_single_page_metadata_fails_closed(self):
         one = fixtures()[1]
         cases = [

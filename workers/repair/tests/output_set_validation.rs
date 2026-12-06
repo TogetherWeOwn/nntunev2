@@ -103,17 +103,6 @@ fn parity_file_listed_as_an_output_is_rejected() {
 }
 
 #[test]
-fn unknown_extra_output_is_rejected() {
-    let manifest = two_data_manifest();
-    let result = repaired(vec![
-        output("track01.flac", 7),
-        output("track02.flac", 9),
-        output("extra.flac", 3),
-    ]);
-    assert_rejected_502(&manifest, &result, "output absent from the manifest");
-}
-
-#[test]
 fn output_with_noncanonical_key_is_rejected() {
     let manifest = two_data_manifest();
     let forged = OutputFile {

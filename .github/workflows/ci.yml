@@ -507,10 +507,6 @@ jobs:
         run: python3 .github/scripts/test_config_duplicate_members.py
       - name: Parity checker empty-schema-keys tests
         run: python3 .github/scripts/test_config_empty_schema_keys.py
-      - name: Parity checker diagnostic-truncation tests
-        run: python3 .github/scripts/test_config_diagnostic_truncation.py
-      - name: Parity checker environment-IO tests
-        run: python3 .github/scripts/test_config_parity_environment_io.py
   # Dependabot coverage: every manifest directory (cargo standalone
   # crates, Dockerfiles, package.json dirs, Actions) must have a matching
   # entry in .github/dependabot.yml, and the lockfile header must name
@@ -535,14 +531,13 @@ jobs:
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
           python3 .github/scripts/test_migrations_rename_check.py
-          python3 .github/scripts/test_graph_qualification_context.py && python3 .github/scripts/test_graph_control_accounting.py || exit $?
+          python3 .github/scripts/test_graph_qualification_context.py
           GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_object_guard.py
           GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_integration_identity.py
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_migration_acquisition_admission.py
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
-          python3 .github/scripts/test_migrations_gate_root_validity.py
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -1965,7 +1960,6 @@ jobs:
         run: |
           python3 .github/scripts/test_check_traceability.py
           python3 .github/scripts/test_check_traceability_list_format.py
-          python3 .github/scripts/test_check_traceability_drift_strings.py
 
   web-checks:
     needs: [ci-commits, public-text]

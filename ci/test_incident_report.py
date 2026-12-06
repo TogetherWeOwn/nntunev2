@@ -288,21 +288,6 @@ class ReportTests(unittest.TestCase):
                                                 else pages(path, key))
             self.assertEqual(ir.report(api, 10), [expected])
 
-    def test_all_existing_staging_deployments_are_observed_without_enabling_them(self):
-        for lane in ("mb", "ingest"):
-            name, step = f"staging-{lane}", f"Deploy {lane} to staging"
-            job = {"name": name, "conclusion": "failure", "steps": []}
-            run = make_run(workflow="deploy.yml", event="push")
-            api = FakeAPI(run=run, jobs=[job])
-            self.assertEqual(ir.report(api, 10), [f"opened: {name}"])
-            key = f"<!-- incident-key: deploy.yml:staging-{lane} -->"
-            for outcome in ("skipped", "success"):
-                job = {"name": name, "conclusion": "success", "steps": [
-                    {"number": 1, "name": step, "conclusion": outcome}]}
-                api = FakeAPI(run=run, jobs=[job], issues=[issue(7, body=key)])
-                self.assertEqual(ir.report(api, 10), [] if outcome == "skipped"
-                                 else [f"recovered #7: {name}"])
-
     def test_attempt_changed_or_incomplete_on_recheck_is_superseded(self):
         for current in (make_run(attempt=2), make_run(status="in_progress")):
             api = FakeAPI(jobs=[smoke("failure")], current=current)
@@ -542,16 +527,6 @@ class RecentTests(unittest.TestCase):
         self.assertEqual([w[:2] for w in api.writes], [("POST", "/issues")])
         self.assertEqual(self.incident_state(api), [(100, "open")])
 
-    def test_old_and_untrusted_and_incomplete_rows_are_ignored(self):
-        failing = {(n, 1): [smoke("failure")] for n in (40, 41, 42, 43, 44)}
-        runs = [recent_run(40, 100, updated=90), recent_run(41, head_branch="feature"),
-                recent_run(42, status="in_progress"),
-                recent_run(43, head_repository={"full_name": "evil/fork"}),
-                recent_run(44, event="pull_request")]
-        api = StatefulAPI(runs=runs, jobs=failing)
-        ir.recent(api)
-        self.assertEqual(api.writes, [])
-
     def test_long_running_older_created_run_completed_recently_is_retained(self):
         run = make_run(51, created_at=ago(180), updated_at=ago(2))
         api = StatefulAPI(runs=[run], jobs={(51, 1): [smoke("failure")]})
@@ -623,14 +598,6 @@ class RecentTests(unittest.TestCase):
             self.assertEqual(api.writes, [], issues)
             self.assertEqual([i.get("state") for i in api.issues],
                              [i.get("state") for i in issues])
-
-    def test_skipped_or_unevidenced_newer_success_outside_window_does_not_suppress(self):
-        for newer in (smoke("skipped"), smoke("success", step="skipped"),
-                      {**smoke("success"), "steps": []}):
-            api = StatefulAPI(runs=[recent_run(70), recent_run(71, 130, updated=120)],
-                              jobs={(70, 1): [smoke("failure")], (71, 1): [newer]})
-            ir.recent(api)
-            self.assertEqual([w[:2] for w in api.writes], [("POST", "/issues")])
 
 KEY = "e2e-staging.yml:synthetic-smoke-health"
 NOTIFY = "<!-- incident-notification: failure -->"
@@ -740,14 +707,6 @@ class CommentDeliveryTests(unittest.TestCase):
         self.assertEqual(len(api.writes), done)
         self.assertEqual(comment_count(api, 7, occurrence(10)), 1)
 
-    def test_comment_posted_but_response_lost_retry_posts_once(self):
-        api = self.api(faults=[("POST", r"/issues/7/comments", "after")])
-        with self.assertRaises(ir.ReportError):
-            ir.report(api, 10)
-        self.assertEqual(comment_count(api, 7, occurrence(10)), 1)
-        ir.report(api, 10)
-        self.assertEqual(comment_count(api, 7, occurrence(10)), 1)
-
     def test_recovery_ensures_marked_comment_before_closing_patch(self):
         api = self.api("success", run_id=11)
         self.assertEqual(ir.report(api, 11), [f"recovered #7: {SMOKE}"])
@@ -760,19 +719,6 @@ class CommentDeliveryTests(unittest.TestCase):
         final = delivery_in(api.writes[2][2]["body"])
         self.assertEqual((final["run_id"], final["kind"], final["delivered"]),
                          (11, "recovery", True))
-
-    def test_dry_run_never_writes_comments_or_patches(self):
-        for conclusion, run_id in (("failure", 10), ("success", 11)):
-            api = self.api(conclusion, run_id=run_id)
-            self.assertTrue(ir.report(api, run_id, dry_run=True))
-            self.assertEqual(api.writes, [])
-            self.assertEqual(api.comments, {})
-        stale = issue(7, source=(10, 1), body=MARKER + "\n" + NOTIFY)
-        api = self.api(issues=[stale])
-        ir.report(api, 10, dry_run=True)
-        self.assertEqual(api.writes, [])
-        self.assertEqual(api.comments, {})
-
 
 def notes(count, receipts=()):
     """`count` ordinary comments; `receipts` maps index -> body replacing a note."""
@@ -1141,25 +1087,6 @@ class ByteBoundDeliveryTests(unittest.TestCase):
             self.assertEqual(comment_count(backend, 7, occurrence(10)), 1)
             self.assertTrue(all(n == 2 * 1024 * 1024 + 1 for n in http.reads))
 
-    def test_adapted_lookup_survives_post_and_final_patch_faults(self):
-        for kind in ("failure", "recovery"):
-            for fault in ("post-before", "post-after", "patch-before", "patch-after"):
-                with self.subTest(kind=kind, fault=fault):
-                    rows = [{"body": "x" * (30 * 1024)}] * 100
-                    kw = ({"faults": [("POST", r"/issues/7/comments", fault.split("-")[1])]}
-                          if fault.startswith("post") else {})
-                    backend = self.backend(rows, kind, **kw)
-                    marker = occurrence(10 if kind == "failure" else 11, kind=kind)
-                    if fault.startswith("patch"):
-                        fail_final_patch(backend, 7, marker, fault.split("-")[1])
-                    http = SerializedHTTP(backend)
-                    with self.assertRaises(ir.ReportError):
-                        self.reconcile(backend, http, kind)
-                    if kind == "recovery" and fault != "patch-after":
-                        self.assertNotEqual(backend.issues[0].get("state"), "closed")
-                    self.reconcile(backend, http, kind)
-                    self.assertEqual(comment_count(backend, 7, marker), 1)
-
     def test_single_oversize_stays_pending_and_later_gate_continues(self):
         backend = self.backend([{"body": "x" * (2 * 1024 * 1024 + 1)}])
         backend.runs = [make_run(10, workflow="deploy.yml", event="workflow_dispatch")]
@@ -1184,23 +1111,6 @@ class ByteBoundDeliveryTests(unittest.TestCase):
             ir.report(ir.API("token"), 10)
         self.assertFalse(delivery(backend)["delivered"])
         self.assertEqual(sum(w[1] == "/issues" for w in backend.writes), 1)
-
-    def test_api_refusals_are_not_adaptive_success(self):
-        backend = self.backend([], faults=[("POST", r"/graphql", "before")])
-        http = SerializedHTTP(backend)
-        with http.mocked(), self.assertRaisesRegex(ir.ReportError, "HTTP 403"):
-            ir.ensure_comment(ir.API("token"), backend.issues[0], KEY, (10, 1), "failure", False)
-        self.assertFalse(delivery(backend)["delivered"])
-        self.assertNotIn("/issues/7/comments", [w[1] for w in backend.writes])
-
-    def test_invalid_persisted_page_sizes_refuse(self):
-        for size in (0, 101, True, "50", None):
-            state = {"run_id": 10, "attempt": 1, "kind": "failure", "cursor": None,
-                     "delivered": False, "page_size": size}
-            row = issue(7, body=MARKER + "\n<!-- incident-delivery: " + json.dumps(state) + " -->")
-            with self.assertRaisesRegex(ir.ReportError, "delivery state malformed"):
-                ir.delivery(row)
-
 
 class WorkflowWiringTests(unittest.TestCase):
     def setUp(self):

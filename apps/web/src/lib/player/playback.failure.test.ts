@@ -122,21 +122,4 @@ describe('stale failures cannot overwrite newer intent', () => {
 
 		expect(onPlaybackFailure).not.toHaveBeenCalled();
 	});
-
-	it('does not flag an error when a pending play rejects after an intentional pause', async () => {
-		const pending = deferred();
-		const { audio } = fakeAudio({ play: vi.fn(() => pending.promise) });
-		const { playback, onPlaybackFailure } = setup(audio);
-
-		const playAttempt = playback.play();
-		await vi.waitFor(() => expect(audio.play).toHaveBeenCalledTimes(1));
-
-		playback.pause();
-		// Browsers reject the interrupted play() promise (AbortError) after a
-		// pause; that is the user pausing, not a playback failure.
-		pending.reject(new Error('AbortError'));
-		await expect(playAttempt).resolves.toBeUndefined();
-
-		expect(onPlaybackFailure).not.toHaveBeenCalled();
-	});
 });

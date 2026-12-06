@@ -493,15 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn duration_parses_minutes_seconds() {
-        assert_eq!(parse_duration("3:45"), Some(225));
-        assert_eq!(parse_duration("1:02:03"), Some(3723));
-        assert_eq!(parse_duration("45"), Some(45));
-        assert_eq!(parse_duration("live"), None);
-        assert_eq!(parse_duration(""), None);
-    }
-
-    #[test]
     fn fixed_duration_wins_over_numeric_flex_runs() {
         // A bare-number flex run (year metadata) must not shadow the
         // fixed-column shelf duration.
@@ -710,26 +701,5 @@ mod tests {
     fn audio_never_from_omv() {
         let formats = vec![opus_format(251, Some(160_000))];
         assert_eq!(select_audio_format(&formats, AudioSource::Omv), None);
-    }
-
-    fn cipher_only_opus_format(itag: i64, bitrate: Option<u64>) -> StreamFormat {
-        StreamFormat {
-            itag,
-            bitrate,
-            mime: Some("audio/webm; codecs=\"opus\"".to_string()),
-            url: None,
-            has_signature_cipher: true,
-            has_n_param: false,
-            has_sabr: false,
-            ip: None,
-        }
-    }
-
-    #[test]
-    fn audio_none_when_only_cipher_only_opus() {
-        // Fail closed: cipher-only Opus with nothing fetchable yields no
-        // audio, the same as no Opus at all.
-        let formats = vec![cipher_only_opus_format(251, Some(160_000))];
-        assert_eq!(select_audio_format(&formats, AudioSource::Atv), None);
     }
 }

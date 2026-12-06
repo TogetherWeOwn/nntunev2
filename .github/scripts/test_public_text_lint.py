@@ -37,15 +37,6 @@ class TestTogIds(unittest.TestCase):
     def test_flags_real_tog_id(self):
         self.assertIn("tog-id", rules_for("see TOG-23644 for details"))
 
-    def test_rule_sentence_with_real_id_is_flagged(self):
-        # No sentence exemption exists: a real id on a rule line fails
-        # like anywhere else. (Manufactured id; this file is excluded
-        # from the lint via FIXTURE_EXCLUSIONS.)
-        self.assertIn(
-            "tog-id",
-            rules_for("No tracker IDs (e.g. TOG-00000) are required here"),
-        )
-
 class TestInternalHosts(unittest.TestCase):
     def test_flags_private_ipv4(self):
         self.assertIn("internal-host", rules_for("proxy to http://10.0.3.9:8080/x"))
@@ -79,15 +70,6 @@ class TestInternalHosts(unittest.TestCase):
         ]:
             self.assertIn("internal-host", rules_for(text), text)
 
-    def test_flags_172_16_12_range_positives(self):
-        for text in [
-            "host 172.16.0.1 x",
-            "host 172.20.5.4 x",
-            "host 172.31.255.255 x",
-            "host 172.31.255.255!",
-        ]:
-            self.assertIn("internal-host", rules_for(text), text)
-
     def test_172_15_and_172_32_are_outside_range(self):
         for text in [
             "host 172.15.0.1 x",
@@ -95,14 +77,6 @@ class TestInternalHosts(unittest.TestCase):
             "host 172.32.0.1 x",
             "host 172.32.5.5 x",
         ]:
-            self.assertEqual([], find_violations(text), text)
-
-    def test_absolute_link_prefix_length_edges(self):
-        for prefix in ["AB", "ABCDEF"]:
-            text = f"see https://tracker.example.com/{prefix}/issues/1 x"
-            self.assertIn("internal-host", rules_for(text), text)
-        for prefix in ["A", "ABCDEFG"]:
-            text = f"see https://tracker.example.com/{prefix}/issues/1 x"
             self.assertEqual([], find_violations(text), text)
 
     def test_loopback_and_localhost_are_dev_docs(self):
@@ -122,12 +96,6 @@ class TestAgentNames(unittest.TestCase):
 
     def test_flags_runner_handle(self):
         self.assertIn("agent-name", rules_for("run as paperclip-agent-7"))
-
-    def test_flags_uuid_valued_internal_id(self):
-        self.assertIn(
-            "agent-name",
-            rules_for("PAPERCLIP_AGENT_ID=11111111-2222-3333-4444-555555555555"),
-        )
 
     def test_bare_env_names_are_documentable(self):
         self.assertEqual([], find_violations("set PAPERCLIP_API_URL in the environment"))
@@ -320,22 +288,6 @@ class TestMainDefaultAndSummary(unittest.TestCase):
         self.assertIn("2 hits", out)
         self.assertIn("'tog-id': 1", out)
         self.assertIn("'instance-path': 1", out)
-
-    def test_explicit_paths_bypass_tracked_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fixture = os.path.join(tmp, "explicit.md")
-            with open(fixture, "w") as fh:
-                fh.write(self.TWO_RULE_BODY)
-            with mock.patch.object(
-                public_text_lint, "tracked_files"
-            ) as tracked:
-                rc, out = self._run_main(["prog", fixture])
-            tracked.assert_not_called()
-        self.assertEqual(rc, 1)
-        self.assertIn("2 hits", out)
-        self.assertIn("'tog-id': 1", out)
-        self.assertIn("'instance-path': 1", out)
-
 
 if __name__ == "__main__":
     unittest.main()

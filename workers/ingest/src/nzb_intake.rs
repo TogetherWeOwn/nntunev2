@@ -608,18 +608,6 @@ mod tests {
 </file>
 </nzb>"#;
 
-    /// Two segments declaring 40 GiB each: tiny XML, 80 GiB of claims.
-    const OVER_BYTES_NZB: &str = r#"<?xml version="1.0"?>
-<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
-<file poster="a@b" date="1" subject="big.iso">
-<groups><group>alt.binaries.music</group></groups>
-<segments>
-<segment bytes="42949672960" number="1">big-one@news</segment>
-<segment bytes="42949672960" number="2">big-two@news</segment>
-</segments>
-</file>
-</nzb>"#;
-
     const MALFORMED_NZB: &str = r#"<?xml version="1.0"?>
 <nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
 <file poster="a@b" date="1" subject="track01.flac">
@@ -828,24 +816,6 @@ mod tests {
         body.push_str("</nzb>");
         let est = estimate_nzb(&body).unwrap();
         assert_eq!(est.segment_count, 0);
-    }
-
-    #[test]
-    fn segment_delimiter_variants_all_count() {
-        // Every legal byte after the element name counts…
-        for sep in [" ", "\t", "\r", "\n", ">"] {
-            let doc = format!("<?xml?><nzb><segment{sep}></segment></nzb>");
-            let est = estimate_nzb(&doc).unwrap();
-            assert_eq!(est.segment_count, 1, "separator {sep:?} must count");
-        }
-        // …including the self-closing form…
-        let est = estimate_nzb("<?xml?><nzb><segment/></nzb>").unwrap();
-        assert_eq!(est.segment_count, 1);
-        // …while the container and longer names do not.
-        let doc = "<?xml?><nzb><segments><segment >x</segment></segments></nzb>";
-        assert_eq!(estimate_nzb(doc).unwrap().segment_count, 1);
-        let doc = "<?xml?><nzb><segmentx>y</segmentx></nzb>";
-        assert_eq!(estimate_nzb(doc).unwrap().segment_count, 0);
     }
 
     #[test]

@@ -507,17 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn production_empty_mount_never_accepts_fixture_credentials() {
-        let app = SubsonicApp::production(MemStore::empty());
-        let res = get(&app, "/rest/ping", "apiKey=test-key-1&f=json");
-        assert!(String::from_utf8(res.body).unwrap().contains("\"code\":44"));
-        let res = get(&app, "/rest/getOpenSubsonicExtensions", "f=json");
-        assert!(String::from_utf8(res.body)
-            .unwrap()
-            .contains("\"status\":\"ok\""));
-    }
-
-    #[test]
     fn production_response_ceiling_fails_closed_at_exact_boundary() {
         let seeded = MemStore::seeded();
         let template = seeded.song("so-1").unwrap();

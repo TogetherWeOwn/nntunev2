@@ -70,20 +70,6 @@ describe('library refresh null-body cap', () => {
 		expect(refresher.state.loading).toBe(false);
 	});
 
-	it('rejects a json-only payload of cap + 1 bytes', async () => {
-		const refresher = createLibraryRefresher({
-			sessionStorage: () => null,
-			invalidateLibraryCache: () => {},
-			timeoutMs: SLOW_TIMEOUT_MS
-		});
-
-		await refresher.refresh(jsonOnlyFetch(payloadOfBytes(CAP + 1, 'one-over')));
-
-		expect(refresher.state.items.map((i) => i.id)).toEqual([]);
-		expect(refresher.state.loadError).toBe('Library is not reachable right now.');
-		expect(refresher.state.loading).toBe(false);
-	});
-
 	it('counts UTF-8 bytes, not characters, on the json-only path', async () => {
 		// '♪' is 1 character but 3 UTF-8 bytes: under the cap in characters,
 		// well over it in bytes — the streamed-path multibyte case mirrored

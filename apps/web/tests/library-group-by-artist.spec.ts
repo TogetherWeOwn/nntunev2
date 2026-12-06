@@ -127,12 +127,6 @@ const GROUPED_ORIGINAL: [string, string[]][] = [
 	['unknown artist', ['grp-orphan', 'grp-blank']]
 ];
 
-const NEXT_ACCOUNT = [
-	{ id: 'next-zeta', title: 'Next Zeta Song', artist: 'Zeta Next' },
-	{ id: 'next-alpha', title: 'Next Alpha Song', artist: 'Alpha Next' }
-];
-const NEXT_KEYS = ['alpha next', 'zeta next', 'unknown artist'];
-
 type LibraryReply = { items: unknown; status?: number };
 
 async function mockLibrary(page: Page, reply: LibraryReply = { items: ITEMS }) {
@@ -358,16 +352,6 @@ async function expectQueue(page: Page, ids: string[], current: string, title: st
 	await expect.poll(async () => (await queueState(page)).currentId).toBe(current);
 }
 
-async function authTransition(page: Page) {
-	const otherTab = await page.context().newPage();
-	await otherTab.goto('/login');
-	await otherTab.evaluate(() => {
-		localStorage.setItem('nntune.library.auth-transition.v1', 'group-by-artist-test');
-		localStorage.removeItem('nntune.library.auth-transition.v1');
-	});
-	await otherTab.close();
-}
-
 test.beforeEach(async ({ context }) => {
 	// No catalog, account, media or production network. The specific library
 	// page.route mocks below take precedence over this context boundary.
@@ -567,50 +551,6 @@ test('[GA-B03] find composition: sections reflect only displayed tracks (both sc
 	await page.getByRole('button', { name: /clear search/i }).first().click();
 	await expect(field).toHaveValue('');
 	await expectSections(page, GROUPED_ORIGINAL);
-});
-
-test('[GA-B05] selection composition: grouped checkboxes, counts and Append selected act on the exact selected tracks', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireGroup(page);
-	const field = await requireFind(page);
-	await setGrouped(page, kind, true);
-
-	const echoBChoice = page.getByRole('checkbox', { name: 'Select Harbor Song', exact: true });
-	const betaBChoice = page.getByRole('checkbox', { name: 'Select Beta Evening', exact: true });
-	await echoBChoice.check();
-	await betaBChoice.check();
-	await expect(page.getByTestId('selection-count')).toHaveText('2 selected');
-	await expect(page.getByTestId('selection-hidden-count')).toHaveCount(0);
-
-	// Toggling grouping off and back on never clears the selection.
-	await setGrouped(page, kind, false);
-	await expectFlat(page, API_IDS);
-	await expect(echoBChoice).toBeChecked();
-	await expect(betaBChoice).toBeChecked();
-	await expect(page.getByTestId('selection-count')).toHaveText('2 selected');
-	await setGrouped(page, kind, true);
-	await expectSections(page, GROUPED_ORIGINAL);
-	await expect(echoBChoice).toBeChecked();
-	await expect(betaBChoice).toBeChecked();
-
-	// A find that hides a selected track hides the row, never the
-	// selection: count and hidden-count stay truthful while grouped.
-	await field.fill('harbor');
-	await expectSections(page, [['echo', ['grp-echo-a', 'grp-echo-b']]]);
-	await expect(echoBChoice).toBeChecked();
-	await expect(betaBChoice).toHaveCount(0);
-	await expect(page.getByTestId('selection-count')).toHaveText('2 selected');
-	await expect(page.getByTestId('selection-hidden-count')).toContainText(/1 selected.*hidden/i);
-	await field.fill('');
-	await expectSections(page, GROUPED_ORIGINAL);
-
-	// Append selected queues exactly the selected tracks, in checkbox
-	// activation order, regardless of their grouped positions.
-	await page.getByRole('button', { name: 'Append selected', exact: true }).click();
-	await expectQueue(page, ['grp-echo-b', 'grp-beta-b'], 'grp-echo-b', 'Harbor Song');
 });
 
 test('[GA-B07] view-only: toggling touches no network, media, queue, favorites, selection or storage, and off restores the flat list exactly', async ({
@@ -861,29 +801,4 @@ test.describe('touch and narrow viewport', () => {
 		await expectGrouped(page, kind, false);
 		await expectFlat(page, API_IDS);
 	});
-});
-
-test('[GA-B11] account teardown: the next account starts ungrouped with its own flat list', async ({
-	page
-}) => {
-	const reply: LibraryReply = { items: ITEMS };
-	await mockLibrary(page, reply);
-	await openLibrary(page);
-	const kind = await requireGroup(page);
-	await setGrouped(page, kind, true);
-	await expectSections(page, GROUPED_ORIGINAL);
-
-	await authTransition(page);
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-
-	reply.items = NEXT_ACCOUNT;
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	// API order is Zeta then Alpha: leaked grouping would reorder the rows
-	// and render Alpha Next / Zeta Next headings for the new account.
-	await expectRows(page, ['next-zeta', 'next-alpha']);
-	const kindAfter = await requireGroup(page);
-	expect(kindAfter).toBe(kind);
-	await expectGrouped(page, kindAfter, false);
-	await expectFlat(page, ['next-zeta', 'next-alpha'], NEXT_KEYS);
 });

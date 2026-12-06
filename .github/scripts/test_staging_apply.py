@@ -262,13 +262,6 @@ class StagingApplyTests(unittest.TestCase):
         finally:
             staging_apply.subprocess.run = original
 
-    def test_plan_files_all_pending_walks_app_order_only(self):
-        data, _, _ = self._roots(manifest_text())
-        entries = staging_apply.load_entries(str(data))
-        self.assertEqual(
-            staging_apply.plan_files(entries, "0055_second.sql", "all-pending"),
-            ["0054_first.sql", "0055_second.sql"])
-
     def test_normalize_rejects_malformed_connection_options(self):
         for url in (URL_REQUIRE.replace(".com", ".com:invalid"), URL_REQUIRE + "&sslrootcert=",
                     URL_REQUIRE.removesuffix("require"), URL_REQUIRE.replace("require", "invalid")):

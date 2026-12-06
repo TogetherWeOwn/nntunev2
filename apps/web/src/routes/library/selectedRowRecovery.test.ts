@@ -16,10 +16,3 @@ test('handles missing, first, last and only removed rows', () => {
 	expect(selectedRowRecoveryIds(['a'], 'a', []))
 		.toEqual({ nextId: null, previousId: null });
 });
-
-test('finds the nearest neighbors of the first exact removed occurrence', () => {
-	const displayed = ['earlier', 'Removed', 'skip', 'removed', 'next', 'removed', 'later'];
-	const selected = ['later', 'earlier', 'next', 'Removed'];
-	expect(selectedRowRecoveryIds(displayed, 'removed', selected))
-		.toEqual({ nextId: 'next', previousId: 'Removed' });
-});

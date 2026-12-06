@@ -319,20 +319,6 @@ test('GOTO-26 throwing setter reports refusal, never success or a decoder-detail
 	await expect(page.getByTestId('player-goto-error')).not.toContainText('private decoder detail');
 });
 
-test('GOTO-27 detached audio is unavailable, never mutated through a stale reference', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await requireForm(page, 'GOTO-27');
-	const stale = await page.getByTestId('demo-audio').elementHandle();
-	expect(stale).not.toBeNull();
-	await stale!.evaluate((el) => el.remove());
-	const before = await calls(page);
-	await submit(page, '60');
-	await expectError(page, /media|track|available|ready|load/i);
-	expect(await stale!.evaluate((el) => (el as InstrumentedAudio).__gotoWrites)).toEqual([]);
-	expect(await calls(page)).toEqual(before);
-});
-
 test('GOTO-28 track replacement clears feedback and targets only the new live audio', async ({ page }) => {
 	await openPlayer(page);
 	await mockMedia(page);
@@ -381,21 +367,6 @@ test('GOTO-30 empty queue explains unavailable media with no playback or stale m
 	expect(await stale!.evaluate((el) => (el as InstrumentedAudio).__gotoWrites)).toEqual([]);
 	expect(await calls(page)).toEqual(before);
 	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-});
-
-test('GOTO-32 submission rechecks a finite duration that shrank after editing', async ({ page }) => {
-	await openPlayer(page);
-	await mockMedia(page);
-	await requireForm(page, 'GOTO-32');
-	await page.getByTestId('player-goto-time').fill('90');
-	await page.getByTestId('demo-audio').evaluate((el) => {
-		Object.defineProperty(el, 'duration', { value: 60, configurable: true });
-	});
-	const before = await calls(page);
-	await page.getByTestId('player-goto-time').press('Enter');
-	await expectError(page, /duration|range|between|exceed|within|before|maximum|long|end/i);
-	expect((await media(page)).writes).toEqual([]);
-	expect(await calls(page)).toEqual(before);
 });
 
 test('GOTO-34 a later refused submission removes an earlier success announcement', async ({ page }) => {

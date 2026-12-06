@@ -17,19 +17,7 @@
 //! mutating it (0/101 limit, 10_001 offset, 17 categories, wrapping offset)
 //! and observing a failure.
 
-use nntune_ingest::newznab::{
-    page_offset, SearchParams, MAX_CATEGORIES, MAX_LIMIT, MAX_OFFSET, MAX_PAGE,
-};
-
-fn params<'a>(query: &'a str, categories: &'a [u32], limit: u32, offset: u32) -> SearchParams<'a> {
-    SearchParams {
-        base_url: "https://indexer.example",
-        query,
-        categories,
-        limit,
-        offset,
-    }
-}
+use nntune_ingest::newznab::{page_offset, MAX_CATEGORIES, MAX_LIMIT, MAX_OFFSET, MAX_PAGE};
 
 #[test]
 fn page_offset_saturates_at_u32_max() {

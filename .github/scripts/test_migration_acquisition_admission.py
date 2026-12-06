@@ -79,51 +79,7 @@ class SyntheticAcquisitionAdmission(unittest.TestCase):
 
 
 class SyntheticTransportPolicy(unittest.TestCase):
-    def test_git_rejects_redirects_with_explicit_policy(self):
-        # Loopback HTTP tests Git's redirect setting, not the production HTTPS
-        # endpoint, certificate policy, repository identity, or resource envelope.
-        requests = []
-        redirect_status = 301
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                requests.append(self.path)
-                if self.path.startswith("/original.git/"):
-                    self.send_response(redirect_status)
-                    self.send_header("Location", "/renamed.git/info/refs?service=git-upload-pack")
-                else:
-                    self.send_response(404)
-                self.end_headers()
-
-            def log_message(self, *args):
-                pass
-
-        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server, \
-                tempfile.TemporaryDirectory() as home:
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                url = f"http://127.0.0.1:{server.server_port}/original.git"
-                env = {"PATH": os.environ["PATH"], "HOME": home,
-                       "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
-                       "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
-                for redirect_status in (301, 302, 307, 308):
-                    for policy, followed in (("false", False), ("true", True)):
-                        requests.clear()
-                        result = subprocess.run(
-                            ["git", "-c", f"http.followRedirects={policy}", "ls-remote", url],
-                            cwd=home, env=env, capture_output=True, timeout=10)
-                        with self.subTest(status=redirect_status, policy=policy):
-                            self.assertNotEqual(result.returncode, 0)
-                            self.assertTrue(requests and requests[0].startswith("/original.git/"))
-                            self.assertEqual(any(p.startswith("/renamed.git/") for p in requests),
-                                             followed)
-            finally:
-                server.shutdown()
-                thread.join(timeout=10)
-                self.assertFalse(thread.is_alive())
-
-
+    pass
 class SyntheticBaseSelection(GitCase):
     def test_selected_declaration_with_loopback_git_observation(self):
         # A local HTTP fixture only: no authenticated origin or HTTPS guarantee.

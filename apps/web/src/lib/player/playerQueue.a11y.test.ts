@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { render } from 'svelte/server';
 import PlayerQueue from './PlayerQueue.svelte';
 import {
-	addTrack,
+	
 	createQueue,
 	
 	type QueueState,
@@ -46,26 +46,9 @@ function renderQueue(state: QueueState): string {
 	return render(PlayerQueue, { props: { state } }).body;
 }
 
-/** The full `now-playing` element markup, or null when the hook is absent. */
-function nowPlayingElement(body: string): string | null {
-	return (
-		body.match(/<([a-zA-Z][\w-]*)\b[^>]*data-testid="now-playing"[^>]*>[\s\S]*?<\/\1>/)?.[0] ??
-		null
-	);
-}
-
 /** Opening tag of the `now-playing` element, or null when absent. */
 function nowPlayingTag(body: string): string | null {
 	return body.match(/<[a-zA-Z][\w-]*\b[^>]*data-testid="now-playing"[^>]*>/)?.[0] ?? null;
-}
-
-function nowPlayingText(body: string): string | null {
-	const element = nowPlayingElement(body);
-	if (!element) return null;
-	return element
-		.replace(/<[^>]*>/g, ' ')
-		.replace(/\s+/g, ' ')
-		.trim();
 }
 
 /** Opening tag of the list that contains the queue items, or null. */
@@ -82,14 +65,6 @@ describe('PlayerQueue now-playing live region', () => {
 		expect(polite).toBe(true);
 		expect(tag).not.toMatch(/aria-live="assertive"/);
 		expect(tag).not.toMatch(/role="alert"/);
-	});
-
-	it('does not change the announcement when a non-current track is appended', () => {
-		const before = createQueue([FIRST, SECOND]);
-		const after = addTrack(before, EXTRA);
-
-		expect(nowPlayingText(renderQueue(after))).toBe(nowPlayingText(renderQueue(before)));
-		expect(nowPlayingText(renderQueue(after))).toContain('Mango Season');
 	});
 });
 

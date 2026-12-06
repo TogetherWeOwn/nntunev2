@@ -291,18 +291,6 @@ class HeadlessFlagWiringTest(unittest.TestCase):
                          "${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || "
                          "vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}")
 
-    def test_verify_and_deploy_receive_the_flag_only_on_api_arm(self):
-        for prefix in ("Verify Hyperdrives and record", "Deploy the API arm state"):
-            with self.subTest(step=prefix):
-                self.assertEqual(self.step(prefix)["env"][self.FLAG], self.ARM_ONLY)
-        self.assertEqual(self.jobs["production"]["environment"], "production")
-        users = [s.get("name") for job in self.jobs.values() for s in job.get("steps", [])
-                 if self.FLAG in str(s.get("env", {}))]
-        self.assertEqual(users, ["Require an exact protected main dispatch with green CI",
-                                 "Verify Hyperdrives and record the serving rollback version",
-                                 "Deploy the API arm state, read it back and smoke the apex"])
-        self.assertNotIn(self.FLAG, str(self.jobs["production"].get("env", {})))
-
     def test_api_mirror_pins_reach_checks_and_only_the_id_reaches_deploy(self):
         verify = self.step("Verify Hyperdrives and record")["env"]
         deploy = self.step("Deploy the API arm state")

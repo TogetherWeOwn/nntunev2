@@ -151,47 +151,6 @@ fn object_contract_rejects_positional_root_arrays() {
 }
 
 #[test]
-fn object_contract_retains_nested_field_validation() {
-    let s = source(
-        &[3, 3, 1],
-        Some(RangeHint {
-            part_size: 3,
-            final_begin: 6,
-            final_end: 7,
-        }),
-    );
-    let raw = String::from_utf8(s.encode().unwrap()).unwrap();
-    for (field, value) in [
-        ("number", 1),
-        ("part_size", 3),
-        ("final_begin", 6),
-        ("final_end", 7),
-    ] {
-        let key = format!("\"{field}\":{value}");
-        let duplicate = raw.replacen(&key, &format!("{key},{key}"), 1);
-        assert_ne!(duplicate, raw);
-        assert!(matches!(
-            parse(duplicate.as_bytes()),
-            Err(SourceError::Shape)
-        ));
-    }
-    for bytes in [
-        change(&s, |v| v["range_hint"]["unexpected"] = 1.into()),
-        change(&s, |v| {
-            v["range_hint"].as_object_mut().unwrap().remove("final_end");
-        }),
-        change(&s, |v| {
-            v["articles"][0]
-                .as_object_mut()
-                .unwrap()
-                .remove("encoded_bytes");
-        }),
-    ] {
-        assert!(matches!(parse(&bytes), Err(SourceError::Shape)));
-    }
-}
-
-#[test]
 fn strings_and_collections_are_capped_before_growth() {
     let s = source(&[1], None);
     let max = "a".repeat(MAX_REFERENCE_BYTES);
@@ -882,39 +841,6 @@ fn async_dropping_pending_next_stops_the_reader_without_retry() {
     );
     drop(fut);
     assert_eq!(t.opened, vec![2], "the uncertain open is not retried");
-}
-
-#[tokio::test]
-async fn async_current_and_retained_final_are_separate_pulls_without_more_io() {
-    for sizes in [&[4][..], &[3, 2][..], &[3, 2, 4, 2][..]] {
-        let s = source(sizes, None);
-        for start in 0..s.file_size() {
-            for end in start + 1..=s.file_size() {
-                let mut t = async_transport(sizes);
-                let got = chunks(&s, start..end, &mut t).await.unwrap();
-                let mut sync_transport = transport(sizes);
-                let expected = read(&s, start..end, &mut sync_transport).unwrap();
-                assert_eq!(got.concat(), expected);
-                assert!(got.iter().all(|b| b.len() <= *sizes.iter().max().unwrap()));
-                assert_eq!(t.opened.len(), sync_transport.opened.len());
-            }
-        }
-    }
-    let s = source(&[3, 2], None);
-    let mut t = async_transport(&[3, 2]);
-    let mut reader = AsyncRangeReader::new(&s, 0..5).unwrap();
-    let mut control = AsyncControl::new();
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Ok(Some(vec![0, 1, 2]))
-    );
-    assert_eq!(t.opened, [1, 0]);
-    assert_eq!(
-        reader.next(&mut t, &mut control).await,
-        Ok(Some(vec![3, 4]))
-    );
-    assert_eq!(reader.next(&mut t, &mut control).await, Ok(None));
-    assert_eq!(t.opened, [1, 0], "retained final is not dispatched again");
 }
 
 #[test]

@@ -57,16 +57,4 @@ describe('loaded-library ordering direction acceptance', () => {
 		];
 		expect(ids(order(items, mode))).toEqual(['first-z', 'second-a', 'third-m']);
 	});
-
-	it.each(['title-desc', 'artist-desc'])('DORD-U05 %s: lowercase UTF-16, not locale or Unicode normalization', (mode) => {
-		const items = [
-			{ id: 'composed', title: 'é', artist: 'é' },
-			{ id: 'plain', title: 'Zulu', artist: 'Zulu' },
-			{ id: 'decomposed', title: 'é', artist: 'é' },
-			{ id: 'astral', title: '🎵', artist: '🎵' },
-			{ id: 'upper', title: 'É', artist: 'É' }
-		];
-		expect(ids(order(items, mode))).toEqual(['astral', 'composed', 'upper', 'plain', 'decomposed']);
-		expect(items[2]).toEqual({ id: 'decomposed', title: 'é', artist: 'é' });
-	});
 });

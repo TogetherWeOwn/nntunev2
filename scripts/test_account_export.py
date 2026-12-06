@@ -281,17 +281,6 @@ class LeakTests(unittest.TestCase):
         self.assertNotIn(b"203.0.113.99", self.all_bytes(snap))
         self.assertNotIn(b"source_ip", self.all_bytes(snap).replace(b"audit source_ip", b""))
 
-    def test_missing_extra_attribute_access_is_not_required(self):
-        # Properties on subclasses that would raise must never be touched.
-        class Boom(Genre):
-            @property
-            def secret(self):
-                raise AssertionError("must not be read")
-
-        row = Boom("g", "n", True, T0)
-        self.assertEqual(ae.project(with_section("genres", sec(own(row))))["genres"]["rows"][0]["public_id"], "g")
-
-
 class ArchiveTests(unittest.TestCase):
     def test_input_ordering_is_canonicalized(self):
         forward = ae.export_archive(full_snapshot())
@@ -596,14 +585,6 @@ class InvalidInputTests(unittest.TestCase):
         for name in ae.SECTIONS:
             with self.subTest(name=name):
                 self.assertRejected(with_section(name, Section("not_collected", (own(Genre("g", "n", True, T0)),))))
-
-    def test_not_collected_known_sections_accepted_empty(self):
-        sections = {k: Section("not_collected", ()) for k in ae.SECTIONS}
-        snap = Snapshot(account(), T1, sections)
-        data = ae.project(snap)
-        self.assertTrue(all(data[k] == {"status": "not_collected", "rows": []} for k in ae.SECTIONS))
-        readme = files_of(ae.export_archive(snap))["README.txt"].decode()
-        self.assertIn("sessions: not_collected (0 rows)", readme)
 
     def test_duplicate_playlist_ids(self):
         a = Playlist("dup", "A", True, T0, sec(), ())

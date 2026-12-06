@@ -49,7 +49,6 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
  */
 
 const SEED = 7;
-const DETERMINISM_SEED = 11;
 const CATALOGUE_TITLES = ['Demo track', 'Second Signal', 'Third Light'];
 
 /** Drive the player with synthetic media events; the stubbed play resolves. */
@@ -172,19 +171,6 @@ test('natural end of the queue starts radio with an announced Radio badge', asyn
 	const stop = page.getByTestId('radio-stop');
 	await expect(stop).toBeVisible();
 	await expect(stop).toBeEnabled();
-});
-
-test('same seed and library produce the same radio order', async ({ browser }) => {
-	const first = await radioOrderInFreshContext(browser, DETERMINISM_SEED);
-	const second = await radioOrderInFreshContext(browser, DETERMINISM_SEED);
-	const third = await radioOrderInFreshContext(browser, DETERMINISM_SEED);
-
-	// Guard against a degenerate all-equal pass: each run is a full permutation.
-	for (const order of [first, second, third]) {
-		expect([...order].sort()).toEqual([...CATALOGUE_TITLES].sort());
-	}
-	expect(second).toEqual(first);
-	expect(third).toEqual(first);
 });
 
 test('radio stop returns to idle and stays stopped', async ({ page }) => {

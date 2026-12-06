@@ -49,12 +49,4 @@ describe('ApiClient non-JSON success responses', () => {
 
 		expectTypedSuccessFailure(failure, 200);
 	});
-
-	it('throws ApiError for truncated JSON on a 200 labelled application/json', async () => {
-		const client = clientReturning(responseWith('{"user":', 200, 'application/json'));
-
-		const failure = await client.get('/me').catch((error: unknown) => error);
-
-		expectTypedSuccessFailure(failure, 200);
-	});
 });

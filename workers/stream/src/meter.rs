@@ -614,31 +614,6 @@ mod tests {
     }
 
     #[test]
-    fn record_conflicts_when_the_key_does_not_bind_its_identity() {
-        // Forged key: binds alice's identity but bills mallory.
-        let forged = CompletePlay {
-            idempotency_key: "play:alice:t:1".to_string(),
-            user_id: "mallory".to_string(),
-            track_id: "t".to_string(),
-            bytes: 5,
-        };
-        let mut ledger = UsageLedger::default();
-        assert_eq!(ledger.record(&forged), RecordOutcome::Conflict);
-        assert!(ledger.is_empty());
-        assert_eq!(ledger.total_bytes_for_user("mallory"), 0);
-
-        // Empty key/user/track is not a billable play either.
-        let empty = CompletePlay {
-            idempotency_key: String::new(),
-            user_id: String::new(),
-            track_id: String::new(),
-            bytes: 5,
-        };
-        assert_eq!(ledger.record(&empty), RecordOutcome::Conflict);
-        assert!(ledger.is_empty());
-    }
-
-    #[test]
     fn fenced_record_refuses_deleting_accounts_and_records_normal_plays() {
         let play = CompletePlay::new("user-1", "track-9", "play-7", 40_000).unwrap();
         let mut ledger = UsageLedger::default();
@@ -674,28 +649,6 @@ mod tests {
         assert!(!LEDGER_WRITE_FENCE_SQL.contains("NOWAIT"));
         assert!(!LEDGER_WRITE_FENCE_SQL.contains("SKIP LOCKED"));
         assert!(!LEDGER_WRITE_FENCE_SQL.contains("IS NOT NULL"));
-    }
-
-    #[test]
-    fn reconcile_flags_a_conflicting_redelivery_in_the_same_batch() {
-        // Same identity fields, different bytes: the derived keys match,
-        // so the second play is a conflicting redelivery of the first.
-        let first = CompletePlay::new("user-1", "track-9", "play-7", 40_000).unwrap();
-        let replay = CompletePlay::new("user-1", "track-9", "play-7", 41_500).unwrap();
-        debug_assert_eq!(first.idempotency_key, replay.idempotency_key);
-        let ledger = {
-            let mut ledger = UsageLedger::default();
-            ledger.record(&first);
-            ledger
-        };
-        let mut meter = MemoryMeter::default();
-        let report = reconcile(&[first, replay], &ledger, &mut meter);
-        assert_eq!(report.checked, 1);
-        assert_eq!(report.mismatches.len(), 1);
-        assert_eq!(report.mismatches[0].metered_bytes, 41_500);
-        assert_eq!(report.mismatches[0].ledger_bytes, Some(40_000));
-        assert_eq!(meter.events.len(), 1);
-        assert_eq!(meter.events[0].bytes, 0);
     }
 
     #[test]

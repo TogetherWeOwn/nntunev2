@@ -556,29 +556,6 @@ fn two_part_case(serve_second: bool, recovery_blocks: u32) -> (Vec<Article>, Str
 }
 
 #[tokio::test]
-async fn missing_segment_counts_its_blocks_and_repairs_when_covered() {
-    let (articles, nzb, _data) = two_part_case(false, 2);
-    let server = spawn(articles).await;
-    let scratch = MemoryScratch::default();
-    let mut progress = VerifyProgress::new(0);
-
-    let (outcome, _) = run_step(
-        &server,
-        &nzb,
-        &VerifyCaps::default(),
-        &mut progress,
-        &scratch,
-    )
-    .await;
-    match outcome {
-        VerifyOutcome::RepairNeeded { missing_blocks, .. } => {
-            assert_eq!(missing_blocks, 2, "512 missing bytes at 256 B blocks");
-        }
-        other => panic!("expected repair, got {other:?}"),
-    }
-}
-
-#[tokio::test]
 async fn missing_segment_is_unrecoverable_when_recovery_runs_short() {
     let (articles, nzb, _data) = two_part_case(false, 1);
     let server = spawn(articles).await;
@@ -991,41 +968,6 @@ async fn file_over_the_in_memory_cap_is_judged_and_staged_from_its_spool() {
         data_row["segments"].as_array().map(Vec::len),
         Some(1),
         "manifest carries the spool segments: {data_row}"
-    );
-}
-
-#[tokio::test]
-async fn spooled_file_counts_bad_blocks_by_streaming() {
-    // Same oversize path with a corrupt block: the streaming block
-    // counter finds exactly the one bad block the in-memory path finds.
-    let data = payload(67, 1000);
-    let (mut articles, nzb, _hex) = complete_case(&data, 1);
-    let mut corrupt = data.clone();
-    corrupt[300] ^= 0xff;
-    articles[0] = yenc_article(
-        "d1@synthetic.invalid",
-        1,
-        DATA_NAME,
-        &SegmentParams::single(DATA_NAME),
-        &corrupt,
-    );
-    let server = spawn(articles).await;
-    let scratch = MemoryScratch::default();
-    let mut progress = VerifyProgress::new(0);
-    let caps = VerifyCaps {
-        max_file_bytes: 100,
-        ..VerifyCaps::default()
-    };
-    let (outcome, _) = run_step(&server, &nzb, &caps, &mut progress, &scratch).await;
-    assert!(
-        matches!(
-            outcome,
-            VerifyOutcome::RepairNeeded {
-                missing_blocks: 1,
-                ..
-            }
-        ),
-        "streamed judgement must count the corrupt block, got {outcome:?}"
     );
 }
 

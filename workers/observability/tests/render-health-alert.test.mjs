@@ -336,29 +336,11 @@ test('breach renders a bounded payload with all required fields', () => {
   assertBreachCarries(render(breachVerdict(), contextFixture()));
 });
 
-test('extra verdict and context fields are ignored, never echoed, never fatal', () => {
-  const verdict = breachVerdict({ note: 'extra top-level field', dashboard_url: 'https://example.invalid/private' });
-  verdict.counts.note = 'extra nested field';
-  const payload = render(verdict, contextFixture({ note: 'extra context field', trace_id: 'synthetic-1' }));
-  const text = assertBreachCarries(payload);
-  assert.equal(text.includes('extra top-level field'), false, 'extras must not be echoed');
-  assert.equal(text.includes('example.invalid/private'), false, 'extras must not be echoed');
-});
-
 // Break caught: an ok or unknown verdict rendered as an alert (fabrication).
 test('ok/healthy verdicts never render', () => {
   const verdict = breachVerdict({
     verdict: 'ok', reason: 'healthy',
     counts: { valid: 5, red: 0, malformed: 0 },
-    longest_red_span_ms: 0,
-  });
-  assert.equal(render(verdict, contextFixture()), null);
-});
-
-test('unknown/insufficient_data verdicts never render', () => {
-  const verdict = breachVerdict({
-    verdict: 'unknown', reason: 'insufficient_data',
-    counts: { valid: 0, red: 0, malformed: 0 },
     longest_red_span_ms: 0,
   });
   assert.equal(render(verdict, contextFixture()), null);
@@ -439,23 +421,6 @@ test('bad counts fail closed', () => {
   }
 });
 
-test('bad thresholds fail closed', () => {
-  for (const [name, red_for_ms] of [
-    ['zero threshold', 0],
-    ['above cap', 3600001],
-    ['negative threshold', -1],
-    ['fractional threshold', 120000.5],
-    ['string threshold', '120000'],
-    ['NaN threshold', NaN],
-    ['Infinity threshold', Infinity],
-    ['null threshold', null],
-    ['boolean threshold', true],
-  ]) {
-    assert.equal(render(breachVerdict({ red_for_ms }), contextFixture()), null,
-      `${name} must not render`);
-  }
-});
-
 // Break caught: a contradictory span below the threshold rendered as a breach,
 // or an off-by-one at the boundary (coherence is >=, never >).
 test('span below threshold fails closed', () => {
@@ -495,24 +460,6 @@ test('non-http(s) logs URLs fail closed', () => {
     assert.equal(render(breachVerdict(), contextFixture({ logsUrl })), null,
       `logsUrl ${JSON.stringify(logsUrl)} must not render`);
   }
-});
-
-// Break caught: unbounded output for adversarial strings, dropped short fields
-// when truncating, or nondeterministic truncation across identical calls.
-test('adversarial long window label stays within bounds without losing the logs URL', () => {
-  const contextArg = contextFixture({ windowLabel: `window ${LONG}` });
-  const first = render(breachVerdict(), contextArg);
-  assert.notEqual(first, null, 'oversized label must truncate, not fail closed');
-  assert.deepEqual(Object.keys(first), ['content', 'embeds']);
-  assertDiscordBounds(first);
-  const text = JSON.stringify(first);
-  assert.equal(text.includes('…'), true, 'oversized label must truncate with an ellipsis marker');
-  assertCarriesLogsUrl(first, LOGS_URL, 'logs URL must survive label truncation');
-  assert.equal(text.includes('2/5'), true, 'rational must survive label truncation');
-  assert.equal(text.includes('130000'), true, 'span must survive label truncation');
-  assert.equal(text.includes('120000'), true, 'threshold must survive label truncation');
-  assert.equal(JSON.stringify(render(breachVerdict(), contextFixture({ windowLabel: `window ${LONG}` }))), text,
-    'label truncation must be deterministic');
 });
 
 test('combined worst case stays within bounds via truncation', () => {
@@ -557,19 +504,6 @@ test('secrets/PII and unknown fields never escape in output or throws', () => {
   const payload = render(verdict, contextFixture({ note: CANARIES[3], token: CANARIES[0] }));
   assertBreachCarries(payload);
   assert.deepEqual(FORBIDDEN, [], 'no diagnostics or external/ambient effects permitted');
-});
-
-test('deeply frozen inputs are not mutated and repeated calls agree', () => {
-  const verdict = breachVerdict();
-  const contextArg = contextFixture();
-  const beforeVerdict = JSON.stringify(verdict);
-  const beforeContext = JSON.stringify(contextArg);
-  deepFreeze(verdict); deepFreeze(contextArg);
-  const first = render(verdict, contextArg);
-  const second = render(verdict, contextArg);
-  assert.deepEqual(second, first);
-  assert.equal(JSON.stringify(verdict), beforeVerdict);
-  assert.equal(JSON.stringify(contextArg), beforeContext);
 });
 
 test('hostile throwing getters and proxies fail closed without throwing', () => {

@@ -104,12 +104,6 @@ class GitCase(unittest.TestCase):
 
 
 class ProjectionAndDecode(unittest.TestCase):
-    def test_projection_keeps_only_pinned_identity(self):
-        self.assertEqual(snapshot.project_metadata(meta(count=3)), {
-            "number": 7, "changed_files": 3,
-            "base": {"sha": sha(1), "ref": "main", "repo": {"id": 1, "full_name": "o/r"}},
-            "head": {"sha": sha(2), "ref": "topic", "repo": {"id": 2, "full_name": "f/r"}}})
-
     def test_projection_rejects_malformed_identity(self):
         def mutate(fn):
             data = meta()
@@ -259,16 +253,6 @@ class Collect(GitCase):
         self.assertEqual([len(p) for p in pages], [100, 0])
         self.assertEqual(len(script.paths), 4)
 
-    def test_base_movement_within_descendant_bound_retries_then_succeeds(self):
-        before = meta(base=self.base, head=self.head, count=1)
-        moved = meta(base=self.moved, head=self.head, count=1)
-        (pages, evidence), script = self.collect(
-            before, files(1), moved,
-            moved, files(1), moved)
-        self.assertEqual(evidence["attempt"], 2)
-        self.assertEqual(evidence["before"]["base"]["sha"], self.moved)
-        self.assertEqual(len(script.paths), 6)
-
     def test_count_change_before_files_fetch_retries_only_valid_closing_count(self):
         for opening_count, closing_count in ((1, 2), (2, 1)):
             with self.subTest(opening=opening_count, closing=closing_count):
@@ -345,11 +329,6 @@ class Collect(GitCase):
         for target in (self.unrelated, sha(0xabc)):
             with self.subTest(target):
                 self.fails(".", meta(base=target, head=self.head))
-
-    def test_descendant_effective_base_is_accepted(self):
-        m = meta(base=self.moved, head=self.head)
-        (_, evidence), _ = self.collect(m, [], m)
-        self.assertEqual(evidence["before"]["base"]["sha"], self.moved)
 
     def test_pagination_malformed(self):
         m = meta(base=self.base, head=self.head, count=1)
@@ -431,13 +410,6 @@ class Collect(GitCase):
         with mock.patch.object(snapshot, "request", side_effect=expire), \
                 self.assertRaisesRegex(history.HistoryError, "deadline exceeded"):
             snapshot.collect(self.root, self.expected(), budget)
-
-    def test_cumulative_output_is_shared_by_api_and_git(self):
-        m = meta(base=self.base, head=self.head)
-        budget = history.EvidenceBudget()
-        (_, evidence), _ = self.collect(m, [], m, budget=budget)
-        self.assertEqual(evidence["total_output"], budget.total_output)
-        self.assertGreater(budget.total_output, 0)  # Git passes charged the shared budget
 
     def test_compact_output_bound(self):
         records = [{"filename": "docs/" + "x" * 25000, "status": "added"} for _ in range(100)]

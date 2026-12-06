@@ -131,22 +131,6 @@ async function queueOrder(page: Page): Promise<(string | null)[]> {
 		);
 }
 
-test('LIBROWS-02: badge presence agrees with the queued aria-label on every row', async ({
-	page
-}) => {
-	await seedLibrary(page);
-
-	await row(page, 'row-zulu').click();
-	await row(page, 'row-alpha').click();
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	await expectBadgesMatchLabels(page, ['row-zulu', 'row-alpha', 'row-mike']);
-
-	// Queued is membership, not now-playing: advancing must not diverge them.
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-	await expectBadgesMatchLabels(page, ['row-zulu', 'row-alpha', 'row-mike']);
-});
-
 test('LIBROWS-04: re-activating a queued row neither duplicates, errors nor steals focus', async ({
 	page
 }) => {

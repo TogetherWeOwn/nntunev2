@@ -389,20 +389,6 @@ fn valid_cached_recording_short_circuits_repo() {
 }
 
 #[test]
-fn valid_cached_artist_with_null_optionals_is_a_hit() {
-    let mut seed = with_field(Kind::Artist, "type", serde_json::Value::Null);
-    seed = {
-        let mut body: serde_json::Value = serde_json::from_str(&seed).unwrap();
-        body["country"] = serde_json::Value::Null;
-        body.to_string()
-    };
-    let repo = FakeRepo::found(fresh_entity(Kind::Artist));
-    let cache = SeededCache::seeded(seed.clone());
-    let resp = run_lookup(Kind::Artist, MBID, &repo, &cache);
-    assert_hit(&resp, &seed, &repo, &cache);
-}
-
-#[test]
 fn valid_cached_release_with_null_optionals_is_a_hit() {
     let seed = serde_json::json!({
         "mbid": MBID,

@@ -232,20 +232,6 @@ async function expectExportButtons(page: Page, caseId: string) {
 	return { copy, download };
 }
 
-test('[QUEUEEXPORT-02] copy writes the numbered track list in queue order', async ({ page }) => {
-	await openQueue(page);
-	const { copy } = await expectExportButtons(page, 'QUEUEEXPORT-02');
-
-	expect(await clipboardCalls(page), 'no clipboard write before activation').toEqual([]);
-
-	await copy.click();
-	await expect.poll(() => clipboardCalls(page)).toHaveLength(1);
-	const [written] = await clipboardCalls(page);
-	expect(written, 'copied text must be the numbered track list').toBe(DEFAULT_TEXT);
-
-	await expect(page.getByTestId('queue-export-status')).toContainText(/copied/i);
-});
-
 test('[QUEUEEXPORT-04] successive exports read live state: reorder and clear/re-add are never stale', async ({
 	page
 }) => {

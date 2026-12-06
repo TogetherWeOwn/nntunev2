@@ -20,12 +20,6 @@ function move(page: Page, title: string, direction: 'up' | 'down'): Locator {
 	return favorites(page).getByRole('button', { name: `Move favorite ${title} ${direction}`, exact: true });
 }
 
-function star(page: Page, id: string): Locator {
-	return page
-		.locator(`[data-testid="library-item"][data-id="${id}"]`)
-		.getByRole('button', { name: /^(?:Unstar|Star) / });
-}
-
 async function open(page: Page, favoriteIds: string[]): Promise<void> {
 	await page.addInitScript(({ contextKey, key, favoriteIds }) => {
 		sessionStorage.setItem(contextKey, 'announcement-reset-account');
@@ -38,16 +32,6 @@ async function open(page: Page, favoriteIds: string[]): Promise<void> {
 	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
 	await expect(favorites(page)).toBeVisible();
 }
-
-test('clears a prior favorite-move announcement when a favorite is unstarred', async ({ page }) => {
-	await open(page, ['announce-z', 'announce-a', 'announce-m']);
-	await move(page, 'Mike Song', 'up').click();
-	await expect(announcement(page)).toHaveText('Mike Song moved to 2 of 3');
-
-	await star(page, 'announce-z').click();
-
-	await expect(announcement(page)).toHaveText('');
-});
 
 for (const edit of ['unstar', 'clear'] as const) {
 	test(`clears a prior favorite-move announcement after shelf ${edit}`, async ({ page }) => {

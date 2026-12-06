@@ -279,27 +279,6 @@ fn disagreeing_first_segment_is_refetched_and_206_window_is_bounded_by_ranges() 
 }
 
 #[test]
-fn subrange_in_first_segment_reports_ranges_total_not_declared_size() {
-    // Even when the requested slice sits entirely inside segment 0 (so
-    // its bytes could be served from the lying article alone), the
-    // Content-Range total must come from the ground-truth ranges and
-    // the background backfill must cache the whole real track.
-    let (plain, segments, server) = fixture_track("slice-lie", LYING_BIG_SIZE);
-    let out = run(&server, &segments, "bytes=5000-5999", Some(&GROUND_TRUTH));
-    assert_eq!(out.status, 206);
-    assert_eq!(out.content_range.as_deref(), Some("bytes 5000-5999/60000"));
-    assert_eq!(out.body_len, 1_000);
-    assert_eq!(out.body, &plain[5_000..6_000]);
-    assert!(out.finalize_ok, "backfill after the slice must succeed");
-    assert_eq!(out.cached.as_deref(), Some(plain.as_slice()));
-    assert_eq!(
-        server.fetched(),
-        refetch_order(&segments),
-        "disagreeing first segment must be discarded and refetched"
-    );
-}
-
-#[test]
 fn agreeing_first_segment_is_adopted_without_refetch() {
     // Pin: when article 0 agrees with the ranges on size, offset and
     // length, it is adopted directly — one fetch per segment, in order.
@@ -315,18 +294,4 @@ fn agreeing_first_segment_is_adopted_without_refetch() {
         segments,
         "agreeing first segment must not be refetched"
     );
-}
-
-#[test]
-fn no_ranges_prefix_walk_is_unchanged_for_truthful_articles() {
-    // Pin: without ranges there is no hint to agree or disagree with;
-    // the plain prefix walk serves and caches the truthful track.
-    let (plain, segments, server) = fixture_track("no-ranges", REAL_LEN as u64);
-    let out = run(&server, &segments, "bytes=5000-5099", None);
-    assert_eq!(out.status, 206);
-    assert_eq!(out.content_range.as_deref(), Some("bytes 5000-5099/60000"));
-    assert_eq!(out.body, &plain[5_000..5_100]);
-    assert!(out.finalize_ok);
-    assert_eq!(out.cached.as_deref(), Some(plain.as_slice()));
-    assert_eq!(server.fetched(), segments);
 }

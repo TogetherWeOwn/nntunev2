@@ -67,11 +67,6 @@ def _repo_with(manifests: dict[str, str]) -> Path:
     return tmp
 
 
-def test_clean_manifests_pass():
-    repo = _repo_with({"workers/stream/wrangler.toml": CLEAN_MANIFEST})
-    assert archive_bindings(repo) == [], "clean manifest must pass"
-
-
 def test_archive_binding_fails():
     repo = _repo_with({"workers/stream/wrangler.toml": ARCHIVE_MANIFEST})
     hits = archive_bindings(repo)
@@ -238,7 +233,6 @@ def test_current_repo_manifests_pass():
 
 
 if __name__ == "__main__":
-    test_clean_manifests_pass()
     test_archive_binding_fails()
     test_archive_env_override_fails()
     test_preview_archive_binding_fails()

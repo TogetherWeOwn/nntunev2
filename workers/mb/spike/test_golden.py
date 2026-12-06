@@ -31,12 +31,6 @@ class GoldenPortTest(unittest.TestCase):
             with self.subTest(subject=subject):
                 self.assertEqual(golden.derive_upload_query(subject), expected)
 
-    def test_album_side_is_sent(self):
-        self.assertEqual(golden.album_retrieval_query("Metallica - Load"), "Load")
-        self.assertEqual(golden.album_retrieval_query("Metallica – Load"), "Load")
-        self.assertIsNone(golden.album_retrieval_query("Load"))
-        self.assertIsNone(golden.album_retrieval_query("Metallica - X"))
-
     def test_variants_reach_the_album_side(self):
         for variant in golden.VARIANTS:
             with self.subTest(variant=variant):

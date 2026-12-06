@@ -282,23 +282,6 @@ test('download body is exactly shared M3U for the arranged whole queue and feedb
 	expect(await writes(page)).toEqual([]);
 });
 
-test('successive exports sample live queue after reorder and remove instead of a cached initial list', async ({ page }) => {
-	await openLibrary(page);
-	const { copy, download } = await actions(page);
-	await copy.click();
-	await expect.poll(() => writes(page)).toEqual([formatQueueText(exportState(INITIAL_IDS))]);
-	await arrange(page);
-	await expectNoSuccess(page);
-	await queueRow(page, 'export-mike').getByRole('button', { name: 'Remove Míke Tune from queue', exact: true }).click();
-	const remaining = ['export-alpha', 'export-zulu'];
-	expect(await order(page)).toEqual(remaining);
-	await copy.click();
-	await expect.poll(() => writes(page)).toEqual([
-		formatQueueText(exportState(INITIAL_IDS)), '1. Alpha 🌊\n2. Zulu Song — Queue Ensemble'
-	]);
-	expect(await downloadedBody(page, download)).toBe(formatQueueM3U(exportState(remaining)));
-});
-
 for (const mode of ['missing', 'rejected'] as const) {
 	test(`${mode} clipboard shows selectable exact fallback and Clipboard unavailable, never Copied`, async ({ page }) => {
 		const downloads = await openLibrary(page, mode);

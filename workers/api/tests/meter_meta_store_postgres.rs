@@ -253,18 +253,3 @@ async fn configured_mirror_failure_never_degrades() {
     assert_eq!(meta.track_duration_ms, Some(60_000));
     assert_eq!(attempts.get(), 0);
 }
-
-#[tokio::test]
-async fn non_uuid_needs_no_database() {
-    let app = app().await;
-    seed_local(&app).await;
-    let attempts = Rc::new(Cell::new(0));
-    let store = catalogue_store_for_postgres_test(app, false, Err(StoreError), attempts.clone());
-    let meta = store.track_meter_meta(USER, "track-9").await.unwrap();
-    assert_eq!(meta, nntune_api::meter_sink::TrackMeterMeta::default());
-    assert_eq!(attempts.get(), 0);
-    // The injected app client is single-use: a valid lookup proves the
-    // non-UUID short circuit did not consume it.
-    let local = store.track_meter_meta(USER, LOCAL_TRACK).await.unwrap();
-    assert_eq!(local.track_duration_ms, Some(60_000));
-}

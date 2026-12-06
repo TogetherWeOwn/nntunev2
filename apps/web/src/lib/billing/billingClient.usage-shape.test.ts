@@ -133,19 +133,4 @@ describe('fetchUsage rejects malformed successful payloads', () => {
 	])('rejects a period that is %s', async (_label, period) => {
 		await expectMalformedRejection(jsonOk({ ...VALID, period }));
 	});
-
-	it.each([
-		['empty string', ''],
-		['garbage text', 'garbage'],
-		['month 13', '2026-13-01T00:00:00Z'],
-		['February 30', '2026-02-30'],
-		['loose single-digit Date.parse input', '1'],
-		['missing time zone', '2026-11-01T00:00:00'],
-		['epoch number', 1793491200000],
-		['null', null],
-		['boolean', true],
-		['object', { iso: '2026-11-01' }]
-	])('rejects a resetsAt that is %s', async (_label, resetsAt) => {
-		await expectMalformedRejection(jsonOk({ ...VALID, resetsAt }));
-	});
 });

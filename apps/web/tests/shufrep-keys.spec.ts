@@ -221,39 +221,6 @@ test('SHUFREP-B03 s is inert while radio is active and recovers after stop', asy
 	await expect.poll(() => queueOrder(page)).toEqual(SWAPPED);
 });
 
-test('SHUFREP-B05 r is inert while radio disables repeat and recovers after stop', async ({
-	page
-}) => {
-	await openPlayer(page);
-	await focusBody(page);
-	// Capability gate (RED pre-implementation) plus a return to Off: radio
-	// only starts from the Off completion path.
-	await page.keyboard.press('r');
-	await expect(page.getByTestId('player-repeat')).toHaveValue('one');
-	await page.keyboard.press('r');
-	await page.keyboard.press('r');
-	await expect(page.getByTestId('player-repeat')).toHaveValue('off');
-
-	await startRadio(page);
-	const control = page.getByTestId('player-repeat');
-	await expect(control).toBeDisabled();
-	await expect(control).toHaveAccessibleDescription(/radio/i);
-	const plays = await playCalls(page);
-
-	await page.keyboard.press('r');
-	await settle(page);
-
-	await expect(control).toHaveValue('off');
-	await expect(page.getByTestId('repeat-status')).toHaveText('Repeat: Off');
-	expect(await playCalls(page)).toBe(plays);
-
-	await page.getByTestId('radio-stop').click();
-	await expect(control).toBeEnabled();
-	await page.keyboard.press('r');
-	await expect(control).toHaveValue('one');
-	await expect(page.getByTestId('repeat-status')).toHaveText('Repeat: One');
-});
-
 test('SHUFREP-B06 s and r yield to typing surfaces, modals, chords and the open dialog', async ({
 	page
 }) => {

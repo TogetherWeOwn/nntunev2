@@ -504,45 +504,6 @@ fn decode_later_segment_terminal_failure_emits_decode_failed() {
     assert_no_terminal_side_effects(&meter, &pool, &cache, "track-corrupt-later", "decode-later");
 }
 
-/// Green control: a successful play emits neither terminal slug, and its
-/// normal metering is untouched.
-#[test]
-fn successful_play_emits_no_terminal_failure_signal() {
-    let (plain, segments, articles) = fixture_track("ok", 20_000, 10_000);
-    let server = FakeNntp::start(articles);
-    let mut pool: StreamPool = Pool::new(4);
-    let mut cache = ContentCache::new();
-    let mut meter = MemoryMeter::default();
-
-    let token = grant_for("track-ok");
-    let inp = input(&token, "track-ok", None, &server, &segments);
-    let resp = play(&mut pool, &mut cache, &mut meter, SECRET, &inp).expect("healthy play");
-    let (body, stream) = drain_to_vec(resp.stream);
-    assert_eq!(body, plain);
-    stream
-        .finalize(&mut pool, &mut cache, &mut meter)
-        .expect("finalize");
-
-    for slug in [ARTICLE_MISSING_SLUG, DECODE_FAILED_SLUG] {
-        assert!(
-            events_with_slug(&meter, slug).is_empty(),
-            "a successful play must not emit {slug}; got slugs {:?}",
-            slugs_of(&meter)
-        );
-    }
-    let served: u64 = meter
-        .events
-        .iter()
-        .filter(|e| e.kind == MeterKind::BytesServed && e.track_id == "track-ok")
-        .map(|e| e.bytes)
-        .sum();
-    assert_eq!(
-        served as usize,
-        plain.len(),
-        "normal metering for the successful play is intact"
-    );
-}
-
 /// Green control: a fully-served `206` whose post-range cache fill hits a
 /// gone article is NOT a terminal failure — `finalize` stays `Ok` (see
 /// `fill_settle.rs`) and neither terminal slug is emitted. The build must

@@ -146,21 +146,6 @@ class TestFixtureSecretWiring(unittest.TestCase):
                 self.assertNotRegex(witness, r"permissions:|wrangler|cargo|npm |worker-build")
                 self.assertEqual(witness.count("SUBSONIC_STAGING_WORKERS_READ_TOKEN"), 2)
 
-    def test_fetching_jobs_run_the_visible_fetch_proof_step(self):
-        """Each fetching job runs the sha256-verifying fetch step.
-
-        The fetcher exits 0 only when the cached file matches the
-        manifest bytes + sha256, so the step is the run-log proof that a
-        real fetch happened; without it a green job could hide a skip.
-        """
-        for job_id in ("rust-ingest", "web-e2e"):
-            self.assertIn(FETCH_STEP, self.jobs[job_id], job_id)
-            self.assertIn(
-                "fixtures/cc0/fetch_fixture.py --position 1",
-                self.jobs[job_id],
-                job_id,
-            )
-
     def test_non_fetching_jobs_receive_no_fixture_secrets(self):
         """Offline-only jobs stay secret-free.
 

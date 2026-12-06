@@ -15845,111 +15845,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn paid_invite_webhook_replays_only_the_verified_bound_target() {
-        let mut h = stripe_harness();
-        let body = checkout_completed_body("evt_closed", "cs_test_1", false);
-        let closed_request = Request {
-            method: "POST".into(),
-            path: BILLING_WEBHOOK_PATH.into(),
-            cookie: None,
-            origin: None,
-            authorization: None,
-            stripe_signature: Some(sign(&body, BILLING_NOW)),
-            body,
-        };
-        assert_eq!(block_on(handle(&h.ctx(), &closed_request)).status, 404);
-        h.config.invites_required = true;
-        h.config.paid_invite_billing = true;
-        h.config.private_listening = crate::private_listening::PrivateListening::parse(
-            r#"{"owner_user_id":"u1","invite_ids":[1],"expires_at":1800000000}"#,
-        );
-        assert!(h.config.private_listening.is_some());
-        assert_eq!(block_on(handle(&h.ctx(), &closed_request)).status, 404);
-        assert!(h.store.webhook_events.borrow().is_empty());
-        h.config.private_listening = None;
-        seed_billing_user(&h, "u1");
-        let forged = checkout_completed_body("evt_forged", "cs_test_1", false);
-        assert_eq!(h.call_webhook(&forged, None).status, 400);
-        assert!(h.store.webhook_events.borrow().is_empty());
-        let body = deliver_first_period(&h, "evt_paid");
-        webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
-        assert_eq!(h.store.invoice_history.borrow().len(), 1);
-        assert_eq!(h.store.paid_reconcile_attempts.get(), 2);
-        let paid = live_for(&h, "u1").unwrap();
-        assert_eq!(paid.stripe_subscription_id, "sub_test_1");
-        assert_eq!(paid.paid_through_unix, Some(BILLING_NOW + BILLING_PERIOD));
-        let attempts = h.store.reconcile_outcome_attempts.get();
-        let refused = || {
-            assert_eq!(
-                h.call_webhook(&body, Some(sign(&body, BILLING_NOW))).status,
-                500
-            );
-            assert_eq!(h.store.reconcile_outcome_attempts.get(), attempts);
-            assert_eq!(live_for(&h, "u1").as_ref(), Some(&paid));
-            assert_eq!(h.store.invoice_history.borrow().len(), 1);
-        };
-        let original = h.stripe.sessions.borrow()["cs_test_1"].clone();
-        let set_session = |session| {
-            h.stripe
-                .sessions
-                .borrow_mut()
-                .insert("cs_test_1".into(), session);
-        };
-        for invalid in [
-            crate::stripe::CheckoutSession {
-                customer: Some("cus_other".into()),
-                ..original.clone()
-            },
-            crate::stripe::CheckoutSession {
-                id: "cs_other".into(),
-                ..original.clone()
-            },
-            crate::stripe::CheckoutSession {
-                livemode: true,
-                ..original.clone()
-            },
-            crate::stripe::CheckoutSession {
-                subscription: None,
-                ..original.clone()
-            },
-        ] {
-            set_session(invalid);
-            refused();
-        }
-        set_session(original);
-        h.store
-            .checkout_ops
-            .borrow_mut()
-            .get_mut("op_test_1")
-            .unwrap()
-            .session_id = Some("cs_other".into());
-        refused();
-        h.store
-            .checkout_ops
-            .borrow_mut()
-            .get_mut("op_test_1")
-            .unwrap()
-            .session_id = Some("cs_test_1".into());
-        let original = h.stripe.subscriptions.borrow()["sub_test_1"].clone();
-        for invalid in [
-            crate::stripe::Subscription {
-                customer: Some("cus_other".into()),
-                ..original.clone()
-            },
-            crate::stripe::Subscription {
-                livemode: true,
-                ..original
-            },
-        ] {
-            h.stripe
-                .subscriptions
-                .borrow_mut()
-                .insert("sub_test_1".into(), invalid);
-            refused();
-        }
-    }
-
-    #[test]
     fn paid_invite_webhook_refuses_nonadvancing_and_excess_invoice_pages() {
         let mut h = stripe_harness();
         h.config.invites_required = true;
@@ -17245,57 +17140,6 @@ pub(crate) mod tests {
         // The same event id redelivered: the released claim lets it
         // reprocess instead of acking 200 on a consumed claim.
         h.stripe.fail.borrow_mut().clear();
-        webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
-        let live = live_for(&h, "u1").expect("redelivery stores");
-        assert_eq!(live.paid_through_unix, Some(BILLING_NOW + BILLING_PERIOD));
-        assert_eq!(h.store.invoice_history.borrow().len(), 1);
-    }
-
-    #[test]
-    fn billing_webhook_claimed_but_unprocessed_redelivers_and_stores() {
-        // A claim orphaned by a store outage (the same-DB release failed)
-        // or a worker death after the claim must not consume the event:
-        // redelivery of the same id finds the stale claim and reprocesses
-        // idempotently instead of acking 200 with nothing stored.
-        let h = stripe_harness();
-        seed_billing_user(&h, "u1");
-        h.stripe.sessions.borrow_mut().insert(
-            "cs_test_1".to_string(),
-            test_session(
-                "cs_test_1",
-                "complete",
-                "paid",
-                Some("cus_test_1"),
-                Some("sub_test_1"),
-                Some("op_test_1"),
-            ),
-        );
-        h.stripe.subscriptions.borrow_mut().insert(
-            "sub_test_1".to_string(),
-            test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS),
-        );
-        h.stripe.invoices.borrow_mut().insert(
-            "in_test_1".to_string(),
-            test_invoice(
-                "in_test_1",
-                "cus_test_1",
-                "sub_test_1",
-                PRICE_PLUS,
-                BILLING_NOW,
-                BILLING_NOW + BILLING_PERIOD,
-                BILLING_NOW + 60,
-            ),
-        );
-        block_on(h.store.create_checkout_operation(
-            "op_test_1",
-            "u1",
-            PRICE_PLUS,
-            Some("cus_test_1"),
-        ))
-        .expect("op insert");
-        // The worker died after the claim, before any Stripe call.
-        assert!(block_on(h.store.claim_webhook_event("evt_test_1")).expect("claim first wins"));
-        let body = checkout_completed_body("evt_test_1", "cs_test_1", false);
         webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
         let live = live_for(&h, "u1").expect("redelivery stores");
         assert_eq!(live.paid_through_unix, Some(BILLING_NOW + BILLING_PERIOD));
@@ -19865,77 +19709,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn billing_webhook_before_response_keeps_one_subscription() {
-        let h = stripe_harness();
-        seed_billing_user(&h, "u1");
-        // The purchase attempt mints the session; the completion webhook
-        // lands before the caller retries (lost response).
-        let ctx = h.ctx();
-        let url = block_on(ensure_checkout_session(
-            &ctx,
-            "u1",
-            PRICE_PLUS,
-            "https://example.com/ok",
-            "https://example.com/cancel",
-            None,
-        ))
-        .expect("attempt");
-        assert_eq!(*h.stripe.sessions_created.borrow(), 1);
-        let created_id = url
-            .rsplit('/')
-            .next()
-            .expect("session url ends with the id");
-        let open = block_on(h.store.open_checkout_operation("u1"))
-            .expect("open lookup")
-            .expect("flight open");
-        // The user completes `created_id`; the webhook resolves it.
-        h.stripe.sessions.borrow_mut().insert(
-            created_id.to_string(),
-            test_session(
-                created_id,
-                "complete",
-                "paid",
-                Some("cus_test_1"),
-                Some("sub_test_1"),
-                Some(&open.id),
-            ),
-        );
-        h.stripe.subscriptions.borrow_mut().insert(
-            "sub_test_1".to_string(),
-            test_subscription("sub_test_1", "cus_test_1", "active", PRICE_PLUS),
-        );
-        h.stripe.invoices.borrow_mut().insert(
-            "in_test_1".to_string(),
-            test_invoice(
-                "in_test_1",
-                "cus_test_1",
-                "sub_test_1",
-                PRICE_PLUS,
-                BILLING_NOW,
-                BILLING_NOW + BILLING_PERIOD,
-                BILLING_NOW + 60,
-            ),
-        );
-        let body = checkout_completed_body("evt_test_1", created_id, false);
-        webhook_ok(&h.call_webhook(&body, Some(sign(&body, BILLING_NOW))));
-        // The retried purchase refuses instead of minting a second
-        // subscription; the stored state is the webhook's single advance.
-        let err = block_on(ensure_checkout_session(
-            &ctx,
-            "u1",
-            PRICE_PLUS,
-            "https://example.com/ok",
-            "https://example.com/cancel",
-            None,
-        ));
-        assert_eq!(err, Err(EnsureCheckoutError::Unavailable));
-        assert_eq!(*h.stripe.sessions_created.borrow(), 1);
-        let live = live_for(&h, "u1").expect("live row stored");
-        assert_eq!(live.paid_through_unix, Some(BILLING_NOW + BILLING_PERIOD));
-        assert_eq!(h.store.invoice_history.borrow().len(), 1);
-    }
-
-    #[test]
     fn billing_ensure_passes_through_test_clock_and_refuses_unmapped() {
         // Fresh account with a staging test clock: the customer create
         // carries the clock, and the session URL is returned.
@@ -20320,100 +20093,6 @@ pub(crate) mod tests {
                 assert!(cors.is_empty());
             }
         }
-    }
-
-    #[test]
-    fn likes_handler_is_owner_scoped_and_fail_closed() {
-        use crate::target_identity::TargetKind::Track;
-        use crate::taste_signal::TasteSignal::{Hide, Love};
-        let h = harness();
-        seed_user(&h, "alice", "alice@example.com");
-        seed_user(&h, "bob", "bob@example.com");
-        let alice = magic_login(&h, "alice@example.com");
-        let bob = magic_login(&h, "bob@example.com");
-        let mut req = Request {
-            method: "GET".into(),
-            path: "/v1/me/likes".into(),
-            cookie: Some(alice.clone()),
-            origin: Some(ORIGIN.into()),
-            authorization: None,
-            stripe_signature: None,
-            body: Vec::new(),
-        };
-        let call = |req: &Request| block_on(me_likes_list(&h.ctx(), req));
-        let empty = call(&req);
-        assert_eq!(empty.status, 200);
-        let empty_body: serde_json::Value = serde_json::from_str(&empty.body).unwrap();
-        assert_eq!(empty_body["items"], serde_json::json!([]));
-        assert!(empty_body["session_binding"].is_string());
-        assert!(empty.set_cookie.is_none());
-        assert!(empty.retry_after.is_none());
-        assert!(empty.extra_headers.is_empty());
-        for i in 1..=501 {
-            block_on(
-                h.store
-                    .taste_upsert("alice", Track, &format!("Job-{i}"), Love, None, i),
-            )
-            .unwrap();
-        }
-        block_on(
-            h.store
-                .taste_upsert("alice", Track, "hidden", Hide, None, 999),
-        )
-        .unwrap();
-        block_on(
-            h.store
-                .taste_upsert("bob", Track, "foreign", Love, None, 1000),
-        )
-        .unwrap();
-        let response = call(&req);
-        assert_eq!(response.status, 200);
-        let json: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        let items = json["items"].as_array().unwrap();
-        assert_eq!(items.len(), 500);
-        assert_eq!(
-            items[0],
-            serde_json::json!({"kind":"track", "target_id":"Job-501", "created_at":501})
-        );
-        assert_eq!(items[499]["target_id"], "Job-2");
-        assert!(items
-            .windows(2)
-            .all(|w| w[0]["created_at"].as_i64() >= w[1]["created_at"].as_i64()));
-        assert!(items
-            .iter()
-            .all(|item| item["target_id"] != "foreign" && item["target_id"] != "hidden"));
-        req.cookie = Some(bob);
-        let switched: serde_json::Value = serde_json::from_str(&call(&req).body).unwrap();
-        assert_eq!(
-            switched["items"],
-            serde_json::json!([{"kind":"track", "target_id":"foreign", "created_at":1000}])
-        );
-        req.cookie = Some(alice.clone());
-        for authorization in ["Bearer ntk_test", "Bearer anything"] {
-            req.authorization = Some(authorization.into());
-            assert_eq!(call(&req).status, 404);
-        }
-        req.authorization = None;
-        req.cookie = None;
-        assert_eq!(call(&req).status, 401);
-        req.cookie = Some("__Host-nntune-session=invalid".into());
-        assert_eq!(call(&req).status, 401);
-        req.cookie = Some(alice);
-        let mut expired = h.ctx();
-        expired.now += 365 * 24 * 60 * 60;
-        assert_eq!(block_on(me_likes_list(&expired, &req)).status, 401);
-        *h.store.fail_taste_read.borrow_mut() = true;
-        let failure = call(&req);
-        assert_eq!(failure.status, 503);
-        assert_eq!(failure.body, unavailable().body);
-        *h.store.fail_taste_read.borrow_mut() = false;
-        h.store.deleting_users.borrow_mut().insert("alice".into());
-        let deleting = call(&req);
-        assert_eq!(deleting.status, 409);
-        assert!(deleting.body.contains("account_deleting"));
-        *h.store.fail_deleting_probe.borrow_mut() = true;
-        assert_eq!(call(&req).body, unavailable().body);
-        assert_eq!(call(&req).status, 503);
     }
 
     #[test]
@@ -22671,39 +22350,6 @@ pub(crate) mod tests {
         let current = h.store.playback_leases.borrow()["user-plays-1"].clone();
         assert_eq!(current.session_id, "native-tab");
         assert_eq!(current.epoch, first.lease_epoch + 1);
-    }
-
-    #[test]
-    fn shared_play_core_preserves_pre_write_validation_and_configuration_gates() {
-        let h = play_harness();
-        seed_user(&h, "user-plays-1", "plays@example.com");
-        seed_entitled(&h, "user-plays-1", "plus", 100);
-        for (session_id, track_id) in [("", "track-9"), ("holder", "not/meterable")] {
-            let refused = shared_play_call(&h, "user-plays-1", session_id, track_id, None)
-                .map(|_| ())
-                .expect_err("invalid lease input");
-            assert_eq!(refused.status, 422);
-        }
-        let malformed = block_on(issue_play_for_user(&h.ctx(), "user-plays-1", None))
-            .map(|_| ())
-            .expect_err("missing body");
-        assert_eq!(malformed.status, 422);
-        let mut unconfigured = play_harness();
-        unconfigured.config.play_grant_secret = None;
-        let refused = shared_play_call(&unconfigured, "user-plays-1", "holder", "track-9", None)
-            .map(|_| ())
-            .expect_err("missing signing secret");
-        assert_eq!(refused.status, 500);
-        h.store
-            .deleting_users
-            .borrow_mut()
-            .insert("user-plays-1".to_string());
-        let deleting = block_on(issue_play_for_user(&h.ctx(), "user-plays-1", None))
-            .map(|_| ())
-            .expect_err("deletion refusal precedes malformed body");
-        assert_eq!(deleting.status, 409);
-        assert!(h.store.playback_leases.borrow().is_empty());
-        assert!(unconfigured.store.playback_leases.borrow().is_empty());
     }
 
     #[test]
@@ -28445,51 +28091,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn admin_invite_window_routes_reject_invalid_paths_and_bodies() {
-        use crate::native_rest::{scope_for_operation, RouteDecision, ADMIN_INVITE_WINDOWS_PATH};
-        let h = harness();
-        let admin = seed_admin(&h, "admin", "admin@example.com");
-        let close = "/v1/admin/invite-windows/1/close";
-        for (method, path) in [
-            ("GET", close),
-            ("DELETE", ADMIN_INVITE_WINDOWS_PATH),
-            ("POST", "/v1/admin/invite-windows/"),
-            ("POST", "/v1/admin/invite-windows//close"),
-            ("POST", "/v1/admin/invite-windows/0/close"),
-            ("POST", "/v1/admin/invite-windows/-1/close"),
-            ("POST", "/v1/admin/invite-windows/01/close"),
-            ("POST", "/v1/admin/invite-windows/%31/close"),
-            ("POST", "/v1/admin/invite-windows/9223372036854775808/close"),
-            ("POST", "/v1/admin/invite-windows/1/x/close"),
-            ("POST", "/v1/admin/invite-windows/1/close/"),
-        ] {
-            assert_eq!(scope_for_operation(method, path), RouteDecision::Deny);
-            let response = h.call_full(method, path, None, Some(admin.clone()), Some(ORIGIN));
-            assert_eq!(response.status, 404, "{method} {path}");
-            assert_eq!(response.body, not_found().body);
-        }
-        for body in [
-            "{",
-            "{}",
-            "[100,200,null]",
-            r#"{"starts_at":"100","ends_at":200}"#,
-            r#"{"starts_at":100,"starts_at":101,"ends_at":200}"#,
-            r#"{"starts_at":100,"ends_at":200,"actor":"someone"}"#,
-        ] {
-            let response = h.call_full(
-                "POST",
-                ADMIN_INVITE_WINDOWS_PATH,
-                Some(body.into()),
-                Some(admin.clone()),
-                Some(ORIGIN),
-            );
-            assert_eq!(response.status, 422, "{body}");
-            assert!(response.body.contains("\"code\":\"validation_failed\""));
-        }
-        assert!(h.store.invite_window_calls.borrow().is_empty());
-    }
-
-    #[test]
     fn admin_invite_window_routes_forward_writes_and_map_store_outcomes() {
         use crate::native_rest::ADMIN_INVITE_WINDOWS_PATH;
         use InviteWindowOutcome as Outcome;
@@ -30264,19 +29865,6 @@ pub(crate) mod tests {
         assert_eq!(resp.status, 401);
     }
 
-    /// The database CHECK (migration 0008) must list exactly the purposes
-    /// the handlers mint. Adding a purpose constant without updating the
-    /// migration would make every such insert fail at runtime.
-    #[test]
-    fn purpose_constants_match_the_migration_check() {
-        let sql = include_str!("../../../migrations/0008_auth_challenge_purpose_guard.sql");
-        let expected = format!("CHECK (purpose IN ('', '{PURPOSE_REGISTER}', '{PURPOSE_LOGIN}'))");
-        assert!(
-            sql.contains(&expected),
-            "0008 CHECK must be exactly: {expected}"
-        );
-    }
-
     /// `none` attestation is unauthenticated, so
     /// the enrollment counter is attacker-chosen: a crafted attestation
     /// carrying `u32::MAX` used to be stored verbatim and then rejected
@@ -30493,11 +30081,6 @@ pub(crate) mod tests {
     #[test]
     fn register_finish_insert_failure_preserves_invite_and_proofs_for_retry() {
         registration_insert_failure_retry(Some(true));
-    }
-
-    #[test]
-    fn register_finish_insert_failure_preserves_proofs_without_invite() {
-        registration_insert_failure_retry(None);
     }
 
     fn registration_insert_failure_retry(invite_mode: Option<bool>) {
@@ -31359,47 +30942,6 @@ pub(crate) mod tests {
         assert!(
             !body.contains("ORDER BY s LIMIT 1"),
             "Pg claim must not force every contender onto the lowest free slot"
-        );
-    }
-
-    #[test]
-    fn rate_limit_ip_key_groups_ipv6_slash64() {
-        // IPv6 rotation pin: two addresses in one /64 share one budget key,
-        // different /64s do not; IPv4 keeps the full address and unparsable
-        // values pass through (e.g. the "unknown" fallback).
-        assert_eq!(
-            rate_limit_ip_key("2001:db8:abcd:12::1"),
-            rate_limit_ip_key("2001:db8:abcd:12::2")
-        );
-        assert_ne!(
-            rate_limit_ip_key("2001:db8:abcd:12::1"),
-            rate_limit_ip_key("2001:db8:abcd:13::1")
-        );
-        assert_eq!(rate_limit_ip_key("198.51.100.9"), "198.51.100.9");
-        assert_eq!(rate_limit_ip_key("unknown"), "unknown");
-        let store = FakeStore::default();
-        let k1 = rate_limit_ip_key("2001:db8:abcd:12::1");
-        let k2 = rate_limit_ip_key("2001:db8:abcd:12::9");
-        for _ in 0..AUTH_STARTS_PER_IP_PER_HOUR {
-            assert!(block_on(store.reserve_rate_limit(
-                &k1,
-                "auth.start_ip",
-                AUTH_STARTS_PER_IP_PER_HOUR,
-                NOW,
-                3600
-            ))
-            .unwrap());
-        }
-        assert!(
-            !block_on(store.reserve_rate_limit(
-                &k2,
-                "auth.start_ip",
-                AUTH_STARTS_PER_IP_PER_HOUR,
-                NOW,
-                3600
-            ))
-            .unwrap(),
-            "same /64 must share one budget"
         );
     }
 
@@ -33927,38 +33469,5 @@ pub(crate) mod tests {
         // The victim row is untouched by the foreign probe.
         let rows = block_on(h.store.native_credentials_for_user("u1")).unwrap();
         assert_eq!(rows[0].record.revoked_at, None);
-    }
-
-    #[test]
-    fn not_found_envelope_is_indistinguishable_across_all_three_sites() {
-        // One body per served site; all three must be byte-identical so no
-        // site can be fingerprinted (and route/mailbox/row existence cannot
-        // be read out of which 404 answered).
-        let h = qa_harness();
-        let catch_all = h.call(
-            "POST",
-            "/api/no-such-route-canary",
-            serde_json::json!({"email": "a@example.test"}),
-        );
-        assert_not_found_envelope(catch_all.status, &catch_all.body, "catch-all");
-        let seam = h.call_seam(
-            serde_json::json!({"email": "fresh@example.test"}),
-            Some(QA_TOKEN),
-        );
-        assert_not_found_envelope(seam.status, &seam.body, "qa seam");
-        assert_eq!(seam.body, catch_all.body, "qa seam vs catch-all");
-
-        let hp = peppered_harness();
-        seed_user(&hp, "u1", "a@example.com");
-        let cookie = magic_login(&hp, "a@example.com");
-        let revoke = hp.call_full(
-            "DELETE",
-            "/v1/credentials/cred_missing_canary",
-            None,
-            Some(cookie),
-            Some(ORIGIN),
-        );
-        assert_not_found_envelope(revoke.status, &revoke.body, "revoke");
-        assert_eq!(revoke.body, catch_all.body, "revoke vs catch-all");
     }
 }

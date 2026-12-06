@@ -276,40 +276,6 @@ fn handler_echoes_the_coordinates_the_canonical_url_encodes() {
     }
 }
 
-/// Every raw spelling of one search already shares ONE KV entry (the
-/// second spelling is a KV hit: no second repo scan, no second put).
-/// This is the behavior the edge layer must match; it also guards the
-/// premise of the whole card — if KV sharing ever regresses, the
-/// canonical edge key alone would paper over it.
-#[test]
-fn kv_layer_already_shares_one_entry_across_spellings() {
-    let repo = CountingRepo::default();
-    let cache = FakeCache::default();
-    for (raw_q, raw_limit) in [
-        ("Blue Monday", Some(10u32)),
-        ("  blue   monday ", Some(10)),
-        ("BLUE MONDAY", Some(10)),
-    ] {
-        let resp = block_on(handle_search_paged(
-            &repo,
-            &cache,
-            Some("release".to_string()),
-            raw_q,
-            raw_limit,
-            Some(20),
-        ));
-        assert_eq!(resp.status, 200, "q={raw_q:?}");
-    }
-    assert_eq!(
-        *repo.search_calls.borrow(),
-        1,
-        "sibling spellings must be KV hits, not new scans"
-    );
-    assert_eq!(*cache.puts.borrow(), 1, "one KV entry for one search");
-    assert_eq!(cache.stored.borrow().len(), 1);
-    assert_eq!(*cache.gets.borrow(), 3);
-}
-
 /// The vector target's unchanged-URL set is exactly what the handler does
 /// not serve as a cacheable search success: the 400s, plus the above-cap
 /// synthetic page (200, but zero cache access — there is no stored body

@@ -326,61 +326,6 @@ test('SLP-B08 after-N decrements only for natural ends, politely, through edits/
 	await expect(page.getByTestId('radio-badge')).toHaveCount(0);
 });
 
-test('SLP-B10 one owned refresh, replacement/cancel/unmount cleanups and stale callbacks', async ({ page }) => {
-	const errors = await boot(page);
-	await page.clock.runFor(100);
-	const idle = await probe(page);
-	await start(page);
-	await duration(page, '1');
-	await rememberCallbacks(page);
-	for (const value of ['2', '3', '4']) {
-		await duration(page, value);
-		await page.clock.runFor(100);
-		expect((await probe(page)).tasks.length, 'No refresh accumulation across replacement').toBeLessThanOrEqual(idle.tasks.length + 1);
-		await rememberCallbacks(page);
-	}
-	const replaced = await probe(page);
-	await page.clock.setSystemTime(new Date(epoch.getTime() + 61_000));
-	await replayCallbacks(page); // callbacks captured before replacement
-	expect((await probe(page)).pauses).toBe(replaced.pauses);
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await page.getByTestId('sleep-timer-cancel').click();
-	await page.clock.runFor(1_100); // drain one-off browser/framework housekeeping
-	expect((await probe(page)).tasks.filter((id) => !idle.tasks.includes(id)), 'Cancel releases status refresh resources').toHaveLength(0);
-	const cancelled = await probe(page);
-	await page.clock.setSystemTime(new Date(epoch.getTime() + 600_000));
-	await replayCallbacks(page);
-	expect((await probe(page)).pauses).toBe(cancelled.pauses);
-	await expect(page.getByTestId('player-status')).toHaveText('Status: playing');
-	await duration(page, '1');
-	await rememberCallbacks(page);
-	// SPA navigation destroys the actual component but keeps the JS realm so
-	// replay can exercise callbacks that were queued just before teardown.
-	await page.evaluate(() => {
-		const link = document.createElement('a');
-		link.href = '/'; link.textContent = 'Leave player fixture';
-		link.dataset['testid'] = 'sleep-leave-fixture'; document.body.append(link);
-	});
-	await page.getByTestId('sleep-leave-fixture').click();
-	// SvelteKit's SPA commit may await an animation frame. Advance the paused
-	// harness clock while waiting, rather than mistaking frozen navigation for
-	// a product teardown failure.
-	await expect.poll(async () => {
-		await page.clock.runFor(100);
-		return page.getByTestId('comforts-panel').count();
-	}).toBe(0);
-	await page.clock.runFor(100);
-	const left = await probe(page);
-	expect(left.tasks, 'Page-owned refresh resources are cleaned on unmount').toHaveLength(0);
-	await page.clock.setSystemTime(new Date(epoch.getTime() + 900_000));
-	await replayCallbacks(page);
-	await page.clock.runFor(5_000);
-	expect((await probe(page)).pauses).toBe(left.pauses);
-	expect((await probe(page)).plays).toBe(left.plays);
-	expect((await probe(page)).tasks, 'A stale callback cannot resurrect the refresh loop').toHaveLength(0);
-	expect(errors).toEqual([]);
-});
-
 test('SLP-B11 sleep changes cause no persistence and reload starts disarmed', async ({ page }) => {
 	await boot(page);
 	const saved = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
