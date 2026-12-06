@@ -15,8 +15,14 @@ on:
         type: choice
         options: [app-migrate, owner-bootstrap, owner-bootstrap-restore, owner-invite-reissue, owner-invite-revoke, ingest-database, ingest-hyperdrive, fulfilment-database, music-fixture-scope, music-fixture-admit, api-arm, api-disarm, stream-arm, stream-disarm, mb-deploy, mb-disarm]
       sha:
-        description: Full protected main SHA
+        description: Full main commit SHA for the approved phase
         required: true
+        type: string
+      staging_restoration_run_id:
+        description: Same-SHA protected staging restoration before the fresh release journey, if restored
+        type: string
+      staging_release_run_id:
+        description: Protected staging release dispatch run ID for the held SHA
         type: string
 
 permissions:
@@ -37,11 +43,19 @@ jobs:
     name: Verify the protected feature-arm dispatch
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      verify_staging: ${{ contains(fromJSON('["app-migrate","api-arm","api-disarm"]'), inputs.phase) }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.sha != github.sha
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Require an exact protected main dispatch with green CI
         env:
           TRUSTED_MAIN: ${{ github.repository == 'TogetherWeOwn/nntunev2' && github.ref == 'refs/heads/main' && github.ref_protected && github.workflow_sha == github.sha }}
           DEPLOY_SHA: ${{ inputs.sha }}
+          PHASE: ${{ inputs.phase }}
           UNPROTECTED_FULFILMENT: ${{ vars.PRODUCTION_REQUEST_FULFILMENT_SHA != '' || vars.REQUEST_FULFILMENT_PRODUCTION_ENABLED != '' || vars.MUSIC_P1_PRODUCTION_FIXTURE_ENABLED != '' }}
           ENABLED: ${{ vars.PRODUCTION_FEATURE_ARM_ENABLED }}
           UNPROTECTED_APPROVAL: ${{ vars.PRODUCTION_FEATURE_ARM_SHA != '' || vars.PRODUCTION_FEATURE_ARM_MODE != '' || vars.PRODUCTION_NATIVE_REST_KEYRING_SHA != '' || vars.HEADLESS_PLAYBACK_PRODUCTION_ENABLED != '' || vars.PRIVATE_PLAYBACK_PRODUCTION_PIPELINED_FIRST_BYTE != '' || vars.PRODUCTION_MB_HYPERDRIVE_ID != '' || vars.PRODUCTION_MB_BRANCH_ID != '' || vars.PRODUCTION_MB_DB_NAME != '' || vars.PRODUCTION_MB_HYPERDRIVE_ORIGIN_CONNECTION_LIMIT != '' }}
@@ -49,7 +63,13 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TRUSTED_MAIN" == true && "$UNPROTECTED_APPROVAL" == false && "$UNPROTECTED_FULFILMENT" == false && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && "$DEPLOY_SHA" == "$GITHUB_SHA" ]]
+          [[ "$ENABLED" == true && "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$DEPLOY_SHA" != "$GITHUB_SHA" ]]; then
+            [[ "$PHASE" =~ ^(app-migrate|api-arm|api-disarm|stream-arm|stream-disarm|mb-deploy|mb-disarm|music-fixture-scope|music-fixture-admit)$ ]] ||
+              { echo '::error::This phase requires the dispatched main commit'; exit 1; }
+            git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+            git diff --quiet "$DEPLOY_SHA" "$GITHUB_SHA" -- .github/workflows/production-feature-arm.yml
+          fi
           run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$DEPLOY_SHA" --jq '.workflow_runs | if length == 1 then .[0] | select(.status == "completed" and .conclusion == "success") | .id else empty end')"
           [[ "$run_id" =~ ^[1-9][0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "ci-ok" and .conclusion == "success")] | if length == 1 then .[0].head_sha else empty end' | grep -Fx "$DEPLOY_SHA"
@@ -71,9 +91,38 @@ jobs:
           FALLBACK_CUSTODY: ${{ secrets.PRODUCTION_OWNER_BOOTSTRAP_INVITE_SHA256 != '' || secrets.PRODUCTION_OWNER_INVITE_ROTATION_SHA256 != '' || secrets.PRODUCTION_DATABASE_ADMISSION != '' || secrets.PRODUCTION_MIGRATOR_URL != '' || secrets.PRODUCTION_MUSIC_P1_ADMISSION != '' || secrets.PRODUCTION_MUSIC_P1_FIXTURE_PLAN != '' || secrets.PRODUCTION_PRIVATE_LISTENING_COHORT != '' }}
         run: '[[ "$FALLBACK_CUSTODY" == false ]]'
 
+  staging-evidence:
+    name: Verify the selected release on staging
+    needs: preflight
+    if: needs.preflight.outputs.verify_staging == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: {name: staging, deployment: false}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the same-SHA staging deployment, journey and live build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_SHA: ${{ inputs.sha }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+          STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: python3 -I ci/staging_admission.py verify-release
+
   production:
     name: Apply the protected production phase
-    needs: [preflight, secret-scope]
+    needs: [preflight, secret-scope, staging-evidence]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' && needs.secret-scope.result == 'success' &&
+      (needs.staging-evidence.result == 'success' ||
+       (needs.preflight.outputs.verify_staging == 'false' && needs.staging-evidence.result == 'skipped'))
     runs-on: ubuntu-latest
     # The deploy step refuses to activate unless its full recovery reserve remains inside this limit.
     timeout-minutes: 90
@@ -136,7 +185,25 @@ jobs:
           echo "JOB_DEADLINE=$(( $(date +%s) + 90 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Recheck staging writers after production approval
+        if: needs.preflight.outputs.verify_staging == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DEPLOY_MODE: promote
+          STAGING_RESTORATION_RUN_ID: ${{ inputs.staging_restoration_run_id }}
+          STAGING_RELEASE_RUN_ID: ${{ inputs.staging_release_run_id }}
+          RELEASE_STAGING_HOLD_SHA: ${{ vars.RELEASE_STAGING_HOLD_SHA }}
+        run: python3 -I ci/staging_admission.py recheck-release-writers
+      - &select-production-commit
+        name: Select the approved production commit
+        run: |
+          set -euo pipefail
+          [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"
+          git switch --detach "$DEPLOY_SHA"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
@@ -539,10 +606,9 @@ jobs:
           PRODUCTION_MB_DB_HOST: ${{ secrets.PRODUCTION_MB_DB_HOST }}
           PRODUCTION_MB_DB_LOGIN: ${{ secrets.PRODUCTION_MB_DB_LOGIN }}
           STATE: ${{ inputs.phase == 'mb-deploy' && 'arm' || 'off' }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$DEPLOY_SHA"
+          test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
           node ci/production-feature-arm.mjs "mb-verify:$STATE" | grep -E '^MB_VERSION=([a-f0-9-]{36}|absent)$' |
             sed 's/^MB_VERSION=/version=/' >> "$GITHUB_OUTPUT"
       - name: Deploy the private MusicBrainz Worker and verify its version
@@ -601,7 +667,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - *select-production-commit
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'

@@ -75,12 +75,51 @@ def deploy_script(prefix="Deploy the API arm state", job="production"):
 
 
 class FeatureArmCredentialScopeTest(unittest.TestCase):
+    def test_release_phases_require_trusted_staging_evidence(self):
+        jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+        self.assertEqual(jobs["preflight"]["outputs"]["verify_staging"],
+                         """${{ contains(fromJSON('["app-migrate","api-arm","api-disarm"]'), inputs.phase) }}""")
+        job = jobs["staging-evidence"]
+        self.assertEqual((job["needs"], job["if"]), ("preflight", "needs.preflight.outputs.verify_staging == 'true'"))
+        self.assertEqual(job["environment"], {"name": "staging", "deployment": False})
+        checkout, verify = job["steps"]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"], {"fetch-depth": 0, "persist-credentials": False})
+        self.assertEqual(verify["run"], "python3 -I ci/staging_admission.py verify-release")
+        self.assertEqual(verify["env"].get("DEPLOY_SHA"), "${{ inputs.sha }}")
+        self.assertEqual(verify["env"].get("DEPLOY_MODE"), "promote")
+        self.assertEqual(verify["env"].get("RELEASE_STAGING_HOLD_SHA"), "${{ vars.RELEASE_STAGING_HOLD_SHA }}")
+        self.assertEqual(verify["env"].get("STAGING_RELEASE_RUN_ID"), "${{ inputs.staging_release_run_id }}")
+        production = jobs["production"]
+        self.assertEqual(production["needs"], ["preflight", "secret-scope", "staging-evidence"])
+        self.assertIn("needs.preflight.result == 'success' && needs.secret-scope.result == 'success'", production["if"])
+        self.assertIn("needs.staging-evidence.result == 'success'", production["if"])
+        trusted_checkout, recheck, candidate_checkout = production["steps"][1:4]
+        self.assertEqual(trusted_checkout["with"]["ref"], "${{ github.sha }}")
+        self.assertEqual(recheck["run"], "python3 -I ci/staging_admission.py recheck-release-writers")
+        self.assertIn('git merge-base --is-ancestor "$DEPLOY_SHA" "$GITHUB_SHA"', candidate_checkout["run"])
+        self.assertIn('git switch --detach "$DEPLOY_SHA"', candidate_checkout["run"])
+        self.assertEqual(jobs["recover"]["steps"][1], candidate_checkout)
+        self.assertIn("needs.preflight.outputs.verify_staging == 'false' && needs.staging-evidence.result == 'skipped'",
+                      production["if"])
+
+    def test_mb_verify_builds_the_approved_commit_not_the_main_head(self):
+        # A held ancestor runs the MB phases, so the checkout must be the approved commit rather than main's head.
+        step = next(s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["production"]["steps"]
+                    if s.get("name", "").startswith("Verify the MusicBrainz boundary"))
+        self.assertIn('test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"', step["run"])
+        self.assertNotIn("heads/main", step["run"])
+        self.assertNotIn("GH_TOKEN", step["env"])
+
     def test_cloudflare_env_is_scoped_to_provider_steps(self):
         workflow = yaml.safe_load(WORKFLOW.read_text())
         account = "CLOUDFLARE_ACCOUNT_ID"
         for job_name in ("production", "recover"):
             job = workflow["jobs"][job_name]
             with self.subTest(job=job_name):
+                checkout = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")][-1]
+                self.assertEqual((job["environment"], checkout["with"]["ref"]), ("production", "${{ github.sha }}"))
+                self.assertEqual(job["env"]["DEPLOY_SHA"], "${{ inputs.sha }}")
                 self.assertFalse(any(key.upper().startswith(("CF_", "CLOUDFLARE_"))
                                      for key in workflow.get("env", {}) | job.get("env", {})))
             for step in job["steps"]:

@@ -1626,9 +1626,14 @@ Record the recovery entry point, operator, triggers and 30-minute watch before p
 ### Post-cutover releases
 
 Once the apex is routed, `production-first-launch` refuses `migrate` and `api`.
-Release one green main SHA, with a passed staging push deploy, in order. Each
-dispatch is on main at that SHA, after one [release approval](../CONTRIBUTING.md#production-releases), with
-temporary production Environment authority that is withdrawn afterwards.
+After [release approval](../CONTRIBUTING.md#production-releases), cut a green `main` SHA.
+Set repo variables `RELEASE_STAGING_HOLD_SHA` to the candidate and `RELEASE_STAGING_HOLD_STARTED_AT` to `date +%s`.
+Drain staging writers and turn off the private journey, playback, upload and Stream arms.
+Keep the hold and staging endpoints stable through production rollout. A hold cannot cross an app migration staging has already applied.
+Run `gh workflow run deploy.yml -R TogetherWeOwn/nntunev2 --ref main -f release_sha="$sha"` and pass its `staging_release_run_id` to app migration, API and Web.
+A green push deploy can qualify while it still serves the held SHA and passes source checks.
+Dispatch from protected `main` with matching workflow bytes. CI warns at two hours. Clear both variables at HANDBACK.
+Production rechecks the hold and intervening workflow writers after Environment approval.
 
 1. **App migrations**, before every API release: take a fresh PlanetScale backup, read it back and
    dispatch `production-feature-arm` phase `app-migrate`. `PRODUCTION_MIGRATOR_URL` and
@@ -1659,25 +1664,24 @@ temporary production Environment authority that is withdrawn afterwards.
    exact SHA, reads it back, smokes the apex and restores the prior version if
    it cannot confirm. After confirmation, roll back by reverting on main and
    releasing the revert through these same steps.
+   `production-feature-arm` dispatches from current main and passes the qualified `sha`: any
+   ancestor of the dispatch commit with one green push `ci-ok` and unchanged workflow bytes.
+   `app-migrate`, `api-arm` and `api-disarm` also need the staging admission; `stream-arm`,
+   `stream-disarm`, `mb-deploy`, `mb-disarm`, `music-fixture-scope` and `music-fixture-admit`
+   need only the green `ci-ok`. Every other phase keeps requiring the dispatched main head.
+   Nothing locks main; each phase builds the approved commit.
 3. **Web**: set `PRODUCTION_MIGRATED_SHA` to the same SHA and
    `PRODUCTION_PROMOTE_ADMISSION` to `post-cutover` in the production
    Environment, then dispatch `deploy-production` `promote` without a smoke run.
    (`first-launch-smoke` selects the retired first-launch smoke receipt, whose
    enrollment pins the sources before this lane and so refuses.) Admission (`staging_admission.py
-   verify-release`) needs green exact-SHA CI (if the shared main CI slot
-   replaced that commit's run, re-run its cancelled `ci` run first) and one
-   attempt of the same-SHA push deploy run whose Web and API deploy steps, journey and evidence gate passed in
-   order. No other staging writer may finish after those deploys start, and
-   staging must still serve the SHA, so promote before the next main push.
-   A release also accepts a push deploy run that failed only at the journey
+   verify-release`) checks the hold, exact-SHA CI (if the shared main CI slot replaced that commit's run, re-run its cancelled `ci` run first), Web and API deploys followed by the full journey, and live staging SHAs.
+   Intervening writers, producer or policy drift, and migration manifest changes invalidate qualification.
+   A release also accepts a staging run that failed only at the journey
    job's `Enforce staging cold-load CWV` step, after the journey and its
    evidence gate passed, with every other job successful or skipped. Any other
    failure refuses.
-   The admission gate accepts `staging_restoration_run_id` when a comparison
-   failed to restore itself. Use the same-SHA protected `restore` dispatch
-   that completed after the comparison, then rerun all jobs on the staging
-   push before promotion. The restore witness must pass before the new deploy
-   starts.
+   After a failed comparison restore, run protected `restore` before the hold. Requalify and pass `staging_restoration_run_id` to each phase.
 
    The upload refuses unless `/healthz` already serves the SHA. Custody uses
    `maintenance` for the first application promotion and `previous` afterwards;

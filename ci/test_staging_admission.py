@@ -1727,9 +1727,64 @@ class SourceBindingTests(Base):
             args.extend(["-p", parent])
         return self.git(*args).decode().strip()
 
+    def test_production_preflights_require_protected_ancestors(self):
+        web, arm = (f".github/workflows/{name}.yml" for name in ("deploy-production", "production-feature-arm"))
+        sources = {path: ("100644", (HERE.parent / path).read_bytes()) for path in (web, arm)}
+        candidate = self.commit(sources)
+        dispatch = self.commit(sources, candidate)
+        foreign = self.commit(sources, self.commit(self.files))
+        changed = self.commit({path: ("100644", b"changed workflow") for path in sources}, candidate)
+        gh = self.root / "gh"
+        gh.write_text(f"""#!/bin/bash
+set -eu
+case "$2" in
+    "repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={candidate}") printf '%s\\n' "$CI_RUNS" ;;
+    "repos/o/r/actions/runs/42/jobs?per_page=100") printf '%s\\n' "$CI_JOBS" ;;
+    *) exit 1 ;;
+esac | jq -r "$4"
+""")
+        gh.chmod(0o755)
+        env = dict(PATH=f"{self.root}:{os.environ['PATH']}", GITHUB_OUTPUT=str(self.root / "output"),
+                   GITHUB_REPOSITORY="o/r", GITHUB_REF="refs/heads/main", GITHUB_SHA=dispatch,
+                   GITHUB_RUN_ATTEMPT="1", TRUSTED_MAIN="true", INPUT_SHA=candidate, DEPLOY_SHA=candidate,
+                   DEPLOY_MODE="promote", PRODUCTION_DEPLOY_ENABLED="true", PRODUCTION_APP_PROMOTION_ENABLED="true",
+                   PRODUCTION_DOMAIN="nntune.com", PRODUCTION_DOMAIN_DEFAULT="example.invalid", UNPROTECTED_ACCEPTED_SHA="",
+                   ENABLED="true", UNPROTECTED_APPROVAL="false", UNPROTECTED_FULFILMENT="false",
+                   PHASE="api-disarm")
+        run = dict(id=42, status="completed", conclusion="success")
+        job = dict(name="ci-ok", conclusion="success", head_sha=candidate)
+        env.update(CI_RUNS=json.dumps(dict(workflow_runs=[run])), CI_JOBS=json.dumps(dict(jobs=[job])))
+        ci_cases = [
+            ({"CI_RUNS": json.dumps(dict(workflow_runs=runs))}, False)
+            for runs in ([run, run], [dict(run, status="in_progress")], [dict(run, conclusion="failure")])
+        ] + [
+            ({"CI_JOBS": json.dumps(dict(jobs=jobs))}, False)
+            for jobs in ([job, job], [dict(job, head_sha=dispatch)], [dict(job, name="review")], [dict(job, conclusion="failure")])
+        ]
+        common = [({}, True), ({"GITHUB_SHA": foreign}, False), ({"GITHUB_SHA": changed}, False),
+                  ({"TRUSTED_MAIN": "false"}, False), ({"GITHUB_RUN_ATTEMPT": "2"}, False)]
+        for path, anchor, cases in (
+            (web, "        id: target\n", common + [({"INPUT_SHA": dispatch}, True), ({"DEPLOY_MODE": "bootstrap-maintenance"}, False)]),
+            (web, "      - name: Require green CI on the exact promotion SHA\n", [({}, True)] + ci_cases),
+            (arm, "          GH_TOKEN: ${{ github.token }}\n", common + [({"PHASE": phase}, True) for phase in (
+                 "app-migrate", "api-arm", "stream-arm", "stream-disarm", "mb-deploy", "mb-disarm",
+                 "music-fixture-scope", "music-fixture-admit")] +
+             [({"PHASE": phase}, False) for phase in (
+                 "ingest-database", "ingest-hyperdrive", "fulfilment-database", "owner-bootstrap",
+                 "owner-bootstrap-restore", "owner-invite-reissue", "owner-invite-revoke")] +
+             [({"GITHUB_SHA": candidate, "PHASE": "ingest-database"}, True)] + ci_cases),
+        ):
+            script = sources[path][1].decode().split(anchor, 1)[1].split("        run: |\n", 1)[1].split("\n\n  ", 1)[0]
+            script = script.split("\n      - ", 1)[0].split("\n      # ", 1)[0]
+            for overrides, approved in cases:
+                with self.subTest(path=path, overrides=overrides):
+                    result = subprocess.run(["bash", "-c", textwrap.dedent(script)], cwd=self.root,
+                                            env=env | overrides, capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode == 0, approved, result.stderr)
+
     def run_main(self, candidate_files=None, trusted_files=None, current_files=None, private=False,
                  mode="bootstrap-maintenance", world_factory=None, live_error=None, cli_refusal=None, actions_hook=None,
-                 command="verify"):
+                 command="verify", held_dispatch=False, hold=None):
         candidate = self.commit(candidate_files or self.files)
         trusted = self.commit(trusted_files or self.files, candidate)
         current = self.commit(current_files or trusted_files or self.files, trusted)
@@ -1749,11 +1804,21 @@ class SourceBindingTests(Base):
                 world = World(policy=self.policy, contract_bytes=self.contract,
                               xml=make_junit(final_sha=candidate).replace(
                                   b'classname="journey"', b'classname="signup.spec.ts"'))
+            if held_dispatch:
+                world.use_held_dispatch(trusted)
+                world.add_other("skipped")
+                world.runs.append(dict(world.runs[-1], id=102, conclusion="cancelled"))
+                world.others[102] = []
             actions = FakeActions(world.routes(), hook=actions_hook)
         env = make_env(GITHUB_SHA=trusted, DEPLOY_SHA=candidate, GITHUB_EVENT_NAME="workflow_dispatch",
                        GITHUB_REPOSITORY_ID=str(REPO_ID), GITHUB_TOKEN="synthetic-token", DEPLOY_MODE=mode,
                        STAGING_BASE_URL="https://staging.example.invalid", CF_ACCESS_CLIENT_ID="synthetic-id",
                        CF_ACCESS_CLIENT_SECRET="synthetic-secret")
+        if held_dispatch:
+            env.update(STAGING_RELEASE_RUN_ID=str(RUN_ID), RELEASE_STAGING_HOLD_SHA=candidate if hold is None else hold)
+        if command == "recheck-release-writers":
+            for key in ("STAGING_BASE_URL", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"):
+                env.pop(key)
         with patch.object(sa, "ROOT", self.root), patch.dict(sa.os.environ, env, clear=True), \
                 patch.object(sa.sys, "argv", ["staging_admission.py", command]), \
                 patch.object(sa, "Actions", return_value=actions), \
@@ -1774,10 +1839,14 @@ class SourceBindingTests(Base):
                 except (sa.Refused, SystemExit):
                     self.assertEqual(output.getvalue(), "")
                     raise
-            live.assert_called_once_with(sa.os.environ, candidate)
+            if command == "recheck-release-writers":
+                live.assert_not_called()
+            else:
+                live.assert_called_once_with(sa.os.environ, candidate)
             source_git.assert_any_call("merge-base", "--is-ancestor", candidate, current)
             trees = (*sa.TRUSTED_TREES, "fixtures/synthetic-flac/private-staging") if private else sa.TRUSTED_TREES
-            source_git.assert_any_call("ls-tree", "-z", current, "--", *trees, *sa.TRUSTED_FILES)
+            if not held_dispatch:
+                source_git.assert_any_call("ls-tree", "-z", current, "--", *trees, *sa.TRUSTED_FILES)
             source_git.assert_any_call("show", f"{current}:migrations/manifest.toml")
         self.assertEqual(self.git("rev-parse", "HEAD").decode().strip(), trusted)
         self.assertEqual(self.git("rev-parse", "origin/main").decode().strip(), trusted)
@@ -2121,6 +2190,24 @@ class SourceBindingTests(Base):
                 self.refused("current staging identity drift", self.run_main, mode="promote",
                              live_error=sa.CurrentStagingBuildDrift(surface), **release)
         self.refused("invalid production admission mode", self.run_main, mode="bootstrap-maintenance", **release)
+
+    def test_production_recheck_requires_the_hold_without_staging_credentials(self):
+        self.files.update({name: ("100644", b"reviewed source") for name in sa.RELEASE_PRODUCER_FILES
+                           if name not in self.files})
+        release = dict(command="recheck-release-writers", mode="promote", world_factory=ReleaseWorld, held_dispatch=True)
+        _, lines = self.run_main(**release)
+        self.assertIn("rechecked after production approval", lines[0])
+        self.refused("does not own the staging release hold", self.run_main, hold=OTHER_SHA, **release)
+
+    def test_held_release_survives_unrelated_worker_merges_and_requires_live_hold(self):
+        release = dict(command="verify-release", mode="promote", world_factory=ReleaseWorld, held_dispatch=True)
+        self.files.update({name: ("100644", b"reviewed source") for name in sa.RELEASE_PRODUCER_FILES
+                           if name not in self.files})
+        worker_change = dict(self.files, **{"workers/api/src/lib.rs": ("100644", b"unrelated main change")})
+        self.run_main(trusted_files=worker_change, **release)
+        self.refused("does not own the staging release hold", self.run_main, hold=OTHER_SHA, **release)
+        changed_workflow = dict(self.files, **{sa.WORKFLOW: ("100644", b"changed workflow")})
+        self.refused("held staging producer or policy drift", self.run_main, current_files=changed_workflow, **release)
 
     def test_mail_telemetry_admits_only_the_exact_staged_sha_after_promotion(self):
         workflow = (HERE.parent / ".github/workflows/deploy-production-mail.yml").read_text()
@@ -2874,6 +2961,12 @@ class ReleaseWorld(World):
             job["steps"] = [self.step(step, 1)]
         del self.jobs[-1]["steps"][2:]
 
+    def use_held_dispatch(self, source):
+        self.run.update(event="workflow_dispatch", head_sha=source, display_title=f"Stage release {SHA}")
+        self.jobs.append(self.job("gate", -20, started=-21, steps=[self.step(sa.RELEASE_ADMISSION, 1)]))
+        for job in self.jobs:
+            job["head_sha"] = source
+
     def verify(self, routes=None, hook=None, **over):
         unapproved = {"schema": 1, "evaluator": "junit-map-v1", "approvals": []}
         return super().verify(routes, hook, release=True, **{"policy": unapproved, **over})
@@ -2882,6 +2975,31 @@ class ReleaseWorld(World):
 class ReleaseVerifyTests(Base):
     def test_positive_without_receipt_or_approval(self):
         self.assertIsNone(ReleaseWorld().verify())
+
+    def test_held_dispatch_binds_title_admission_and_jobs_to_attempt(self):
+        for reason, mutate in (
+            ("staging dispatch does not bind the held SHA", lambda w: w.run.update(display_title=f"Stage release {OTHER_SHA}")),
+            ("wrong, superseded or unsuccessful", lambda w: w.run.update(run_attempt=2)),
+            ("held staging dispatch was not admitted", lambda w: w.jobs[-1]["steps"][0].update(conclusion="skipped")),
+            ("intervening staging deployment", lambda w: w.add_other("success")),
+        ):
+            with self.subTest(reason=reason):
+                world = ReleaseWorld()
+                world.use_held_dispatch(OTHER_SHA)
+                mutate(world)
+                self.assertWorldRefused(world, reason, release_run=str(RUN_ID))
+
+    def test_writer_starting_during_identity_check_invalidates_release(self):
+        world = ReleaseWorld()
+        world.use_held_dispatch(OTHER_SHA)
+        routes = world.routes()
+
+        def observe_live_identity():
+            world.add_other("success")
+            routes.update(world.routes())
+
+        with self.assertRaisesRegex(sa.Refused, "intervening staging deployment"):
+            world.verify(routes, release_run=str(RUN_ID), check_live=observe_live_identity)
 
     def test_release_requires_fresh_journey_after_protected_comparison_restoration(self):
         world = ReleaseWorld()
