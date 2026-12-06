@@ -17,6 +17,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_web_initial_js as mod  # noqa: E402
 
+SHIPPED_CEILINGS = dict(mod.ROUTE_CEILINGS)
+mod.ROUTE_CEILINGS = {}  # fixtures are tiny; the ceiling tests patch their own
+
 ROUTES = {"/": [[0], 2], "/home": [[0], 3], "/.well-known/security.txt": None}
 NODES = {0: ["n0.js", "rt.js"], 1: ["err.js"], 2: ["n2.js"], 3: ["n3.js", "rt.js"]}
 FILES = {"start.js": (100, ["rt.js"]), "rt.js": (1_000, []), "n0.js": (200, ["rt.js"]), "err.js": (40, []),
@@ -77,23 +80,48 @@ def test_measures_startup_nodes_page_blocking_and_load_time_imports() -> None:
     shared = ("start.js", "rt.js", "n0.js", "err.js", "appearance-init.js")
     assert rows["/"]["kind"] == "public" and rows["/"]["raw"] == 100 + 1_000 + 200 + 40 + 30 + 10, rows
     assert rows["/"]["gzip"] == _gz(*shared, "n2.js") and rows["/"]["specific"] == _gz("n2.js"), rows
-    # App routes pay for the load-time player and its static imports, shared across app routes.
+    # Only the routes whose load imports the player pay for it and its static imports.
+    assert rows["/home"]["raw"] == 1_370 + 300 and rows["/home"]["specific"] == _gz("n3.js"), rows
+    with patch.object(mod, "PLAYER_ROUTES", ("/home",)):
+        rows = {row["route"]: row for row in mod.measure_routes(_fixture())}
     assert rows["/home"]["raw"] == 1_370 + 300 + 5_000 + 50 and rows["/home"]["specific"] == _gz("n3.js"), rows
     code, text = _run(_fixture())
     assert code == 0 and "initial JS: PASS: 2 routes; heaviest /home" in text, text
     # A static import the page's preload list misses is still counted.
     files = {**FILES, "n3.js": (300, ["rt.js", "dep.js"]), "dep.js": (70, [])}
     rows = {row["route"]: row for row in mod.measure_routes(_fixture(files=files))}
-    assert rows["/home"]["raw"] == 1_370 + 300 + 70 + 5_000 + 50, rows
+    assert rows["/home"]["raw"] == 1_370 + 300 + 70, rows
 
 
 def test_overage_fails_and_is_annotated() -> None:
     summary = Path(tempfile.mkdtemp()) / "summary.md"
-    with patch.multiple(mod, BUDGET_ROUTE_GZIP_BYTES=10, TARGET_ROUTE_SPECIFIC_GZIP_BYTES=10):
+    with patch.multiple(mod, TARGET_ROUTE_GZIP_BYTES=10, TARGET_ROUTE_SPECIFIC_GZIP_BYTES=10):
         code, text = _run(_fixture(), {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary)})
     assert code == 1 and "initial JS: FAIL:" in text and "::error::initial JS over budget" in text, text
     assert "/home gzip " in text and "/home specific " in text, text
-    assert "| `/home` | app | 8 |" in summary.read_text(encoding="utf-8")
+    assert "| `/home` | app | 6 |" in summary.read_text(encoding="utf-8")
+
+
+def test_raw_target_and_ceilings_are_enforced_per_route() -> None:
+    with patch.object(mod, "TARGET_ROUTE_RAW_BYTES", 1_500):  # "/" is 1,380 B raw, "/home" 1,670 B
+        assert "/home raw 1670 B > 1500 B" in "\n".join(mod.overages(mod.measure_routes(_fixture())))
+        rows = mod.measure_routes(_fixture())
+        for ceilings, needle in (
+            ({"/home": (1_700, 60_000)}, None),
+            ({"/home": (1_600, 60_000)}, "/home raw 1670 B > 1600 B"),
+            ({"/home": (1_700, 60_000), "/": (1_500, 60_000)}, "/ meets the targets"),
+            ({"/home": (1_700, 60_000), "/gone": (2_000, 60_000)}, "/gone has a ceiling but no page route"),
+            ({"/home": (1_400, 60_000)}, "under the targets"),
+        ):
+            with patch.object(mod, "ROUTE_CEILINGS", ceilings):
+                found = "\n".join(mod.overages(rows))
+            assert (needle in found) if needle else not found, (ceilings, found)
+
+
+def test_shipped_ceilings_are_above_the_targets() -> None:
+    for route, (raw, gzip_) in SHIPPED_CEILINGS.items():
+        assert raw >= mod.TARGET_ROUTE_RAW_BYTES and gzip_ >= mod.TARGET_ROUTE_GZIP_BYTES, route
+        assert (raw, gzip_) != (mod.TARGET_ROUTE_RAW_BYTES, mod.TARGET_ROUTE_GZIP_BYTES), route
 
 
 def test_missing_or_malformed_manifest_fails_closed() -> None:
@@ -148,6 +176,8 @@ def test_mirrors_and_targets_are_pinned() -> None:
     assert bases and tuple(re.findall(r"'([^']*)'", bases.group(1))) == mod.PUBLIC_BASES
     layout = (web / "routes" / "+layout.ts").read_text(encoding="utf-8")
     assert [f"src/lib/{m}" for m in re.findall(r"import\('#lib/([^']+)'\)", layout)] == list(mod.LOAD_TIME_IMPORTS)
+    gate = re.search(r"const needsPlayer = \(([^)]*)\)", layout)
+    assert gate and tuple(re.findall(r"id === '([^']*)'", gate.group(1))) == mod.PLAYER_ROUTES
     html = (web / "app.html").read_text(encoding="utf-8")
     assert tuple(re.findall(r'<script src="/([^"]+)"', html)) == mod.RENDER_BLOCKING
     assert (mod.TARGET_ROUTE_RAW_BYTES, mod.TARGET_ROUTE_GZIP_BYTES, mod.TARGET_ROUTE_SPECIFIC_GZIP_BYTES) == (150_000, 60_000, 40_000)

@@ -2166,9 +2166,11 @@ jobs:
             result=$?
             test "$result" -eq 1
           fi
-      # Client-JS bundle budget: warn (advisory, owner 2026-11-16) when the
-      # built client output exceeds the budget pinned in
-      # check_web_bundle_budget.py; measurement errors still fail. Runs in
+      # Client-JS bundle budget: fail when the built client output exceeds
+      # the budget pinned in check_web_bundle_budget.py (enforced since
+      # CEIL-BUNDLE-SPLIT-3; it was advisory before), as do measurement
+      # errors. check_web_initial_js.py enforces the per-route cold-load
+      # limits the same way. Runs in
       # this job so the fresh `pnpm build` output is present; the checker is
       # fail-closed when the output dir is missing. Absolute script paths
       # because this job defaults to working-directory apps/web. Keep this

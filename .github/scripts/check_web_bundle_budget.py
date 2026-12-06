@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
-"""Client-JS bundle budget: report when the web client build grows past budget.
+"""Client-JS bundle budget: fail when the web client build grows past budget.
 
 Sums every ``*.js`` file under the SvelteKit client output
 (``apps/web/.svelte-kit/output/client``, produced by ``pnpm build``) and
-reports when the total exceeds the pinned budget below. Without this report,
+fails when the total exceeds the pinned budget below. Without this check,
 bundle bloat (a heavy dependency, an accidental full-library import) lands
 silently — ``pnpm build`` itself asserts nothing about size.
 
-Advisory overage (owner order 2026-11-16: build first, optimise later): an
-over-budget total prints a WARNING with the measured bytes and largest files,
-emits a GitHub warning annotation and job-summary line, and exits 0. It never
-claims the bundle fits. Measurement errors below still fail.
+An over-budget total prints the measured bytes and the largest files, emits a
+GitHub error annotation and job-summary line, and exits 1. The per-route
+cold-load limits live in ``check_web_initial_js.py``; this total also covers
+code no cold load fetches (lazy routes and panels), so it only guards growth.
 
-Budget: ``BUDGET_CLIENT_JS_BYTES = 600_000`` (raw client JS).
-Measured 581,418 B on the route-split build in Actions run 47372570047 on 2026-12-04.
-The budget leaves 18,582 B (~3.2%) of headroom during the web redesign.
+Budget: ``BUDGET_CLIENT_JS_BYTES = 641_000`` (raw client JS).
+Measured 628,031 B across 96 files on main before the CEIL-BUNDLE-SPLIT-3 change (Boat build, 2026-12-06):
+the budget leaves 12,969 B (~2.1%) of headroom, enough for the per-chunk module overhead the route
+splitting in #2888 adds (about +6,300 B); it counts lazy chunks that no cold load fetches.
+It was advisory (600,000 B) until the CEIL-BUNDLE-SPLIT-3 change, which
+enforces it.
 
 How to update the budget (deliberately, in its own PR):
 1. Note the total this script prints in the Actions ``web-build`` job.
@@ -41,7 +44,7 @@ import sys
 from pathlib import Path
 
 # Pinned budget, raw bytes. See module docstring for how to update.
-BUDGET_CLIENT_JS_BYTES = 600_000
+BUDGET_CLIENT_JS_BYTES = 641_000
 
 CLIENT_DIR_PARTS = ("apps", "web", ".svelte-kit", "output", "client")
 
@@ -130,17 +133,17 @@ def check(client_dir: Path, budget: int) -> tuple[int, list[tuple[Path, int]]]:
     return total, sized
 
 
-def publish_warning(message: str) -> None:
-    """Surface an advisory overage as an Actions annotation and job summary."""
+def publish_failure(message: str) -> None:
+    """Surface an overage as an Actions error annotation and job summary."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    print(f"::warning::{escaped}", flush=True)
+    print(f"::error::{escaped}", flush=True)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         try:
             with open(summary, "a", encoding="utf-8") as handle:
-                handle.write(f"## Client-JS bundle budget (advisory)\n\n- {message}\n")
+                handle.write(f"## Client-JS bundle budget (enforcing)\n\n- {message}\n")
         except OSError as exc:
             print(
                 f"bundle budget: WARNING: could not write job summary: {exc}",
@@ -172,11 +175,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         total, sized = check(args.client_dir, args.budget)
     except BudgetExceeded as exc:
-        message = f"{exc} (advisory, not a failure)"
-        print(f"bundle budget: WARNING: {message}", flush=True)
+        print(f"bundle budget: FAIL: {exc}", flush=True)
         report_top_files(exc.sized)
-        publish_warning(message)
-        return 0
+        publish_failure(str(exc))
+        return 1
     except BudgetError as exc:
         print(f"bundle budget: FAIL: {exc}", flush=True)
         return 1
