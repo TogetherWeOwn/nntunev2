@@ -181,7 +181,7 @@ class TrustedPRRunnerTests(unittest.TestCase):
                 "rust-wasm", "cargo-deny", "public-text",
                 "migrations-gate", "mb-import-etl", "rust-mb",
                 "rust-repair", "rust-transcode", "release-checks", "web-checks",
-                "web-build", "history-fixture", "web-a11y",
+                "web-build", "history-fixture",
                 "changed-lines-mutation",
             ), f"{self.non_pr} || {latest}") | {
                 "ci-commits": pr_arm + " || 'ubuntu-24.04'",

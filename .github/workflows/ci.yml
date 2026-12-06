@@ -2339,11 +2339,6 @@ jobs:
           path: apps/web/test-results/
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
 
-  # Axe accessibility gate: every existing route must report zero serious or
-  # critical violations (apps/web/tests/accessibility-axe.spec.ts). Runs as
-  # its own job so the gate is fast and independently visible; the same spec
-  # also runs inside the full web-e2e suite. Keep this job id in ci-ok's
-  # needs; re-pin the container with the web lock.
   history-fixture:
     needs: [ci-commits, public-text, web-checks]
     if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'history-fixture') }}
@@ -2391,46 +2386,6 @@ jobs:
             apps/web/test-results/
           retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
           if-no-files-found: error
-
-  web-a11y:
-    needs: [ci-commits, public-text, web-checks]
-    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'web-a11y') }}
-    name: web-a11y
-    runs-on: *trusted-pr-runner
-    container: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: apps/web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: pnpm-setup
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        continue-on-error: true
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - name: Retry pnpm bootstrap once
-        if: steps.pnpm-setup.outcome == 'failure'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-          cache-dependency-path: apps/web/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - name: Run axe accessibility gate
-        run: pnpm exec playwright test tests/accessibility-axe.spec.ts
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-a11y-report
-          path: apps/web/test-results/
-          retention-days: ${{ github.event_name == 'pull_request' && 1 || 7 }}
 
   # Independent legs run in parallel under one job id, so ci-ok's needs still
   # cover every leg. The bundles leg keeps the bare name that
@@ -2961,7 +2916,7 @@ jobs:
       contents: read
       id-token: write # GitHub-signed workflow and checkout identity.
       pull-requests: read # Live draft state.
-    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, web-a11y, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
     timeout-minutes: 5
