@@ -125,27 +125,28 @@ class PublicPrSecurityTests(unittest.TestCase):
         self.assertEqual(set(self.needs), set(self.jobs) - {"ci-ok"})
         self.assertEqual(len(self.needs), len(set(self.needs)))
 
-    def test_worker_wasm_report_uses_the_enforcing_build(self):
-        budget = "worker-wasm-budget"
-        command = "python3 .github/scripts/check_worker_wasm_budget.py"
-        self.assertNotIn("worker-wasm-sizes", self.jobs.keys())
+    def test_wasm_budget_measures_each_worker_once_inside_the_release_legs(self):
+        from check_worker_wasm_budget import WORKERS
+
+        command = "python3 -I .github/scripts/check_worker_wasm_budget.py --measure "
+        self.assertNotIn("worker-wasm-budget", self.jobs)
+        self.assertNotIn("worker-wasm-sizes", self.jobs)
         self.assertEqual(self.text.count("report_worker_wasm_sizes.py"), 0)
-        self.assertIn(budget, self.needs)
-        job = self.jobs[budget]
-        self.assertEqual(job_level_field(job, "name"), "worker wasm budget (enforcing)")
-        self.assertEqual(non_plain_key_lines(job), [])
-        builds = [
-            step
-            for step in split_steps(job)
-            if command in (step_level_field(step, "run") or "")
-        ]
-        self.assertEqual(len(builds), 1)
-        self.assertEqual(self.text.count(command), 1)
-        self.assertEqual(step_level_field(builds[0], "run"), command)
-        self.assertIn("'worker-wasm-budget'", job_level_field(job, "if"))
+        job = self.jobs["worker-release-builds"]
+        self.assertIn("worker-release-builds", self.needs)
         self.assertIsNone(job_level_field(job, "continue-on-error"))
-        for field in ("if", "continue-on-error"):
-            self.assertIsNone(step_level_field(builds[0], field))
+        legs = re.search(r"^        leg: \[(.*)\]$", job, re.MULTILINE).group(1).split(", ")
+        steps = [step for step in split_steps(job) if command in step]
+        self.assertEqual(self.text.count("scripts/check_worker_wasm_budget.py"), len(steps))
+        measured = {}
+        for step in steps:
+            self.assertIsNone(step_level_field(step, "continue-on-error"))
+            leg = re.fullmatch(r"matrix\.leg == '(\w+)'", step_level_field(step, "if")).group(1)
+            self.assertIn(leg, legs)
+            for worker in re.findall(r"--measure (\w+)=\S+", step):
+                self.assertNotIn(worker, measured)
+                measured[worker] = leg
+        self.assertEqual(set(measured), {spec["worker"] for spec in WORKERS})
 
     def test_successful_public_pr(self):
         result = self.verdict("pull_request")

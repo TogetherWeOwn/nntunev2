@@ -295,36 +295,6 @@ jobs:
             cargo-deny --manifest-path "$manifest" check
           done
 
-  # Compressed-size budget: every backend Worker release module must gzip
-  # to at most 3,000,000 bytes (see BUDGET_BYTES in the script). A missing,
-  # unbuildable, or over-budget module fails this job, and the job is a
-  # required member of ci-ok when the classifier selects it.
-  # The budget step also publishes the raw/gzip size report from this build.
-  # Keep this job id in ci-ok's needs.
-  worker-wasm-budget:
-    needs: [ci-commits, public-text]
-    if: ${{ !contains(fromJSON(needs.ci-commits.outputs.skip || '[]'), 'worker-wasm-budget') }}
-    name: worker wasm budget (enforcing)
-    runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.CI_BLACKSMITH_2VCPU || 'ubuntu-latest' }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Rust stable
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update --target wasm32-unknown-unknown
-          rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Unit-test the budget check
-        run: python3 .github/scripts/test_check_worker_wasm_budget.py
-      - name: Unit-test the budget check build paths
-        run: python3 .github/scripts/test_check_worker_wasm_budget_builds.py
-      - name: Build Workers, report sizes and enforce the compressed-size budget
-        run: python3 .github/scripts/check_worker_wasm_budget.py
-
   # Public-repo hygiene: fail on internal tracker ids (TOG-<digits>),
   # internal hostnames, instance-UI paths and agent names in tracked text.
   # CONTRIBUTING.md states the rule; this job enforces it (F-HYG-02). The
@@ -2514,6 +2484,18 @@ jobs:
             printf '%s release Wasm: %s bytes raw, %s bytes gzip-9, SHA-256 %s\n' \
               "${worker^^}" "$raw" "$compressed" "${sha%% *}" | tee -a "$GITHUB_STEP_SUMMARY"
           done
+      # Each Worker's deployable module must gzip-9 to at most BUDGET_BYTES
+      # (3,000,000). Measure it in the leg that builds it.
+      - name: Unit-test the Worker Wasm budget check
+        if: matrix.leg == 'bundles'
+        run: |
+          python3 -I .github/scripts/test_check_worker_wasm_budget.py
+          python3 -I .github/scripts/test_check_worker_wasm_budget_builds.py
+      - name: Enforce the API, MusicBrainz and Ingest Wasm budget
+        if: matrix.leg == 'bundles'
+        run: >-
+          python3 -I .github/scripts/check_worker_wasm_budget.py --measure api=workers/api/build/index_bg.wasm
+          --measure mb=workers/mb/build/index_bg.wasm --measure ingest=workers/ingest/build/index_bg.wasm
       - name: Enforce the browser playback API Wasm ceiling
         if: matrix.leg == 'bundles'
         run: |
@@ -2714,6 +2696,12 @@ jobs:
           python3 -I .github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-owned-test.log"
           git diff --exit-code -- workers/api/Cargo.lock
           OWNED_TEST_BUNDLE="$bundle" python3 -I workers/api/tests/owned_socket_worker_smoke.py
+      - name: Build YouTube and enforce its Wasm budget
+        if: matrix.leg == 'boundary'
+        run: |
+          set -euo pipefail
+          cargo build --release --target wasm32-unknown-unknown --locked -p nntune-youtube
+          python3 -I .github/scripts/check_worker_wasm_budget.py --measure youtube=target/wasm32-unknown-unknown/release/nntune_youtube.wasm
       - name: Check the private trial cleanup report with synthetic receipts
         if: matrix.leg == 'trial'
         run: node --test workers/api/tests/fixtures/private_trial_cleanup_report.cjs .github/scripts/test_staging_trial_cleanup_transport.cjs
@@ -2810,6 +2798,9 @@ jobs:
             --outdir "$RUNNER_TEMP/worker-transcode-dry-run" 2>&1 | tee "$RUNNER_TEMP/worker-transcode.log"
           python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-transcode.log"
           git diff --exit-code -- Cargo.lock
+      - name: Enforce the Transcode Wasm budget
+        if: matrix.leg == 'ledger'
+        run: python3 -I .github/scripts/check_worker_wasm_budget.py --measure transcode=workers/transcode/build/index_bg.wasm
       # Switch profiles after the ordinary smoke tests. The staging upload check
       # consumes the Stream build, so run the independent Repair build on S3.
       - name: Prepare pinned Stream and Repair tools
@@ -2832,6 +2823,12 @@ jobs:
             python3 -I ../../.github/scripts/worker_tools.py check-build "$RUNNER_TEMP/worker-$WORKER.log" "$WORKER"
           )
           git diff --exit-code -- Cargo.lock workers/repair/Cargo.lock
+      - name: Enforce the Stream Wasm budget
+        if: matrix.leg == 'bundles'
+        run: python3 -I .github/scripts/check_worker_wasm_budget.py --measure stream=workers/stream/build/index_bg.wasm
+      - name: Enforce the Repair Wasm budget
+        if: matrix.leg == 's3'
+        run: python3 -I .github/scripts/check_worker_wasm_budget.py --measure repair=workers/repair/build/index_bg.wasm
       - name: Dry-run generated staging upload configs without rebuilding
         if: matrix.leg == 'bundles'
         run: |
@@ -2925,7 +2922,7 @@ jobs:
       contents: read
       id-token: write # GitHub-signed workflow and checkout identity.
       pull-requests: read # Live draft state.
-    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, worker-wasm-budget, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-release-builds, changed-lines-mutation]
+    needs: [ci-commits, rust-test, rust-wasm, cargo-deny, billing-pool-fixture, api, api-migrations, database-bootstrap-fixture, mb-import-etl, rust-mb, rust-ingest, rust-repair, repair-container, rust-transcode, transcode-container, mb-import, e2e-lint, web-checks, web-build, web-e2e, history-fixture, public-text, migrations-gate, release-checks, public-pr-security, worker-release-builds, changed-lines-mutation]
     if: ${{ always() }}
     runs-on: ${{ contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]", "two-ops-nntunev2[bot]"]'), github.triggering_actor) && vars.CI_HEAVY_RUNNER == 'boat' && 'boat' || github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.triggering_actor) && contains(fromJSON('["Rick7C2", "togetherweown[bot]"]'), github.event.pull_request.user.login) && vars.CI_BLACKSMITH_2VCPU == 'blacksmith-2vcpu-ubuntu-2404' && vars.CI_BLACKSMITH_2VCPU || (github.event_name == 'pull_request' && 'ubuntu-24.04-arm') || 'ubuntu-latest' }}
     timeout-minutes: 5

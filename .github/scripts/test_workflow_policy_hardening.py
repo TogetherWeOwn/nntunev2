@@ -103,7 +103,6 @@ class WorkflowPolicyHardeningTests(unittest.TestCase):
                 "rust-test": ("rustfmt,clippy", None),
                 "rust-wasm": ("clippy", "wasm32-unknown-unknown"),
                 "cargo-deny": (None, None),
-                "worker-wasm-budget": (None, "wasm32-unknown-unknown"),
                 "api": ("rustfmt,clippy", "wasm32-unknown-unknown"),
                 "api-migrations": (None, None),
                 "rust-mb": ("rustfmt,clippy", "wasm32-unknown-unknown"),
