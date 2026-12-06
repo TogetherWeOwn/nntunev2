@@ -7,11 +7,13 @@ follow, and the order to apply them in.
 
 ## The constraint
 
-CI warns when total client JS exceeds 600,000 raw bytes
+CI fails when total client JS exceeds 641,000 raw bytes
 (`.github/scripts/check_web_bundle_budget.py`, run by the `web-build`
-job). The 2026-12-04 route-split build measured 581,418 B, leaving 18,582 B
-of headroom during the web redesign. CI fails if the build output is missing
-or the checker cannot record a nonempty measurement. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145184904089)
+job). The main build measured 628,031 B, leaving 12,969 B
+of headroom; the budget was advisory at 600,000 B before it. CI also fails if
+the build output is missing or the checker cannot record a nonempty
+measurement. Cold-load size is gated per route by
+`.github/scripts/check_web_initial_js.py` (see the section below).
 The gate sums all emitted client JS, so moving code into a lazy chunk
 alone does not reduce that total. Lazy loading still reduces the bytes
 loaded before the corresponding interaction or route is needed.
@@ -69,28 +71,38 @@ own vendor and shared chunk placement.
    A change that halves the remaining headroom needs a splitting note like
    this one.
 
-## Initial JS per route (CEIL-BUNDLE, 2026-12-04)
+## Initial JS per route (CEIL-BUNDLE-SPLIT-3, 2026-12-06)
 
-The cold-load targets are 150,000 B raw and 60,000 B gzip per route, with
-40,000 B gzip for route-specific code.
-`apps/web/tests/web-vitals.spec.ts` measures LCP, INP, CLS and the JS fetched
-on the preview build, advisory on a miss and failing on a missing measurement.
-After the split, the cold browser runs measured the following JS, gzipped
-through startup network idle. [Route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145189147818)
+`check_web_initial_js.py` sums each route's static-import closure from the
+built output: client entry, root layout and error nodes, the route's nodes,
+render-blocking scripts and the player, which `+layout.ts` loads only for
+`/library` and `/now-playing`. Every route must fit 150,000 B raw and 60,000 B
+gzip (40,000 B gzip route-specific) unless `ROUTE_CEILINGS` pins a higher
+ceiling. Ceilings are the measured size plus about 1% and only ratchet down.
+(The checker used to add the player to every member route, which overstated
+them by about 75 kB raw / 25 kB gzip.)
 
-| Route | Gzip bytes |
+| Route | raw / gzip B (main) |
 | --- | ---: |
-| `/` | 61,921 |
-| `/pricing` | 65,886 |
-| `/login` | 72,384 |
-| `/home` | 77,479 |
-| `/library` | 140,055 |
+| `/` | 163,589 / 64,590 |
+| `/login` | 169,794 / 66,929 |
+| `/signup` | 173,395 / 68,250 |
+| `/settings` | 171,548 / 67,592 |
+| `/pricing` | 171,541 / 68,047 |
+| `/auth/magic` | 191,139 / 73,434 |
+| `/home` | 209,364 / 81,536 |
+| `/library` | 349,814 / 132,581 |
 
-The previous run recorded 105,792 B gzip on `/home`, measuring through
-visible route readiness. Use the network-idle window consistently for
-future comparisons and repeat the cold-route readback after the next
-protected production release. The earlier ~205 kB estimate covered all
-emitted JS chunks. [Previous route measurements](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47366097067/job/145162343175)
+Every ceiling is the main size plus about 1%. Route splitting in #2888 brings
+`/`, `/login`, `/signup` and `/settings` under the targets, which then requires
+dropping their ceilings in the same change.
+
+Routes that fetch member data when they load carry the Svelte and SvelteKit
+runtime (about 97 kB raw), the API client (about 25 kB), the library cache and
+the member chrome in the root layout, which puts them near 190 kB raw; `/library`
+adds the 77 kB page and the 50 kB player. Lowering their ceilings needs the member
+chrome moved out of the root layout, the API client split by endpoint and the
+Library page split by panel.
 
 Follow-up after the shell, public-page, and member-screen redesigns land:
 

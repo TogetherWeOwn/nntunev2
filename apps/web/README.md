@@ -31,12 +31,21 @@ and system-library requirements remain in `playwright.config.ts`.
 
 ## Bundle budget
 
-CI warns in `web-build` when total client JS exceeds **600,000 B**.
+CI fails `web-build` when total client JS exceeds **641,000 B**.
 The checker reports the file count and raw bytes of every `*.js` file under
 `.svelte-kit/output/client` after `pnpm build`. The budget is pinned in
 [`check_web_bundle_budget.py`](../../.github/scripts/check_web_bundle_budget.py)
-(`BUDGET_CLIENT_JS_BYTES`). Baseline was 581,418 B after the route split on
-2026-12-04, leaving 18,582 B (~3.2%) of headroom during the web redesign. [Baseline build](https://github.com/TogetherWeOwn/nntunev2/actions/runs/47372570047/job/145184904089)
+(`BUDGET_CLIENT_JS_BYTES`). It was advisory at 600,000 B until the
+CEIL-BUNDLE-SPLIT-3 change. Baseline was 628,031 B across 96 files before it,
+leaving about 2% of headroom. The total counts lazy chunks no cold load fetches,
+so it only guards growth.
+
+Cold-load JS is gated per route by
+[`check_web_initial_js.py`](../../.github/scripts/check_web_initial_js.py):
+every page route must fit **150,000 B raw and 60,000 B gzip** (40,000 B gzip
+route-specific). Routes that do not yet fit have an explicit ceiling in
+`ROUTE_CEILINGS`, equal to their measured size plus about 1%; ceilings only
+ratchet down and the check fails when a route that fits still has one.
 
 Production builds run a build-only Terser compression pass in Vite's
 `renderChunk` hook, alongside the default Oxc minification. This happens before

@@ -53,7 +53,7 @@ def test_under_budget_passes() -> None:
     assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
 
 
-def test_over_budget_warns_without_failing() -> None:
+def test_over_budget_fails_and_is_annotated() -> None:
     client = _client_dir_with({"a.js": 900, "b.js": 200})
     try:
         check(client, 1_000)
@@ -62,7 +62,7 @@ def test_over_budget_warns_without_failing() -> None:
         assert "exceeds budget" in str(exc), exc
     else:
         raise AssertionError("over-budget bundle must raise BudgetExceeded")
-    assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
+    assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
 
 
 def test_missing_dir_fails_closed() -> None:
@@ -104,7 +104,7 @@ def test_symlinked_bundle_entries_fail_closed() -> None:
 def test_bundle_report_keeps_filename_on_one_line() -> None:
     client = _client_dir_with({"chunk\nextra.js": 2})
     with contextlib.redirect_stdout(io.StringIO()) as out:
-        assert main(["--client-dir", str(client), "--budget", "1"]) == 0
+        assert main(["--client-dir", str(client), "--budget", "1"]) == 1
     assert len(out.getvalue().splitlines()) == 2, out.getvalue()
 
 
@@ -121,12 +121,12 @@ def test_non_positive_budget_rejected() -> None:
 
 def test_pinned_budget_covers_current_build() -> None:
     """The pinned budget must leave headroom over the measured web build."""
-    assert BUDGET_CLIENT_JS_BYTES > 581_418, BUDGET_CLIENT_JS_BYTES
+    assert BUDGET_CLIENT_JS_BYTES > 636_545, BUDGET_CLIENT_JS_BYTES
 
 
 def test_pinned_budget_value_unchanged() -> None:
     """Pin the exact budget value: bumps happen deliberately, in their own PR."""
-    assert BUDGET_CLIENT_JS_BYTES == 600_000, BUDGET_CLIENT_JS_BYTES
+    assert BUDGET_CLIENT_JS_BYTES == 641_000, BUDGET_CLIENT_JS_BYTES
 
 
 def test_exact_budget_passes_and_one_byte_over_fails() -> None:
@@ -134,7 +134,7 @@ def test_exact_budget_passes_and_one_byte_over_fails() -> None:
     total, _ = check(client, 1_000)
     assert total == 1_000, total
     assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
-    # A one-byte increase must report an overage of exactly 1 B (advisory).
+    # A one-byte increase must report an overage of exactly 1 B and fail.
     (client / "a.js").write_bytes(b"x" * 601)
     try:
         check(client, 1_000)
@@ -142,7 +142,7 @@ def test_exact_budget_passes_and_one_byte_over_fails() -> None:
         assert "over by 1 B" in str(exc), exc
     else:
         raise AssertionError("budget + 1 byte must raise BudgetExceeded")
-    assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
+    assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
 
 
 def test_only_js_counts_toward_total() -> None:
@@ -192,9 +192,9 @@ def test_overage_reports_exactly_five_largest_in_order() -> None:
     assert total == 2_900, total
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(client), "--budget", str(budget)]) == 0
+        assert main(["--client-dir", str(client), "--budget", str(budget)]) == 1
     lines = buf.getvalue().splitlines()
-    assert lines[0].startswith("bundle budget: WARNING"), lines
+    assert lines[0].startswith("bundle budget: FAIL"), lines
     assert "client JS total 2900 B across 7 files" in lines[0], lines
     assert f"over by {total - budget} B" in lines[0], lines
     report = [line for line in lines if line.startswith("bundle budget:   ")]
@@ -332,11 +332,11 @@ def test_two_file_over_budget_reports_both_in_order() -> None:
     budget = 1_000
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        assert main(["--client-dir", str(client), "--budget", str(budget)]) == 0
+        assert main(["--client-dir", str(client), "--budget", str(budget)]) == 1
     lines = buf.getvalue().splitlines()
-    assert lines[0].startswith("bundle budget: WARNING"), lines
+    assert lines[0].startswith("bundle budget: FAIL"), lines
     assert "over by 100 B" in lines[0], lines
-    assert "advisory, not a failure" in lines[0], lines
+    assert "advisory" not in lines[0], lines
     report = [line for line in lines if line.startswith("bundle budget:   ")]
     expected = [
         f"bundle budget:   {size:>8} B  {path.name}"
@@ -347,7 +347,7 @@ def test_two_file_over_budget_reports_both_in_order() -> None:
     assert [line.split()[-1] for line in report] == ["a.js", "b.js"], report
 
 
-def test_overage_publishes_actions_warning_and_summary() -> None:
+def test_overage_publishes_actions_error_and_summary() -> None:
     client = _client_dir_with({"a.js": 900, "b.js": 200})
     summary = Path(tempfile.mkdtemp()) / "summary.md"
     saved = {
@@ -358,7 +358,7 @@ def test_overage_publishes_actions_warning_and_summary() -> None:
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            assert budget_main(["--client-dir", str(client), "--budget", "1000"]) == 0
+            assert budget_main(["--client-dir", str(client), "--budget", "1000"]) == 1
     finally:
         for key, value in saved.items():
             if value is None:
@@ -366,16 +366,16 @@ def test_overage_publishes_actions_warning_and_summary() -> None:
             else:
                 os.environ[key] = value
     annotations = [
-        line for line in buf.getvalue().splitlines() if line.startswith("::warning::")
+        line for line in buf.getvalue().splitlines() if line.startswith("::error::")
     ]
     assert len(annotations) == 1, annotations
     assert "over by 100 B" in annotations[0], annotations
     text = summary.read_text(encoding="utf-8")
-    assert "Client-JS bundle budget (advisory)" in text, text
+    assert "Client-JS bundle budget (enforcing)" in text, text
     assert "client JS total 1100 B across 2 files exceeds budget 1000 B" in text, text
 
 
-def test_overage_with_unwritable_summary_remains_advisory() -> None:
+def test_overage_with_unwritable_summary_still_fails() -> None:
     client = _client_dir_with({"a.js": 1_001})
     summary_dir = Path(tempfile.mkdtemp())
     for summary in (summary_dir, summary_dir / "missing" / "summary.md"):
@@ -385,11 +385,11 @@ def test_overage_with_unwritable_summary_remains_advisory() -> None:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 assert (
-                    budget_main(["--client-dir", str(client), "--budget", "1000"]) == 0
+                    budget_main(["--client-dir", str(client), "--budget", "1000"]) == 1
                 )
         output = buf.getvalue()
-        assert "bundle budget: WARNING" in output, output
-        assert "::warning::" in output, output
+        assert "bundle budget: FAIL" in output, output
+        assert "::error::" in output, output
         assert "over by 1 B" in output, output
 
 
@@ -402,10 +402,10 @@ def test_ordinary_fixture_isolates_inherited_actions_environment() -> None:
     ):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
+            assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
         assert os.environ["GITHUB_ACTIONS"] == "true"
         assert os.environ["GITHUB_STEP_SUMMARY"] == str(summary)
-    assert "::warning::" not in buf.getvalue(), buf.getvalue()
+    assert "::error::" not in buf.getvalue(), buf.getvalue()
     assert summary.read_text(encoding="utf-8") == "existing\n"
 
 
@@ -415,11 +415,11 @@ def test_overage_outside_actions_prints_no_annotation() -> None:
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            assert main(["--client-dir", str(client), "--budget", "1000"]) == 0
+            assert main(["--client-dir", str(client), "--budget", "1000"]) == 1
     finally:
         if saved is not None:
             os.environ["GITHUB_ACTIONS"] = saved
-    assert "::warning::" not in buf.getvalue(), buf.getvalue()
+    assert "::error::" not in buf.getvalue(), buf.getvalue()
 
 
 def test_under_budget_pass_report_text() -> None:
@@ -507,7 +507,7 @@ def test_splitting_plan_headroom_matches_pinned_budget() -> None:
 def main_test() -> int:
     cases = (
         test_under_budget_passes,
-        test_over_budget_warns_without_failing,
+        test_over_budget_fails_and_is_annotated,
         test_missing_dir_fails_closed,
         test_empty_bundle_fails_closed,
         test_symlinked_bundle_entries_fail_closed,
@@ -522,8 +522,8 @@ def main_test() -> int:
         test_empty_bundle_reports_fail_without_file_lines,
         test_missing_dir_reports_fail_without_file_lines,
         test_two_file_over_budget_reports_both_in_order,
-        test_overage_publishes_actions_warning_and_summary,
-        test_overage_with_unwritable_summary_remains_advisory,
+        test_overage_publishes_actions_error_and_summary,
+        test_overage_with_unwritable_summary_still_fails,
         test_ordinary_fixture_isolates_inherited_actions_environment,
         test_overage_outside_actions_prints_no_annotation,
         test_under_budget_pass_report_text,

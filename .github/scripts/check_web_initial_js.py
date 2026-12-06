@@ -2,10 +2,12 @@
 """Per-route initial client JS: what a cold load fetches before hydration.
 
 Per page route, raw and gzip: client entry, root layout and error nodes, the
-route's nodes, render-blocking ``app.html`` scripts and root-layout load-time
-imports, with the full static-import closure (Node reads the server manifest
+route's nodes, render-blocking ``app.html`` scripts and the root-layout load-time
+import (the player, only on the routes whose load imports it), with the full static-import closure (Node reads the server manifest
 and parses chunks with acorn). Missing, partial, empty and over-budget
-measurements fail CI.
+measurements fail CI. Every route must fit the targets below unless it has an
+entry in ``ROUTE_CEILINGS``, which pins the size it had when the entry was
+written and may only shrink.
 """
 
 from __future__ import annotations
@@ -22,13 +24,42 @@ from pathlib import Path
 
 TARGET_ROUTE_RAW_BYTES = 150_000
 TARGET_ROUTE_GZIP_BYTES = 60_000
-# Round the measured Library size up to allow for build-time chunk hash variation.
-BUDGET_ROUTE_GZIP_BYTES = 134_000
 TARGET_ROUTE_SPECIFIC_GZIP_BYTES = 40_000
+# Routes that still exceed the targets, each with its enforced (raw, gzip) ceiling: the size
+# measured when the entry was written plus about 1% for build-time chunk hash variation,
+# rounded up to 100 B. A ceiling only ratchets down; a route that meets the targets must
+# drop its entry (the check fails otherwise). Never raise one to turn a red build green.
+ROUTE_CEILINGS: dict[str, tuple[int, int]] = {
+    "/": (165_300, 65_300),
+    "/account/billing": (179_900, 71_300),
+    "/account/invites": (200_600, 77_000),
+    "/account/security": (193_000, 74_300),
+    "/admin/invite-policy": (193_300, 74_500),
+    "/admin/invite-windows": (195_300, 75_200),
+    "/admin/invites": (195_100, 75_200),
+    "/admin/invites/issue": (197_000, 75_800),
+    "/admin/invites/tree": (193_700, 74_500),
+    "/admin/track-requests": (199_900, 76_900),
+    "/auth/magic": (193_100, 74_200),
+    "/demo/player": (225_700, 88_000),
+    "/home": (211_500, 82_400),
+    "/library": (353_400, 134_000),
+    "/library/liked": (208_600, 81_200),
+    "/library/recent": (196_300, 75_900),
+    "/login": (171_500, 67_600),
+    "/now-playing": (275_700, 107_000),
+    "/pricing": (173_300, 68_800),
+    "/requests": (203_900, 78_300),
+    "/search": (199_200, 77_400),
+    "/settings": (173_300, 68_300),
+    "/signup": (175_200, 69_000),
+}
 # Mirrors apps/web/src/lib/shell/public-routes.ts (pinned by a self-test).
 PUBLIC_BASES = ("/login", "/signup", "/pricing", "/demo", "/auth")
-# Modules apps/web/src/routes/+layout.ts imports before hydration, per route kind.
-LOAD_TIME_IMPORTS = {"src/lib/player/AppPlayer.svelte": "app"}
+# Routes whose apps/web/src/routes/+layout.ts load imports the app player before hydration.
+PLAYER_ROUTES = ("/library", "/now-playing")
+# Module +layout.ts imports before hydration (pinned by a self-test against +layout.ts).
+LOAD_TIME_IMPORTS = {"src/lib/player/AppPlayer.svelte": "player"}
 # Same-origin scripts apps/web/src/app.html loads before first paint (pinned).
 RENDER_BLOCKING = ("appearance-init.js",)
 WEB_DIR = Path(__file__).resolve().parents[2] / "apps" / "web"
@@ -183,16 +214,36 @@ def measure_routes(output_dir: Path) -> list[dict]:
     rows = []
     for route_id, route_nodes in routes.items():
         kind = "public" if route_id == "/" or any(route_id == b or route_id.startswith(f"{b}/") for b in PUBLIC_BASES) else "app"
-        baseline = shared | extra.get(kind, set())  # app routes share the player
+        baseline = set(shared)
+        if route_id in PLAYER_ROUTES:
+            baseline |= extra["player"]
         files = baseline | closure({f for n in route_nodes for f in nodes[n]})
         raw, gz = size(files)
         rows.append(dict(route=route_id, kind=kind, files=len(files), raw=raw, gzip=gz, specific=size(files - baseline)[1]))
     return sorted(rows, key=lambda row: (-row["gzip"], row["route"]))
 
 
+def limits_for(route: str) -> tuple[int, int]:
+    return ROUTE_CEILINGS.get(route, (TARGET_ROUTE_RAW_BYTES, TARGET_ROUTE_GZIP_BYTES))
+
+
 def overages(rows: list[dict]) -> list[str]:
-    limits = {"gzip": BUDGET_ROUTE_GZIP_BYTES, "specific": TARGET_ROUTE_SPECIFIC_GZIP_BYTES}
-    return [f"{r['route']} {key} {r[key]} B > {limit} B" for r in rows for key, limit in limits.items() if r[key] > limit]
+    found = []
+    for r in rows:
+        raw_limit, gzip_limit = limits_for(r["route"])
+        for key, limit in (("raw", raw_limit), ("gzip", gzip_limit), ("specific", TARGET_ROUTE_SPECIFIC_GZIP_BYTES)):
+            if r[key] > limit:
+                found.append(f"{r['route']} {key} {r[key]} B > {limit} B")
+    seen = {r["route"]: r for r in rows}
+    for route, (raw_limit, gzip_limit) in ROUTE_CEILINGS.items():
+        row = seen.get(route)
+        if row is None:
+            found.append(f"{route} has a ceiling but no page route in the build; remove the stale entry")
+        elif row["raw"] <= TARGET_ROUTE_RAW_BYTES and row["gzip"] <= TARGET_ROUTE_GZIP_BYTES:
+            found.append(f"{route} meets the targets ({row['raw']} B raw, {row['gzip']} B gzip); remove its ceiling")
+        elif raw_limit < TARGET_ROUTE_RAW_BYTES or gzip_limit < TARGET_ROUTE_GZIP_BYTES:
+            found.append(f"{route} ceiling {raw_limit}/{gzip_limit} B is under the targets; remove the entry")
+    return found
 
 
 def publish(rows: list[dict], over: list[str]) -> None:
@@ -200,9 +251,10 @@ def publish(rows: list[dict], over: list[str]) -> None:
         return
     if over:  # one annotation; the full list is in the log
         print(f"::error::initial JS over budget {len(over)} time(s); first: {over[0]}", flush=True)
-    table = "## Initial client JS per route (enforcing)\n\n| Route | Kind | Files | Raw B | Gzip B | Route-specific gzip B |\n"
-    table += "| --- | --- | ---: | ---: | ---: | ---: |\n" + "".join(
-        f"| `{r['route']}` | {r['kind']} | {r['files']} | {r['raw']} | {r['gzip']} | {r['specific']} |\n" for r in rows)
+    table = "## Initial client JS per route (enforcing)\n\n| Route | Kind | Files | Raw B | Gzip B | Route-specific gzip B | Limit raw / gzip B |\n"
+    table += "| --- | --- | ---: | ---: | ---: | ---: | ---: |\n" + "".join(
+        f"| `{r['route']}` | {r['kind']} | {r['files']} | {r['raw']} | {r['gzip']} | {r['specific']} | "
+        f"{limits_for(r['route'])[0]} / {limits_for(r['route'])[1]} |\n" for r in rows)
     try:
         with open(os.environ.get("GITHUB_STEP_SUMMARY") or os.devnull, "a", encoding="utf-8") as handle:
             handle.write(table + "\n")
@@ -226,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"initial JS: {'FAIL' if over else 'PASS'}: {len(rows)} routes; heaviest {top['route']} {top['raw']} B raw"
           f" / {top['gzip']} B gzip; targets {TARGET_ROUTE_RAW_BYTES} B raw / {TARGET_ROUTE_GZIP_BYTES} B gzip per route, "
           f"{TARGET_ROUTE_SPECIFIC_GZIP_BYTES} B gzip route-specific. "
-          f"Enforcing {BUDGET_ROUTE_GZIP_BYTES} B gzip total and {TARGET_ROUTE_SPECIFIC_GZIP_BYTES} B route-specific.", flush=True)
+          f"Enforcing the targets on {len(rows) - len(ROUTE_CEILINGS)} routes and ceilings on {len(ROUTE_CEILINGS)}.", flush=True)
     for violation in over:
         print(f"initial JS:   {violation}", flush=True)
     publish(rows, over)
