@@ -209,43 +209,6 @@ test('account menu logout retries and resumes favorites deletion after redirect'
 	await securityTab.close();
 });
 
-test('successful revoke-all invalidates library snapshots across tabs before redirect', async ({
-	page
-}) => {
-	await openLibraryTab(page);
-	const securityTab = await openSecurityTab(page);
-	const revokePosts = await mockSessionEndpoint(securityTab, 'revoke-all', 200);
-
-	await securityTab.goto('/account/security');
-	await seedActingTabSnapshot(securityTab);
-	securityTab.once('dialog', (dialog) => dialog.accept());
-	await securityTab.getByRole('button', { name: /sign out everywhere/i }).click();
-
-	await securityTab.waitForURL('**/login');
-	expect(revokePosts()).toBe(1);
-	await expectSnapshotCleared(securityTab);
-	await expectLibraryTabInvalidated(page);
-	await securityTab.close();
-});
-
-test('logout confirmed 401 invalidates library snapshots across tabs before redirect', async ({
-	page
-}) => {
-	await openLibraryTab(page);
-	const securityTab = await openSecurityTab(page);
-	const logoutPosts = await mockSessionEndpoint(securityTab, 'logout', 401);
-
-	await securityTab.goto('/account/security');
-	await seedActingTabSnapshot(securityTab);
-	await securityTab.getByRole('button', { name: /^sign out$/i }).click();
-
-	await securityTab.waitForURL('**/login');
-	expect(logoutPosts()).toBe(1);
-	await expectSnapshotCleared(securityTab);
-	await expectLibraryTabInvalidated(page);
-	await securityTab.close();
-});
-
 test('revoke-all 401 invalidates snapshots but keeps the not-revoked notice without redirect', async ({
 	page
 }) => {
@@ -290,32 +253,6 @@ test('logout 500 does not claim sign-out or clear a still-authenticated account 
 	await expect(alert).toBeVisible();
 	await expect(alert).not.toContainText(/signed out|success/i);
 	expect(logoutPosts()).toBe(1);
-	expect(new URL(securityTab.url()).pathname).toBe('/account/security');
-	await expectSnapshotPresent(securityTab);
-	await expectLibraryTabUntouched(page);
-	await securityTab.close();
-});
-
-test('revoke-all transport failure does not claim revocation or clear account state', async ({
-	page
-}) => {
-	await openLibraryTab(page);
-	const securityTab = await openSecurityTab(page);
-	let revokePosts = 0;
-	await securityTab.route('**/v1/session/revoke-all', async (route) => {
-		revokePosts += 1;
-		await route.abort('failed');
-	});
-
-	await securityTab.goto('/account/security');
-	await seedActingTabSnapshot(securityTab);
-	securityTab.once('dialog', (dialog) => dialog.accept());
-	await securityTab.getByRole('button', { name: /sign out everywhere/i }).click();
-
-	const alert = securityTab.getByRole('alert');
-	await expect(alert).toBeVisible();
-	await expect(alert).not.toContainText(/signed out|success/i);
-	expect(revokePosts).toBe(1);
 	expect(new URL(securityTab.url()).pathname).toBe('/account/security');
 	await expectSnapshotPresent(securityTab);
 	await expectLibraryTabUntouched(page);

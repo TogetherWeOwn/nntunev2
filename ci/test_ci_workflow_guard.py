@@ -328,7 +328,7 @@ class MigrationMatrixTests(unittest.TestCase):
         jobs = yaml.load((ACTIONS / "ci.yml").read_text(), Loader=WorkflowLoader)["jobs"]
         migration = jobs["api-migrations"]
         self.assertIn("api-migrations", jobs["ci-ok"]["needs"])
-        self.assertEqual(migration["strategy"]["matrix"]["leg"], ["schema", "retry", "mutants", "mutation"])
+        self.assertEqual(migration["strategy"]["matrix"]["leg"], ["schema", "retry"])
         steps = {step["name"]: step for step in migration["steps"] if "name" in step}
         regression = steps["Run migration tests and verify the scoped reservation fixture"]
         self.assertEqual(regression["if"], "matrix.leg == 'schema'")

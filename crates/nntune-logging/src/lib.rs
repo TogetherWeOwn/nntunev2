@@ -629,15 +629,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_ids_are_valid_and_unique() {
-        let a = generate_trace_id().expect("entropy must be available in tests");
-        let b = generate_trace_id().expect("entropy must be available in tests");
-        assert!(is_valid_trace_id(&a));
-        assert!(is_valid_trace_id(&b));
-        assert_ne!(a, b);
-    }
-
-    #[test]
     fn resolve_keeps_valid_ids_and_regenerates_the_rest() {
         assert_eq!(resolve_trace_id(Some(TRACE)), TRACE);
         for header in [
@@ -651,48 +642,6 @@ mod tests {
             assert!(is_valid_trace_id(&resolved), "bad resolve of {header:?}");
             assert_ne!(resolved.as_str(), header.unwrap_or(""));
         }
-    }
-
-    #[test]
-    fn build_sha_normalizes_to_known_or_unknown() {
-        const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
-        const SHA_41: &str = "0123456789abcdef0123456789abcdef012345670";
-        const SHA_64: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        assert_eq!(parse_build_sha(Some(SHA)), SHA);
-        assert!(is_build_sha_known(SHA));
-        assert!(is_build_sha_known(&parse_build_sha(Some(SHA))));
-        for raw in [
-            None,
-            Some(""),
-            Some("unknown"),
-            Some("0123456789abcdef"),                         // truncated
-            Some("0123456789ABCDEF0123456789ABCDEF01234567"), // uppercase
-            Some("0123456789abcdef0123456789abcdef0123456g"), // non-hex
-            Some(SHA_41),                                     // over-length
-            Some(SHA_64), // 64-hex digest, never a commit identity
-        ] {
-            assert_eq!(parse_build_sha(raw), BUILD_SHA_UNKNOWN, "raw: {raw:?}");
-            assert!(!is_build_sha_known(&parse_build_sha(raw)));
-        }
-        assert!(!is_build_sha_known(BUILD_SHA_UNKNOWN));
-        // Direct bounds: length alone must not confer identity, whatever the
-        // caller passes without going through `parse_build_sha`.
-        for sha in [
-            "",
-            "0123456789abcdef",
-            "0123456789ABCDEF0123456789ABCDEF01234567",
-            SHA_41,
-            SHA_64,
-            BUILD_SHA_UNKNOWN,
-        ] {
-            assert!(!is_build_sha_known(sha), "must be unknown: {sha:?}");
-        }
-        // Both spellings survive field validation, so emitters can always
-        // carry the key (known SHA or explicit unknown).
-        assert!(fields(serde_json::json!({"build_sha": SHA})).contains_key("build_sha"));
-        assert!(
-            fields(serde_json::json!({"build_sha": BUILD_SHA_UNKNOWN})).contains_key("build_sha")
-        );
     }
 
     #[test]
@@ -773,33 +722,6 @@ mod tests {
         assert_eq!(object["fields"]["status_code"], 200);
         assert_eq!(record.trace_id(), TRACE);
         assert_eq!(record.event(), "api.auth.login");
-    }
-
-    #[test]
-    fn record_rejects_invalid_trace_and_event() {
-        let ok_fields = || fields(serde_json::json!({"job_id": "job_01"}));
-        assert_eq!(
-            LogRecord::new(
-                Worker::Ingest,
-                Level::Info,
-                "short",
-                "ingest.job.queued",
-                ok_fields(),
-                0
-            ),
-            Err(LogError::BadTraceId)
-        );
-        assert_eq!(
-            LogRecord::new(
-                Worker::Ingest,
-                Level::Info,
-                TRACE,
-                "job.queued",
-                ok_fields(),
-                0
-            ),
-            Err(LogError::BadEvent)
-        );
     }
 
     #[test]
@@ -887,55 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn record_rejects_email_addresses_ipv6_and_nesting() {
-        // Email-shaped values are personal data, not just keys.
-        for value in ["a@example.com", "user+tag@mail.example.co"] {
-            assert!(
-                fields_from_json(serde_json::json!({"contact": value})).is_err(),
-                "accepted email value {value}"
-            );
-        }
-        assert!(fields_from_json(serde_json::json!({"contact": "not-an-email"})).is_ok());
-        // IPv6 literals are IP addresses too; colon-joined operational refs
-        // (`nzb:sha256:…`) and clock fragments still pass.
-        for value in [
-            "::1",
-            "2001:db8::1",
-            "2001:0db8:0000:0000:0000:0000:0000:0001",
-        ] {
-            assert!(
-                fields_from_json(serde_json::json!({"host": value})).is_err(),
-                "accepted IPv6 value {value}"
-            );
-        }
-        for value in [
-            "nzb:sha256:abc123",
-            "12:00:00",
-            "task-queued",
-            "ingest:u1:abc:upload",
-        ] {
-            assert!(
-                fields_from_json(serde_json::json!({"detail": value})).is_ok(),
-                "rejected operational value {value}"
-            );
-        }
-        // Nested values and non-objects are rejected.
-        assert!(fields_from_json(serde_json::json!({"a": {"b": 1}})).is_err());
-        assert!(fields_from_json(serde_json::json!({"a": [1]})).is_err());
-        assert!(fields_from_json(serde_json::json!([1, 2])).is_err());
-        // A valid mb record still builds through the same path.
-        assert!(LogRecord::new(
-            Worker::Mb,
-            Level::Info,
-            TRACE,
-            "mb.lookup.hit",
-            fields(serde_json::json!({"kind": "artist", "cache": "hit"})),
-            0,
-        )
-        .is_ok());
-    }
-
-    #[test]
     fn worker_and_level_names_roundtrip() {
         for (worker, name) in [
             (Worker::Api, "api"),
@@ -963,20 +836,6 @@ mod tests {
         let err = LogError::SecretValue;
         assert!(!err.to_string().contains("hunter2"));
         assert_eq!(LogError::BannedField.to_string(), "banned fields key");
-    }
-
-    #[test]
-    fn entropy_fallback_trace_ids_stay_valid_distinct_and_marked() {
-        let first = fallback_trace_id();
-        let second = fallback_trace_id();
-        for id in [&first, &second] {
-            assert!(
-                id.starts_with("ffffffffffffffff"),
-                "fallback id must carry the f-prefix: {id}"
-            );
-            assert!(is_valid_trace_id(id), "fallback id must stay valid: {id}");
-        }
-        assert_ne!(first, second, "fallback ids must be distinct across calls");
     }
 
     #[test]

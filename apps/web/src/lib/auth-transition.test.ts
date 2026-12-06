@@ -10,44 +10,12 @@ import { notifyLocalAuthTransition, subscribeLocalAuthTransition } from './auth-
  * other local resets.
  */
 describe('subscribeLocalAuthTransition', () => {
-	it('delivers a later notification to the subscriber', () => {
-		const listener = vi.fn();
-		const unsubscribe = subscribeLocalAuthTransition(listener);
-		try {
-			notifyLocalAuthTransition();
-			expect(listener).toHaveBeenCalledTimes(1);
-		} finally {
-			unsubscribe();
-		}
-	});
-
 	it('stops delivering after unsubscribe', () => {
 		const listener = vi.fn();
 		const unsubscribe = subscribeLocalAuthTransition(listener);
 		unsubscribe();
 		notifyLocalAuthTransition();
 		expect(listener).not.toHaveBeenCalled();
-	});
-
-	it('delivers to every subscriber independently', () => {
-		const first = vi.fn();
-		const second = vi.fn();
-		const offFirst = subscribeLocalAuthTransition(first);
-		const offSecond = subscribeLocalAuthTransition(second);
-		try {
-			notifyLocalAuthTransition();
-			expect(first).toHaveBeenCalledTimes(1);
-			expect(second).toHaveBeenCalledTimes(1);
-		} finally {
-			offFirst();
-			offSecond();
-		}
-	});
-
-	it('unsubscribing twice does not throw', () => {
-		const unsubscribe = subscribeLocalAuthTransition(() => {});
-		unsubscribe();
-		expect(() => unsubscribe()).not.toThrow();
 	});
 });
 

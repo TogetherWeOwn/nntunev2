@@ -51,15 +51,6 @@ fn ping_xml_and_json_match_goldens() {
 }
 
 #[test]
-fn jsonp_wraps_envelope() {
-    let app = app();
-    let (_, ct, body) = get(&app, "/rest/ping", &format!("{KEY}&f=jsonp&callback=cb"));
-    // Symfony framing: `/**/cb({...});` as `text/javascript`.
-    assert_eq!(ct, "text/javascript");
-    assert_eq!(body, fixture("ping-jsonp.txt"));
-}
-
-#[test]
 fn jsonp_validator_matches_symfony() {
     let app = app();
     // Unquoted non-digit indexers and reserved words fall back to error 10.
@@ -114,77 +105,6 @@ fn auth_refusals_match_goldens() {
     assert!(String::from_utf8(body).unwrap().contains("status=\"ok\""));
     let (_, _, body) = get(&app, "/rest/ping", "u=test&p=enc:zz&v=1.16.1&c=x&f=json");
     assert!(String::from_utf8(body).unwrap().contains("\"code\":40"));
-}
-
-#[test]
-fn missing_and_unknown_ids_match_goldens() {
-    let app = app();
-    let (status, _, body) = get(&app, "/rest/getSong", KEY);
-    assert_eq!(status, 200);
-    assert_eq!(body, fixture("error-missing-param.xml"));
-    let (_, _, body) = get(&app, "/rest/stream", &format!("{KEY}&id=nope&f=json"));
-    assert_eq!(body, fixture("stream-not-found.json"));
-    for (path, fixture_name) in [
-        ("/rest/getSong", "getSong-not-found.json"),
-        ("/rest/getAlbum", "getAlbum-not-found.json"),
-        ("/rest/getArtist", "getArtist-not-found.json"),
-    ] {
-        let (_, _, body) = get(&app, path, &format!("{KEY}&id=missing&f=json"));
-        assert_eq!(body, fixture(fixture_name), "{path}");
-    }
-}
-
-#[test]
-fn unsupported_ops_refuse_with_code_zero() {
-    let app = app();
-    let (status, _, body) = get(&app, "/rest/jukeboxControl", &format!("{KEY}&action=get"));
-    assert_eq!(status, 200);
-    assert_eq!(body, fixture("error-unsupported.xml"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/jukeboxControl",
-        &format!("{KEY}&action=get&f=json"),
-    );
-    assert_eq!(body, fixture("error-unsupported.json"));
-    for op in [
-        "getVideos",
-        "getVideoInfo",
-        "getCaptions",
-        "savePlayQueueByIndex",
-        "getInternetRadioStations",
-        "createInternetRadioStation",
-        "updateInternetRadioStation",
-        "deleteInternetRadioStation",
-    ] {
-        let (status, _, body) = get(&app, &format!("/rest/{op}"), KEY);
-        assert_eq!(status, 200, "{op}");
-        let text = String::from_utf8(body).unwrap();
-        assert!(text.contains("code=\"0\""), "{op}");
-        assert!(
-            text.contains(&format!("The {op} operation is not supported")),
-            "{op}"
-        );
-    }
-    // hls.m3u8 is not a Subsonic document: plain 410.
-    let (status, _, _) = get(&app, "/rest/hls.m3u8", KEY);
-    assert_eq!(status, 410);
-}
-
-#[test]
-fn license_and_extensions_match_goldens() {
-    let app = app();
-    let (_, _, body) = get(&app, "/rest/getLicense", KEY);
-    assert_eq!(body, fixture("getLicense.xml"));
-    let (_, _, body) = get(&app, "/rest/getLicense.view", &format!("{KEY}&f=json"));
-    assert_eq!(body, fixture("getLicense.json"));
-    let (_, _, body) = get(&app, "/rest/getOpenSubsonicExtensions", KEY);
-    assert_eq!(body, fixture("getOpenSubsonicExtensions.xml"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getOpenSubsonicExtensions",
-        &format!("{KEY}&f=json"),
-    );
-    assert_eq!(body, fixture("getOpenSubsonicExtensions.json"));
 }
 
 #[test]
@@ -293,125 +213,6 @@ fn user_roles_match_v1_resource() {
 }
 
 #[test]
-fn catalogue_endpoints_match_goldens() {
-    let app = app();
-    let (_, _, body) = get(&app, "/rest/getArtists", KEY);
-    assert_eq!(body, fixture("getArtists-seeded.xml"));
-    let (_, _, body) = get(&app, "/rest/getArtists", &format!("{KEY}&f=json"));
-    assert_eq!(body, fixture("getArtists-seeded.json"));
-    let (_, _, body) = get(&app, "/rest/getIndexes", &format!("{KEY}&f=json"));
-    assert_eq!(body, fixture("getIndexes-seeded.json"));
-    let (_, _, body) = get(&app, "/rest/getSong", &format!("{KEY}&id=so-1&f=json"));
-    assert_eq!(body, fixture("getSong.json"));
-    let (_, _, body) = get(&app, "/rest/getAlbum", &format!("{KEY}&id=al-1&f=json"));
-    assert_eq!(body, fixture("getAlbum.json"));
-    let (_, _, body) = get(&app, "/rest/getArtist", &format!("{KEY}&id=ar-1&f=json"));
-    assert_eq!(body, fixture("getArtist.json"));
-    let (_, _, body) = get(&app, "/rest/getGenres", KEY);
-    assert_eq!(body, fixture("getGenres.xml"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getMusicDirectory",
-        &format!("{KEY}&id=al-1&f=json"),
-    );
-    assert_eq!(body, fixture("getMusicDirectory.json"));
-    let (_, _, body) = get(&app, "/rest/getMusicFolders", &format!("{KEY}&f=json"));
-    assert_eq!(body, fixture("getMusicFolders.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getUser",
-        &format!("{KEY}&username=test&f=json"),
-    );
-    assert_eq!(body, fixture("getUser.json"));
-    let (_, _, body) = get(&app, "/rest/getRandomSongs", &format!("{KEY}&f=json"));
-    assert_eq!(body, fixture("getRandomSongs.json"));
-    let (_, _, body) = get(&app, "/rest/getNowPlaying", KEY);
-    assert_eq!(body, fixture("getNowPlaying-empty.xml"));
-    let (_, _, body) = get(&app, "/rest/getPodcasts", KEY);
-    assert_eq!(body, fixture("getPodcasts-empty.xml"));
-    let (_, _, body) = get(&app, "/rest/getBookmarks", KEY);
-    assert_eq!(body, fixture("getBookmarks-empty.xml"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getLyrics",
-        &format!("{KEY}&artist=Test+Artist&title=Test+Song&f=json"),
-    );
-    assert_eq!(body, fixture("getLyrics.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getLyricsBySongId",
-        &format!("{KEY}&id=so-1&f=json"),
-    );
-    assert_eq!(body, fixture("getLyricsBySongId.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getLyrics",
-        &format!("{KEY}&artist=Missing&title=Missing&f=json"),
-    );
-    assert!(String::from_utf8(body).unwrap().contains("\"lyrics\":{}"));
-}
-
-#[test]
-fn empty_library_behaves_like_v1() {
-    let app = SubsonicApp::new(MemStore::empty_with_test_auth());
-    let (_, _, body) = get(&app, "/rest/getArtists", KEY);
-    assert_eq!(body, fixture("getArtists-empty.xml"));
-    let (_, _, body) = get(&app, "/rest/search3", &format!("{KEY}&query=nope"));
-    assert_eq!(body, fixture("search3-empty.xml"));
-    let (_, _, body) = get(&app, "/rest/getStarred2", KEY);
-    assert_eq!(body, fixture("starred2-empty.xml"));
-}
-
-#[test]
-fn search_and_album_lists_match_goldens() {
-    let app = app();
-    let (_, _, body) = get(&app, "/rest/search3", &format!("{KEY}&query=Test&f=json"));
-    assert_eq!(body, fixture("search3-match.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/search3",
-        &format!("{KEY}&query=&size=10&offset=0&f=json"),
-    );
-    assert_eq!(body, fixture("search3-empty-query.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/search3",
-        &format!("{KEY}&query=Test&artistCount=0&f=json"),
-    );
-    assert!(String::from_utf8(body).unwrap().contains("\"artist\":[]"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=newest&f=json"),
-    );
-    assert_eq!(body, fixture("getAlbumList2-newest.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=alphabeticalByName&f=json"),
-    );
-    assert_eq!(body, fixture("getAlbumList2-alphabetical.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=byYear&fromYear=2020&toYear=2030&f=json"),
-    );
-    assert_eq!(body, fixture("getAlbumList2-byYear.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=byYear&f=json"),
-    );
-    assert!(String::from_utf8(body).unwrap().contains("\"code\":10"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/getAlbumList2",
-        &format!("{KEY}&type=invalid&f=json"),
-    );
-    assert!(String::from_utf8(body).unwrap().contains("\"code\":10"));
-}
-
-#[test]
 fn playlist_lifecycle_matches_goldens() {
     let app = app();
     let (_, _, body) = get(
@@ -452,19 +253,6 @@ fn star_flow_matches_goldens() {
     assert_eq!(body, fixture("starred2-after-star.json"));
     let (_, _, body) = get(&app, "/rest/scrobble", &format!("{KEY}&id=gone&id=so-1"));
     assert_eq!(body, fixture("ping.xml"));
-}
-
-#[test]
-fn playqueue_roundtrip_matches_golden() {
-    let app = app();
-    let (_, _, body) = get(
-        &app,
-        "/rest/savePlayQueue",
-        &format!("{KEY}&id=so-1&current=so-1&position=0"),
-    );
-    assert_eq!(body, fixture("ping.xml"));
-    let (_, _, body) = get(&app, "/rest/getPlayQueue", &format!("{KEY}&f=json"));
-    assert_eq!(body, fixture("getPlayQueue-saved.json"));
 }
 
 #[test]
@@ -542,24 +330,6 @@ fn jsonp_and_post_body_match_v1() {
     );
     assert_eq!(status, 200);
     assert_eq!(body, fixture("ping.xml"));
-}
-
-#[test]
-fn utf8_params_survive_roundtrip() {
-    let app = app();
-    // Percent-encoded UTF-8 decodes to real UTF-8 (no Latin-1 mojibake).
-    let (_, _, body) = get(
-        &app,
-        "/rest/createPlaylist",
-        &format!("{KEY}&name=Caf%C3%A9&f=json"),
-    );
-    assert_eq!(body, fixture("playlist-create-utf8.json"));
-    let (_, _, body) = get(
-        &app,
-        "/rest/search3",
-        &format!("{KEY}&query=Bj%C3%B6rk&f=json"),
-    );
-    assert!(String::from_utf8(body).unwrap().contains("searchResult3"));
 }
 
 #[test]

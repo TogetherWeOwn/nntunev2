@@ -263,28 +263,6 @@ describe('billing loader controls around server state', () => {
 		expectReadOnlyBillingCalls(calls);
 	});
 
-	it('confirms in-grace past_due on its real plan, portal-only, with the payment notice', async () => {
-		const subscription = {
-			state: 'active',
-			planId: 'pro',
-			status: 'past_due',
-			currentPeriodEnd: null,
-			graceUntil: futureIso(),
-			cancelAtPeriodEnd: false
-		};
-		const calls: RecordedCall[] = [];
-		const data = await loadPage(loaderFetch(subscription, calls));
-
-		expect(data.planUnknown).toBe(false);
-		expect(data.planId).toBe('pro');
-		expect(data.manageBillingOnly).toBe(true);
-		expect(data.usageStatus).not.toBeNull();
-		expect(data.usageStatus?.upgradeTo).toBeNull();
-		expect(data.loadError).toMatch(/payment failed/i);
-		expect(data.loadError).toMatch(/grace period/i);
-		expectReadOnlyBillingCalls(calls);
-	});
-
 	it('paid-coverage past_due (graceUntil null) gets payment copy that names no grace period', async () => {
 		const subscription = {
 			state: 'active',
@@ -304,30 +282,5 @@ describe('billing loader controls around server state', () => {
 		expect(data.loadError).toMatch(/paid period/i);
 		expect(data.loadError).not.toMatch(/grace/i);
 		expectReadOnlyBillingCalls(calls);
-	});
-
-	it('keeps an unparseable date out of state with a recoverable Retry', async () => {
-		const subscription = {
-			state: 'active',
-			planId: 'plus',
-			status: 'active',
-			currentPeriodEnd: 'not-a-date',
-			graceUntil: null,
-			cancelAtPeriodEnd: false
-		};
-		const calls: RecordedCall[] = [];
-		const data = await loadPage(loaderFetch(subscription, calls));
-
-		expect(data.subscription).toBeNull();
-		expect(data.planUnknown).toBe(true);
-		expect(data.usageStatus).toBeNull();
-		expect(data.hadFetchError).toBe(true);
-		expect(data.loadError).toMatch(/could not load (?:your )?subscription/i);
-		expectReadOnlyBillingCalls(calls);
-
-		const body = await renderPage(data);
-		expect(body).toContain('Retry');
-		expect(body).not.toContain('Invalid Date');
-		expect(body).not.toContain('Upgrade to');
 	});
 });

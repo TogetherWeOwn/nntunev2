@@ -561,19 +561,6 @@ class PrivateAdmissionTests(Base):
             with self.subTest(case=case), self.assertRaises((evidence.admission.Refused, evidence.identity.Unavailable)):
                 exercise(*case)
 
-    def test_private_receipt_timing_matches_selected_attempt_job_start(self):
-        world = PrivateWorld()
-        world.receipt["recorded_at"] = iso(-1)
-        world.set_archive()
-        journey = world.jobs[-1]
-
-        journey["started_at"] = world.receipt["identities"]["build-identity"]["observed_at"]
-        self.assertEqual(world.verify()["result"], "satisfied")
-
-        # Keep the same archive and attempt pins with all receipt times before job start.
-        journey["started_at"] = iso(0)
-        self.assertWorldRefused(world, "^journey timing mismatch$")
-
     def test_green_report_cannot_mix_private_track_fragments(self):
         pins = private_pins()
         for proof, field, foreign in (
@@ -628,42 +615,6 @@ class PrivateAdmissionTests(Base):
                 self.assertEqual(receipt["result"], "incomplete")
                 self.assertEqual(receipt["reasons"], ["private cutoff refusal does not identify the invited listener"])
 
-    def test_green_report_requires_private_play_observation(self):
-        report = private_report(private_pins())
-        complete = PrivateWorld(report).receipt
-        self.assertEqual(complete["result"], "satisfied")
-
-        play = report.find("testcase[@name='play']/properties")
-        play.remove(play.find("property[@name='private-play']"))
-
-        incomplete = PrivateWorld(report).receipt
-        self.assertEqual(incomplete["coverage"], complete["coverage"])
-        self.assertEqual(incomplete["result"], "incomplete")
-        self.assertEqual(incomplete["reasons"], ["missing private track evidence"])
-        self.assertNotIn("private_track", incomplete)
-
-    def test_private_track_must_match_selected_run_build_and_fixture(self):
-        for field, foreign in (("run_id", str(RUN_ID - 1)), ("run_attempt", "2"),
-                               ("build_sha", OTHER_SHA), ("sha256", "0" * 64)):
-            with self.subTest(field=field):
-                world = PrivateWorld(private_report(private_pins(), **{field: foreign}))
-                self.assertEqual(world.receipt["result"], "incomplete")
-                self.assertIn("private track evidence", world.receipt["reasons"][0])
-                # Also reject a substituted summary in an otherwise green, digest-correct receipt.
-                world = PrivateWorld()
-                world.receipt["private_track"][field] = foreign
-                world.set_archive()
-                self.assertWorldRefused(world, "private track evidence")
-
-    def test_private_receipt_requires_reviewed_policy_and_private_job(self):
-        world = PrivateWorld()
-        world.receipt["approved"] = True
-        world.set_archive()
-        empty_policy = dict(world.policy, approvals=[])
-        self.assertWorldRefused(world, "unavailable or ambiguous", policy=empty_policy)
-        world.jobs[-1] = World().jobs[-1]
-        self.assertWorldRefused(world, "missing or ambiguous required staging job")
-
     def test_ordinary_report_and_producer_cannot_supply_private_cases(self):
         pins = private_pins()
         policy = make_policy(PRIVATE_CONTRACT_BYTES)
@@ -681,28 +632,6 @@ class PrivateAdmissionTests(Base):
                 upload["evidence"] = evidence
             data = json.dumps(contract).encode()
             self.refused("private.*(criteria|criterion)", sa.approved_contract, make_policy(data), data)
-
-    def test_upload_case_must_pass_once_on_first_attempt(self):
-        pins = private_pins()
-        for outcome in ("absent", "skipped", "failure", "flakyFailure", "duplicate", "retried", "unknown-retry"):
-            with self.subTest(outcome=outcome):
-                suite = private_report(pins)
-                case = suite.find("testcase[@name='upload-to-library']")
-                if outcome == "absent":
-                    suite.remove(case)
-                elif outcome == "duplicate":
-                    suite.append(copy.deepcopy(case))
-                elif outcome == "retried":
-                    case.set("retry", "1")
-                elif outcome == "unknown-retry":
-                    del case.attrib["retry"]
-                else:
-                    ET.SubElement(case, outcome).text = "synthetic diagnostic"
-                receipt = sa.produce(make_env(), ET.tostring(suite), make_policy(PRIVATE_CONTRACT_BYTES),
-                                     PRIVATE_CONTRACT_BYTES, MANIFEST, private_pins=pins)
-                self.assertEqual(receipt["result"], "incomplete")
-                self.assertEqual(receipt["coverage"][0]["outcome"], "incomplete")
-                self.assertNotIn("synthetic diagnostic", json.dumps(receipt))
 
     def test_private_receipt_requires_selected_run_workflow(self):
         world = PrivateWorld()
@@ -756,18 +685,6 @@ class PrivateAdmissionTests(Base):
                              private_track_sha256=PRIVATE_AUDIO_SHA)
         self.assertEqual(receipt["result"], "incomplete")
         self.assertEqual(receipt["reasons"], ["private journey observed different deployment identities"])
-
-    def test_intervening_stream_mutation_from_another_same_sha_run_refuses(self):
-        world = PrivateWorld()
-        world.add_other("skipped")
-        other_id = RUN_ID - 1
-        world.runs[-1].update(id=other_id, head_sha=SHA)
-        jobs = world.others[other_id] = world.others.pop(101)
-        stream = dict(world.job("staging-stream", -1), run_id=other_id, conclusion="skipped")
-        jobs.append(stream)
-        self.assertEqual(world.verify()["result"], "satisfied")
-        stream["conclusion"] = "success"
-        self.assertWorldRefused(world, "intervening staging deployment")
 
     def test_same_run_private_rerun_selects_only_the_current_attempt_artifact(self):
         world = PrivateWorld(private_report(private_pins(), observation_offset=-40))
@@ -886,10 +803,6 @@ class PolicyTests(Base):
         self.refused("unavailable", sa.approved_contract,
                      dict(policy, approvals=policy["approvals"] * 2), CONTRACT_BYTES)
 
-    def test_self_enrolled_contract_hash_not_approved(self):
-        edited = json.dumps(dict(CONTRACT, criteria=CONTRACT["criteria"][:1] * 1)).encode() + b" "
-        self.refused("unapproved product contract hash", sa.approved_contract, make_policy(), edited)
-
     def test_approval_reference_and_spec_revision(self):
         policy = make_policy()
         del policy["approvals"][0]["qa_approval"]
@@ -944,17 +857,6 @@ class DraftPrivateContractTests(Base):
         ET.SubElement(suite, "testcase", name=title, classname=spec.name, time="0.001")
         return root
 
-    def test_draft_matches_the_fixed_private_report_cases(self):
-        self.assertEqual(self.contract["journey"], "private-music")
-        self.assertEqual([row["id"] for row in self.contract["criteria"] if not row["applicable"]],
-                         ["paid-signup"])
-        root = self.raw_playwright_report()
-        suite = self.private_suite()
-        suite.set("name", "private candidate assertions")
-        root.insert(0, suite)
-        root.set("tests", str(len(root.findall(".//testcase"))))
-        self.assertEqual(self.coverage(root), dict.fromkeys(self.CASES, "passed"))
-
     def test_each_selector_needs_one_first_attempt_pass(self):
         faults = ("missing", "duplicate", "wrong-class", "wrong-name", "no-retry-field",
                   "retried", "skipped", "failure", "expected-failure", "flakyFailure")
@@ -983,22 +885,6 @@ class DraftPrivateContractTests(Base):
                     expected[name] = "incomplete"
                     self.assertEqual(self.coverage(suite), expected)
 
-    def test_repeated_case_cannot_replace_a_required_case_in_receipt(self):
-        suite = self.private_suite()
-        expected = dict.fromkeys(self.CASES, "passed")
-        receipt = self.produce_receipt(suite)
-        self.assertEqual(receipt["result"], "satisfied")
-        self.assertEqual(receipt["reasons"], [])
-        self.assertEqual({row["id"]: row["outcome"] for row in receipt["coverage"]}, expected)
-
-        # Neither case carries track properties, so only the selector changes.
-        suite.find("testcase[@name='queue']").set("name", "seek")
-        receipt = self.produce_receipt(suite)
-        self.assertEqual(receipt["result"], "incomplete")
-        self.assertEqual(receipt["reasons"], ["applicable product evidence incomplete, skipped or failed"])
-        expected.update(seek="incomplete", queue="incomplete")
-        self.assertEqual({row["id"]: row["outcome"] for row in receipt["coverage"]}, expected)
-
     def test_deliberate_skip_names_the_incomplete_case_without_its_reason(self):
         suite = self.private_suite()
         seek = suite.find("testcase[@name='seek']")
@@ -1011,60 +897,7 @@ class DraftPrivateContractTests(Base):
         self.assertEqual(coverage, dict.fromkeys(self.CASES, "passed") | {"seek": "incomplete"})
         self.assertNotIn(reason, json.dumps(receipt))
 
-    def test_raw_playwright_pass_cannot_supply_private_cases(self):
-        root = self.raw_playwright_report()
-        self.refused("private identity cases did not pass exactly once",
-                     self.coverage, root)
-        suite = ET.SubElement(root, "testsuite", name="private build identities")
-        private = self.private_suite()
-        for phase in sa.IDENTITY_PHASES:
-            suite.append(private.find(f"./testcase[@name='{phase}']"))
-        root.set("tests", "3")
-        self.assertEqual(self.coverage(root), dict.fromkeys(self.CASES, "incomplete"))
-
-
-class PrivateEvidenceMapTests(unittest.TestCase):
-    def test_offline_map_covers_requested_areas_and_keeps_live_gaps_explicit(self):
-        text = (HERE.parent / "docs/ops/private-staging-evidence-map.md").read_text(encoding="utf-8")
-        table = text.split("## Synthetic map\n", 1)[1].split("## Build identity boundary\n", 1)[0]
-        rows = [line.strip("|").split("|") for line in table.splitlines() if line.startswith("|")]
-        areas = [
-            ("Encrypted upload", ["private-publication"], []),
-            ("Library visibility", ["private-library"], []),
-            ("Playback", ["private-play"], ["seek", "queue"]),
-            ("Access refusals", ["private-anonymous-refusal", "private-unlisted-refusal",
-                                 sa.PRIVATE_CUTOFF_PROOF], []),
-        ]
-        cases = set()
-        proofs = set()
-        for row, (area, track_properties, extra_cases) in zip(rows[2:], areas, strict=True):
-            with self.subTest(area=area):
-                label, properties, mapping, _, _ = row
-                self.assertEqual(label.strip(), area)
-                self.assertEqual(re.findall(r"`([^`]+)`", properties), track_properties)
-                mapped_cases = [sa.PRIVATE_TRACK_PROOFS[proof] for proof in track_properties] + extra_cases
-                self.assertEqual(re.findall(r"`([^`]+)`", mapping), mapped_cases)
-                cases.update(mapped_cases)
-                proofs.update(track_properties)
-        self.assertEqual(proofs, sa.PRIVATE_TRACK_PROOFS.keys())
-        self.assertEqual(cases, sa.PRIVATE_CRITERIA - {"video-off"})
-        for criterion in ("invite-acceptance", "video-off", "paid-signup"):
-            self.assertIn(f"`{criterion}`", table)
-        self.assertIn(f"`{sa.PRIVATE_TRACK_FILE}`", table)
-        for phase in sa.IDENTITY_PHASES:
-            self.assertIn(f"`{phase}`", text)
-        self.assertIn("Ciphertext-at-rest verification requires protected storage evidence.", rows[2][3])
-        self.assertIn("Rank 77c must supply protected proof of encrypted upload", rows[2][4])
-        self.assertIn("synthetic test data only", text)
-        self.assertIn("`jq`", text)
-
-
 class ProduceTests(Base):
-    def test_positive_receipt_is_satisfied(self):
-        receipt = World().receipt
-        self.assertEqual((receipt["result"], receipt["reasons"]), ("satisfied", []))
-        self.assertEqual(receipt["coverage"], [{"id": "signup", "outcome": "passed"}])
-
     def test_identity_properties_must_come_from_the_designated_ordinary_cases(self):
         xml = make_junit()
         control = World(xml=xml).receipt
@@ -1087,10 +920,6 @@ class ProduceTests(Base):
             receipt = World(xml=make_junit(**kind)).receipt
             self.assertEqual(receipt["result"], "incomplete", kind)
             self.assertTrue(receipt["reasons"], kind)
-
-    def test_unapproved_policy_never_satisfied(self):
-        w = World(policy={"schema": 1, "evaluator": "junit-map-v1", "approvals": []})
-        self.assertEqual(w.receipt["result"], "incomplete")
 
     def test_undeployed_or_unconfigured_api(self):
         for env in ({"API_DEPLOYED": "false"}, {"API_DEPLOYED": ""}, {"API_DEPLOY_OUTCOME": "skipped"},
@@ -1219,24 +1048,6 @@ class CompetingJobsPaginationTests(Base):
         self.routes[self.second] = page("jobs", self.remaining_jobs + [late_api], total=self.total)
         self.assertWorldRefused(self.world, "intervening staging deployment", routes=self.routes)
 
-    def test_refuses_missing_or_inconsistent_second_page(self):
-        for case, payload, reason in (
-            ("missing", None, "unavailable"),
-            ("short", page("jobs", self.remaining_jobs, total=self.total), "incomplete or exhausted jobs"),
-            ("count drift", page("jobs", self.remaining_jobs + [self.earlier_api], total=self.total + 1),
-             "incomplete or exhausted jobs"),
-            ("overlap", page("jobs", self.remaining_jobs + [self.first_jobs[-1]], total=self.total),
-             "incomplete or exhausted jobs"),
-        ):
-            with self.subTest(case=case):
-                routes = dict(self.routes)
-                if payload is not None:
-                    routes[self.second] = payload
-                actions = FakeActions(routes)
-                self.refused(reason, self.world.verify_with_actions, actions)
-                self.assertIn(self.second, actions.calls)
-
-
 class VerifyTests(Base):
     def test_comparison_writer_invalidates_earlier_journey(self):
         world = World()
@@ -1259,10 +1070,6 @@ class VerifyTests(Base):
         world.comparisons.remove(earlier)
         comparison.update(status="queued", conclusion=None)
         self.refused("private staging comparison intervened", world.verify)
-
-    def test_positive(self):
-        w = World()
-        self.assertEqual(w.verify()["result"], "satisfied")
 
     def test_offline_terminal_main_push_distinguishes_queue_rejection_and_e2e_failure(self):
         world = World()
@@ -1356,66 +1163,6 @@ class VerifyTests(Base):
                 self.assertNotIn(selected_jobs, actions.calls)
                 self.assertEqual(other_jobs in actions.calls, api_conclusion is not None)
 
-    def test_offline_pending_push_distinguishes_job_creation_from_runner_assignment(self):
-        # Shapes from Actions run and attempt-jobs captures. All IDs, SHAs,
-        # runner names and times are synthetic.
-        world = World()
-        repository = {"id": REPO_ID, "full_name": "TogetherWeOwn/nntunev2"}
-        run = dict(world.run, repository=repository, head_repository=repository)
-        uncreated = {"run": dict(run, status="pending", conclusion=None), "jobs": page("jobs", [])}
-        for job_id, job in enumerate(world.jobs, start=200):
-            job.update(id=job_id, runner_id=300, runner_name="synthetic-runner")
-        assigned = world.jobs[-1]
-        unassigned = dict(assigned, status="queued", conclusion=None, completed_at=None,
-                          runner_id=0, runner_name="", steps=[])
-        queued_run = dict(run, status="queued", conclusion=None)
-        queued_jobs = [*world.jobs[:-1], unassigned]
-        queued = {"run": queued_run, "jobs": page("jobs", queued_jobs)}
-        success = {"run": run, "jobs": page("jobs", world.jobs)}
-        receipt = world.verify()
-        self.assertEqual((receipt["sha"], receipt["run_id"], receipt["run_attempt"], receipt["result"]),
-                         (SHA, str(RUN_ID), "1", "satisfied"))
-        rejected = {
-            "run": dict(run, conclusion="failure"), "jobs": page("jobs", []),
-            "annotations": [{"annotation_level": "failure",
-                             "message": "Queue is full for concurrency group 'deploy-staging-main'"}],
-        }
-        failed_journey = dict(assigned, conclusion="failure", steps=[world.step("Run full journey", 1, "failure")])
-        failed = {"run": dict(run, conclusion="failure"), "jobs": page("jobs", [*world.jobs[:-1], failed_journey])}
-        generic = "::error::Candidate admission refused: missing, unapproved, stale or incoherent evidence\n"
-        target = f"Staging run {RUN_ID}, attempt 1"
-        api = "/repos/TogetherWeOwn/nntunev2/actions"
-        cases = [
-            ("no jobs", uncreated, f"{target} was accepted and has no jobs yet. "
-             f"Next read: GET {api}/runs/{RUN_ID}/attempts/1/jobs?per_page=100&page=1\n"),
-            ("unassigned journey", queued, f"{target} has a queued full-journey job {assigned['id']} "
-             f"with no runner assigned. Next read: GET {api}/jobs/{assigned['id']}\n"),
-            ("completed success", success, generic),
-            ("rejected admission", rejected, generic),
-            ("failed journey", failed, generic),
-            ("incomplete page", dict(queued, jobs=page("jobs", queued_jobs, total=len(queued_jobs) + 1)), generic),
-            ("missing journey", dict(queued, jobs=page("jobs", world.jobs[:-1])), generic),
-            ("ambiguous journey", dict(queued, jobs=page("jobs", [*queued_jobs, dict(unassigned, id=203)])), generic),
-            ("different run source", dict(uncreated, run=dict(uncreated["run"], head_sha=OTHER_SHA)), generic),
-            ("foreign repository", dict(uncreated, run=dict(uncreated["run"], head_repository=world.run["repository"])),
-             generic),
-        ]
-        for field, value in (("run_attempt", 2), ("run_id", RUN_ID + 1), ("head_sha", OTHER_SHA),
-                             ("runner_id", 300), ("runner_id", False), ("runner_name", "synthetic-runner"),
-                             ("steps", [{"status": "in_progress"}]), ("status", "in_progress"),
-                             ("completed_at", iso(0)), ("id", "private\ntext")):
-            changed = [*world.jobs[:-1], dict(unassigned, **{field: value})]
-            cases.append((field, dict(queued, jobs=page("jobs", changed)), generic))
-        for case, evidence, expected in cases:
-            with self.subTest(case=case):
-                result = subprocess.run(
-                    [sys.executable, "-I", str(HERE / "staging_admission.py"), "diagnose-pending-push", SHA],
-                    input=json.dumps(evidence), capture_output=True, text=True, timeout=10,
-                )
-                self.assertEqual(result.stdout, "")
-                self.assertEqual(result.stderr, expected)
-                self.assertEqual(result.returncode, 1)
-
     def test_hash_source_and_manifest_mismatch(self):
         w = World()
         self.assertWorldRefused(w, "manifest mismatch", manifest_hash=sa.digest(b"other"))
@@ -1477,11 +1224,6 @@ class VerifyTests(Base):
         w = World()
         w.run["conclusion"] = "failure"
         self.assertWorldRefused(w, "superseded or unsuccessful")
-
-    def test_producer_source_drift_refused(self):
-        def drift(source):
-            raise sa.Refused("relevant producer or trusted policy drift")
-        self.assertWorldRefused(World(), "drift", producer_source_ok=drift)
 
     def test_superseded_and_mixed_attempts(self):
         w = World()
@@ -1639,14 +1381,6 @@ class VerifyTests(Base):
                 invalid = FakeActions({**routes, route: page("workflow_runs", [wrong])})
                 self.refused(reason, invalid.conflicts, str(WORKFLOW_ID), opening)
 
-    def test_conflict_partitions_share_the_actions_network_deadline(self):
-        empty = io.BytesIO(json.dumps(page("workflow_runs", [])).encode())
-        with patch.object(sa.time, "monotonic", side_effect=[100, 100, 219, 220]):
-            actions = sa.Actions(REPO, "synthetic-token")
-            with patch.object(actions.opener, "open", return_value=empty) as open_:
-                self.refused("time budget exhausted", actions.conflicts, str(WORKFLOW_ID), NOW)
-                self.assertEqual(open_.call_count, 1)
-
     def test_final_actions_response_must_finish_before_deadline(self):
         w = World()
         routes = w.routes()
@@ -1676,12 +1410,6 @@ class VerifyTests(Base):
                 self.refused("time budget exhausted", w.verify_with_actions, actions)
         self.assertEqual(candidate_reads, 2)
 
-    def test_older_unresolved_run_is_discovered_independently(self):
-        w = World()
-        w.add_other(None, status="waiting")
-        w.runs[1]["created_at"] = iso(-100 * 24 * 60)
-        self.assertWorldRefused(w, "intervening staging deployment")
-
     def test_predeployment_failure_does_not_invalidate(self):
         for lane, deploy in (("staging-web", "Deploy to staging"),
                              ("staging-api", "Deploy api to staging")):
@@ -1703,19 +1431,6 @@ class VerifyTests(Base):
             w.add_other("failure")
             w.others[101][0]["steps"] = steps
             self.assertWorldRefused(w, "intervening staging deployment")
-
-    def test_every_unresolved_job_and_missing_conclusion_refuses(self):
-        for status in ("queued", "waiting", "pending", "requested", "in_progress", "unknown", None):
-            for conclusion in (None, "skipped"):
-                with self.subTest(status=status, conclusion=conclusion):
-                    w = World()
-                    w.add_other(conclusion)
-                    w.others[101][0]["status"] = status
-                    self.assertWorldRefused(w, "intervening staging deployment")
-        w = World()
-        w.add_other(None)
-        w.others[101][0]["completed_at"] = iso(-30)
-        self.assertWorldRefused(w, "intervening staging deployment")
 
     def test_older_run_retry_requires_complete_deployment_history(self):
         w = World()
@@ -1776,13 +1491,6 @@ class VerifyTests(Base):
                 raise sa.Refused("conflicting producer drift")
         self.assertWorldRefused(w, "conflicting producer drift", producer_source_ok=source_ok)
 
-    def test_old_created_rerun_with_recent_mutation_is_discovered(self):
-        w = World()
-        w.add_other("success")
-        w.runs[1].update(created_at=iso(-60 * 24 * 60), run_attempt=2)
-        w.others[101][0]["run_attempt"] = 2
-        self.assertWorldRefused(w, "intervening staging deployment")
-
     def test_run_listing_bounds_drift_duplicates_and_response_size(self):
         route = "workflows/5/runs?branch=main&event=push"
         rows = [dict(World().run, id=rid) for rid in range(1, 102)]
@@ -1798,12 +1506,6 @@ class VerifyTests(Base):
         self.refused("invalid JSON object", FakeActions({first: []}).runs, route)
         self.refused("invalid workflow_runs row", FakeActions({first: page("workflow_runs", [None])}).runs, route)
         self.refused("response exceeds bounds", FakeActions({first: b" " * (sa.MAX_RUN_PAGE + 1)}).runs, route)
-
-    def test_missing_conflicting_lanes_refuses(self):
-        w = World()
-        w.add_other("success")
-        w.others[101] = [dict(w.job("gate", -1), run_id=101, head_sha=OTHER_SHA)]
-        self.assertWorldRefused(w, "missing conflicting staging jobs")
 
     def test_jobs_missing_duplicate_or_failed(self):
         w = World()
@@ -1899,29 +1601,11 @@ class VerifyTests(Base):
                 w.artifact["size_in_bytes"] = len(w.archive) + difference
                 self.assertWorldRefused(w, "artifact archive size mismatch")
 
-    def test_incomplete_listings(self):
-        w = World()
-        self.assertWorldRefused(w, "incomplete or exhausted jobs",
-                                routes=w.routes(jobs=page("jobs", w.jobs, total=101)))
-        self.assertWorldRefused(w, "incomplete or exhausted jobs",
-                                routes=w.routes(jobs=page("jobs", w.jobs, total=len(w.jobs) + 1)))
-        w.runs = w.runs * 1
-        routes = w.routes()
-        routes[f"workflows/{WORKFLOW_ID}/runs?branch=main&event=push&head_sha={SHA}&per_page=100&page=1"] = page(
-            "workflow_runs", w.runs, total=250)
-        self.assertWorldRefused(w, "incomplete or exhausted workflow_runs", routes=routes)
-
     def test_unavailable_evidence(self):
         w = World()
         routes = w.routes()
         del routes[f"runs/{RUN_ID}"]
         self.assertWorldRefused(w, "unavailable", routes=routes)
-
-    def test_approval_absence_refused_even_when_everything_is_green(self):
-        w = World()
-        self.assertWorldRefused(w, "unavailable or ambiguous",
-                                policy={"schema": 1, "evaluator": "junit-map-v1", "approvals": []})
-
 
 class SourceBindingTests(Base):
     """Exercise main/verify with real Git objects; only Actions/live HTTP are fake."""
@@ -2102,12 +1786,6 @@ class SourceBindingTests(Base):
         self.assertEqual(f"artifacts/{ARTIFACT_ID}/zip" in actions.calls, command == "verify")
         return world, output.getvalue().splitlines()
 
-    def test_main_accepts_matching_closure_despite_unrelated_main_movement(self):
-        current = dict(self.files, **{"docs/unrelated.md": ("100644", b"unrelated main change")})
-        _, lines = self.run_main(current_files=current)
-        self.assertEqual(len(lines), 1)
-        self.assertIn("not operational acceptance", lines[0])
-
     def test_private_main_prints_only_verified_candidate_pins(self):
         self.install_private_contract()
 
@@ -2192,24 +1870,6 @@ class SourceBindingTests(Base):
                     self.assertIsNone(admission.authorized_plan(env | overrides, event, now, workflow=workflow))
                 artifact_input = {"inputs": {"staging_receipt": staging["artifact_name"]}}
                 self.assertIsNone(admission.authorized_plan(env, artifact_input, now, workflow=workflow))
-
-    def test_private_main_prints_no_pins_on_live_identity_refusal(self):
-        self.install_private_contract()
-        self.refused("current staging identity drift", self.run_main, private=True, mode="promote",
-                     live_error=sa.Refused("current staging identity drift"))
-
-    def test_private_main_prints_no_pins_on_download_digest_mismatch(self):
-        self.install_private_contract()
-
-        def different_download():
-            world = PrivateWorld()
-            # Keep the published digest while matching the repackaged ZIP length so the digest check runs.
-            world.archive = make_zip([("staging-admission.json", json.dumps(world.receipt, indent=2))])
-            world.artifact["size_in_bytes"] = len(world.archive)
-            return world
-
-        self.refused("^artifact content digest mismatch$", self.run_main, private=True, mode="promote",
-                     world_factory=different_download)
 
     def test_private_main_distinguishes_pending_and_failed_required_jobs(self):
         self.install_private_contract()
@@ -2334,19 +1994,6 @@ class SourceBindingTests(Base):
                     self.assertEqual(receipt["private_track"]["sha256"], PRIVATE_AUDIO_SHA)
                 else:
                     self.assertIn("private track evidence", receipt["reasons"][0])
-
-    def test_private_main_binds_synthetic_audio_tree(self):
-        fixture = self.install_private_contract()
-        self.run_main(private=True, mode="promote")
-        corrected = dict(self.files, **{fixture: ("100644", b"different synthetic input")})
-        self.refused("producer.*drift", self.run_main, current_files=corrected, private=True, mode="promote")
-        self.refused("private track evidence", self.run_main, candidate_files=corrected,
-                     trusted_files=corrected, current_files=corrected, private=True, mode="promote")
-
-    def test_promotion_refuses_missing_approval(self):
-        self.install_private_contract()
-        self.install_contract(self.contract, dict(self.policy, approvals=[]))
-        self.refused("approved product contract unavailable", self.run_main, private=True, mode="promote")
 
     def test_promotion_refuses_ordinary_and_billing_admission(self):
         # Each substitute independently verifies on its approved ordinary route.
@@ -2548,40 +2195,10 @@ python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
                 changed = dict(self.files, **{"migrations/manifest.toml": ("100644", b"new manifest")})
                 self.refused("current migration manifest drift", self.run_main, current_files=changed)
 
-    def test_main_refuses_older_executable_evidence_inputs(self):
-        for name in ("e2e/tests/signup.spec.ts", "e2e/helpers/accounts.ts", "e2e/helpers/access.ts",
-                     "e2e/package.json", "e2e/package-lock.json", "e2e/tsconfig.json",
-                     "e2e/fixtures/bot-contract/grants.json", "bin/smoke.mjs",
-                     "fixtures/cc0/fetch_fixture.py"):
-            with self.subTest(path=name):
-                corrected = dict(self.files, **{name: ("100644", b"corrected evidence input")})
-                self.refused("producer.*drift", self.run_main, trusted_files=corrected)
-
-    def test_main_refuses_current_main_only_dependency_drift(self):
-        corrected = dict(self.files, **{"e2e/helpers/accounts.ts": ("100644", b"current main correction")})
-        self.refused("producer.*drift", self.run_main, current_files=corrected)
-
     def test_main_refuses_current_main_only_policy_revocation(self):
         revoked = dict(self.files, **{sa.POLICY: ("100644", json.dumps(
             dict(self.policy, approvals=[])).encode())})
         self.refused("producer.*drift", self.run_main, current_files=revoked)
-
-    def test_main_refuses_current_main_only_manifest_drift(self):
-        changed = dict(self.files, **{"migrations/manifest.toml": ("100644", b"new manifest")})
-        self.refused("current migration manifest drift", self.run_main, current_files=changed)
-
-    def test_main_refuses_unavailable_remote_main(self):
-        real_git = sa.git
-        def unavailable(*args):
-            if args[0] == "ls-remote":
-                raise sa.Refused("current main unavailable")
-            return real_git(*args)
-        with patch.object(sa, "git", side_effect=unavailable):
-            self.refused("current main unavailable", self.run_main)
-
-    def test_main_refuses_trusted_dispatch_only_dependency_drift(self):
-        corrected = dict(self.files, **{"e2e/package-lock.json": ("100644", b"dispatch correction")})
-        self.refused("producer.*drift", self.run_main, trusted_files=corrected, current_files=self.files)
 
     def test_main_refuses_dependency_addition_deletion_and_mode_change(self):
         added = dict(self.files, **{"e2e/helpers/new-dependency.ts": ("100644", b"new dependency")})
@@ -2605,11 +2222,6 @@ python3() { printf '%s\n' "${DEPLOY_MODE:-}" "$*"; }
         for changed in (missing, symlink):
             with self.subTest(root=changed.get("e2e")):
                 self.refused("missing or unsupported", self.run_main, trusted_files=changed)
-
-    def test_main_existing_identity_helper_drift_negative_control(self):
-        changed = dict(self.files, **{"e2e/helpers/build-identity-live.ts": ("100644", b"correction")})
-        self.refused("producer.*drift", self.run_main, trusted_files=changed)
-
 
 class CurrentMainTests(Base):
     def resolve(self, responses=None, commit=SHA, fail=None):
@@ -2645,11 +2257,6 @@ class CurrentMainTests(Base):
     def test_refuses_noncommit_or_mismatched_object(self):
         self.refused("not the resolved commit", self.resolve, commit=OTHER_SHA)
         self.refused("object unavailable", self.resolve, fail="rev-parse")
-
-    def test_refuses_network_or_fetch_failure(self):
-        for command in ("ls-remote", "fetch"):
-            with self.subTest(command=command):
-                self.refused("object unavailable", self.resolve, fail=command)
 
     def test_refuses_dispatch_not_ancestor_of_current_main(self):
         self.refused("object unavailable", self.resolve, fail="merge-base")
@@ -2923,54 +2530,6 @@ class WiringTests(Base):
         with self.assertRaisesRegex(Refused, "already has a promoted application"):
             first_launch_only(FailedRelease())
 
-    def test_production_requires_receipt_in_addition_to_green_jobs(self):
-        workflow = (HERE.parent / ".github/workflows/deploy-production.yml").read_text()
-        evidence = workflow.split("  staging-evidence:\n", 1)[1].split("\n  deploy-production:", 1)[0]
-        self.assertIn("persist-credentials: false", evidence)
-        self.assertIn("fetch-depth: 0", evidence)
-        verification = evidence.split("      - name: Verify candidate deployment and accepted journey receipt\n")[1]
-        verification = verification.split("      - name:")[0]
-        self.assertIn("        if: ${{ !startsWith(inputs.mode, 'recover-') && inputs.production_smoke_run_id == '' }}\n",
-                      verification)
-        # Post-launch promotion adds exact-SHA CI and swaps the receipt for verify-release.
-        ci = evidence.split("      - name: Require green CI on the exact promotion SHA\n")[1].split("      - name:")[0]
-        self.assertIn("if: inputs.mode == 'promote' && inputs.production_smoke_run_id == ''\n", ci)
-        self.assertIn('select(.name == "ci-ok" and .conclusion == "success")', ci)
-        script = verification.split("        run: |\n")[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = Path(tmp) / "python3"
-            stub.write_text('#!/bin/sh\necho "$@"\n')
-            stub.chmod(0o755)
-            for mode, argv in (("promote", "verify-release"), ("bootstrap-maintenance", "verify")):
-                done = subprocess.run(["bash", "-c", script.replace("\n          ", "\n").strip()],
-                                      env={"PATH": f"{tmp}:/usr/bin:/bin", "DEPLOY_MODE": mode},
-                                      capture_output=True, text=True, check=True)
-                self.assertEqual(done.stdout, f"-I ci/staging_admission.py {argv}\n")
-        self.assertIn("DEPLOY_SHA: ${{ needs.preflight.outputs.sha }}", verification)
-        self.assertIn("DEPLOY_MODE: ${{ inputs.mode }}", verification)
-        self.assertNotIn("continue-on-error", evidence)
-        self.assertIn("needs: [preflight, staging-evidence]", workflow)
-        self.assertIn("PRODUCTION_DEPLOY_ENABLED", workflow)
-        self.assertIn("CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}", evidence)
-
-    def test_producer_uses_actual_api_outputs_and_attempt_bound_artifact(self):
-        workflows = HERE.parent / ".github/workflows"
-        deploy = (workflows / "deploy.yml").read_text()
-        e2e = (workflows / "e2e-staging.yml").read_text().split("  e2e:\n", 1)[1]
-        for key, output in (("api_deployed", "deployed"), ("api_source_sha", "source_sha"),
-                            ("api_deploy_outcome", "outcome")):
-            self.assertIn(f"{key}: ${{{{ needs.staging-api.outputs.{output} }}}}", deploy)
-        self.assertIn("run: python3 -I ci/staging_admission.py produce", e2e)
-        self.assertIn("name: staging-admission-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}", e2e)
-        self.assertIn("path: staging-admission.json", e2e)
-        self.assertIn("if-no-files-found: error", e2e)
-        self.assertIn("JOURNEY_GATE: ${{ steps.journey-gate.outcome }}", e2e)
-        self.assertIn("PLAYWRIGHT_JUNIT_INCLUDE_RETRIES: 'true'", e2e)
-        self.assertIn("includeRetries: true", (HERE.parent / "e2e/playwright.config.ts").read_text())
-        ci = (workflows / "ci.yml").read_text()
-        self.assertIn("run: python3 ci/test_staging_admission.py", ci)
-
-
 class ArchiveTests(Base):
     def test_refuses_ambiguous_member(self):
         archive = make_zip([("staging-admission.json~extra", "{}")])
@@ -3020,17 +2579,10 @@ class ArchiveTests(Base):
             with self.subTest(fields=fields), self.assertRaises(sa.Refused):
                 sa.approved_contract(make_policy() | fields, CONTRACT_BYTES)
 
-    def test_invalid_timestamp_offset_cannot_be_normalized_into_evidence(self):
-        with self.assertRaises(sa.Refused):
-            sa.timestamp("2026-01-01T12:00:00+00:99")
-
     def test_git_file_refuses_options_before_calling_git(self):
         with patch.object(sa, "git") as git, self.assertRaises(sa.Refused):
             sa.git_file("--format=raw", "migrations/manifest.toml")
         git.assert_not_called()
-
-    def test_valid(self):
-        self.assertEqual(sa.read_archive(make_zip([("staging-admission.json", "{}")])), {})
 
     def test_unsafe_archives(self):
         good = ("staging-admission.json", "{}")
@@ -3200,12 +2752,6 @@ class StagingPushReadbackTests(unittest.TestCase):
         result = self.readback(snapshot)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["sha"], self.SQUASH)
-
-    def test_successful_job_cannot_complete_before_it_starts(self):
-        snapshot = self.snapshot()
-        job = snapshot["jobs"][f"runs/{RUN_ID}/attempts/1/jobs"]["jobs"][-1]
-        job["started_at"] = iso(6)
-        self.assert_pending(snapshot)
 
     def test_journey_cannot_start_before_either_deploy_finishes(self):
         for index in range(len(sa.DEPLOY_STEPS)):

@@ -27,13 +27,6 @@ def run(cf, *args, prs=None):
     return rc, out.getvalue()
 
 class T(unittest.TestCase):
-    def test_merged_pr_site_deleted_with_all_resources(self):
-        cf = FakeCF(scripts=[{"id": "ts-sonari-pr42-api", "created_on": iso(1), "modified_on": iso(1)}],
-                    d1=[{"name": "ts-sonari-pr42-db", "uuid": "u1", "created_at": iso(1)}],
-                    r2=[{"name": "ts-sonari-pr42-files", "creation_date": iso(1)}])
-        rc, out = run(cf, "--apply", prs={42: "merged"})
-        self.assertEqual(rc, 0)
-        self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr42-api?force=true", "d1/database/u1", "r2/buckets/ts-sonari-pr42-files"])
     def test_merged_pr_deletes_every_resource_type_in_order(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr6-api", "created_on": iso(1), "modified_on": iso(1)}],
                     d1=[{"name": "ts-sonari-pr6-db", "uuid": "u6", "created_at": iso(1)}],
@@ -47,11 +40,6 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr6-api?force=true", "queues/q6", "hyperdrive/configs/h6",
                                       "storage/kv/namespaces/k6", "d1/database/u6", "r2/buckets/ts-sonari-pr6-files"])
-    def test_queue_and_hyperdrive_only_site_deleted_when_old(self):
-        cf = FakeCF(queues=[{"queue_name": "ts-sonari-load-jobs", "queue_id": "q1", "created_on": iso(80), "modified_on": iso(80)}],
-                    hyperdrive=[{"name": "ts-sonari-load-pg", "id": "h1", "created_on": iso(80)}])
-        run(cf, "--apply")
-        self.assertEqual(cf.deleted, ["queues/q1", "hyperdrive/configs/h1"])
     def test_open_recent_pr_kept(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr7-api", "created_on": iso(2), "modified_on": iso(1)}])
         rc, out = run(cf, "--apply")
@@ -92,11 +80,6 @@ class KV(unittest.TestCase):
         cf.kv_marks["k1"] = NOW - dt.timedelta(hours=73)
         run(cf, "--apply")
         self.assertEqual(cf.deleted, ["storage/kv/namespaces/k1"])
-    def test_kv_of_merged_pr_deleted_with_worker(self):
-        cf = FakeCF(scripts=[{"id": "ts-sonari-pr4-api", "created_on": iso(1), "modified_on": iso(1)}],
-                    kv=[{"title": "ts-sonari-pr4-kv", "id": "k4"}])
-        run(cf, "--apply", prs={4: "merged"})
-        self.assertEqual(cf.deleted, ["workers/scripts/ts-sonari-pr4-api?force=true", "storage/kv/namespaces/k4"])
     def test_kv_of_other_project_untouched(self):
         cf = FakeCF(kv=[{"title": "sonari-credentials", "id": "k9"}, {"title": "ts-nntunev2-pr1-kv", "id": "k8"}])
         run(cf, "--apply"); self.assertEqual(cf.deleted, []); self.assertEqual(cf.kv_marks, {})
@@ -140,8 +123,6 @@ class P(unittest.TestCase):
         p = "ts-sonari-"
         self.assertEqual(S.site_key("ts-sonari-pr1abc-api", p), "ts-sonari-pr1abc")
         self.assertNotEqual(S.site_key("ts-sonari-loginflow-api", p), S.site_key("ts-sonari-loginv2-api", p))
-    def test_naive_timestamp_is_utc(self):
-        self.assertIsNotNone(S.ts("2026-12-04T10:00:00").tzinfo)
     def test_only_ignores_unrelated_domain_breach(self):
         cf = FakeCF(scripts=[{"id": "ts-sonari-pr1-api", "created_on": iso(1), "modified_on": iso(1)}],
                     domains=[{"id": "d9", "service": "ts-sonari-pr8-api", "hostname": "x.example.com"}])

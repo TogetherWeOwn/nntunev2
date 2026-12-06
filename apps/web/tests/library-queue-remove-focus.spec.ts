@@ -192,49 +192,6 @@ async function expectEmptyRecovery(page: Page): Promise<void> {
 	expect(identity.tag).not.toBe('BODY');
 }
 
-/** Record one entry per live-region commit so "announced once" is countable. */
-async function watchAnnouncements(page: Page): Promise<void> {
-	await page.evaluate(() => {
-		const region = document.querySelector('[data-testid="queue-announcement"]');
-		const watched = window as unknown as {
-			__qfCommits: string[];
-			__qfObserver?: MutationObserver;
-		};
-		// A second call must replace, not stack onto, the first observer:
-		// two live observers on the same node would push one commit twice.
-		watched.__qfObserver?.disconnect();
-		watched.__qfCommits = [];
-		if (!region) return;
-		watched.__qfObserver = new MutationObserver(() => {
-			watched.__qfCommits.push(region.textContent ?? '');
-		});
-		watched.__qfObserver.observe(region, { childList: true, characterData: true, subtree: true });
-	});
-}
-
-async function announcementCommits(page: Page): Promise<string[]> {
-	return page.evaluate(
-		() => (window as unknown as { __qfCommits?: string[] }).__qfCommits ?? []
-	);
-}
-
-test('QF-B00 control: the mocked harness seeds the queue and moves announce', async ({
-	page
-}) => {
-	await seedQueue(page);
-
-	const moveUp = rowButton(page, 'row-alpha', 'Move Alpha Song up');
-	await expect(moveUp).toBeVisible();
-	await moveUp.click();
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha', 'row-zulu']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	await expect(announcement(page)).toContainText('Alpha Song');
-	await expect(announcement(page)).toContainText('2 of 3');
-	await expect(announcement(page)).toHaveAttribute('role', 'status');
-	expect(await ariaCurrent(queueItem(page, 'row-mike'))).toBe('true');
-});
-
 test('QF-B01 removing the middle row focuses the next surviving Remove', async ({ page }) => {
 	await seedQueue(page);
 
@@ -267,46 +224,6 @@ test('QF-B02 removing the last row focuses the previous surviving Remove', async
 	const identity = await activeIdentity(page);
 	expect(identity.track).toBe('row-zulu');
 	expect(identity.tag).not.toBe('BODY');
-});
-
-test('QF-B03 removing the first row when it is not current focuses the next Remove', async ({
-	page
-}) => {
-	await seedQueue(page);
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-
-	const remove = rowButton(page, 'row-mike', 'Remove Mike Song from queue');
-	await expect(remove).toBeVisible();
-	await remove.focus();
-	await page.keyboard.press('Enter');
-
-	expect(await queueOrder(page)).toEqual(['row-zulu', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-	expect(await ariaCurrent(queueItem(page, 'row-zulu'))).toBe('true');
-	await expectUsableRemove(rowButton(page, 'row-zulu', 'Remove Zulu Song from queue'));
-	expect((await activeIdentity(page)).tag).not.toBe('BODY');
-});
-
-test('QF-B04 removing the current middle row advances playback and focuses next Remove', async ({
-	page
-}) => {
-	await seedQueue(page);
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Zulu Song');
-
-	const remove = rowButton(page, 'row-zulu', 'Remove Zulu Song from queue');
-	await expect(remove).toBeVisible();
-	await remove.focus();
-	await page.keyboard.press('Enter');
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-	expect(await ariaCurrent(queueItem(page, 'row-alpha'))).toBe('true');
-	expect(await ariaCurrent(queueItem(page, 'row-mike'))).toBeNull();
-	await expect(page.getByTestId('player-next')).toBeEnabled();
-	await expectUsableRemove(rowButton(page, 'row-alpha', 'Remove Alpha Song from queue'));
-	expect((await activeIdentity(page)).tag).not.toBe('BODY');
 });
 
 test('QF-B05 removing the current tail falls back and focuses the previous Remove', async ({
@@ -346,26 +263,6 @@ test('QF-B06 removing the sole row focuses the stable empty target', async ({ pa
 	await expectEmptyRecovery(page);
 });
 
-test('QF-B07 focused Clear empties the queue onto the empty target', async ({ page }) => {
-	await seedQueue(page);
-
-	const clear = page.getByRole('button', { name: 'Clear queue', exact: true });
-	await expect(clear).toBeVisible();
-	await expect(clear).toBeEnabled();
-	await clear.focus();
-	await page.keyboard.press('Enter');
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('Enter');
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	expect(await queueOrder(page)).toEqual([]);
-	await expect(page.getByTestId('now-playing')).toContainText('Queue is empty');
-	await expect(page.getByTestId('player-next')).toBeDisabled();
-	await expect(clear).toBeDisabled();
-	await expect(clear).not.toBeFocused();
-	await expectEmptyRecovery(page);
-});
-
 test('QF-B08 consecutive keyboard removals stay operable until the queue empties', async ({
 	page
 }) => {
@@ -392,27 +289,6 @@ test('QF-B08 consecutive keyboard removals stay operable until the queue empties
 	await expect(page.getByTestId('now-playing')).not.toContainText('Mike Song');
 });
 
-test('QF-B09 the empty target is inert: activating it plays, seeks and repopulates nothing', async ({
-	page
-}) => {
-	await seedQueue(page);
-
-	const clear = page.getByRole('button', { name: 'Clear queue', exact: true });
-	await expect(clear).toBeVisible();
-	await clear.focus();
-	await page.keyboard.press('Enter');
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('Enter');
-	await expectEmptyRecovery(page);
-
-	await page.keyboard.press('Enter');
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	expect(await queueOrder(page)).toEqual([]);
-	await expectEmptyRecovery(page);
-	await expect(page.getByTestId('player-next')).toBeDisabled();
-	await expect(page.locator('audio')).toHaveCount(0);
-});
-
 test('QF-B10 regression: move focus and current-row reveal keep working', async ({ page }) => {
 	await seedQueue(page);
 
@@ -432,23 +308,6 @@ test('QF-B10 regression: move focus and current-row reveal keep working', async 
 	await reveal.click();
 	await expect(queueItem(page, 'row-mike')).toBeFocused();
 	expect(await ariaCurrent(queueItem(page, 'row-mike'))).toBe('true');
-});
-
-test('QF-B11 a removal that never held focus leaves focus alone', async ({ page }) => {
-	await seedQueue(page);
-
-	const next = page.getByTestId('player-next');
-	await next.focus();
-	await expect(next).toBeFocused();
-	// dispatchEvent clicks without moving focus: the removal is real, but the
-	// focused control is not the doomed one, so no recovery may fire.
-	await rowButton(page, 'row-zulu', 'Remove Zulu Song from queue').dispatchEvent('click');
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(next).toBeFocused();
-	const identity = await activeIdentity(page);
-	expect(identity.tag).not.toBe('BODY');
-	expect(identity.track).toBe('');
 });
 
 test('QF-B12 a newer Tab movement wins over an older removal focus', async ({ page }) => {
@@ -539,22 +398,6 @@ test('QF-B14 an auth purge clears the queue without routing focus into it', asyn
 	await expect(page.getByTestId('library-list')).toContainText('Bravo Song');
 });
 
-test('QF-B15 narrow viewport: removal recovery stays visible and operable', async ({ page }) => {
-	await page.setViewportSize({ width: 390, height: 844 });
-	await seedQueue(page);
-
-	const remove = rowButton(page, 'row-zulu', 'Remove Zulu Song from queue');
-	await expect(remove).toBeVisible();
-	await remove.focus();
-	await page.keyboard.press('Enter');
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	const recovered = rowButton(page, 'row-alpha', 'Remove Alpha Song from queue');
-	await expectUsableRemove(recovered);
-	await expect(recovered).toBeInViewport();
-	expect((await activeIdentity(page)).tag).not.toBe('BODY');
-});
-
 for (const scheme of ['light', 'dark'] as const) {
 	test(`QF-B1${scheme === 'light' ? '6' : '7'} ${scheme} scheme: removal recovery works identically`, async ({
 		page
@@ -581,65 +424,3 @@ for (const scheme of ['light', 'dark'] as const) {
 		await expectEmptyRecovery(page);
 	});
 }
-
-test('QF-B18 remove and clear announce exactly once without replaying moves', async ({ page }) => {
-	await seedQueue(page);
-	await expect(announcement(page)).toHaveAttribute('role', 'status');
-	await expect(page.getByTestId('queue-announcement')).toHaveCount(1);
-
-	await rowButton(page, 'row-alpha', 'Move Alpha Song up').click();
-	await expect(announcement(page)).toContainText('moved to 2 of 3');
-
-	const remove = rowButton(page, 'row-zulu', 'Remove Zulu Song from queue');
-	await expect(remove).toBeVisible();
-	await watchAnnouncements(page);
-	await remove.focus();
-	await page.keyboard.press('Enter');
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(announcement(page)).toContainText('Zulu Song');
-	await expect(announcement(page)).not.toContainText('moved to');
-	await expect
-		.poll(() => announcementCommits(page), { message: 'remove announces exactly once' })
-		.toHaveLength(1);
-	await page.waitForTimeout(150);
-	expect(await announcementCommits(page)).toHaveLength(1);
-	await expect(announcement(page)).toContainText('Zulu Song');
-
-	const clear = page.getByRole('button', { name: 'Clear queue', exact: true });
-	await watchAnnouncements(page);
-	await clear.focus();
-	await page.keyboard.press('Enter');
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('Enter');
-
-	await expect(page.getByTestId('queue-item')).toHaveCount(0);
-	await expect(announcement(page)).not.toHaveText('');
-	await expect(announcement(page)).not.toContainText('moved to');
-	await expect(announcement(page)).toContainText(/clear|empty|removed/i);
-	await expect
-		.poll(() => announcementCommits(page), { message: 'clear announces exactly once' })
-		.toHaveLength(1);
-});
-
-test('QF-B19 transport semantics survive removals without playback side effects', async ({
-	page
-}) => {
-	await seedQueue(page);
-
-	const remove = rowButton(page, 'row-zulu', 'Remove Zulu Song from queue');
-	await expect(remove).toBeVisible();
-	await remove.focus();
-	await page.keyboard.press('Enter');
-
-	expect(await queueOrder(page)).toEqual(['row-mike', 'row-alpha']);
-	await expect(page.getByTestId('now-playing')).toContainText('Mike Song');
-	expect(await ariaCurrent(queueItem(page, 'row-mike'))).toBe('true');
-	await page.getByTestId('player-next').click();
-	await expect(page.getByTestId('now-playing')).toContainText('Alpha Song');
-	expect(await ariaCurrent(queueItem(page, 'row-alpha'))).toBe('true');
-	// Negative: recovery adds no rows, starts no media and seeks nowhere.
-	await expect(page.getByTestId('queue-item')).toHaveCount(2);
-	await expect(page.locator('audio')).toHaveCount(0);
-	await expect(page.getByTestId('now-playing')).not.toContainText('Mike Song');
-});

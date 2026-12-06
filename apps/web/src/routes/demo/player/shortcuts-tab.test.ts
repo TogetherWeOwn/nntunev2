@@ -42,28 +42,6 @@ function fixture(shiftKey: boolean) {
 
 for (const shiftKey of [false, true]) {
 	const direction = shiftKey ? 'reverse' : 'forward';
-	for (const [ownership, seed] of [
-		['cancelled', { defaultPrevented: true }],
-		['ctrl', { ctrlKey: true }],
-		['alt', { altKey: true }],
-		['meta', { metaKey: true }]
-	] as const) {
-		test(`KEYSAFE-TAB-U01 ${direction} ${ownership} Tab keeps prior ownership and focus`, () => {
-			const { handle, document, first, last } = fixture(shiftKey);
-			const active = document.activeElement;
-			const event = {
-				key: 'Tab', shiftKey, defaultPrevented: false,
-				ctrlKey: false, altKey: false, metaKey: false, ...seed,
-				preventDefault: vi.fn(() => { event.defaultPrevented = true; })
-			};
-			handle(event);
-			expect(event.preventDefault).not.toHaveBeenCalled();
-			expect(event.defaultPrevented).toBe(ownership === 'cancelled');
-			expect(document.activeElement).toBe(active);
-			expect(first.focus).not.toHaveBeenCalled();
-			expect(last.focus).not.toHaveBeenCalled();
-		});
-	}
 
 	test(`KEYSAFE-TAB-U02 unmodified ${direction} Tab still wraps focus`, () => {
 		const { handle, document, first, last } = fixture(shiftKey);

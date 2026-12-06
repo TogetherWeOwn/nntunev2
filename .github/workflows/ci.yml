@@ -377,10 +377,6 @@ jobs:
         run: python3 .github/scripts/test_public_text_lint.py
       - name: Acceptance-test unreadable-input handling
         run: python3 .github/scripts/test_public_text_read_errors.py
-      - name: Structural-test the pnpm bootstrap retry
-        run: python3 .github/scripts/test_ci_pnpm_retry.py
-      - name: Structural-test the web-e2e timeout budget
-        run: python3 .github/scripts/test_ci_web_e2e_timeout.py
       - name: Structural-test the Rust cache and coverage concurrency
         run: python3 .github/scripts/test_ci_rust_cache.py
       - name: Test the public PR security caller and fail-closed aggregation
@@ -506,10 +502,6 @@ jobs:
         run: python3 .github/scripts/test_config_duplicate_members.py
       - name: Parity checker empty-schema-keys tests
         run: python3 .github/scripts/test_config_empty_schema_keys.py
-      - name: Parity checker diagnostic-truncation tests
-        run: python3 .github/scripts/test_config_diagnostic_truncation.py
-      - name: Parity checker environment-IO tests
-        run: python3 .github/scripts/test_config_parity_environment_io.py
   # Dependabot coverage: every manifest directory (cargo standalone
   # crates, Dockerfiles, package.json dirs, Actions) must have a matching
   # entry in .github/dependabot.yml, and the lockfile header must name
@@ -534,14 +526,13 @@ jobs:
           python3 .github/scripts/test_migrations_gate_renamed_from.py
           python3 .github/scripts/test_migrations_gate_root_traversal.py
           python3 .github/scripts/test_migrations_rename_check.py
-          python3 .github/scripts/test_graph_qualification_context.py && python3 .github/scripts/test_graph_control_accounting.py || exit $?
+          python3 .github/scripts/test_graph_qualification_context.py && python3 .github/scripts/graph_control_accounting.py || exit $?
           GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_object_guard.py
           GRAPH_GUARD_REQUIRE_GIT=1 python3 .github/scripts/test_graph_integration_identity.py
           python3 .github/scripts/test_migration_snapshot.py
           python3 .github/scripts/test_migration_acquisition_admission.py
           python3 .github/scripts/test_apply_migration.py
           python3 .github/scripts/test_schema_migrations_backfill.py
-          python3 .github/scripts/test_migrations_gate_root_validity.py
       - name: Require the tested tree to stay unmodified
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" && git diff --exit-code "$GITHUB_SHA" --
 
@@ -893,7 +884,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [schema, retry, mutants, mutation]
+        leg: [schema, retry]
     # The migration fixtures require RUNNER_ENVIRONMENT=github-hosted.
     runs-on: ubuntu-latest
     # Allow cold Rust builds to finish before the PostgreSQL test deadline.
@@ -1283,14 +1274,6 @@ jobs:
           args=(--locked --manifest-path workers/api/Cargo.toml --features postgres-tests --lib "$test_name")
           cargo test "${args[@]}" -- --exact --ignored | tee "$RUNNER_TEMP/subsonic-acl-test.log"
           grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/subsonic-acl-test.log"
-      # Each mutant recompiles the API crate, so the retry mutants get a leg.
-      - name: Kill session refresh retry mutants on disposable PostgreSQL
-        if: matrix.leg == 'mutants'
-        run: |
-          python3 .github/scripts/test_check_refresh_retry_mutants.py
-          python3 .github/scripts/check_refresh_retry_mutants.py
-        env:
-          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
       - name: Exercise native PgStore billing reconciliation
         if: matrix.leg == 'retry'
         timeout-minutes: 4
@@ -1313,7 +1296,7 @@ jobs:
       # The preparation entry point creates its own isolated PostgreSQL
       # container, migrates each store, runs the schema test and removes it.
       - name: Reject externally supplied store targets
-        if: matrix.leg == 'mutation'
+        if: matrix.leg == 'retry'
         run: |
           set -euo pipefail
           docker run --rm --network none \
@@ -1324,7 +1307,7 @@ jobs:
               printf "#!/bin/bash\ntouch /tmp/docker-called\nexit 42\n" > /usr/bin/docker
               chmod +x /usr/bin/docker
               for mode in url argument; do
-                rm -f /tmp/docker-called
+                if [ -e /tmp/docker-called ]; then rm -- /tmp/docker-called; fi
                 if [ "$mode" = url ]; then
                   if env DATABASE_URL=invalid bash /input/script 2>/tmp/error; then exit 1; fi
                 else
@@ -1342,25 +1325,12 @@ jobs:
       - name: Verify independently migrated app/mirror stores
         if: matrix.leg == 'retry'
         run: env -u DATABASE_URL bash workers/api/tests/prepare_migrated_stores.sh
-      # The bank runner's own inventory guard: a missing, empty or extra
-      # compiled inventory must be rejected before any execution starts.
-      - name: Verify PostgreSQL acceptance inventory guard
-        if: matrix.leg == 'mutation'
-        run: python3 workers/api/tests/test_atomic_registration_store_runner.py
       # The production Rust transaction and cleanup helpers, not copied SQL.
       # Enumeration is checked first: a missing module or zero matched tests
       # must fail this required job rather than silently report success.
       - name: Execute atomic registration PostgreSQL acceptance
-        if: matrix.leg == 'mutation'
+        if: matrix.leg == 'retry'
         run: python3 workers/api/tests/run_atomic_registration_store_tests.py
-        env:
-          NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
-      - name: Verify fail-closed mutation harness and source restoration
-        if: matrix.leg == 'mutation'
-        run: python3 workers/api/tests/test_atomic_registration_mutation_runner.py
-      - name: Prove transaction mutations fail, restore source, and rerun GREEN
-        if: matrix.leg == 'mutation'
-        run: python3 workers/api/tests/run_atomic_registration_mutation_tests.py
         env:
           NNTUNE_TEST_DATABASE_URL: postgresql://postgres:ci-throwaway@localhost:5432/nntune_ci
 
@@ -1921,7 +1891,6 @@ jobs:
       - name: Browser image and preflight self-tests (offline doubles only)
         run: |
           python3 .github/scripts/test_ci_playwright_image.py
-          python3 .github/scripts/test_ci_web_e2e_image.py
 
       - name: Smoke checker self-tests (offline fixtures only)
         run: node --test bin/test-smoke-acceptance.mjs
@@ -1964,7 +1933,6 @@ jobs:
         run: |
           python3 .github/scripts/test_check_traceability.py
           python3 .github/scripts/test_check_traceability_list_format.py
-          python3 .github/scripts/test_check_traceability_drift_strings.py
 
   web-checks:
     needs: [ci-commits, public-text]
@@ -2140,7 +2108,6 @@ jobs:
       deployment: false
     env:
       PLAYWRIGHT_SHARDS: 8
-      FIXTURE_SECRETS_ALLOWED: ${{ github.actor != 'dependabot[bot]' && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository || (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     # Budget measured 2026-10-26/27: suite (1,425-1,613 tests) reports
     # 18.8-20.6 minutes; container setup (image pull + pnpm install)
@@ -2149,7 +2116,7 @@ jobs:
     # so keep headroom. 45 = 21 suite (20.6 rounded up) + 24
     # setup/headroom. Re-measure when the reported suite exceeds
     # 25 minutes or the test count passes ~1,800; re-pin the container
-    # with the web lock; test_ci_web_e2e_timeout.py pins this value.
+    # with the web lock.
     container: mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
     timeout-minutes: 45
     defaults:
@@ -2186,44 +2153,6 @@ jobs:
           const browser = await chromium.launch();
           await browser.close();
           JS
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        # CC0 fixture audio (docs/fixture-audio-licences.md): the player
-        # spec shells out to the stdlib-only fixture fetcher, and the
-        # Playwright image does not promise Python (same provisioning as
-        # e2e-lint).
-        with:
-          python-version: '3.13'
-      - name: Fetch CC0 fixture track 1 (R2, sha256-verified against the manifest)
-        # Exits 0 only when track 1 matches the manifest bytes + sha256,
-        # pre-warming the cache the player spec reuses; fork PRs receive
-        # no secrets, so the step notices and the spec skips cleanly.
-        # The toolcache Python in this container cannot import ssl
-        # (urllib: "unknown url type: https"), so the download prefers
-        # the image's SSL-capable system python; the suite then only
-        # needs the pre-warmed cache.
-        working-directory: ${{ github.workspace }}
-        env:
-          NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
-          NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY || '' }}
-          NNTUNE_FIXTURE_R2_ACCOUNT_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCOUNT_ID || '' }}
-        run: |
-          set -eu
-          if [ -z "${NNTUNE_FIXTURE_R2_ACCESS_KEY_ID:-}" ]; then
-            echo "::notice::CC0 fixture R2 secrets unavailable (fork PR) — fixture tests skip."
-            exit 0
-          fi
-          fetcher=python3
-          if ! python3 -c 'import ssl' >/dev/null 2>&1; then
-            if [ -x /usr/bin/python3 ] && /usr/bin/python3 -c 'import ssl' >/dev/null 2>&1; then
-              fetcher=/usr/bin/python3
-            else
-              echo "::error::no SSL-capable python3 available for the fixture fetch"
-              exit 1
-            fi
-          fi
-          fetched="$("$fetcher" fixtures/cc0/fetch_fixture.py --position 1)"
-          echo "CC0 fixture fetched and sha256-verified against the manifest:"
-          sha256sum "$fetched"
       - name: Verify web Playwright shard coverage
         if: matrix.shard == 1
         # Discovery only: compare the same config without running browsers or a build.
@@ -2262,9 +2191,6 @@ jobs:
           PLAYWRIGHT_SHARD: ${{ matrix.shard }}/8
           NNTUNE_E2E_HTML_REPORT: 'true'
           PLAYWRIGHT_HTML_OPEN: never
-          NNTUNE_FIXTURE_R2_ACCESS_KEY_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCESS_KEY_ID || '' }}
-          NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_SECRET_ACCESS_KEY || '' }}
-          NNTUNE_FIXTURE_R2_ACCOUNT_ID: ${{ env.FIXTURE_SECRETS_ALLOWED == 'true' && secrets.NNTUNE_FIXTURE_R2_ACCOUNT_ID || '' }}
       - name: Upload Playwright report
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

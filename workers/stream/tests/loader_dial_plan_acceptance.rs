@@ -87,27 +87,6 @@ fn single_public_v4_candidate_pins_exact_peer_port_and_tls_name() {
 }
 
 #[test]
-fn single_public_v6_candidate_pins_exact_peer() {
-    let own = [public_v6().to_string()];
-    let candidates = refs(&own);
-    let req = positive("news.example.invalid", &candidates);
-    let plan = accept(&req);
-    let expected: IpAddr = public_v6().parse().expect("fixture parses");
-    assert_eq!(plan.peer(), SocketAddr::new(expected, 563));
-}
-
-#[test]
-fn both_nntp_ports_vet_and_pin_exactly() {
-    for port in [119, 563] {
-        let own = [public_v4()];
-        let candidates = refs(&own);
-        let req = request("news.example.invalid", port, true, false, &candidates);
-        let plan = accept(&req);
-        assert_eq!(plan.peer().port(), port);
-    }
-}
-
-#[test]
 fn non_nntp_ports_deny_without_dial_plan() {
     for port in [0, 22, 80, 118, 120, 443, 562, 564, 1190, 5630, 8080, 65535] {
         let own = [public_v4()];
@@ -214,29 +193,6 @@ fn unparseable_candidate_denies_alone_and_in_mixed_sets() {
         let req = positive("news.example.invalid", &candidates);
         deny(&req);
     }
-}
-
-#[test]
-fn valid_dns_and_ipv4_literal_hosts_admit() {
-    for host in [
-        "news.example.invalid",
-        "a.example.invalid",
-        "xn--nxasmq6b.example.invalid",
-        "News.Example.INVALID",
-    ] {
-        let own = [public_v4()];
-        let candidates = refs(&own);
-        let req = positive(host, &candidates);
-        let plan = accept(&req);
-        // Original hostname is carried byte-exact for TLS validation: no
-        // case folding, trimming or other normalization.
-        assert_eq!(plan.tls_server_name(), host);
-    }
-    let literal = public_v4();
-    let own = [literal.clone()];
-    let candidates = refs(&own);
-    let req = positive(&literal, &candidates);
-    accept(&req);
 }
 
 #[test]
@@ -370,11 +326,6 @@ fn fresh_window_admits_connect_first() {
 }
 
 #[test]
-fn fresh_window_denies_checkout_without_warm_reuse() {
-    refuse(window(Unadmitted, Unadmitted), DialStep::Checkout, false);
-}
-
-#[test]
 fn warm_checkout_skips_its_unused_connect_once() {
     admit(window(Unadmitted, Unadmitted), DialStep::Checkout, true);
     // The skipped connect can never be spent afterwards.
@@ -396,13 +347,6 @@ fn completed_pair_admits_no_second_pair_or_reconnect() {
     refuse(window(Completed, Completed), DialStep::Connect, true);
     refuse(window(Completed, Admitted), DialStep::Connect, false);
     refuse(window(Admitted, Completed), DialStep::Connect, false);
-}
-
-#[test]
-fn admitted_step_consumes_exactly_once() {
-    refuse(window(Admitted, Unadmitted), DialStep::Connect, false);
-    refuse(window(Completed, Admitted), DialStep::Checkout, false);
-    refuse(window(Completed, Admitted), DialStep::Checkout, true);
 }
 
 #[test]

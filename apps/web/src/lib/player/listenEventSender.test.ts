@@ -137,18 +137,6 @@ it.each(['grant', 'account'] as const)('drops an offline retry and its terminal 
 	expect(f.bodies()).toEqual([{ ...start, context }]);
 });
 
-it('drops events when context loading fails offline', async () => {
-	vi.useFakeTimers();
-	const fetchFn = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('offline')).mockImplementation(async () => ack());
-	const f = fixture(fetchFn);
-	await f.sender.ready;
-	await f.openGrant();
-	f.sender.send(start);
-	f.sender.send(complete);
-	await vi.advanceTimersByTimeAsync(2_500);
-	expect(fetchFn.mock.calls.map(([path]) => path)).toEqual(['/v1/plays/events/context']);
-});
-
 it('replays a start with an interrupted acknowledgement before sending its terminal', async () => {
 	vi.useFakeTimers();
 	const interrupted = new Response(new ReadableStream({

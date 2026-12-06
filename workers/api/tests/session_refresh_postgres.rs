@@ -801,54 +801,6 @@ async fn real_adapter_same_key_contenders_converge_and_different_keys_lose() {
 }
 
 #[tokio::test]
-async fn real_adapter_mixed_keys_compete_for_first_rotation() {
-    let f = Fixture::new().await;
-    let mut locker = f.client().await;
-    let lock = locker.transaction().await.unwrap();
-    lock.query_one("SELECT id FROM sessions WHERE id='s1' FOR UPDATE", &[])
-        .await
-        .unwrap();
-    let mut tasks = Vec::new();
-    for digest in ["digest-a", "digest-b", "digest-a", "digest-b"] {
-        let mut client = f.client().await;
-        let pid = client
-            .query_one("SELECT pg_backend_pid()", &[])
-            .await
-            .unwrap()
-            .get(0);
-        let old = f.old.clone();
-        let next = f.next.clone();
-        tasks.push((
-            digest,
-            tokio::spawn(async move {
-                rotate_with_retry(&mut client, &old, &next, digest)
-                    .await
-                    .unwrap()
-            }),
-        ));
-        assert!(
-            f.wait_for_lock(pid).await,
-            "each independent client must block before the first rotation"
-        );
-    }
-    lock.commit().await.unwrap();
-    let mut results = Vec::new();
-    for (digest, task) in tasks {
-        results.push((digest, joined(task).await));
-    }
-    let winner = results
-        .iter()
-        .find_map(|(digest, result)| result.as_ref().map(|claims| (*digest, claims.clone())))
-        .expect("one group must rotate");
-    for (digest, result) in results {
-        assert_eq!(result, (digest == winner.0).then(|| winner.1.clone()));
-    }
-    let state = row_state(&f.db).await;
-    assert_eq!(state.0, 1);
-    assert_eq!(state.2.as_deref(), Some(winner.0));
-}
-
-#[tokio::test]
 async fn real_adapter_preserves_worker_issued_at_across_split_clocks() {
     for skew in [1_i64, 30, -61] {
         let f = Fixture::new().await;

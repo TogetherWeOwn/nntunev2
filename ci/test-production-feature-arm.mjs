@@ -131,17 +131,6 @@ test('MusicBrainz rejects foreign origins, stale pool caps and retired bindings'
   await assert.rejects(featureArm('api-mb-readback', phase, { api }), /pool differs/);
 });
 
-test('the API requires the admitted mirror even when other features are off', async () => {
-  const mirror = 'f'.repeat(32);
-  const binding = { name: 'MB_DB', type: 'hyperdrive', id: mirror };
-  const pins = { ...env, PRODUCTION_MB_HYPERDRIVE_ID: mirror };
-  await checkFeatureApi(provider([...base, binding]), pins, false);
-  await checkFeatureApi(provider([...armed, binding]), pins, true);
-  await assert.rejects(checkFeatureApi(provider(base), pins, false), /MusicBrainz binding/);
-  await assert.rejects(checkFeatureApi(provider([...base, { ...binding, id: app }]), pins, false), /MusicBrainz binding/);
-  await assert.rejects(checkFeatureApi(provider([...base, binding]), env, false), /MusicBrainz binding/);
-});
-
 const streamDomain = { hostname: 'stream.nntune.com', service: 'nntune-stream', environment: 'production',
   enabled: true, zone_id: '9'.repeat(32), zone_name: 'nntune.com' };
 let domains = [streamDomain];

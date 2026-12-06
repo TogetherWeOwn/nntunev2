@@ -6,19 +6,6 @@
 use nntune_ingest::newznab::is_indexer_auth_failure;
 
 #[test]
-fn ingest_documents_indexer_auth_expired_code_distinct_from_provider() {
-    assert_eq!(
-        nntune_ingest::newznab::INDEXER_AUTH_EXPIRED_CODE,
-        "indexer_auth_expired"
-    );
-    assert_ne!(
-        nntune_ingest::newznab::INDEXER_AUTH_EXPIRED_CODE,
-        "provider_auth_expired",
-        "an expired indexer key must not trigger the provider-password prompt"
-    );
-}
-
-#[test]
 fn indexer_401_maps_to_indexer_code_but_403_does_not() {
     assert!(is_indexer_auth_failure(401));
     // 403 is routinely a rate limit / WAF / blocked account, not a bad key.

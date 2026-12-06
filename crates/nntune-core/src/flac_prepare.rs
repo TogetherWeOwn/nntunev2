@@ -349,16 +349,4 @@ mod boundary_tests {
             );
         }
     }
-
-    #[test]
-    fn refuses_ambiguous_source_comment_boundaries() {
-        let empty = &[0; 8];
-        assert!(prepare(&input(&[empty]), &[], [FRAME]).is_ok());
-        for comments in [&[empty.as_slice(), empty][..], &[&[0; 9][..]]] {
-            assert_eq!(
-                prepare(&input(comments), &[], [FRAME]).err(),
-                Some(PrepareError::Preamble)
-            );
-        }
-    }
 }

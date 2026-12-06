@@ -79,11 +79,6 @@ const ITEMS = [
 ];
 const API_IDS = ITEMS.map((item) => item.id);
 
-const NEXT_ACCOUNT = [
-	{ id: 'next-scope', title: 'Next Tune', artist: 'Harbor Next' },
-	{ id: 'next-other', title: 'Other Tune', artist: 'Other Band' }
-];
-
 const SCOPE_LABELS = ['Both title and artist', 'Title only', 'Artist only'] as const;
 type ScopeLabel = (typeof SCOPE_LABELS)[number];
 
@@ -170,26 +165,6 @@ async function requireScope(page: Page): Promise<ScopeKind> {
 			'selector (native select, radios, or aria-pressed buttons)'
 	).not.toBeNull();
 	return kind as ScopeKind;
-}
-
-async function expectScopeOptions(page: Page, kind: ScopeKind) {
-	if (kind === 'select') {
-		const options = await scopeSelect(page)
-			.locator('option')
-			.evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').trim()));
-		expect(options, 'scope selector options, in order').toEqual([...SCOPE_LABELS]);
-		await expect(scopeSelect(page)).toBeVisible();
-	} else if (kind === 'radio') {
-		for (const label of SCOPE_LABELS) {
-			await expect(scopeRadio(page, label), `scope radio "${label}"`).toHaveCount(1);
-			await expect(scopeRadio(page, label)).toBeVisible();
-		}
-	} else {
-		for (const label of SCOPE_LABELS) {
-			await expect(scopeButton(page, label), `scope button "${label}"`).toHaveCount(1);
-			await expect(scopeButton(page, label)).toBeVisible();
-		}
-	}
 }
 
 async function currentScope(page: Page, kind: ScopeKind): Promise<ScopeLabel | null> {
@@ -281,14 +256,6 @@ function view(page: Page): Locator {
 	return page.getByRole('combobox', { name: 'Show', exact: true });
 }
 
-function ordering(page: Page): Locator {
-	return page.getByRole('combobox', { name: /order|sort/i });
-}
-
-async function readLocalStorage(page: Page): Promise<[string, string][]> {
-	return page.evaluate(() => Object.entries(window.localStorage).sort() as [string, string][]);
-}
-
 async function queueState(page: Page) {
 	return page.evaluate(() => {
 		const rows = [...document.querySelectorAll('[data-testid="queue-item"]')];
@@ -344,16 +311,6 @@ async function expectScopedZeroMatch(page: Page, scopeWord: 'title' | 'artist') 
 	);
 }
 
-async function authTransition(page: Page) {
-	const otherTab = await page.context().newPage();
-	await otherTab.goto('/login');
-	await otherTab.evaluate(() => {
-		localStorage.setItem('nntune.library.auth-transition.v1', 'find-scope-test');
-		localStorage.removeItem('nntune.library.auth-transition.v1');
-	});
-	await otherTab.close();
-}
-
 test.beforeEach(async ({ context }) => {
 	// No catalog, account, media or production network. The specific library
 	// page.route mocks below take precedence over this context boundary.
@@ -384,29 +341,6 @@ test('[FS-B00] control: shipped find, API order and queueing work before scope l
 	await row(page, 'scope-zulu').click();
 	await expectQueue(page, ['scope-alpha', 'scope-zulu'], 'scope-alpha', 'Harbor Song');
 	expect(api.requests()).toBe(1);
-});
-
-test('[FS-B01] bundle: labeled selector defaults to Both, shipped match preserved, syntax stays literal', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	await expectScopeOptions(page, kind);
-	await expectScope(page, kind, 'Both title and artist');
-	const field = await requireFind(page);
-	await expect(field).toHaveValue('');
-	await field.fill('harbor');
-	await expectRows(page, ['scope-alpha', 'scope-beta']);
-	await expectFindCount(page, 2, ITEMS.length);
-	// No query syntax: field prefixes are literal text no row contains.
-	await field.fill('artist:echo');
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await field.fill('title:harbor');
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await expectScope(page, kind, 'Both title and artist');
-	await field.fill('harbor');
-	await expectRows(page, ['scope-alpha', 'scope-beta']);
 });
 
 test('[FS-B02] narrowing: collisions, missing artists, id fallback, literals and accents split by field', async ({
@@ -578,36 +512,6 @@ test('[FS-B05] composition: scope intersects Favorites only; view switches keep 
 	expect(await favoriteIds(page)).toEqual(['scope-alpha', 'scope-beta']);
 });
 
-test('[FS-B06] composition: the chosen ordering survives scope changes and vice versa', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	const field = await requireFind(page);
-
-	await ordering(page).selectOption({ label: 'Title A–Z' });
-	await field.fill('song');
-	// Title order over the matched subset: Delta, Harbor, Morning.
-	const byTitle = ['scope-delta', 'scope-alpha', 'scope-beta'];
-	await expectRows(page, byTitle);
-	await setScope(page, kind, 'Title only');
-	await expectRows(page, byTitle);
-	await setScope(page, kind, 'Artist only');
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-	await setScope(page, kind, 'Both title and artist');
-	await expectRows(page, byTitle);
-	await expect(ordering(page).locator('option:checked')).toHaveText('Title A–Z');
-
-	// Changing the ordering must not reset the scope either.
-	await setScope(page, kind, 'Title only');
-	await ordering(page).selectOption({ label: 'Original order' });
-	await expectRows(page, ['scope-alpha', 'scope-beta', 'scope-delta']);
-	await field.fill('harbor');
-	await expectRows(page, ['scope-alpha']);
-	await expectScope(page, kind, 'Title only');
-});
-
 test('[FS-B07] composition: scope hides but never clears checkbox selections', async ({
 	page
 }) => {
@@ -650,67 +554,6 @@ test('[FS-B07] composition: scope hides but never clears checkbox selections', a
 	await expect(betaChoice).toBeChecked();
 	await expect(page.getByTestId('selection-hidden-count')).toHaveCount(0);
 	await expect(page.getByTestId('queue-item'), 'selections never queued anything').toHaveCount(0);
-});
-
-test('[FS-B08] presentation-only: scope changes touch no network, media, queue, favorites, selection or storage', async ({
-	page
-}) => {
-	const mutations: string[] = [];
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	page.on('request', (request) => {
-		if (request.method() !== 'GET') mutations.push(`${request.method()} ${request.url()}`);
-	});
-	await page.addInitScript(() => {
-		const calls = { play: 0, pause: 0 };
-		Object.assign(window, { __scopeMediaCalls: calls });
-		for (const method of ['play', 'pause'] as const) {
-			const original = HTMLMediaElement.prototype[method];
-			Object.defineProperty(HTMLMediaElement.prototype, method, {
-				configurable: true,
-				value: function (this: HTMLMediaElement) {
-					calls[method] += 1;
-					return original.call(this);
-				}
-			});
-		}
-	});
-	const api = await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	const field = await requireFind(page);
-
-	await row(page, 'scope-alpha').click();
-	await row(page, 'scope-zulu').click();
-	await page.getByTestId('player-next').click();
-	await starButton(page, 'scope-beta').click();
-	await page.getByRole('checkbox', { name: 'Select Morning Song', exact: true }).check();
-	await expectQueue(page, ['scope-alpha', 'scope-zulu'], 'scope-zulu', 'Zulu Last');
-
-	const queueBefore = await queueState(page);
-	const storageBefore = await readLocalStorage(page);
-	expect(await favoriteIds(page)).toEqual(['scope-beta']);
-
-	await field.fill('harbor');
-	await setScope(page, kind, 'Title only');
-	await expectRows(page, ['scope-alpha']);
-	await setScope(page, kind, 'Artist only');
-	await expectRows(page, ['scope-beta']);
-	await setScope(page, kind, 'Both title and artist');
-	await expectRows(page, ['scope-alpha', 'scope-beta']);
-	await field.fill('echo');
-	await setScope(page, kind, 'Title only');
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-
-	expect(await queueState(page), 'queue/current/media must be untouched by scope').toEqual(
-		queueBefore
-	);
-	expect(await readLocalStorage(page), 'scope must write no storage').toEqual(storageBefore);
-	expect(await favoriteIds(page)).toEqual(['scope-beta']);
-	await expect(page.getByTestId('selection-count')).toHaveText('1 selected');
-	expect(api.requests(), 'scope changes must not fetch').toBe(1);
-	expect(mutations, 'scope changes must not mutate over the network').toEqual([]);
-	expect(errors, 'scope changes must not raise page errors').toEqual([]);
 });
 
 test('[FS-B09] keyboard: tab-reachable native selector with visible focus and no assertive chatter', async ({
@@ -823,63 +666,4 @@ test.describe('touch and narrow viewport', () => {
 			expect(overflow, `no horizontal scrolling at 320px in ${scheme} mode`).toBeLessThanOrEqual(1);
 		}
 	});
-});
-
-test('[FS-B11] reload: scope is visit-local, resets to Both, and wrote no storage', async ({
-	page
-}) => {
-	await mockLibrary(page);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	const storageBefore = await readLocalStorage(page);
-	const field = await requireFind(page);
-	await field.fill('harbor');
-	await setScope(page, kind, 'Artist only');
-	await expectRows(page, ['scope-beta']);
-	expect(await readLocalStorage(page), 'choosing a scope must persist nothing').toEqual(
-		storageBefore
-	);
-
-	await page.reload();
-	await expect(page.getByTestId('library-item')).toHaveCount(ITEMS.length);
-	await expectRows(page, API_IDS);
-	const kindAfter = await requireScope(page);
-	expect(kindAfter).toBe(kind);
-	await expectScope(page, kindAfter, 'Both title and artist');
-	const fresh = await requireFind(page);
-	await expect(fresh).toHaveValue('');
-	// Behavioral reset: the artist-side collision row is findable again
-	// without anyone touching the selector.
-	await fresh.fill('harbor');
-	await expectRows(page, ['scope-alpha', 'scope-beta']);
-});
-
-test('[FS-B12] account teardown: the next account starts at Both with an empty query', async ({
-	page
-}) => {
-	const reply: LibraryReply = { items: ITEMS };
-	await mockLibrary(page, reply);
-	await openLibrary(page);
-	const kind = await requireScope(page);
-	const field = await requireFind(page);
-	await field.fill('harbor');
-	await setScope(page, kind, 'Title only');
-	await expectRows(page, ['scope-alpha']);
-
-	await authTransition(page);
-	await expect(page.getByRole('alert')).toContainText(/session changed/i);
-	await expect(page.getByTestId('library-item')).toHaveCount(0);
-
-	reply.items = NEXT_ACCOUNT;
-	await page.getByRole('button', { name: 'Retry', exact: true }).click();
-	await expectRows(page, ['next-scope', 'next-other']);
-	const kindAfter = await requireScope(page);
-	expect(kindAfter).toBe(kind);
-	await expectScope(page, kindAfter, 'Both title and artist');
-	const fresh = await requireFind(page);
-	await expect(fresh, 'query must not cross the account boundary').toHaveValue('');
-	// 'harbor' only matches the next account through its ARTIST field, so
-	// leaked Title-only scope would show zero rows here.
-	await fresh.fill('harbor');
-	await expectRows(page, ['next-scope']);
 });

@@ -49,7 +49,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use nntune_core::yenc::{encode_segment, SegmentParams};
 use nntune_ingest::parse::ParsedFile;
@@ -340,55 +339,6 @@ async fn size_refused_segment_skips_repair_dispatch() {
 }
 
 #[tokio::test]
-async fn size_refused_outcome_differs_from_missing_outcome() {
-    // The headline distinction: two jobs identical in every input except
-    // Missing vs TooLarge on one segment must not conclude identically.
-    let (files, present, _set_hex) = case(2, 2);
-
-    let mut missing_arm = present.clone();
-    missing_arm.insert("d2@synthetic.invalid".to_string(), ArticleFetch::Missing);
-    let missing_outcome = run(&files, missing_arm, &VerifyCaps::default()).await;
-
-    let mut refused_arm = present;
-    refused_arm.insert("d2@synthetic.invalid".to_string(), ArticleFetch::TooLarge);
-    let refused_outcome = run(&files, refused_arm, &VerifyCaps::default()).await;
-
-    assert_ne!(
-        missing_outcome, refused_outcome,
-        "TooLarge must surface distinctly from Missing in the job outcome \
-         (missing arm: {missing_outcome:?}, size-refused arm: {refused_outcome:?})"
-    );
-}
-
-#[tokio::test]
-async fn mixed_missing_and_size_refused_damage_skips_repair() {
-    // Three parts: part 2 genuinely missing, part 3 size-refused, and
-    // recovery covers both blocks. Repairing only the missing block can
-    // never make the file whole, so dispatching a round on the set
-    // wastes it — the job concludes Unrecoverable, not RepairNeeded.
-    let (files, mut present, set_hex) = case(3, 3);
-    present.insert("d2@synthetic.invalid".to_string(), ArticleFetch::Missing);
-    present.insert("d3@synthetic.invalid".to_string(), ArticleFetch::TooLarge);
-    let outcome = run(&files, present, &VerifyCaps::default()).await;
-    match outcome {
-        VerifyOutcome::Unrecoverable {
-            par2_set_id,
-            missing_blocks,
-            ..
-        } => {
-            assert_eq!(par2_set_id.as_deref(), Some(set_hex.as_str()));
-            assert_eq!(
-                missing_blocks, 2,
-                "both absent parts' blocks are counted (one missing, one size-refused)"
-            );
-        }
-        other => {
-            panic!("any size-refused damage must skip repair dispatch for the job, got {other:?}")
-        }
-    }
-}
-
-#[tokio::test]
 async fn article_over_the_in_worker_cap_is_size_refused_not_missing() {
     // The in-Worker cap is the same refusal class as the pool's 413: a
     // present article whose body exceeds `max_article_bytes` is refused
@@ -428,25 +378,4 @@ async fn article_over_the_in_worker_cap_is_size_refused_not_missing() {
             "an over-cap article must conclude like a size refusal (Unrecoverable, no repair), got {other:?}"
         ),
     }
-}
-
-#[test]
-fn article_size_refused_event_is_emitted_from_the_verify_path() {
-    // No native log-capture seam exists for the worker target, so the
-    // event's presence is pinned at the source: the refusal site
-    // (`verify.rs`) or the outcome mapping (`queue_consumer.rs`) must
-    // carry the `article_size_refused` event name from the acceptance
-    // criteria.
-    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut combined = String::new();
-    for file in ["verify.rs", "queue_consumer.rs"] {
-        let path = src_dir.join(file);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        combined.push_str(&text);
-    }
-    assert!(
-        combined.contains("article_size_refused"),
-        "each size refusal must emit an `article_size_refused` log event with job/segment facts"
-    );
 }

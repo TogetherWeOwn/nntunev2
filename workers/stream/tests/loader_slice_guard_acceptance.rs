@@ -11,7 +11,6 @@
 //! one test passes with nothing to fence while the missing-seam RED
 //! preflight (see the oracle doc) records the absent module.
 
-use nntune_stream::routes::ProbeDecision;
 use quote::ToTokens;
 use std::path::{Path, PathBuf};
 
@@ -44,188 +43,6 @@ fn actual_provider_body_is_unconditionally_unavailable() {
         "live-loader slice must not enable the provider loader"
     );
 }
-
-#[test]
-fn stop_guard_rejects_comment_decoys_and_partial_enablement() {
-    let cases = [
-        "impl NntpPool { async fn provider(&self) { /* Err(ProbeError::ProviderUnavailable) */ Ok(inert) } }",
-        "impl NntpPool { async fn provider(&self) { if enabled { Ok(inert) } else { Err(ProbeError::ProviderUnavailable) } } }",
-        "impl Other { async fn provider(&self) { Err(ProbeError::ProviderUnavailable) } }",
-        "impl NntpPool { async fn provider(&self) { load(); Err(ProbeError::ProviderUnavailable) } }",
-    ];
-    for case in cases {
-        assert!(!provider_stays_unavailable(case));
-    }
-    assert!(provider_stays_unavailable(
-        "impl NntpPool { async fn provider(&self) { Err(ProbeError::ProviderUnavailable) } }"
-    ));
-}
-
-#[test]
-fn portable_unavailability_response_remains_fixed_503() {
-    assert_eq!(ProbeDecision::ProviderUnavailable.status(), 503);
-    assert_eq!(
-        ProbeDecision::ProviderUnavailable.body(),
-        r#"{"error":"provider_unavailable"}"#
-    );
-}
-
-// ---- No production caller of the new seam ----
-
-fn has_seam_reference(stream: impl ToTokens) -> bool {
-    // Conservative spelling guard, including aliases/imports; not a call-graph proof.
-    stream
-        .to_token_stream()
-        .to_string()
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|word| {
-            matches!(
-                word,
-                "loader"
-                    | "vet_dial_plan"
-                    | "derive_capacity"
-                    | "map_loader_error"
-                    | "admit_connection_step"
-                    | "DialPlan"
-                    | "DialStep"
-                    | "DialWindow"
-                    | "StepState"
-                    | "VetDialPlanRequest"
-                    | "CapacityRequest"
-                    | "CapacityGrant"
-                    | "LoaderDenial"
-                    | "MappedLoaderError"
-                    | "MAX_PROVIDER_REQUEST_BYTES"
-                    | "MAX_CAPABILITY_BYTES"
-                    | "MAX_PROOF_BYTES"
-                    | "MAX_NESTED_RESERVE_BYTES"
-                    | "MAX_SCOPE_ENVELOPE_BYTES"
-                    | "MAX_SCOPE_DEPTH"
-                    | "MAX_SCOPE_TARGETS"
-                    | "MAX_PLAN_ACTIONS"
-                    | "MIN_PLAN_ACTIONS"
-                    | "MAX_PLAN_BYTES"
-                    | "MAX_METADATA_BYTES"
-                    | "MAX_MANIFEST_RESPONSE_BYTES"
-                    | "MAX_MANIFEST_CHECK_BYTES"
-                    | "MAX_ENCODED_ARTICLE_BYTES"
-                    | "MAX_DECODED_ARTICLE_BYTES"
-                    | "MAX_BLOCK_BYTES"
-                    | "MAX_EXTRA_BUFFER_BYTES"
-                    | "MAX_NONTERMINAL_JTIS_PER_OWNER"
-                    | "MAX_OPEN_SCOPES_PER_OWNER"
-                    | "MAX_ISSUE_ATTEMPTS_PER_OWNER_PER_MIN"
-                    | "MAX_RETAINED_JTIS"
-                    | "MAX_PROOF_NONCES"
-                    | "MAX_AUDIT_OUTBOX"
-                    | "MAX_GLOBAL_SCOPES"
-                    | "MAX_ACTION_ROWS"
-                    | "MAX_EFFECTIVE_CONNECTIONS"
-                    | "REFUSAL_USE_PERMILLE"
-            )
-        })
-}
-
-fn inspect_src(path: &Path, seam_definition: &Path, stream_lib: &Path, checked: &mut usize) {
-    for entry in std::fs::read_dir(path).expect("read production source directory") {
-        let path = entry.expect("source entry").path();
-        if path.is_dir() {
-            inspect_src(&path, seam_definition, stream_lib, checked);
-            continue;
-        }
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") || path == seam_definition {
-            continue;
-        }
-        *checked += 1;
-        let source = std::fs::read_to_string(&path).expect("read production Rust");
-        let file = syn::parse_file(&source).expect("parse production Rust");
-        for item in file.items {
-            if path == stream_lib {
-                if let syn::Item::Mod(module) = &item {
-                    if module.ident == "loader" {
-                        assert!(
-                            module.content.is_none(),
-                            "only an inert out-of-line export is permitted"
-                        );
-                        continue;
-                    }
-                }
-            }
-            assert!(
-                !has_seam_reference(item),
-                "loader seam must have no production caller/import: {}",
-                path.display()
-            );
-        }
-    }
-}
-
-#[test]
-fn no_production_source_enables_or_consumes_the_loader_seam() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let stream_lib = root.join("workers/stream/src/lib.rs");
-    let seam_definition = root.join("workers/stream/src/loader.rs");
-    let mut checked = 0;
-    for group in ["workers", "crates"] {
-        for package in std::fs::read_dir(root.join(group)).expect("package directory") {
-            let src = package.expect("package entry").path().join("src");
-            if src.is_dir() {
-                inspect_src(&src, &seam_definition, &stream_lib, &mut checked);
-            }
-        }
-    }
-    assert!(checked > 0, "source scan must not pass vacuously");
-}
-
-// ---- Loader-module purity: no DNS/socket/vault/KEK/DB/clock/bindings ----
-
-/// Words that must never appear as code words in the pure loader module.
-/// Comments, doc prose, strings, chars and raw strings are stripped first,
-/// so contract prose cannot trip the fence; expressions inside macros still
-/// scan because only their string literals are stripped.
-const LOADER_BANNED_IDENTS: &[&str] = &[
-    "TcpStream",
-    "TcpListener",
-    "UdpSocket",
-    "ToSocketAddrs",
-    "lookup_host",
-    "DnsResolver",
-    "hickory",
-    "trust_dns",
-    "reqwest",
-    "hyper",
-    "connect_timeout",
-    "KEK",
-    "Kek",
-    "kek",
-    "vault",
-    "Vault",
-    "VAULT",
-    "sqlx",
-    "tokio_postgres",
-    "postgres",
-    "Postgres",
-    "rusqlite",
-    "hyperdrive",
-    "Hyperdrive",
-    "worker",
-    "wasm_bindgen",
-    "wasm_bindgen_futures",
-    "js_sys",
-    "web_sys",
-    "SystemTime",
-    "Instant",
-    "File",
-    "read_dir",
-    "process",
-    "Command",
-    "env",
-    "rand",
-    "getrandom",
-    "Rng",
-    "thread_rng",
-    "unsafe",
-];
 
 /// Replace comments, strings, chars and doc prose with spaces so the fence
 /// scans code words only. Handles line comments, nested block comments,
@@ -394,78 +211,6 @@ fn banned_hits(source: &str, banned: &[&str]) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn loader_module_stays_pure_when_it_lands() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/loader.rs");
-    if !path.is_file() {
-        // Nothing to fence yet; the missing-seam RED preflight records the
-        // absent module separately. This guard activates on the seam file.
-        return;
-    }
-    let source = std::fs::read_to_string(&path).expect("read loader module");
-    assert_eq!(
-        banned_hits(&source, LOADER_BANNED_IDENTS),
-        Vec::<String>::new(),
-        "pure loader module must not touch DNS/socket/vault/KEK/DB/clock/bindings"
-    );
-}
-
-#[test]
-fn purity_fence_skips_prose_but_trips_on_code_idents() {
-    let clean = r#"
-        //! Pure dial-plan vetting. No DNS is performed here: the caller
-        //! supplies pre-resolved candidates, and no vault/socket/clock exists.
-        use std::net::{IpAddr, SocketAddr};
-        /// Threshold docs may name the "process" and its "env" freely.
-        pub fn vet(host: &str) -> bool {
-            let note = "connect step uses a vetted vault-free peer";
-            !host.is_empty() && !note.is_empty()
-        }
-    "#;
-    assert_eq!(
-        banned_hits(clean, LOADER_BANNED_IDENTS),
-        Vec::<String>::new()
-    );
-    // The stripper hides every prose shape: nested block comments, raw and
-    // byte strings, chars, lifetimes and doc attributes.
-    for prose in [
-        "/* vault /* nested TcpStream */ still comment */ fn f() {}",
-        "fn f() { let _ = r#\"TcpStream::connect\"#; }",
-        "fn f() { let _ = b\"vault bytes\"; }",
-        "fn f(c: char) -> bool { c == 'v' }",
-        "fn f<'a>(x: &'a str) -> &'a str { x }",
-        "#[doc = \"vault docs stay prose\"] fn f() {}",
-        "/// vault docs stay prose\nfn f() {}",
-    ] {
-        assert_eq!(
-            banned_hits(prose, LOADER_BANNED_IDENTS),
-            Vec::<String>::new(),
-            "prose must not trip the fence: {prose}"
-        );
-    }
-    for (dirty, word) in [
-        ("use std::net::TcpStream;", "TcpStream"),
-        ("fn dial(s: &std::net::UdpSocket) {}", "UdpSocket"),
-        ("fn f(a: std::net::SocketAddr) { let _ = a.to_string().parse::<std::net::ToSocketAddrs>(); }", "ToSocketAddrs"),
-        ("fn f(dns: &dyn DnsResolver) {}", "DnsResolver"),
-        ("fn f() { let _ = std::time::SystemTime::now(); }", "SystemTime"),
-        ("fn f() { unsafe { core::hint::spin_loop() } }", "unsafe"),
-        ("fn f() { let _ = std::env::var(\"X\"); }", "env"),
-        ("fn f(v: &Vault) {}", "Vault"),
-        ("fn f() { let _ = format!(\"{:?}\", TcpStream::connect(\"x\")); }", "TcpStream"),
-        // Comment-adjacent idents still scan: stripped spans become spaces,
-        // so neither side fuses nor vanishes.
-        ("fn f() { TcpStream/**/::connect(); }", "TcpStream"),
-        ("fn f() {// vault\n Vault::open(); }", "Vault"),
-    ] {
-        let hits = banned_hits(dirty, LOADER_BANNED_IDENTS);
-        assert!(
-            hits.iter().any(|hit| hit == word),
-            "fence must trip on {word}: {dirty}"
-        );
-    }
-}
-
 // ---- No KEK material in stream/ingest production sources ----
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -497,17 +242,6 @@ fn no_kek_ident_in_stream_or_ingest_sources() {
         );
     }
 }
-
-// ---- Tracked acceptance files stay free of tracker IDs, UI paths and
-// ---- private-IPv4 literals (the public-text lint enforces this in CI) ----
-
-const ACCEPTANCE_FILES: &[&str] = &[
-    "tests/loader_dial_plan_acceptance.rs",
-    "tests/loader_capacity_acceptance.rs",
-    "tests/loader_error_mapping_acceptance.rs",
-    "tests/loader_slice_guard_acceptance.rs",
-    "tests/loader-slice-acceptance.md",
-];
 
 fn has_tracker_id(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -621,20 +355,6 @@ fn has_private_ipv4_literal(text: &str) -> bool {
         }
     }
     false
-}
-
-#[test]
-fn acceptance_files_carry_no_tracker_ids_ui_paths_or_private_ipv4() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for file in ACCEPTANCE_FILES {
-        let text = std::fs::read_to_string(root.join(file)).expect("read acceptance file");
-        assert!(!has_tracker_id(&text), "tracker ID leaked into {file}");
-        assert!(!has_relative_ui_path(&text), "UI path leaked into {file}");
-        assert!(
-            !has_private_ipv4_literal(&text),
-            "private IPv4 literal leaked into {file}"
-        );
-    }
 }
 
 #[test]

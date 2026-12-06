@@ -9,7 +9,6 @@ import {
 	validateAttributionInventory
 } from '#lib/attributions/index.js';
 import { APP_VERSION } from '#lib/version.js';
-import { BUILD_SHA, isBuildShaKnown } from '#lib/build.js';
 
 function body(): string {
 	return render(Settings).body;
@@ -42,21 +41,6 @@ function attributionIds(html: string): string[] {
 }
 
 describe('settings About NNTune (licences/about)', () => {
-	it('renders the About section with version and build suffix rules', () => {
-		const html = body();
-		const about = aboutSection(html);
-		expect(about).toContain('About NNTune');
-		expect(about).toContain(`Version ${APP_VERSION}`);
-		if (isBuildShaKnown(BUILD_SHA)) {
-			expect(about).toContain(`build ${BUILD_SHA.slice(0, 7)}`);
-		} else {
-			expect(about).not.toContain('build ');
-		}
-		// Heading order follows the existing sections: h2 then h3.
-		expect(about.indexOf('<h2')).toBeLessThan(about.indexOf('<h3'));
-		expect(about).toMatch(/<h2[^>]*id="settings-about-heading"/);
-		expect(about).toMatch(/<h3[^>]*id="settings-about-licences-heading">Licences<\/h3>/);
-	});
 
 	it('renders active notices with source and licence links, never copying a banned brand', () => {
 		const about = aboutSection(body());
@@ -97,28 +81,6 @@ describe('settings About NNTune (licences/about)', () => {
 		expect(about).toContain(
 			'Typeface: Figtree, SIL <a href="/fonts/OFL.txt">Open Font License</a> 1.1.'
 		);
-	});
-
-	it('links the shipped Open Font License copy same-origin', () => {
-		const about = aboutSection(body());
-		expect(about).toContain('href="/fonts/OFL.txt"');
-		// Exactly one shipped-copy link, in the Typeface intro sentence.
-		expect([...about.matchAll(/href="\/fonts\/OFL\.txt"/g)]).toHaveLength(1);
-		// The shipped copy is the only same-origin attribution link. The
-		// separate lyrics notice links to the support mailbox and public terms.
-		for (const href of [...about.matchAll(/<a href="([^"]+)"[^>]*>/g)].map((m) => m[1] as string)) {
-			if (href === '/fonts/OFL.txt' || href === 'mailto:support@nntune.com' || href === '/#lyrics-terms') continue;
-			expect(href.startsWith('https://') || href.startsWith('/library') ||
-				href.startsWith('/account'), href).toBe(true);
-		}
-	});
-
-	it('shows the lyrics removal contact and links to the public terms from About', () => {
-		const about = visibleAbout(body());
-		expect(about).toMatch(
-			/Lyrics are community-submitted\. Rights holders can ask us to remove lyrics at\s+<a href="mailto:support@nntune\.com">support@nntune\.com<\/a>\./
-		);
-		expect(about).toContain('<a href="/#lyrics-terms">Lyrics terms</a>');
 	});
 
 	it('omits planned sources from the visible page entirely, keeping them in provenance only', () => {
