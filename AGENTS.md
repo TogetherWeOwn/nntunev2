@@ -159,8 +159,10 @@ Pool facts:
   filesystem headroom. Retry later. Never fall back to a per-worktree
   `target/`, never set `CARGO_TARGET_DIR` manually, and never run a
   direct compiling `cargo` command to dodge the pool.
-- A third concurrent invocation exits 75 immediately; it does not
-  queue. Only `build`, `check`, `test`, `clippy` and `fmt` are
+- A third concurrent invocation exits 75 immediately unless `run --wait
+  SECONDS` is given, which queues (bounded, announced on stderr) only while
+  every slot is busy; the pre-push hook passes it. It does not queue for
+  other refusals. Only `build`, `check`, `test`, `clippy` and `fmt` are
   accepted. Dependency metadata commands (`update`, `add`, `tree`)
   do not compile and run directly.
 - One interrupted run keeps its `lease.json` sentinel; a stale

@@ -23,6 +23,38 @@ def run(*args, **options):
     subprocess.run(args, env=env, check=True, **options)
 
 
+POOL_WAIT_ENV = "NNTUNE_PREPUSH_POOL_WAIT_SECONDS"
+POOL_WAIT_DEFAULT = 1800
+
+
+def pool_wait_seconds(environ=os.environ):
+    """Bounded queue time for a busy local Cargo pool; never unbounded, never skipped."""
+    raw = environ.get(POOL_WAIT_ENV, "").strip()
+    if not raw:
+        return POOL_WAIT_DEFAULT
+    if not (raw.isascii() and raw.isdigit()) or not 0 < int(raw) <= 86400:
+        raise ValueError(f"{POOL_WAIT_ENV} must be whole seconds between 1 and 86400")
+    return int(raw)
+
+
+def run_pooled(*cargo_args):
+    """Run Cargo through the bounded pool, queueing while both slots are busy.
+
+    Exit 75 from cargo_cache.py is a refusal. After the wait it is reported as
+    a failed push with the reason, not bypassed: CI still gates the pushed head.
+    """
+    wait = pool_wait_seconds()
+    try:
+        run("python3", "scripts/cargo_cache.py", "run", "--wait", str(wait), "--", *cargo_args)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 75:
+            raise RuntimeError(
+                f"the bounded Cargo pool refused `cargo {shlex.join(cargo_args)}` "
+                f"(a busy pool is waited on for up to {wait}s; see the pool message above); "
+                f"retry the push once a slot frees up or raise {POOL_WAIT_ENV}") from None
+        raise
+
+
 def check_size(base, head, hooks):
     policy = runpy.run_path(str(hooks / "pr-size.py"))
     stats = git("diff", "--no-ext-diff", "--no-textconv", "--find-renames",
@@ -78,15 +110,14 @@ def check_rust(paths):
         run("cargo", "fmt", "--all", "--", "--check")
         run("cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version",
             "1", stdout=subprocess.DEVNULL)
-    cargo = ("python3", "scripts/cargo_cache.py", "run", "--")
     for manifest in sorted(p for p in manifests if p.is_file()):
         package = ("--manifest-path", str(manifest))
         run("cargo", "fmt", *package, "--", "--check")
         wasm = manifest.parent in {Path("workers/stream"), Path("workers/youtube")}
         target = ("--target", "wasm32-unknown-unknown") if wasm else ()
-        run(*cargo, "clippy", *package, *target, "--lib", "--", "-D", "warnings")
+        run_pooled("clippy", *package, *target, "--lib", "--", "-D", "warnings")
         tests = ("--test", "hyperdrive_statement_deadline_wiring") if manifest == Path("workers/api/Cargo.toml") else ()
-        run(*cargo, "test", *package, "--lib", *tests)
+        run_pooled("test", *package, "--lib", *tests)
 
 
 def check_javascript(base, head, paths, hooks):
