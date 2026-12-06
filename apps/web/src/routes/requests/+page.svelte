@@ -13,7 +13,7 @@
 	import { nextUtcMonthStart, TRACK_REQUESTS_DIMENSION, withdrawPaywall } from '#lib/billing/planLimit.js';
 	import { LIBRARY_AUTH_TRANSITION_KEY } from '#lib/library/cache.js';
 	import {
-		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice,
+		formatTrackDuration, markRequested, quotaSpent, quotaSummary, spentMessage, trackRequestAction, trackRequestHint, trackRequestStateLabel, createdNotice, REQUEST_COST_NOTE,
 		TRACK_REQUEST_PROGRESS_LABELS, TRACK_REQUEST_STATUS_LABELS
 	} from '#lib/trackRequests.js';
 
@@ -311,13 +311,18 @@
 {#snippet action(kind: TrackRequestKind, mbid: string, title: string, state: TrackRequestState)}
 	{@const next = trackRequestAction(state)}
 	{@const hint = trackRequestHint(state)}
-	{#if next !== 'request'}
-		<span class="state">{trackRequestStateLabel(next)}</span>
+	{#if next === 'available'}
+		<a class="nt-button" href="/library" aria-label={`Play ${title} from your library`}>Play</a>
+	{:else if next === 'requested'}
+		<span class="request">
+			{#if hint}<span class="hint">{hint}</span>{/if}
+			<span class="state">{trackRequestStateLabel(next)}</span>
+		</span>
 	{:else}
 		<span class="request">
 			{#if hint}<span class="hint">{hint}</span>{/if}
 			<button type="button" class="nt-button" aria-label={`Request: ${title}`}
-				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : undefined}
+				aria-disabled={!!request || spent} aria-describedby={spent ? 'quota-spent' : summary?.quota?.limit == null ? undefined : 'request-cost'}
 				onclick={() => ask(kind, mbid, title, state)}>Request</button>
 		</span>
 	{/if}
@@ -335,6 +340,7 @@
 	{:else if summary.quota}
 		<p>Request a missing track or release to add it to your library.</p>
 		<p>{quotaSummary(summary.quota)}</p>
+		{#if summary.quota.limit !== null}<p id="request-cost">{REQUEST_COST_NOTE}</p>{/if}
 		{#if spent}<p id="quota-spent" role="status">{spentText}</p>{/if}
 
 		<search>

@@ -382,8 +382,10 @@ export type TrackRequestState = {
 	request_status: TrackRequestStatus | null;
 	/** The caller backs an open request. */
 	supporting: boolean;
-	/** Someone's request for it is already open, so asking adds nothing. */
+	/** Someone's request for it is open. */
 	open_request: boolean;
+	/** How many members asked for it; absent when the API does not say. */
+	requesters?: number;
 };
 export type TrackRequestReleaseHit = { mbid: string; title: string; artist_name: string | null; year: number | null };
 export type TrackRequestTrack = TrackRequestState & {
@@ -469,12 +471,14 @@ function toTrackRequestQuota(value: unknown): TrackRequestQuota | null {
  * first), so `supporting` holds exactly when that request is open.
  */
 function toTrackRequestState(value: Record<string, unknown>): TrackRequestState | null {
-	const { available, request_id = null, request_status = null, supporting = false, open_request = false } = value;
+	const { available, request_id = null, request_status = null, supporting = false, open_request = false, requesters } = value;
 	if (typeof available !== 'boolean' || (request_id !== null && !isTrackRequestId(request_id)) ||
 		(request_status !== null && !isStatus(request_status)) || (request_id === null) !== (request_status === null) ||
 		typeof supporting !== 'boolean' || typeof open_request !== 'boolean' ||
-		supporting !== (request_status === 'open') || (supporting && !open_request)) return null;
-	return { available, request_id, request_status, supporting, open_request };
+		supporting !== (request_status === 'open') || (supporting && !open_request) ||
+		(requesters !== undefined && !isCount(requesters))) return null;
+	return requesters === undefined ? { available, request_id, request_status, supporting, open_request }
+		: { available, request_id, request_status, supporting, open_request, requesters };
 }
 
 function toReleaseHit(value: unknown): TrackRequestReleaseHit | null {
