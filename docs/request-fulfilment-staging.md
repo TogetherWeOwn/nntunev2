@@ -4,7 +4,7 @@ The five-minute cron runs only during the protected staging Kofra window.
 It uses the shared feed lease, one concurrent source job and the full-album rule
 when `REQUEST_FULFILMENT_FULL_ALBUM=true`. Requests must have the configured active
 admin as their sole supporter, unless `REQUEST_FULFILMENT_PAID_MEMBERS=true` admits
-every supporter's requests by fair share within the key's cap
+every supporter's requests, most requesters first, within the key's cap
 ([ADR 0018](adr/0018-paid-member-request-fair-share.md)). Production stays off.
 Turn the paid switch on only once member admission is on `main`. Before
 turning it off, let member jobs finish: the owner-only cron cannot see them,

@@ -272,23 +272,21 @@ fn quota_is_per_tier_and_dedupe_joins_the_open_request() {
     assert_eq!(me["quota"]["used"], 1);
     assert_eq!(me["quota"]["remaining"], 0);
 
-    // Pro (quota 2): asking for another member's open request adds nothing
-    // and spends nothing.
-    let queued = ask(&h, &pro, "recording", SONG_A);
+    // Pro (quota 2): joining the open request spends one unit.
+    let joined = ask(&h, &pro, "recording", SONG_A);
     assert_eq!(
-        (queued.status, body(&queued)["id"].clone()),
+        (joined.status, body(&joined)["id"].clone()),
         (200, json!(id))
     );
-    assert_eq!(body(&queued)["outcome"], "already_requested");
-    assert_eq!(h.store.track_requests.borrow().len(), 1);
-    assert_eq!(h.store.track_supporters.borrow().len(), 1);
+    assert_eq!(body(&joined)["outcome"], "joined");
     assert_eq!(ask(&h, &pro, "release", RELEASE).status, 201);
-    assert_eq!(ask(&h, &pro, "recording", SONG_B).status, 201);
-    assert_eq!(ask(&h, &pro, "recording", SONG_C).status, 402);
-    assert_eq!(h.store.track_requests.borrow().len(), 3);
+    assert_eq!(ask(&h, &pro, "recording", SONG_B).status, 402);
+    assert_eq!(h.store.track_requests.borrow().len(), 2);
 
     // Admins: unlimited.
-    assert_eq!(ask(&h, &admin, "recording", SONG_C).status, 201);
+    for song in [SONG_B, SONG_C] {
+        assert_eq!(ask(&h, &admin, "recording", song).status, 201);
+    }
 
     // Validation, unknown mirror ids and already-available targets.
     assert_eq!(ask(&h, &admin, "artist", SONG_A).status, 422);

@@ -13569,9 +13569,6 @@ pub(crate) mod tests {
             {
                 return Ok(CreateOutcome::AlreadyAvailable);
             }
-            if let Some(id) = open {
-                return Ok(CreateOutcome::AlreadyQueued(id));
-            }
             if let Allowance::Monthly { plan_id, .. } = allowance {
                 // Re-read the plan row, as the spend transaction does.
                 let limit = match self
@@ -13588,22 +13585,31 @@ pub(crate) mod tests {
                     return Ok(CreateOutcome::QuotaExhausted { used, limit });
                 }
             }
-            self.track_requests.borrow_mut().push(TrackRequestRow {
-                id: new_id.to_string(),
-                kind: target.kind.as_str().to_string(),
-                mbid: target.mbid.clone(),
-                title: target.title.clone(),
-                artist_name: target.artist_name.clone(),
-                status: "open".to_string(),
-                created_at: now,
-                resolved_at: None,
-                supporters: 0,
-                revision: 0,
-            });
+            let (id, outcome) = match open {
+                Some(id) => (id.clone(), CreateOutcome::Joined(id)),
+                None => {
+                    self.track_requests.borrow_mut().push(TrackRequestRow {
+                        id: new_id.to_string(),
+                        kind: target.kind.as_str().to_string(),
+                        mbid: target.mbid.clone(),
+                        title: target.title.clone(),
+                        artist_name: target.artist_name.clone(),
+                        status: "open".to_string(),
+                        created_at: now,
+                        resolved_at: None,
+                        supporters: 0,
+                        revision: 0,
+                    });
+                    (
+                        new_id.to_string(),
+                        CreateOutcome::Created(new_id.to_string()),
+                    )
+                }
+            };
             self.track_supporters
                 .borrow_mut()
-                .push((new_id.to_string(), user_id.to_string(), now));
-            Ok(CreateOutcome::Created(new_id.to_string()))
+                .push((id, user_id.to_string(), now));
+            Ok(outcome)
         }
         async fn admin_track_requests(
             &self,
