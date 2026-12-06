@@ -1,4 +1,4 @@
-"""Find the last main commit whose CI passed, for pushes that share one CI slot.
+"""Find the last main commit whose push CI passed, the base for every main push.
 
 Main pushes share one CI concurrency slot, so a newer push replaces a waiting
 run and some main commits never get their own run. Per-push gates (migration
