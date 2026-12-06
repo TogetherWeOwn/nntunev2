@@ -329,7 +329,13 @@ def acquire_waiting(pool, policy, workspace, wait=0, poll=2.0,
     only = None
     while True:
         try:
-            return acquire(pool, policy, workspace, only=only)
+            result = acquire(pool, policy, workspace, only=only)
+            if announced is not None and available(pool) < policy['min_available_bytes']:
+                # The caller's admission check is now up to --wait seconds
+                # old: repeat it with the slot held, before any lease exists.
+                os.close(result[2])
+                raise Refusal('backing filesystem has insufficient user-available bytes')
+            return result
         except PoolBusy as busy:
             # Re-probe only the flock-busy slots: a slot that needs the
             # Operator is neither re-read nor re-reported on every poll.
@@ -421,11 +427,6 @@ def run_cargo(pool, args, cargo='cargo', interval=1, _before_stop=None, wait=0):
     if available(pool) < policy['min_available_bytes']:
         raise Refusal('backing filesystem has insufficient user-available bytes')
     slot, target, fd = acquire_waiting(pool, policy, workspace, wait=wait)
-    if available(pool) < policy['min_available_bytes']:
-        # The admission check above can be up to --wait seconds old: repeat it
-        # now that the slot is held, before any lease is written.
-        os.close(fd)
-        raise Refusal('backing filesystem has insufficient user-available bytes')
     ws_name = workspace_subdir_name(workspace)
     scratch_dir = real_directory(slot / 'scratch' / ws_name)
     child = None

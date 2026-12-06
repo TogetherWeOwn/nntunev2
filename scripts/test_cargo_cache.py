@@ -263,15 +263,26 @@ class CacheTests(unittest.TestCase):
         self.assertTrue(len(calls) > 2 and all(c == frozenset({0}) for c in calls[1:]), calls)
 
     def test_headroom_is_rechecked_after_the_wait(self):
-        # Admission passes, the pool is busy for a while, headroom then falls
-        # below the floor: the waiter must refuse before writing a lease.
-        values = iter([10 ** 12, 0])
-        with patch.object(cache, 'available', side_effect=lambda path: next(values)):
-            with patch.object(cache, 'acquire', return_value=(self.pool / 'slot-0', self.root, os.open(
-                    self.pool / 'slot-0' / 'lock', os.O_RDWR))):
-                with self.assertRaisesRegex(cache.Refusal, 'insufficient user-available'):
-                    cache.run_cargo(self.pool, ['check'], cargo=str(self.fake), wait=5)
+        # Admission passed, the pool was busy for a while, headroom then fell
+        # below the floor: the waiter must refuse (closing the slot fd)
+        # before any lease is written. Without a wait there is no extra check.
+        busy = cache.PoolBusy('no idle, below-budget slot; no per-worktree fallback')
+        fd = os.open(self.pool / 'slot-0' / 'lock', os.O_RDWR)
+        got = (self.pool / 'slot-0', self.root, fd)
+        policy = {**self.policy, 'min_available_bytes': 100}
+        with patch.object(cache, 'acquire', side_effect=[busy, got]), \
+                patch.object(cache, 'available', return_value=0):
+            with self.assertRaisesRegex(cache.Refusal, 'insufficient user-available'):
+                cache.acquire_waiting(self.pool, policy, self.root, wait=30, poll=0,
+                                      sleep=lambda s: None, log=lambda t: None)
+        with self.assertRaises(OSError):
+            os.fstat(fd)  # closed by the refusal
         self.assertEqual(list(self.pool.glob('slot-*/lease.json')), [])
+        fd = os.open(self.pool / 'slot-0' / 'lock', os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        with patch.object(cache, 'acquire', return_value=(self.pool / 'slot-0', self.root, fd)), \
+                patch.object(cache, 'available', side_effect=AssertionError('no recheck when not queued')):
+            self.assertEqual(cache.acquire_waiting(self.pool, policy, self.root, wait=30)[2], fd)
 
     def test_negative_or_nonfinite_wait_refused(self):
         for value in ('-1', 'nan', 'inf'):
