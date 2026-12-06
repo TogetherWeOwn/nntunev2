@@ -135,6 +135,7 @@ class PublicPrSecurityTests(unittest.TestCase):
         job = self.jobs["worker-release-builds"]
         self.assertIn("worker-release-builds", self.needs)
         self.assertIsNone(job_level_field(job, "continue-on-error"))
+        self.assertEqual(non_plain_key_lines(job), [])
         legs = re.search(r"^        leg: \[(.*)\]$", job, re.MULTILINE).group(1).split(", ")
         steps = [step for step in split_steps(job) if command in step]
         self.assertEqual(self.text.count("scripts/check_worker_wasm_budget.py"), len(steps))
