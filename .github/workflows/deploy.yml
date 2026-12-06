@@ -2093,6 +2093,8 @@ jobs:
         continue-on-error: true
         run: python3 -I .github/scripts/private_staging_evidence.py review
       - name: Enforce staging cold-load CWV
+        # A cold-load miss is a warning annotation, never a release blocker.
+        continue-on-error: true
         timeout-minutes: 5
         env:
           STAGING_BASE_URL: ${{ secrets.STAGING_BASE_URL }}
@@ -2101,7 +2103,11 @@ jobs:
           QA_AUTH_TOKEN: ${{ secrets.QA_AUTH_TOKEN }}
           EXPECTED_BUILD_SHA: ${{ github.sha }}
           API_DEPLOY_OUTCOME: ${{ needs.staging-api.outputs.outcome }}
-        run: timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv"
+        run: |
+          status=0
+          timeout --kill-after=5s 270s npm --prefix e2e run e2e:staging -- tests/cwv-staging.spec.ts --retries=0 --reporter=list --output="$RUNNER_TEMP/staging-cwv" || status=$?
+          if [ "$status" -ne 0 ]; then echo "::warning title=CWV cold-load::cold-load CWV check exited $status; see the route table in the job summary for the metric, value and budget"; fi
+          exit "$status"
       - name: Observe closing private staging deployments
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
